@@ -15,7 +15,7 @@ import {
     getPromptNames,
     stripNonChatReplayFields,
 } from '../../../prompt-converters.js';
-import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
+import { resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
@@ -39,24 +39,27 @@ export async function dispatchDeepSeek(ctx) {
     const body = ctx.body || {};
     ctx.inspection.start();
 
-    // Direct body-supplied password wins (legacy: proxy_password override).
-    const bodyApiKey = typeof body.proxy_password === 'string' ? body.proxy_password : '';
-    const apiKey = bodyApiKey || ctx.secrets.read(SECRET_KEYS.DEEPSEEK) || '';
-
-    if (!apiKey && !body.base_url && !body.reverse_proxy) {
-        console.warn('DeepSeek API key is missing.');
-        const err = new Error('DeepSeek API key is missing');
+    let endpoint;
+    try {
+        endpoint = resolveUpstreamEndpoint({
+            source: 'deepseek',
+            body,
+            defaultUrl: API_DEEPSEEK,
+            readSecret: () => ctx.secrets.read(SECRET_KEYS.DEEPSEEK),
+        });
+        new URL(endpoint.url);
+    } catch (parseErr) {
+        const err = new Error(`DeepSeek upstream URL invalid: ${parseErr?.message || parseErr}`);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;
     }
 
-    let apiUrl;
-    try {
-        apiUrl = normalizeProviderBaseUrl('deepseek', body.reverse_proxy || body.base_url || API_DEEPSEEK);
-        new URL(apiUrl);
-    } catch (parseErr) {
-        const err = new Error(`DeepSeek upstream URL invalid: ${parseErr?.message || parseErr}`);
+    const { url: apiUrl, apiKey, mode: endpointMode } = endpoint;
+
+    if (endpointMode === 'official' && !apiKey) {
+        console.warn('DeepSeek API key is missing.');
+        const err = new Error('DeepSeek API key is missing');
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;
@@ -138,7 +141,7 @@ export async function dispatchDeepSeek(ctx) {
         const fetchUrl = apiUrl.endsWith('/') ? apiUrl + 'chat/completions' : apiUrl + '/chat/completions';
         const requestHeaders = {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + apiKey,
+            ...(endpointMode === 'base_url' && !apiKey ? {} : { 'Authorization': 'Bearer ' + apiKey }),
             ...headers,
         };
         ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(requestHeaders, apiKey, ['authorization']), requestBody);

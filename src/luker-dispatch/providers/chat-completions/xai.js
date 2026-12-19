@@ -11,7 +11,7 @@ import { convertXAIMessages, getPromptNames, stripNonChatReplayFields } from '..
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
-import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
+import { resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 import {
     normalizeChatRequest,
     resolveModelCapabilities,
@@ -32,24 +32,27 @@ export async function dispatchXai(ctx) {
     const body = ctx.body || {};
     ctx.inspection.start();
 
-    // Direct body-supplied password wins (legacy: proxy_password override).
-    const bodyApiKey = typeof body.proxy_password === 'string' ? body.proxy_password : '';
-    const apiKey = bodyApiKey || ctx.secrets.read(SECRET_KEYS.XAI) || '';
-
-    if (!apiKey && !body.base_url && !body.reverse_proxy) {
-        console.warn('xAI API key is missing.');
-        const err = new Error('xAI API key is missing');
+    let endpoint;
+    try {
+        endpoint = resolveUpstreamEndpoint({
+            source: 'xai',
+            body,
+            defaultUrl: API_XAI,
+            readSecret: () => ctx.secrets.read(SECRET_KEYS.XAI),
+        });
+        new URL(endpoint.url);
+    } catch (parseErr) {
+        const err = new Error(`xAI upstream URL invalid: ${parseErr?.message || parseErr}`);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;
     }
 
-    let apiUrl;
-    try {
-        apiUrl = normalizeProviderBaseUrl('xai', body.reverse_proxy || body.base_url || API_XAI);
-        new URL(apiUrl);
-    } catch (parseErr) {
-        const err = new Error(`xAI upstream URL invalid: ${parseErr?.message || parseErr}`);
+    const { url: apiUrl, apiKey, mode: endpointMode } = endpoint;
+
+    if (endpointMode === 'official' && !apiKey) {
+        console.warn('xAI API key is missing.');
+        const err = new Error('xAI API key is missing');
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;
@@ -117,7 +120,7 @@ export async function dispatchXai(ctx) {
         const fetchUrl = apiUrl.endsWith('/') ? apiUrl + 'chat/completions' : apiUrl + '/chat/completions';
         const headers = {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + apiKey,
+            ...(endpointMode === 'base_url' && !apiKey ? {} : { 'Authorization': 'Bearer ' + apiKey }),
         };
         applyAdditionalParameters(requestBody, headers, body);
         ctx.inspection.attach(fetchUrl, resolveEffectiveApiKey(headers, apiKey, ['authorization']), requestBody);

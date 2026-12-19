@@ -39,7 +39,7 @@ import {
     normalizeStreamingToolReplyConfig,
     resolveSchemaPropertyAtPath,
 } from '../../../../public/scripts/lib/streaming-tool-reply.js';
-import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
+import { resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 
 const API_CLAUDE = 'https://api.anthropic.com/v1';
 
@@ -55,11 +55,26 @@ export async function dispatchClaude(ctx) {
     const body = ctx.body || {};
     ctx.inspection.start();
 
-    // Direct body-supplied password wins (proxy_password override).
-    const bodyApiKey = typeof body.proxy_password === 'string' ? body.proxy_password : '';
-    const secretKey = bodyApiKey || ctx.secrets.read(SECRET_KEYS.CLAUDE) || '';
+    let endpoint;
+    let parsedApiUrl;
+    try {
+        endpoint = resolveUpstreamEndpoint({
+            source: 'claude',
+            body,
+            defaultUrl: API_CLAUDE,
+            readSecret: () => ctx.secrets.read(SECRET_KEYS.CLAUDE),
+        });
+        parsedApiUrl = new URL(endpoint.url);
+    } catch (parseErr) {
+        const err = new Error(`Claude upstream URL invalid: ${parseErr?.message || parseErr}`);
+        ctx.inspection.fail(err, 400);
+        ctx.emit.error(err);
+        return;
+    }
 
-    if (!secretKey && !body.base_url && !body.reverse_proxy) {
+    const { url: apiUrl, apiKey: secretKey, mode: endpointMode } = endpoint;
+
+    if (endpointMode === 'official' && !secretKey) {
         console.warn('Claude API key is missing.');
         // Legacy shape: `.status(400).send({error:true})`. Surface the missing
         // key as an HTTP 400 with a parseable JSON envelope via head+chunk+
@@ -75,18 +90,6 @@ export async function dispatchClaude(ctx) {
         ctx.emit.chunk(new TextEncoder().encode(errBody));
         ctx.emit.end();
         ctx.inspection.fail(new Error('Claude API key is missing.'), 400);
-        return;
-    }
-
-    let apiUrl;
-    let parsedApiUrl;
-    try {
-        apiUrl = normalizeProviderBaseUrl('claude', body.reverse_proxy || body.base_url || API_CLAUDE);
-        parsedApiUrl = new URL(apiUrl);
-    } catch (parseErr) {
-        const err = new Error(`Claude upstream URL invalid: ${parseErr?.message || parseErr}`);
-        ctx.inspection.fail(err, 400);
-        ctx.emit.error(err);
         return;
     }
 

@@ -12,7 +12,7 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
-import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
+import { resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 
 const API_MISTRAL = 'https://api.mistral.ai/v1';
 
@@ -28,24 +28,27 @@ export async function dispatchMistralAI(ctx) {
     const body = ctx.body || {};
     ctx.inspection.start();
 
-    // Direct body-supplied password wins (legacy: proxy_password override).
-    const bodyApiKey = typeof body.proxy_password === 'string' ? body.proxy_password : '';
-    const apiKey = bodyApiKey || ctx.secrets.read(SECRET_KEYS.MISTRALAI) || '';
-
-    if (!apiKey && !body.base_url && !body.reverse_proxy) {
-        console.warn('MistralAI API key is missing.');
-        const err = new Error('MistralAI API key is missing');
+    let endpoint;
+    try {
+        endpoint = resolveUpstreamEndpoint({
+            source: 'mistral',
+            body,
+            defaultUrl: API_MISTRAL,
+            readSecret: () => ctx.secrets.read(SECRET_KEYS.MISTRALAI),
+        });
+        new URL(endpoint.url);
+    } catch (parseErr) {
+        const err = new Error(`MistralAI upstream URL invalid: ${parseErr?.message || parseErr}`);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;
     }
 
-    let apiUrl;
-    try {
-        apiUrl = normalizeProviderBaseUrl('mistral', body.reverse_proxy || body.base_url || API_MISTRAL);
-        new URL(apiUrl);
-    } catch (parseErr) {
-        const err = new Error(`MistralAI upstream URL invalid: ${parseErr?.message || parseErr}`);
+    const { url: apiUrl, apiKey, mode: endpointMode } = endpoint;
+
+    if (endpointMode === 'official' && !apiKey) {
+        console.warn('MistralAI API key is missing.');
+        const err = new Error('MistralAI API key is missing');
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;

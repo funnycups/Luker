@@ -30,6 +30,7 @@ import {
     uuidv4,
 } from '../../../util.js';
 import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
+import { resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 import {
     addAssistantPrefix,
     addOpenRouterSignatures,
@@ -193,12 +194,43 @@ function setJsonObjectFormat(bodyParams, messages, jsonSchema) {
 // or throws (async allowed) to short-circuit dispatch.
 // ---------------------------------------------------------------------------
 
+/**
+ * Resolve and validate an endpoint for sources supporting `reverse_proxy` and `base_url`.
+ *
+ * @param {string} source Provider source identifier.
+ * @param {Record<string, any>} body Request body.
+ * @param {string} defaultUrl Official endpoint URL.
+ * @param {string} secretKey Secret store key.
+ * @param {object} ctx DispatchContext.
+ * @returns {{ mode: 'reverse_proxy' | 'base_url' | 'official', url: string, rawUrl: string, apiKey: string, hasCustomUrl: boolean }}
+ */
+function resolveProxyCapableEndpoint(source, body, defaultUrl, secretKey, ctx) {
+    let endpoint;
+    try {
+        endpoint = resolveUpstreamEndpoint({
+            source,
+            body,
+            defaultUrl,
+            readSecret: () => ctx.secrets.read(secretKey),
+        });
+        new URL(endpoint.url);
+    } catch (parseErr) {
+        const err = /** @type {Error & { status?: number }} */ (
+            new Error(`${source} upstream URL invalid: ${parseErr?.message || parseErr}`)
+        );
+        err.status = 400;
+        throw err;
+    }
+    return endpoint;
+}
+
 /** OPENAI */
 async function resolveOpenAI(ctx) {
     const body = ctx.body;
     const isTextCompletion = detectTextCompletion(body);
-    const apiUrl = normalizeProviderBaseUrl('openai', body.reverse_proxy || body.base_url || API_OPENAI);
-    const apiKey = body.proxy_password || ctx.secrets.read(SECRET_KEYS.OPENAI) || '';
+    const endpoint = resolveProxyCapableEndpoint('openai', body, API_OPENAI, SECRET_KEYS.OPENAI, ctx);
+    const apiUrl = endpoint.url;
+    const apiKey = endpoint.apiKey;
     const headers = {};
     /** @type {any} */
     const bodyParams = {
@@ -217,7 +249,7 @@ async function resolveOpenAI(ctx) {
         bodyParams.user = uuidv4();
     }
     embedOpenRouterMedia(body.messages, { audio: true, video: false });
-    return { apiUrl, apiKey, headers, bodyParams };
+    return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
 /** OPENROUTER */
@@ -539,8 +571,9 @@ function applyMoonshotReasoningParams(bodyParams, model, effort) {
 /** MOONSHOT */
 async function resolveMoonshot(ctx) {
     const body = ctx.body;
-    const apiUrl = normalizeProviderBaseUrl('moonshot', body.reverse_proxy || body.base_url || API_MOONSHOT);
-    const apiKey = body.proxy_password || ctx.secrets.read(SECRET_KEYS.MOONSHOT) || '';
+    const endpoint = resolveProxyCapableEndpoint('moonshot', body, API_MOONSHOT, SECRET_KEYS.MOONSHOT, ctx);
+    const apiUrl = endpoint.url;
+    const apiKey = endpoint.apiKey;
     const headers = {};
     /** @type {any} */
     const bodyParams = {};
@@ -556,7 +589,7 @@ async function resolveMoonshot(ctx) {
     } else {
         addAssistantPrefix(body.messages, [], 'partial');
     }
-    return { apiUrl, apiKey, headers, bodyParams };
+    return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
 /** COMETAPI (temporarily disabled upstream) */
@@ -568,8 +601,9 @@ async function resolveCometapi() {
 async function resolveZai(ctx) {
     const body = ctx.body;
     const defaultApiUrl = body.zai_endpoint === ZAI_ENDPOINT.CODING ? API_ZAI_CODING : API_ZAI_COMMON;
-    const apiUrl = normalizeProviderBaseUrl('zai', body.reverse_proxy || body.base_url || defaultApiUrl);
-    const apiKey = body.proxy_password || ctx.secrets.read(SECRET_KEYS.ZAI) || '';
+    const endpoint = resolveProxyCapableEndpoint('zai', body, defaultApiUrl, SECRET_KEYS.ZAI, ctx);
+    const apiUrl = endpoint.url;
+    const apiKey = endpoint.apiKey;
     const headers = { 'Accept-Language': 'en-US,en' };
     /** @type {any} */
     const bodyParams = {};
@@ -589,7 +623,7 @@ async function resolveZai(ctx) {
     if (body.json_schema) {
         setJsonObjectFormat(bodyParams, body.messages, body.json_schema);
     }
-    return { apiUrl, apiKey, headers, bodyParams };
+    return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
 /** SILICONFLOW */
@@ -685,7 +719,7 @@ export async function dispatchOpenAICompatible(ctx) {
 
     try {
         const isTextCompletion = detectTextCompletion(body);
-        const { apiUrl, apiKey, headers, bodyParams, geminiCacheOptions } = await resolver(ctx);
+        const { apiUrl, apiKey, endpointMode = 'official', headers, bodyParams, geminiCacheOptions } = await resolver(ctx);
 
         // Reasoning effort. Official OpenAI is gated by the declarative capability table.
         // Custom forwards any resolved effort: the endpoint may be a proxy for any model.
@@ -706,7 +740,7 @@ export async function dispatchOpenAICompatible(ctx) {
         }
 
         // Missing API key check (CUSTOM is exempt because it may be a local server).
-        if (!apiKey && !body.base_url && !body.reverse_proxy && source !== CHAT_COMPLETION_SOURCES.CUSTOM) {
+        if (endpointMode === 'official' && !apiKey && source !== CHAT_COMPLETION_SOURCES.CUSTOM) {
             console.warn('OpenAI API key is missing.');
             const err = new Error('OpenAI API key is missing.');
             ctx.inspection.fail(err, 400);
@@ -794,7 +828,7 @@ export async function dispatchOpenAICompatible(ctx) {
 
         const requestHeaders = {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + apiKey,
+            ...(endpointMode === 'base_url' && !apiKey ? {} : { 'Authorization': 'Bearer ' + apiKey }),
             ...headers,
         };
         ctx.inspection.attach(endpointUrl, resolveEffectiveApiKey(requestHeaders, apiKey, ['authorization']), requestBody);
@@ -814,6 +848,11 @@ export async function dispatchOpenAICompatible(ctx) {
             logResponse: (json) => console.debug('Chat Completion response:', json),
         });
     } catch (err) {
+        if (err?.status === 400) {
+            ctx.inspection.fail(err, 400);
+            ctx.emit.error(err);
+            return;
+        }
         handleProviderDispatchError(ctx, err, 'OpenAI-compatible');
     }
 }

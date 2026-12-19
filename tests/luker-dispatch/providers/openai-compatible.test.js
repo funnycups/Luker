@@ -171,6 +171,81 @@ describe('dispatchOpenAICompatible', () => {
             expect(String(url)).toBe('https://proxy.example.com/v1/chat/completions');
             expect(init.headers['Authorization']).toBe('Bearer proxy-pw');
         });
+
+        test.each([
+            ['openai', CHAT_COMPLETION_SOURCES.OPENAI, 'api_key_openai'],
+            ['moonshot', CHAT_COMPLETION_SOURCES.MOONSHOT, 'api_key_moonshot'],
+            ['zai', CHAT_COMPLETION_SOURCES.ZAI, 'api_key_zai'],
+        ])('%s keyless reverse_proxy preserves custom/v2 verbatim and never falls back to stored secret', async (_label, source, secretKey) => {
+            const ctx = fakeCtx({
+                body: {
+                    chat_completion_source: source,
+                    reverse_proxy: 'https://proxy.example/custom/v2',
+                    proxy_password: '',
+                },
+                secretMap: { [secretKey]: 'official-secret' },
+            });
+            await dispatchOpenAICompatible(ctx);
+            expect(ctx.fetch).toHaveBeenCalledTimes(1);
+            const [url, init] = ctx.fetch.mock.calls[0];
+            expect(String(url)).toBe('https://proxy.example/custom/v2/chat/completions');
+            expect(ctx.secrets.read).not.toHaveBeenCalled();
+            expect(JSON.stringify(init.headers)).not.toContain('official-secret');
+        });
+
+        test.each([
+            ['openai', CHAT_COMPLETION_SOURCES.OPENAI, 'api_key_openai'],
+            ['moonshot', CHAT_COMPLETION_SOURCES.MOONSHOT, 'api_key_moonshot'],
+            ['zai', CHAT_COMPLETION_SOURCES.ZAI, 'api_key_zai'],
+        ])('%s base_url normalizes endpoint suffix, ignores stale proxy_password, and uses saved secret', async (_label, source, secretKey) => {
+            const ctx = fakeCtx({
+                body: {
+                    chat_completion_source: source,
+                    base_url: 'https://gw.example/v1/chat/completions',
+                    proxy_password: 'stale-pw',
+                },
+                secretMap: { [secretKey]: 'saved-key' },
+            });
+            await dispatchOpenAICompatible(ctx);
+            expect(ctx.fetch).toHaveBeenCalledTimes(1);
+            const [url, init] = ctx.fetch.mock.calls[0];
+            expect(String(url)).toBe('https://gw.example/v1/chat/completions');
+            expect(init.headers['Authorization']).toBe('Bearer saved-key');
+        });
+
+        test.each([
+            ['openai', CHAT_COMPLETION_SOURCES.OPENAI, 'https://local-gw.example/v1/chat/completions'],
+            ['moonshot', CHAT_COMPLETION_SOURCES.MOONSHOT, 'https://local-gw.example/v1/chat/completions'],
+            ['zai', CHAT_COMPLETION_SOURCES.ZAI, 'https://local-gw.example/api/paas/v4/chat/completions'],
+        ])('%s keyless base_url succeeds without 400 and omits Authorization header', async (_label, source, expectedUrl) => {
+            const ctx = fakeCtx({
+                body: {
+                    chat_completion_source: source,
+                    base_url: 'https://local-gw.example',
+                },
+                secretMap: {},
+            });
+            await dispatchOpenAICompatible(ctx);
+            expect(ctx._emitted.filter(e => e.kind === 'error')).toHaveLength(0);
+            expect(ctx.fetch).toHaveBeenCalledTimes(1);
+            const [url, init] = ctx.fetch.mock.calls[0];
+            expect(String(url)).toBe(expectedUrl);
+            expect('Authorization' in init.headers).toBe(false);
+        });
+
+        test.each([
+            ['invalid reverse_proxy', { reverse_proxy: 'not a url' }],
+            ['invalid base_url', { base_url: 'not a url' }],
+        ])('%s emits 400 error without calling fetch', async (_label, urlOverride) => {
+            const ctx = fakeCtx({
+                body: urlOverride,
+                secretMap: { api_key_openai: 'oa-key' },
+            });
+            await dispatchOpenAICompatible(ctx);
+            expect(ctx.fetch).not.toHaveBeenCalled();
+            expect(ctx.inspection.fail).toHaveBeenCalledWith(expect.any(Error), 400);
+            expect(ctx._emitted.some(e => e.kind === 'error')).toBe(true);
+        });
     });
 
     describe('resolveWorkersai', () => {
@@ -671,11 +746,12 @@ describe('dispatchOpenAICompatible', () => {
             );
         });
 
-        test('MOONSHOT (reverse_proxy honored)', async () => {
+        test('MOONSHOT (reverse_proxy honored with proxy_password)', async () => {
             const ctx = fakeCtx({
                 body: {
                     chat_completion_source: CHAT_COMPLETION_SOURCES.MOONSHOT,
                     reverse_proxy: 'https://moonshot-proxy.example.com/v1',
+                    proxy_password: 'mpw',
                 },
                 secretMap: { api_key_moonshot: 'mk' },
             });
@@ -683,7 +759,8 @@ describe('dispatchOpenAICompatible', () => {
             const [url, init] = ctx.fetch.mock.calls[0];
             expect(String(url)).toContain('moonshot-proxy.example.com');
             expect(String(url)).toContain('/chat/completions');
-            expect(init.headers['Authorization']).toBe('Bearer mk');
+            expect(init.headers['Authorization']).toBe('Bearer mpw');
+            expect(ctx.secrets.read).not.toHaveBeenCalled();
         });
 
         test('MOONSHOT renames assistant `reasoning` to `reasoning_content` on wire', async () => {

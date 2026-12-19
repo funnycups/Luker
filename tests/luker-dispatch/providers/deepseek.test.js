@@ -102,6 +102,55 @@ describe('dispatchDeepSeek', () => {
         expect(ctx.fetch).not.toHaveBeenCalled();
     });
 
+    test('keyless reverse_proxy preserves /custom/v2 verbatim and never falls back to stored secret', async () => {
+        const ctx = fakeCtx({
+            secret: 'official-secret',
+            body: {
+                reverse_proxy: 'https://proxy.example/custom/v2',
+                proxy_password: '',
+            },
+        });
+        await dispatchDeepSeek(ctx);
+
+        expect(ctx.fetch).toHaveBeenCalledTimes(1);
+        const [url, init] = ctx.fetch.mock.calls[0];
+        expect(String(url)).toBe('https://proxy.example/custom/v2/chat/completions');
+        expect(ctx.secrets.read).not.toHaveBeenCalled();
+        expect(JSON.stringify(init.headers)).not.toContain('official-secret');
+    });
+
+    test('base_url normalizes /v1/chat/completions, ignores stale proxy_password, and uses saved secret', async () => {
+        const ctx = fakeCtx({
+            secret: 'saved-key',
+            body: {
+                base_url: 'https://gw.example/v1/chat/completions',
+                proxy_password: 'stale-pw',
+            },
+        });
+        await dispatchDeepSeek(ctx);
+
+        expect(ctx.fetch).toHaveBeenCalledTimes(1);
+        const [url, init] = ctx.fetch.mock.calls[0];
+        expect(String(url)).toBe('https://gw.example/v1/chat/completions');
+        expect(init.headers['Authorization']).toBe('Bearer saved-key');
+    });
+
+    test('keyless base_url succeeds without 400 and omits Authorization header', async () => {
+        const ctx = fakeCtx({
+            secret: '',
+            body: {
+                base_url: 'https://local-gw.example',
+            },
+        });
+        await dispatchDeepSeek(ctx);
+
+        expect(ctx._emitted.filter(e => e.kind === 'error')).toHaveLength(0);
+        expect(ctx.fetch).toHaveBeenCalledTimes(1);
+        const [url, init] = ctx.fetch.mock.calls[0];
+        expect(String(url)).toBe('https://local-gw.example/chat/completions');
+        expect('Authorization' in init.headers).toBe(false);
+    });
+
     test('streaming: forwards upstream SSE chunks verbatim then end', async () => {
         const sseBody =
             'data: {"choices":[{"delta":{"content":"he"}}]}\n\n' +
