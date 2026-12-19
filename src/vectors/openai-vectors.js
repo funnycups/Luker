@@ -1,4 +1,7 @@
-import fetch from 'node-fetch';
+import rawFetch from 'node-fetch';
+import { guardAbortedFetch } from '../util/node-fetch.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 import { SECRET_KEYS, readSecret } from '../secrets/manager.js';
 import { OPENROUTER_HEADERS } from '../constants.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';

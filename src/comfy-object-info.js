@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 
-import fetch from 'node-fetch';
+import rawFetch from 'node-fetch';
+import { guardAbortedFetch } from './util/node-fetch.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 import urlJoin from 'url-join';
 import { getBasicAuthHeader } from './util.js';
 import { HAS_WASM } from './runtime-capabilities.js';

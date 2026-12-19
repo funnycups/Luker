@@ -1,6 +1,9 @@
 /* eslint-disable dot-notation */
 import express from 'express';
-import fetch from 'node-fetch';
+import rawFetch from 'node-fetch';
+import { guardAbortedFetch } from '../../util/node-fetch.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 import urlJoin from 'url-join';
 
 import {

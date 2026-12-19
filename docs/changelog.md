@@ -22,6 +22,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added a "Scroll to start of new messages" option under User Settings to align new replies and swipes to the start of the message instead of the bottom.
 - Bundled built-in frontend scripts and static assets with immutable content-hashed caching, inlined extension manifest discovery, and parallelized extension asset prefetching while preserving extension loading order and third-party extension compatibility.
 - Fixed redundant startup requests for World Info lists, user avatars, recent chats, and reasoning templates, as well as unintended Quick Reply and settings saves triggered during boot.
+- Fixed server crashes when a generation or upstream request is cancelled before the request is sent.
 
 ### Connections & Models
 

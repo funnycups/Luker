@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import mime from 'mime-types';
 import nodeFetch from 'node-fetch';
+import { guardAbortedFetch } from './util/node-fetch.js';
 import { serverDirectory } from './server-directory.js';
 import { getRequestURL, isFileURL, isPathUnderParent } from './util.js';
 import { HAS_WASM } from './runtime-capabilities.js';
@@ -13,7 +14,7 @@ const originalFetch = globalThis.fetch;
 // node-fetch directly and are unaffected. Fall back to node-fetch, which is
 // pure JS. luker-dispatch/response-stream.js already handles both the Node
 // Readable body node-fetch produces and the WHATWG stream undici produces.
-const baseFetch = HAS_WASM ? originalFetch : nodeFetch;
+const baseFetch = HAS_WASM ? originalFetch : guardAbortedFetch(nodeFetch);
 
 const ALLOWED_EXTENSIONS = [
     '.wasm',

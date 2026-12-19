@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { dispatchLog as console } from './logging.js';
-import fetch from 'node-fetch';
+import rawFetch from 'node-fetch';
+import { guardAbortedFetch } from '../util/node-fetch.js';
 import { createProxyBoundFetch, createRequestProxyAgent } from '../request-proxy.js';
 import { readSecret, getRequestedSecretId } from '../secrets/manager.js';
 import { redactText } from '../util/redact.js';
@@ -123,7 +124,7 @@ export function createDispatchContext({ request, abortController, onEmit, onClos
             try { abortController.abort(); } catch { /* ignore */ }
         },
         setStreamMode,
-        fetch: createProxyBoundFetch(fetch, createRequestProxyAgent(request.body?.network_proxy)),
+        fetch: createProxyBoundFetch(guardAbortedFetch(rawFetch), createRequestProxyAgent(request.body?.network_proxy)),
 
         // Register a callback that fires when the underlying HTTP request
         // socket closes (client disconnected — tab close, network drop,

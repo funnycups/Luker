@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import net from 'node:net';
-import fetch from 'node-fetch';
+import rawFetch from 'node-fetch';
+import { guardAbortedFetch } from '../util/node-fetch.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 import { createGuardedHttpAgents, isProhibitedAddress, resolveAndValidatePublicHost } from '../net/outbound-guard.js';
 import { createRequestProxyAgent, resolveProxyForUrl } from '../request-proxy.js';
 import { redactError, sanitizeUrl } from '../util/redact.js';

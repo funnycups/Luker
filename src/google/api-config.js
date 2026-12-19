@@ -1,6 +1,9 @@
 import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
-import fetch from 'node-fetch';
+import rawFetch from 'node-fetch';
+import { guardAbortedFetch } from '../util/node-fetch.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 
 import { getRequestedSecretId, readProviderSecret, readSecret, SECRET_KEYS } from '../secrets/manager.js';
 import { GEMINI_SAFETY, VERTEX_SAFETY } from '../constants.js';

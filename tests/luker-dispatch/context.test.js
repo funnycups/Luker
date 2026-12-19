@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createDispatchContext } from '../../src/luker-dispatch/context.js';
 
 // Reset in-memory inspector state between tests. request-inspector keeps a
@@ -311,5 +312,45 @@ describe('createDispatchContext', () => {
             expect(modes).toEqual([false, true]);
             expect(findEntry(request).stream).toBe(true);
         });
+    });
+
+    test('ctx.fetch with pre-aborted signal and POST string body rejects cleanly without uncaughtException', () => {
+        const contextUrl = new URL('../../src/luker-dispatch/context.js', import.meta.url).href;
+        const configUtilUrl = new URL('../../src/util/config.js', import.meta.url).href;
+        const defaultConfigPath = new URL('../../default/config.yaml', import.meta.url).pathname;
+        const code = `
+            let uncaught = null;
+            process.on('uncaughtException', (err) => {
+                uncaught = err?.name + ': ' + err?.message;
+            });
+            const { setConfigFilePath, reloadConfigCache } = await import(${JSON.stringify(configUtilUrl)});
+            setConfigFilePath(${JSON.stringify(defaultConfigPath)});
+            reloadConfigCache();
+            const { createDispatchContext } = await import(${JSON.stringify(contextUrl)});
+            const ac = new AbortController();
+            ac.abort();
+            const ctx = createDispatchContext({
+                request: { body: {}, user: { profile: { handle: 'u' }, directories: {} }, headers: {} },
+                abortController: ac,
+                onEmit: () => {},
+            });
+            let rejected = null;
+            try {
+                await ctx.fetch('http://127.0.0.1:1/', {
+                    method: 'POST',
+                    body: JSON.stringify({ hello: 'world' }),
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: ctx.signal,
+                });
+            } catch (err) {
+                rejected = { name: err?.name, message: err?.message };
+            }
+            await new Promise(r => setTimeout(r, 50));
+            console.log(JSON.stringify({ uncaught, rejected }));
+        `;
+        const out = execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' });
+        const parsed = JSON.parse(out.trim().split('\n').pop());
+        expect(parsed.uncaught).toBeNull();
+        expect(parsed.rejected?.name).toBe('AbortError');
     });
 });

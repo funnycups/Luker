@@ -44,3 +44,34 @@ test('under --jitless the patched global fetch reaches the network via node-fetc
     expect(r.text).toBe('ok');
     expect(r.webStream).toBe(false);
 });
+
+test('under --jitless pre-aborted POST fetch rejects cleanly without uncaughtException', () => {
+    const code = `
+        let uncaught = null;
+        process.on('uncaughtException', (err) => {
+            uncaught = err?.name + ': ' + err?.message;
+        });
+        await import(${JSON.stringify(MODULE_URL)});
+        const ac = new AbortController();
+        ac.abort();
+        let rejected = null;
+        try {
+            await globalThis.fetch('http://127.0.0.1:1/', {
+                method: 'POST',
+                body: JSON.stringify({ hello: 'world' }),
+                signal: ac.signal,
+            });
+        } catch (err) {
+            rejected = { name: err?.name, message: err?.message };
+        }
+        await new Promise(r => setTimeout(r, 50));
+        console.log(JSON.stringify({ uncaught, rejected }));
+    `;
+    const out = execFileSync(process.execPath, ['--jitless', '--input-type=module', '-e', code], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+    });
+    const parsed = JSON.parse(out.trim().split('\n').pop());
+    expect(parsed.uncaught).toBeNull();
+    expect(parsed.rejected?.name).toBe('AbortError');
+});

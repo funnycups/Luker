@@ -1,4 +1,7 @@
-import fetch from 'node-fetch';
+import rawFetch from 'node-fetch';
+import { guardAbortedFetch } from '../util/node-fetch.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 import { createGuardedHttpAgents, isProhibitedAddress } from '../net/outbound-guard.js';
 import { syncError } from './errors.js';
 import { getConfigValue } from '../util.js';

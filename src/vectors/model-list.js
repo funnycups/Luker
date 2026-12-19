@@ -7,7 +7,10 @@
 // endpoint and response shape. This module keeps those differences in one
 // place so `/api/vector/models` stays a thin dispatcher.
 
-import fetch from 'node-fetch';
+import rawFetch from 'node-fetch';
+import { guardAbortedFetch } from '../util/node-fetch.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 
 import { SECRET_KEYS, readProviderSecret, readSecret } from '../secrets/manager.js';
 import { getCommonCredentials } from './source-settings.js';
