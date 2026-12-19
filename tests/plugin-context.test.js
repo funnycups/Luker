@@ -12,16 +12,26 @@ import { invalidateRecentChatIndex } from '../src/chats/recent-index.js';
 import * as chatService from '../src/chats/service.js';
 import { USER_DIRECTORY_TEMPLATE } from '../src/constants.js';
 import { SECRET_KEYS, SECRETS_FILE } from '../src/endpoints/secrets.js';
+import * as groupErrors from '../src/groups/errors.js';
+import * as groupService from '../src/groups/service.js';
 import { createHostDescriptor, createPluginContext, SERVER_PLUGIN_API_VERSION } from '../src/plugin-context.js';
+import * as presetErrors from '../src/presets/errors.js';
+import * as presetService from '../src/presets/service.js';
 import { serverDirectory } from '../src/server-directory.js';
 import { EVENT_NAMES, serverEvents } from '../src/server-events.js';
 import { setupPrivateEndpoints } from '../src/server-startup.js';
+import * as settingsErrors from '../src/settings/errors.js';
+import * as settingsService from '../src/settings/service.js';
 import { getStorageEngine, initStorage, isStorageInitialized, setReadOnly } from '../src/storage/index.js';
 import { BUCKET_TO_DIR } from '../src/storage/repositories/named-doc-repo.js';
 import { PRESET_FOLDER_BY_API_ID } from '../src/storage/repositories/preset-repo.js';
 import { setDirtyListener } from '../src/sync/in-progress-gate.js';
+import * as themeErrors from '../src/themes/errors.js';
+import * as themeService from '../src/themes/service.js';
 import * as trashErrors from '../src/trash/errors.js';
 import * as trashService from '../src/trash/service.js';
+import * as worldInfoErrors from '../src/worldinfo/errors.js';
+import * as worldInfoService from '../src/worldinfo/service.js';
 
 const EXPECTED_CHAT_METHODS = [
     'resolveChatTarget',
@@ -114,6 +124,124 @@ const EXPECTED_TRASH_ERRORS = [
     'TrashNotFoundError',
     'TrashValidationError',
     'TrashConflictError',
+];
+
+const EXPECTED_WORLD_INFO_METHODS = [
+    'normalizeWorldInfoFile',
+    'sanitizeImportedWorldInfoFilename',
+    'findMatchingWorldInfoFilename',
+    'listWorldInfo',
+    'listWorldInfoWithMetadata',
+    'getWorldInfoListWithMetadata',
+    'getWorldInfo',
+    'getWorldInfoBatch',
+    'saveWorldInfo',
+    'patchWorldInfo',
+    'importWorldInfo',
+    'renameWorldInfo',
+    'deleteWorldInfo',
+    'deleteWorldInfoBatch',
+];
+
+const EXPECTED_WORLD_INFO_ERRORS = [
+    'WorldInfoDomainError',
+    'WorldInfoValidationError',
+    'WorldInfoNotFoundError',
+    'WorldInfoConflictError',
+    'WorldInfoBoundError',
+];
+
+const EXPECTED_PRESET_METHODS = [
+    'listPresets',
+    'getPreset',
+    'getPresetEnvelope',
+    'getPresetExtension',
+    'savePreset',
+    'patchPreset',
+    'renamePreset',
+    'deletePreset',
+    'deletePresetsBatch',
+    'getDefaultPreset',
+    'restoreDefaultPreset',
+    'getPresetState',
+    'setPresetState',
+    'patchPresetState',
+    'deletePresetState',
+    'deleteAllPresetStates',
+    'renamePresetStates',
+    'listPresetStateNamespaces',
+];
+
+const EXPECTED_PRESET_ERRORS = [
+    'PresetDomainError',
+    'PresetValidationError',
+    'PresetNotFoundError',
+    'PresetConflictError',
+];
+
+const EXPECTED_THEME_METHODS = [
+    'getThemeDirectory',
+    'listThemes',
+    'getTheme',
+    'loadThemesForSettings',
+    'saveTheme',
+    'patchTheme',
+    'deleteTheme',
+    'deleteThemesBatch',
+];
+
+const EXPECTED_THEME_ERRORS = [
+    'ThemeDomainError',
+    'ThemeValidationError',
+    'ThemeNotFoundError',
+    'ThemeReadOnlyError',
+];
+
+const EXPECTED_SETTINGS_METHODS = [
+    'getSettings',
+    'loadOrInitializeSettings',
+    'saveSettings',
+    'patchSettings',
+    'resetSettings',
+    'buildSettingsResponse',
+    'listSettingsSnapshots',
+    'makeSettingsSnapshot',
+    'loadSettingsSnapshot',
+    'restoreSettingsSnapshot',
+];
+
+const EXCLUDED_SETTINGS_EXPORTS = [
+    'initSettingsBackups',
+    'flushSettingsBackups',
+    'getSettingsBackupFilePrefix',
+    'getRequestCompressionConfig',
+    'loadOrInitializeSettingsReadEntry',
+];
+
+const EXPECTED_SETTINGS_ERRORS = [
+    'SettingsDomainError',
+    'SettingsValidationError',
+    'SettingsNotFoundError',
+];
+
+const EXPECTED_GROUP_METHODS = [
+    'listGroups',
+    'getGroupsSnapshot',
+    'getGroup',
+    'createGroup',
+    'editGroup',
+    'deleteGroup',
+    'saveGroupChatAndRegister',
+    'convertSoloChatToGroup',
+    'deleteGroupAtomic',
+    'importGroupChat',
+    'listGroupChats',
+];
+
+const EXPECTED_GROUP_ERRORS = [
+    'GroupDomainError',
+    'GroupValidationError',
+    'GroupNotFoundError',
 ];
 
 const EXPECTED_STORAGE_ERRORS = [
@@ -210,6 +338,16 @@ describe('createHostDescriptor & createPluginContext without storage or DATA_ROO
                 context.characters.errors,
                 context.trash,
                 context.trash.errors,
+                context.worldInfo,
+                context.worldInfo.errors,
+                context.presets,
+                context.presets.errors,
+                context.themes,
+                context.themes.errors,
+                context.settings,
+                context.settings.errors,
+                context.groups,
+                context.groups.errors,
                 context.storage,
                 context.storage.worldInfo,
                 context.storage.groups,
@@ -492,6 +630,7 @@ describe.each([
         jest.restoreAllMocks();
         setReadOnly(false);
         setDirtyListener(null);
+        await settingsService.flushSettingsBackups(directories.root);
         flushChatBackups(directories.backups);
         await invalidateRecentChatIndex(owner);
         invalidateAllCharacterCaches(handle, {
@@ -781,6 +920,13 @@ describe.each([
         expect(dirtyEvents).toHaveLength(1);
         expect(await context.storage.worldInfo.exists(owner, 'lore-a')).toBe(true);
         expect((await context.storage.worldInfo.get(owner, 'lore-a')).entries[0].content).toBe('alpha');
+        expect(await context.storage.worldInfo.read(owner, 'lore-a')).toMatchObject({
+            exists: true,
+            valid: true,
+            canonical: 'lore-a',
+            value: { entries: { 0: { uid: 0, content: 'alpha' } } },
+        });
+        expect(await context.storage.worldInfo.read(handle, 'missing-world')).toEqual({ exists: false });
         expect(await context.storage.worldInfo.listNames(handle)).toContain('lore-a');
         expect(await context.storage.worldInfo.resolveName(owner, 'lore-a')).toBe('lore-a');
         expect(typeof await context.storage.worldInfo.getVersion(owner, 'lore-a')).toBe('string');
@@ -1082,5 +1228,345 @@ describe.each([
         const quietResult = await context.sync.runGatedWrite(owner, async () => 'quiet-ok', { dirty: false });
         expect(quietResult).toBe('quiet-ok');
         expect(dirtyEvents).toHaveLength(12);
+    });
+
+    test('worldInfo exposes 1:1 service API and errors with syncGate, alias parity, batch undo, and read-only guard', async () => {
+        for (const fnName of EXPECTED_WORLD_INFO_METHODS) {
+            expect(typeof context.worldInfo[fnName]).toBe('function');
+        }
+        expect(Object.keys(context.worldInfo).filter(k => k !== 'errors').sort()).toEqual(Object.keys(worldInfoService).sort());
+        expect(Object.keys(context.worldInfo.errors).sort()).toEqual(Object.keys(worldInfoErrors).sort());
+        expect(Object.keys(context.worldInfo.errors).sort()).toEqual([...EXPECTED_WORLD_INFO_ERRORS].sort());
+        expect(context.worldInfo.getWorldInfoListWithMetadata).toBe(context.worldInfo.listWorldInfoWithMetadata);
+
+        const {
+            WorldInfoDomainError,
+            WorldInfoConflictError,
+            WorldInfoBoundError,
+        } = context.worldInfo.errors;
+        expect(new WorldInfoBoundError('bound')).toBeInstanceOf(WorldInfoConflictError);
+        expect(new WorldInfoBoundError('bound')).toBeInstanceOf(WorldInfoDomainError);
+
+        expect(context.worldInfo.sanitizeImportedWorldInfoFilename(' My Lore.txt ')).toBe('My Lore.json');
+        expect(context.worldInfo.normalizeWorldInfoFile({ entries: [{ content: 'arr' }] }).changed).toBe(true);
+        expect(context.worldInfo.findMatchingWorldInfoFilename(['My  Realm.json'], 'My Realm')).toBe('My  Realm.json');
+
+        const dirtyBefore = dirtyEvents.length;
+        const saved = await context.worldInfo.saveWorldInfo(owner, 'atlas', {
+            entries: { 0: { uid: 0, content: 'north' } },
+        });
+        expect(saved.ok).toBe(true);
+        expect(dirtyEvents.length).toBe(dirtyBefore + 1);
+
+        // syncGate: false skips dirty notification
+        await context.worldInfo.saveWorldInfo(owner, 'atlas-quiet', {
+            entries: { 0: { uid: 0, content: 'quiet' } },
+        }, { syncGate: false });
+        expect(dirtyEvents.length).toBe(dirtyBefore + 1);
+
+        expect(await context.worldInfo.listWorldInfo(owner)).toEqual(expect.arrayContaining(['atlas', 'atlas-quiet']));
+        expect(await context.worldInfo.listWorldInfo(owner, { includeMetadata: true })).toEqual(
+            expect.arrayContaining([expect.objectContaining({ file_id: 'atlas' })]),
+        );
+        const withMeta = await context.worldInfo.listWorldInfoWithMetadata(owner);
+        expect(withMeta.names).toEqual(expect.arrayContaining(['atlas', 'atlas-quiet']));
+
+        expect((await context.worldInfo.getWorldInfo(owner, 'atlas')).entries[0].content).toBe('north');
+        const batch = await context.worldInfo.getWorldInfoBatch(owner, ['atlas', 'missing-book']);
+        expect(batch.atlas.entries[0].content).toBe('north');
+        expect(batch['missing-book']).toEqual({ entries: {} });
+
+        await context.worldInfo.patchWorldInfo(owner, 'atlas', [{ op: 'replace', path: '/entries/0/content', value: 'south' }]);
+        expect((await context.worldInfo.getWorldInfo(owner, 'atlas')).entries[0].content).toBe('south');
+        expect(dirtyEvents.length).toBe(dirtyBefore + 2);
+
+        const imported = await context.worldInfo.importWorldInfo(owner, {
+            originalName: 'chronicle.json',
+            rawContent: JSON.stringify({ entries: { 0: { uid: 0, content: 'era-1' } } }),
+        });
+        expect(imported.name).toBe('chronicle');
+        expect(dirtyEvents.length).toBe(dirtyBefore + 3);
+
+        const renamed = await context.worldInfo.renameWorldInfo(owner, {
+            oldName: 'chronicle',
+            newName: 'chronicle-2',
+        });
+        expect(renamed.ok).toBe(true);
+        expect(await context.worldInfo.getWorldInfo(owner, 'chronicle')).toBeNull();
+        expect((await context.worldInfo.getWorldInfo(owner, 'chronicle-2')).entries[0].content).toBe('era-1');
+        expect(dirtyEvents.length).toBe(dirtyBefore + 4);
+
+        const batchDeleted = await context.worldInfo.deleteWorldInfoBatch(owner, {
+            names: ['chronicle-2'],
+            undoable: true,
+        });
+        expect(typeof batchDeleted.undoToken).toBe('string');
+        expect(await context.worldInfo.getWorldInfo(owner, 'chronicle-2')).toBeNull();
+        await context.trash.restoreTrashEntry(owner, batchDeleted.undoToken);
+        expect((await context.worldInfo.getWorldInfo(owner, 'chronicle-2')).entries[0].content).toBe('era-1');
+
+        await context.worldInfo.deleteWorldInfo(owner, 'chronicle-2');
+        await context.worldInfo.deleteWorldInfo(owner, 'atlas-quiet');
+        await context.worldInfo.deleteWorldInfo(owner, 'atlas');
+
+        const { StorageReadOnlyError } = context.storage.errors;
+        setReadOnly(true);
+        await expect(context.worldInfo.saveWorldInfo(owner, 'ro-lore', { entries: {} })).rejects.toBeInstanceOf(StorageReadOnlyError);
+    });
+
+    test('presets exposes 1:1 service API and errors with state patch, default restore, skill cascade, and syncGate', async () => {
+        for (const fnName of EXPECTED_PRESET_METHODS) {
+            expect(typeof context.presets[fnName]).toBe('function');
+        }
+        expect(Object.keys(context.presets).filter(k => k !== 'errors').sort()).toEqual(Object.keys(presetService).sort());
+        expect(Object.keys(context.presets.errors).sort()).toEqual(Object.keys(presetErrors).sort());
+        expect(Object.keys(context.presets.errors).sort()).toEqual([...EXPECTED_PRESET_ERRORS].sort());
+
+        const { PresetDomainError, PresetNotFoundError } = context.presets.errors;
+        expect(new PresetNotFoundError('missing')).toBeInstanceOf(PresetDomainError);
+
+        const dirtyBefore = dirtyEvents.length;
+        await context.presets.savePreset(owner, 'openai', 'StudioPreset', {
+            temperature: 0.6,
+            extensions: { sample: { enabled: true } },
+        });
+        expect(dirtyEvents.length).toBe(dirtyBefore + 1);
+
+        await context.presets.savePreset(owner, 'openai', 'QuietPreset', { temperature: 0.5 }, { syncGate: false });
+        expect(dirtyEvents.length).toBe(dirtyBefore + 1);
+
+        expect((await context.presets.listPresets(owner, 'openai')).names).toEqual(
+            expect.arrayContaining(['StudioPreset', 'QuietPreset']),
+        );
+        expect((await context.presets.getPreset(owner, 'openai', 'StudioPreset')).temperature).toBe(0.6);
+        expect((await context.presets.getPresetEnvelope(owner, 'openai', 'StudioPreset')).hasExtensions).toBe(true);
+        expect(await context.presets.getPresetExtension(owner, 'openai', 'StudioPreset', 'sample')).toEqual({ enabled: true });
+
+        await context.presets.patchPreset(owner, 'openai', 'StudioPreset', [{ op: 'replace', path: '/temperature', value: 0.8 }]);
+        expect((await context.presets.getPreset(owner, 'openai', 'StudioPreset')).temperature).toBe(0.8);
+        expect(dirtyEvents.length).toBe(dirtyBefore + 2);
+
+        await context.presets.setPresetState(owner, 'openai', 'StudioPreset', 'ns-a', { count: 1 });
+        expect(await context.presets.getPresetState(owner, 'openai', 'StudioPreset', 'ns-a')).toEqual({ count: 1 });
+        await context.presets.patchPresetState(owner, 'openai', 'StudioPreset', 'ns-a', [{ op: 'replace', path: '/count', value: 2 }]);
+        expect(await context.presets.getPresetState(owner, 'openai', 'StudioPreset', 'ns-a')).toEqual({ count: 2 });
+        expect(await context.presets.listPresetStateNamespaces(owner, 'openai', 'StudioPreset')).toEqual(['ns-a']);
+        await context.presets.renamePresetStates(owner, 'openai', 'StudioPreset', 'StudioRenamed');
+        expect(await context.presets.getPresetState(owner, 'openai', 'StudioRenamed', 'ns-a')).toEqual({ count: 2 });
+        await context.presets.deletePresetState(owner, 'openai', 'StudioRenamed', 'ns-a');
+        await context.presets.setPresetState(owner, 'openai', 'StudioRenamed', 'ns-b', { count: 3 });
+        expect((await context.presets.deleteAllPresetStates(owner, 'openai', 'StudioRenamed')).deleted).toBe(1);
+
+        await context.presets.renamePreset(owner, {
+            apiId: 'openai',
+            oldName: 'StudioPreset',
+            newName: 'StudioFinal',
+        });
+        expect((await context.presets.getPreset(owner, 'openai', 'StudioFinal')).temperature).toBe(0.8);
+
+        // Skill scope cascade on deletePreset
+        const skillRepo = context.skills.forOwner(owner);
+        await skillRepo.install({
+            scope: { kind: 'preset', name: 'StudioFinal' },
+            payload: makeSkillPayload('preset-skill'),
+        });
+        const deletedPreset = await context.presets.deletePreset(owner, 'openai', 'StudioFinal');
+        expect(deletedPreset).toMatchObject({ ok: true, name: 'StudioFinal', deletedSkills: true });
+        expect(await skillRepo.list({ scope: { kind: 'preset', name: 'StudioFinal' } })).toEqual([]);
+
+        // Default preset lookup & in-place restore preserving state
+        const defaultInfo = await context.presets.getDefaultPreset(owner, 'instruct', 'Alpaca');
+        expect(defaultInfo.isDefault).toBe(true);
+        await context.presets.savePreset(owner, 'instruct', 'Alpaca', { ...defaultInfo.preset, input_sequence: 'MODIFIED' });
+        await context.presets.setPresetState(owner, 'instruct', 'Alpaca', 'keep-ns', { preserved: true });
+        const restoredDefault = await context.presets.restoreDefaultPreset(owner, { apiId: 'instruct', name: 'Alpaca' });
+        expect(restoredDefault.ok).toBe(true);
+        expect((await context.presets.getPreset(owner, 'instruct', 'Alpaca')).input_sequence).toBe(defaultInfo.preset.input_sequence);
+        expect(await context.presets.getPresetState(owner, 'instruct', 'Alpaca', 'keep-ns')).toEqual({ preserved: true });
+
+        const batchDeleted = await context.presets.deletePresetsBatch(owner, {
+            apiId: 'openai',
+            names: ['QuietPreset'],
+            undoable: true,
+        });
+        expect(typeof batchDeleted.undoToken).toBe('string');
+        await context.trash.restoreTrashEntry(owner, batchDeleted.undoToken);
+        expect((await context.presets.getPreset(owner, 'openai', 'QuietPreset')).temperature).toBe(0.5);
+
+        const { StorageReadOnlyError } = context.storage.errors;
+        setReadOnly(true);
+        await expect(context.presets.savePreset(owner, 'openai', 'RoPreset', { temp: 1 })).rejects.toBeInstanceOf(StorageReadOnlyError);
+    });
+
+    test('themes exposes 1:1 service API and errors with built-in protection, batch undo, and syncGate', async () => {
+        for (const fnName of EXPECTED_THEME_METHODS) {
+            expect(typeof context.themes[fnName]).toBe('function');
+        }
+        expect(Object.keys(context.themes).filter(k => k !== 'errors').sort()).toEqual(Object.keys(themeService).sort());
+        expect(Object.keys(context.themes.errors).sort()).toEqual(Object.keys(themeErrors).sort());
+        expect(Object.keys(context.themes.errors).sort()).toEqual([...EXPECTED_THEME_ERRORS].sort());
+
+        const { ThemeDomainError, ThemeReadOnlyError } = context.themes.errors;
+        expect(new ThemeReadOnlyError()).toBeInstanceOf(ThemeDomainError);
+
+        const dir = await context.themes.getThemeDirectory(owner);
+        expect(Array.isArray(dir.builtin)).toBe(true);
+        expect(dir.builtin.length).toBeGreaterThan(0);
+        const builtinName = dir.builtin[0];
+        await expect(context.themes.saveTheme(owner, { name: builtinName })).rejects.toBeInstanceOf(ThemeReadOnlyError);
+
+        const dirtyBefore = dirtyEvents.length;
+        await context.themes.saveTheme(owner, { name: 'Velvet Dusk', main_text_color: '#eee' });
+        expect(dirtyEvents.length).toBe(dirtyBefore + 1);
+
+        await context.themes.saveTheme(owner, { name: 'Quiet Dusk', main_text_color: '#ccc' }, { syncGate: false });
+        expect(dirtyEvents.length).toBe(dirtyBefore + 1);
+
+        expect((await context.themes.listThemes(owner)).user).toEqual(expect.arrayContaining(['Velvet Dusk', 'Quiet Dusk']));
+        expect((await context.themes.getTheme(owner, 'Velvet Dusk')).main_text_color).toBe('#eee');
+        expect((await context.themes.getTheme(owner, builtinName, { source: 'builtin' })).name).toBe(builtinName);
+        const assembled = await context.themes.loadThemesForSettings(owner, { includeContents: false, selectedThemeName: 'Velvet Dusk' });
+        expect(assembled.theme_directory.user).toEqual(expect.arrayContaining(['Velvet Dusk', 'Quiet Dusk']));
+
+        const patched = await context.themes.patchTheme(owner, 'Velvet Dusk', { main_text_color: '#fff' });
+        expect(patched.theme.main_text_color).toBe('#fff');
+        expect(dirtyEvents.length).toBe(dirtyBefore + 2);
+
+        await context.settings.saveSettings(owner, { power_user: { theme_overrides: { 'Velvet Dusk': { blur: 4 } } } });
+        const batchDeleted = await context.themes.deleteThemesBatch(owner, { names: ['Velvet Dusk'], undoable: true });
+        expect(typeof batchDeleted.undoToken).toBe('string');
+        expect((await context.settings.getSettings(owner)).power_user.theme_overrides['Velvet Dusk']).toBeUndefined();
+        await context.trash.restoreTrashEntry(owner, batchDeleted.undoToken);
+        expect((await context.themes.getTheme(owner, 'Velvet Dusk')).main_text_color).toBe('#fff');
+
+        await context.themes.deleteTheme(owner, 'Velvet Dusk');
+        await context.themes.deleteTheme(owner, 'Quiet Dusk');
+
+        const { StorageReadOnlyError } = context.storage.errors;
+        setReadOnly(true);
+        await expect(context.themes.saveTheme(owner, { name: 'RoTheme' })).rejects.toBeInstanceOf(StorageReadOnlyError);
+    });
+
+    test('settings exposes curated domain API and errors with auto-seed, snapshots, reset, syncGate, and read-only guard', async () => {
+        for (const fnName of EXPECTED_SETTINGS_METHODS) {
+            expect(typeof context.settings[fnName]).toBe('function');
+        }
+        expect(Object.keys(context.settings).filter(k => k !== 'errors').sort()).toEqual([...EXPECTED_SETTINGS_METHODS].sort());
+        for (const excluded of EXCLUDED_SETTINGS_EXPORTS) {
+            expect(excluded in context.settings).toBe(false);
+        }
+        expect(Object.keys(context.settings.errors).sort()).toEqual(Object.keys(settingsErrors).sort());
+        expect(Object.keys(context.settings.errors).sort()).toEqual([...EXPECTED_SETTINGS_ERRORS].sort());
+
+        const { SettingsDomainError, SettingsNotFoundError } = context.settings.errors;
+        expect(new SettingsNotFoundError('missing')).toBeInstanceOf(SettingsDomainError);
+
+        // Fresh user patch auto-seeds under syncGate
+        const dirtyBefore = dirtyEvents.length;
+        await context.settings.patchSettings(owner, [{ op: 'add', path: '/theme', value: 'Dawn' }]);
+        expect(dirtyEvents.length).toBe(dirtyBefore + 1);
+        expect((await context.settings.getSettings(owner)).theme).toBe('Dawn');
+
+        await context.settings.saveSettings(owner, { theme: 'Noon', power_user: {} }, { syncGate: false });
+        expect(dirtyEvents.length).toBe(dirtyBefore + 1);
+        expect((await context.settings.loadOrInitializeSettings(owner)).theme).toBe('Noon');
+
+        const built = await context.settings.buildSettingsResponse(owner, { includePresetContents: false, includeThemeContents: false });
+        expect(JSON.parse(built.settings).theme).toBe('Noon');
+
+        await context.settings.makeSettingsSnapshot(owner);
+        expect(dirtyEvents.length).toBe(dirtyBefore + 2);
+        const snapshots = await context.settings.listSettingsSnapshots(owner);
+        expect(snapshots).toHaveLength(1);
+        expect(JSON.parse(await context.settings.loadSettingsSnapshot(owner, snapshots[0].name)).theme).toBe('Noon');
+
+        await context.settings.saveSettings(owner, { theme: 'Dusk' });
+        expect(dirtyEvents.length).toBe(dirtyBefore + 3);
+        await context.settings.restoreSettingsSnapshot(owner, snapshots[0].name);
+        expect((await context.settings.getSettings(owner)).theme).toBe('Noon');
+        expect(dirtyEvents.length).toBe(dirtyBefore + 4);
+
+        await context.settings.resetSettings(owner);
+        expect((await context.settings.getSettings(owner)).theme).not.toBe('Noon');
+        expect(dirtyEvents.length).toBe(dirtyBefore + 5);
+
+        const { StorageReadOnlyError } = context.storage.errors;
+        setReadOnly(true);
+        await expect(context.settings.saveSettings(owner, { theme: 'RO' })).rejects.toBeInstanceOf(StorageReadOnlyError);
+    });
+
+    test('groups exposes 1:1 service API and errors with atomic chat registration, import, undo, and read-only guard', async () => {
+        for (const fnName of EXPECTED_GROUP_METHODS) {
+            expect(typeof context.groups[fnName]).toBe('function');
+        }
+        expect(Object.keys(context.groups).filter(k => k !== 'errors').sort()).toEqual(Object.keys(groupService).sort());
+        expect(Object.keys(context.groups.errors).sort()).toEqual(Object.keys(groupErrors).sort());
+        expect(Object.keys(context.groups.errors).sort()).toEqual([...EXPECTED_GROUP_ERRORS].sort());
+
+        const { GroupDomainError, GroupNotFoundError } = context.groups.errors;
+        expect(new GroupNotFoundError('missing')).toBeInstanceOf(GroupDomainError);
+
+        const dirtyBefore = dirtyEvents.length;
+        const created = await context.groups.createGroup(owner, { name: 'Council', members: [] });
+        expect(typeof created.id).toBe('string');
+        expect(dirtyEvents.length).toBe(dirtyBefore + 1);
+
+        await context.groups.editGroup(owner, { ...created, name: 'High Council' }, { syncGate: false });
+        expect(dirtyEvents.length).toBe(dirtyBefore + 1);
+        expect((await context.groups.getGroup(owner, created.id)).name).toBe('High Council');
+        expect(await context.groups.listGroups(owner)).toHaveLength(1);
+        expect(await context.groups.getGroupsSnapshot(owner)).toHaveLength(1);
+
+        const savedChat = await context.groups.saveGroupChatAndRegister(owner, {
+            id: 'grp-chat-registered',
+            registerGroupId: created.id,
+            chatData: [
+                { user_name: 'User', character_name: 'Group', chat_metadata: {} },
+                { name: 'Guide', is_user: false, is_system: false, send_date: '2026-12-19T00:00:00.000Z', mes: 'Welcome.' },
+            ],
+        });
+        expect(savedChat.ok).toBe(true);
+        expect(savedChat.group.chats).toContain('grp-chat-registered');
+        expect(dirtyEvents.length).toBe(dirtyBefore + 2);
+
+        const imported = await context.groups.importGroupChat(owner, {
+            groupId: created.id,
+            rawData: [
+                JSON.stringify({ user_name: 'User', character_name: 'Group', chat_metadata: {} }),
+                JSON.stringify({ name: 'Guide', is_user: false, is_system: false, send_date: '2026-12-19T00:01:00.000Z', mes: 'Imported.' }),
+            ].join('\n'),
+        });
+        expect(imported.group.chats).toContain(imported.chatName);
+        expect((await context.groups.listGroupChats(owner, { groupId: created.id })).map(s => s.file_name)).toEqual(
+            expect.arrayContaining(['grp-chat-registered.jsonl', `${imported.chatName}.jsonl`]),
+        );
+
+        await context.characters.createCharacter(owner, { body: { ch_name: 'Echo', description: 'Voice' } });
+        await context.chats.saveChat(owner, { charDir: 'Echo', name: 'solo-to-group' }, {
+            chatData: [
+                { user_name: 'User', character_name: 'Echo', chat_metadata: {} },
+                { name: 'Echo', is_user: false, is_system: false, send_date: '2026-12-19T00:02:00.000Z', mes: 'Hello.' },
+            ],
+        });
+        const converted = await context.groups.convertSoloChatToGroup(owner, {
+            avatarUrl: 'Echo.png',
+            chatFile: 'solo-to-group',
+            groupName: 'Echo Circle',
+        });
+        expect(converted.ok).toBe(true);
+
+        const deletedAtomic = await context.groups.deleteGroupAtomic(owner, { groupId: converted.group.id, undoable: true });
+        expect(typeof deletedAtomic.undoToken).toBe('string');
+        expect(await context.groups.getGroup(owner, converted.group.id)).toBeNull();
+        await context.trash.restoreTrashEntry(owner, deletedAtomic.undoToken);
+        expect(await context.groups.getGroup(owner, converted.group.id)).not.toBeNull();
+
+        const deletedDirect = await context.groups.deleteGroup(owner, created.id);
+        expect(deletedDirect.ok).toBe(true);
+        expect(await context.groups.getGroup(owner, created.id)).toBeNull();
+
+        const { StorageReadOnlyError } = context.storage.errors;
+        setReadOnly(true);
+        await expect(context.groups.createGroup(owner, { name: 'RoGroup' })).rejects.toBeInstanceOf(StorageReadOnlyError);
     });
 });

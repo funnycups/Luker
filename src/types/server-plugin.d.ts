@@ -77,7 +77,8 @@ export interface PluginUserDirectories {
 }
 
 /**
- * User owner context accepted by `chats`, `characters`, `trash`, `secrets`, `skills`, and `sync`.
+ * User owner context accepted by `chats`, `characters`, `trash`, `worldInfo`, `presets`,
+ * `themes`, `settings`, `groups`, `secrets`, `skills`, and `sync`.
  */
 export interface PluginUserOwner {
     handle: string;
@@ -487,6 +488,7 @@ export interface ServerPluginChatsApi {
             previousDisplayName?: string;
             renameChatFiles?: boolean;
             activeChat?: string;
+            syncCharacterPointer?: boolean;
             syncGate?: boolean;
         },
     ): Promise<{
@@ -624,8 +626,8 @@ export interface ServerPluginChatsApi {
     ): Promise<{ fileNames: string[] }>;
     importGroupChat(
         owner: PluginUserOwner,
-        options: { rawData: string; syncGate?: boolean },
-    ): Promise<{ chatName: string }>;
+        options: { rawData: string; groupId?: string | null; syncGate?: boolean },
+    ): Promise<{ chatName: string; group?: Record<string, unknown> }>;
     patchChatState(
         owner: PluginUserOwner,
         target: PluginChatTarget,
@@ -1102,6 +1104,11 @@ export type StorageReadResult<T = Record<string, unknown>> =
     | { exists: true; valid: false; detail: string }
     | { exists: true; valid: true; value: T; cacheEntry?: unknown };
 
+export type WorldInfoReadResult<T = WorldInfoDocument> =
+    | { exists: false }
+    | { exists: true; valid: false; canonical?: string; detail?: string }
+    | { exists: true; valid: true; canonical?: string; value: T; cacheEntry?: unknown };
+
 export interface WorldInfoDocument {
     entries: Record<string, Record<string, unknown>>;
     name?: string;
@@ -1120,6 +1127,7 @@ export interface WorldInfoListItem {
  */
 export interface ServerPluginWorldInfoApi {
     get(ownerOrHandle: PluginOwnerOrHandle, name: string): Promise<WorldInfoDocument | null>;
+    read(ownerOrHandle: PluginOwnerOrHandle, name: string): Promise<WorldInfoReadResult>;
     getVersion(ownerOrHandle: PluginOwnerOrHandle, name: string): Promise<string | null>;
     exists(ownerOrHandle: PluginOwnerOrHandle, name: string): Promise<boolean>;
     captureIdentity(ownerOrHandle: PluginOwnerOrHandle): Promise<(name: string) => Promise<string | null>>;
@@ -1812,6 +1820,777 @@ export interface ServerPluginTrashApi {
     readonly errors: ServerPluginTrashErrors;
 }
 
+export declare class WorldInfoDomainError extends Error {
+    code: string | undefined;
+    status: number | undefined;
+    details: unknown;
+    constructor(
+        name: string,
+        message: string | undefined,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class WorldInfoValidationError extends WorldInfoDomainError {
+    constructor(
+        message: string,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class WorldInfoNotFoundError extends WorldInfoDomainError {
+    constructor(
+        message?: string,
+        options?: { code?: string; details?: unknown },
+    );
+}
+
+export declare class WorldInfoConflictError extends WorldInfoDomainError {
+    constructor(
+        message?: string,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class WorldInfoBoundError extends WorldInfoConflictError {
+    constructor(
+        message?: string,
+        options?: { code?: string; details?: unknown },
+    );
+}
+
+/**
+ * Error constructors exposed at `context.worldInfo.errors`.
+ */
+export interface ServerPluginWorldInfoErrors {
+    readonly WorldInfoDomainError: typeof WorldInfoDomainError;
+    readonly WorldInfoValidationError: typeof WorldInfoValidationError;
+    readonly WorldInfoNotFoundError: typeof WorldInfoNotFoundError;
+    readonly WorldInfoConflictError: typeof WorldInfoConflictError;
+    readonly WorldInfoBoundError: typeof WorldInfoBoundError;
+}
+
+export interface WorldInfoDirectoryItem {
+    file_id: string;
+    name: string;
+    extensions: Record<string, unknown>;
+}
+
+export interface WorldInfoServiceEnvelope {
+    exists: boolean;
+    valid: boolean;
+    canonical: string | null;
+    value: WorldInfoDocument | null;
+    cacheEntry: unknown;
+    detail?: string;
+}
+
+export interface WorldInfoActiveChatRef {
+    isGroup?: boolean;
+    is_group?: boolean;
+    chatFile?: string;
+    chat_file?: string;
+    fileName?: string;
+    file_name?: string;
+    groupId?: string;
+    group_id?: string;
+    charDir?: string;
+    char_dir?: string;
+    avatarUrl?: string;
+    avatar_url?: string;
+}
+
+/**
+ * Domain service API for World Info books (`context.worldInfo`).
+ */
+export interface ServerPluginWorldInfoServiceApi {
+    normalizeWorldInfoFile(file: unknown): { file: unknown; changed: boolean };
+    sanitizeImportedWorldInfoFilename(originalName: string): string;
+    findMatchingWorldInfoFilename(filenames: string[], worldInfoName: string): string;
+    listWorldInfo(
+        owner: PluginUserOwner,
+        options: { includeMetadata: true },
+    ): Promise<WorldInfoDirectoryItem[]>;
+    listWorldInfo(
+        owner: PluginUserOwner,
+        options?: { includeMetadata?: false },
+    ): Promise<string[]>;
+    listWorldInfo(
+        owner: PluginUserOwner,
+        options?: { includeMetadata?: boolean },
+    ): Promise<string[] | WorldInfoDirectoryItem[]>;
+    listWorldInfoWithMetadata(owner: PluginUserOwner): Promise<{
+        names: string[];
+        items: WorldInfoDirectoryItem[];
+    }>;
+    getWorldInfoListWithMetadata(owner: PluginUserOwner): Promise<{
+        names: string[];
+        items: WorldInfoDirectoryItem[];
+    }>;
+    getWorldInfo(
+        owner: PluginUserOwner,
+        name: string,
+        options: { allowDummy?: boolean; syncGate?: boolean; includeEnvelope: true },
+    ): Promise<WorldInfoServiceEnvelope>;
+    getWorldInfo(
+        owner: PluginUserOwner,
+        name: string,
+        options?: { allowDummy?: boolean; syncGate?: boolean; includeEnvelope?: false },
+    ): Promise<WorldInfoDocument | null>;
+    getWorldInfo(
+        owner: PluginUserOwner,
+        name: string,
+        options?: { allowDummy?: boolean; syncGate?: boolean; includeEnvelope?: boolean },
+    ): Promise<WorldInfoDocument | WorldInfoServiceEnvelope | null>;
+    getWorldInfoBatch(
+        owner: PluginUserOwner,
+        names: string[],
+        options?: { allowDummy?: boolean; syncGate?: boolean },
+    ): Promise<Record<string, WorldInfoDocument | null>>;
+    saveWorldInfo(
+        owner: PluginUserOwner,
+        name: string,
+        data: WorldInfoDocument,
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true; name: string; version: string }>;
+    patchWorldInfo(
+        owner: PluginUserOwner,
+        name: string,
+        operations: JsonPatchOperation[] | JsonPatchOperation,
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true; applied: number; name: string; doc: WorldInfoDocument }>;
+    importWorldInfo(
+        owner: PluginUserOwner,
+        params: {
+            originalName: string;
+            rawContent?: string;
+            convertedData?: string;
+            syncGate?: boolean;
+        },
+    ): Promise<{ name: string; version: string }>;
+    renameWorldInfo(
+        owner: PluginUserOwner,
+        params: {
+            oldName: string;
+            newName: string;
+            updateBoundCharacters?: boolean;
+            activeChat?: WorldInfoActiveChatRef | null;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        oldName: string;
+        newName: string;
+        updatedAvatars: string[];
+        updatedActiveChat: boolean;
+        settingsDelta: { operations: JsonPatchOperation[] };
+    }>;
+    deleteWorldInfo(
+        owner: PluginUserOwner,
+        name: string,
+        options?: { expectedVersion?: string; onlyIfUnbound?: boolean; syncGate?: boolean },
+    ): Promise<{ ok: true; deleted: true; name: string }>;
+    deleteWorldInfoBatch(
+        owner: PluginUserOwner,
+        params: {
+            names: string[];
+            onlyIfUnbound?: boolean;
+            undoable?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        undoToken: string | null;
+        expiresAt: number | null;
+        deleted: string[];
+        failed: Array<{ name: string; code: string; error: string }>;
+        settingsDelta: { operations: JsonPatchOperation[] };
+    }>;
+    readonly errors: ServerPluginWorldInfoErrors;
+}
+
+export declare class PresetDomainError extends Error {
+    code: string | undefined;
+    status: number | undefined;
+    details: unknown;
+    constructor(
+        name: string,
+        message: string | undefined,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class PresetValidationError extends PresetDomainError {
+    constructor(
+        message: string,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class PresetNotFoundError extends PresetDomainError {
+    constructor(
+        message?: string,
+        options?: { code?: string; details?: unknown },
+    );
+}
+
+export declare class PresetConflictError extends PresetDomainError {
+    constructor(
+        message?: string,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+/**
+ * Error constructors exposed at `context.presets.errors`.
+ */
+export interface ServerPluginPresetsErrors {
+    readonly PresetDomainError: typeof PresetDomainError;
+    readonly PresetValidationError: typeof PresetValidationError;
+    readonly PresetNotFoundError: typeof PresetNotFoundError;
+    readonly PresetConflictError: typeof PresetConflictError;
+}
+
+export interface PresetServiceEnvelope<T = unknown> {
+    exists: boolean;
+    valid: boolean;
+    resource: string;
+    value: T | null;
+    cacheEntry: unknown;
+    detail?: string;
+}
+
+export interface PresetEnvelopePayload {
+    core: Record<string, unknown>;
+    extensionKeys: Array<{ key: string; etag: string }>;
+    hasExtensions: boolean;
+}
+
+/**
+ * Domain service API for presets, default templates, and preset states (`context.presets`).
+ */
+export interface ServerPluginPresetsServiceApi {
+    listPresets(owner: PluginUserOwner, apiId: PresetApiId): Promise<{ names: string[] }>;
+    getPreset(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        options: { includeEnvelope: true },
+    ): Promise<PresetServiceEnvelope<Record<string, unknown>>>;
+    getPreset(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        options?: { includeEnvelope?: false },
+    ): Promise<Record<string, unknown>>;
+    getPreset(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        options?: { includeEnvelope?: boolean },
+    ): Promise<Record<string, unknown> | PresetServiceEnvelope<Record<string, unknown>>>;
+    getPresetEnvelope(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        options: { includeEnvelope: true },
+    ): Promise<PresetServiceEnvelope<PresetEnvelopePayload>>;
+    getPresetEnvelope(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        options?: { includeEnvelope?: false },
+    ): Promise<PresetEnvelopePayload>;
+    getPresetEnvelope(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        options?: { includeEnvelope?: boolean },
+    ): Promise<PresetEnvelopePayload | PresetServiceEnvelope<PresetEnvelopePayload>>;
+    getPresetExtension(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        key: string,
+        options: { includeEnvelope: true },
+    ): Promise<PresetServiceEnvelope<unknown>>;
+    getPresetExtension(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        key: string,
+        options?: { includeEnvelope?: false },
+    ): Promise<unknown>;
+    getPresetExtension(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        key: string,
+        options?: { includeEnvelope?: boolean },
+    ): Promise<unknown>;
+    savePreset(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        preset: Record<string, unknown>,
+        options?: { syncGate?: boolean },
+    ): Promise<{ name: string }>;
+    patchPreset(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        operations: JsonPatchOperation[] | JsonPatchOperation,
+        options?: { syncGate?: boolean },
+    ): Promise<{ result: 'ok'; applied: number; name: string }>;
+    renamePreset(
+        owner: PluginUserOwner,
+        params: {
+            apiId: PresetApiId;
+            oldName: string;
+            newName: string;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        apiId: PresetApiId;
+        oldName: string;
+        newName: string;
+        renamedStates: number;
+        movedSkills: boolean;
+        settingsDelta: { operations: JsonPatchOperation[] };
+    }>;
+    deletePreset(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true; apiId: PresetApiId; name: string; deletedSkills: boolean }>;
+    deletePresetsBatch(
+        owner: PluginUserOwner,
+        params: {
+            apiId: PresetApiId;
+            names: string[];
+            undoable?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        apiId: PresetApiId;
+        undoToken: string | null;
+        expiresAt: number | null;
+        deleted: string[];
+        failed: Array<{ name: string; code: string; error: string }>;
+        settingsDelta: { operations: JsonPatchOperation[] };
+    }>;
+    getDefaultPreset(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+    ): Promise<{ isDefault: boolean; preset: Record<string, unknown> }>;
+    restoreDefaultPreset(
+        owner: PluginUserOwner,
+        params: { apiId: PresetApiId; name: string; syncGate?: boolean },
+    ): Promise<{ ok: true; apiId: PresetApiId; name: string; preset: Record<string, unknown> }>;
+    getPresetState(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        namespace: string,
+    ): Promise<Record<string, unknown> | null>;
+    setPresetState(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        namespace: string,
+        doc: Record<string, unknown>,
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true }>;
+    patchPresetState(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        namespace: string,
+        operations: JsonPatchOperation[] | JsonPatchOperation,
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true; applied: number; created: boolean }>;
+    deletePresetState(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        namespace: string,
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true; deleted: boolean }>;
+    deleteAllPresetStates(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true; deleted: number }>;
+    renamePresetStates(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        oldName: string,
+        newName: string,
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true; renamed: number }>;
+    listPresetStateNamespaces(
+        owner: PluginUserOwner,
+        apiId: PresetApiId,
+        name: string,
+    ): Promise<string[]>;
+    readonly errors: ServerPluginPresetsErrors;
+}
+
+export declare class ThemeDomainError extends Error {
+    code: string | undefined;
+    status: number | undefined;
+    details: unknown;
+    constructor(
+        name: string,
+        message: string | undefined,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class ThemeValidationError extends ThemeDomainError {
+    constructor(
+        message: string,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class ThemeNotFoundError extends ThemeDomainError {
+    constructor(
+        message?: string,
+        options?: { code?: string; details?: unknown },
+    );
+}
+
+export declare class ThemeReadOnlyError extends ThemeDomainError {
+    constructor(
+        message?: string,
+        options?: { code?: string; details?: unknown },
+    );
+}
+
+/**
+ * Error constructors exposed at `context.themes.errors`.
+ */
+export interface ServerPluginThemesErrors {
+    readonly ThemeDomainError: typeof ThemeDomainError;
+    readonly ThemeValidationError: typeof ThemeValidationError;
+    readonly ThemeNotFoundError: typeof ThemeNotFoundError;
+    readonly ThemeReadOnlyError: typeof ThemeReadOnlyError;
+}
+
+export interface ThemeDirectoryListing {
+    names: string[];
+    builtin: string[];
+    user: string[];
+}
+
+export interface ThemeServiceEnvelope {
+    exists: boolean;
+    valid: boolean;
+    source: 'builtin' | 'user' | null;
+    resource: string;
+    value: Record<string, unknown> | null;
+    cacheEntry: unknown;
+    detail?: string;
+}
+
+/**
+ * Domain service API for built-in and user themes (`context.themes`).
+ */
+export interface ServerPluginThemesServiceApi {
+    getThemeDirectory(owner: PluginUserOwner): Promise<ThemeDirectoryListing>;
+    listThemes(owner: PluginUserOwner): Promise<ThemeDirectoryListing>;
+    getTheme(
+        owner: PluginUserOwner,
+        name: string,
+        options: { source?: '' | 'builtin' | 'user'; includeEnvelope: true },
+    ): Promise<ThemeServiceEnvelope>;
+    getTheme(
+        owner: PluginUserOwner,
+        name: string,
+        options?: { source?: '' | 'builtin' | 'user'; includeEnvelope?: false },
+    ): Promise<Record<string, unknown>>;
+    getTheme(
+        owner: PluginUserOwner,
+        name: string,
+        options?: { source?: '' | 'builtin' | 'user'; includeEnvelope?: boolean },
+    ): Promise<Record<string, unknown> | ThemeServiceEnvelope>;
+    loadThemesForSettings(
+        owner: PluginUserOwner,
+        options?: {
+            includeContents?: boolean;
+            selectedThemeName?: string;
+            selectedThemeSource?: 'builtin' | 'user';
+        },
+    ): Promise<{
+        themes: Array<Record<string, unknown>>;
+        theme_directory: ThemeDirectoryListing;
+    }>;
+    saveTheme(
+        owner: PluginUserOwner,
+        doc: Record<string, unknown> & { name: string },
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true; name: string; theme: Record<string, unknown> }>;
+    patchTheme(
+        owner: PluginUserOwner,
+        name: string,
+        patch: Record<string, unknown>,
+        options?: { source?: 'builtin' | 'user'; syncGate?: boolean },
+    ): Promise<{ ok: true; theme: Record<string, unknown> }>;
+    deleteTheme(
+        owner: PluginUserOwner,
+        name: string,
+        options?: { source?: 'builtin' | 'user'; syncGate?: boolean },
+    ): Promise<{ ok: true; name: string }>;
+    deleteThemesBatch(
+        owner: PluginUserOwner,
+        params: {
+            names: string[];
+            source?: 'builtin' | 'user';
+            undoable?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        undoToken: string | null;
+        expiresAt: number | null;
+        deleted: string[];
+        failed: Array<{ name: string; code: string; error: string }>;
+        settingsDelta: { operations: JsonPatchOperation[] };
+    }>;
+    readonly errors: ServerPluginThemesErrors;
+}
+
+export declare class SettingsDomainError extends Error {
+    code: string | undefined;
+    status: number | undefined;
+    details: unknown;
+    constructor(
+        name: string,
+        message: string | undefined,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class SettingsValidationError extends SettingsDomainError {
+    constructor(
+        message: string,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class SettingsNotFoundError extends SettingsDomainError {
+    constructor(
+        message?: string,
+        options?: { code?: string; details?: unknown },
+    );
+}
+
+/**
+ * Error constructors exposed at `context.settings.errors`.
+ */
+export interface ServerPluginSettingsErrors {
+    readonly SettingsDomainError: typeof SettingsDomainError;
+    readonly SettingsValidationError: typeof SettingsValidationError;
+    readonly SettingsNotFoundError: typeof SettingsNotFoundError;
+}
+
+export interface SettingsSnapshotSummary {
+    date: number;
+    name: string;
+    size: number;
+}
+
+export interface SettingsResponsePayload {
+    settings: string;
+    koboldai_settings: Array<string | null>;
+    koboldai_setting_names: string[];
+    world_names: string[];
+    novelai_settings: Array<string | null>;
+    novelai_setting_names: string[];
+    openai_settings: Array<string | null>;
+    openai_setting_names: string[];
+    textgenerationwebui_presets: Array<string | null>;
+    textgenerationwebui_preset_names: string[];
+    themes: Array<Record<string, unknown>>;
+    theme_directory: ThemeDirectoryListing;
+    movingUIPresets: Array<Record<string, unknown>>;
+    quickReplyPresets: Array<Record<string, unknown>>;
+    instruct: Array<Record<string, unknown>>;
+    context: Array<Record<string, unknown>>;
+    sysprompt: Array<Record<string, unknown>>;
+    reasoning: Array<Record<string, unknown>>;
+    enable_extensions: boolean;
+    enable_extensions_auto_update: boolean;
+    enable_accounts: boolean;
+    request_compression: {
+        enabled: boolean;
+        minPayloadSize: number;
+        maxPayloadSize: number;
+        timeout: number;
+    };
+}
+
+/**
+ * Curated domain service API for user settings and snapshots (`context.settings`).
+ */
+export interface ServerPluginSettingsServiceApi {
+    getSettings(owner: PluginUserOwner): Promise<Record<string, unknown> | null>;
+    loadOrInitializeSettings(
+        owner: PluginUserOwner,
+        options?: { syncGate?: boolean },
+    ): Promise<Record<string, unknown>>;
+    saveSettings(
+        owner: PluginUserOwner,
+        doc: Record<string, unknown>,
+        options?: { syncGate?: boolean },
+    ): Promise<{ result: 'ok' }>;
+    patchSettings(
+        owner: PluginUserOwner,
+        operations: JsonPatchOperation[] | JsonPatchOperation,
+        options?: { syncGate?: boolean },
+    ): Promise<{ result: 'ok'; applied: number }>;
+    resetSettings(
+        owner: PluginUserOwner,
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true }>;
+    buildSettingsResponse(
+        owner: PluginUserOwner,
+        options?: {
+            includePresetContents?: boolean;
+            includeQuickReplyPresets?: boolean;
+            includeThemeContents?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<SettingsResponsePayload>;
+    listSettingsSnapshots(owner: PluginUserOwner): Promise<SettingsSnapshotSummary[]>;
+    makeSettingsSnapshot(
+        owner: PluginUserOwner,
+        options?: { syncGate?: boolean },
+    ): Promise<void>;
+    loadSettingsSnapshot(owner: PluginUserOwner, name: string): Promise<string>;
+    restoreSettingsSnapshot(
+        owner: PluginUserOwner,
+        name: string,
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true }>;
+    readonly errors: ServerPluginSettingsErrors;
+}
+
+export declare class GroupDomainError extends Error {
+    code: string | undefined;
+    status: number | undefined;
+    details: unknown;
+    constructor(
+        name: string,
+        message: string | undefined,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class GroupValidationError extends GroupDomainError {
+    constructor(
+        message: string,
+        options?: { code?: string; status?: number; details?: unknown },
+    );
+}
+
+export declare class GroupNotFoundError extends GroupDomainError {
+    constructor(
+        message?: string,
+        options?: { code?: string; details?: unknown },
+    );
+}
+
+/**
+ * Error constructors exposed at `context.groups.errors`.
+ */
+export interface ServerPluginGroupsErrors {
+    readonly GroupDomainError: typeof GroupDomainError;
+    readonly GroupValidationError: typeof GroupValidationError;
+    readonly GroupNotFoundError: typeof GroupNotFoundError;
+}
+
+/**
+ * Domain service API for groups and group chat registration (`context.groups`).
+ */
+export interface ServerPluginGroupsServiceApi {
+    listGroups(owner: PluginUserOwner): Promise<Array<Record<string, unknown>>>;
+    getGroupsSnapshot(owner: PluginUserOwner): Promise<Array<Record<string, unknown>>>;
+    getGroup(owner: PluginUserOwner, id: string): Promise<Record<string, unknown> | null>;
+    createGroup(
+        owner: PluginUserOwner,
+        data: Record<string, unknown>,
+        options?: { syncGate?: boolean },
+    ): Promise<Record<string, unknown>>;
+    editGroup(
+        owner: PluginUserOwner,
+        data: Record<string, unknown> & { id: string },
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true }>;
+    deleteGroup(
+        owner: PluginUserOwner,
+        id: string,
+        options?: { syncGate?: boolean },
+    ): Promise<{ ok: true; deleted: boolean; chatsDeleted: number }>;
+    saveGroupChatAndRegister(
+        owner: PluginUserOwner,
+        params: {
+            id: string;
+            chatData: Array<Record<string, unknown>>;
+            registerGroupId: string;
+            force?: boolean;
+            checkIntegrity?: boolean;
+            allowHeaderless?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{ ok: true; integrity: string; group: Record<string, unknown> }>;
+    convertSoloChatToGroup(
+        owner: PluginUserOwner,
+        options: {
+            avatarUrl: string;
+            chatFile: string;
+            groupName?: string;
+            members?: string[];
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        group: Record<string, unknown>;
+        chatId: string;
+        settingsDelta: { operations: JsonPatchOperation[] };
+    }>;
+    deleteGroupAtomic(
+        owner: PluginUserOwner,
+        options: {
+            groupId: string;
+            undoable?: boolean;
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        undoToken: string | null;
+        expiresAt: number | null;
+        deletedGroupId: string;
+        deletedChats: string[];
+        settingsDelta: { operations: JsonPatchOperation[] };
+    }>;
+    importGroupChat(
+        owner: PluginUserOwner,
+        options: { rawData: string; groupId?: string | null; syncGate?: boolean },
+    ): Promise<{ chatName: string; group?: Record<string, unknown> }>;
+    listGroupChats(
+        owner: PluginUserOwner,
+        options: { groupId: string },
+    ): Promise<ChatSummaryInfo[]>;
+    readonly errors: ServerPluginGroupsErrors;
+}
+
 /**
  * Frozen host context passed as the second argument to `init(router, context)`.
  */
@@ -1825,6 +2604,11 @@ export interface ServerPluginContext {
     readonly chats: ServerPluginChatsApi;
     readonly characters: ServerPluginCharactersApi;
     readonly trash: ServerPluginTrashApi;
+    readonly worldInfo: ServerPluginWorldInfoServiceApi;
+    readonly presets: ServerPluginPresetsServiceApi;
+    readonly themes: ServerPluginThemesServiceApi;
+    readonly settings: ServerPluginSettingsServiceApi;
+    readonly groups: ServerPluginGroupsServiceApi;
     readonly storage: ServerPluginStorageApi;
     readonly secrets: ServerPluginSecretsApi;
     readonly skills: ServerPluginSkillsApi;

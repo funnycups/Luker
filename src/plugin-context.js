@@ -77,10 +77,67 @@ import {
     splitChat,
     updateMetadata,
 } from './chats/service.js';
+import {
+    GroupDomainError,
+    GroupNotFoundError,
+    GroupValidationError,
+} from './groups/errors.js';
+import {
+    createGroup,
+    deleteGroup,
+    editGroup,
+    getGroup,
+    getGroupsSnapshot,
+    listGroups,
+    saveGroupChatAndRegister,
+} from './groups/service.js';
+import {
+    PresetConflictError,
+    PresetDomainError,
+    PresetNotFoundError,
+    PresetValidationError,
+} from './presets/errors.js';
+import {
+    deleteAllPresetStates,
+    deletePreset,
+    deletePresetsBatch,
+    deletePresetState,
+    getDefaultPreset,
+    getPreset,
+    getPresetEnvelope,
+    getPresetExtension,
+    getPresetState,
+    listPresets,
+    listPresetStateNamespaces,
+    patchPreset,
+    patchPresetState,
+    renamePreset,
+    renamePresetStates,
+    restoreDefaultPreset,
+    savePreset,
+    setPresetState,
+} from './presets/service.js';
 import { SECRET_KEYS, SECRETS_FILE, SecretManager } from './secrets/manager.js';
 import { HAS_WASM, IS_MOBILE_RUNTIME } from './runtime-capabilities.js';
 import { serverDirectory } from './server-directory.js';
 import { EVENT_NAMES, serverEvents } from './server-events.js';
+import {
+    SettingsDomainError,
+    SettingsNotFoundError,
+    SettingsValidationError,
+} from './settings/errors.js';
+import {
+    buildSettingsResponse,
+    getSettings,
+    listSettingsSnapshots,
+    loadOrInitializeSettings,
+    loadSettingsSnapshot,
+    makeSettingsSnapshot,
+    patchSettings,
+    resetSettings,
+    restoreSettingsSnapshot,
+    saveSettings,
+} from './settings/service.js';
 import { invalidateSkillMemoryIndex } from './skills/index-invalidation.js';
 import { createSkillRepository } from './skills/repository.js';
 import {
@@ -110,6 +167,22 @@ import { BUCKET_TO_DIR } from './storage/repositories/named-doc-repo.js';
 import { PRESET_FOLDER_BY_API_ID } from './storage/repositories/preset-repo.js';
 import { runGatedWrite } from './sync/in-progress-gate.js';
 import {
+    ThemeDomainError,
+    ThemeNotFoundError,
+    ThemeReadOnlyError,
+    ThemeValidationError,
+} from './themes/errors.js';
+import {
+    deleteTheme,
+    deleteThemesBatch,
+    getTheme,
+    getThemeDirectory,
+    listThemes,
+    loadThemesForSettings,
+    patchTheme,
+    saveTheme,
+} from './themes/service.js';
+import {
     TrashConflictError,
     TrashError,
     TrashNotFoundError,
@@ -129,11 +202,35 @@ import {
     requireAdminMiddleware,
 } from './users.js';
 import { getConfigValue, getVersion } from './util.js';
+import {
+    WorldInfoBoundError,
+    WorldInfoConflictError,
+    WorldInfoDomainError,
+    WorldInfoNotFoundError,
+    WorldInfoValidationError,
+} from './worldinfo/errors.js';
+import {
+    deleteWorldInfo,
+    deleteWorldInfoBatch,
+    findMatchingWorldInfoFilename,
+    getWorldInfo,
+    getWorldInfoBatch,
+    getWorldInfoListWithMetadata,
+    importWorldInfo,
+    listWorldInfo,
+    listWorldInfoWithMetadata,
+    normalizeWorldInfoFile,
+    patchWorldInfo,
+    renameWorldInfo,
+    sanitizeImportedWorldInfoFilename,
+    saveWorldInfo,
+} from './worldinfo/service.js';
 
 export const SERVER_PLUGIN_API_VERSION = 1;
 
 const WORLD_INFO_READ_METHODS = [
     'get',
+    'read',
     'getVersion',
     'exists',
     'captureIdentity',
@@ -234,6 +331,40 @@ const TRASH_ERRORS = Object.freeze({
     TrashConflictError,
 });
 
+const WORLD_INFO_ERRORS = Object.freeze({
+    WorldInfoDomainError,
+    WorldInfoValidationError,
+    WorldInfoNotFoundError,
+    WorldInfoConflictError,
+    WorldInfoBoundError,
+});
+
+const PRESET_ERRORS = Object.freeze({
+    PresetDomainError,
+    PresetValidationError,
+    PresetNotFoundError,
+    PresetConflictError,
+});
+
+const THEME_ERRORS = Object.freeze({
+    ThemeDomainError,
+    ThemeValidationError,
+    ThemeNotFoundError,
+    ThemeReadOnlyError,
+});
+
+const SETTINGS_ERRORS = Object.freeze({
+    SettingsDomainError,
+    SettingsValidationError,
+    SettingsNotFoundError,
+});
+
+const GROUP_ERRORS = Object.freeze({
+    GroupDomainError,
+    GroupValidationError,
+    GroupNotFoundError,
+});
+
 const CHATS_API = Object.freeze({
     resolveChatTarget,
     getChat,
@@ -313,6 +444,87 @@ const TRASH_API = Object.freeze({
     commitTrashEntry,
     purgeUserTrash,
     errors: TRASH_ERRORS,
+});
+
+const WORLD_INFO_API = Object.freeze({
+    normalizeWorldInfoFile,
+    sanitizeImportedWorldInfoFilename,
+    findMatchingWorldInfoFilename,
+    listWorldInfo,
+    listWorldInfoWithMetadata,
+    getWorldInfoListWithMetadata,
+    getWorldInfo,
+    getWorldInfoBatch,
+    saveWorldInfo,
+    patchWorldInfo,
+    importWorldInfo,
+    renameWorldInfo,
+    deleteWorldInfo,
+    deleteWorldInfoBatch,
+    errors: WORLD_INFO_ERRORS,
+});
+
+const PRESETS_API = Object.freeze({
+    listPresets,
+    getPreset,
+    getPresetEnvelope,
+    getPresetExtension,
+    savePreset,
+    patchPreset,
+    renamePreset,
+    deletePreset,
+    deletePresetsBatch,
+    getDefaultPreset,
+    restoreDefaultPreset,
+    getPresetState,
+    setPresetState,
+    patchPresetState,
+    deletePresetState,
+    deleteAllPresetStates,
+    renamePresetStates,
+    listPresetStateNamespaces,
+    errors: PRESET_ERRORS,
+});
+
+const THEMES_API = Object.freeze({
+    getThemeDirectory,
+    listThemes,
+    getTheme,
+    loadThemesForSettings,
+    saveTheme,
+    patchTheme,
+    deleteTheme,
+    deleteThemesBatch,
+    errors: THEME_ERRORS,
+});
+
+const SETTINGS_API = Object.freeze({
+    getSettings,
+    loadOrInitializeSettings,
+    saveSettings,
+    patchSettings,
+    resetSettings,
+    buildSettingsResponse,
+    listSettingsSnapshots,
+    makeSettingsSnapshot,
+    loadSettingsSnapshot,
+    restoreSettingsSnapshot,
+    errors: SETTINGS_ERRORS,
+});
+
+const GROUPS_API = Object.freeze({
+    listGroups,
+    getGroupsSnapshot,
+    getGroup,
+    createGroup,
+    editGroup,
+    deleteGroup,
+    saveGroupChatAndRegister,
+    convertSoloChatToGroup,
+    deleteGroupAtomic,
+    importGroupChat,
+    listGroupChats,
+    errors: GROUP_ERRORS,
 });
 
 function sanitizeUserProfile(profile) {
@@ -723,6 +935,11 @@ export function createPluginContext({ host, pluginInfo, pluginDir = null, regist
         chats: CHATS_API,
         characters: CHARACTERS_API,
         trash: TRASH_API,
+        worldInfo: WORLD_INFO_API,
+        presets: PRESETS_API,
+        themes: THEMES_API,
+        settings: SETTINGS_API,
+        groups: GROUPS_API,
         storage,
         secrets,
         skills,

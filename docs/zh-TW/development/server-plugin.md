@@ -275,6 +275,11 @@ export async function init(router, context) {
 | `context.chats` | 聊天領域服務與錯誤類別，內建同步寫鎖、備份排程與最近索引更新 |
 | `context.characters` | 角色卡與狀態領域服務及錯誤類別 |
 | `context.trash` | 短期可恢復回收站與復原服務，包含 `stageTrashEntry`、`restoreTrashEntry`、`commitTrashEntry`、`purgeUserTrash` 與 `errors` |
+| `context.worldInfo` | 世界書領域服務與 `errors`，支援引用鎖、原子重新命名、批次刪除復原與設定引用清理 |
+| `context.presets` | 預設領域服務與 `errors`，支援預設範本查詢與原地恢復、狀態管理、技能作用域連動與原子重新命名或批次刪除 |
+| `context.themes` | 主題領域服務與 `errors`，支援內建主題唯讀保護、設定裝配與批次刪除復原 |
+| `context.settings` | 篩選後的設定領域服務與 `errors`，涵蓋讀取、初始化、儲存、修補、重置、回應裝配與快照管理 |
+| `context.groups` | 群組領域服務與 `errors`，支援群聊原子註冊、匯入、轉換與可復原刪除 |
 | `context.storage` | 延遲解析、帶同步寫鎖的儲存庫介面，包含 `worldInfo`、`groups`、`presets`、`settings`、`namedDocs`、`pluginState` 與 `errors` |
 | `context.secrets` | 非同步且帶同步寫鎖的使用者級金鑰介面，包含 `SECRET_KEYS` 與讀寫管理方法 |
 | `context.skills` | 按使用者回傳的技能儲存庫工廠 `forOwner(owner)` |
@@ -328,12 +333,37 @@ export async function init(router, context) {
 - `purgeUserTrash(ownerOrRoot, handle)`：清理指定使用者的所有已暫存回收站項目。
 - `errors`：暴露 `TrashError`、`TrashNotFoundError`、`TrashValidationError` 與 `TrashConflictError`。
 
+### `context.worldInfo`、`context.presets`、`context.themes`、`context.settings` 與 `context.groups`
+
+上述命名空間均暴露無 Express 相依的領域服務，首參統一接收 `PluginUserOwner` 物件 `{ handle, directories? }`。寫入操作預設啟用 `syncGate: true`，在儲存處於唯讀鎖定時報錯 `StorageReadOnlyError`，並與 HTTP 介面保持行為一致：
+
+- `context.worldInfo`：
+  - 方法：`normalizeWorldInfoFile`、`sanitizeImportedWorldInfoFilename`、`findMatchingWorldInfoFilename`、`listWorldInfo`、`listWorldInfoWithMetadata`、`getWorldInfoListWithMetadata`、`getWorldInfo`、`getWorldInfoBatch`、`saveWorldInfo`、`patchWorldInfo`、`importWorldInfo`、`renameWorldInfo`、`deleteWorldInfo`、`deleteWorldInfoBatch`。
+  - 行為：讀取時自動規範化舊版結構，僅在實際回寫修復結果時取得同步寫鎖；`renameWorldInfo` 協調角色綁定、設定引用、目前聊天中繼資料與失敗回滾，`deleteWorldInfoBatch` 校驗角色綁定、清理設定引用、暫存回收站復原記錄並在失敗時回滾；`getWorldInfoListWithMetadata` 為 `listWorldInfoWithMetadata` 的別名。
+  - `errors`：`WorldInfoDomainError`、`WorldInfoValidationError`、`WorldInfoNotFoundError`、`WorldInfoConflictError`、`WorldInfoBoundError`。
+- `context.presets`：
+  - 方法：`listPresets`、`getPreset`、`getPresetEnvelope`、`getPresetExtension`、`savePreset`、`patchPreset`、`renamePreset`、`deletePreset`、`deletePresetsBatch`、`getDefaultPreset`、`restoreDefaultPreset`、`getPresetState`、`setPresetState`、`patchPresetState`、`deletePresetState`、`deleteAllPresetStates`、`renamePresetStates`、`listPresetStateNamespaces`。
+  - 行為：`deletePreset`、`renamePreset` 與 `deletePresetsBatch` 會連動處理獨佔技能作用域並更新設定引用；`patchPresetState` 在單次儲存庫交易內完成；`restoreDefaultPreset` 原地覆蓋預設設定文件，保留預設狀態、技能作用域與分組歸屬。
+  - `errors`：`PresetDomainError`、`PresetValidationError`、`PresetNotFoundError`、`PresetConflictError`。
+- `context.themes`：
+  - 方法：`getThemeDirectory`、`listThemes`、`getTheme`、`loadThemesForSettings`、`saveTheme`、`patchTheme`、`deleteTheme`、`deleteThemesBatch`。
+  - 行為：使用 `ThemeReadOnlyError` 保護內建主題不被修改或刪除，在寫入使用者主題前剔除伺服端內部管理欄位，自動執行舊版主題遷移，並在批次刪除時清理對應的 `power_user.theme_overrides` 項目。
+  - `errors`：`ThemeDomainError`、`ThemeValidationError`、`ThemeNotFoundError`、`ThemeReadOnlyError`。
+- `context.settings`：
+  - 方法：`getSettings`、`loadOrInitializeSettings`、`saveSettings`、`patchSettings`、`resetSettings`、`buildSettingsResponse`、`listSettingsSnapshots`、`makeSettingsSnapshot`、`loadSettingsSnapshot`、`restoreSettingsSnapshot`。
+  - 行為：`loadOrInitializeSettings` 與 `patchSettings` 在同步寫鎖內為缺失設定的帳戶自動初始化文件，儲存與修補會排程防抖備份，`resetSettings` 在所有儲存引擎上統一重置為預設設定，並提供磁碟快照管理。行程生命週期與內部 HTTP 輔助函式 `initSettingsBackups`、`flushSettingsBackups`、`getSettingsBackupFilePrefix`、`getRequestCompressionConfig` 與 `loadOrInitializeSettingsReadEntry` 不暴露於外掛上下文。
+  - `errors`：`SettingsDomainError`、`SettingsValidationError`、`SettingsNotFoundError`。
+- `context.groups`：
+  - 方法：`listGroups`、`getGroupsSnapshot`、`getGroup`、`createGroup`、`editGroup`、`deleteGroup`、`saveGroupChatAndRegister`、`convertSoloChatToGroup`、`deleteGroupAtomic`、`importGroupChat`、`listGroupChats`。
+  - 行為：`deleteGroup` 在級聯刪除成員聊天後自動重新整理最近聊天索引；`saveGroupChatAndRegister` 與傳入 `groupId` 的 `importGroupChat` 在同一次同步寫鎖內完成群聊儲存與 `group.chats` 註冊，並在失敗時回滾新建立的聊天記錄。
+  - `errors`：`GroupDomainError`、`GroupValidationError`、`GroupNotFoundError`。
+
 ### `context.storage`、`context.secrets`、`context.skills` 與 `context.sync`
 
 - `context.storage`：
   - 狀態輔助方法：`isInitialized()`、`isReadOnly()`、`getMode()`。
   - 各儲存庫方法均在呼叫時延遲解析底層儲存庫，首參支援傳入 `PluginUserOwner` 物件或 `handle` 字串，所有寫入方法在存在使用者根目錄時自動經 `runGatedWrite` 保護：
-    - `worldInfo`：讀取方法 `get`、`getVersion`、`exists`、`captureIdentity`、`list`、`listNames`、`resolveName`；寫入方法 `save`、`delete`、`patch`
+    - `worldInfo`：讀取方法 `get`、`read`、`getVersion`、`exists`、`captureIdentity`、`list`、`listNames`、`resolveName`；寫入方法 `save`、`delete`、`patch`
     - `groups`：讀取方法 `get`、`list`、`listWithChatStats`；寫入方法 `save`、`delete`
     - `presets`：讀取方法 `get`、`read`、`exists`、`getState`、`list`、`listWithDocs`、`listStateNamespaces`；寫入方法 `save`、`delete`、`patch`、`setState`、`deleteState`、`deleteAllStates`、`renameStates`；常數 `PRESET_FOLDER_BY_API_ID`
     - `settings`：讀取方法 `get`、`read`、`getField`、`getFieldType`；寫入方法 `save`、`patch`

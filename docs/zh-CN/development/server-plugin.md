@@ -275,6 +275,11 @@ export async function init(router, context) {
 | `context.chats` | 聊天领域服务与错误类，内置同步写锁、备份调度与最近索引更新 |
 | `context.characters` | 角色卡与状态领域服务及错误类 |
 | `context.trash` | 短期可恢复回收站与撤销服务，包含 `stageTrashEntry`、`restoreTrashEntry`、`commitTrashEntry`、`purgeUserTrash` 与 `errors` |
+| `context.worldInfo` | 世界书领域服务与 `errors`，支持引用锁、原子重命名、批量删除撤销与设置引用清理 |
+| `context.presets` | 预设领域服务与 `errors`，支持默认模板查询与原地恢复、状态管理、技能作用域联动与原子重命名或批量删除 |
+| `context.themes` | 主题领域服务与 `errors`，支持内置主题只读保护、设置装配与批量删除撤销 |
+| `context.settings` | 筛选后的设置领域服务与 `errors`，涵盖读取、初始化、保存、补丁、重置、响应装配与快照管理 |
+| `context.groups` | 群组领域服务与 `errors`，支持群聊原子注册、导入、转换与可撤销删除 |
 | `context.storage` | 延迟解析、带同步写锁的仓储接口，包含 `worldInfo`、`groups`、`presets`、`settings`、`namedDocs`、`pluginState` 与 `errors` |
 | `context.secrets` | 异步且带同步写锁的用户级密钥接口，包含 `SECRET_KEYS` 与读写管理方法 |
 | `context.skills` | 按用户返回的技能仓储工厂 `forOwner(owner)` |
@@ -328,12 +333,37 @@ export async function init(router, context) {
 - `purgeUserTrash(ownerOrRoot, handle)`：清理指定用户的所有已暂存回收站条目。
 - `errors`：暴露 `TrashError`、`TrashNotFoundError`、`TrashValidationError` 与 `TrashConflictError`。
 
+### `context.worldInfo`、`context.presets`、`context.themes`、`context.settings` 与 `context.groups`
+
+上述命名空间均暴露不依赖 Express 的领域服务，首参统一接收 `PluginUserOwner` 对象 `{ handle, directories? }`。写操作默认启用 `syncGate: true`，在存储处于只读锁定时报错 `StorageReadOnlyError`，并与 HTTP 接口保持行为一致：
+
+- `context.worldInfo`：
+  - 方法：`normalizeWorldInfoFile`、`sanitizeImportedWorldInfoFilename`、`findMatchingWorldInfoFilename`、`listWorldInfo`、`listWorldInfoWithMetadata`、`getWorldInfoListWithMetadata`、`getWorldInfo`、`getWorldInfoBatch`、`saveWorldInfo`、`patchWorldInfo`、`importWorldInfo`、`renameWorldInfo`、`deleteWorldInfo`、`deleteWorldInfoBatch`。
+  - 行为：读取时自动规范化旧版结构，仅在实际回写修复结果时获取同步写锁；`renameWorldInfo` 协调角色绑定、设置引用、当前聊天元数据与失败回滚，`deleteWorldInfoBatch` 校验角色绑定、清理设置引用、暂存回收站撤销记录并在失败时回滚；`getWorldInfoListWithMetadata` 为 `listWorldInfoWithMetadata` 的别名。
+  - `errors`：`WorldInfoDomainError`、`WorldInfoValidationError`、`WorldInfoNotFoundError`、`WorldInfoConflictError`、`WorldInfoBoundError`。
+- `context.presets`：
+  - 方法：`listPresets`、`getPreset`、`getPresetEnvelope`、`getPresetExtension`、`savePreset`、`patchPreset`、`renamePreset`、`deletePreset`、`deletePresetsBatch`、`getDefaultPreset`、`restoreDefaultPreset`、`getPresetState`、`setPresetState`、`patchPresetState`、`deletePresetState`、`deleteAllPresetStates`、`renamePresetStates`、`listPresetStateNamespaces`。
+  - 行为：`deletePreset`、`renamePreset` 与 `deletePresetsBatch` 会联动处理独占技能作用域并更新设置引用；`patchPresetState` 在单次仓储事务内完成；`restoreDefaultPreset` 原地覆盖默认预设文档，保留预设状态、技能作用域与分组归属。
+  - `errors`：`PresetDomainError`、`PresetValidationError`、`PresetNotFoundError`、`PresetConflictError`。
+- `context.themes`：
+  - 方法：`getThemeDirectory`、`listThemes`、`getTheme`、`loadThemesForSettings`、`saveTheme`、`patchTheme`、`deleteTheme`、`deleteThemesBatch`。
+  - 行为：使用 `ThemeReadOnlyError` 保护内置主题不被修改或删除，在写入用户主题前剔除服务端内部管理字段，自动执行旧版主题迁移，并在批量删除时清理对应的 `power_user.theme_overrides` 项。
+  - `errors`：`ThemeDomainError`、`ThemeValidationError`、`ThemeNotFoundError`、`ThemeReadOnlyError`。
+- `context.settings`：
+  - 方法：`getSettings`、`loadOrInitializeSettings`、`saveSettings`、`patchSettings`、`resetSettings`、`buildSettingsResponse`、`listSettingsSnapshots`、`makeSettingsSnapshot`、`loadSettingsSnapshot`、`restoreSettingsSnapshot`。
+  - 行为：`loadOrInitializeSettings` 与 `patchSettings` 在同步写锁内为缺失设置的账户自动初始化文档，保存与补丁会调度防抖备份，`resetSettings` 在所有存储引擎上统一重置为默认设置，并提供磁盘快照管理。进程生命周期与内部 HTTP 辅助函数 `initSettingsBackups`、`flushSettingsBackups`、`getSettingsBackupFilePrefix`、`getRequestCompressionConfig` 与 `loadOrInitializeSettingsReadEntry` 不暴露于插件上下文。
+  - `errors`：`SettingsDomainError`、`SettingsValidationError`、`SettingsNotFoundError`。
+- `context.groups`：
+  - 方法：`listGroups`、`getGroupsSnapshot`、`getGroup`、`createGroup`、`editGroup`、`deleteGroup`、`saveGroupChatAndRegister`、`convertSoloChatToGroup`、`deleteGroupAtomic`、`importGroupChat`、`listGroupChats`。
+  - 行为：`deleteGroup` 在级联删除成员聊天后自动刷新最近聊天索引；`saveGroupChatAndRegister` 与传入 `groupId` 的 `importGroupChat` 在同一次同步写锁内完成群聊保存与 `group.chats` 注册，并在失败时回滚新创建的聊天记录。
+  - `errors`：`GroupDomainError`、`GroupValidationError`、`GroupNotFoundError`。
+
 ### `context.storage`、`context.secrets`、`context.skills` 与 `context.sync`
 
 - `context.storage`：
   - 状态辅助方法：`isInitialized()`、`isReadOnly()`、`getMode()`。
   - 各仓储方法均在调用时延迟解析底层仓储，首参支持传入 `PluginUserOwner` 对象或 `handle` 字符串，所有写方法在存在用户根目录时自动经 `runGatedWrite` 保护：
-    - `worldInfo`：读方法 `get`、`getVersion`、`exists`、`captureIdentity`、`list`、`listNames`、`resolveName`；写方法 `save`、`delete`、`patch`
+    - `worldInfo`：读方法 `get`、`read`、`getVersion`、`exists`、`captureIdentity`、`list`、`listNames`、`resolveName`；写方法 `save`、`delete`、`patch`
     - `groups`：读方法 `get`、`list`、`listWithChatStats`；写方法 `save`、`delete`
     - `presets`：读方法 `get`、`read`、`exists`、`getState`、`list`、`listWithDocs`、`listStateNamespaces`；写方法 `save`、`delete`、`patch`、`setState`、`deleteState`、`deleteAllStates`、`renameStates`；常量 `PRESET_FOLDER_BY_API_ID`
     - `settings`：读方法 `get`、`read`、`getField`、`getFieldType`；写方法 `save`、`patch`

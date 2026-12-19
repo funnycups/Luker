@@ -275,6 +275,11 @@ export async function init(router, context) {
 | `context.chats` | Chat domain service and `errors` with sync gate and backups |
 | `context.characters` | Character card and state domain service and `errors` |
 | `context.trash` | Short-term recoverable trash and undo service (`stageTrashEntry`, `restoreTrashEntry`, `commitTrashEntry`, `purgeUserTrash`, `errors`) |
+| `context.worldInfo` | World Info domain service and `errors` with reference locking, atomic rename, batch undo, and settings cleanup |
+| `context.presets` | Preset domain service and `errors` with default template lookup/restore, state management, skill-scope cascade, and atomic rename/batch delete |
+| `context.themes` | Theme domain service and `errors` with built-in read-only protection, settings assembly, and batch undo |
+| `context.settings` | Curated settings domain service and `errors` covering read/init/save/patch/reset, response assembly, and snapshot operations |
+| `context.groups` | Group domain service and `errors` with atomic chat registration, group chat import, conversion, and undoable deletion |
 | `context.storage` | Lazy, sync-gated repositories (`worldInfo`, `groups`, `presets`, `settings`, `namedDocs`, `pluginState`, `errors`) |
 | `context.secrets` | Async, sync-gated per-user secret management (`SECRET_KEYS` and read/write helpers) |
 | `context.skills` | Per-owner sync-gated skill repository (`forOwner(owner)`) |
@@ -328,12 +333,37 @@ Provides short-term recoverable trash staging, restoration, and purge operations
 - `purgeUserTrash(ownerOrRoot, handle)`: Purges all staged trash entries belonging to `handle`.
 - `errors`: Exposes `TrashError`, `TrashNotFoundError`, `TrashValidationError`, and `TrashConflictError`.
 
+### `context.worldInfo`, `context.presets`, `context.themes`, `context.settings`, and `context.groups`
+
+All five namespaces expose request-free domain services accepting a `PluginUserOwner` object `{ handle, directories? }`. Write operations default to `syncGate: true`, respect read-only storage mode with `StorageReadOnlyError`, and keep HTTP and plugin behavior consistent:
+
+- `context.worldInfo`:
+  - Methods: `normalizeWorldInfoFile`, `sanitizeImportedWorldInfoFilename`, `findMatchingWorldInfoFilename`, `listWorldInfo`, `listWorldInfoWithMetadata`, `getWorldInfoListWithMetadata`, `getWorldInfo`, `getWorldInfoBatch`, `saveWorldInfo`, `patchWorldInfo`, `importWorldInfo`, `renameWorldInfo`, `deleteWorldInfo`, `deleteWorldInfoBatch`.
+  - Behavior: Normalizes legacy World Info shapes on read and acquires the sync write gate only when saving repaired data; `renameWorldInfo` coordinates character bindings, settings references, active chat metadata, and rollback, while `deleteWorldInfoBatch` verifies character bindings, cleans settings references, stages trash undo, and rolls back on failure. `getWorldInfoListWithMetadata` is an alias for `listWorldInfoWithMetadata`.
+  - `errors`: `WorldInfoDomainError`, `WorldInfoValidationError`, `WorldInfoNotFoundError`, `WorldInfoConflictError`, `WorldInfoBoundError`.
+- `context.presets`:
+  - Methods: `listPresets`, `getPreset`, `getPresetEnvelope`, `getPresetExtension`, `savePreset`, `patchPreset`, `renamePreset`, `deletePreset`, `deletePresetsBatch`, `getDefaultPreset`, `restoreDefaultPreset`, `getPresetState`, `setPresetState`, `patchPresetState`, `deletePresetState`, `deleteAllPresetStates`, `renamePresetStates`, `listPresetStateNamespaces`.
+  - Behavior: `deletePreset`, `renamePreset`, and `deletePresetsBatch` cascade exclusive preset skill scopes and update settings references; `patchPresetState` runs inside a single repository transaction; `restoreDefaultPreset` overwrites a default preset document in-place while preserving preset states, skill scopes, and group membership.
+  - `errors`: `PresetDomainError`, `PresetValidationError`, `PresetNotFoundError`, `PresetConflictError`.
+- `context.themes`:
+  - Methods: `getThemeDirectory`, `listThemes`, `getTheme`, `loadThemesForSettings`, `saveTheme`, `patchTheme`, `deleteTheme`, `deleteThemesBatch`.
+  - Behavior: Protects built-in themes with `ThemeReadOnlyError`, strips server-managed internal fields from user theme writes, runs legacy migration cleanly, and removes matching `power_user.theme_overrides` entries during batch deletion.
+  - `errors`: `ThemeDomainError`, `ThemeValidationError`, `ThemeNotFoundError`, `ThemeReadOnlyError`.
+- `context.settings`:
+  - Methods: `getSettings`, `loadOrInitializeSettings`, `saveSettings`, `patchSettings`, `resetSettings`, `buildSettingsResponse`, `listSettingsSnapshots`, `makeSettingsSnapshot`, `loadSettingsSnapshot`, `restoreSettingsSnapshot`.
+  - Behavior: Seeds missing settings documents under the sync write gate on `loadOrInitializeSettings` and `patchSettings`, schedules debounced backups on saves and patches, resets settings to canonical defaults across every storage engine, and manages disk-persisted snapshots. Server-lifecycle and internal HTTP helpers (`initSettingsBackups`, `flushSettingsBackups`, `getSettingsBackupFilePrefix`, `getRequestCompressionConfig`, `loadOrInitializeSettingsReadEntry`) are intentionally omitted from plugin context.
+  - `errors`: `SettingsDomainError`, `SettingsValidationError`, `SettingsNotFoundError`.
+- `context.groups`:
+  - Methods: `listGroups`, `getGroupsSnapshot`, `getGroup`, `createGroup`, `editGroup`, `deleteGroup`, `saveGroupChatAndRegister`, `convertSoloChatToGroup`, `deleteGroupAtomic`, `importGroupChat`, `listGroupChats`.
+  - Behavior: `deleteGroup` refreshes the recent-chat index when member chats are deleted; `saveGroupChatAndRegister` and `importGroupChat` with `groupId` save the group chat and register it in `group.chats` atomically inside one sync write gate with rollback on failure.
+  - `errors`: `GroupDomainError`, `GroupValidationError`, `GroupNotFoundError`.
+
 ### `context.storage`, `context.secrets`, `context.skills`, and `context.sync`
 
 - `context.storage`:
   - Status helpers: `isInitialized()`, `isReadOnly()`, `getMode()`.
   - Repositories resolve lazily on method invocation and accept either a `PluginUserOwner` object or a bare `handle` string (`PluginOwnerOrHandle`). All write methods run through `runGatedWrite` when a user root directory is available:
-    - `worldInfo`: read (`get`, `getVersion`, `exists`, `captureIdentity`, `list`, `listNames`, `resolveName`), write (`save`, `delete`, `patch`)
+    - `worldInfo`: read (`get`, `read`, `getVersion`, `exists`, `captureIdentity`, `list`, `listNames`, `resolveName`), write (`save`, `delete`, `patch`)
     - `groups`: read (`get`, `list`, `listWithChatStats`), write (`save`, `delete`)
     - `presets`: read (`get`, `read`, `exists`, `getState`, `list`, `listWithDocs`, `listStateNamespaces`), write (`save`, `delete`, `patch`, `setState`, `deleteState`, `deleteAllStates`, `renameStates`), plus `PRESET_FOLDER_BY_API_ID`
     - `settings`: read (`get`, `read`, `getField`, `getFieldType`), write (`save`, `patch`)
