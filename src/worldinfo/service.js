@@ -1,0 +1,1108 @@
+import path from 'node:path';
+
+import sanitize from 'sanitize-filename';
+
+import { assertWorldNotBound } from '../character-world-ownership.js';
+import { getCharacterMetadataIndex } from '../characters/cache.js';
+import { withCharacterFileLocks } from '../characters/locks.js';
+import { mergeCharacterAttributes } from '../characters/service.js';
+import {
+    ConflictError,
+    InvalidArgumentError,
+    NotFoundError,
+    PatchMissingParentError,
+    PatchTestFailedError,
+    StorageReadOnlyError,
+    UnsupportedPatchOpError,
+} from '../storage/errors.js';
+import {
+    getChatRepo,
+    getSettingsRepo,
+    getStorageEngine,
+    getWorldInfoRepo,
+} from '../storage/index.js';
+import { cloneJsonRecord, encodeJsonPointerSegment, isPlainRecord } from '../storage/json-utils.js';
+import { assertSafeRepoName, stripJsonlExt } from '../storage/name-validation.js';
+import { assertWritable } from '../storage/read-only-mode.js';
+import {
+    resolveWorldIdentityKey,
+    withCompositeWorldMutation,
+    withWorldReferenceOperation,
+} from '../storage/world-reference-coordination.js';
+import { buildWorldSettingsCleanupPlan, getWorldSettingsContainers } from '../storage/world-settings-cleanup.js';
+import { runGatedWrite } from '../sync/in-progress-gate.js';
+import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
+import { rollbackStagedTrashEntry, stageTrashEntry } from '../trash/service.js';
+import { normalizeLookupText } from '../util.js';
+import {
+    WorldInfoBoundError,
+    WorldInfoConflictError,
+    WorldInfoNotFoundError,
+    WorldInfoValidationError,
+} from './errors.js';
+
+const MAX_LOCK_EXPANSION_RETRIES = 8; // cap-ok: Express HTTP request timeout / socket livelock bound under continuous concurrent binding churn
+
+function resolveOwner(owner) {
+    const handle = String(owner?.handle || '').trim();
+    if (!handle) {
+        throw new WorldInfoValidationError('Invalid World Info owner: missing handle.');
+    }
+    return {
+        handle,
+        directories: owner?.directories ?? null,
+    };
+}
+
+async function withOptionalSyncGate(owner, syncGate, fn) {
+    const userRoot = owner?.directories?.root;
+    if (syncGate !== false && typeof userRoot === 'string' && userRoot.length > 0) {
+        const handle = String(owner?.handle || '').trim() || null;
+        return runGatedWrite({ userRoot, handle }, fn);
+    }
+    return fn();
+}
+
+function formatWorldInfoDirectoryItems(entries) {
+    return entries.map(({ key, name, extensions }) => ({
+        file_id: key.name,
+        name,
+        extensions,
+    }));
+}
+
+function assertSafeLookupSegment(raw, fieldName) {
+    if (typeof raw !== 'string') {
+        throw new WorldInfoValidationError(`${fieldName} must be a non-empty string.`);
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '.' || trimmed === '..' || /[/\\\x00]/.test(trimmed)) {
+        throw new WorldInfoValidationError(`Invalid ${fieldName}.`);
+    }
+    return trimmed;
+}
+
+function parseActiveChatRef(rawActiveChat) {
+    if (rawActiveChat === undefined || rawActiveChat === null) {
+        return null;
+    }
+    if (!isPlainRecord(rawActiveChat)) {
+        throw new WorldInfoValidationError('activeChat must be an object.');
+    }
+    const isGroup = rawActiveChat.isGroup ?? rawActiveChat.is_group ?? false;
+    if (typeof isGroup !== 'boolean') {
+        throw new WorldInfoValidationError('activeChat.isGroup must be a boolean.');
+    }
+    const chatFileRaw = rawActiveChat.chatFile ?? rawActiveChat.chat_file ?? rawActiveChat.fileName ?? rawActiveChat.file_name;
+    const chatName = stripJsonlExt(chatFileRaw);
+    if (!chatName || chatName === '.' || chatName === '..' || /[/\\\x00]/.test(chatName)) {
+        throw new WorldInfoValidationError('activeChat.chatFile is required.');
+    }
+    if (isGroup) {
+        const groupId = assertSafeLookupSegment(rawActiveChat.groupId ?? rawActiveChat.group_id ?? '', 'activeChat.groupId');
+        return { isGroup: true, charDir: '', chatName, repoOptions: { isGroup: true, groupId } };
+    }
+    const rawCharDir = rawActiveChat.charDir ?? rawActiveChat.char_dir ?? String(rawActiveChat.avatarUrl ?? rawActiveChat.avatar_url ?? '').replace(/\.png$/i, '');
+    const charDir = assertSafeLookupSegment(rawCharDir, 'activeChat.avatarUrl');
+    return { isGroup: false, charDir, chatName, repoOptions: { isGroup: false } };
+}
+
+function wrapWorldConflict(error, fallbackMessage) {
+    const message = error?.message || fallbackMessage;
+    const wrapped = error.code === 'world_in_use'
+        ? new WorldInfoBoundError(message, { code: error.code, details: error.details })
+        : new WorldInfoConflictError(message, { code: error.code, details: error.details });
+    if (Object.hasOwn(error, 'worldDeletionExists')) {
+        Object.defineProperty(wrapped, 'worldDeletionExists', {
+            configurable: true,
+            value: error.worldDeletionExists,
+        });
+    }
+    return wrapped;
+}
+
+async function buildWorldRenameSettingsOps(liveSettings, { oldIdentityKey, newName, resolveName }) {
+    if (!isPlainRecord(liveSettings) || oldIdentityKey === null) {
+        return [];
+    }
+    const operations = [];
+    const matchesOldWorld = async (candidate) => {
+        if (typeof candidate !== 'string' || !candidate.trim()) {
+            return false;
+        }
+        return (await resolveWorldIdentityKey(resolveName, candidate)) === oldIdentityKey;
+    };
+
+    const replaceBookList = async (list) => {
+        let changed = false;
+        const next = [];
+        const seen = new Set();
+        for (const item of list) {
+            let value = item;
+            if (await matchesOldWorld(item)) {
+                value = newName;
+                changed = true;
+            }
+            if (typeof value === 'string') {
+                if (!seen.has(value)) {
+                    seen.add(value);
+                    next.push(value);
+                }
+            } else {
+                next.push(value);
+            }
+        }
+        return { changed, next };
+    };
+
+    for (const { basePath, container } of getWorldSettingsContainers(liveSettings)) {
+        if (Array.isArray(container.charLore)) {
+            for (let idx = 0; idx < container.charLore.length; idx++) {
+                const entry = container.charLore[idx];
+                if (!isPlainRecord(entry) || !Array.isArray(entry.extraBooks)) {
+                    continue;
+                }
+                const { changed, next } = await replaceBookList(entry.extraBooks);
+                if (changed) {
+                    operations.push({
+                        op: 'replace',
+                        path: `${basePath}/charLore/${idx}/extraBooks`,
+                        value: next,
+                    });
+                }
+            }
+        }
+        for (const arrayField of ['globalSelect', 'pinnedWorlds']) {
+            const list = container[arrayField];
+            if (!Array.isArray(list)) {
+                continue;
+            }
+            const { changed, next } = await replaceBookList(list);
+            if (changed) {
+                operations.push({
+                    op: 'replace',
+                    path: `${basePath}/${arrayField}`,
+                    value: next,
+                });
+            }
+        }
+    }
+
+    if (isPlainRecord(liveSettings.power_user)) {
+        const globalPersonaLore = liveSettings.power_user.persona_description_lorebook;
+        if (typeof globalPersonaLore === 'string' && await matchesOldWorld(globalPersonaLore)) {
+            operations.push({
+                op: 'replace',
+                path: '/power_user/persona_description_lorebook',
+                value: newName,
+            });
+        }
+        const personaDescriptions = liveSettings.power_user.persona_descriptions;
+        if (isPlainRecord(personaDescriptions)) {
+            for (const [personaKey, descriptor] of Object.entries(personaDescriptions)) {
+                if (isPlainRecord(descriptor) && typeof descriptor.lorebook === 'string' && await matchesOldWorld(descriptor.lorebook)) {
+                    operations.push({
+                        op: 'replace',
+                        path: `/power_user/persona_descriptions/${encodeJsonPointerSegment(personaKey)}/lorebook`,
+                        value: newName,
+                    });
+                }
+            }
+        }
+    }
+
+    return operations;
+}
+
+/**
+ * Coerces legacy array-form `entries` into the uid-keyed object form and repairs
+ * `originalData.entries` items missing `uid` or orphaned from live entries.
+ *
+ * @param {unknown} file
+ * @returns {{ file: any, changed: boolean }}
+ */
+export function normalizeWorldInfoFile(file) {
+    if (!isPlainRecord(file)) {
+        return { file, changed: false };
+    }
+
+    let workingFile = file;
+    let changed = false;
+
+    if (Array.isArray(workingFile.entries)) {
+        const fixedEntries = {};
+        workingFile.entries.forEach((entry, index) => {
+            if (!isPlainRecord(entry)) return;
+            const rawUid = entry.uid;
+            const numericUid = Number(rawUid);
+            const uid = Number.isFinite(numericUid) ? numericUid : index;
+            fixedEntries[String(uid)] = { ...entry, uid };
+        });
+        workingFile = { ...workingFile, entries: fixedEntries };
+        changed = true;
+    }
+
+    const originalEntries = workingFile.originalData?.entries;
+    if (Array.isArray(originalEntries) && originalEntries.some((e) => isPlainRecord(e) && e.uid === undefined)) {
+        const fixedOriginal = originalEntries.map((entry, index) => {
+            if (!isPlainRecord(entry)) return entry;
+            if (entry.uid !== undefined) return entry;
+            const fallbackUid = entry.id !== undefined ? entry.id : index;
+            return { ...entry, uid: fallbackUid };
+        });
+        workingFile = {
+            ...workingFile,
+            originalData: { ...workingFile.originalData, entries: fixedOriginal },
+        };
+        changed = true;
+    }
+
+    // Drop orphaned originalData entries whose uid no longer exists in live entries,
+    // except when live entries is empty to preserve snapshot-only books.
+    const liveEntries = workingFile.entries;
+    const sweepableOriginal = workingFile.originalData?.entries;
+    if (Array.isArray(sweepableOriginal)
+        && isPlainRecord(liveEntries)
+        && Object.keys(liveEntries).length > 0) {
+        const liveUids = new Set(Object.keys(liveEntries));
+        const surviving = sweepableOriginal.filter((entry) => {
+            if (!isPlainRecord(entry)) return true;
+            const uid = entry.uid;
+            if (uid === undefined) return true;
+            return liveUids.has(String(uid));
+        });
+        if (surviving.length !== sweepableOriginal.length) {
+            workingFile = {
+                ...workingFile,
+                originalData: { ...workingFile.originalData, entries: surviving },
+            };
+            changed = true;
+        }
+    }
+
+    return { file: workingFile, changed };
+}
+
+/**
+ * Builds a sanitized `.json` filename from an uploaded World Info filename while
+ * trimming surrounding whitespace from the basename.
+ * @param {string} originalName
+ * @returns {string}
+ */
+export function sanitizeImportedWorldInfoFilename(originalName) {
+    const parsed = path.parse(sanitize(String(originalName || '')));
+    const baseName = String(parsed.name || '').trim();
+    return baseName ? `${baseName}.json` : '';
+}
+
+/**
+ * Finds the exact stored filename matching `worldInfoName` using exact then
+ * normalized lookup comparison.
+ * @param {string[]} filenames
+ * @param {string} worldInfoName
+ * @returns {string}
+ */
+export function findMatchingWorldInfoFilename(filenames, worldInfoName) {
+    const requested = String(worldInfoName || '').trim();
+    if (!requested || !Array.isArray(filenames)) {
+        return '';
+    }
+
+    const exactMatch = filenames.find((file) => path.parse(file).name === requested);
+    if (exactMatch) {
+        return exactMatch;
+    }
+
+    const normalizedRequested = normalizeLookupText(requested);
+    if (!normalizedRequested) {
+        return '';
+    }
+
+    return filenames.find((file) => normalizeLookupText(path.parse(file).name) === normalizedRequested) || '';
+}
+
+/**
+ * Lists World Info names, or formatted metadata items when `includeMetadata` is true.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {{ includeMetadata?: boolean }} [options]
+ * @returns {Promise<string[] | Array<{ file_id: string, name: string, extensions: any }>>}
+ */
+export async function listWorldInfo(owner, { includeMetadata = false } = {}) {
+    const { handle } = resolveOwner(owner);
+    const repo = getWorldInfoRepo();
+    if (includeMetadata) {
+        const entries = await repo.list(handle);
+        return formatWorldInfoDirectoryItems(entries);
+    }
+    return repo.listNames(handle);
+}
+
+/**
+ * Lists World Info canonical names together with metadata entries.
+ * @param {{ handle: string, directories?: object }} owner
+ * @returns {Promise<{ names: string[], items: Array<{ file_id: string, name: string, extensions: any }> }>}
+ */
+export async function listWorldInfoWithMetadata(owner) {
+    const { handle } = resolveOwner(owner);
+    const entries = await getWorldInfoRepo().list(handle);
+    const items = formatWorldInfoDirectoryItems(entries);
+    const names = items
+        .map((item) => item.file_id)
+        .filter((name) => typeof name === 'string' && name.length > 0)
+        .sort((a, b) => a.localeCompare(b));
+    return { names, items };
+}
+
+export const getWorldInfoListWithMetadata = listWorldInfoWithMetadata;
+
+async function readNormalizedWorldInfoEnvelope(owner, requested, { syncGate = true } = {}) {
+    const repo = getWorldInfoRepo();
+    const { handle } = owner;
+    const result = await repo.read(handle, requested);
+    if (!result.exists) {
+        return { exists: false, valid: false, canonical: null, value: null, cacheEntry: null };
+    }
+    const canonical = result.canonical || requested;
+    if (!result.valid) {
+        return {
+            exists: true,
+            valid: false,
+            canonical,
+            value: null,
+            cacheEntry: null,
+            detail: result.detail || 'World Info is not a valid JSON object.',
+        };
+    }
+    const cacheEntry = result.cacheEntry ?? null;
+    let file = result.value;
+    let useCacheEntry = cacheEntry;
+    if (!cacheEntry?.derived?.get('normalized:clean')) {
+        const { file: normalized, changed } = normalizeWorldInfoFile(file);
+        file = normalized;
+        if (changed) {
+            useCacheEntry = null;
+            try {
+                await withOptionalSyncGate(owner, syncGate, () => repo.save(handle, canonical, normalized));
+            } catch (err) {
+                if (!(err instanceof StorageReadOnlyError)) {
+                    console.warn(`World info ${canonical}: normalize-on-read save failed`, err);
+                }
+            }
+        } else {
+            cacheEntry?.derived?.set('normalized:clean', true);
+        }
+    }
+    return {
+        exists: true,
+        valid: true,
+        canonical,
+        value: file,
+        cacheEntry: useCacheEntry,
+    };
+}
+
+/**
+ * Reads a World Info document and normalizes legacy shapes on read. Only acquires
+ * the sync write gate when normalization mutates the document and persists it back.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {string} name
+ * @param {{ allowDummy?: boolean, syncGate?: boolean, includeEnvelope?: boolean }} [options]
+ * @returns {Promise<any>}
+ */
+export async function getWorldInfo(owner, name, { allowDummy = false, syncGate = true, includeEnvelope = false } = {}) {
+    const resolvedOwner = resolveOwner(owner);
+    const requested = String(name || '').trim();
+    if (!requested) {
+        throw new WorldInfoValidationError('Expected a World Info name.');
+    }
+    const envelope = await readNormalizedWorldInfoEnvelope(resolvedOwner, requested, { syncGate });
+    if (includeEnvelope) {
+        return envelope;
+    }
+    if (!envelope.exists) {
+        return allowDummy ? { entries: {} } : null;
+    }
+    if (!envelope.valid) {
+        return null;
+    }
+    return envelope.value;
+}
+
+/**
+ * Reads multiple World Info documents by name, normalizing legacy shapes on read
+ * and acquiring the sync write gate only when a document actually requires repair.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {string[]} names
+ * @param {{ allowDummy?: boolean, syncGate?: boolean }} [options]
+ * @returns {Promise<Record<string, any>>}
+ */
+export async function getWorldInfoBatch(owner, names, { allowDummy = true, syncGate = true } = {}) {
+    const resolvedOwner = resolveOwner(owner);
+    const uniqueNames = [...new Set((Array.isArray(names) ? names : [])
+        .map((name) => String(name || '').trim())
+        .filter(Boolean))];
+    if (uniqueNames.length === 0) {
+        return {};
+    }
+    const data = {};
+    for (const name of uniqueNames) {
+        data[name] = await getWorldInfo(resolvedOwner, name, { allowDummy, syncGate });
+    }
+    return data;
+}
+
+/**
+ * Validates, normalizes, and persists a World Info document.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {string} name
+ * @param {object} data
+ * @param {{ syncGate?: boolean }} [options]
+ * @returns {Promise<{ ok: true, name: string, version: string }>}
+ */
+export async function saveWorldInfo(owner, name, data, { syncGate = true } = {}) {
+    const resolvedOwner = resolveOwner(owner);
+    if (!name || typeof name !== 'string') {
+        throw new WorldInfoValidationError('World file must have a name', { code: 'missing_name' });
+    }
+    if (!isPlainRecord(data)) {
+        throw new WorldInfoValidationError('Is not a valid world info file', { code: 'invalid_world_data' });
+    }
+    const { file: normalizedData } = normalizeWorldInfoFile(data);
+    if (!isPlainRecord(normalizedData.entries)) {
+        throw new WorldInfoValidationError('Is not a valid world info file', { code: 'invalid_world_data' });
+    }
+    let safeName;
+    try {
+        safeName = assertSafeRepoName(name);
+    } catch (err) {
+        if (err instanceof InvalidArgumentError) {
+            throw new WorldInfoValidationError(err.message, { code: 'invalid_name' });
+        }
+        throw err;
+    }
+    assertWritable();
+    const version = await withOptionalSyncGate(resolvedOwner, syncGate, () =>
+        getWorldInfoRepo().save(resolvedOwner.handle, safeName, normalizedData));
+    return { ok: true, name: safeName, version };
+}
+
+/**
+ * Applies RFC 6902 patch operations to a World Info document.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {string} name
+ * @param {Array<object> | object} operations
+ * @param {{ syncGate?: boolean }} [options]
+ * @returns {Promise<{ ok: true, applied: number, name: string, doc: object }>}
+ */
+export async function patchWorldInfo(owner, name, operations, { syncGate = true } = {}) {
+    const resolvedOwner = resolveOwner(owner);
+    const worldInfoName = String(name || '').trim();
+    if (!worldInfoName) {
+        throw new WorldInfoValidationError('World file must have a name');
+    }
+    const normalizedOps = Array.isArray(operations)
+        ? operations
+        : (isPlainRecord(operations) ? [operations] : []);
+    if (normalizedOps.length === 0) {
+        throw new WorldInfoValidationError('No world info patch operations found. Expected body.operations or body.operation.');
+    }
+    assertWritable();
+    try {
+        const doc = await withOptionalSyncGate(resolvedOwner, syncGate, () =>
+            getWorldInfoRepo().patch(resolvedOwner.handle, worldInfoName, normalizedOps));
+        return { ok: true, applied: normalizedOps.length, name: worldInfoName, doc };
+    } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            throw error;
+        }
+        if (error instanceof PatchTestFailedError || error instanceof PatchMissingParentError) {
+            throw new WorldInfoConflictError('World info patch test conflict.', {
+                code: 'patch_test_failed',
+                details: String(error?.message || ''),
+            });
+        }
+        if (error instanceof InvalidArgumentError) {
+            throw new WorldInfoValidationError(error.message);
+        }
+        if (error instanceof UnsupportedPatchOpError) {
+            throw new WorldInfoValidationError('Invalid world info patch payload.', {
+                code: 'patch_payload_invalid',
+                details: String(error?.message || ''),
+            });
+        }
+        throw error;
+    }
+}
+
+/**
+ * Parses, normalizes, and saves an imported World Info document.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {{ originalName: string, rawContent?: string, convertedData?: string, syncGate?: boolean }} params
+ * @returns {Promise<{ name: string, version: string }>}
+ */
+export async function importWorldInfo(owner, { originalName, rawContent, convertedData, syncGate = true } = {}) {
+    const resolvedOwner = resolveOwner(owner);
+    const filename = sanitizeImportedWorldInfoFilename(originalName);
+    const fileContents = convertedData ? convertedData : rawContent;
+
+    let worldContent;
+    try {
+        worldContent = JSON.parse(fileContents);
+    } catch {
+        throw new WorldInfoValidationError('Is not a valid world info file', { code: 'invalid_world_data' });
+    }
+    if (!isPlainRecord(worldContent)) {
+        throw new WorldInfoValidationError('Is not a valid world info file', { code: 'invalid_world_data' });
+    }
+    const { file: normalizedContent } = normalizeWorldInfoFile(worldContent);
+    if (!isPlainRecord(normalizedContent.entries)) {
+        throw new WorldInfoValidationError('Is not a valid world info file', { code: 'invalid_world_data' });
+    }
+
+    const worldName = path.parse(filename).name;
+    if (!worldName) {
+        throw new WorldInfoValidationError('World file must have a name', { code: 'missing_name' });
+    }
+    let safeWorldName;
+    try {
+        safeWorldName = assertSafeRepoName(worldName);
+    } catch (err) {
+        if (err instanceof InvalidArgumentError) {
+            throw new WorldInfoValidationError(err.message, { code: 'invalid_name' });
+        }
+        throw err;
+    }
+
+    assertWritable();
+    const version = await withOptionalSyncGate(resolvedOwner, syncGate, () =>
+        getWorldInfoRepo().save(resolvedOwner.handle, safeWorldName, normalizedContent));
+    return { name: safeWorldName, version };
+}
+
+/**
+ * Atomically renames a World Info book and updates bound character cards,
+ * settings references, and the optional active chat with LIFO rollback on fault.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {{ oldName: string, newName: string, updateBoundCharacters?: boolean, activeChat?: object | null, syncGate?: boolean }} params
+ */
+export async function renameWorldInfo(owner, {
+    oldName,
+    newName,
+    updateBoundCharacters = true,
+    activeChat = null,
+    syncGate = true,
+} = {}) {
+    assertWritable();
+    const resolvedOwner = resolveOwner(owner);
+    const safeOldName = assertSafeLookupSegment(oldName, 'oldName');
+    let safeNewName;
+    try {
+        safeNewName = assertSafeRepoName(newName, { field: 'newName' });
+    } catch (err) {
+        if (err instanceof InvalidArgumentError) {
+            throw new WorldInfoValidationError(err.message);
+        }
+        throw err;
+    }
+    if (typeof updateBoundCharacters !== 'boolean') {
+        throw new WorldInfoValidationError('updateBoundCharacters must be a boolean.');
+    }
+    const activeChatRef = parseActiveChatRef(activeChat);
+
+    const { handle } = resolvedOwner;
+    const engine = getStorageEngine();
+    const worldRepo = getWorldInfoRepo();
+    const settingsRepo = getSettingsRepo();
+    const chatRepo = getChatRepo();
+
+    return withOptionalSyncGate(resolvedOwner, syncGate, () =>
+        withWorldReferenceOperation(engine, handle, async () => {
+            const initialRead = await worldRepo.read(handle, safeOldName);
+            if (!initialRead.exists) {
+                throw new WorldInfoNotFoundError(`World Info '${safeOldName}' not found.`, { details: { name: safeOldName } });
+            }
+            if (!initialRead.valid) {
+                throw new WorldInfoValidationError(initialRead.detail || 'World Info is not a valid JSON object.', {
+                    code: 'invalid_resource',
+                    status: 422,
+                });
+            }
+            const canonicalOldName = initialRead.canonical || safeOldName;
+            if (canonicalOldName === safeNewName) {
+                throw new WorldInfoValidationError('New name must be different from old name.');
+            }
+            if ((await worldRepo.resolveName(handle, safeNewName)) != null) {
+                throw new WorldInfoConflictError(`Target World Info '${safeNewName}' already exists.`, {
+                    code: 'rename_target_exists',
+                    details: { name: safeNewName },
+                });
+            }
+
+            const hasCharDir = updateBoundCharacters !== false
+                && typeof resolvedOwner.directories?.characters === 'string'
+                && resolvedOwner.directories.characters.length > 0;
+            const lockedAvatarSet = new Set();
+            if (hasCharDir) {
+                const identityResolver = await worldRepo.captureIdentity(handle);
+                const oldKey = await resolveWorldIdentityKey(identityResolver, canonicalOldName);
+                const metaIndex = await getCharacterMetadataIndex(resolvedOwner);
+                for (const [avatar, entry] of metaIndex) {
+                    if (entry?.error || !entry?.boundWorld) {
+                        continue;
+                    }
+                    const boundKey = await resolveWorldIdentityKey(identityResolver, entry.boundWorld);
+                    if (boundKey !== null && boundKey === oldKey) {
+                        lockedAvatarSet.add(avatar);
+                    }
+                }
+            }
+
+            for (let attempt = 0; ; attempt += 1) {
+                const lockPaths = hasCharDir
+                    ? [...lockedAvatarSet].map((avatar) => path.join(resolvedOwner.directories.characters, avatar)).sort()
+                    : [];
+
+                const outcome = await withCharacterFileLocks(lockPaths, () =>
+                    withCompositeWorldMutation(engine, handle, [canonicalOldName], async ({ resolveName }) => {
+                        const liveRead = await worldRepo.read(handle, canonicalOldName);
+                        if (!liveRead.exists) {
+                            throw new WorldInfoNotFoundError(`World Info '${canonicalOldName}' not found.`, {
+                                details: { name: canonicalOldName },
+                            });
+                        }
+                        if (!liveRead.valid) {
+                            throw new WorldInfoValidationError(liveRead.detail || 'World Info is not a valid JSON object.', {
+                                code: 'invalid_resource',
+                                status: 422,
+                            });
+                        }
+                        if ((await worldRepo.resolveName(handle, safeNewName)) != null) {
+                            throw new WorldInfoConflictError(`Target World Info '${safeNewName}' already exists.`, {
+                                code: 'rename_target_exists',
+                                details: { name: safeNewName },
+                            });
+                        }
+
+                        const { file: normalizedDoc } = normalizeWorldInfoFile(liveRead.value);
+                        if (!isPlainRecord(normalizedDoc) || !isPlainRecord(normalizedDoc.entries)) {
+                            throw new WorldInfoValidationError('World Info must be an object with an entries object.', {
+                                code: 'invalid_resource',
+                                status: 422,
+                            });
+                        }
+
+                        const oldIdentityKey = await resolveWorldIdentityKey(resolveName, canonicalOldName);
+                        let boundTargets = [];
+                        if (hasCharDir) {
+                            const freshIndex = await getCharacterMetadataIndex(resolvedOwner);
+                            const newlyBoundAvatars = [];
+                            const matchingAvatars = [];
+                            for (const [avatar, entry] of freshIndex) {
+                                if (!entry || entry.error || !entry.boundWorld) {
+                                    continue;
+                                }
+                                const entryKey = await resolveWorldIdentityKey(resolveName, entry.boundWorld);
+                                if (entryKey !== oldIdentityKey) {
+                                    continue;
+                                }
+                                if (!lockedAvatarSet.has(avatar)) {
+                                    newlyBoundAvatars.push(avatar);
+                                }
+                                matchingAvatars.push({ avatar, previousWorld: entry.boundWorld });
+                            }
+                            if (newlyBoundAvatars.length > 0) {
+                                return { retryAvatars: newlyBoundAvatars };
+                            }
+                            boundTargets = matchingAvatars;
+                        }
+
+                        const rollbacks = [];
+                        const updatedAvatars = [];
+                        let updatedActiveChat = false;
+                        let settingsOps = [];
+
+                        try {
+                            await worldRepo.save(handle, safeNewName, cloneJsonRecord(normalizedDoc));
+                            rollbacks.push(() => worldRepo.delete(handle, safeNewName));
+
+                            for (const { avatar, previousWorld } of boundTargets) {
+                                await mergeCharacterAttributes(resolvedOwner, {
+                                    update: { avatar, data: { extensions: { world: safeNewName } } },
+                                    syncGate: false,
+                                });
+                                rollbacks.push(() => mergeCharacterAttributes(resolvedOwner, {
+                                    update: { avatar, data: { extensions: { world: previousWorld } } },
+                                    syncGate: false,
+                                }));
+                                updatedAvatars.push(avatar);
+                            }
+
+                            const liveSettings = (await settingsRepo.get(handle)) ?? null;
+                            settingsOps = await buildWorldRenameSettingsOps(liveSettings, {
+                                oldIdentityKey,
+                                newName: safeNewName,
+                                resolveName,
+                            });
+                            if (settingsOps.length > 0) {
+                                const prevSettingsSnapshot = cloneJsonRecord(liveSettings);
+                                await settingsRepo.patch(handle, settingsOps);
+                                rollbacks.push(() => settingsRepo.save(handle, prevSettingsSnapshot));
+                            }
+
+                            if (activeChatRef) {
+                                const existingChat = await chatRepo.get(
+                                    handle,
+                                    activeChatRef.charDir,
+                                    activeChatRef.chatName,
+                                    activeChatRef.repoOptions,
+                                );
+                                const currentChatWorld = existingChat?.header?.chat_metadata?.world_info;
+                                if (existingChat && currentChatWorld !== undefined) {
+                                    let nextChatWorld = currentChatWorld;
+                                    let chatWorldChanged = false;
+                                    if (typeof currentChatWorld === 'string' && currentChatWorld.trim()) {
+                                        if ((await resolveWorldIdentityKey(resolveName, currentChatWorld)) === oldIdentityKey) {
+                                            nextChatWorld = safeNewName;
+                                            chatWorldChanged = true;
+                                        }
+                                    } else if (Array.isArray(currentChatWorld)) {
+                                        const nextList = [];
+                                        const seen = new Set();
+                                        for (const item of currentChatWorld) {
+                                            let nextItem = item;
+                                            if (typeof item === 'string' && item.trim()
+                                                && (await resolveWorldIdentityKey(resolveName, item)) === oldIdentityKey) {
+                                                nextItem = safeNewName;
+                                                chatWorldChanged = true;
+                                            }
+                                            if (typeof nextItem === 'string') {
+                                                if (!seen.has(nextItem)) {
+                                                    seen.add(nextItem);
+                                                    nextList.push(nextItem);
+                                                }
+                                            } else {
+                                                nextList.push(nextItem);
+                                            }
+                                        }
+                                        if (chatWorldChanged) {
+                                            nextChatWorld = nextList;
+                                        }
+                                    }
+
+                                    if (chatWorldChanged) {
+                                        const prevChatRecord = cloneJsonRecord(existingChat);
+                                        const nextHeader = {
+                                            ...(existingChat.header ?? {}),
+                                            chat_metadata: {
+                                                ...(existingChat.header?.chat_metadata ?? {}),
+                                                world_info: nextChatWorld,
+                                            },
+                                        };
+                                        await chatRepo.save(
+                                            handle,
+                                            activeChatRef.charDir,
+                                            activeChatRef.chatName,
+                                            nextHeader,
+                                            existingChat.body ?? [],
+                                            existingChat.integrity ?? null,
+                                            activeChatRef.repoOptions,
+                                        );
+                                        rollbacks.push(() => chatRepo.saveRaw(
+                                            handle,
+                                            activeChatRef.charDir,
+                                            activeChatRef.chatName,
+                                            prevChatRecord,
+                                            activeChatRef.repoOptions,
+                                        ));
+                                        updatedActiveChat = true;
+                                    }
+                                }
+                            }
+
+                            const deletedOld = await worldRepo.delete(handle, canonicalOldName);
+                            if (!deletedOld) {
+                                throw new Error(`Failed to delete source World Info '${canonicalOldName}' during rename.`);
+                            }
+                        } catch (err) {
+                            for (let i = rollbacks.length - 1; i >= 0; i--) {
+                                try {
+                                    await rollbacks[i]();
+                                } catch (rollbackErr) {
+                                    console.error('[worldinfo] failed to roll back rename step:', rollbackErr);
+                                }
+                            }
+                            throw err;
+                        }
+
+                        return {
+                            done: {
+                                ok: true,
+                                oldName: canonicalOldName,
+                                newName: safeNewName,
+                                updatedAvatars,
+                                updatedActiveChat,
+                                settingsDelta: { operations: settingsOps },
+                            },
+                        };
+                    }),
+                );
+
+                if (outcome.done) {
+                    return outcome.done;
+                }
+                if (attempt >= MAX_LOCK_EXPANSION_RETRIES) {
+                    throw new WorldInfoConflictError('Concurrent character binding mutation prevented rename.', {
+                        code: 'concurrent_character_binding_mutation',
+                        details: { name: canonicalOldName },
+                    });
+                }
+                for (const avatar of outcome.retryAvatars) {
+                    lockedAvatarSet.add(avatar);
+                }
+            }
+        }));
+}
+
+/**
+ * Deletes a single World Info book with optional version precondition and
+ * `onlyIfUnbound` ownership enforcement.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {string} name
+ * @param {{ expectedVersion?: string, onlyIfUnbound?: boolean, syncGate?: boolean }} [options]
+ * @returns {Promise<{ ok: true, deleted: true, name: string }>}
+ */
+export async function deleteWorldInfo(owner, name, { expectedVersion, onlyIfUnbound, syncGate = true } = {}) {
+    const resolvedOwner = resolveOwner(owner);
+    if (!name || typeof name !== 'string') {
+        throw new WorldInfoValidationError('World file must have a name');
+    }
+    if (expectedVersion !== undefined && (typeof expectedVersion !== 'string' || !expectedVersion)) {
+        throw new WorldInfoValidationError('expectedVersion must identify the original world book save');
+    }
+    if (onlyIfUnbound !== undefined && typeof onlyIfUnbound !== 'boolean') {
+        throw new WorldInfoValidationError('onlyIfUnbound must be a boolean');
+    }
+    try {
+        const deleted = await withOptionalSyncGate(resolvedOwner, syncGate, () =>
+            getWorldInfoRepo().delete(resolvedOwner.handle, name, {
+                expectedVersion,
+                beforeDelete: onlyIfUnbound
+                    ? async (resolveName) => assertWorldNotBound(
+                        resolvedOwner.directories?.characters,
+                        name,
+                        undefined,
+                        await getSettingsRepo().get(resolvedOwner.handle),
+                        resolveName,
+                    )
+                    : undefined,
+            }));
+        if (!deleted) {
+            throw new WorldInfoNotFoundError(`World Info '${name}' not found.`, {
+                code: 'world_missing',
+                details: { resourceState: 'missing' },
+            });
+        }
+        return { ok: true, deleted: true, name };
+    } catch (error) {
+        if (error instanceof ConflictError) {
+            throw wrapWorldConflict(error, `Conflict deleting World Info '${name}'.`);
+        }
+        throw error;
+    }
+}
+
+/**
+ * Deletes one or more World Info books atomically, cleaning settings references
+ * via the shared cleanup planner, optionally staging undo state in trash, and
+ * rolling back all mutations on fault.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {{ names: string[], onlyIfUnbound?: boolean, undoable?: boolean, syncGate?: boolean }} params
+ */
+export async function deleteWorldInfoBatch(owner, {
+    names,
+    onlyIfUnbound = false,
+    undoable = true,
+    syncGate = true,
+} = {}) {
+    assertWritable();
+    const resolvedOwner = resolveOwner(owner);
+    if (!Array.isArray(names)) {
+        throw new WorldInfoValidationError('names must be an array.');
+    }
+    if (typeof onlyIfUnbound !== 'boolean') {
+        throw new WorldInfoValidationError('onlyIfUnbound must be a boolean.');
+    }
+    if (typeof undoable !== 'boolean') {
+        throw new WorldInfoValidationError('undoable must be a boolean.');
+    }
+
+    const requestedNames = [];
+    const seenReq = new Set();
+    for (const raw of names) {
+        const safe = assertSafeLookupSegment(raw, 'names[]');
+        if (!seenReq.has(safe)) {
+            seenReq.add(safe);
+            requestedNames.push(safe);
+        }
+    }
+    if (requestedNames.length === 0) {
+        throw new WorldInfoValidationError('names must be a non-empty array.');
+    }
+
+    const { handle } = resolvedOwner;
+    const engine = getStorageEngine();
+    const worldRepo = getWorldInfoRepo();
+    const settingsRepo = getSettingsRepo();
+
+    try {
+        return await withOptionalSyncGate(resolvedOwner, syncGate, () =>
+            withWorldReferenceOperation(engine, handle, () =>
+                withCompositeWorldMutation(engine, handle, requestedNames, async ({ resolveName }) => {
+                    const resolvedWorlds = [];
+                    const failed = [];
+                    const seenCanonical = new Set();
+                    const deletedWorldIdentityKeys = new Set();
+
+                    for (const name of requestedNames) {
+                        const readRes = await worldRepo.read(handle, name);
+                        if (!readRes.exists) {
+                            if (requestedNames.length === 1) {
+                                throw new WorldInfoNotFoundError(`World Info '${name}' not found.`, { details: { name } });
+                            }
+                            failed.push({ name, code: 'not_found', error: 'World Info does not exist.' });
+                            continue;
+                        }
+                        const canonicalName = readRes.canonical || name;
+                        if (seenCanonical.has(canonicalName)) {
+                            continue;
+                        }
+
+                        let normalizedDoc = null;
+                        let validBook = false;
+                        if (readRes.valid) {
+                            const { file: coerced } = normalizeWorldInfoFile(readRes.value);
+                            if (isPlainRecord(coerced) && isPlainRecord(coerced.entries)) {
+                                normalizedDoc = cloneJsonRecord(coerced);
+                                validBook = true;
+                            }
+                        }
+
+                        if (!validBook && undoable !== false) {
+                            failed.push({
+                                name: canonicalName,
+                                code: 'invalid_resource',
+                                error: readRes.detail || 'World Info is not a valid JSON object.',
+                            });
+                            continue;
+                        }
+
+                        seenCanonical.add(canonicalName);
+                        const identityKey = await resolveWorldIdentityKey(resolveName, canonicalName);
+                        if (identityKey !== null) {
+                            deletedWorldIdentityKeys.add(identityKey);
+                        }
+                        resolvedWorlds.push({ canonicalName, doc: normalizedDoc });
+                    }
+
+                    if (resolvedWorlds.length === 0) {
+                        return {
+                            ok: true,
+                            undoToken: null,
+                            expiresAt: null,
+                            deleted: [],
+                            failed,
+                            settingsDelta: { operations: [] },
+                        };
+                    }
+
+                    const liveSettings = (await settingsRepo.get(handle)) ?? null;
+                    if (onlyIfUnbound) {
+                        for (const world of resolvedWorlds) {
+                            await assertWorldNotBound(
+                                resolvedOwner.directories?.characters,
+                                world.canonicalName,
+                                null,
+                                liveSettings,
+                                resolveName,
+                                { owner: resolvedOwner },
+                            );
+                        }
+                    }
+
+                    const { operations: settingsOps, rollbackRules: settingsRollback } = await buildWorldSettingsCleanupPlan({
+                        liveSettings,
+                        deletedWorldIdentityKeys,
+                        resolveName,
+                    });
+
+                    let staged = null;
+                    if (undoable !== false) {
+                        staged = await stageTrashEntry(resolvedOwner, {
+                            kind: 'world_info',
+                            repoRecords: resolvedWorlds.map((world) => ({
+                                kind: 'world_info',
+                                name: world.canonicalName,
+                                doc: world.doc,
+                            })),
+                            settingsRollback,
+                            summary: { names: resolvedWorlds.map((w) => w.canonicalName) },
+                        });
+                    }
+
+                    const repoRollbacks = [];
+                    try {
+                        // Delete worlds before patching settings so a fault on either step never
+                        // needs settingsRepo.save rollback inside the active composite deletion scope
+                        // (where deleted world references are rejected by assertReferences).
+                        for (const world of resolvedWorlds) {
+                            await worldRepo.delete(handle, world.canonicalName);
+                            if (world.doc) {
+                                repoRollbacks.push(() => worldRepo.save(handle, world.canonicalName, world.doc));
+                            }
+                        }
+
+                        if (settingsOps.length > 0) {
+                            await settingsRepo.patch(handle, settingsOps);
+                        }
+                    } catch (err) {
+                        for (let i = repoRollbacks.length - 1; i >= 0; i--) {
+                            try {
+                                await repoRollbacks[i]();
+                            } catch (rollbackErr) {
+                                console.error('[worldinfo] failed to roll back batch delete step:', rollbackErr);
+                            }
+                        }
+                        if (staged) {
+                            await rollbackStagedTrashEntry(resolvedOwner, staged);
+                        }
+                        throw err;
+                    }
+
+                    return {
+                        ok: true,
+                        undoToken: staged?.tokenId ?? null,
+                        expiresAt: staged?.expiresAt ?? null,
+                        deleted: resolvedWorlds.map((w) => w.canonicalName),
+                        failed,
+                        settingsDelta: { operations: settingsOps },
+                    };
+                })));
+    } catch (error) {
+        if (error instanceof ConflictError) {
+            throw wrapWorldConflict(error, 'Conflict during World Info batch delete.');
+        }
+        if (error instanceof NotFoundError) {
+            throw new WorldInfoNotFoundError(error.message, { details: error.details });
+        }
+        if (error instanceof InvalidArgumentError || error instanceof TrashValidationError) {
+            throw new WorldInfoValidationError(error.message);
+        }
+        if (error instanceof TrashConflictError) {
+            throw new WorldInfoConflictError(error.message, {
+                code: error.code || 'restore_collision',
+                details: error.details,
+            });
+        }
+        throw error;
+    }
+}

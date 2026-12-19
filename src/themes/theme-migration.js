@@ -7,6 +7,8 @@ import {
     isReadOnly,
     isStorageInitialized,
 } from '../storage/index.js';
+import { isPlainRecord } from '../storage/json-utils.js';
+import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { registerSyncHooks } from '../sync/pipeline/sync-hooks.js';
 import {
     deepEqualJson,
@@ -68,8 +70,11 @@ const inFlightByEngine = new WeakMap();
 /** @type {WeakMap<object, { global: number, byHandle: Map<string, number> }>} */
 const generationByEngine = new WeakMap();
 
-function isPlainObject(value) {
-    return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+async function runWithOptionalSyncGate(userRoot, handle, fn) {
+    if (typeof userRoot === 'string' && userRoot.length > 0) {
+        return runGatedWrite({ userRoot, handle }, fn);
+    }
+    return fn();
 }
 
 function getEngineMigratedSet(engine) {
@@ -144,7 +149,7 @@ async function findEquivalentCustomThemeName(namedDocRepo, handle, cleanBase, ca
         });
     for (const existingName of candidates) {
         const readResult = await namedDocRepo.read(handle, 'themes', existingName);
-        if (!readResult.exists || !readResult.valid || !isPlainObject(readResult.value)) {
+        if (!readResult.exists || !readResult.valid || !isPlainRecord(readResult.value)) {
             continue;
         }
         if (deepEqualJson(stripNameForContentCompare(readResult.value), candidateComparable)) {
@@ -159,7 +164,7 @@ function buildMigratedThemeDoc(newName, baseDoc, powerUser, legacyCss, legacyPal
         ...stripInternalThemeFields(baseDoc),
         name: newName,
     };
-    if (isPlainObject(powerUser)) {
+    if (isPlainRecord(powerUser)) {
         for (const key of THEME_POWER_USER_KEYS) {
             if (powerUser[key] !== undefined) {
                 doc[key] = powerUser[key];
@@ -167,9 +172,9 @@ function buildMigratedThemeDoc(newName, baseDoc, powerUser, legacyCss, legacyPal
         }
     }
     doc.custom_css = legacyCss;
-    const resolvedPalettes = isPlainObject(legacyPalettes)
+    const resolvedPalettes = isPlainRecord(legacyPalettes)
         ? legacyPalettes
-        : (isPlainObject(baseDoc?.palettes) ? baseDoc.palettes : null);
+        : (isPlainRecord(baseDoc?.palettes) ? baseDoc.palettes : null);
     if (resolvedPalettes) {
         doc.palettes = JSON.parse(JSON.stringify(resolvedPalettes));
     } else {
@@ -190,26 +195,39 @@ async function loadExistingThemeNameSet(namedDocRepo, handle) {
     return names;
 }
 
-async function runMigrationForHandle(handle) {
-    const namedDocRepo = getNamedDocRepo();
-    const settingsRepo = getSettingsRepo();
-
-    // Read settings first so a corrupt settings document aborts cleanly before
-    // any shadowed user theme is renamed or deleted, leaving the regular
-    // settings endpoints to surface 422 without stranding pu.theme pointers.
-    let settingsRead;
-    try {
-        settingsRead = await settingsRepo.read(handle);
-    } catch (err) {
-        if (err instanceof SyntaxError) {
-            return false;
+async function findLegacyThemesToDelete(namedDocRepo, handle) {
+    const toDelete = [];
+    let hadCorruptShadowedTheme = false;
+    for (const builtinName of listBuiltinThemeNames()) {
+        if (!isHistoricallySeededBuiltinTheme(builtinName)) {
+            continue;
         }
-        throw err;
+        const readResult = await namedDocRepo.read(handle, 'themes', builtinName);
+        if (!readResult.exists) {
+            continue;
+        }
+        if (!readResult.valid || readResult.value == null) {
+            console.error(`[theme-migration] Corrupt user theme "${builtinName}" for handle "${handle}": ${readResult.detail || 'invalid JSON'}`);
+            hadCorruptShadowedTheme = true;
+            continue;
+        }
+        if (isUnmodifiedLegacyBuiltinTheme(builtinName, readResult.value)) {
+            toDelete.push(builtinName);
+        }
     }
-    if (settingsRead.exists && !settingsRead.valid) {
+    return { toDelete, hadCorruptShadowedTheme };
+}
+
+function hasLegacyThemeSettingsFields(settingsDoc) {
+    if (!isPlainRecord(settingsDoc) || !isPlainRecord(settingsDoc.power_user)) {
         return false;
     }
+    const pu = settingsDoc.power_user;
+    return Object.prototype.hasOwnProperty.call(pu, 'custom_css')
+        || Object.prototype.hasOwnProperty.call(pu, 'palettes');
+}
 
+async function applyLegacyThemeMigration(namedDocRepo, settingsRepo, handle) {
     /** @type {Set<string> | null} */
     let existingNames = null;
     const getExistingNames = async () => {
@@ -237,104 +255,153 @@ async function runMigrationForHandle(handle) {
             hadCorruptShadowedTheme = true;
             continue;
         }
-        const userDoc = readResult.value;
-        if (isUnmodifiedLegacyBuiltinTheme(builtinName, userDoc)) {
+        if (isUnmodifiedLegacyBuiltinTheme(builtinName, readResult.value)) {
             await namedDocRepo.delete(handle, 'themes', builtinName);
         }
     }
 
     // 2. Strip legacy power_user.custom_css / power_user.palettes from settings.json,
     //    preserving any unsaved custom CSS as an independent user theme.
+    let settingsRead;
+    try {
+        settingsRead = await settingsRepo.read(handle);
+    } catch (err) {
+        if (err instanceof SyntaxError) {
+            return false;
+        }
+        throw err;
+    }
+    if (settingsRead.exists && !settingsRead.valid) {
+        return false;
+    }
     const settingsDoc = settingsRead.exists ? settingsRead.value : null;
-    if (!isPlainObject(settingsDoc) || !isPlainObject(settingsDoc.power_user)) {
+    if (!hasLegacyThemeSettingsFields(settingsDoc)) {
         return !hadCorruptShadowedTheme;
     }
 
     const pu = settingsDoc.power_user;
-    let settingsChanged = false;
+    const legacyCss = typeof pu.custom_css === 'string' ? pu.custom_css : '';
+    const legacyPalettes = isPlainRecord(pu.palettes) ? pu.palettes : null;
+    const activeName = typeof pu.theme === 'string' ? pu.theme : '';
+    const hasCustomCssPayload = legacyCss.trim().length > 0;
+    const hasCustomPalettesPayload = legacyPalettes !== null && Object.keys(legacyPalettes).length > 0;
 
-    const hasLegacyCss = Object.prototype.hasOwnProperty.call(pu, 'custom_css');
-    const hasLegacyPalettes = Object.prototype.hasOwnProperty.call(pu, 'palettes');
-
-    if (hasLegacyCss || hasLegacyPalettes) {
-        const legacyCss = typeof pu.custom_css === 'string' ? pu.custom_css : '';
-        const legacyPalettes = isPlainObject(pu.palettes) ? pu.palettes : null;
-        const activeName = typeof pu.theme === 'string' ? pu.theme : '';
-        const hasCustomCssPayload = legacyCss.trim().length > 0;
-        const hasCustomPalettesPayload = legacyPalettes !== null && Object.keys(legacyPalettes).length > 0;
-
-        if (hasCustomCssPayload || hasCustomPalettesPayload) {
-            const activeBuiltinDoc = isBuiltinThemeName(activeName) ? getBuiltinTheme(activeName) : null;
-            let activeUserDoc = null;
-            if (activeName && pu.theme_source !== 'builtin') {
-                const activeUserRead = await namedDocRepo.read(handle, 'themes', activeName);
-                if (activeUserRead.exists && !activeUserRead.valid) {
-                    return false;
-                }
-                activeUserDoc = activeUserRead.exists && isPlainObject(activeUserRead.value)
-                    ? activeUserRead.value
-                    : null;
+    if (hasCustomCssPayload || hasCustomPalettesPayload) {
+        const activeBuiltinDoc = isBuiltinThemeName(activeName) ? getBuiltinTheme(activeName) : null;
+        let activeUserDoc = null;
+        if (activeName && pu.theme_source !== 'builtin') {
+            const activeUserRead = await namedDocRepo.read(handle, 'themes', activeName);
+            if (activeUserRead.exists && !activeUserRead.valid) {
+                return false;
             }
-            const activeDoc = activeUserDoc || activeBuiltinDoc || null;
-            const comparingAgainstBuiltin = !activeUserDoc && Boolean(activeBuiltinDoc);
+            activeUserDoc = activeUserRead.exists && isPlainRecord(activeUserRead.value)
+                ? activeUserRead.value
+                : null;
+        }
+        const activeDoc = activeUserDoc || activeBuiltinDoc || null;
+        const comparingAgainstBuiltin = !activeUserDoc && Boolean(activeBuiltinDoc);
 
-            const currentBuiltinStylesheet = comparingAgainstBuiltin && activeBuiltinDoc?.builtin_stylesheet
-                ? getBuiltinThemeStylesheetText(activeBuiltinDoc)
-                : '';
-            const isUnmodifiedBuiltinLens = comparingAgainstBuiltin
-                && Boolean(activeBuiltinDoc?.builtin_stylesheet)
-                && (isLegacyShippedLensCss(legacyCss) || (Boolean(currentBuiltinStylesheet) && legacyCss === currentBuiltinStylesheet));
-            const alreadySavedInActiveUserTheme = isPlainObject(activeUserDoc)
-                && String(activeUserDoc.custom_css || '') === legacyCss;
-            const hasUnsavedCss = hasCustomCssPayload && !isUnmodifiedBuiltinLens && !alreadySavedInActiveUserTheme;
+        const currentBuiltinStylesheet = comparingAgainstBuiltin && activeBuiltinDoc?.builtin_stylesheet
+            ? getBuiltinThemeStylesheetText(activeBuiltinDoc)
+            : '';
+        const isUnmodifiedBuiltinLens = comparingAgainstBuiltin
+            && Boolean(activeBuiltinDoc?.builtin_stylesheet)
+            && (isLegacyShippedLensCss(legacyCss) || (Boolean(currentBuiltinStylesheet) && legacyCss === currentBuiltinStylesheet));
+        const alreadySavedInActiveUserTheme = isPlainRecord(activeUserDoc)
+            && String(activeUserDoc.custom_css || '') === legacyCss;
+        const hasUnsavedCss = hasCustomCssPayload && !isUnmodifiedBuiltinLens && !alreadySavedInActiveUserTheme;
 
-            const activePalettes = isPlainObject(activeDoc?.palettes) ? activeDoc.palettes : null;
-            const palettesMatchActive = comparingAgainstBuiltin
-                ? isEquivalentBuiltinPalettes(activeName, legacyPalettes, activePalettes)
-                : deepEqualJson(legacyPalettes, activePalettes);
-            const hasUnsavedPalettes = hasCustomPalettesPayload && !palettesMatchActive;
+        const activePalettes = isPlainRecord(activeDoc?.palettes) ? activeDoc.palettes : null;
+        const palettesMatchActive = comparingAgainstBuiltin
+            ? isEquivalentBuiltinPalettes(activeName, legacyPalettes, activePalettes)
+            : deepEqualJson(legacyPalettes, activePalettes);
+        const hasUnsavedPalettes = hasCustomPalettesPayload && !palettesMatchActive;
 
-            if (hasUnsavedCss || hasUnsavedPalettes) {
-                const names = await getExistingNames();
-                const cleanBase = stripCustomSuffix(activeName || 'Custom');
-                const baseDoc = activeDoc || {};
-                const effectiveCss = hasCustomCssPayload && !isUnmodifiedBuiltinLens
-                    ? legacyCss
-                    : (comparingAgainstBuiltin && activeBuiltinDoc?.builtin_stylesheet
-                        ? currentBuiltinStylesheet
-                        : String(baseDoc.custom_css || ''));
-                const candidateTheme = buildMigratedThemeDoc(cleanBase, baseDoc, pu, effectiveCss, legacyPalettes);
-                const reusableName = await findEquivalentCustomThemeName(namedDocRepo, handle, cleanBase, candidateTheme, names);
-                if (reusableName) {
-                    pu.theme = reusableName;
-                } else {
-                    const newName = pickUniqueCustomThemeName(cleanBase, names);
-                    const migratedTheme = { ...candidateTheme, name: newName };
-                    await namedDocRepo.save(handle, 'themes', newName, migratedTheme);
-                    pu.theme = newName;
-                }
-                delete pu.theme_source;
+        if (hasUnsavedCss || hasUnsavedPalettes) {
+            const names = await getExistingNames();
+            const cleanBase = stripCustomSuffix(activeName || 'Custom');
+            const baseDoc = activeDoc || {};
+            const effectiveCss = hasCustomCssPayload && !isUnmodifiedBuiltinLens
+                ? legacyCss
+                : (comparingAgainstBuiltin && activeBuiltinDoc?.builtin_stylesheet
+                    ? currentBuiltinStylesheet
+                    : String(baseDoc.custom_css || ''));
+            const candidateTheme = buildMigratedThemeDoc(cleanBase, baseDoc, pu, effectiveCss, legacyPalettes);
+            const reusableName = await findEquivalentCustomThemeName(namedDocRepo, handle, cleanBase, candidateTheme, names);
+            if (reusableName) {
+                pu.theme = reusableName;
+            } else {
+                const newName = pickUniqueCustomThemeName(cleanBase, names);
+                const migratedTheme = { ...candidateTheme, name: newName };
+                await namedDocRepo.save(handle, 'themes', newName, migratedTheme);
+                pu.theme = newName;
+            }
+            delete pu.theme_source;
+        }
+    }
+
+    delete pu.custom_css;
+    delete pu.palettes;
+    await settingsRepo.save(handle, settingsDoc);
+    return !hadCorruptShadowedTheme;
+}
+
+async function runMigrationForHandle(handle, userRoot = null) {
+    const namedDocRepo = getNamedDocRepo();
+    const settingsRepo = getSettingsRepo();
+
+    // Read settings first so a corrupt settings document aborts cleanly before
+    // any shadowed user theme is renamed or deleted, leaving the regular
+    // settings endpoints to surface 422 without stranding pu.theme pointers.
+    let settingsRead;
+    try {
+        settingsRead = await settingsRepo.read(handle);
+    } catch (err) {
+        if (err instanceof SyntaxError) {
+            return false;
+        }
+        throw err;
+    }
+    if (settingsRead.exists && !settingsRead.valid) {
+        return false;
+    }
+
+    // Read-only preflight so already-migrated or clean users never acquire the
+    // sync write gate or emit dirty notifications.
+    const { toDelete, hadCorruptShadowedTheme } = await findLegacyThemesToDelete(namedDocRepo, handle);
+    const settingsDoc = settingsRead.exists ? settingsRead.value : null;
+    const hasLegacySettings = hasLegacyThemeSettingsFields(settingsDoc);
+    if (toDelete.length === 0 && !hasLegacySettings) {
+        return !hadCorruptShadowedTheme;
+    }
+
+    if (hasLegacySettings) {
+        const pu = settingsDoc.power_user;
+        const legacyCss = typeof pu.custom_css === 'string' ? pu.custom_css : '';
+        const legacyPalettes = isPlainRecord(pu.palettes) ? pu.palettes : null;
+        const activeName = typeof pu.theme === 'string' ? pu.theme : '';
+        const hasPayload = legacyCss.trim().length > 0 || (legacyPalettes !== null && Object.keys(legacyPalettes).length > 0);
+        if (hasPayload && activeName && pu.theme_source !== 'builtin') {
+            const activeUserRead = await namedDocRepo.read(handle, 'themes', activeName);
+            if (activeUserRead.exists && !activeUserRead.valid) {
+                return false;
             }
         }
-
-        delete pu.custom_css;
-        delete pu.palettes;
-        settingsChanged = true;
     }
 
-    if (settingsChanged) {
-        await settingsRepo.save(handle, settingsDoc);
-    }
-    return !hadCorruptShadowedTheme;
+    return runWithOptionalSyncGate(userRoot, handle, () =>
+        applyLegacyThemeMigration(namedDocRepo, settingsRepo, handle));
 }
 
 /**
  * Ensures legacy seeded built-in themes and persisted `power_user.custom_css` /
  * `power_user.palettes` fields have been migrated for `handle`. Memoized per
- * active storage engine instance so repeated requests incur zero I/O.
+ * active storage engine instance so repeated requests incur zero I/O, and only
+ * acquires the sync write gate when migration actually mutates state.
  * @param {string} handle
+ * @param {string | null} [userRoot=null]
  */
-export async function ensureLegacyThemesMigrated(handle) {
+export async function ensureLegacyThemesMigrated(handle, userRoot = null) {
     if (!handle || !isStorageInitialized() || isReadOnly()) {
         return;
     }
@@ -346,7 +413,7 @@ export async function ensureLegacyThemesMigrated(handle) {
         let entry = inFlight.get(handle);
         if (!entry) {
             const startGen = getHandleGeneration(engine, handle);
-            const promise = runMigrationForHandle(handle)
+            const promise = runMigrationForHandle(handle, userRoot)
                 .then((completed) => {
                     if (completed && getHandleGeneration(engine, handle) === startGen) {
                         migrated.add(handle);
@@ -403,7 +470,7 @@ export async function migrateLegacyThemesForAllUsers(directoriesList) {
         const handle = directories?.root ? path.basename(directories.root) : '';
         if (!handle) continue;
         try {
-            await ensureLegacyThemesMigrated(handle);
+            await ensureLegacyThemesMigrated(handle, directories.root);
         } catch (err) {
             console.error(`Legacy theme migration failed for user "${handle}":`, err);
         }

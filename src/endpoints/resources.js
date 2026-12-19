@@ -2,8 +2,8 @@ import express from 'express';
 import { getNamedDocRepo, getPresetRepo } from '../storage/index.js';
 import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
 import { ensureLegacyThemesMigrated } from '../themes/theme-migration.js';
-import { getThemeDirectory } from './themes.js';
-import { getWorldInfoListWithMetadata } from './worldinfo.js';
+import { getThemeDirectory } from '../themes/service.js';
+import { getWorldInfoListWithMetadata } from '../worldinfo/service.js';
 
 export const router = express.Router();
 
@@ -48,7 +48,8 @@ router.get('/catalog', async (request, response) => {
     }
 
     try {
-        await ensureLegacyThemesMigrated(handle);
+        const owner = { handle, directories: request.user.directories };
+        await ensureLegacyThemesMigrated(handle, owner.directories?.root);
 
         const [
             presetEntries,
@@ -58,8 +59,8 @@ router.get('/catalog', async (request, response) => {
             quickReplies,
         ] = await Promise.all([
             Promise.all(CATALOG_PRESET_API_IDS.map(async (apiId) => [apiId, await listPresetNames(handle, apiId)])),
-            getWorldInfoListWithMetadata(handle),
-            getThemeDirectory(handle),
+            getWorldInfoListWithMetadata(owner),
+            getThemeDirectory(owner),
             listNamedDocNames(handle, 'movingUI'),
             listNamedDocNames(handle, 'quickReplies'),
         ]);
