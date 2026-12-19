@@ -60,7 +60,7 @@ export const TC_COMMANDS = [
 
 // Pure-data fields stored on embedding-mode profiles. These are NOT slash commands —
 // embedding profiles are not "applied" globally; consumers look them up by id and
-// hand them to the EmbeddingService. The list is used by normalize / FANCY_NAMES.
+// hand them to the EmbeddingService. The list is used by normalization.
 export const EMBED_COMMANDS = [
     'source',
     'model',

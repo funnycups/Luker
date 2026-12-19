@@ -30,6 +30,10 @@ import { normalizeNetworkProxyUrl } from './network-proxy.js';
 import { clampAutoContinueMaxAttempts } from './auto-continue-truncated.js';
 import { resolveChatSourceFromApiAlias, getChatCompletionConnectionProfiles } from './profile-resolver.js';
 import {
+    buildConnectionProfileViewModel,
+    buildSuggestedProfileName,
+} from './profile-display.js';
+import {
     ALLOW_EMPTY,
     CC_COMMANDS,
     TC_COMMANDS,
@@ -66,7 +70,6 @@ import { createConnectionManagerWorkbenchApi, serializePublicProfile } from './w
 
 const MODULE_NAME = 'connection-manager';
 const NONE = '<None>';
-const EMPTY = '<Empty>';
 
 const DEFAULT_SETTINGS = {
     profiles: [],
@@ -85,58 +88,6 @@ function notifyWorkbench() {
         // 静默忽略未挂载工作台时的通知异常
     }
 }
-
-const FANCY_NAMES = {
-    'gemini-enable-history-cache': 'Cache stable Gemini history',
-    'gemini-cache-keep-recent-turns': 'Uncached recent Gemini turns',
-    'api': 'API',
-    'api-url': 'Server URL',
-    'preset': 'Settings Preset',
-    'model': 'Model',
-    'proxy': 'Proxy Preset',
-    'proxy-password': 'API Key',
-    'base-url': 'Base URL',
-    'sysprompt-state': 'Use System Prompt',
-    'sysprompt': 'System Prompt Name',
-    'instruct-state': 'Instruct Mode',
-    'instruct': 'Instruct Template',
-    'context': 'Context Template',
-    'tokenizer': 'Tokenizer',
-    'stop-strings': 'Custom Stopping Strings',
-    'start-reply-with': 'Start Reply With',
-    'reasoning-template': 'Reasoning Template',
-    'prompt-post-processing': 'Prompt Post-Processing',
-    'custom-models': 'Custom Models',
-    'function-calling-plain-text': 'Plain-text Function Calling',
-    'function-calling-plain-text-error-retry': 'Retry malformed plain-text tool calls',
-    'function-calling-plain-text-error-retry-max-attempts': 'Plain-text retry attempts',
-    'custom-include-body': 'Include Body Parameters',
-    'custom-exclude-body': 'Exclude Body Parameters',
-    'custom-include-headers': 'Include Request Headers',
-    'openrouter-providers': 'OpenRouter Providers',
-    'openrouter-quantizations': 'OpenRouter Quantizations',
-    'openrouter-allow-fallbacks': 'OpenRouter Allow Fallback Providers',
-    'openrouter-use-fallback': 'OpenRouter Allow Fallback Models',
-    'openrouter-middleout': 'OpenRouter Middle-out Transform',
-    'secret-id': 'Secret',
-    'source': 'Source',
-    'jina-late-chunking': 'Jina Late Chunking',
-    'jina-dimensions': 'Jina Dimensions',
-    'jina-task': 'Jina Task',
-    'ollama-keep': 'Ollama Keep Loaded',
-    'siliconflow-endpoint': 'SiliconFlow Endpoint',
-    'workers-ai-account-id': 'Cloudflare Account ID',
-    'vertexai-region': 'Vertex AI Region',
-    'vertexai-auth-mode': 'Vertex AI Auth Mode',
-    'vertexai-express-project-id': 'Vertex AI Express Project',
-    'rpm-limit': 'Requests per minute',
-    'max-request-retries': 'Max request retries',
-    'request-timeout': 'Request timeout',
-    'retry-status-whitelist': 'Retry status whitelist',
-    'network-proxy': 'Network Proxy',
-    'auto-continue-on-truncated': 'Auto-continue on truncated',
-    'auto-continue-on-truncated-max-attempts': 'Max auto-continue attempts',
-};
 
 /**
  * A wrapper for the connection manager spinner.
@@ -395,10 +346,10 @@ async function createConnectionProfile(forceName = null) {
     await readProfileFromCommands(mode, profile);
     normalizeConnectionProfile(profile);
 
-    const profileForDisplay = makeFancyProfile(profile);
-    const template = $(await renderExtensionTemplateAsync(MODULE_NAME, 'profile', { profile: profileForDisplay }));
+    const displayModel = makeProfileDisplayModel(profile);
+    const template = $(await renderExtensionTemplateAsync(MODULE_NAME, 'profile', displayModel));
     const isNameTaken = (n) => extension_settings.connectionManager.profiles.some(p => p.name === n);
-    const suggestedName = getUniqueName(collapseSpaces(`${profile.api ?? ''} ${profile.model ?? ''} - ${profile.preset ?? ''}`), isNameTaken);
+    const suggestedName = getUniqueName(collapseSpaces(buildSuggestedProfileName(profile)), isNameTaken);
     let name = forceName ?? await callGenericPopup(template, POPUP_TYPE.INPUT, suggestedName);
     // If it's cancelled, it will be false
     if (!name) {
@@ -597,32 +548,21 @@ async function deleteConnectionProfilesWithUndo(profileIds, refresh) {
 }
 
 /**
- * Formats the connection profile for display.
+ * Formats the connection profile into summary and non-default detail rows for display.
  * @param {ConnectionProfile} profile Connection profile
- * @returns {Object} Fancy profile
+ * @returns {import('./profile-display.js').ProfileDisplayViewModel}
  */
-function makeFancyProfile(profile) {
-    return Object.entries(FANCY_NAMES).reduce((acc, [key, value]) => {
-        const allowEmpty = ALLOW_EMPTY.includes(key);
-        if (!profile[key]) {
-            if (profile[key] === '' && allowEmpty) {
-                acc[value] = EMPTY;
-            }
-            return acc;
-        }
-
-        // UUID is not very useful in the UI, so we replace it with a label (if available)
-        if (key === 'secret-id') {
-            const label = getSecretLabelById(profile[key]);
-            if (label) {
-                acc[value] = label;
-                return acc;
-            }
-        }
-
-        acc[value] = profile[key];
-        return acc;
-    }, {});
+function makeProfileDisplayModel(profile) {
+    const mode = resolveProfileMode(profile);
+    const chatSource = mode === 'cc' ? resolveChatSourceFromApiAlias(profile?.api) : '';
+    const secretLabel = profile?.['secret-id'] ? getSecretLabelById(profile['secret-id']) : '';
+    return buildConnectionProfileViewModel(profile, {
+        mode,
+        chatSource,
+        secretLabel,
+        connectApiMap: CONNECT_API_MAP,
+        mainApi: main_api,
+    });
 }
 
 /**
@@ -798,8 +738,8 @@ async function renderDetailsContent(detailsContent) {
     const selectedProfile = extension_settings.connectionManager.selectedProfile;
     const profile = extension_settings.connectionManager.profiles.find(p => p.id === selectedProfile);
     if (profile) {
-        const profileForDisplay = makeFancyProfile(profile);
-        const template = await renderExtensionTemplateAsync(MODULE_NAME, 'view', { profile: profileForDisplay });
+        const displayModel = makeProfileDisplayModel(profile);
+        const template = await renderExtensionTemplateAsync(MODULE_NAME, 'view', displayModel);
         detailsContent.innerHTML = template;
     } else {
         detailsContent.textContent = t`No profile selected`;

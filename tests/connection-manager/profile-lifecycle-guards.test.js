@@ -534,9 +534,23 @@ describe('connection-manager extension API surface and rollback guards', () => {
         popupInputResult = 'Fresh Profile';
         saveSettingsResult = { ok: true };
         renderExtensionTemplateAsync.mockClear();
+        callGenericPopup.mockClear();
 
         document.getElementById('create_connection_profile').click();
         await new Promise((resolve) => setTimeout(resolve, 20));
+
+        const profileRenderCall = renderExtensionTemplateAsync.mock.calls.find(([, tpl]) => tpl === 'profile');
+        expect(profileRenderCall).toBeTruthy();
+        expect(profileRenderCall[2]).toEqual({
+            summary: [
+                { key: 'api', labelKey: 'API', value: 'OpenAI' },
+                { key: 'model', labelKey: 'Model', value: 'gpt-5-mini', mono: true },
+            ],
+            details: [],
+        });
+
+        const [, , suggestedName] = callGenericPopup.mock.calls[0];
+        expect(suggestedName).toBe('openai gpt-5-mini');
 
         const created = extension_settings.connectionManager.profiles.find((p) => p.name === 'Fresh Profile');
         expect(created).toBeTruthy();

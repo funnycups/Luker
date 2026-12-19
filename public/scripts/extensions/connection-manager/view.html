@@ -1,5 +1,31 @@
-<ul>
-    {{#each profile}}
-    <li><strong data-i18n="{{@key}}">{{@key}}:</strong>&nbsp;{{this}}</li>
-    {{/each}}
-</ul>
+<div class="connection_profile_details_card">
+    {{#if summary.length}}
+    <dl class="connection_profile_kv">
+        {{#each summary}}
+        <div class="connection_profile_kv_row">
+            <dt class="connection_profile_kv_label" data-i18n="{{labelKey}}">{{labelKey}}</dt>
+            <dd class="connection_profile_kv_value{{#if mono}} is-mono{{/if}}">
+                {{#if valueKey}}<span data-i18n="{{valueKey}}">{{value}}</span>{{else}}{{value}}{{/if}}
+            </dd>
+        </div>
+        {{/each}}
+    </dl>
+    {{/if}}
+    {{#if details.length}}
+    <div class="connection_profile_details_section">
+        <div class="connection_profile_details_section_title" data-i18n="Additional settings">
+            Additional settings
+        </div>
+        <dl class="connection_profile_kv">
+            {{#each details}}
+            <div class="connection_profile_kv_row{{#if multiline}} is-multiline{{/if}}">
+                <dt class="connection_profile_kv_label" data-i18n="{{labelKey}}">{{labelKey}}</dt>
+                <dd class="connection_profile_kv_value{{#if mono}} is-mono{{/if}}">
+                    {{#if multiline}}<pre class="connection_profile_code_value">{{value}}</pre>{{else if valueKey}}<span data-i18n="{{valueKey}}">{{value}}</span>{{else}}{{value}}{{/if}}
+                </dd>
+            </div>
+            {{/each}}
+        </dl>
+    </div>
+    {{/if}}
+</div>

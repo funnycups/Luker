@@ -1,13 +1,38 @@
-<div>
-    <h2 data-i18n="Creating a Connection Profile">
+<div class="connection_profile_create_dialog">
+    <h2 class="connection_profile_dialog_title" data-i18n="Creating a Connection Profile">
         Creating a Connection Profile
     </h2>
-    <ul class="justifyLeft textAlignLeft">
-        {{#each profile}}
-        <li><strong data-i18n="{{@key}}">{{@key}}:</strong>&nbsp;{{this}}</li>
+    {{#if summary.length}}
+    <dl class="connection_profile_kv connection_profile_summary_card">
+        {{#each summary}}
+        <div class="connection_profile_kv_row">
+            <dt class="connection_profile_kv_label" data-i18n="{{labelKey}}">{{labelKey}}</dt>
+            <dd class="connection_profile_kv_value{{#if mono}} is-mono{{/if}}">
+                {{#if valueKey}}<span data-i18n="{{valueKey}}">{{value}}</span>{{else}}{{value}}{{/if}}
+            </dd>
+        </div>
         {{/each}}
-    </ul>
-    <h3 data-i18n="Enter a name:">
-        Enter a name:
-    </h3>
+    </dl>
+    {{/if}}
+    {{#if details.length}}
+    <details class="connection_profile_extra_details">
+        <summary class="connection_profile_extra_summary">
+            <span data-i18n="Additional settings">Additional settings</span>
+            <span class="connection_profile_extra_count">{{details.length}}</span>
+        </summary>
+        <dl class="connection_profile_kv connection_profile_extra_list">
+            {{#each details}}
+            <div class="connection_profile_kv_row{{#if multiline}} is-multiline{{/if}}">
+                <dt class="connection_profile_kv_label" data-i18n="{{labelKey}}">{{labelKey}}</dt>
+                <dd class="connection_profile_kv_value{{#if mono}} is-mono{{/if}}">
+                    {{#if multiline}}<pre class="connection_profile_code_value">{{value}}</pre>{{else if valueKey}}<span data-i18n="{{valueKey}}">{{value}}</span>{{else}}{{value}}{{/if}}
+                </dd>
+            </div>
+            {{/each}}
+        </dl>
+    </details>
+    {{/if}}
+    <div class="connection_profile_name_label" data-i18n="Profile name">
+        Profile name
+    </div>
 </div>

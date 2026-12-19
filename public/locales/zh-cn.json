@@ -9064,5 +9064,19 @@
     "A World/Lorebook with that name already exists.": "已存在同名世界书。",
     "A preset with that name already exists.": "已存在同名预设。",
     "Failed to copy background": "复制背景失败",
-    "Failed to delete background": "删除背景失败"
+    "Failed to delete background": "删除背景失败",
+    "Additional settings": "附加设置",
+    "Profile name": "配置名称",
+    "Server URL": "服务器地址",
+    "Vertex AI Region": "Vertex AI 区域",
+    "Secret": "密钥",
+    "Proxy Preset": "代理预设",
+    "Proxy URL": "代理地址",
+    "Settings Preset": "设置预设",
+    "Claude system prompt cache": "Claude 系统提示词缓存",
+    "Claude 1h cache TTL": "Claude 1 小时缓存 TTL",
+    "Claude cache history depth": "Claude 历史缓存深度",
+    "Gemini system prompt cache": "Gemini 系统提示词缓存",
+    "Gemini history cache": "Gemini 历史缓存",
+    "Gemini uncached recent turns": "Gemini 不缓存最近轮次"
 }
