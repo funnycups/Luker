@@ -1,0 +1,321 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { describe, expect, test } from '@jest/globals';
+import { parse } from 'acorn';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const SRC_ROOT = path.join(REPO_ROOT, 'src');
+
+const EXPECTED_UTIL_EXPORTS = [
+    'Cache',
+    'MemoryLimitedMap',
+    'buildClaudeTool',
+    'buildGeminiFunctionDeclaration',
+    'buildLanBaseUrlCandidates',
+    'buildLanUrlCandidateDetails',
+    'canResolve',
+    'checkRemoteVersion',
+    'clientRelativePath',
+    'color',
+    'convertClaudeToolChoice',
+    'convertGeminiToolChoice',
+    'createDrainingThrottle',
+    'deepMerge',
+    'delay',
+    'ensureDirectory',
+    'excludeKeysByYaml',
+    'extractFileFromZipBuffer',
+    'extractFilesFromZipBuffer',
+    'findNameMatch',
+    'flattenSchema',
+    'formatBytes',
+    'forwardFetchResponse',
+    'generateTimestamp',
+    'getArrayBufferSlice',
+    'getBasicAuthHeader',
+    'getConfig',
+    'getConfigEnvKeys',
+    'getConfigFilePath',
+    'getConfigValue',
+    'getHasIP',
+    'getHexString',
+    'getImageBuffers',
+    'getImages',
+    'getLanAddressCandidates',
+    'getRequestURL',
+    'getSeparator',
+    'getUniqueName',
+    'getVersion',
+    'hasGitMetadataSegment',
+    'hasSymbolicLinks',
+    'humanizedDateTime',
+    'invalidateFirefoxCache',
+    'isFileURL',
+    'isGitMetadataSegment',
+    'isLoopbackBaseUrl',
+    'isManagedLanAddress',
+    'isPathUnderParent',
+    'isUpdateCheckDisabled',
+    'isValidUrl',
+    'keyToEnv',
+    'keyToLukerEnv',
+    'makeHttp2Request',
+    'mergeNestedObjectWithYaml',
+    'mergeObjectWithYaml',
+    'modelIdMatchesFamily',
+    'mutateJsonString',
+    'normalizeLookupText',
+    'normalizeOpenAIBaseUrl',
+    'normalizeZipEntryPath',
+    'readAllChunks',
+    'readFirstLine',
+    'reloadConfigCache',
+    'removeColorFormatting',
+    'removeFileExtension',
+    'removeOldBackups',
+    'resolveBuildMetadata',
+    'resolveEnvGitMetadata',
+    'resolveExtensionFile',
+    'resolvePathWithinParent',
+    'safeReadFileSync',
+    'sanitizeSafeCharacterReplacements',
+    'setConfigFilePath',
+    'setPermissionsSync',
+    'setWindowTitle',
+    'setupLogLevel',
+    'stringToBool',
+    'toBoolean',
+    'trimTrailingSlash',
+    'trimV1',
+    'tryDeleteFile',
+    'tryParse',
+    'tryReadFileSync',
+    'tryWriteFileSync',
+    'urlHostnameToIPv6',
+    'uuidv4',
+];
+
+function collectJsFiles(dir) {
+    const files = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+            files.push(...collectJsFiles(fullPath));
+        } else if (entry.isFile() && entry.name.endsWith('.js')) {
+            files.push(fullPath);
+        }
+    }
+    return files.sort();
+}
+
+function walkAst(node, visit) {
+    if (!node || typeof node !== 'object') {
+        return;
+    }
+    visit(node);
+    for (const value of Object.values(node)) {
+        if (Array.isArray(value)) {
+            for (const item of value) {
+                if (item && typeof item === 'object' && typeof item.type === 'string') {
+                    walkAst(item, visit);
+                }
+            }
+        } else if (value && typeof value === 'object' && typeof value.type === 'string') {
+            walkAst(value, visit);
+        }
+    }
+}
+
+function resolveRelativeTarget(fromFile, specifier) {
+    if (!specifier.startsWith('.')) {
+        return null;
+    }
+    const cleanSpec = specifier.split('?')[0].split('#')[0];
+    const resolved = path.resolve(path.dirname(fromFile), cleanSpec);
+    const candidates = [
+        resolved,
+        `${resolved}.js`,
+        path.join(resolved, 'index.js'),
+    ];
+    for (const candidate of candidates) {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            return candidate;
+        }
+    }
+    return null;
+}
+
+function buildImportGraphs(rootDir) {
+    const files = collectJsFiles(rootDir);
+    const fileSet = new Set(files);
+    const staticGraph = new Map();
+    const allGraph = new Map();
+
+    for (const file of files) {
+        const source = fs.readFileSync(file, 'utf8');
+        const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+        const staticEdges = new Set();
+        const allEdges = new Set();
+
+        walkAst(ast, (node) => {
+            if (
+                node.type === 'ImportDeclaration'
+                || node.type === 'ExportAllDeclaration'
+                || (node.type === 'ExportNamedDeclaration' && node.source)
+            ) {
+                const target = resolveRelativeTarget(file, node.source.value);
+                if (target && fileSet.has(target)) {
+                    staticEdges.add(target);
+                    allEdges.add(target);
+                }
+            } else if (
+                node.type === 'ImportExpression'
+                && node.source?.type === 'Literal'
+                && typeof node.source.value === 'string'
+            ) {
+                const target = resolveRelativeTarget(file, node.source.value);
+                if (target && fileSet.has(target)) {
+                    allEdges.add(target);
+                }
+            }
+        });
+
+        staticGraph.set(file, [...staticEdges].sort());
+        allGraph.set(file, [...allEdges].sort());
+    }
+
+    return { staticGraph, allGraph };
+}
+
+function findSccs(graph) {
+    let nextIndex = 0;
+    const indices = new Map();
+    const lowlinks = new Map();
+    const onStack = new Set();
+    const stack = [];
+    const sccs = [];
+
+    function strongConnect(node) {
+        indices.set(node, nextIndex);
+        lowlinks.set(node, nextIndex);
+        nextIndex += 1;
+        stack.push(node);
+        onStack.add(node);
+
+        for (const neighbor of graph.get(node) ?? []) {
+            if (!indices.has(neighbor)) {
+                strongConnect(neighbor);
+                lowlinks.set(node, Math.min(lowlinks.get(node), lowlinks.get(neighbor)));
+            } else if (onStack.has(neighbor)) {
+                lowlinks.set(node, Math.min(lowlinks.get(node), indices.get(neighbor)));
+            }
+        }
+
+        if (lowlinks.get(node) === indices.get(node)) {
+            const component = [];
+            while (true) {
+                const member = stack.pop();
+                onStack.delete(member);
+                component.push(member);
+                if (member === node) {
+                    break;
+                }
+            }
+            const hasSelfLoop = component.length === 1 && (graph.get(node) ?? []).includes(node);
+            if (component.length > 1 || hasSelfLoop) {
+                sccs.push(component.map(file => path.relative(REPO_ROOT, file)).sort());
+            }
+        }
+    }
+
+    for (const node of [...graph.keys()].sort()) {
+        if (!indices.has(node)) {
+            strongConnect(node);
+        }
+    }
+
+    return sccs.sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+describe('backend architecture invariants', () => {
+    const { staticGraph, allGraph } = buildImportGraphs(SRC_ROOT);
+
+    test('src/ has zero static circular dependencies', () => {
+        expect(findSccs(staticGraph)).toEqual([]);
+    });
+
+    test('src/ has zero static or dynamic circular dependencies', () => {
+        expect(findSccs(allGraph)).toEqual([]);
+    });
+
+    test('src/util.js preserves exact 86-export surface as a pure barrel', async () => {
+        const utilModule = await import('../../src/util.js');
+        expect(Object.keys(utilModule).sort()).toEqual(EXPECTED_UTIL_EXPORTS);
+
+        const utilSource = fs.readFileSync(path.join(SRC_ROOT, 'util.js'), 'utf8');
+        const lineCount = utilSource.trimEnd().split(/\r?\n/).length;
+        expect(lineCount).toBeLessThanOrEqual(120);
+    });
+
+    test('extracted util and google submodules expose expected symbols and re-export identity', async () => {
+        const configMod = await import('../../src/util/config.js');
+        const versionDetectMod = await import('../../src/util/version-detect.js');
+        const versionMod = await import('../../src/util/version.js');
+        const updateCheckMod = await import('../../src/util/update-check.js');
+        const updaterMod = await import('../../src/updater.js');
+        const vertexHostMod = await import('../../src/google/vertex-host.js');
+        const vertexEndpointMod = await import('../../src/endpoints/vertex-host.js');
+        const googleApiConfigMod = await import('../../src/google/api-config.js');
+        const googleEndpointMod = await import('../../src/endpoints/google.js');
+
+        expect(Object.keys(configMod).sort()).toEqual([
+            'getBasicAuthHeader',
+            'getConfig',
+            'getConfigEnvKeys',
+            'getConfigFilePath',
+            'getConfigValue',
+            'isUpdateCheckDisabled',
+            'keyToEnv',
+            'keyToLukerEnv',
+            'reloadConfigCache',
+            'setConfigFilePath',
+            'setupLogLevel',
+        ]);
+
+        expect(Object.keys(versionMod).sort()).toEqual([
+            'getVersion',
+            'resolveBuildMetadata',
+            'resolveEnvGitMetadata',
+        ]);
+
+        expect(Object.keys(updateCheckMod).sort()).toEqual([
+            'checkRemoteVersion',
+        ]);
+
+        expect(updaterMod.getGitHubRepository).toBe(versionDetectMod.getGitHubRepository);
+        expect(updaterMod.detectNpmGlobalPrefix).toBe(versionDetectMod.detectNpmGlobalPrefix);
+        expect(updaterMod.resolveGitRemoteAndDefaultBranch).toBe(versionDetectMod.resolveGitRemoteAndDefaultBranch);
+
+        expect(Object.keys(vertexHostMod).sort()).toEqual([
+            'getVertexApiHost',
+            'normalizeVertexRegion',
+        ]);
+        expect(vertexEndpointMod.normalizeVertexRegion).toBe(vertexHostMod.normalizeVertexRegion);
+        expect(vertexEndpointMod.getVertexApiHost).toBe(vertexHostMod.getVertexApiHost);
+
+        expect(Object.keys(googleApiConfigMod).sort()).toEqual([
+            'generateJWTToken',
+            'getAccessToken',
+            'getGoogleApiConfig',
+            'getProjectIdFromServiceAccount',
+            'getVertexAIAuth',
+        ]);
+        expect(googleEndpointMod.getVertexAIAuth).toBe(googleApiConfigMod.getVertexAIAuth);
+        expect(googleEndpointMod.generateJWTToken).toBe(googleApiConfigMod.generateJWTToken);
+        expect(googleEndpointMod.getAccessToken).toBe(googleApiConfigMod.getAccessToken);
+        expect(googleEndpointMod.getProjectIdFromServiceAccount).toBe(googleApiConfigMod.getProjectIdFromServiceAccount);
+        expect(googleEndpointMod.getGoogleApiConfig).toBe(googleApiConfigMod.getGoogleApiConfig);
+    });
+});

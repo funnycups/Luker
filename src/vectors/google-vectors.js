@@ -1,5 +1,5 @@
 import fetch from 'node-fetch';
-import { getGoogleApiConfig } from '../endpoints/google.js';
+import { getGoogleApiConfig } from '../google/api-config.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
 
 /**

@@ -3,8 +3,8 @@
 import mime from 'mime-types';
 
 import { SECRET_KEYS } from '../../../secrets/manager.js';
-import { getGoogleApiConfig } from '../../../endpoints/google.js';
-import { getVertexApiHost } from '../../../endpoints/vertex-host.js';
+import { getGoogleApiConfig } from '../../../google/api-config.js';
+import { getVertexApiHost } from '../../../google/vertex-host.js';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { getConfigValue, trimTrailingSlash } from '../../../util.js';
