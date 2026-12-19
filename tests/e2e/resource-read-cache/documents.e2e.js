@@ -93,7 +93,7 @@ test('loads world books and quick replies through domain resources', async ({ pa
     expect(requests.some(url => url.includes('/api/settings/fields?'))).toBe(true);
     expect(requests.some(url => url.includes('/api/settings/field?'))).toBe(true);
     expect(requests.some(url => url.includes('/api/worldinfo/get?'))).toBe(true);
-    expect(requests.some(url => url.includes('/api/quick-replies/list?'))).toBe(true);
+    expect(requests.some(url => url.includes('/api/resources/catalog?'))).toBe(true);
     expect(requests.some(url => url.includes('/api/quick-replies/get?'))).toBe(true);
     expect(requests.some(url => url.endsWith('/api/settings/get'))).toBe(false);
 });

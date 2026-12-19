@@ -293,7 +293,7 @@ test.describe('#70 — preset switch serialization & hydration guards', () => {
         await selectPresetByName(page, PRESET_ALPHA);
 
         // 3. Seed Beacon Slow on disk and register an unhydrated (null) slot in memory,
-        // delaying its /api/presets/get response by 250ms.
+        // delaying its /api/presets/envelope response by 250ms.
         writePreset({
             dataRoot: server.dataRoot,
             name: PRESET_SLOW,
@@ -305,7 +305,7 @@ test.describe('#70 — preset switch serialization & hydration guards', () => {
             },
         });
 
-        await page.route('**/api/presets/get*', async (route) => {
+        await page.route('**/api/presets/envelope*', async (route) => {
             const url = new URL(route.request().url());
             const requestedName = url.searchParams.get('name');
             if (requestedName === PRESET_SLOW) {

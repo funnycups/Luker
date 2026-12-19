@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { awaitMainUI, reloadAndAwait } from '../_lib/page.js';
+import { ensureOaiDrawerOpen } from '../preset/_helpers.js';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -79,7 +80,7 @@ test('revalidates unchanged settings fields after a real toggle', async ({ page 
     expect(reloadNetwork.some(entry => entry.url.endsWith('/api/settings/get'))).toBe(false);
 });
 
-test('defers non-selected preset preload past welcome screen without re-fetching the active preset', async ({ page }) => {
+test('hydrates non-selected OpenAI preset on demand via UI selection without speculative boot preload', async ({ page }) => {
     const presetDir = join(server.dataRoot, 'default-user', 'OpenAI Settings');
     mkdirSync(presetDir, { recursive: true });
     writeFileSync(join(presetDir, 'Secondary_A.json'), JSON.stringify({
@@ -94,19 +95,31 @@ test('defers non-selected preset preload past welcome screen without re-fetching
     });
 
     await awaitMainUI(page, server.baseURL);
-    await expect.poll(() => requestOrder.filter(url =>
-        url.includes('/api/presets/get?') && url.includes('apiId=openai') && url.includes('name=Secondary_A')).length,
-    { timeout: 15_000 }).toBe(1);
 
     const activePresetFetches = requestOrder.filter(url =>
-        url.includes('/api/presets/get?') && url.includes('apiId=openai') && url.includes('name=Default'));
+        url.includes('/api/presets/envelope?') && url.includes('apiId=openai') && url.includes('name=Default'));
     expect(activePresetFetches).toHaveLength(1);
+    expect(requestOrder.filter(url =>
+        url.includes('/api/presets/envelope?') && url.includes('apiId=openai') && url.includes('name=Secondary_A'))).toHaveLength(0);
 
-    const welcomePanelIndex = requestOrder.findIndex(url => url.includes('welcomePanel.html'));
-    const secondaryPresetIndex = requestOrder.findIndex(url =>
-        url.includes('/api/presets/get?') && url.includes('apiId=openai') && url.includes('name=Secondary_A'));
-    expect(welcomePanelIndex).toBeGreaterThanOrEqual(0);
-    expect(secondaryPresetIndex).toBeGreaterThan(welcomePanelIndex);
+    // Switch API mode to Chat Completion via the real API Connections drawer so OpenAI preset controls are visible.
+    await page.locator('#API-status-top').click();
+    await expect(page.locator('#main_api')).toBeVisible();
+    await page.locator('#main_api').selectOption('openai');
+    await ensureOaiDrawerOpen(page);
+    const select2Container = page.locator('#settings_preset_openai + .select2-container');
+    await expect(select2Container.locator('.select2-selection')).toBeVisible({ timeout: 5000 });
+    await select2Container.locator('.select2-selection').click();
+    const searchField = page.locator('.select2-container--open .select2-search__field');
+    if (await searchField.isVisible().catch(() => false)) {
+        await searchField.fill('Secondary_A');
+    }
+    await page.locator('.select2-results__option', { hasText: 'Secondary_A' }).first().click();
+
+    await expect.poll(async () => Number(await page.locator('#temp_counter_openai').inputValue()), { timeout: 10_000 })
+        .toBeCloseTo(1.23, 5);
+    expect(requestOrder.filter(url =>
+        url.includes('/api/presets/envelope?') && url.includes('apiId=openai') && url.includes('name=Secondary_A'))).toHaveLength(1);
 });
 
 test('lazy-loads non-selected formatting templates and movingUI at bootstrap and hydrates on UI selection', async ({ page }) => {
@@ -148,16 +161,13 @@ test('lazy-loads non-selected formatting templates and movingUI at bootstrap and
 
     await awaitMainUI(page, server.baseURL);
 
-    // Non-selected context/instruct/sysprompt templates and MovingUI presets must NOT be fetched at bootstrap.
+    // Non-selected context/instruct/sysprompt/reasoning templates and MovingUI presets must NOT be fetched at bootstrap.
     expect(requests.some(url => url.includes('/api/moving-ui/get?'))).toBe(false);
     expect(requests.some(url => url.includes('LazyContext_E2E'))).toBe(false);
     expect(requests.some(url => url.includes('LazyInstruct_E2E'))).toBe(false);
     expect(requests.some(url => url.includes('LazySysprompt_E2E'))).toBe(false);
-    // Reasoning templates preload in background after APP_READY, never before welcomePanel.html.
-    const welcomePanelIndex = requests.findIndex(url => url.includes('welcomePanel.html'));
-    expect(welcomePanelIndex).toBeGreaterThanOrEqual(0);
-    expect(requests.slice(0, welcomePanelIndex).some(url =>
-        url.includes('/api/presets/get?') && url.includes('apiId=reasoning') && url.includes('LazyReasoning_E2E'))).toBe(false);
+    expect(requests.some(url =>
+        url.includes('/api/presets/envelope?') && url.includes('apiId=reasoning') && url.includes('LazyReasoning_E2E'))).toBe(false);
 
     // Open Advanced Formatting drawer and select each lazy template through the real UI.
     const drawer = page.locator('#advanced-formatting-button');
@@ -181,20 +191,20 @@ test('lazy-loads non-selected formatting templates and movingUI at bootstrap and
 
     await selectVisibleTemplate('context_presets', 'LazyContext_E2E');
     await expect(page.locator('#context_story_string')).toHaveValue(/LAZY_CONTEXT_STORY_MARKER/, { timeout: 10_000 });
-    expect(requests.filter(url => url.includes('/api/presets/get?') && url.includes('apiId=context') && url.includes('LazyContext_E2E'))).toHaveLength(1);
+    expect(requests.filter(url => url.includes('/api/presets/envelope?') && url.includes('apiId=context') && url.includes('LazyContext_E2E'))).toHaveLength(1);
 
     await selectVisibleTemplate('instruct_presets', 'LazyInstruct_E2E');
     await expect(page.locator('#instruct_input_sequence')).toHaveValue('LAZY_INSTRUCT_INPUT:', { timeout: 10_000 });
-    expect(requests.filter(url => url.includes('/api/presets/get?') && url.includes('apiId=instruct') && url.includes('LazyInstruct_E2E'))).toHaveLength(1);
+    expect(requests.filter(url => url.includes('/api/presets/envelope?') && url.includes('apiId=instruct') && url.includes('LazyInstruct_E2E'))).toHaveLength(1);
 
     await selectVisibleTemplate('sysprompt_select', 'LazySysprompt_E2E');
     await expect(page.locator('#sysprompt_content')).toHaveValue('LAZY_SYSPROMPT_CONTENT_MARKER', { timeout: 10_000 });
-    expect(requests.filter(url => url.includes('/api/presets/get?') && url.includes('apiId=sysprompt') && url.includes('LazySysprompt_E2E'))).toHaveLength(1);
+    expect(requests.filter(url => url.includes('/api/presets/envelope?') && url.includes('apiId=sysprompt') && url.includes('LazySysprompt_E2E'))).toHaveLength(1);
 
     await page.locator('summary[data-i18n="Reasoning Formatting"]').click();
     await selectVisibleTemplate('reasoning_select', 'LazyReasoning_E2E');
     await expect(page.locator('#reasoning_prefix')).toHaveValue('<lazy-think>', { timeout: 10_000 });
-    expect(requests.filter(url => url.includes('/api/presets/get?') && url.includes('apiId=reasoning') && url.includes('LazyReasoning_E2E'))).toHaveLength(1);
+    expect(requests.filter(url => url.includes('/api/presets/envelope?') && url.includes('apiId=reasoning') && url.includes('LazyReasoning_E2E'))).toHaveLength(1);
 });
 
 test('recovers cleanly at cold bootstrap when the saved OpenAI preset was deleted externally', async ({ page }) => {

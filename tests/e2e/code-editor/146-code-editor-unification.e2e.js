@@ -79,11 +79,13 @@ function makeToggleAbortRoute(isBlocked) {
     };
 }
 
+const CODEMIRROR_BUNDLE_URL_RE = /\/(?:codemirror\.bundle\.js|_assets\/codemirror\.[^/]+\.js)(?:[?#]|$)/;
+
 test.describe('#146 — unified CodeMirror 6 platform editor across Luker surfaces', () => {
     test('lazy-loads codemirror bundle only when an editor opens; config.yaml supports YAML highlight, Ctrl/Cmd+F, Escape precedence, theme sync, save, and reload undo isolation', async ({ page }) => {
         const cmRequests = [];
         page.on('request', (req) => {
-            if (req.url().includes('/codemirror.bundle.js')) {
+            if (CODEMIRROR_BUNDLE_URL_RE.test(req.url())) {
                 cmRequests.push(req.url());
             }
         });
@@ -192,7 +194,7 @@ test.describe('#146 — unified CodeMirror 6 platform editor across Luker surfac
         // fails, then unblock and trigger a re-render via level toggle to verify retry.
         let blockBundle = true;
         const bundleRoute = makeToggleAbortRoute(() => blockBundle);
-        await page.route('**/codemirror.bundle.js*', bundleRoute);
+        await page.route(CODEMIRROR_BUNDLE_URL_RE, bundleRoute);
         try {
             await openAdminPage(page, 'adminNotices');
             const win = accountWindow(page);
@@ -214,7 +216,7 @@ test.describe('#146 — unified CodeMirror 6 platform editor across Luker surfac
             expect(clamped.length).toBeLessThanOrEqual(10000);
             expect(clamped).toHaveLength(9999);
         } finally {
-            await page.unroute('**/codemirror.bundle.js*', bundleRoute);
+            await page.unroute(CODEMIRROR_BUNDLE_URL_RE, bundleRoute);
         }
     });
 

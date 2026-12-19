@@ -120,7 +120,7 @@ test('CardApp buttons list and read persisted preset documents through the real 
         list: expect.arrayContaining([PRESET_NAME]),
         read: PRESET_BODY,
     });
-    for (const path of ['/api/presets/list', '/api/presets/get']) {
+    for (const path of ['/api/presets/list', '/api/presets/envelope', '/api/presets/extension']) {
         expect(requests.some(request => request.method === 'GET'
             && request.url.pathname === path && request.url.searchParams.get('apiId') === 'openai')).toBe(true);
     }
