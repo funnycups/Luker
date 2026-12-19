@@ -445,8 +445,17 @@ import { showUndoToast } from './scripts/undo-toast.js';
 import { compressRequest, setRequestCompressionConfig } from './scripts/request-compression.js';
 import { canJumpToSwipeForMessage, canOpenSwipePickerForMessage, initSwipePicker } from './scripts/swipe-picker.js';
 import { bootSelfProfilerFromStorage } from './scripts/self-profiler.js';
-import { createLukerDelivery, installFetchProxy, installFetchProxyForAllIframes, installLifecycleHooks, onLukerResponseMeta } from './scripts/ws-delivery.js';
-import { createGenerationMetaTracker } from './scripts/lib/response-meta-subscription.js';
+import { createLukerDelivery, installFetchProxy, installFetchProxyForAllIframes, installLifecycleHooks } from './scripts/ws-delivery.js';
+import {
+    createGenerationRecoveryController,
+    shouldUseLukerServerPersistenceForType,
+    supportsLukerServerPersistence,
+} from './scripts/generation/recovery-client.js';
+import {
+    createNativeMobileShellController,
+    isRunningInLukerAndroidApp as isRunningInLukerAndroidAppImpl,
+    isRunningInLukerHarmonyApp as isRunningInLukerHarmonyAppImpl,
+} from './scripts/shell/native-mobile-shell.js';
 import { createFlushableDebouncedSave } from './scripts/lib/settings-save-coordinator.js';
 import { activePresetApiId, loadSettingsEnvelope } from './scripts/settings-resource-read.js';
 import { PRESET_API_IDS, listPresetDocuments, loadPresetResources, readPresetDocument } from './scripts/named-resource-read.js';
@@ -563,538 +572,53 @@ export let name1 = default_user_name;
 export let name2 = systemUserName;
 /** @type {ChatMessage[]} */
 export let chat = [];
-let lukerRecoveryPollTimer = null;
-let lukerRecoveryPollBusy = false;
-let lukerRecoveryJobId = '';
-let lukerRecoveryChatId = '';
-let lukerRecoveryEventSource = null;
-let lukerRecoveryLastSeq = 0;
-let lukerRecoveryFinalizeBusy = false;
-const LUKER_RECOVERY_PREVIEW_ID = 'luker_generation_recovery_preview';
-const LUKER_SERVER_PERSISTENCE_APIS = new Set(['openai', 'textgenerationwebui', 'kobold', 'novel']);
-const lukerMetaTracker = createGenerationMetaTracker({
-    onLukerResponseMeta,
-    onLog: (eventName, details) => logLukerPersistenceDebug(main_api, eventName, details),
+const generationRecovery = createGenerationRecoveryController({
+    getMainApi: () => main_api,
+    getLastOpenAIGenerationId,
+    isLastOpenAIReplyPersistedByServer,
+    uuidv4,
+    getSelectedGroup: () => selected_group,
+    getGroups: () => groups,
+    getName2: () => name2,
+    getChatMetadata: () => chat_metadata,
+    getCharacters: () => characters,
+    getThisChid: () => this_chid,
+    getChatElement: () => chatElement,
+    getIsSendPress: () => is_send_press,
+    isGenerating: () => isGenerating(),
+    getCurrentChatId: () => getCurrentChatId(),
+    getChat: () => chat,
+    getChatTransitionEpoch: () => getChatTransitionEpoch(),
+    reloadCurrentChat: () => reloadCurrentChat(),
+    extractMessageById,
+    redrawMessageBubble: (messageId) => redrawMessageBubble(messageId),
+    saveChatConditional: () => saveChatConditional(),
+    refreshChatWriteSnapshotsFromServer: () => refreshChatWriteSnapshotsFromServer(),
+    playMessageSound,
+    notifyMessageComplete,
+    getThumbnailUrl: (type, file) => getThumbnailUrl(type, file),
+    getRequestHeaders: () => getRequestHeaders(),
 });
-
-function supportsLukerServerPersistence(api = main_api) {
-    return LUKER_SERVER_PERSISTENCE_APIS.has(api);
-}
-
-function setLukerResponseMetaDisposer(dispose) {
-    lukerMetaTracker.setActiveDisposer(dispose);
-}
-
-function resetLukerGenerationState(api = main_api) {
-    if (api === 'openai') {
-        return;
-    }
-    lukerMetaTracker.beginGeneration();
-}
-
-function summarizeLukerPersistTargetForDebug(persistTarget) {
-    if (!persistTarget || typeof persistTarget !== 'object') {
-        return null;
-    }
-
-    if (persistTarget.kind === 'group') {
-        return {
-            kind: 'group',
-            id: String(persistTarget.id || ''),
-        };
-    }
-
-    if (persistTarget.kind === 'character') {
-        return {
-            kind: 'character',
-            avatar_url: String(persistTarget.avatar_url || ''),
-            file_name: String(persistTarget.file_name || ''),
-        };
-    }
-
-    return {
-        kind: String(persistTarget.kind || ''),
-    };
-}
-
-function logLukerPersistenceDebug(api, phase, details = {}) {
-    console.debug('[LukerPersist]', {
-        api: String(api || main_api || ''),
-        phase: String(phase || ''),
-        ...details,
-    });
-}
-
-function applyLukerGenerationMetaForApi(api = main_api, { generationId = '', persisted = undefined } = {}) {
-    if (api === 'openai') {
-        return;
-    }
-    lukerMetaTracker.applyMeta({ generationId, persisted });
-}
-
-function applyLukerGenerationMetaFromHeaders(api, response, { expectedEpoch, expectedGenerationId = '', signal = null } = {}) {
-    if (!response || api === 'openai' || main_api !== api) {
-        return null;
-    }
-    const { cleanup, attached } = lukerMetaTracker.attachResponse({
-        response,
-        expectedEpoch: expectedEpoch ?? lukerMetaTracker.getEpoch(),
-        expectedGenerationId,
-        signal,
-        isApiActive: () => main_api === api,
-        metaEventName: 'response_meta',
-    });
-    return attached ? cleanup : null;
-}
+const {
+    setLukerResponseMetaDisposer,
+    resetLukerGenerationState,
+    logLukerPersistenceDebug,
+    applyLukerGenerationMetaForApi,
+    applyLukerGenerationMetaFromHeaders,
+    isLastLukerReplyPersistedByServerForApi,
+    buildLukerGenerationRequestOptions,
+    queueReplayPersistedRecovery,
+    reconcileServerPersistedReply,
+    stopLukerGenerationRecovery,
+    startLukerGenerationRecovery,
+} = generationRecovery;
 
 export function getLastLukerGenerationIdForApi(api = main_api) {
-    if (api === 'openai') {
-        return getLastOpenAIGenerationId();
-    }
-    if (!supportsLukerServerPersistence(api)) {
-        return '';
-    }
-    return lukerMetaTracker.getLastGenerationId();
-}
-
-function isLastLukerReplyPersistedByServerForApi(api = main_api) {
-    if (api === 'openai') {
-        return isLastOpenAIReplyPersistedByServer();
-    }
-    if (!supportsLukerServerPersistence(api)) {
-        return false;
-    }
-    return lukerMetaTracker.isLastReplyPersisted();
-}
-
-function shouldUseLukerServerPersistenceForType(type) {
-    return type === 'normal' || type === 'regenerate';
-}
-
-function buildLukerGenerationRequestOptions(type, api = main_api) {
-    if (!shouldUseLukerServerPersistenceForType(type) || !supportsLukerServerPersistence(api)) {
-        return null;
-    }
-
-    const persistTarget = getLukerPersistTargetForCurrentChat();
-    if (!persistTarget) {
-        return null;
-    }
-
-    const generationId = uuidv4();
-    applyLukerGenerationMetaForApi(api, { generationId, persisted: false });
-    logLukerPersistenceDebug(api, 'request_init', {
-        type,
-        generation_id: generationId,
-        persist_target: summarizeLukerPersistTargetForDebug(persistTarget),
-    });
-    return {
-        job_id: generationId,
-        persist_target: persistTarget,
-    };
-}
-
-function getLukerPersistTargetForCurrentChat() {
-    if (selected_group) {
-        const group = groups.find(x => x.id == selected_group);
-        if (!group?.chat_id) {
-            return null;
-        }
-
-        return {
-            kind: 'group',
-            id: group.chat_id,
-            char_name: name2,
-            chat_metadata: { ...chat_metadata },
-            integrity: chat_metadata?.integrity,
-        };
-    }
-
-    const character = characters[this_chid];
-    if (!character?.avatar || !character?.chat) {
-        return null;
-    }
-
-    return {
-        kind: 'character',
-        avatar_url: character.avatar,
-        file_name: character.chat,
-        char_name: name2,
-        chat_metadata: { ...chat_metadata },
-        integrity: chat_metadata?.integrity,
-    };
-}
-
-function removeLukerRecoveryPreview() {
-    chatElement.find(`#${LUKER_RECOVERY_PREVIEW_ID}`).remove();
-}
-
-/**
- * Complete a server-side generation recovered through the SSE/poll preview
- * flow. Mirrors the normal generation-finish contract (onFinishStreaming /
- * the takeover commit path) so extensions see a recovered reply exactly like
- * a locally-received one:
- *
- *   1. reloadCurrentChat() re-reads the server-persisted message into chat[].
- *   2. extractMessageById runs the side-effect-macro scan on the recovered
- *      reply (the server persisted the raw text; without this, {{setvar}}
- *      etc. in a recovered reply never fire and the var-ops panel never
- *      shows the op).
- *   3. The mutation is persisted BEFORE any event fires (6c99b32d0
- *      persist-before-emit contract — extension listeners that react by
- *      saving the chat must not race us into a double write).
- *   4. GENERATION_ENDED → MESSAGE_RECEIVED → CHARACTER_MESSAGE_RENDERED
- *      fire in that order (2edca162d ordering contract) with the recovered
- *      message id and generation type 'normal', so memory-graph extraction,
- *      vectors indexing, TTS teardown, token display, and reasoning parse
- *      all see the message.
- *
- * Skipped when another generation is running (the recovery was torn down by
- * GENERATION_STARTED; a live Generate owns the events), when the chat
- * changed since recovery started, or when the terminal payload carried no
- * text (failed/cancelled jobs have nothing to announce — the reload still
- * happens so any partial server-persisted state becomes visible).
- *
- * @param {string} finalText Terminal job text (may be empty on failure)
- */
-async function finalizeLukerRecoveredGeneration(finalText = '', {
-    expectedChatId = undefined,
-    allowLoadedMessageText = false,
-} = {}) {
-    if (lukerRecoveryFinalizeBusy) {
-        return;
-    }
-    lukerRecoveryFinalizeBusy = true;
-    try {
-        const finalizingChatId = expectedChatId !== undefined ? expectedChatId : lukerRecoveryChatId;
-        const wasBusyAnnounced = is_send_press;
-        stopLukerGenerationRecovery();
-        await reloadCurrentChat();
-
-        if (wasBusyAnnounced || isGenerating() || (!selected_group && this_chid === undefined)) {
-            return;
-        }
-        if (finalizingChatId !== getCurrentChatId()) {
-            return;
-        }
-
-        const messageId = chat.length - 1;
-        const message = chat[messageId];
-        if (!message || message.is_user) {
-            return;
-        }
-        const effectiveText = finalText || (allowLoadedMessageText ? String(message.mes || '') : '');
-        if (!effectiveText) {
-            return;
-        }
-
-        extractMessageById(messageId);
-        redrawMessageBubble(messageId);
-        await saveChatConditional();
-
-        await eventSource.emit(event_types.GENERATION_ENDED, chat.length);
-        await eventSource.emit(event_types.MESSAGE_RECEIVED, messageId, 'normal');
-        await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, messageId, 'normal');
-
-        playMessageSound();
-        notifyMessageComplete(String(message.mes || ''), String(message.name || ''));
-    } catch (error) {
-        console.warn('[LukerGeneration] Failed to finalize recovered generation', error);
-    } finally {
-        lukerRecoveryFinalizeBusy = false;
-    }
-}
-
-let pendingReplayPersistedRecovery = null;
-
-function queueReplayPersistedRecovery(requestId) {
-    const normalizedId = String(requestId || '').trim();
-    const mainGenerationId = getLastLukerGenerationIdForApi();
-    if (!normalizedId || !mainGenerationId || normalizedId !== String(mainGenerationId)) {
-        return false;
-    }
-    pendingReplayPersistedRecovery = {
-        requestId: normalizedId,
-        chatId: getCurrentChatId(),
-        epoch: getChatTransitionEpoch(),
-    };
-    return true;
+    return generationRecovery.getLastLukerGenerationIdForApi(api);
 }
 
 export async function drainPendingReplayPersistedRecovery() {
-    const pending = pendingReplayPersistedRecovery;
-    if (!pending) {
-        return false;
-    }
-    const currentGenerationId = getLastLukerGenerationIdForApi();
-    if (getChatTransitionEpoch() !== pending.epoch
-        || getCurrentChatId() !== pending.chatId
-        || (currentGenerationId && String(currentGenerationId) !== pending.requestId)) {
-        pendingReplayPersistedRecovery = null;
-        return false;
-    }
-    if (isGenerating()) {
-        return false;
-    }
-    pendingReplayPersistedRecovery = null;
-    await finalizeLukerRecoveredGeneration('', {
-        expectedChatId: pending.chatId,
-        allowLoadedMessageText: true,
-    });
-    return true;
-}
-
-async function reconcileServerPersistedReply(isStale) {
-    // Backend persisted the reply after ACK timeout and rotated chat integrity.
-    // Re-sync local write snapshot + integrity from server BEFORE emitting
-    // MESSAGE_RECEIVED or accepting the next turn so subsequent saves stay
-    // incremental instead of tripping a 409 and falling back to full save.
-    const syncedSnapshot = await refreshChatWriteSnapshotsFromServer();
-    if (isStale?.()) {
-        return;
-    }
-    if (syncedSnapshot && !syncedSnapshot.existsOnServer) {
-        return;
-    }
-    // When snapshot refresh fails (null), still run saveChatConditional() so its
-    // conflict/error path reconciles or surfaces an actionable failure rather
-    // than silently dropping local extra updates and leaving integrity stale.
-    await saveChatConditional();
-}
-
-function stopLukerGenerationRecovery() {
-    if (lukerRecoveryPollTimer) {
-        clearInterval(lukerRecoveryPollTimer);
-        lukerRecoveryPollTimer = null;
-    }
-    if (lukerRecoveryEventSource) {
-        try { lukerRecoveryEventSource.close(); } catch { /* already closed */ }
-        lukerRecoveryEventSource = null;
-    }
-    lukerRecoveryPollBusy = false;
-    lukerRecoveryJobId = '';
-    lukerRecoveryChatId = '';
-    lukerRecoveryLastSeq = 0;
-    removeLukerRecoveryPreview();
-}
-
-function renderLukerRecoveryPreview(text, status = 'running') {
-    let preview = chatElement.find(`#${LUKER_RECOVERY_PREVIEW_ID}`);
-
-    if (!preview.length) {
-        // Render as an inline assistant-message-style bubble at the end of the
-        // chat, not a separate banner. Doesn't touch chat[] — purely DOM. On
-        // completion we remove the node and let reloadCurrentChat() draw the
-        // real persisted message in its place.
-        const charName = name2 || (characters[this_chid]?.name) || '';
-        const charAvatar = characters[this_chid]?.avatar
-            ? getThumbnailUrl('avatar', characters[this_chid].avatar)
-            : 'img/ai4.png';
-        const escapeAttr = (s) => String(s).replace(/[<>&"']/g, c => ({
-            '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', '\'': '&#39;',
-        })[c] || c);
-        preview = $(`
-            <div id="${LUKER_RECOVERY_PREVIEW_ID}" class="mes luker-recovery-mes" is_user="false" is_system="false" style="opacity: 0.85;">
-                <div class="mesAvatarWrapper">
-                    <div class="avatar" title="${escapeAttr(charName)}">
-                        <img src="${escapeAttr(charAvatar)}" alt="${escapeAttr(charName)}"/>
-                    </div>
-                </div>
-                <div class="mes_block">
-                    <div class="ch_name flex-container justifySpaceBetween">
-                        <div class="flex-container alignitemscenter" style="gap: 6px;">
-                            <span class="name_text">${escapeAttr(charName)}</span>
-                            <span class="luker_preview_status" style="font-size: 0.85em; opacity: 0.7; border: 1px dashed var(--SmartThemeBorderColor); border-radius: 4px; padding: 1px 6px;"></span>
-                        </div>
-                    </div>
-                    <div class="mes_text luker_preview_text" style="white-space: pre-wrap;"></div>
-                </div>
-            </div>
-        `);
-        chatElement.append(preview);
-        // Scroll into view so the user sees it on chat open.
-        try {
-            preview[0]?.scrollIntoView({ block: 'end', behavior: 'instant' });
-        } catch {
-            // Older browsers: just leave at current scroll.
-        }
-    }
-
-    const statusText = status === 'cancelled'
-        ? t`Generation cancelled on server`
-        : status === 'failed'
-            ? t`Generation failed on server`
-            : status === 'completed'
-                ? t`Generation completed on server`
-                : status === 'awaiting_ack'
-                    ? t`Waiting for client save confirmation`
-                    : status === 'persisting'
-                        ? t`Persisting generation on server`
-                        : t`Resuming server stream`;
-    preview.find('.luker_preview_status').text(statusText);
-    preview.find('.luker_preview_text').text(String(text || ''));
-}
-
-async function startLukerGenerationRecovery() {
-    stopLukerGenerationRecovery();
-
-    const persistTarget = getLukerPersistTargetForCurrentChat();
-    if (!persistTarget) {
-        return;
-    }
-
-    const chatIdSnapshot = getCurrentChatId();
-
-    try {
-        const activeResponse = await fetch('/api/backends/chat-completions/jobs/active', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({ persist_target: persistTarget }),
-            cache: 'no-cache',
-        });
-
-        if (!activeResponse.ok) {
-            return;
-        }
-
-        const activeData = await activeResponse.json();
-        const activeJob = Array.isArray(activeData?.jobs) ? activeData.jobs[0] : null;
-        if (!activeJob?.id) {
-            return;
-        }
-
-        lukerRecoveryJobId = String(activeJob.id);
-        lukerRecoveryChatId = chatIdSnapshot;
-        lukerRecoveryLastSeq = Number(activeJob.last_seq || 0);
-        renderLukerRecoveryPreview(activeJob.text || '', activeJob.status || 'running');
-
-        // Prefer SSE for live updates; fall back to 1Hz polling if EventSource
-        // isn't available (older browsers, restrictive proxies, etc).
-        if (typeof EventSource === 'function') {
-            startLukerRecoverySseStream(chatIdSnapshot);
-        } else {
-            startLukerRecoveryPollFallback(chatIdSnapshot);
-        }
-    } catch (error) {
-        console.warn('Failed to query active generation jobs', error);
-    }
-}
-
-function startLukerRecoverySseStream(chatIdSnapshot) {
-    const url = `/api/backends/chat-completions/jobs/events-stream?id=${encodeURIComponent(lukerRecoveryJobId)}&after_seq=${lukerRecoveryLastSeq}`;
-    let source;
-    try {
-        source = new EventSource(url, { withCredentials: true });
-    } catch (error) {
-        console.warn('Failed to open SSE for recovery; falling back to poll', error);
-        startLukerRecoveryPollFallback(chatIdSnapshot);
-        return;
-    }
-    lukerRecoveryEventSource = source;
-    let liveText = '';
-
-    const handleStatus = (event) => {
-        if (lukerRecoveryChatId !== getCurrentChatId()) {
-            stopLukerGenerationRecovery();
-            return;
-        }
-        let payload;
-        try { payload = JSON.parse(event.data); } catch { return; }
-        if (typeof payload?.text === 'string') {
-            liveText = payload.text;
-        }
-        renderLukerRecoveryPreview(liveText, payload?.status || 'running');
-        if (payload?.status === 'cancelled') {
-            stopLukerGenerationRecovery();
-            void reloadCurrentChat();
-        } else if (payload?.status === 'failed') {
-            stopLukerGenerationRecovery();
-        } else if (payload?.status === 'completed') {
-            void finalizeLukerRecoveredGeneration(liveText);
-        }
-    };
-
-    const handleEvent = (event) => {
-        // We don't reconstruct text from raw SSE frames here — the next status
-        // frame carries authoritative `text`. Tracking last_seq lets us
-        // reconnect with after_seq if the connection drops.
-        let payload;
-        try { payload = JSON.parse(event.data); } catch { return; }
-        if (typeof payload?.seq === 'number' && payload.seq > lukerRecoveryLastSeq) {
-            lukerRecoveryLastSeq = payload.seq;
-        }
-    };
-
-    source.addEventListener('status', handleStatus);
-    source.addEventListener('event', handleEvent);
-    source.onerror = () => {
-        if (!lukerRecoveryEventSource) return;
-        // EventSource auto-reconnects on transient errors; only fall back to
-        // polling if the connection truly closed (readyState === CLOSED).
-        if (source.readyState === EventSource.CLOSED) {
-            lukerRecoveryEventSource = null;
-            // CLOSED without a terminal status frame means reconnects failed
-            // fatally — we can't distinguish "job completed, final status
-            // frame lost" from "connection died mid-job", so do NOT fire the
-            // completion event chain here (a still-running job would get
-            // phantom events). A terminal status, when it exists, is always
-            // re-delivered on the next successful reconnect via handleStatus;
-            // here just refresh the chat so any persisted state shows up.
-            const stillHere = lukerRecoveryChatId === getCurrentChatId();
-            stopLukerGenerationRecovery();
-            if (stillHere) void reloadCurrentChat();
-        }
-    };
-}
-
-function startLukerRecoveryPollFallback(chatIdSnapshot) {
-    lukerRecoveryPollTimer = setInterval(async () => {
-        if (lukerRecoveryPollBusy) {
-            return;
-        }
-
-        if (lukerRecoveryChatId !== getCurrentChatId()) {
-            stopLukerGenerationRecovery();
-            return;
-        }
-
-        lukerRecoveryPollBusy = true;
-        try {
-            const statusResponse = await fetch('/api/backends/chat-completions/jobs/status', {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({ id: lukerRecoveryJobId }),
-                cache: 'no-cache',
-            });
-
-            if (!statusResponse.ok) {
-                stopLukerGenerationRecovery();
-                return;
-            }
-
-            const statusData = await statusResponse.json();
-            renderLukerRecoveryPreview(statusData?.text || '', statusData?.status || 'running');
-
-            if (statusData?.status === 'cancelled') {
-                stopLukerGenerationRecovery();
-                void reloadCurrentChat();
-                return;
-            }
-
-            if (statusData?.status === 'failed') {
-                stopLukerGenerationRecovery();
-                return;
-            }
-
-            if (statusData?.status === 'completed') {
-                await finalizeLukerRecoveredGeneration(String(statusData?.text || ''));
-            }
-        } catch (error) {
-            console.warn('Failed to poll recovered generation status', error);
-        } finally {
-            lukerRecoveryPollBusy = false;
-        }
-    }, 1000);
+    return generationRecovery.drainPendingReplayPersistedRecovery();
 }
 
 /**
@@ -1147,408 +671,33 @@ let exportPopper = Popper.createPopper(document.getElementById('export_button'),
     placement: 'left',
 });
 let isExportPopupOpen = false;
-let isImmersiveModeEnabled = false;
-let immersiveModeUsesFullscreen = false;
-let androidFullscreenShimInstalled = false;
-let androidFullscreenElement = null;
-
-function setElementStylePriority(element, property, value, priority = '') {
-    if (!(element instanceof HTMLElement)) {
-        return;
-    }
-    if (value === null || value === undefined || value === '') {
-        element.style.removeProperty(property);
-        return;
-    }
-    element.style.setProperty(property, String(value), priority);
-}
-
-function applyImmersiveLayoutOverrides(enabled) {
-    if (!isRunningInLukerAndroidApp() && !isRunningInLukerHarmonyApp()) {
-        return;
-    }
-    const sheld = document.getElementById('sheld');
-    const chatContainer = document.getElementById('chat');
-    const shouldEnable = Boolean(enabled);
-    if (shouldEnable) {
-        setElementStylePriority(sheld, 'top', '0', 'important');
-        setElementStylePriority(sheld, 'height', 'calc(var(--doc-height) - 1px)', 'important');
-        setElementStylePriority(sheld, 'max-height', 'calc(var(--doc-height) - 1px)', 'important');
-        setElementStylePriority(chatContainer, 'max-height', 'calc(var(--doc-height) - var(--bottomFormBlockSize))', 'important');
-        return;
-    }
-    setElementStylePriority(sheld, 'top', '');
-    setElementStylePriority(sheld, 'height', '');
-    setElementStylePriority(sheld, 'max-height', '');
-    setElementStylePriority(chatContainer, 'max-height', '');
-}
+const nativeMobileShell = createNativeMobileShellController({
+    getPowerUser: () => power_user,
+    saveSettingsDebounced: () => saveSettingsDebounced(),
+    syncNativeSystemBarsColor: () => syncNativeSystemBarsColor(),
+    getThisChid: () => this_chid,
+    getSelectedGroup: () => selected_group,
+    closeCurrentChat: () => closeCurrentChat(),
+});
+const {
+    updateImmersiveModeUi,
+    onImmersiveFullscreenChanged,
+    toggleImmersiveMode,
+} = nativeMobileShell;
 
 export function isRunningInLukerAndroidApp() {
-    return typeof window !== 'undefined'
-        && typeof window.LukerAndroid === 'object';
+    return isRunningInLukerAndroidAppImpl();
 }
 
 export function isRunningInLukerHarmonyApp() {
-    return typeof window !== 'undefined'
-        && typeof window.LukerHarmony === 'object'
-        && window.LukerHarmony !== null;
+    return isRunningInLukerHarmonyAppImpl();
 }
 
-function canUseNativeImmersiveBridge() {
-    if (isRunningInLukerAndroidApp()
-        && typeof window.LukerAndroid.setImmersiveModeEnabled === 'function') {
-        return true;
-    }
-    return isRunningInLukerHarmonyApp()
-        && typeof window.LukerHarmony.setImmersiveModeEnabled === 'function';
+function setImmersiveMode(...args) {
+    return nativeMobileShell.setImmersiveMode(...args);
 }
 
-function syncNativeImmersiveMode(enabled, source = 'user') {
-    if (!canUseNativeImmersiveBridge()) {
-        return;
-    }
-    try {
-        if (isRunningInLukerAndroidApp()) {
-            const bridge = window.LukerAndroid;
-            const resolvedSource = String(source || 'user');
-            if (typeof bridge.setImmersiveModeEnabledWithSource === 'function') {
-                bridge.setImmersiveModeEnabledWithSource(Boolean(enabled), resolvedSource);
-                return;
-            }
-            bridge.setImmersiveModeEnabled(Boolean(enabled));
-            return;
-        }
-        window.LukerHarmony.setImmersiveModeEnabled(Boolean(enabled));
-    } catch (error) {
-        console.warn('Failed to sync native immersive mode', error);
-    }
-}
-
-function getFullscreenElement() {
-    if (isRunningInLukerAndroidApp()) {
-        return androidFullscreenElement;
-    }
-    return document.fullscreenElement
-        || document.webkitFullscreenElement
-        || document.mozFullScreenElement
-        || document.msFullscreenElement
-        || null;
-}
-
-function dispatchFullscreenChangeEvent() {
-    const eventNames = [
-        'fullscreenchange',
-        'webkitfullscreenchange',
-        'mozfullscreenchange',
-        'MSFullscreenChange',
-    ];
-    for (const name of eventNames) {
-        document.dispatchEvent(new Event(name));
-    }
-}
-
-function setAndroidFullscreenState(enabled, element = null) {
-    if (!isRunningInLukerAndroidApp()) {
-        return;
-    }
-    const nextElement = enabled ? (element || document.documentElement) : null;
-    const changed = androidFullscreenElement !== nextElement;
-    androidFullscreenElement = nextElement;
-    if (changed) {
-        dispatchFullscreenChangeEvent();
-    }
-}
-
-function definePropertyIfPossible(target, propertyName, descriptor) {
-    if (!target) {
-        return;
-    }
-    try {
-        Object.defineProperty(target, propertyName, descriptor);
-    } catch {
-        // Ignore non-configurable built-ins on some WebView builds.
-    }
-}
-
-function overrideMethodIfPossible(target, methodName, replacement) {
-    if (!target || typeof replacement !== 'function') {
-        return;
-    }
-    try {
-        Object.defineProperty(target, methodName, {
-            configurable: true,
-            writable: true,
-            value: replacement,
-        });
-    } catch {
-        // Ignore non-configurable built-ins on some WebView builds.
-    }
-}
-
-function installAndroidFullscreenApiShim() {
-    if (!isRunningInLukerAndroidApp() || androidFullscreenShimInstalled) {
-        return;
-    }
-
-    androidFullscreenShimInstalled = true;
-    const doc = /** @type {any} */ (document);
-    const elementProto = /** @type {any} */ (Element.prototype);
-
-    const requestShim = function () {
-        setAndroidFullscreenState(true, this);
-        void setImmersiveMode(true, { useFullscreen: false, source: 'fullscreen_api' });
-        return Promise.resolve();
-    };
-
-    const exitShim = function () {
-        setAndroidFullscreenState(false, null);
-        void setImmersiveMode(false, { useFullscreen: false, source: 'fullscreen_api' });
-        return Promise.resolve();
-    };
-
-    overrideMethodIfPossible(elementProto, 'requestFullscreen', requestShim);
-    overrideMethodIfPossible(elementProto, 'webkitRequestFullscreen', requestShim);
-    overrideMethodIfPossible(elementProto, 'mozRequestFullScreen', requestShim);
-    overrideMethodIfPossible(elementProto, 'msRequestFullscreen', requestShim);
-
-    overrideMethodIfPossible(doc, 'exitFullscreen', exitShim);
-    overrideMethodIfPossible(doc, 'webkitExitFullscreen', exitShim);
-    overrideMethodIfPossible(doc, 'mozCancelFullScreen', exitShim);
-    overrideMethodIfPossible(doc, 'msExitFullscreen', exitShim);
-
-    definePropertyIfPossible(doc, 'fullscreenEnabled', {
-        configurable: true,
-        get: () => true,
-    });
-    definePropertyIfPossible(doc, 'webkitFullscreenEnabled', {
-        configurable: true,
-        get: () => true,
-    });
-    definePropertyIfPossible(doc, 'mozFullScreenEnabled', {
-        configurable: true,
-        get: () => true,
-    });
-    definePropertyIfPossible(doc, 'msFullscreenEnabled', {
-        configurable: true,
-        get: () => true,
-    });
-
-    definePropertyIfPossible(doc, 'fullscreenElement', {
-        configurable: true,
-        get: () => androidFullscreenElement,
-    });
-    definePropertyIfPossible(doc, 'webkitFullscreenElement', {
-        configurable: true,
-        get: () => androidFullscreenElement,
-    });
-    definePropertyIfPossible(doc, 'mozFullScreenElement', {
-        configurable: true,
-        get: () => androidFullscreenElement,
-    });
-    definePropertyIfPossible(doc, 'msFullscreenElement', {
-        configurable: true,
-        get: () => androidFullscreenElement,
-    });
-}
-
-function canUseFullscreenApi() {
-    if (isRunningInLukerAndroidApp() || isRunningInLukerHarmonyApp()) {
-        return false;
-    }
-
-    const doc = /** @type {any} */ (document);
-    const root = /** @type {any} */ (document.documentElement);
-    return Boolean(
-        doc.fullscreenEnabled
-        || doc.webkitFullscreenEnabled
-        || doc.mozFullScreenEnabled
-        || doc.msFullscreenEnabled
-        || typeof root.requestFullscreen === 'function'
-        || typeof root.webkitRequestFullscreen === 'function'
-        || typeof root.mozRequestFullScreen === 'function'
-        || typeof root.msRequestFullscreen === 'function',
-    );
-}
-
-async function requestImmersiveFullscreen() {
-    if (!canUseFullscreenApi() || getFullscreenElement()) {
-        return;
-    }
-    const root = /** @type {any} */ (document.documentElement);
-    const request =
-        root.requestFullscreen
-        || root.webkitRequestFullscreen
-        || root.mozRequestFullScreen
-        || root.msRequestFullscreen;
-    if (typeof request !== 'function') {
-        return;
-    }
-    try {
-        await request.call(root);
-    } catch (error) {
-        console.debug('Immersive fullscreen request was rejected', error);
-    }
-}
-
-async function exitImmersiveFullscreen() {
-    if (!getFullscreenElement()) {
-        return;
-    }
-    const doc = /** @type {any} */ (document);
-    const exit =
-        doc.exitFullscreen
-        || doc.webkitExitFullscreen
-        || doc.mozCancelFullScreen
-        || doc.msExitFullscreen;
-    if (typeof exit !== 'function') {
-        return;
-    }
-    try {
-        await exit.call(doc);
-    } catch (error) {
-        console.debug('Immersive fullscreen exit was rejected', error);
-    }
-}
-
-function updateImmersiveModeUi() {
-    const toggle = $('#immersive_mode_toggle');
-    const icon = $('#immersiveModeIcon');
-    const label = $('#immersiveModeLabel');
-    const translationKey = isImmersiveModeEnabled ? 'Exit immersive mode' : 'Enter immersive mode';
-    const title = isImmersiveModeEnabled ? t`Exit immersive mode` : t`Enter immersive mode`;
-
-    if (!icon.length && !toggle.length) {
-        return;
-    }
-
-    icon
-        .toggleClass('fa-expand', !isImmersiveModeEnabled)
-        .toggleClass('fa-compress', isImmersiveModeEnabled)
-        .attr('title', title);
-
-    if (icon.hasClass('drawer-icon')) {
-        icon
-            .toggleClass('closedIcon', !isImmersiveModeEnabled)
-            .toggleClass('openIcon', isImmersiveModeEnabled);
-    }
-
-    toggle
-        .attr('data-i18n', `[title]${translationKey}`)
-        .attr('title', title)
-        .attr('aria-pressed', String(isImmersiveModeEnabled));
-
-    if (label.length) {
-        label.attr('data-i18n', translationKey);
-        label.text(title);
-    }
-}
-
-async function onImmersiveFullscreenChanged() {
-    updateImmersiveModeUi();
-    if (!immersiveModeUsesFullscreen) {
-        return;
-    }
-    if (!getFullscreenElement() && isImmersiveModeEnabled) {
-        await setImmersiveMode(false, { useFullscreen: false });
-    }
-}
-
-async function setImmersiveMode(enabled, { useFullscreen = true, persist = true, source = 'user' } = {}) {
-    const shouldEnable = Boolean(enabled);
-    immersiveModeUsesFullscreen = shouldEnable ? Boolean(useFullscreen && canUseFullscreenApi()) : false;
-    isImmersiveModeEnabled = shouldEnable;
-    setAndroidFullscreenState(shouldEnable, document.documentElement);
-    document.body.classList.toggle('luker-immersive-mode', shouldEnable);
-    document.body.classList.toggle(
-        'luker-immersive-keep-top-bar',
-        shouldEnable && Boolean(power_user.immersive_mode_keep_top_bar),
-    );
-    syncNativeImmersiveMode(shouldEnable, source);
-    applyImmersiveLayoutOverrides(shouldEnable);
-    syncNativeSystemBarsColor();
-    updateImmersiveModeUi();
-
-    if (persist && power_user.immersive_mode_last_state !== shouldEnable) {
-        power_user.immersive_mode_last_state = shouldEnable;
-        saveSettingsDebounced();
-    }
-
-    if (shouldEnable) {
-        if (useFullscreen) {
-            await requestImmersiveFullscreen();
-        }
-        return;
-    }
-
-    if (useFullscreen) {
-        await exitImmersiveFullscreen();
-    }
-}
-
-async function toggleImmersiveMode() {
-    await setImmersiveMode(!isImmersiveModeEnabled);
-}
-
-if (typeof window !== 'undefined') {
-    installAndroidFullscreenApiShim();
-    window.__lukerSetImmersiveModeFromNative = (enabled) => {
-        void setImmersiveMode(Boolean(enabled), { useFullscreen: false, persist: false });
-    };
-    window.__lukerHandleBack = () => {
-        try {
-            const $ = window.jQuery;
-            if (typeof $ !== 'function') {
-                return 'noop';
-            }
-
-            // Anything the existing Escape handler would react to: dispatch Escape and let it run.
-            // Mirrors the priority order in RossAscends-mods.js #handleEscape.
-            const escapeIsActionable =
-                $('#curEditTextarea').is(':visible')
-                || $('#mes_stop').is(':visible')
-                || !!document.querySelector('dialog[open]')
-                || $('#dialogue_popup, #select_chat_popup, #character_popup, #dialogue_del_mes_cancel').is(':visible')
-                || $('#logprobsViewer, #cfgConfig, #floatingPrompt, #WorldInfo').is(':visible')
-                || $('#movingDivs > div:visible').length > 0
-                || $('.drawer-content.openDrawer')
-                    .not('#WorldInfo').not('#left-nav-panel').not('#right-nav-panel')
-                    .not('#floatingPrompt').not('#cfgConfig').not('#logprobsViewer')
-                    .not('#movingDivs > div')
-                    .filter(':visible').length > 0;
-
-            if (escapeIsActionable) {
-                document.dispatchEvent(new KeyboardEvent('keydown', {
-                    key: 'Escape', code: 'Escape', keyCode: 27, which: 27,
-                    bubbles: true, cancelable: true,
-                }));
-                return 'consumed';
-            }
-
-            // Left/right nav drawers are the primary mobile entry points but Escape does not close them.
-            if ($('#left-nav-panel').hasClass('openDrawer')) {
-                $('#leftNavDrawerIcon').trigger('click');
-                return 'consumed';
-            }
-            if ($('#right-nav-panel').hasClass('openDrawer')) {
-                $('#rightNavDrawerIcon').trigger('click');
-                return 'consumed';
-            }
-
-            // In a chat? Closing it returns to the welcome screen. closeCurrentChat()
-            // prompts for confirmation when tasks or edits are active; consume the press
-            // so the exit-confirm toast does not stack on top.
-            if (this_chid !== undefined || selected_group) {
-                void closeCurrentChat();
-                return 'consumed';
-            }
-
-            return 'unhandled';
-        } catch (error) {
-            console.warn('Failed to handle back press from native', error);
-            return 'noop';
-        }
-    };
-}
+nativeMobileShell.installWindowNativeHooks();
 
 // Saved here for performance reasons
 const messageTemplate = $('#message_template .mes');
@@ -10455,7 +9604,7 @@ export async function sendGenerationRequest(type, data, options = {}, signal = a
     if (shouldTrackLukerGenerationState) {
         resetLukerGenerationState(requestApi);
     }
-    const generationEpoch = lukerMetaTracker.getEpoch();
+    const generationEpoch = generationRecovery.getEpoch();
     const lukerGenerationOptions = shouldTrackLukerGenerationState
         ? buildLukerGenerationRequestOptions(type, requestApi)
         : null;
@@ -10555,14 +9704,14 @@ export async function sendStreamingRequest(type, data, options = {}) {
             data = { ...data, luker_generation: lukerGenerationOptions };
         }
     }
-    const generationEpoch = lukerMetaTracker.getEpoch();
+    const generationEpoch = generationRecovery.getEpoch();
     const onLukerMeta = shouldTrackLukerGenerationState
         ? (meta) => {
-            if (main_api !== requestApi || generationEpoch !== lukerMetaTracker.getEpoch()) {
+            if (main_api !== requestApi || generationEpoch !== generationRecovery.getEpoch()) {
                 return;
             }
             const incomingGenerationId = typeof meta?.generationId === 'string' ? meta.generationId : '';
-            const currentGenerationId = lukerMetaTracker.getLastGenerationId();
+            const currentGenerationId = generationRecovery.getLastGenerationId();
             if (trackedGenerationId && currentGenerationId && currentGenerationId !== trackedGenerationId) {
                 return;
             }
@@ -10583,7 +9732,7 @@ export async function sendStreamingRequest(type, data, options = {}) {
         : null;
     const onLukerMetaDisposer = shouldTrackLukerGenerationState
         ? (dispose) => {
-            if (main_api !== requestApi || generationEpoch !== lukerMetaTracker.getEpoch()) {
+            if (main_api !== requestApi || generationEpoch !== generationRecovery.getEpoch()) {
                 dispose?.();
                 return;
             }

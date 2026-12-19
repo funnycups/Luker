@@ -7,6 +7,7 @@ import { parse } from 'acorn';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SCRIPT_JS_PATH = path.join(REPO_ROOT, 'public/script.js');
+const LIB_JS_PATH = path.join(REPO_ROOT, 'public/lib.js');
 
 const D1_MODULES = [
     'public/scripts/character/api-client.js',
@@ -16,6 +17,13 @@ const D1_MODULES = [
     'public/scripts/presets/batch-delete-client.js',
     'public/scripts/settings/bootstrap-hydration.js',
 ];
+
+const D2A_MODULES = [
+    'public/scripts/generation/recovery-client.js',
+    'public/scripts/shell/native-mobile-shell.js',
+];
+
+const GUARDED_MODULES = [...D1_MODULES, ...D2A_MODULES];
 
 const EXPECTED_SCRIPT_JS_EXPORTS = [
     'ANIMATION_DURATION_DEFAULT', 'CLIENT_VERSION', 'CONNECT_API_MAP', 'DEFAULT_PRINT_TIMEOUT',
@@ -206,6 +214,11 @@ function collectStaticImportSpecifiers(ast) {
             specifiers.push(String(node.source.value));
         }
     }
+    return specifiers;
+}
+
+function collectDirectImportSpecifiers(ast) {
+    const specifiers = collectStaticImportSpecifiers(ast);
     walkAst(ast, (node) => {
         if (node.type === 'ImportExpression' && node.source?.type === 'Literal' && typeof node.source.value === 'string') {
             specifiers.push(node.source.value);
@@ -264,6 +277,47 @@ function findCycles(edgesByFile) {
     return cycles;
 }
 
+function resolveRelativeModule(fromFile, spec) {
+    if (!spec.startsWith('.')) return null;
+    const cleanSpec = spec.split(/[?#]/, 1)[0];
+    return path.resolve(path.dirname(fromFile), cleanSpec);
+}
+
+function collectTransitiveForbiddenImports(entryFile) {
+    const visited = new Set();
+    const violations = [];
+    const queue = [{ file: entryFile, chain: [path.relative(REPO_ROOT, entryFile)] }];
+
+    while (queue.length > 0) {
+        const { file, chain } = queue.shift();
+        if (visited.has(file)) continue;
+        visited.add(file);
+
+        const ast = parseModule(file);
+        for (const spec of collectStaticImportSpecifiers(ast)) {
+            const resolved = resolveRelativeModule(file, spec);
+            if (!resolved) continue;
+
+            if (resolved === SCRIPT_JS_PATH || resolved === LIB_JS_PATH) {
+                violations.push([...chain, path.relative(REPO_ROOT, resolved)].join(' -> '));
+                continue;
+            }
+
+            if ((resolved.endsWith('.js') || resolved.endsWith('.mjs'))
+                && !visited.has(resolved)
+                && fs.existsSync(resolved)
+                && fs.statSync(resolved).isFile()) {
+                queue.push({
+                    file: resolved,
+                    chain: [...chain, path.relative(REPO_ROOT, resolved)],
+                });
+            }
+        }
+    }
+
+    return violations;
+}
+
 describe('frontend architecture invariants', () => {
     test('public/script.js keeps all 345 unique named exports and all 36 export let bindings', () => {
         const { allExports, letExports, totalCount } = collectModuleExports(SCRIPT_JS_PATH);
@@ -274,27 +328,29 @@ describe('frontend architecture invariants', () => {
         expect(letExports).toEqual(EXPECTED_SCRIPT_JS_LET_EXPORTS);
     });
 
-    test('extracted modules exist, avoid public/script.js imports, avoid new URL(..., import.meta.url), and have zero internal cycles', () => {
-        const moduleSet = new Set(D1_MODULES.map((rel) => path.resolve(REPO_ROOT, rel)));
+    test('extracted modules exist, avoid static-transitive public/script.js and public/lib.js imports, avoid new URL(..., import.meta.url), and have zero internal cycles', () => {
+        const moduleSet = new Set(GUARDED_MODULES.map((rel) => path.resolve(REPO_ROOT, rel)));
         const edgesByFile = new Map();
 
-        for (const rel of D1_MODULES) {
+        for (const rel of GUARDED_MODULES) {
             const absPath = path.resolve(REPO_ROOT, rel);
             expect(fs.existsSync(absPath)).toBe(true);
 
             const ast = parseModule(absPath);
-            const specifiers = collectStaticImportSpecifiers(ast);
+            const specifiers = collectDirectImportSpecifiers(ast);
             const resolvedEdges = [];
 
             for (const spec of specifiers) {
-                if (!spec.startsWith('.')) continue;
-                const resolved = path.resolve(path.dirname(absPath), spec);
+                const resolved = resolveRelativeModule(absPath, spec);
+                if (!resolved) continue;
                 expect(resolved).not.toBe(SCRIPT_JS_PATH);
+                expect(resolved).not.toBe(LIB_JS_PATH);
                 if (moduleSet.has(resolved)) {
                     resolvedEdges.push(resolved);
                 }
             }
 
+            expect(collectTransitiveForbiddenImports(absPath)).toEqual([]);
             expect(hasNewUrlImportMetaUrl(ast)).toBe(false);
             edgesByFile.set(absPath, resolvedEdges);
         }
