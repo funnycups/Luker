@@ -40,6 +40,7 @@ import { readCharacterBoundStateRaw, renameCharacterBoundPreset } from './charac
 import { createPresetLineage } from './character/preset-mutation.js';
 import { getContext } from './st-context.js';
 import { persistPreset } from './preset-persistence.js';
+import { deletePresetsBatch } from './presets/batch-delete-client.js';
 import { readPresetDocument } from './named-resource-read.js';
 import { invalidateResourceReadsByPrefix } from './resource-read.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
@@ -1761,27 +1762,20 @@ class PresetManager {
             && $(this.select).find('option:selected').attr('data-luker-char-bound') === '1';
         const switchPresets = !isCharBoundSelected && (!name || areLookupNamesEqual(this.getSelectedPresetName(), nameToDelete));
 
-        const headers = createIdempotencyHeaders(getRequestHeaders());
-        await flushPendingSettingsSave();
-
-        const response = await fetch('/api/presets/delete-batch', {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({ apiId: this.apiId, names: [nameToDelete], undoable: false }),
+        const { ok, deleted: deletedNames } = await deletePresetsBatch({
+            apiId: this.apiId,
+            names: [nameToDelete],
+            undoable: false,
+            getHeaders: getRequestHeaders,
+            flushPendingSettingsSave,
+            reconcileServerSettingsDelta,
+            invalidateResourceReadsByPrefix,
         });
 
-        if (!response.ok) {
+        if (!ok || !deletedNames.length) {
             return false;
         }
 
-        const result = await response.json();
-        const deletedNames = Array.isArray(result.deleted) ? result.deleted : [];
-        if (!deletedNames.length) {
-            return false;
-        }
-
-        reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
-        invalidateResourceReadsByPrefix('/api/presets/');
         this._removeDeletedPresetsFromLocalState(deletedNames, { switchPresets });
 
         return true;
@@ -1799,18 +1793,24 @@ class PresetManager {
         const isCharBoundSelected = this.apiId === 'openai'
             && $(this.select).find('option:selected').attr('data-luker-char-bound') === '1';
 
-        const headers = createIdempotencyHeaders(getRequestHeaders());
-        await flushPendingSettingsSave();
-
-        const response = await fetch('/api/presets/delete-batch', {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({ apiId: this.apiId, names: resolvedNames, undoable: true }),
+        const {
+            ok,
+            isReadOnly,
+            deleted: deletedNames,
+            failed: failedItems,
+            undoToken,
+        } = await deletePresetsBatch({
+            apiId: this.apiId,
+            names: resolvedNames,
+            undoable: true,
+            getHeaders: getRequestHeaders,
+            flushPendingSettingsSave,
+            reconcileServerSettingsDelta,
+            invalidateResourceReadsByPrefix,
         });
 
-        if (!response.ok) {
-            const errPayload = await response.json().catch(() => null);
-            if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+        if (!ok) {
+            if (isReadOnly) {
                 toastr.error(t`Storage is currently read-only.`);
             } else {
                 const warningToast = !this.isAdvancedFormatting() ? t`Preset was not deleted from server` : t`Template was not deleted from server`;
@@ -1819,17 +1819,11 @@ class PresetManager {
             return false;
         }
 
-        const result = await response.json();
-        reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
-        invalidateResourceReadsByPrefix('/api/presets/');
-
-        const failedItems = Array.isArray(result.failed) ? result.failed : [];
         if (!single && failedItems.length) {
             const failedToast = !this.isAdvancedFormatting() ? t`Some presets could not be deleted` : t`Some templates could not be deleted`;
             toastr.warning(failedItems.map((item) => item.name).filter(Boolean).join(', '), failedToast);
         }
 
-        const deletedNames = Array.isArray(result.deleted) ? result.deleted : [];
         if (!deletedNames.length) {
             if (single || !failedItems.length) {
                 const warningToast = !this.isAdvancedFormatting() ? t`Preset was not deleted from server` : t`Template was not deleted from server`;
@@ -1846,7 +1840,6 @@ class PresetManager {
             ? (!this.isAdvancedFormatting() ? t`Preset deleted` : t`Template deleted`)
             : (!this.isAdvancedFormatting() ? t`Presets deleted` : t`Templates deleted`);
         const restoreErrorToast = !this.isAdvancedFormatting() ? t`Failed to restore preset.` : t`Failed to restore template.`;
-        const undoToken = typeof result.undoToken === 'string' && result.undoToken ? result.undoToken : null;
 
         if (!undoToken) {
             toastr.success(successToast);

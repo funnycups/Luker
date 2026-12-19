@@ -13,6 +13,7 @@ const D1_MODULES = [
     'public/scripts/lib/object-patch-worker.js',
     'public/scripts/chats/state-client.js',
     'public/scripts/chats/persistence.js',
+    'public/scripts/presets/batch-delete-client.js',
 ];
 
 const EXPECTED_SCRIPT_JS_EXPORTS = [

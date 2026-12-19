@@ -105,7 +105,7 @@ import {
 } from './lib/builtin-presets.js';
 import { readPresetDocument } from './named-resource-read.js';
 import { invalidateResourceReadsByPrefix } from './resource-read.js';
-import { createIdempotencyHeaders } from './lib/idempotency.js';
+import { deletePresetsBatch } from './presets/batch-delete-client.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { peekPresetSlot, readPresetDocumentSync, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
 import { hydrateIndexedPresetEntries } from './util/preset-hydration.js';
@@ -8028,18 +8028,18 @@ async function onDeletePresetClick() {
         ? { [PRESET_LINKED_LOREBOOK_KEY]: cloneAsJsonWire(rawLinkedLorebook) }
         : null;
 
-    const headers = createIdempotencyHeaders(getRequestHeaders());
-    await flushPendingSettingsSave();
-
-    const response = await fetch('/api/presets/delete-batch', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ apiId: 'openai', names: [nameToDelete], undoable: true }),
+    const { ok, isReadOnly, deleted: deletedNames, undoToken } = await deletePresetsBatch({
+        apiId: 'openai',
+        names: [nameToDelete],
+        undoable: true,
+        getHeaders: getRequestHeaders,
+        flushPendingSettingsSave,
+        reconcileServerSettingsDelta,
+        invalidateResourceReadsByPrefix,
     });
 
-    if (!response.ok) {
-        const errPayload = await response.json().catch(() => null);
-        if (response.status === 503 || errPayload?.error === 'storage_read_only') {
+    if (!ok) {
+        if (isReadOnly) {
             toastr.error(t`Storage is currently read-only.`);
         } else {
             toastr.warning(t`Preset was not deleted from server`);
@@ -8047,15 +8047,10 @@ async function onDeletePresetClick() {
         return;
     }
 
-    const result = await response.json();
-    const deletedNames = Array.isArray(result.deleted) ? result.deleted : [];
     if (!deletedNames.length) {
         toastr.warning(t`Preset was not deleted from server`);
         return;
     }
-
-    reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
-    invalidateResourceReadsByPrefix('/api/presets/');
 
     $(`#settings_preset_openai option[value="${value}"]`).remove();
     delete openai_setting_names[nameToDelete];
@@ -8091,7 +8086,6 @@ async function onDeletePresetClick() {
         // Ignore if preset-manager is unavailable in isolated harnesses.
     }
 
-    const undoToken = typeof result.undoToken === 'string' && result.undoToken ? result.undoToken : null;
     if (!undoToken) {
         toastr.success(t`Preset deleted`);
         await eventSource.emit(event_types.PRESET_DELETED, { apiId: 'openai', name: nameToDelete });
