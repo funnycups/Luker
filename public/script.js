@@ -82,7 +82,6 @@ import {
 import {
     getLastMessageScrollTop,
     resolveChatScrollLock,
-    shouldAutoScrollToNewMessageTop,
 } from './scripts/chat-scroll.js';
 
 import {
@@ -270,7 +269,7 @@ import {
     shakeElement,
     createTimeout,
 } from './scripts/utils.js';
-import { debounce_timeout, extension_prompt_roles, extension_prompt_types, GENERATION_TYPE_TRIGGERS, IGNORE_SYMBOL, inject_ids, MEDIA_DISPLAY, MEDIA_SOURCE, MEDIA_TYPE, OVERSWIPE_BEHAVIOR, SCROLL_BEHAVIOR, SWIPE_DIRECTION, SWIPE_SOURCE, SWIPE_STATE } from './scripts/constants.js';
+import { debounce_timeout, extension_prompt_roles, extension_prompt_types, GENERATION_TYPE_TRIGGERS, IGNORE_SYMBOL, inject_ids, MEDIA_DISPLAY, MEDIA_SOURCE, MEDIA_TYPE, SCROLL_BEHAVIOR, SWIPE_DIRECTION, SWIPE_SOURCE, SWIPE_STATE } from './scripts/constants.js';
 import { downloadFromServer } from './scripts/luker-download.js';
 
 import { bootstrapExtensions, cancelDebouncedMetadataSave, doDailyExtensionUpdatesCheck, extension_settings, initExtensions, primeExtensionSettings, runGenerationInterceptors, saveMetadataDebounced } from './scripts/extensions.js';
@@ -422,8 +421,6 @@ import { event_types, eventSource } from './scripts/events.js';
 import {
     settleChatChanged,
     settleMessageDeleted,
-    settleMessageSwipeDeleted,
-    settleMessageSwiped,
 } from './scripts/floor-state.js';
 import { initAccessibility } from './scripts/a11y.js';
 import { applyStreamFadeIn } from './scripts/util/stream-fadein.js';
@@ -466,6 +463,11 @@ import {
     createMessageRenderer,
     formatCharacterAvatar as formatCharacterAvatarImpl,
 } from './scripts/messages/renderer.js';
+import {
+    clearPerSwipeExtraFields,
+    createSwipeController,
+    ensureSwipes as ensureSwipesImpl,
+} from './scripts/chats/swipe-controller.js';
 import { createFlushableDebouncedSave } from './scripts/lib/settings-save-coordinator.js';
 import { activePresetApiId, loadSettingsEnvelope } from './scripts/settings-resource-read.js';
 import { PRESET_API_IDS, listPresetDocuments, loadPresetResources, readPresetDocument } from './scripts/named-resource-read.js';
@@ -3805,6 +3807,7 @@ const StreamingProcessor = createStreamingProcessorClass({
     formatGenerationTimer,
     addCopyToCodeBlocks,
     parseReasoningInSwipes,
+    clearPerSwipeExtraFields,
     syncMesToSwipe,
     saveLogprobsForActiveMessage,
     processImageAttachment,
@@ -7750,27 +7753,6 @@ function applyPostGenerationText(text, isImpersonate, isContinue) {
     return out;
 }
 
-const PER_SWIPE_EXTRA_FIELDS = [
-    'token_count',
-    'reasoning',
-    'reasoning_duration',
-    'reasoning_signature',
-    'reasoning_blocks',
-    'reasoning_details',
-    'native_parts',
-    'native_content_blocks',
-    'responses_output_items',
-    'citations',
-    'finish_reason',
-];
-
-function clearPerSwipeExtraFields(extra) {
-    if (!extra || typeof extra !== 'object') return;
-    for (const key of PER_SWIPE_EXTRA_FIELDS) {
-        delete extra[key];
-    }
-}
-
 function applyAssistantTurnMetadata(extra, {
     reasoning = '',
     reasoningSignature = null,
@@ -8113,208 +8095,6 @@ export async function saveReply({ type, getMessage, fromStreaming = false, title
 
     statMesProcess(item, type, characters, this_chid, oldMessage);
     return { type, getMessage };
-}
-
-/**
- * Creates a message's `swipes`, `swipe_id` and `swipe_info` if necessary.
- * @param {ChatMessage} message
- * @returns {boolean} true if the message was updated.
- */
-export function ensureSwipes(message) {
-    let updated = false;
-
-    if (!message || typeof message !== 'object') {
-        console.trace(`[ensureSwipes] failed. '${message}' is not an object.`);
-        return updated;
-    }
-
-    //Small system messages and user messages should not have swipes.
-    if (message?.is_user || message?.extra?.isSmallSys) {
-        return updated;
-    }
-
-    if (!Array.isArray(message.swipes)) {
-        message.swipes = [message.mes ?? ''];
-        updated = true;
-    }
-
-    if (typeof message.swipe_id !== 'number') {
-        message.swipe_id = 0;
-        updated = true;
-    }
-
-    /** @type {() => SwipeInfo} */
-    const createSwipeInfo = () => {
-        /** @type {SwipeInfo} */
-        const swipeInfo = {
-            send_date: message.send_date,
-            extra: {},
-        };
-        if (message.gen_started !== undefined) {
-            swipeInfo.gen_started = message.gen_started;
-        }
-        if (message.gen_finished !== undefined) {
-            swipeInfo.gen_finished = message.gen_finished;
-        }
-        return swipeInfo;
-    };
-
-    if (!Array.isArray(message.swipe_info)) {
-        message.swipe_info = message.swipes.map(_ => createSwipeInfo());
-        updated = true;
-    }
-
-    for (let i = 0; i < message.swipes.length; i++) {
-        if (typeof message.swipes[i] !== 'string') {
-            updated = true;
-            console.warn('The message had a swipe that is not a string. It has has been set to \'\'.', message);
-            message.swipes[i] = '';
-        }
-        if (!message.swipe_info[i] || typeof message.swipe_info[i] !== 'object') {
-            updated = true;
-            console.warn('The message had missing or invalid swipe_info for a swipe. It has been backfilled.', message);
-            message.swipe_info[i] = createSwipeInfo();
-        }
-    }
-
-    return updated;
-}
-
-/**
- * Syncs the current message and all its data into the swipe data at the given message ID (or the last message if no ID is given).
- *
- * If the swipe data is invalid in some way, this function will exit out without doing anything.
- * @param {number?} [messageId=null] - The ID of the message to sync with the swipe data. If no ID is given, the last message is used.
- * @returns {boolean} Whether the message was successfully synced
- */
-export function syncMesToSwipe(messageId = null) {
-    if (!chat.length) {
-        return false;
-    }
-
-    const targetMessageId = messageId ?? chat.length - 1;
-    if (targetMessageId >= chat.length || targetMessageId < 0) {
-        console.warn(`[syncMesToSwipe] Invalid message ID: ${messageId}`);
-        return false;
-    }
-
-    const targetMessage = chat[targetMessageId];
-    if (!targetMessage) {
-        return false;
-    }
-
-    // No swipe data there yet, exit out
-    if (typeof targetMessage.swipe_id !== 'number') {
-        return false;
-    }
-    // If swipes structure is invalid, exit out (for now?)
-    if (!Array.isArray(targetMessage.swipe_info) || !Array.isArray(targetMessage.swipes)) {
-        return false;
-    }
-    // If the swipe is not present yet, exit out (will likely be copied later)
-    // "" is falsy. An empty string is a valid message.
-    if (typeof targetMessage.swipes[targetMessage.swipe_id] !== 'string' || !targetMessage.swipe_info[targetMessage.swipe_id]) {
-        return false;
-    }
-
-    const targetSwipeInfo = targetMessage.swipe_info[targetMessage.swipe_id];
-    if (typeof targetSwipeInfo !== 'object') {
-        return false;
-    }
-
-    // Only sync swipes if the chat is not pristine, so that macros in the greeting can resolve again on swipe
-    if (chat_metadata.tainted || chat.length > 1) {
-        targetMessage.swipes[targetMessage.swipe_id] = targetMessage.mes;
-    }
-
-    targetSwipeInfo.send_date = targetMessage.send_date;
-    if (targetMessage.gen_started !== undefined) {
-        targetSwipeInfo.gen_started = targetMessage.gen_started;
-    } else {
-        delete targetSwipeInfo.gen_started;
-    }
-    if (targetMessage.gen_finished !== undefined) {
-        targetSwipeInfo.gen_finished = targetMessage.gen_finished;
-    } else {
-        delete targetSwipeInfo.gen_finished;
-    }
-    targetSwipeInfo.extra = structuredClone(targetMessage.extra);
-
-    return true;
-}
-
-/**
- * Syncs swipe data back to the message data at the given message ID (or the last message if no ID is given).
- * If the swipe ID is not provided, the current swipe ID in the message object is used.
- *
- * If the swipe data is invalid in some way, this function will exit out without doing anything.
- * @param {number?} [messageId=null] - The ID of the message to sync with the swipe data. If no ID is given, the last message is used.
- * @param {number?} [swipeId=null] - The ID of the swipe to sync. If no ID is given, the current swipe ID in the message object is used.
- * @param {ChatMessage?} [targetMessage=null] - The message object to sync instead of resolving one from `chat`.
- * @returns {boolean} Whether the swipe data was successfully synced to the message
- */
-export function syncSwipeToMes(messageId = null, swipeId = null, targetMessage = null) {
-    if (!targetMessage && !chat.length) {
-        return false;
-    }
-
-    if (!targetMessage) {
-        const targetMessageId = messageId ?? chat.length - 1;
-        if (targetMessageId >= chat.length || targetMessageId < 0) {
-            console.warn(`[syncSwipeToMes] Invalid message ID: ${messageId}`);
-            return false;
-        }
-
-        targetMessage = chat[targetMessageId];
-    }
-
-    if (!targetMessage) {
-        return false;
-    }
-
-    if (swipeId !== null) {
-        if (isNaN(swipeId) || swipeId < 0) {
-            console.warn(`[syncSwipeToMes] Invalid swipe ID: ${swipeId}`);
-            return false;
-        }
-        targetMessage.swipe_id = swipeId;
-    }
-
-    // No swipe data there yet, exit out
-    if (typeof targetMessage.swipe_id !== 'number') {
-        return false;
-    }
-    // If swipes structure is invalid, exit out
-    if (!Array.isArray(targetMessage.swipes)) {
-        return false;
-    }
-
-    // Backfill swipe_info if missing.
-    if (!Array.isArray(targetMessage.swipe_info)) {
-        targetMessage.swipe_info = targetMessage.swipes.map(_ => ({
-            send_date: targetMessage.send_date,
-            extra: {},
-        }));
-    }
-
-    const targetSwipeId = targetMessage.swipe_id;
-    if (typeof targetMessage.swipes[targetSwipeId] !== 'string') {
-        console.warn(`[syncSwipeToMes] Invalid swipe ID: ${targetSwipeId}`);
-        return false;
-    }
-
-    const targetSwipeInfo = targetMessage?.swipe_info?.[targetSwipeId];
-    if (typeof targetSwipeInfo !== 'object') {
-        console.warn(`[syncSwipeToMes] Invalid swipe info: ${targetSwipeId}`);
-    }
-
-    targetMessage.mes = targetMessage.swipes[targetSwipeId];
-    targetMessage.send_date = targetSwipeInfo?.send_date;
-    targetMessage.gen_started = targetSwipeInfo?.gen_started;
-    targetMessage.gen_finished = targetSwipeInfo?.gen_finished;
-    targetMessage.extra = structuredClone(targetSwipeInfo?.extra) ?? {};
-
-    return true;
 }
 
 /**
@@ -10999,299 +10779,6 @@ export function callPopup(text, type, inputValue = '', { okButton, rows, wide, w
     });
 }
 
-/**
- * Update the swipe counter for mesId.
- * By default, the swipe counter's opacity will appear greyed out. The opacity is changed with CSS.
- * @param {Number} mesId
- * @param {object} [options] Options
- * @param {ChatMessage} [options.message=undefined] Swipe numbers from this message will be used instead of mesId.
- * @param {JQuery<HTMLElement>} [options.messageElement=undefined] Target Element. Passing in the message's element will save a DOM query.
- */
-export async function updateSwipeCounter(mesId, { message = undefined, messageElement = undefined } = {}) {
-    message ??= chat[mesId];
-    messageElement ??= chatElement.children('.mes').filter(`[mesid="${mesId}"]`);
-
-    //If the message does not have swipes, create them.
-    if (ensureSwipes(message)) {
-        syncMesToSwipe(mesId);
-    }
-
-    const swipeCounterText = formatSwipeCounter((message?.swipe_id + 1), message?.swipes?.length);
-    const swipeCounter = messageElement.find('.swipes-counter');
-    const swipePickerButton = messageElement.find('.mes_swipe_picker');
-    const canOpenSwipePicker = canOpenSwipePickerForMessage(mesId);
-    const canJumpToSwipe = canJumpToSwipeForMessage(mesId);
-
-    swipeCounter
-        .text(swipeCounterText)
-        .prop('hidden', false)
-        .toggleClass('swipe-picker-enabled', canOpenSwipePicker)
-        .toggleClass(INTERACTABLE_CONTROL_CLASS, canOpenSwipePicker)
-        .attr('role', canOpenSwipePicker ? 'button' : null)
-        .attr('title', canJumpToSwipe ? t`Click to jump to a swipe` : canOpenSwipePicker ? t`Click to view swipe history` : null);
-    swipePickerButton.toggle(canOpenSwipePicker);
-
-    if (!canOpenSwipePicker) {
-        swipeCounter.removeAttr('tabindex');
-    }
-}
-
-/**
- * Returns true if messages are generally swipeable.
- * @returns {boolean}
- */
-export function isSwipingAllowed() {
-    return (
-        //Swipe cannot be called on an empty chat.
-        chat.length !== 0 &&
-        //The swipes setting must be enabled, and swipes can't be hidden.
-        swipes && !swipesHidden &&
-        //Cannot swipe while generating.
-        !isGenerating() &&
-        //If mid-swipe, the message cannot be swiped.
-        swipeState === SWIPE_STATE.NONE
-    );
-}
-
-/**
- * Returns true if the message is swipeable.
- * This does not check if messages are generally swipeable. See isSwipingAllowed().
- * This does not check if the swipes exist or are valid.
- * @param {number} messageId The message Id to check.
- * @param {ChatMessage} [message=undefined] If undefined, then the message checks will be skipped.
- * @returns {boolean}
- */
-export function isMessageSwipeable(messageId, message = undefined) {
-    message ??= chat[messageId];
-
-    //If the message does not have swipes, create them.
-    if (ensureSwipes(message)) {
-        syncMesToSwipe(messageId);
-    }
-
-    if (
-        //Only messages below the currently edited message can be swiped, if it's not mid-swipe edit.
-        ((messageId > (this_edit_mes_id ?? -1)) && (swipeState != SWIPE_STATE.EDITING)) &&
-
-        //If the message is the last message, and it exists.
-        (messageId == chat.length - 1) &&
-        (message &&
-            //Small system messages cannot be swiped.
-            !(message?.extra?.isSmallSys) &&
-            //Some messages, like the welcome screen, are not swipeable.
-            !(message?.extra?.swipeable === false) &&
-            //User messages are not swipeable.
-            !message.is_user
-        )
-    ) {
-        // The message is swipeable.
-        return true;
-    } else {
-        // The message is not swipeable.
-        return false;
-    }
-}
-
-/**
- * Returns the message's behavior when swiped past it's last branch.
- * This does not check if the message can currently be swiped. See isMessageSwipeable().
- * This does not check if messages are generally swipeable. See isSwipingAllowed().
- * This does not check if the swipes exist or are valid.
- * @param {number} messageId The message Id to check.
- * @param {ChatMessage} [message=undefined] If defined, this will be used instead of chat[messageId].
- * @returns {OVERSWIPE_BEHAVIOR}
- */
-export function getOverswipeBehavior(messageId, message = undefined) {
-    message ??= chat[messageId];
-
-    const isPristine = !chat_metadata?.tainted;
-    const isGreeting = messageId === 0;
-
-    //Do not override explicitly set overswipe_behavior.
-    if (typeof message?.extra?.overswipe_behavior == 'string') return message.extra.overswipe_behavior;
-    //Some messages, like the welcome screen, are not swipeable.
-    else if (message?.extra?.swipeable === false) return OVERSWIPE_BEHAVIOR.NONE;
-    //Small System messages can't be swiped.
-    else if (message?.extra?.isSmallSys) return OVERSWIPE_BEHAVIOR.NONE;
-    //The first message in a priistine chat will loop. It's chevrons will always be visible https://github.com/SillyTavern/SillyTavern/pull/4712#issuecomment-3557893373
-    else if (isGreeting && isPristine) return OVERSWIPE_BEHAVIOR.PRISTINE_GREETING;
-    //Non-user and non-prompt hidden messages will regenerate.
-    else if (!message?.is_user && !message?.is_system) return OVERSWIPE_BEHAVIOR.REGENERATE;
-    //By default, all other messages will loop. Their swipe chevrons will only be shown if there is more than one swipe.
-    else { return OVERSWIPE_BEHAVIOR.LOOP; }
-}
-
-/**
- * Refreshes all swipe buttons and updates their swipe counters.
- * This has been optimized for bulk updates by minimizing DOM queries.
- * @param {boolean} updateCounters When true, the swipe counters will also be updated. Typically redundant because addOneMessage updates the counters.
- * @param {boolean} fade By default, the chevrons fade in and out.
- * @returns
- */
-export function refreshSwipeButtons(updateCounters = false, fade = true) {
-    //Never show swipe buttons on an empty chat.
-    if (chat?.length === 0) return false;
-
-    //If swipes are disabled or hidden, hide all swipe buttons.
-    if (!isSwipingAllowed()) {
-        $('body').addClass('hideAllSwipeButtons');
-        return;
-        //Don't hide all swipe buttons.
-    } else {
-        //CSS will hide all messages.
-        $('body').removeClass('hideAllSwipeButtons');
-    }
-    //Non-messages can appear in chat. '.mes' is required.
-    const messageElements = chatElement.children('.mes[mesid]');
-
-    const firstDisplayedMesId = Number(messageElements.first().attr('mesid'));
-
-    //Group each message.
-    messageElements.each((index, div) => {
-        //This assumes the messages are in order and their Id's are accurate.
-        const messageId = firstDisplayedMesId + index;
-        //Number($(div).attr('mesid')); Would not misscount due to a missing div, but is much slower.
-
-        const message = chat[messageId];
-
-        //Chevrons should not fade-in during printMessages. //https://github.com/SillyTavern/SillyTavern/pull/4712#issuecomment-3539315919
-        div.classList.toggle('fade', fade);
-
-        if (isMessageSwipeable(messageId, message)) {
-            //If a right swipe would trigger a generation or loop to the first swipe.
-            const isLastSwipe = (message?.swipes?.length ?? 1) - 1 <= (message?.swipe_id ?? 0);
-            const hasSwipes = (message?.swipes?.length > 1);
-            const overswipe = getOverswipeBehavior(messageId, message);
-            const swipePickerButton = $(div).find('.mes_swipe_picker');
-            const canOpenSwipePicker = canOpenSwipePickerForMessage(messageId);
-
-            // Chevrons should always be shown on pristine greetings: https://github.com/SillyTavern/SillyTavern/pull/4712#issuecomment-3557893373
-            const pristineGreeting = overswipe == OVERSWIPE_BEHAVIOR.PRISTINE_GREETING;
-
-            //The swipe button will be shown if an overswipe would trigger REGENERATE or EDIT_GENERATE.
-            const isOverswipeable = isLastSwipe &&
-                overswipe == OVERSWIPE_BEHAVIOR.REGENERATE ||
-                overswipe == OVERSWIPE_BEHAVIOR.EDIT_GENERATE;
-
-            div.classList.toggle('last_swipe', isOverswipeable);
-
-            //If there's only one swipe, the left arrow should not be shown.
-            div.classList.toggle('swipes_visible', hasSwipes || pristineGreeting);
-            swipePickerButton.toggle(canOpenSwipePicker);
-
-            //updateSwipeCounter does not need to be awaited, It can run a bit later.
-            if (updateCounters) updateSwipeCounter(messageId, { message, messageElement: $(div) });
-        } else {
-            //Hide all messages that are not swipeable.
-            div.classList.remove('swipes_visible', 'last_swipe');
-            $(div).find('.mes_swipe_picker').toggle(canOpenSwipePickerForMessage(messageId));
-        }
-    });
-}
-/**
- * This function is misleadingly named. It allows generation then refreshes the swipe buttons and counters.
- */
-export function showSwipeButtons() {
-    swipesHidden = false;
-    refreshSwipeButtons();
-}
-
-/**
- * This function is misleadingly named. It blocks generation then refreshes the swipe buttons and counters.
- * @param {object} [options] Options
- * @param {boolean} [options.hideCounters=false] Also hide the swipes counter.
- */
-export function hideSwipeButtons({ hideCounters = false } = {}) {
-    swipesHidden = true;
-    refreshSwipeButtons();
-
-    if (hideCounters === true) {
-        chatElement.find('.last_mes .swipes-counter').prop('hidden', true);
-    }
-}
-
-/**
- * Deletes a swipe from the chat.
- *
- * @param {number?} [swipeId = null] - The ID of the swipe to delete. If not provided, the current swipe will be deleted.
- * @param {number?} [messageId = chat.length - 1] - The ID of the message to delete from. If not provided, the last message will be targeted.
- * @returns {Promise<number>|undefined} - The ID of the new swipe after deletion.
- */
-export async function deleteSwipe(swipeId = null, messageId = chat.length - 1) {
-    if (swipeId != null) {
-        swipeId = Number(swipeId);
-        if (!Number.isInteger(swipeId) || swipeId < 0) {
-            toastr.warning(t`Invalid swipe ID.`);
-            return;
-        }
-    }
-
-    const message = chat[messageId];
-    if (!message || !Array.isArray(message.swipes) || !message.swipes.length) {
-        toastr.warning(t`No messages to delete swipes from.`);
-        return;
-    }
-
-    if (message.swipes.length <= 1) {
-        toastr.warning(t`Can't delete the last swipe.`);
-        return;
-    }
-
-    swipeId = Number(swipeId ?? message.swipe_id);
-    const currentSwipeId = clamp(Number(message.swipe_id ?? 0), 0, message.swipes.length - 1);
-
-    if (swipeId < 0 || swipeId >= message.swipes.length) {
-        toastr.warning(t`Invalid swipe ID: ${swipeId + 1}`);
-        return;
-    }
-
-    message.swipes.splice(swipeId, 1);
-
-    if (Array.isArray(message.swipe_info) && message.swipe_info.length) {
-        message.swipe_info.splice(swipeId, 1);
-    }
-
-    let newSwipeId;
-    if (swipeId < currentSwipeId) {
-        newSwipeId = currentSwipeId - 1;
-    } else if (swipeId > currentSwipeId) {
-        newSwipeId = currentSwipeId;
-    } else {
-        // Select the next swipe, or the one before if it was the last one.
-        newSwipeId = Math.min(swipeId, message.swipes.length - 1);
-    }
-
-    chat_metadata.tainted = true;
-
-    messageId = Number(messageId);
-    swipeId = Number(swipeId);
-    message.swipe_id = newSwipeId;
-    await settleMessageSwipeDeleted({ messageId, swipeId, newSwipeId, wasActive: swipeId === currentSwipeId });
-    await eventSource.emit(event_types.MESSAGE_SWIPE_DELETED, { messageId, swipeId, newSwipeId });
-
-    if (swipeId === currentSwipeId) {
-        const direction = (swipeId <= newSwipeId) ? SWIPE_DIRECTION.RIGHT : SWIPE_DIRECTION.LEFT;
-        // Animate swipe and swap displayed message when the currently visible swipe was deleted.
-        await swipe(null, direction, { source: SWIPE_SOURCE.DELETE, repeated: false, forceMesId: messageId, forceSwipeId: newSwipeId });
-    } else {
-        await updateSwipeCounter(messageId);
-        if (messageId !== chat.length - 1) {
-            await updateSwipeCounter(chat.length - 1);
-        }
-        refreshSwipeButtons();
-        saveChatDebounced();
-    }
-
-    const patched = await patchChatMessages([
-        { op: 'replace', path: `/${messageId}`, value: chat[messageId] },
-    ]);
-    if (!patched) {
-        await saveChatConditional();
-    }
-
-    return newSwipeId;
-}
-
 export async function saveMetadata(options = {}) {
     const withMetadata = (options && typeof options === 'object') ? options.withMetadata : undefined;
 
@@ -12172,580 +11659,105 @@ export async function createOrEditCharacter(e) {
     }
 }
 
-/**
- * Formats a counter for a swipe view.
- * @param {number} current The current number of items.
- * @param {number} total The total number of items.
- * @returns {string} The formatted counter.
- */
-function formatSwipeCounter(current, total) {
-    if (isNaN(current) && isNaN(total)) {
-        return '';
-    }
-    return `${!isNaN(current) ? current : '?'}\u200b/\u200b${!isNaN(total) ? total : '?'}`;
+const swipeController = createSwipeController({
+    INTERACTABLE_CONTROL_CLASS,
+    Popup,
+    getChat: () => chat,
+    getChatMetadata: () => chat_metadata,
+    getChatElement: () => chatElement,
+    getSwipesEnabled: () => swipes,
+    getSwipesHidden: () => swipesHidden,
+    setSwipesHidden: (value) => { swipesHidden = value; },
+    getSwipeState: () => swipeState,
+    setSwipeState: (value) => { swipeState = value; },
+    getThisEditMesId: () => this_edit_mes_id,
+    getLastSwipeInfo: () => lastSwipeInfo,
+    setLastSwipeInfo: (value) => { lastSwipeInfo = value; },
+    getRecentSwipes: () => recentSwipes,
+    setRecentSwipes: (value) => { recentSwipes = value; },
+    getAnimationDuration: () => animation_duration,
+    getIsSendPress: () => is_send_press,
+    setIsSendPress: (value) => { is_send_press = value; },
+    getStreamingProcessor: () => streamingProcessor,
+    getPowerUser: () => power_user,
+    isGenerating,
+    isStreamingEnabled,
+    isHordeGenerationNotAllowed,
+    canOpenSwipePickerForMessage,
+    canJumpToSwipeForMessage,
+    clamp,
+    createTimeout,
+    shakeElement,
+    saveChatDebounced,
+    cancelDebouncedChatSave,
+    patchChatMessages,
+    saveChatConditional,
+    redisplayChat,
+    reloadCurrentChat,
+    scrollChatToBottom,
+    updateReasoningUI,
+    addOneMessage,
+    getTokenCountAsync,
+    appendMediaToMessage,
+    Generate,
+    closeMessageEditor,
+    unblockGeneration,
+});
+
+export function ensureSwipes(message) {
+    return ensureSwipesImpl(message);
 }
 
-/**
- * Handles the swipe event.
- * @param {SwipeEvent} event Event.
- * @param {SWIPE_DIRECTION} direction The direction to swipe.
- * @param {object} params Additional parameters.
- * @param {import('./scripts/constants.js').SWIPE_SOURCE} [params.source]  The source of the swipe event.
- * @param {boolean} [params.repeated] Is the swipe event repeated.
- * @param {ChatMessage} [params.message=chat[chat.length - 1]] The chat message to swipe.
- * @param {number} [params.forceMesId] The message id to swipe.
- * @param {number} [params.forceSwipeId] The target swipe_id. When out of range, it will be looped or clamped.
- * @param {number} [params.forceDuration] Overwrites the default swipe duration.
- */
-export async function swipe(event, direction, { source, repeated, message = chat[chat.length - 1], forceMesId, forceSwipeId, forceDuration } = {}) {
-    if (chat.length === 0) {
-        console.warn('Swipe was called on an empty chat.');
-        return;
-    }
-
-    let messageIndex;
-
-    //Only set messageIndex if message exists because -1 is truthy.
-    if (message) {
-        messageIndex = chat.indexOf(message);
-        if (messageIndex === -1 && typeof (forceMesId) != 'number') {
-            console.error(`The message must exist in chat. ${message};`);
-            return;
-        }
-    }
-
-    const mesId = Number(forceMesId ?? event?.currentTarget?.closest('.mes')?.getAttribute('mesid') ?? messageIndex ?? chat.length - 1);
-
-    if ([SWIPE_SOURCE.DELETE, SWIPE_SOURCE.BACK, SWIPE_SOURCE.AUTO_SWIPE, SWIPE_SOURCE.SLASH_COMMAND, SWIPE_SOURCE.SWIPE_PICKER].includes(source)) {
-        console.info(`The ${direction} swipe source on message #${mesId} is ${source}, Most checks have been bypassed. `);
-    } else {
-        //Only show an error if swipes are not hidden and a message is generating.
-        if (isGenerating() && (swipes && !swipesHidden && (swipeState === SWIPE_STATE.NONE))) {
-            toastr.warning(t`Cannot swipe while generating. Stop the request and try again.`, t`Swipe aborted`);
-            return;
-        }
-        //Only allow one concurrent swipe.
-        if (!isSwipingAllowed()) {
-            console.info('The swipe has been ignored messages cannot currently be swiped.');
-            return;
-        }
-        if (!isMessageSwipeable(mesId, message)) {
-            console.info(`Message #${mesId} cannot be swiped. ${message}`);
-            return;
-        }
-    }
-
-    // Cancel pending save to prevent accidental swipe_id overwrites.
-    cancelDebouncedChatSave();
-
-    swipeState = SWIPE_STATE.SWIPING;
-    let generation;
-
-    const thisMesDiv = chatElement.children('.mes').filter(`[mesid="${mesId}"]`);
-    const thisMesText = thisMesDiv.find('.mes_block .mes_text');
-    const thisMesDivHeight = thisMesDiv[0]?.scrollHeight;
-    const thisMesTextHeight = thisMesText[0]?.scrollHeight;
-    if (![thisMesDiv.length, thisMesText.length].every(num => num > 0)) {
-        console.error(`Message #${mesId}'s DOM element is not valid.`);
-        swipeState = SWIPE_STATE.NONE;
-        return;
-    }
-    const originalSwipeId = Number(chat[mesId]?.swipe_id ?? 0);
-    let newSwipeId = Number(forceSwipeId ?? originalSwipeId);
-
-    /**
-     * Calculates the next swipe duration with how many swipes have been repeated.
-     * @param {number} animation_duration
-     * @returns {number} The adjusted swipe duration.
-     */
-    function getSwipeDuration(animation_duration) {
-        const now = performance.now();
-        const resetTime = animation_duration * 2 + 300;
-
-        //Reset the counter if the last swipe was more than half a second ago.
-        if (now - lastSwipeInfo.now >= resetTime || direction !== lastSwipeInfo.direction) recentSwipes = 0;
-        recentSwipes++;
-        lastSwipeInfo = { now, direction };
-
-        //At 4 swipes, animation_duration will be halved.
-        const sigmoid = 1 / (1 + Math.exp(recentSwipes - 4));
-
-        return animation_duration * sigmoid;
-    }
-
-    const swipeDuration = forceDuration ?? getSwipeDuration(animation_duration);
-
-    //The offscreen messages may be visible if the user resizes the viewport during a swipe.
-    const thisMesDivWidth = thisMesDiv.width() + 30;
-    let swipeRange = (direction === SWIPE_DIRECTION.RIGHT) ? -thisMesDivWidth : thisMesDivWidth;
-
-    /**
-     * Waits for the generation to end, reverts the swipe if swipe_id has not changed.
-     * @param {boolean} revert Attept to revert the swipe without saving.
-     */
-    async function endSwipe(revert = false) {
-        //Wait for the generation to end.
-        try {
-            //`mes_buttons` need to be hidden until the animation completes.
-            if (generation) {
-                document.body.dataset.swiping = 'true';
-                await generation;
-            }
-        } catch (error) {
-            console.warn(`Swipe failed, Swiping back. ${error}`);
-        }
-
-        //Clamp Id between swipes.
-        let clampedId = clamp(chat[mesId].swipe_id, 0, Math.max(0, chat[mesId].swipes.length - 1));
-
-        await updateSwipeCounter(mesId);
-        //Fallback.
-        if (mesId != chat.length - 1) {
-            await updateSwipeCounter(chat.length - 1);
-        }
-
-        // If swipe_id has not changed, give the user feedback.
-        if (clampedId == originalSwipeId && source != SWIPE_SOURCE.DELETE) {
-            try {
-                //Shake 700/140=5px
-                shakeElement(thisMesDiv, -swipeRange / 140, animation_duration, 'ease-in');
-                //Flash red.
-                const flashTime = Math.max(animation_duration * 2, 100);
-                await Promise.race([thisMesDiv.find('.swipes-counter').animate({ color: 'red' }, flashTime).animate({ color: '' }).promise(), createTimeout(flashTime * 4, `The shake animation did not end within ${flashTime * 4}ms`)].filter(Boolean));
-            } catch (error) {
-                console.warn(error);
-            }
-        }
-
-        //If the id is not within bounds, Swipe back.
-        if (chat[mesId]?.swipe_id !== clampedId || revert) {
-            // Prevent recursion.
-            if (source != SWIPE_SOURCE.BACK) {
-                source = SWIPE_SOURCE.BACK;
-                chat[mesId].swipe_id = clampedId;
-
-                //Update the chat.
-                await loadFromSwipeId(mesId, chat[mesId].swipe_id);
-                await redisplayChat({ startIndex: mesId });
-
-                // redisplayChat re-renders messages without emitting per-message
-                // events. The earlier animateSwipe()/MESSAGE_SWIPED has already
-                // fired against the now-discarded out-of-bounds state, so notify
-                // listeners that the affected messages were re-rendered to the
-                // clamped state — otherwise iframe-rendering extensions
-                // keep stale iframes / show raw HTML.
-                for (let i = mesId; i < chat.length; i++) {
-                    await eventSource.emit(event_types.MESSAGE_UPDATED, i);
-                }
-            } else {
-                await Popup.show.confirm(
-                    t`ERROR: <code>syncSwipeToMes</code> has failed to revert the failed ${direction} swipe on message #${mesId}.`,
-                    t`<p>After you click OK, the chat will be reloaded to prevent data corruption.</p>`,
-                    { okButton: 'OK', cancelButton: false },
-                );
-                console.trace(`Error! Recursion detected when reverting failed ${direction} swipe on message #${mesId}. Something has broken.`);
-                await reloadCurrentChat();
-            }
-            //Out of bounds swipes should not be saved.
-        } else if (source != SWIPE_SOURCE.BACK) {
-            //Save the chat if swipe_id has changed.
-            saveChatDebounced();
-        }
-
-        //Allow for another swipe.
-        swipeState = SWIPE_STATE.NONE;
-        delete document.body.dataset.swiping;
-        showSwipeButtons();
-    }
-
-    async function standardSwipe(newSwipeId) {
-        //If swipe_id has changed, or the source is being deleted.
-        if (newSwipeId !== originalSwipeId || source == SWIPE_SOURCE.DELETE || source == SWIPE_SOURCE.BACK) {
-            //Update the chat.
-            await loadFromSwipeId(mesId, newSwipeId);
-            //Transition to the new chat.
-            await animateSwipe();
-        }
-        await endSwipe();
-    }
-
-    /**
-     * Removes a message's extra and gen times.
-     * @param {ChatMessage} message
-     */
-    function clearMessageData(message) {
-        if (message.extra && typeof message.extra === 'object') {
-            delete message.extra.memory;
-            delete message.extra.display_text;
-            delete message.extra.media;
-            delete message.extra.inline_image;
-            delete message.extra.files;
-            delete message.extra.fileLength;
-            delete message.extra.generationType;
-            delete message.extra.negative;
-            delete message.extra.title;
-            delete message.extra.append_title;
-            delete message.extra.var_ops;
-        }
-        delete message.gen_started;
-        delete message.gen_finished;
-    }
-
-    /**
-     * Sets the message to the newSwipeId and loads it.
-     * @param {number} mesId
-     * @param {number} newSwipeId
-     */
-    async function loadFromSwipeId(mesId, newSwipeId) {
-        //Update the swipe_id.
-        chat[mesId].swipe_id = newSwipeId;
-
-        clearMessageData(chat[mesId]);
-
-        //Load from swipes.
-        if (syncSwipeToMes(mesId, newSwipeId) == false) {
-            let errorMessage = t`When swiping ${direction} on message ${mesId}, syncSwipeToMes has returned false. Attempting to swipe back!`;
-            toastr.error(errorMessage);
-
-            chat[mesId].swipe_id = originalSwipeId;
-            await endSwipe(true);
-        }
-        return true;
-    }
-
-    /**
-     * Animates a swipe for all messages >= mesId.
-     * @param {number} mesId
-     * @param {object} params
-     * @param {string} [params.xStart='opx']
-     * @param {string} [params.xEnd='0px']
-     * @param {number} [params.duration=animation_duration]
-     * @param {string} [params.classes=''] Additional CSS classes to target during the swipe.
-     * @param {boolean} [params.freeze=true] When true, do not remove the class from the animation, leaving it stuck at xEnd.
-     * @returns {Promise<boolean|Function>} endSlide unfreezes the messages from xEnd.
-     */
-    async function animateSwipeTransition(mesId, { xStart = '0px', xEnd = '0px', duration = animation_duration, classes = '', freeze = false } = {}) {
-        // If the animation_duration is zero, the 'animationend' promise will never resolve.
-        //Skip the animation if it's faster than 50ms.
-        if (duration <= 50) return;
-
-        //Select MAXIMUM_ANIMATED messages after mesId. Ideally, only visible messages would be animated.
-        const MAXIMUM_ANIMATED = 100;
-
-        const messages = chatElement.children('.mes');
-        const firstDisplayedMesId = Number(messages.first().attr('mesid'));
-
-        const swipedMessagesDiv = messages.filter((index, div) => {
-            // const messageId = Number($(div).attr('mesid')); //Slower.
-            //This assumes the messages are in order and their Id's are accurate.
-            const divMessageId = firstDisplayedMesId + index;
-
-            return (divMessageId < mesId + MAXIMUM_ANIMATED && divMessageId >= mesId);
-        });
-        if (swipedMessagesDiv.length > 0) {
-            let swipeClasses = '.mes_block, .mesAvatarWrapper';
-            swipeClasses += classes;
-
-            //Select only the target classes.
-            const swipedElementsDiv = swipedMessagesDiv.children(swipeClasses);
-            if (swipedElementsDiv.length > 0) {
-                //This is a global variable, only one swipe transition can occur concurrently.
-                document.documentElement.style.setProperty('--slide-mes-x-start', xStart);
-                document.documentElement.style.setProperty('--slide-mes-x-end', xEnd);
-                document.documentElement.style.setProperty('--slide-mes-x-duration', `${duration}ms`);
-
-                //The class must be removed to unfreze previous slides.
-                swipedElementsDiv.removeClass('slide');
-                //CSS starts the animation.
-                void swipedElementsDiv[0].offsetWidth;
-                swipedElementsDiv.addClass('slide');
-
-                const endSlide = () => {
-                    //Remove the style when done.
-                    swipedElementsDiv.removeClass('slide');
-
-                    document.documentElement.style.setProperty('--slide-mes-x-start', '');
-                    document.documentElement.style.setProperty('--slide-mes-x-end', '');
-                    document.documentElement.style.setProperty('--slide-mes-duration', '');
-                    return true;
-                };
-                //Wait for the animation's end. https://developer.mozilla.org/en-US/docs/Web/API/Animation/finished
-                const animations = swipedElementsDiv[0]?.getAnimations() ?? [];
-                const animation = animations.filter((a) => a instanceof globalThis.CSSAnimation && a.animationName == 'slide')[0];
-                try {
-                    await Promise.race([animation?.finished, createTimeout(duration * 2, `The ${duration}ms swipe animation has not ended after ${duration * 2}ms. It has been skipped.`)].filter(Boolean));
-                } catch (error) {
-                    console.warn(error);
-                }
-
-                //If not frozen, end the slide now.
-                return freeze ? endSlide : endSlide();
-            }
-        }
-        console.warn(`No animatable messages were found after message #${mesId}.`);
-        return false;
-    }
-
-    function getMessageBottomHeight(thisMesDiv) {
-        const thisMesRect = thisMesDiv[0].getBoundingClientRect();
-        //Scroll position + Chat height = Bottom of chat height.
-        const chatBottom = chatElement.scrollTop() - chatElement.height();
-        //Message offset from viewport top + height = Bottom of message offset.
-        const messageBottom = thisMesRect.top + thisMesDiv.height();
-        // Bottom of chat + Bottom of message offset = target scroll position.
-        const scrollHeight = (chatBottom + messageBottom);
-        return scrollHeight;
-    }
-
-    function expandNewMessage(thisMesDiv) {
-        const alignTopOnSwipe = Boolean(power_user.auto_scroll_chat_to_bottom && shouldAutoScrollToNewMessageTop(power_user));
-        //Only scroll if the view is not near the bottom.
-        const is_animation_scroll = !alignTopOnSwipe && (chatElement.scrollTop() >= (chatElement.prop('scrollHeight') - chatElement.outerHeight()) - 10);
-
-        let new_height = thisMesDivHeight - (thisMesTextHeight - thisMesText[0].scrollHeight);
-        if (new_height < 103) new_height = 103;
-
-        //Keep the swipe buttons at the same height when scrolling is finished.
-
-        //Expand new message.
-        thisMesDiv.animate({ height: new_height + 'px' }, {
-            duration: 0, //used to be 100 //Disabled on Cohee's request. https://github.com/SillyTavern/SillyTavern/pull/4610/files#r2408731744
-            queue: false,
-            progress: function (animation, progress, remainingMs) {
-                if (is_animation_scroll) chatElement.scrollTop(getMessageBottomHeight(thisMesDiv));
-            },
-            complete: function () {
-                thisMesDiv.css('height', 'auto');
-                //Correct height auto offset.
-                if (is_animation_scroll) {
-                    chatElement.scrollTop(getMessageBottomHeight(thisMesDiv));
-                } else if (alignTopOnSwipe && thisMesDiv.is(chatElement.find('.mes').last())) {
-                    scrollChatToBottom({ waitForFrame: true });
-                }
-            },
-        });
-    }
-
-    /**
-     * Anime a swipe, optionally running a generation.
-     * @param {boolean} run_generate
-     * @param {boolean} [skipSwipeOut=false]
-     */
-    async function animateSwipe(run_generate = false, skipSwipeOut = false) {
-        if (!skipSwipeOut) {
-            //Swipe out.
-            await animateSwipeTransition(mesId, { xEnd: `${swipeRange}px`, duration: swipeDuration });
-        }
-
-
-        if (run_generate) {
-            await updateSwipeCounter(mesId);
-            //shows "..." while generating
-            thisMesDiv.find('.mes_text').html('...');
-            // resets the timer
-            thisMesDiv.find('.mes_timer').html('');
-            thisMesDiv.find('.tokenCounterDisplay').text('');
-            updateReasoningUI(thisMesDiv, { reset: true });
-        } else {
-            //console.log('showing previously generated swipe candidate, or "..."');
-            //console.log('onclick right swipe calling addOneMessage');
-
-            //Only scroll when swiping the last message.
-            const scroll = (mesId == chat.length - 1);
-            //The swipe buttons will be refreshed in endSwipe(), refreshing them now will cause flickering.
-            addOneMessage(chat[mesId], { type: 'swipe', forceId: mesId, scroll: scroll, showSwipes: false });
-
-            if (power_user.message_token_count_enabled) {
-                if (!chat[mesId].extra) {
-                    chat[mesId].extra = {};
-                }
-
-                const tokenCountText = (chat[mesId]?.extra?.reasoning || '') + chat[mesId].mes;
-                const tokenCount = await getTokenCountAsync(tokenCountText, 0);
-                chat[mesId].extra.token_count = tokenCount;
-                thisMesDiv.find('.tokenCounterDisplay').text(`${tokenCount}t`);
-            }
-        }
-
-        //Animate expanding to the new message height.
-        thisMesDiv.css('height', thisMesDivHeight);
-        expandNewMessage(thisMesDiv);
-
-        if (run_generate) {
-            appendMediaToMessage(chat[mesId], thisMesDiv);
-        }
-
-        await settleMessageSwiped();
-        await eventSource.emit(event_types.MESSAGE_SWIPED, mesId, {
-            pendingGeneration: Boolean(run_generate),
-            previousSwipeId: originalSwipeId,
-            nextSwipeId: newSwipeId,
-        });
-
-        if (run_generate && !is_send_press) {
-            is_send_press = true;
-            generation = Generate('swipe');
-        }
-
-        //Swipe in from the opposite side.
-        await animateSwipeTransition(mesId, { xStart: `${-swipeRange}px`, xEnd: `${0}px`, duration: swipeDuration });
-    }
-
-    if (mesId === Number(this_edit_mes_id)) {
-        closeMessageEditor();
-    }
-    if (isStreamingEnabled() && streamingProcessor) {
-        streamingProcessor.onStopStreaming();
-    }
-
-    if (isHordeGenerationNotAllowed()) {
-        swipeState = SWIPE_STATE.NONE;
-        delete document.body.dataset.swiping;
-        return unblockGeneration();
-    }
-    document.body.dataset.swiping = 'true';
-    try {
-        //If the swipe is not being deleted.
-        if (source != SWIPE_SOURCE.DELETE && source != SWIPE_SOURCE.BACK) {
-            // Make sure ad-hoc changes to extras are saved before swiping away
-            syncMesToSwipe(mesId);
-
-            if (chat[mesId].swipe_id === undefined) {              // if there is no swipe-message in the last spot of the chat array
-                chat[mesId].swipe_id = 0;                        // set it to id 0
-                chat[mesId].swipes = [];                         // empty the array
-                chat[mesId].swipe_info = [];
-                chat[mesId].swipes[0] = chat[mesId].mes;  //assign swipe array with last chat[mesId] from chat
-                chat[mesId].swipe_info[0] = {
-                    'send_date': chat[mesId].send_date,
-                    'gen_started': chat[mesId].gen_started,
-                    'gen_finished': chat[mesId].gen_finished,
-                    'extra': structuredClone(chat[mesId].extra),
-                };
-            }
-            // If the user is holding down the key and we're at the last or first swipe, don't do anything.
-            let isLastSwipe = (direction === SWIPE_DIRECTION.RIGHT) ? (chat[mesId].swipe_id === Math.max(0, chat[mesId].swipes.length - 1)) : chat[mesId].swipe_id === 0;
-            if (source === SWIPE_SOURCE.KEYBOARD && repeated && isLastSwipe) {
-                await endSwipe();
-                return;
-            }
-        } else if (source == SWIPE_SOURCE.DELETE || source == SWIPE_SOURCE.BACK) {
-            //If the swipe is being deleted or reverted.
-            await standardSwipe(newSwipeId);
-            return;
-        }
-
-        //If swiping left.
-        if (direction === SWIPE_DIRECTION.LEFT) {
-            if (forceSwipeId == null) newSwipeId--;
-            //Loop to last swipe if negative.
-            if (newSwipeId < 0) {
-                newSwipeId = Math.max(0, chat[mesId].swipes.length - 1);
-            }
-            //Limit swipe_id to swipes.
-            if (newSwipeId > chat[mesId].swipes.length - 1) {
-                toastr.warning(`The swipe_id for message #${mesId} was ${newSwipeId}. It has been reset to ${chat[mesId].swipes.length - 1}.`);
-                chat[mesId].swipe_id = chat[mesId].swipes.length - 1;
-                await endSwipe();
-                return;
-            }
-            await standardSwipe(newSwipeId);
-            return;
-        } else if (direction === SWIPE_DIRECTION.RIGHT) {
-            //If swiping right.
-            // make new slot in array
-            if (forceSwipeId == null) newSwipeId++;
-
-            //Minimum of zero.
-            if (newSwipeId < 0) {
-                toastr.warning(`The swipe_id for message #${mesId} was ${newSwipeId}. It has been reset to zero.`);
-                chat[mesId].swipe_id = 0;
-                await endSwipe();
-                return;
-            }
-
-            //If overswiping.
-            if (newSwipeId >= chat[mesId].swipes.length) {
-                newSwipeId = chat[mesId].swipes.length;
-
-                //Update the swipe_id.
-                chat[mesId].swipe_id = newSwipeId;
-
-                const overswipe = getOverswipeBehavior(mesId);
-
-                //Cancel the generation.
-                if (overswipe == OVERSWIPE_BEHAVIOR.NONE) {
-                    //Cancel swipe.
-                    chat[mesId].swipe_id = originalSwipeId;
-                    await endSwipe();
-                    return;
-                } else if (overswipe == OVERSWIPE_BEHAVIOR.REGENERATE) {
-                    //Regenerate the message
-                    clearMessageData(chat[mesId]);
-                    // Wipe the body/reasoning so any takeover plugin reading
-                    // chat[mesId] inside GENERATE_TAKEOVER_DISPATCH sees a
-                    // blank starting draft. The streaming path is unaffected
-                    // — saveReply's swipe branch also writes mes='' before
-                    // chunks land — but takeover plugins read chat directly
-                    // and would otherwise inherit the previous swipe's text
-                    // as their initial draft.
-                    chat[mesId].mes = '';
-                    if (chat[mesId].extra && typeof chat[mesId].extra === 'object') {
-                        chat[mesId].extra.reasoning = '';
-                        delete chat[mesId].extra.reasoning_duration;
-                        delete chat[mesId].extra.reasoning_signature;
-                        delete chat[mesId].extra.reasoning_blocks;
-                        delete chat[mesId].extra.reasoning_details;
-                        delete chat[mesId].extra.native_parts;
-                        delete chat[mesId].extra.native_content_blocks;
-                        delete chat[mesId].extra.responses_output_items;
-                        delete chat[mesId].extra.citations;
-                        delete chat[mesId].extra.finish_reason;
-                        delete chat[mesId].extra.token_count;
-                    }
-                    let run_generate = true;
-                    //Generate.
-                    await animateSwipe(run_generate);
-                    await endSwipe();
-                    return;
-                } else if (overswipe == OVERSWIPE_BEHAVIOR.LOOP || overswipe == OVERSWIPE_BEHAVIOR.PRISTINE_GREETING) {
-                    // Loop to the first swipe.
-                    newSwipeId = 0;
-                }
-            }
-            await standardSwipe(newSwipeId);
-            return;
-        }
-    } finally {
-        swipeState = SWIPE_STATE.NONE;
-        delete document.body.dataset.swiping;
-    }
+export function syncMesToSwipe(messageId = null) {
+    return swipeController.syncMesToSwipe(messageId);
 }
 
-/**
- * @deprecated Use `swipe` instead.
- * Handles the swipe to the left event.
- * @param {SwipeEvent} [event] Event.
- * @param {object} params Additional parameters.
- * @param {import('./scripts/constants.js').SWIPE_SOURCE} [params.source]  The source of the swipe event.
- * @param {boolean} [params.repeated] Is the swipe event repeated.
- * @param {object} [params.message] The chat message to swipe.
- */
-export async function swipe_left(event, { source, repeated, message } = {}) {
-    await swipe.call(this, event, SWIPE_DIRECTION.LEFT, { source: source, repeated: repeated, message: message });
+export function syncSwipeToMes(messageId = null, swipeId = null, targetMessage = null) {
+    return swipeController.syncSwipeToMes(messageId, swipeId, targetMessage);
 }
 
-/**
- * @deprecated Use `swipe` instead.
- * Handles the swipe to the right event.
- * @param {SwipeEvent} [event] Event.
- * @param {object} params Additional parameters.
- * @param {import('./scripts/constants.js').SWIPE_SOURCE} [params.source] The source of the swipe event.
- * @param {boolean} [params.repeated] Is the swipe event repeated.
- * @param {object} [params.message] The chat message to swipe.
- */
-//MARK: swipe_right
-export async function swipe_right(event = null, { source, repeated, message } = {}) {
-    await swipe.call(this, event, SWIPE_DIRECTION.RIGHT, { source: source, repeated: repeated, message: message });
+export async function updateSwipeCounter(mesId, options = {}) {
+    return swipeController.updateSwipeCounter(mesId, options);
+}
+
+export function isSwipingAllowed() {
+    return swipeController.isSwipingAllowed();
+}
+
+export function isMessageSwipeable(messageId, message = undefined) {
+    return swipeController.isMessageSwipeable(messageId, message);
+}
+
+export function getOverswipeBehavior(messageId, message = undefined) {
+    return swipeController.getOverswipeBehavior(messageId, message);
+}
+
+export function refreshSwipeButtons(updateCounters = false, fade = true) {
+    return swipeController.refreshSwipeButtons(updateCounters, fade);
+}
+
+export function showSwipeButtons() {
+    return swipeController.showSwipeButtons();
+}
+
+export function hideSwipeButtons(options = {}) {
+    return swipeController.hideSwipeButtons(options);
+}
+
+export async function deleteSwipe(swipeId = null, messageId = chat.length - 1) {
+    return swipeController.deleteSwipe(swipeId, messageId);
+}
+
+export async function swipe(event, direction, options = {}) {
+    return swipeController.swipe.call(this, event, direction, options);
+}
+
+export async function swipe_left(event, options = {}) {
+    return swipeController.swipe_left.call(this, event, options);
+}
+
+export async function swipe_right(event = null, options = {}) {
+    return swipeController.swipe_right.call(this, event, options);
 }
 
 /**

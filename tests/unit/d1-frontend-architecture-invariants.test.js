@@ -25,6 +25,7 @@ const D2A_MODULES = [
     'public/scripts/generation/response-extractor.js',
     'public/scripts/messages/media-pipeline.js',
     'public/scripts/messages/renderer.js',
+    'public/scripts/chats/swipe-controller.js',
 ];
 
 const GUARDED_MODULES = [...D1_MODULES, ...D2A_MODULES];
@@ -362,9 +363,9 @@ describe('frontend architecture invariants', () => {
         expect(findCycles(edgesByFile)).toEqual([]);
     });
 
-    test('public/script.js stays strictly below 19,800 lines', () => {
+    test('public/script.js stays strictly below 15,800 lines', () => {
         const content = fs.readFileSync(SCRIPT_JS_PATH, 'utf8');
         const lineCount = (content.match(/\n/g) || []).length;
-        expect(lineCount).toBeLessThan(19800);
+        expect(lineCount).toBeLessThan(15800);
     });
 });

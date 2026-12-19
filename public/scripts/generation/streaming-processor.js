@@ -468,17 +468,7 @@ export function createStreamingProcessorClass(host) {
 
             if (message && Array.isArray(this.swipes) && this.swipes.length > 0) {
                 const swipeInfoExtra = structuredClone(message.extra ?? {});
-                delete swipeInfoExtra.token_count;
-                delete swipeInfoExtra.reasoning;
-                delete swipeInfoExtra.reasoning_duration;
-                delete swipeInfoExtra.reasoning_signature;
-                delete swipeInfoExtra.reasoning_blocks;
-                delete swipeInfoExtra.reasoning_details;
-                delete swipeInfoExtra.native_parts;
-                delete swipeInfoExtra.native_content_blocks;
-                delete swipeInfoExtra.responses_output_items;
-                delete swipeInfoExtra.citations;
-                delete swipeInfoExtra.finish_reason;
+                host.clearPerSwipeExtraFields(swipeInfoExtra);
                 const swipeInfo = {
                     send_date: message.send_date,
                     gen_started: message.gen_started,

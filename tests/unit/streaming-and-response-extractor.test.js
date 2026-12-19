@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
+import { clearPerSwipeExtraFields } from '../../public/scripts/chats/swipe-controller.js';
 import { SWIPE_DIRECTION, SWIPE_SOURCE } from '../../public/scripts/constants.js';
 import {
     createResponseExtractor,
@@ -340,6 +341,7 @@ function createStreamingHarness(overrides = {}) {
         formatGenerationTimer: jest.fn(() => ({ timerValue: '1.0s', timerTitle: '1.0s total' })),
         addCopyToCodeBlocks: jest.fn(),
         parseReasoningInSwipes: jest.fn(),
+        clearPerSwipeExtraFields,
         syncMesToSwipe: jest.fn(),
         saveLogprobsForActiveMessage: jest.fn(),
         processImageAttachment: jest.fn(async () => {}),
