@@ -74,6 +74,7 @@ import {
     this_chid,
     updateSwipeCounter,
 } from '../script.js';
+import { createCharacterRequest, editCharacterAvatarRequest, mergeCharacterAttributes } from './character/api-client.js';
 import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
 import { SlashCommandParserError } from './slash-commands/SlashCommandParserError.js';
 import { getMessageTimeStamp, isMobile } from './RossAscends-mods.js';
@@ -5196,16 +5197,10 @@ async function uploadCharacterAvatar(avatarKey, base64Data, { resizePrompt = fal
         formData.append('avatar', blob, 'avatar.png');
         formData.append('avatar_url', avatarKey);
 
-        const uploadResponse = await fetch('/api/characters/edit-avatar', {
-            method: 'POST',
-            headers: getRequestHeaders({ omitContentType: true }),
-            body: formData,
+        await editCharacterAvatarRequest({
+            formData,
+            getHeaders: getRequestHeaders,
         });
-
-        if (!uploadResponse.ok) {
-            const errorText = await uploadResponse.text();
-            throw new Error(errorText); // Will be caught and logged below
-        }
 
         // Bust cache for the avatar thumbnail and character image
         const thumbnailUrl = getThumbnailUrl('avatar', avatarKey);
@@ -5275,18 +5270,11 @@ async function createCharacterCallback(args) {
     const avatarData = args.avatar ? await resolveAvatarData(args.avatar) : null;
 
     try {
-        const response = await fetch('/api/characters/create', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify(characterData),
+        const { avatarKey } = await createCharacterRequest({
+            body: characterData,
+            isFormData: false,
+            getHeaders: getRequestHeaders,
         });
-
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(errorText); // Will be caught and logged below
-        }
-
-        const avatarKey = await response.text();
 
         // Upload avatar if provided
         if (avatarData) {
@@ -5447,16 +5435,11 @@ async function updateCharacterCallback(args) {
     }
 
     try {
-        const response = await fetch('/api/characters/merge-attributes', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify(updateData),
+        await mergeCharacterAttributes({
+            avatar: updateData.avatar,
+            data: updateData.data,
+            getHeaders: getRequestHeaders,
         });
-
-        if (!response.ok) {
-            const errorData = await response.json().catch(() => ({}));
-            throw new Error(errorData.message || `Server returned ${response.status}`); // Will be caught and logged below
-        }
 
         // Upload avatar if provided
         if (avatarData) {

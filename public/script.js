@@ -164,6 +164,14 @@ import {
 import { openManageBoundPresetsDialog } from './scripts/character/manage-bound-presets-dialog.js';
 import { handlePostReplaceBindings } from './scripts/character/card-binding-preservation.js';
 import { handlePostReplaceWorldBook } from './scripts/character/post-replace-actions.js';
+import {
+    CharacterWriteError,
+    createCharacterRequest,
+    duplicateCharacterRequest,
+    editCharacterRequest,
+    mergeCharacterAttributes,
+    patchCharacterRequest,
+} from './scripts/character/api-client.js';
 import { invalidateCharacterResource, loadCharacterResource } from './scripts/character/resource-read.js';
 import { buildBoundLorebooksPromptHtml, executeDeleteCharactersFlow } from './scripts/character/delete-character-flow.js';
 import { executeDeleteCharacterChatFlow, executeRenameChatFlow } from './scripts/chats/lifecycle-flows.js';
@@ -10401,20 +10409,23 @@ export async function duplicateCharacter({ avatar = null, silent = false } = {})
         }
     }
 
-    const body = { avatar_url: targetAvatar };
-    const response = await fetch('/api/characters/duplicate', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify(body),
-    });
-
-    if (!response.ok) {
-        toastr.error(t`Failed to duplicate character`);
+    let data;
+    try {
+        ({ data } = await duplicateCharacterRequest({
+            avatarUrl: targetAvatar,
+            getHeaders: getRequestHeaders,
+        }));
+    } catch (error) {
+        if (error instanceof CharacterWriteError && error.isReadOnly) {
+            toastr.error(t`Storage is currently read-only.`);
+        } else {
+            toastr.error(t`Failed to duplicate character`);
+        }
+        console.error('Failed to duplicate character:', error);
         return '';
     }
 
     toastr.success(t`Character Duplicated`);
-    const data = await response.json();
     await eventSource.emit(event_types.CHARACTER_DUPLICATED, { oldAvatar: targetAvatar, newAvatar: data.path });
     await getCharacters();
 
@@ -18630,18 +18641,17 @@ export async function persistCharacterData(charId, { data: requestedData } = {})
         return;
     }
 
-    const response = await fetch('/api/characters/patch', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({
-            avatar_url: String(character.avatar || ''),
+    try {
+        await patchCharacterRequest({
+            avatarUrl: String(character.avatar || ''),
             operations,
-        }),
-        cache: 'no-cache',
-    });
-    if (!response.ok) {
-        const detail = await response.text().catch(() => '');
-        throw new Error(`persistCharacterData: HTTP ${response.status}${detail ? ` ${detail}` : ''}`);
+            getHeaders: getRequestHeaders,
+        });
+    } catch (error) {
+        if (error instanceof CharacterWriteError) {
+            throw new Error(`persistCharacterData: HTTP ${error.status}${error.message ? ` ${error.message}` : ''}`);
+        }
+        throw error;
     }
     try {
         const source = JSON.parse(character.json_data || '{}');
@@ -18690,16 +18700,18 @@ async function persistCharacterDataLegacy(charId) {
         }
     }
 
-    const headers = getRequestHeaders({ omitContentType: true });
-    const response = await fetch('/api/characters/edit', {
-        method: 'POST',
-        headers,
-        body: formData,
-        cache: 'no-cache',
-    });
-    if (!response.ok) {
-        throw new Error(`persistCharacterData: HTTP ${response.status}`);
+    try {
+        await editCharacterRequest({
+            formData,
+            getHeaders: getRequestHeaders,
+        });
+    } catch (error) {
+        if (error instanceof CharacterWriteError) {
+            throw new Error(`persistCharacterData: HTTP ${error.status}${error.message ? ` ${error.message}` : ''}`);
+        }
+        throw error;
     }
+    await invalidateCharacterResource(character.avatar);
 }
 
 /**
@@ -18752,8 +18764,6 @@ export async function createOrEditCharacter(e) {
         formData.set('avatar', convertedFile);
     }
 
-    const headers = getRequestHeaders({ omitContentType: true });
-
     if ($('#form_create').attr('actiontype') == 'createcharacter') {
         if (String($('#character_name_pole').val()).length === 0) {
             toastr.error(t`Name is required`);
@@ -18764,13 +18774,6 @@ export async function createOrEditCharacter(e) {
             return;
         }
         try {
-            //if the character name text area isn't empty (only posible when creating a new character)
-            let url = '/api/characters/create';
-
-            if (crop_data != undefined) {
-                url += `?crop=${encodeURIComponent(JSON.stringify(crop_data))}`;
-            }
-
             formData.delete('alternate_greetings');
             for (const value of create_save.alternate_greetings) {
                 formData.append('alternate_greetings', value);
@@ -18778,19 +18781,20 @@ export async function createOrEditCharacter(e) {
 
             formData.append('extensions', JSON.stringify(create_save.extensions));
 
-            const fetchResult = await fetch(url, {
-                method: 'POST',
-                headers: headers,
-                body: formData,
-                cache: 'no-cache',
-            });
-
-            if (!fetchResult.ok) {
-                const detail = await fetchResult.text().catch(() => '');
-                throw new Error(detail ? `${fetchResult.status} ${detail}` : `${fetchResult.status}`);
+            let avatarId;
+            try {
+                ({ avatarKey: avatarId } = await createCharacterRequest({
+                    body: formData,
+                    isFormData: true,
+                    crop: crop_data,
+                    getHeaders: getRequestHeaders,
+                }));
+            } catch (error) {
+                if (error instanceof CharacterWriteError) {
+                    throw new Error(error.message ? `${error.status} ${error.message}` : `${error.status}`);
+                }
+                throw error;
             }
-
-            const avatarId = await fetchResult.text();
 
             $('#character_cross').trigger('click'); //closes the advanced character editing popup
             const fields = [
@@ -18877,12 +18881,6 @@ export async function createOrEditCharacter(e) {
             if (canPatch) {
                 await persistCharacterData(editTarget.chid, { data: nextData });
             } else {
-                let url = '/api/characters/edit';
-
-                if (crop_data != undefined) {
-                    url += `?crop=${encodeURIComponent(JSON.stringify(crop_data))}`;
-                }
-
                 formData.delete('alternate_greetings');
                 for (const value of alternateGreetings) {
                     formData.append('alternate_greetings', value);
@@ -18892,16 +18890,17 @@ export async function createOrEditCharacter(e) {
                     formData.append('extensions', JSON.stringify(editingExtensions));
                 }
 
-                const fetchResult = await fetch(url, {
-                    method: 'POST',
-                    headers,
-                    body: formData,
-                    cache: 'no-cache',
-                });
-
-                if (!fetchResult.ok) {
-                    const detail = await fetchResult.text().catch(() => '');
-                    throw new Error(detail ? `${fetchResult.status} ${detail}` : `${fetchResult.status}`);
+                try {
+                    await editCharacterRequest({
+                        formData,
+                        crop: crop_data,
+                        getHeaders: getRequestHeaders,
+                    });
+                } catch (error) {
+                    if (error instanceof CharacterWriteError) {
+                        throw new Error(error.message ? `${error.status} ${error.message}` : `${error.status}`);
+                    }
+                    throw error;
                 }
             }
 
@@ -19873,18 +19872,30 @@ export async function updateRemoteChatName(characterId, newName) {
         console.warn(`Character not found for ID: ${characterId}`);
         return;
     }
+    const previousChat = character.chat;
     character.chat = newName;
-    const mergeRequest = {
-        avatar: character.avatar,
-        chat: newName,
-    };
-    const mergeResponse = await fetch('/api/characters/merge-attributes', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify(mergeRequest),
-    });
-    if (!mergeResponse.ok) {
-        console.error('Failed to save extension field', mergeResponse.statusText);
+    try {
+        await mergeCharacterAttributes({
+            avatar: character.avatar,
+            attributes: { chat: newName },
+            getHeaders: getRequestHeaders,
+        });
+    } catch (err) {
+        character.chat = previousChat;
+        if (err instanceof CharacterWriteError) {
+            console.error(`Failed to update remote chat name for "${character.avatar}" (HTTP ${err.status}): ${err.message}`);
+            if (err.isReadOnly) {
+                toastr.error(t`Storage is currently read-only.`);
+            }
+            return;
+        }
+        throw err;
+    }
+
+    try {
+        await invalidateCharacterResource(character.avatar);
+    } catch (err) {
+        console.error(`Failed to invalidate character resource cache for "${character.avatar}":`, err);
     }
 }
 

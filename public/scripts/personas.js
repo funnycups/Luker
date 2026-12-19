@@ -66,6 +66,8 @@ import { SlashCommandEnumValue, enumTypes } from './slash-commands/SlashCommandE
 import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
 import { isFirefox } from './browser-fixes.js';
 import { slashCommandReturnHelper } from './slash-commands/SlashCommandReturnHelper.js';
+import { CharacterWriteError, mergeCharacterAttributes } from './character/api-client.js';
+import { invalidateCharacterResource } from './character/resource-read.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 
 /**
@@ -888,10 +890,8 @@ export async function setCharacterDedicatedPersonaEntries(characterAvatar, entri
     // remove existing keys on the character card. Always send an explicit array value.
     nextExtensions.luker.dedicated_personas = nextDedicatedPersonas;
 
-    const mergeResponse = await fetch('/api/characters/merge-attributes', {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify({
+    try {
+        await mergeCharacterAttributes({
             avatar: character.avatar,
             data: {
                 extensions: {
@@ -900,17 +900,20 @@ export async function setCharacterDedicatedPersonaEntries(characterAvatar, entri
                     },
                 },
             },
-        }),
-    });
-
-    if (!mergeResponse.ok) {
-        console.error('Failed to sync dedicated personas to character card', mergeResponse.statusText);
-        return false;
+            getHeaders: getRequestHeaders,
+        });
+    } catch (error) {
+        if (error instanceof CharacterWriteError) {
+            console.error('Failed to sync dedicated personas to character card', error.status, error.message);
+            return false;
+        }
+        throw error;
     }
 
     character.data = character.data || {};
     character.data.extensions = nextExtensions;
     syncCharacterDedicatedPersonasJsonData(character.avatar, nextDedicatedPersonas);
+    await invalidateCharacterResource(character.avatar);
 
     const currentByAvatar = new Map(
         currentEntries

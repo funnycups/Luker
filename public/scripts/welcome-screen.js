@@ -32,6 +32,7 @@ import {
     getCharacterFirstMessage,
     getCharacterName,
 } from '../script.js';
+import { CharacterWriteError, createCharacterRequest } from './character/api-client.js';
 import { getRegexedString, regex_placement } from './extensions/regex/engine.js';
 import { deleteGroupChatByName, getGroupAvatar, groups, is_group_generating, openGroupById, openGroupChat, selected_group } from './group-chats.js';
 import { t } from './i18n.js';
@@ -1031,15 +1032,17 @@ async function createPermanentAssistant() {
         console.warn('Error fetching system avatar. Fallback image will be used.', error);
     }
 
-    const fetchResult = await fetch('/api/characters/create', {
-        method: 'POST',
-        headers: getRequestHeaders({ omitContentType: true }),
-        body: formData,
-        cache: 'no-cache',
-    });
-
-    if (!fetchResult.ok) {
-        throw new Error(t`Creation request did not succeed.`);
+    try {
+        await createCharacterRequest({
+            body: formData,
+            isFormData: true,
+            getHeaders: getRequestHeaders,
+        });
+    } catch (error) {
+        if (error instanceof CharacterWriteError) {
+            throw new Error(t`Creation request did not succeed.`);
+        }
+        throw error;
     }
 
     await getCharacters();

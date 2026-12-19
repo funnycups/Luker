@@ -434,7 +434,11 @@ jest.unstable_mockModule('../../public/scripts/named-resource-read.js', () => ({
     readWorldInfoDocument: jest.fn(async (name) => (currentWorldBooks.has(name) ? structuredClone(currentWorldBooks.get(name)) : null)),
 }));
 jest.unstable_mockModule('../../public/scripts/resource-read.js', () => ({
+    invalidateResourceReads: jest.fn(),
     invalidateResourceReadsByPrefix: jest.fn(),
+    loadResourceBootstrap: jest.fn(async () => ({ account: 'test' })),
+    readResourceJson: jest.fn(),
+    readResourceText: jest.fn(),
 }));
 jest.unstable_mockModule('../../public/scripts/select2-actionable-single.js', () => ({
     initActionableSingleSelect: jest.fn(),

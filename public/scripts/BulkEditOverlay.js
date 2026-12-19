@@ -18,6 +18,8 @@ import {
 } from '../script.js';
 
 import { favsToHotswap, humanizedDateTime } from './RossAscends-mods.js';
+import { CharacterWriteError, duplicateCharacterRequest, mergeCharacterAttributes } from './character/api-client.js';
+import { invalidateCharacterResource } from './character/resource-read.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { loader } from './action-loader.js';
 import { convertCharacterToPersona } from './personas.js';
@@ -48,20 +50,11 @@ class CharacterContextMenu {
      */
     static duplicate = async (characterId) => {
         const character = CharacterContextMenu.#getCharacter(characterId);
-        const body = { avatar_url: character.avatar };
-
-        const result = await fetch('/api/characters/duplicate', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify(body),
+        const { path } = await duplicateCharacterRequest({
+            avatarUrl: character.avatar,
+            getHeaders: getRequestHeaders,
         });
-
-        if (!result.ok) {
-            throw new Error('Character not duplicated');
-        }
-
-        const data = await result.json();
-        await eventSource.emit(event_types.CHARACTER_DUPLICATED, { oldAvatar: body.avatar_url, newAvatar: data.path });
+        await eventSource.emit(event_types.CHARACTER_DUPLICATED, { oldAvatar: character.avatar, newAvatar: path });
     };
 
     /**
@@ -75,24 +68,26 @@ class CharacterContextMenu {
         const character = CharacterContextMenu.#getCharacter(characterId);
         const newFavState = !isCharacterFavorite(character);
 
-        const data = {
-            avatar: character.avatar,
-            data: {
-                extensions: {
-                    fav: newFavState,
+        try {
+            await mergeCharacterAttributes({
+                avatar: character.avatar,
+                data: {
+                    extensions: {
+                        fav: newFavState,
+                    },
                 },
-            },
-        };
-
-        const mergeResponse = await fetch('/api/characters/merge-attributes', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify(data),
-        });
-
-        if (!mergeResponse.ok) {
-            mergeResponse.json().then(json => toastr.error(`Character not saved. Error: ${json.message}. Field: ${json.error}`));
-            return;
+                getHeaders: getRequestHeaders,
+            });
+        } catch (err) {
+            if (err instanceof CharacterWriteError) {
+                if (err.isReadOnly) {
+                    toastr.error(t`Storage is currently read-only.`);
+                } else {
+                    toastr.error(`Character not saved. Error: ${err.message}. Field: ${err.field ?? err.code}`);
+                }
+                return;
+            }
+            throw err;
         }
 
         character.fav = newFavState;
@@ -108,6 +103,8 @@ class CharacterContextMenu {
         if (element) {
             element.classList.toggle('is_fav', newFavState);
         }
+
+        await invalidateCharacterResource(character.avatar);
     };
 
     /**

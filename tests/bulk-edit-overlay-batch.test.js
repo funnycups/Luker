@@ -164,11 +164,15 @@ jest.unstable_mockModule('../public/scripts/i18n.js', () => ({
 }));
 
 let BulkEditOverlay;
+let CharacterContextMenu;
+let resetResourceReads;
+let readResourceText;
 let origFetch;
 
 beforeAll(async () => {
     origFetch = globalThis.fetch;
-    ({ BulkEditOverlay } = await import('../public/scripts/BulkEditOverlay.js'));
+    ({ BulkEditOverlay, CharacterContextMenu } = await import('../public/scripts/BulkEditOverlay.js'));
+    ({ resetResourceReads, readResourceText } = await import('../public/scripts/resource-read.js'));
 });
 
 afterAll(() => {
@@ -212,6 +216,7 @@ describe('BulkEditOverlay batch favorite, batch duplicate, and resetTags fronten
             mount: (app) => {
                 app.use(syncWriteGateMiddleware());
                 app.use(idempotency);
+                app.get('/api/bootstrap/metadata', (req, res) => res.json({ account: req.user.profile.handle }));
                 app.use('/api/characters', charactersRouter);
                 app.use(storageErrorHandler);
             },
@@ -228,6 +233,7 @@ describe('BulkEditOverlay batch favorite, batch duplicate, and resetTags fronten
 
     afterEach(() => {
         setReadOnly(false);
+        resetResourceReads();
         globalThis.fetch = origFetch;
         idempotency?.dispose();
         document.body.innerHTML = '';
@@ -296,5 +302,128 @@ describe('BulkEditOverlay batch favorite, batch duplicate, and resetTags fronten
         expect(mockTagMap['Bob.png']).toEqual([]);
         expect(saveSettingsDebouncedMock).toHaveBeenCalledTimes(1);
         expect(printCharactersDebouncedMock).toHaveBeenCalled();
+    });
+
+    test('CharacterContextMenu.favorite surfaces 503 read-only cleanly without mutating favorite state and sends X-Idempotency-Key', async () => {
+        seedCard(harness.dirs.characters, 'Alice.png', { name: 'Alice', fav: false });
+        const owner = { handle: harness.handle, directories: harness.dirs };
+        mockCharacters.push(await getCharacter(owner, 'Alice.png'));
+
+        setReadOnly(true, 'Migration active');
+        await CharacterContextMenu.favorite(0);
+
+        expect(networkCalls).toHaveLength(1);
+        expect(networkCalls[0].url).toBe('/api/characters/merge-attributes');
+        expect(networkCalls[0].headers['X-Idempotency-Key']).toBeTruthy();
+        expect(globalThis.toastr.error).toHaveBeenCalledWith('Storage is currently read-only.');
+        expect(mockCharacters[0].fav).toBe(false);
+        expect(mockCharacters[0].data.extensions.fav).toBe(false);
+        expect(document.getElementById('CharID0').classList.contains('is_fav')).toBe(false);
+    });
+
+    test('CharacterContextMenu.favorite awaits structured 400 error toast without mutating favorite state', async () => {
+        seedCard(harness.dirs.characters, 'Alice.png', { name: 'Alice', fav: false });
+        const owner = { handle: harness.handle, directories: harness.dirs };
+        mockCharacters.push(await getCharacter(owner, 'Alice.png'));
+
+        globalThis.fetch = async (url, init) => {
+            networkCalls.push({ url: String(url), method: init?.method || 'GET', headers: init?.headers || {}, body: init?.body });
+            const payload = JSON.stringify({ message: 'Invalid field value', error: 'extensions.fav' });
+            return {
+                ok: false,
+                status: 400,
+                statusText: 'Bad Request',
+                headers: { get: (name) => (String(name).toLowerCase() === 'content-type' ? 'application/json' : null) },
+                text: async () => payload,
+                json: async () => JSON.parse(payload),
+            };
+        };
+
+        await CharacterContextMenu.favorite(0);
+
+        expect(networkCalls).toHaveLength(1);
+        expect(networkCalls[0].headers['X-Idempotency-Key']).toBeTruthy();
+        expect(globalThis.toastr.error).toHaveBeenCalledWith('Character not saved. Error: Invalid field value. Field: extensions.fav');
+        expect(mockCharacters[0].fav).toBe(false);
+        expect(mockCharacters[0].data.extensions.fav).toBe(false);
+        expect(document.getElementById('CharID0').classList.contains('is_fav')).toBe(false);
+    });
+
+    test('CharacterContextMenu.favorite updates state and invalidates in-flight character resource reads on success', async () => {
+        seedCard(harness.dirs.characters, 'Alice.png', { name: 'Alice', fav: false });
+        const owner = { handle: harness.handle, directories: harness.dirs };
+        mockCharacters.push(await getCharacter(owner, 'Alice.png'));
+
+        const targetFieldsUrl = `/api/characters/fields?account=${encodeURIComponent(harness.handle)}&avatar=Alice.png&mode=grouped`;
+        const abortSignalPromise = new Promise((resolve) => {
+            globalThis.fetch = async (url, init) => {
+                const urlStr = String(url);
+                networkCalls.push({ url: urlStr, method: init?.method || 'GET', headers: init?.headers || {}, body: init?.body });
+                if (urlStr === targetFieldsUrl) {
+                    return await new Promise((_res, rej) => {
+                        init.signal.addEventListener('abort', () => {
+                            resolve(true);
+                            rej(new DOMException('The operation was aborted.', 'AbortError'));
+                        }, { once: true });
+                    });
+                }
+                const resolved = urlStr.startsWith('/') ? `${baseUrl}${urlStr}` : urlStr;
+                return await origFetch(resolved, init);
+            };
+        });
+
+        const pendingRead = readResourceText(targetFieldsUrl);
+        await CharacterContextMenu.favorite(0);
+
+        await expect(pendingRead).rejects.toMatchObject({ name: 'AbortError' });
+        expect(await abortSignalPromise).toBe(true);
+        const mergeCall = networkCalls.find((call) => call.url === '/api/characters/merge-attributes');
+        expect(mergeCall).toBeTruthy();
+        expect(mergeCall.headers['X-Idempotency-Key']).toBeTruthy();
+        expect(mockCharacters[0].fav).toBe(true);
+        expect(mockCharacters[0].data.extensions.fav).toBe(true);
+        expect(document.getElementById('CharID0').classList.contains('is_fav')).toBe(true);
+    });
+
+    test('CharacterContextMenu.duplicate sends X-Idempotency-Key and emits CHARACTER_DUPLICATED on success', async () => {
+        seedCard(harness.dirs.characters, 'Alice.png', { name: 'Alice', fav: false });
+        const owner = { handle: harness.handle, directories: harness.dirs };
+        mockCharacters.push(await getCharacter(owner, 'Alice.png'));
+
+        await CharacterContextMenu.duplicate(0);
+
+        expect(networkCalls).toHaveLength(1);
+        expect(networkCalls[0].url).toBe('/api/characters/duplicate');
+        expect(networkCalls[0].headers['X-Idempotency-Key']).toBeTruthy();
+        expect(mockEmittedEvents).toEqual([
+            { type: 'character_duplicated', payload: { oldAvatar: 'Alice.png', newAvatar: 'Alice_1.png' } },
+        ]);
+    });
+
+    test('CharacterContextMenu.duplicate throws CharacterWriteError on HTTP 200 { error: true } without emitting event', async () => {
+        seedCard(harness.dirs.characters, 'Alice.png', { name: 'Alice', fav: false });
+        const owner = { handle: harness.handle, directories: harness.dirs };
+        mockCharacters.push(await getCharacter(owner, 'Alice.png'));
+
+        globalThis.fetch = async (url, init) => {
+            networkCalls.push({ url: String(url), method: init?.method || 'GET', headers: init?.headers || {}, body: init?.body });
+            const payload = JSON.stringify({ error: true });
+            return {
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                headers: { get: (name) => (String(name).toLowerCase() === 'content-type' ? 'application/json' : null) },
+                text: async () => payload,
+                json: async () => JSON.parse(payload),
+            };
+        };
+
+        await expect(CharacterContextMenu.duplicate(0)).rejects.toMatchObject({
+            name: 'CharacterWriteError',
+            status: 200,
+            code: 'duplicate_failed',
+        });
+        expect(networkCalls[0].headers['X-Idempotency-Key']).toBeTruthy();
+        expect(mockEmittedEvents).toEqual([]);
     });
 });
