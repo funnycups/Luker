@@ -6,49 +6,71 @@ import { getRequestedSecretId, readProviderSecret, readSecret, SECRET_KEYS } fro
 import { GEMINI_SAFETY, VERTEX_SAFETY } from '../constants.js';
 import { getConfigValue } from '../util/config.js';
 import { trimTrailingSlash } from '../util/primitives.js';
-import { normalizeProviderBaseUrl } from '../util/base-url.js';
+import {
+    resolveEndpointMode,
+    resolveUpstreamEndpoint,
+    resolveVertexBaseUrl,
+} from '../util/upstream-endpoint.js';
 import { getVertexApiHost } from './vertex-host.js';
 
 const API_MAKERSUITE = 'https://generativelanguage.googleapis.com';
-const API_VERTEX_AI = 'https://us-central1-aiplatform.googleapis.com';
 
 // Vertex AI authentication helper functions
 export async function getVertexAIAuth(request) {
     const authMode = request.body.vertexai_auth_mode || 'express';
+    const { mode } = resolveEndpointMode(request.body);
 
-    if (request.body.reverse_proxy) {
+    if (mode === 'reverse_proxy') {
+        const proxyPassword = typeof request.body.proxy_password === 'string' ? request.body.proxy_password : '';
         return {
-            authHeader: `Bearer ${request.body.proxy_password}`,
+            authHeader: `Bearer ${proxyPassword}`,
             authType: 'proxy',
         };
     }
 
     if (authMode === 'express') {
-        const apiKey = readSecret(request.user.directories, SECRET_KEYS.VERTEXAI);
+        const apiKey = readProviderSecret(request, SECRET_KEYS.VERTEXAI);
         if (apiKey) {
             return {
                 authHeader: `Bearer ${apiKey}`,
+                apiKey,
                 authType: 'express',
+            };
+        }
+        if (mode === 'base_url') {
+            return {
+                authHeader: '',
+                apiKey: '',
+                authType: 'keyless',
             };
         }
         throw new Error('API key is required for Vertex AI Express mode');
     } else if (authMode === 'full') {
         // Get service account JSON from backend storage
-        const serviceAccountJson = readSecret(request.user.directories, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
+        const serviceAccountJson = readProviderSecret(request, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
 
         if (serviceAccountJson) {
             try {
                 const serviceAccount = JSON.parse(serviceAccountJson);
+                const projectId = getProjectIdFromServiceAccount(serviceAccount);
                 const jwtToken = await generateJWTToken(serviceAccount);
                 const accessToken = await getAccessToken(jwtToken);
                 return {
                     authHeader: `Bearer ${accessToken}`,
+                    projectId,
                     authType: 'full',
                 };
             } catch (error) {
                 console.error('Failed to authenticate with service account:', error);
                 throw new Error(`Service account authentication failed: ${error.message}`);
             }
+        }
+        if (mode === 'base_url') {
+            return {
+                authHeader: '',
+                apiKey: '',
+                authType: 'keyless',
+            };
         }
         throw new Error('Service Account JSON is required for Vertex AI Full mode');
     }
@@ -149,76 +171,90 @@ export async function getGoogleApiConfig(request, model, endpoint = 'generateCon
     };
 
     if (useVertexAi) {
-        // Get authentication for Vertex AI
-        const { authHeader, authType } = await getVertexAIAuth(request);
+        // Get endpoint origin and authentication for Vertex AI
+        const { origin } = resolveVertexBaseUrl(request.body, region, getVertexApiHost);
+        const { authHeader, apiKey, projectId: authProjectId, authType } = await getVertexAIAuth(request);
+        baseUrl = `${origin}/v1`;
 
-        if (authType === 'express') {
-            // Express mode: use API key parameter
-            const keyParam = authHeader.replace('Bearer ', '');
+        if (authType === 'proxy') {
+            // Proxy mode: use Authorization header against the preserved proxy prefix
+            url = `${baseUrl}/publishers/google/models/${model}:${endpoint}`;
+            headers['Authorization'] = authHeader;
+        } else if (authType === 'keyless') {
             const projectId = request.body.vertexai_express_project_id;
-            baseUrl = `${getVertexApiHost(region)}/v1`;
+            url = projectId
+                ? `${baseUrl}/projects/${projectId}/locations/${region}/publishers/google/models/${model}:${endpoint}`
+                : `${baseUrl}/publishers/google/models/${model}:${endpoint}`;
+        } else if (authType === 'express') {
+            // Express mode: use API key header
+            const keyParam = apiKey || authHeader.replace('Bearer ', '');
+            const projectId = request.body.vertexai_express_project_id;
             url = projectId
                 ? `${baseUrl}/projects/${projectId}/locations/${region}/publishers/google/models/${model}:${endpoint}`
                 : `${baseUrl}/publishers/google/models/${model}:${endpoint}`;
             headers['x-goog-api-key'] = keyParam;
         } else if (authType === 'full') {
             // Full mode: use project-specific URL with Authorization header
-            // Get project ID from Service Account JSON
-            const serviceAccountJson = readSecret(request.user.directories, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
-            if (!serviceAccountJson) {
-                throw new Error('Vertex AI Service Account JSON is missing.');
-            }
+            let projectId = authProjectId;
+            if (!projectId) {
+                // Fallback when getVertexAIAuth is stubbed without projectId
+                const serviceAccountJson = readProviderSecret(request, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
+                if (!serviceAccountJson) {
+                    throw new Error('Vertex AI Service Account JSON is missing.');
+                }
 
-            let projectId;
-            try {
-                const serviceAccount = JSON.parse(serviceAccountJson);
-                projectId = getProjectIdFromServiceAccount(serviceAccount);
-            } catch (error) {
-                throw new Error('Failed to extract project ID from Service Account JSON.');
+                try {
+                    const serviceAccount = JSON.parse(serviceAccountJson);
+                    projectId = getProjectIdFromServiceAccount(serviceAccount);
+                } catch {
+                    throw new Error('Failed to extract project ID from Service Account JSON.');
+                }
             }
-            baseUrl = `${getVertexApiHost(region)}/v1`;
             url = `${baseUrl}/projects/${projectId}/locations/${region}/publishers/google/models/${model}:${endpoint}`;
-            headers['Authorization'] = authHeader;
-        } else {
-            // Proxy mode: use Authorization header
-            const apiUrl = trimTrailingSlash(request.body.reverse_proxy || API_VERTEX_AI);
-            baseUrl = `${apiUrl}/v1`;
-            url = `${baseUrl}/publishers/google/models/${model}:${endpoint}`;
             headers['Authorization'] = authHeader;
         }
     } else {
         // Google AI Studio
-        const strictSecretId = Boolean(request.body.strict_secret_id);
-        let apiKey = '';
-        if (request.body.proxy_password) {
-            apiKey = request.body.proxy_password;
-        } else if (strictSecretId) {
-            const requestedSecretId = getRequestedSecretId(request);
-            if (requestedSecretId) {
-                apiKey = readSecret(request.user.directories, SECRET_KEYS.MAKERSUITE, requestedSecretId);
-                if (!apiKey) {
-                    const error = /** @type {Error & { status?: number }} */ (
-                        new Error(`API key for connection profile secret_id "${requestedSecretId}" was not found.`)
-                    );
-                    error.status = 400;
-                    throw error;
+        const { mode } = resolveEndpointMode(request.body);
+        const endpointConfig = resolveUpstreamEndpoint({
+            source: 'makersuite',
+            body: request.body,
+            defaultUrl: API_MAKERSUITE,
+            readSecret: () => {
+                const strictSecretId = Boolean(request.body.strict_secret_id);
+                if (strictSecretId) {
+                    const requestedSecretId = getRequestedSecretId(request);
+                    if (requestedSecretId) {
+                        const requestedKey = readSecret(request.user.directories, SECRET_KEYS.MAKERSUITE, requestedSecretId);
+                        if (!requestedKey) {
+                            const error = /** @type {Error & { status?: number }} */ (
+                                new Error(`API key for connection profile secret_id "${requestedSecretId}" was not found.`)
+                            );
+                            error.status = 400;
+                            throw error;
+                        }
+                        return requestedKey;
+                    }
+                    if (mode === 'official') {
+                        const error = /** @type {Error & { status?: number }} */ (
+                            new Error('API key for the selected connection profile is missing.')
+                        );
+                        error.status = 400;
+                        throw error;
+                    }
+                    return '';
                 }
-            } else if (!request.body.reverse_proxy && !request.body.base_url) {
-                const error = /** @type {Error & { status?: number }} */ (
-                    new Error('API key for the selected connection profile is missing.')
-                );
-                error.status = 400;
-                throw error;
-            }
-        } else {
-            apiKey = readProviderSecret(request, SECRET_KEYS.MAKERSUITE) || '';
-        }
-        const rawApiUrl = request.body.reverse_proxy || request.body.base_url || API_MAKERSUITE;
-        const apiUrl = trimTrailingSlash(normalizeProviderBaseUrl('makersuite', rawApiUrl));
+                return readProviderSecret(request, SECRET_KEYS.MAKERSUITE) || '';
+            },
+        });
+        const apiUrl = trimTrailingSlash(endpointConfig.url);
+        const apiKey = endpointConfig.apiKey;
         const apiVersion = getConfigValue('gemini.apiVersion', 'v1beta');
         baseUrl = `${apiUrl}/${apiVersion}`;
         url = `${baseUrl}/models/${model}:${endpoint}`;
-        headers['x-goog-api-key'] = apiKey;
+        if (endpointConfig.mode === 'reverse_proxy' || endpointConfig.mode === 'official' || apiKey) {
+            headers['x-goog-api-key'] = apiKey;
+        }
     }
 
     return { url, headers, apiName, baseUrl, safetySettings };
