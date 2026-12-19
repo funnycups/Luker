@@ -30,6 +30,7 @@ import {
     uuidv4,
 } from '../../../util.js';
 import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
+import { createFetchAbortError } from '../../../util/node-fetch.js';
 import { resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 import {
     addAssistantPrefix,
@@ -145,11 +146,16 @@ function getOpenRouterPlugins(body) {
  */
 async function isOpenRouterModelCacheable(ctx, modelId) {
     if (openRouterCacheableModels.includes(modelId)) return true;
+    if (ctx.signal?.aborted) {
+        throw createFetchAbortError(ctx.signal.reason);
+    }
     try {
+        const timeoutSignal = AbortSignal.timeout(5000);
+        const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeoutSignal]) : timeoutSignal;
         const response = await ctx.fetch('https://openrouter.ai/api/v1/models', {
             method: 'GET',
             headers: { 'Accept': 'application/json' },
-            signal: AbortSignal.timeout(5000),
+            signal,
         });
         if (!response.ok) {
             console.warn(`OpenRouter models API returned ${response.status}: ${response.statusText}`);
@@ -167,6 +173,9 @@ async function isOpenRouterModelCacheable(ctx, modelId) {
         if (supportsCache) openRouterCacheableModels.push(modelId);
         return supportsCache;
     } catch (error) {
+        if (ctx.signal?.aborted) {
+            throw error;
+        }
         console.warn(`Failed to check OpenRouter cache support for ${modelId}:`, error.message);
         return null;
     }
@@ -720,6 +729,9 @@ export async function dispatchOpenAICompatible(ctx) {
     try {
         const isTextCompletion = detectTextCompletion(body);
         const { apiUrl, apiKey, endpointMode = 'official', headers, bodyParams, geminiCacheOptions } = await resolver(ctx);
+        if (ctx.signal?.aborted) {
+            throw createFetchAbortError(ctx.signal.reason);
+        }
 
         // Reasoning effort. Official OpenAI is gated by the declarative capability table.
         // Custom forwards any resolved effort: the endpoint may be a proxy for any model.

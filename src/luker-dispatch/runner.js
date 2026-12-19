@@ -39,6 +39,7 @@ import {
     runPlainTextFormatCorrectionRetries,
 } from './plain-text-tool-calling.js';
 import { createRequestProxyAgent } from '../request-proxy.js';
+import { createFetchAbortError } from '../util/node-fetch.js';
 import {
     assertTransientMediaRead,
     getRequestTransientSession,
@@ -513,6 +514,9 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
             } catch (e) { console.warn('[Runner] inspection.abort threw:', e); }
         };
         try {
+            if (abortController.signal.aborted) {
+                throw createFetchAbortError(abortController.signal.reason);
+            }
             await dispatchFn(ctx);
             if (isSupersededAttempt()) {
                 finalizeSupersededInspection();

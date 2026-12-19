@@ -809,8 +809,11 @@ router.post('/status', async function (request, statusResponse) {
                     }
                     let auth;
                     try {
-                        auth = await getVertexAIAuth(request);
+                        auth = await getVertexAIAuth(request, { signal: abortController.signal });
                     } catch (err) {
+                        if (abortController.signal.aborted || isAbortError(err)) {
+                            throw err;
+                        }
                         throw new ProbeError(400, 'missing_api_key', redactText(err?.message || 'Vertex AI authentication is missing.'));
                     }
                     ({ modelsUrl, headers: modelHeaders } = applyVertexModelsAuth({ mode, origin, region, auth }));

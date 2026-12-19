@@ -13,7 +13,8 @@ import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-i
  * @returns {Promise<number[][]>} - The array of vectors for the texts
  */
 export async function getMakerSuiteBatchVector(texts, model, request) {
-    const { url, headers, apiName } = await getGoogleApiConfig(request, model, 'batchEmbedContents');
+    const signal = getInspectionAbortSignal(request);
+    const { url, headers, apiName } = await getGoogleApiConfig(request, model, 'batchEmbedContents', { signal });
 
     const body = {
         requests: texts.map(text => ({
@@ -32,7 +33,7 @@ export async function getMakerSuiteBatchVector(texts, model, request) {
         body: JSON.stringify(body),
         method: 'POST',
         headers: headers,
-        signal: getInspectionAbortSignal(request),
+        signal,
     });
 
     if (!response.ok) {
@@ -59,7 +60,8 @@ export async function getMakerSuiteBatchVector(texts, model, request) {
  * @returns {Promise<number[][]>} - The array of vectors for the texts
  */
 export async function getVertexBatchVector(texts, model, request) {
-    const { url, headers, apiName } = await getGoogleApiConfig(request, model, 'predict');
+    const signal = getInspectionAbortSignal(request);
+    const { url, headers, apiName } = await getGoogleApiConfig(request, model, 'predict', { signal });
 
     const body = {
         instances: texts.map(text => ({ content: text })),
@@ -72,7 +74,7 @@ export async function getVertexBatchVector(texts, model, request) {
         body: JSON.stringify(body),
         method: 'POST',
         headers: headers,
-        signal: getInspectionAbortSignal(request),
+        signal,
     });
 
     if (!response.ok) {

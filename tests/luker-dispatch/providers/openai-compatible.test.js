@@ -45,6 +45,7 @@ function fakeCtx({ body = {}, onFetch, secretMap = {}, signal } = {}) {
                 attachCalls.push(args);
             }),
             fail: jest.fn(),
+            abort: jest.fn(),
         },
         emit: {
             head: (h) => emitted.push({ kind: 'head', data: h }),
@@ -1588,6 +1589,46 @@ describe('dispatchOpenAICompatible', () => {
             expect(gpt54OffSent.top_p).toBe(0.9);
             expect('presence_penalty' in gpt54OffSent).toBe(false);
             expect('frequency_penalty' in gpt54OffSent).toBe(false);
+        });
+
+        test('OpenRouter Gemini cache-support probe aborts immediately on ctx.signal and skips main completion request', async () => {
+            const ac = new AbortController();
+            const onFetch = jest.fn((url, init) => {
+                if (String(url).endsWith('/models')) {
+                    return new Promise((_resolve, reject) => {
+                        const onAbort = () => {
+                            const err = new Error('The operation was aborted.');
+                            err.name = 'AbortError';
+                            reject(err);
+                        };
+                        if (init?.signal?.aborted) {
+                            onAbort();
+                            return;
+                        }
+                        init?.signal?.addEventListener('abort', onAbort, { once: true });
+                        queueMicrotask(() => ac.abort());
+                    });
+                }
+                return Promise.resolve(new Response(JSON.stringify({ choices: [] }), { status: 200 }));
+            });
+
+            const ctx = fakeCtx({
+                signal: ac.signal,
+                onFetch,
+                secretMap: { api_key_openrouter: 'or-test-key' },
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.OPENROUTER,
+                    model: 'google/gemini-abort-probe-test',
+                },
+            });
+
+            await dispatchOpenAICompatible(ctx);
+
+            expect(onFetch).toHaveBeenCalledTimes(1);
+            expect(String(onFetch.mock.calls[0][0])).toBe('https://openrouter.ai/api/v1/models');
+            expect(ctx.inspection.abort).toHaveBeenCalledTimes(1);
+            expect(ctx.inspection.fail).not.toHaveBeenCalled();
+            expect(ctx._emitted.some(e => e.kind === 'error')).toBe(true);
         });
     });
 });

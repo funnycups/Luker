@@ -19,7 +19,7 @@ import { getVertexApiHost } from './vertex-host.js';
 const API_MAKERSUITE = 'https://generativelanguage.googleapis.com';
 
 // Vertex AI authentication helper functions
-export async function getVertexAIAuth(request) {
+export async function getVertexAIAuth(request, { signal } = {}) {
     const authMode = request.body.vertexai_auth_mode || 'express';
     const { mode } = resolveEndpointMode(request.body);
 
@@ -57,13 +57,16 @@ export async function getVertexAIAuth(request) {
                 const serviceAccount = JSON.parse(serviceAccountJson);
                 const projectId = getProjectIdFromServiceAccount(serviceAccount);
                 const jwtToken = await generateJWTToken(serviceAccount);
-                const accessToken = await getAccessToken(jwtToken);
+                const accessToken = await getAccessToken(jwtToken, { signal });
                 return {
                     authHeader: `Bearer ${accessToken}`,
                     projectId,
                     authType: 'full',
                 };
             } catch (error) {
+                if (signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR') {
+                    throw error;
+                }
                 console.error('Failed to authenticate with service account:', error);
                 throw new Error(`Service account authentication failed: ${error.message}`);
             }
@@ -115,7 +118,7 @@ export async function generateJWTToken(serviceAccount) {
     return `${signatureInput}.${signature}`;
 }
 
-export async function getAccessToken(jwtToken) {
+export async function getAccessToken(jwtToken, { signal } = {}) {
     const response = await fetch('https://oauth2.googleapis.com/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -123,6 +126,7 @@ export async function getAccessToken(jwtToken) {
             grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
             assertion: jwtToken,
         }),
+        ...(signal ? { signal } : {}),
     });
 
     if (!response.ok) {
@@ -161,7 +165,7 @@ export function getProjectIdFromServiceAccount(serviceAccount) {
  * @param {string} endpoint API endpoint (default: 'generateContent')
  * @returns {Promise<{url: string, headers: object, apiName: string, baseUrl: string, safetySettings: object[]}>} URL, headers, and API name
  */
-export async function getGoogleApiConfig(request, model, endpoint = 'generateContent') {
+export async function getGoogleApiConfig(request, model, endpoint = 'generateContent', { signal } = {}) {
     const useVertexAi = request.body.api === 'vertexai';
     const region = request.body.vertexai_region || 'us-central1';
     const apiName = useVertexAi ? 'Google Vertex AI' : 'Google AI Studio';
@@ -176,7 +180,7 @@ export async function getGoogleApiConfig(request, model, endpoint = 'generateCon
     if (useVertexAi) {
         // Get endpoint origin and authentication for Vertex AI
         const { origin } = resolveVertexBaseUrl(request.body, region, getVertexApiHost);
-        const { authHeader, apiKey, projectId: authProjectId, authType } = await getVertexAIAuth(request);
+        const { authHeader, apiKey, projectId: authProjectId, authType } = await getVertexAIAuth(request, { signal });
         baseUrl = `${origin}/v1`;
 
         if (authType === 'proxy') {

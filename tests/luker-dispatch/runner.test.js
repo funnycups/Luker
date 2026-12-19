@@ -865,4 +865,23 @@ describe('runLukerDispatch', () => {
         expect(findEntry(req2)?.status).toBe('success');
         if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
     });
+
+    test('short-circuits before invoking dispatchFn when aborted before setImmediate fires', async () => {
+        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
+        const req = fakeRequest({ requestId: 'pre-aborted-before-dispatch-1', body: { model: 'gpt-4o', stream: true } });
+        const res = fakeResponse();
+        let dispatchCalls = 0;
+        const dispatchSpy = async () => { dispatchCalls += 1; };
+        await runLukerDispatch(req, res, {
+            endpoint: 'chat-completions',
+            select: () => dispatchSpy,
+        });
+        const job = getTaskByRequestId('pre-aborted-before-dispatch-1', 'alice');
+        expect(job).not.toBeNull();
+        job.abortController.abort();
+        await new Promise(r => setTimeout(r, 30));
+
+        expect(dispatchCalls).toBe(0);
+        expect(job.events.some(e => e.data?.kind === 'error')).toBe(true);
+    });
 });

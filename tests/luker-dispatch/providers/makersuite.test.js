@@ -93,6 +93,7 @@ function fakeCtx({
             attach: jest.fn((url) => attachedInspections.push(url)),
             complete: jest.fn(),
             fail: jest.fn(),
+            abort: jest.fn(),
         },
         emit: {
             head: (h) => emitted.push({ kind: 'head', data: h }),
@@ -1170,6 +1171,97 @@ describe('dispatchMakerSuite', () => {
             );
             expect(String(url)).not.toContain('key=');
             expect(String(url)).not.toContain('stale');
+        });
+
+        test('Vertex full mode forwards ctx.signal to token exchange and records abort instead of 400 fail', async () => {
+            const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+            const serviceAccountJson = JSON.stringify({
+                type: 'service_account',
+                project_id: 'sa-project',
+                client_email: 'sa@example.iam.gserviceaccount.com',
+                private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+            });
+            const directories = makeSecretsDir([
+                [SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT, serviceAccountJson, 'SA'],
+            ]);
+            const ac = new AbortController();
+            let observedSignal = null;
+            tokenFetch.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+                observedSignal = init?.signal ?? null;
+                const onAbort = () => {
+                    const err = new Error('The operation was aborted.');
+                    err.name = 'AbortError';
+                    reject(err);
+                };
+                if (init?.signal?.aborted) {
+                    onAbort();
+                    return;
+                }
+                init?.signal?.addEventListener('abort', onAbort, { once: true });
+                queueMicrotask(() => ac.abort());
+            }));
+
+            const ctx = fakeCtx({
+                source: 'vertexai',
+                directories,
+                signal: ac.signal,
+                secretsReadImpl: (key) => (key === SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT ? serviceAccountJson : ''),
+                body: {
+                    chat_completion_source: 'vertexai',
+                    model: 'gemini-2.5-pro',
+                    vertexai_auth_mode: 'full',
+                    vertexai_region: 'us-central1',
+                },
+            });
+
+            await dispatchMakerSuite(ctx);
+
+            expect(observedSignal).toBe(ac.signal);
+            expect(ctx.fetch).not.toHaveBeenCalled();
+            expect(ctx.inspection.abort).toHaveBeenCalledTimes(1);
+            expect(ctx.inspection.fail).not.toHaveBeenCalled();
+            expect(ctx._emitted.some(e => e.kind === 'error')).toBe(true);
+        });
+
+        test('Vertex full mode aborts cleanly without calling ctx.fetch when signal aborts as token exchange resolves', async () => {
+            const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+            const serviceAccountJson = JSON.stringify({
+                type: 'service_account',
+                project_id: 'sa-project',
+                client_email: 'sa@example.iam.gserviceaccount.com',
+                private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+            });
+            const directories = makeSecretsDir([
+                [SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT, serviceAccountJson, 'SA'],
+            ]);
+            const ac = new AbortController();
+            tokenFetch.mockImplementationOnce(async () => {
+                ac.abort();
+                return {
+                    ok: true,
+                    json: async () => ({ access_token: 'sa-access-token' }),
+                };
+            });
+
+            const ctx = fakeCtx({
+                source: 'vertexai',
+                directories,
+                signal: ac.signal,
+                secretsReadImpl: (key) => (key === SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT ? serviceAccountJson : ''),
+                body: {
+                    chat_completion_source: 'vertexai',
+                    model: 'gemini-2.5-pro',
+                    vertexai_auth_mode: 'full',
+                    vertexai_region: 'us-central1',
+                },
+            });
+
+            await dispatchMakerSuite(ctx);
+
+            expect(ctx.fetch).not.toHaveBeenCalled();
+            expect(ctx.inspection.abort).toHaveBeenCalledTimes(1);
+            expect(ctx.inspection.fail).not.toHaveBeenCalled();
+            expect(ctx._emitted.some(e => e.kind === 'error')).toBe(true);
         });
     });
 });

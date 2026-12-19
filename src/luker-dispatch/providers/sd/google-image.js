@@ -62,7 +62,7 @@ async function buildGoogleDispatchTarget(ctx, model, endpoint) {
     }
 
     const fakeReq = { body, user: { directories: ctx.user?.directories } };
-    const cfg = await getGoogleApiConfig(fakeReq, model, endpoint);
+    const cfg = await getGoogleApiConfig(fakeReq, model, endpoint, { signal: ctx.signal });
     return {
         url: cfg.url,
         headers: cfg.headers,
@@ -193,7 +193,11 @@ export async function dispatchSdGoogleImage(ctx) {
         ctx.emit.chunk(new TextEncoder().encode(JSON.stringify({ image: imagePart, format: 'jpg' })));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 400);
+        if (error?.name === 'AbortError' || error?.code === 'ABORT_ERR' || ctx.signal?.aborted) {
+            ctx.inspection.abort?.();
+        } else {
+            ctx.inspection.failImage(error, 400);
+        }
         ctx.emit.error(error);
     }
 }

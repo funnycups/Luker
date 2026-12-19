@@ -51,6 +51,7 @@ import {
     resolveUpstreamEndpoint,
     resolveVertexBaseUrl,
 } from '../../../util/upstream-endpoint.js';
+import { createFetchAbortError } from '../../../util/node-fetch.js';
 
 const API_MAKERSUITE = 'https://generativelanguage.googleapis.com';
 
@@ -103,17 +104,25 @@ export async function dispatchMakerSuite(ctx) {
         apiUrl = vertexEndpoint.origin.replace(/\/$/, '');
         endpointMode = vertexEndpoint.mode;
         try {
-            const auth = await getVertexAIAuth(buildLegacyRequestShim(ctx));
+            const auth = await getVertexAIAuth(buildLegacyRequestShim(ctx), { signal: ctx.signal });
             authHeader = auth.authHeader;
             authType = auth.authType;
             apiKey = auth.apiKey || '';
             authProjectId = auth.projectId || '';
             console.debug(`Using Vertex AI authentication type: ${authType}`);
         } catch (authErr) {
+            if (authErr?.name === 'AbortError' || authErr?.code === 'ABORT_ERR' || ctx.signal?.aborted) {
+                handleProviderDispatchError(ctx, authErr, apiName);
+                return;
+            }
             console.warn(`${apiName} authentication failed: ${authErr.message}`);
             const err = new Error(authErr.message);
             ctx.inspection.fail(err, 400);
             ctx.emit.error(err);
+            return;
+        }
+        if (ctx.signal?.aborted) {
+            handleProviderDispatchError(ctx, createFetchAbortError(ctx.signal.reason), apiName);
             return;
         }
     } else {

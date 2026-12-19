@@ -34,6 +34,7 @@ import {
     ProbeError,
     assertSavedSecretAllowedForUrl,
     classifyProbeError,
+    isAbortError,
     parseDraftProbeAuth,
     readProbeJsonResponse,
     resolveAlternateTargetUrl,
@@ -518,14 +519,17 @@ async function listVertexAi(request, fetchImpl, probeContext) {
             }
             let auth;
             try {
-                auth = await getVertexAIAuth(request);
+                auth = await getVertexAIAuth(request, { signal: probeContext.signal });
             } catch (err) {
+                if (probeContext.signal?.aborted || isAbortError(err)) {
+                    throw err;
+                }
                 throw new ProbeError(400, 'missing_api_key', err?.message || 'Vertex AI authentication is missing.');
             }
             ({ modelsUrl, headers } = applyVertexModelsAuth({ mode, origin, region, auth }));
         }
     } else {
-        const auth = await getVertexAIAuth(request);
+        const auth = await getVertexAIAuth(request, { signal: probeContext.signal });
         ({ modelsUrl, headers } = applyVertexModelsAuth({ mode, origin, region, auth }));
     }
 
