@@ -21,6 +21,7 @@ import {
     selectedPresetNames,
 } from '../../public/scripts/settings-resource-read.js';
 import { resetResourceReads } from '../../public/scripts/resource-read.js';
+import { buildGroupedSettingsStructure } from '../../public/scripts/util/resource-fields.js';
 
 describe('lookup-name pure helpers', () => {
     test('normalizes whitespace, NFC composition, and variation selectors', () => {
@@ -342,24 +343,37 @@ describe('lazy advanced formatting and movingUI bootstrap hydration', () => {
             }
             const parsed = new URL(urlText, 'http://127.0.0.1');
             if (parsed.pathname === '/api/settings/fields') {
+                const { containers, groups, fields } = buildGroupedSettingsStructure(settingsDoc);
                 return {
                     ok: true,
                     status: 200,
                     headers: new Headers({ 'content-type': 'application/json', etag: 'W/"dir"' }),
                     text: async () => JSON.stringify({
-                        containers: [{ path: '', keys: Object.keys(settingsDoc) }],
-                        fields: Object.keys(settingsDoc).map(key => ({ path: `/${key}`, etag: `W/"${key}"` })),
+                        containers,
+                        groups: [...groups.keys()].map(id => ({ id, etag: `W/"g:${id}"` })),
+                        fields: [...fields.keys()].map(path => ({ path, etag: `W/"f:${path}"` })),
                     }),
+                };
+            }
+            if (parsed.pathname === '/api/settings/group') {
+                const groupId = parsed.searchParams.get('group');
+                const { groups } = buildGroupedSettingsStructure(settingsDoc);
+                const groupFields = groups.get(groupId);
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: new Headers({ 'content-type': 'application/json', etag: `W/"g:${groupId}"` }),
+                    text: async () => JSON.stringify({ group: groupId, fields: groupFields }),
                 };
             }
             if (parsed.pathname === '/api/settings/field') {
                 const fieldPath = parsed.searchParams.get('path');
-                const key = fieldPath.slice(1);
+                const { fields } = buildGroupedSettingsStructure(settingsDoc);
                 return {
                     ok: true,
                     status: 200,
-                    headers: new Headers({ 'content-type': 'application/json', etag: `W/"${key}"` }),
-                    text: async () => JSON.stringify(settingsDoc[key]),
+                    headers: new Headers({ 'content-type': 'application/json', etag: `W/"f:${fieldPath}"` }),
+                    text: async () => JSON.stringify(fields.get(fieldPath)),
                 };
             }
             if (parsed.pathname === '/api/worldinfo/list') {

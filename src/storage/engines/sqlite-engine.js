@@ -7,6 +7,8 @@ import Database from 'better-sqlite3';
 import { pipeline } from 'node:stream/promises';
 import { SqliteTransaction } from './sqlite-engine-transaction.js';
 import { initSchema, CURRENT_SCHEMA_VERSION } from './sqlite-schema.js';
+import { resolveDefaultJsonFileCacheBytes } from './current-json-file.js';
+import { ByteBoundedLruMap, createTrackedDerivedMap, estimateHeapBytes } from '../../util/byte-budget.js';
 import { RestoreDumpInvalidError } from '../errors.js';
 import { TransactionOutcomeUnknownError } from '../transaction-outcome.js';
 
@@ -205,8 +207,79 @@ export function rewriteSqliteHandle(filePath, handle) {
     }
 }
 
+function estimateSettingsEntryBytes(entry) {
+    return entry._baseBytes + entry.cacheEntry.derived.estimatedBytes;
+}
+
+/**
+ * Creates a byte-bounded LRU cache for per-handle parsed settings documents and
+ * their lazily attached derived metadata, mirroring the FS JSON-file cache:
+ * entries exceeding `budgetBytes` keep at most a single pinned slot without
+ * evicting smaller LRU entries.
+ * @param {number} [budgetBytes]
+ */
+function createSettingsReadCache(budgetBytes = resolveDefaultJsonFileCacheBytes()) {
+    const lru = new ByteBoundedLruMap(budgetBytes, { sizeOf: estimateSettingsEntryBytes });
+    /** @type {{ key: string, entry: any } | null} */
+    let pinnedOversized = null;
+
+    function clearPinnedIfMatches(handle) {
+        if (pinnedOversized?.key === handle) {
+            pinnedOversized = null;
+        }
+    }
+
+    return {
+        get size() { return lru.size; },
+        get totalBytes() { return lru.totalBytes; },
+        get budgetBytes() { return lru.budgetBytes; },
+        get(handle) {
+            const cached = lru.get(handle);
+            if (cached !== undefined) {
+                return cached;
+            }
+            if (pinnedOversized?.key === handle) {
+                return pinnedOversized.entry;
+            }
+            return undefined;
+        },
+        store(handle, { dataVersion, writeEpoch, value }) {
+            const entry = {
+                dataVersion,
+                writeEpoch,
+                value,
+                cacheEntry: {
+                    derived: createTrackedDerivedMap(() => {
+                        if (lru.peek(handle) === entry) {
+                            const retained = lru.updateSize(handle);
+                            if (!retained) {
+                                pinnedOversized = { key: handle, entry };
+                            }
+                        }
+                    }),
+                },
+                _baseBytes: estimateHeapBytes(value) + 128,
+            };
+            if (lru.set(handle, entry)) {
+                clearPinnedIfMatches(handle);
+            } else {
+                pinnedOversized = { key: handle, entry };
+            }
+            return entry;
+        },
+        delete(handle) {
+            lru.delete(handle);
+            clearPinnedIfMatches(handle);
+        },
+        clear() {
+            lru.clear();
+            pinnedOversized = null;
+        },
+    };
+}
+
 export class SqliteEngine {
-    constructor({ directoriesByHandle }) {
+    constructor({ directoriesByHandle, settingsCacheBudgetBytes = resolveDefaultJsonFileCacheBytes() }) {
         if (typeof directoriesByHandle !== 'function') {
             throw new TypeError('SqliteEngine requires { directoriesByHandle: (handle) => dirs }');
         }
@@ -220,6 +293,16 @@ export class SqliteEngine {
         // is synchronous per-call but `withTransaction` accepts async work,
         // which the language alone can't serialize.
         this._txTail = new Map();
+        // Per-handle parsed settings cache validated by (PRAGMA data_version, writeEpoch).
+        // `value` is treated as read-only by `read` / `getResourceField` callers;
+        // `get` still parses fresh so mutating callers cannot corrupt cached objects.
+        this._settingsReadCache = createSettingsReadCache(settingsCacheBudgetBytes);
+        this._settingsWriteEpoch = new Map();
+    }
+
+    _invalidateSettingsCache(handle) {
+        this._settingsReadCache.delete(handle);
+        this._settingsWriteEpoch.set(handle, (this._settingsWriteEpoch.get(handle) || 0) + 1);
     }
 
     _dbFor(handle) {
@@ -262,6 +345,7 @@ export class SqliteEngine {
      * @param {string} handle
      */
     async deleteUser(handle) {
+        this._invalidateSettingsCache(handle);
         const existing = this._dbs.get(handle);
         if (existing) {
             try { existing.close(); } catch { /* db may already be closed */ }
@@ -337,6 +421,7 @@ export class SqliteEngine {
                         );
                     }
                     this._dbs.delete(handle);
+                    this._invalidateSettingsCache(handle);
                 }
                 // Drop any leftover WAL/SHM sidecars from the replaced DB before
                 // swapping the main file so stale frames never replay onto the
@@ -346,6 +431,7 @@ export class SqliteEngine {
                     fsPromises.rm(`${finalPath}-shm`, { force: true }),
                 ]);
                 await fsPromises.rename(tmpPath, finalPath);
+                this._invalidateSettingsCache(handle);
             } catch (err) {
                 try {
                     await fsPromises.rm(tmpPath, { force: true });
@@ -374,24 +460,35 @@ export class SqliteEngine {
         const prev = this._txTail.get(handle) || Promise.resolve();
         const run = prev.then(async () => {
             const db = this._dbFor(handle);
-            const tx = new SqliteTransaction({ db, handle, directoriesByHandle: this._directoriesByHandle });
+            const tx = new SqliteTransaction({
+                db,
+                handle,
+                directoriesByHandle: this._directoriesByHandle,
+                settingsCache: this._settingsReadCache,
+                getSettingsWriteEpoch: () => this._settingsWriteEpoch.get(handle) || 0,
+            });
             // better-sqlite3 `db.transaction()` only wraps sync functions; we need to
             // await an async closure, so drive BEGIN/COMMIT/ROLLBACK manually.
             db.exec('BEGIN IMMEDIATE');
             try {
                 const result = await fn(tx);
                 db.exec('COMMIT');
+                if (tx._settingsMutated) {
+                    this._invalidateSettingsCache(handle);
+                }
                 return result;
             } catch (err) {
                 if (db.inTransaction !== false) {
                     try {
                         db.exec('ROLLBACK');
+                        this._invalidateSettingsCache(handle);
                     } catch (rollbackErr) {
                         // Connection may remain wedged in an open transaction; evict and
                         // close it so subsequent transactions open a fresh handle.
                         if (this._dbs.get(handle) === db) {
                             this._dbs.delete(handle);
                         }
+                        this._invalidateSettingsCache(handle);
                         try {
                             if (db.open !== false) db.close();
                         } catch (closeErr) {
@@ -403,12 +500,15 @@ export class SqliteEngine {
                         if (this._dbs.get(handle) === db) {
                             this._dbs.delete(handle);
                         }
+                        this._invalidateSettingsCache(handle);
                         try {
                             if (db.open !== false) db.close();
                         } catch (closeErr) {
                             console.error(`Failed to close SQLite database still in transaction for handle "${handle}":`, closeErr);
                         }
                     }
+                } else if (tx._settingsMutated) {
+                    this._invalidateSettingsCache(handle);
                 }
                 throw err;
             }
@@ -431,6 +531,8 @@ export class SqliteEngine {
         }
         this._dbs.clear();
         this._txTail.clear();
+        this._settingsReadCache.clear();
+        this._settingsWriteEpoch.clear();
     }
 
     /**
@@ -461,6 +563,7 @@ export class SqliteEngine {
             db.close();
             this._dbs.delete(handle);
         }
+        this._invalidateSettingsCache(handle);
         // Drop the per-handle tx tail too; any in-flight transaction
         // should already be drained by the caller's serialization, and a
         // dangling tail would keep the chained promise pinned in memory.

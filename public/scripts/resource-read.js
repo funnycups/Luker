@@ -137,6 +137,34 @@ export async function readResourceJson(url, { signal } = {}) {
     }
 }
 
+async function readValidatedEntry({ url, expectedEtag, conflictMeta, missingDetail, mismatchDetail, invalidJsonDetail, signal }) {
+    let result;
+    try {
+        result = await readResourceText(url, { signal });
+    } catch (error) {
+        if (error?.status === 404) {
+            throw resourceError('read_conflict', url, missingDetail, {
+                ...conflictMeta,
+                expected: expectedEtag,
+                actual: null,
+            });
+        }
+        throw error;
+    }
+    if (result.etag !== expectedEtag) {
+        throw resourceError('read_conflict', url, mismatchDetail, {
+            ...conflictMeta,
+            expected: expectedEtag,
+            actual: result.etag,
+        });
+    }
+    try {
+        return JSON.parse(result.text);
+    } catch {
+        throw resourceError('invalid_resource', url, invalidJsonDetail);
+    }
+}
+
 /**
  * Fetches the field directory, then fields with bounded concurrency, verifying each
  * field's validator against the directory before returning any values.
@@ -157,32 +185,84 @@ export async function assembleResourceFields({ directoryUrl, fieldUrl, signal })
         if (typeof field?.path !== 'string' || typeof field?.etag !== 'string') {
             throw resourceError('invalid_resource', directoryUrl, 'Field directory entry is invalid.');
         }
-        const url = fieldUrl(field.path);
-        let fieldResult;
-        try {
-            fieldResult = await readResourceText(url, { signal: assemblySignal });
-        } catch (error) {
-            if (error?.status === 404) {
-                throw resourceError('read_conflict', url, 'Field disappeared after the directory was read.', {
-                    path: field.path,
-                    expected: field.etag,
-                    actual: null,
-                });
+        const value = await readValidatedEntry({
+            url: fieldUrl(field.path),
+            expectedEtag: field.etag,
+            conflictMeta: { path: field.path },
+            missingDetail: 'Field disappeared after the directory was read.',
+            mismatchDetail: 'Field validator does not match the directory.',
+            invalidJsonDetail: 'Field body is not valid JSON.',
+            signal: assemblySignal,
+        });
+        values.set(field.path, value);
+    }, { signal, abortOnError: true });
+
+    return { directory: directory.value, values };
+}
+
+/**
+ * Fetches a grouped field directory, then groups and independent fields with
+ * bounded concurrency, verifying every validator against the directory before
+ * returning merged pointer values.
+ */
+export async function assembleGroupedResourceFields({ directoryUrl, groupUrl, fieldUrl, signal }) {
+    if (signal?.aborted) {
+        throw abortError();
+    }
+
+    const directory = await readResourceJson(directoryUrl, { signal });
+    const groups = Array.isArray(directory.value?.groups) ? directory.value.groups : null;
+    const fields = Array.isArray(directory.value?.fields) ? directory.value.fields : null;
+    if (!groups || !fields) {
+        throw resourceError('invalid_resource', directoryUrl, 'Grouped field directory must include groups and fields arrays.');
+    }
+
+    const tasks = [
+        ...groups.map((entry) => ({ kind: 'group', entry })),
+        ...fields.map((entry) => ({ kind: 'field', entry })),
+    ];
+
+    const values = new Map();
+    await mapWithConcurrency(tasks, FIELD_READ_CONCURRENCY, async (task, _index, assemblySignal) => {
+        if (task.kind === 'group') {
+            const group = task.entry;
+            if (typeof group?.id !== 'string' || typeof group?.etag !== 'string') {
+                throw resourceError('invalid_resource', directoryUrl, 'Group directory entry is invalid.');
             }
-            throw error;
-        }
-        if (fieldResult.etag !== field.etag) {
-            throw resourceError('read_conflict', url, 'Field validator does not match the directory.', {
-                path: field.path,
-                expected: field.etag,
-                actual: fieldResult.etag,
+            const url = groupUrl(group.id);
+            const parsed = await readValidatedEntry({
+                url,
+                expectedEtag: group.etag,
+                conflictMeta: { group: group.id },
+                missingDetail: 'Group disappeared after the directory was read.',
+                mismatchDetail: 'Group validator does not match the directory.',
+                invalidJsonDetail: 'Group body is not valid JSON.',
+                signal: assemblySignal,
             });
+            if (!parsed || typeof parsed !== 'object' || parsed.group !== group.id
+                || !parsed.fields || typeof parsed.fields !== 'object' || Array.isArray(parsed.fields)) {
+                throw resourceError('invalid_resource', url, 'Group body has an invalid shape.');
+            }
+            for (const [pointer, value] of Object.entries(parsed.fields)) {
+                values.set(pointer, value);
+            }
+            return;
         }
-        try {
-            values.set(field.path, JSON.parse(fieldResult.text));
-        } catch {
-            throw resourceError('invalid_resource', url, 'Field body is not valid JSON.');
+
+        const field = task.entry;
+        if (typeof field?.path !== 'string' || typeof field?.etag !== 'string') {
+            throw resourceError('invalid_resource', directoryUrl, 'Field directory entry is invalid.');
         }
+        const value = await readValidatedEntry({
+            url: fieldUrl(field.path),
+            expectedEtag: field.etag,
+            conflictMeta: { path: field.path },
+            missingDetail: 'Field disappeared after the directory was read.',
+            mismatchDetail: 'Field validator does not match the directory.',
+            invalidJsonDetail: 'Field body is not valid JSON.',
+            signal: assemblySignal,
+        });
+        values.set(field.path, value);
     }, { signal, abortOnError: true });
 
     return { directory: directory.value, values };

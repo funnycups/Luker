@@ -1,4 +1,4 @@
-import { assembleResourceFields, loadResourceBootstrap } from './resource-read.js';
+import { assembleGroupedResourceFields, loadResourceBootstrap } from './resource-read.js';
 import { assembleJsonFields } from './util/resource-fields.js';
 import {
     listThemeDirectory,
@@ -80,13 +80,17 @@ export function selectedPresetNames(settings, { activeApiOnly = false } = {}) {
 
 export async function loadSettingsDocument({ signal } = {}) {
     const { account } = await loadResourceBootstrap({ signal });
-    const query = new URLSearchParams({ account });
-    const directoryUrl = `/api/settings/fields?${query}`;
+    const directoryQuery = new URLSearchParams({ account, mode: 'grouped' });
+    const directoryUrl = `/api/settings/fields?${directoryQuery}`;
+    const groupUrl = (group) => {
+        const params = new URLSearchParams({ account, group });
+        return `/api/settings/group?${params}`;
+    };
     const fieldUrl = (path) => {
         const params = new URLSearchParams({ account, path });
         return `/api/settings/field?${params}`;
     };
-    const { directory, values } = await assembleResourceFields({ directoryUrl, fieldUrl, signal });
+    const { directory, values } = await assembleGroupedResourceFields({ directoryUrl, groupUrl, fieldUrl, signal });
     return assembleJsonFields(directory, values);
 }
 

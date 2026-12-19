@@ -17,6 +17,7 @@ import {
 } from '../public/scripts/named-resource-read.js';
 import { loadSettingsEnvelope } from '../public/scripts/settings-resource-read.js';
 import { resetResourceReads } from '../public/scripts/resource-read.js';
+import { buildGroupedSettingsStructure } from '../public/scripts/util/resource-fields.js';
 
 function createJsonResponse(body, { status = 200, etag = '' } = {}) {
     const headers = new Headers({ 'content-type': 'application/json' });
@@ -316,14 +317,22 @@ describe('Theme backward compatibility: sparse import, drafts, coexistence & res
             }
             const parsed = new URL(urlText, 'http://127.0.0.1');
             if (parsed.pathname === '/api/settings/fields') {
+                const { containers, groups, fields } = buildGroupedSettingsStructure(activeSettings);
                 return createJsonResponse({
-                    containers: [{ path: '', keys: Object.keys(activeSettings) }],
-                    fields: Object.keys(activeSettings).map((key) => ({ path: `/${key}`, etag: `W/"${key}"` })),
+                    containers,
+                    groups: [...groups.keys()].map((id) => ({ id, etag: `W/"g:${id}"` })),
+                    fields: [...fields.keys()].map((path) => ({ path, etag: `W/"f:${path}"` })),
                 }, { etag: 'W/"dir"' });
             }
+            if (parsed.pathname === '/api/settings/group') {
+                const groupId = parsed.searchParams.get('group');
+                const { groups } = buildGroupedSettingsStructure(activeSettings);
+                return createJsonResponse({ group: groupId, fields: groups.get(groupId) }, { etag: `W/"g:${groupId}"` });
+            }
             if (parsed.pathname === '/api/settings/field') {
-                const key = parsed.searchParams.get('path').slice(1);
-                return createJsonResponse(activeSettings[key], { etag: `W/"${key}"` });
+                const fieldPath = parsed.searchParams.get('path');
+                const { fields } = buildGroupedSettingsStructure(activeSettings);
+                return createJsonResponse(fields.get(fieldPath), { etag: `W/"f:${fieldPath}"` });
             }
             if (parsed.pathname === '/api/themes/list') {
                 const builtinList = Object.keys(builtinDocs).sort((a, b) => a.localeCompare(b));

@@ -11,7 +11,13 @@ import { getFileNameValidationFunction } from '../middleware/validateFileName.js
 import { getSettingsRepo, getPresetRepo, getNamedDocRepo, getWorldInfoRepo } from '../storage/index.js';
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
 import { ConflictError, NotFoundError, PatchTestFailedError, PatchMissingParentError, StorageReadOnlyError, UnsupportedPatchOpError } from '../storage/errors.js';
-import { buildSettingsFieldStructure, decodeResourcePointer } from '../../public/scripts/util/resource-fields.js';
+import {
+    SETTINGS_GROUP_IDS,
+    buildGroupedSettingsStructure,
+    buildSettingsFieldStructure,
+    decodeResourcePointer,
+    extractSettingsGroupPayload,
+} from '../../public/scripts/util/resource-fields.js';
 import { createPrivateRepresentation, resolveJsonResourceValidator, sendJsonResource, sendPrivateRepresentation, sendResourceReadError } from '../http-resource-cache.js';
 import { getBuiltinTheme, isBuiltinThemeName, listBuiltinThemeNames, listBuiltinThemes, stripInternalThemeFields } from '../themes/builtin-themes.js';
 import { ensureLegacyThemesMigrated, invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
@@ -333,32 +339,65 @@ async function loadOrInitializeSettingsReadEntry(request) {
     return { document, cacheEntry: null };
 }
 
-function buildSettingsDirectoryRepresentation({ account, document, cacheEntry }) {
-    const derivedKey = `settings-fields-dir:${account}`;
+function buildSettingsDirectoryRepresentation({ account, document, cacheEntry, grouped = false }) {
+    const derivedKey = grouped ? `settings-fields-grouped-dir:${account}` : `settings-fields-dir:${account}`;
     if (cacheEntry?.derived instanceof Map) {
         const cached = cacheEntry.derived.get(derivedKey);
         if (cached) {
             return cached;
         }
     }
-    const { containers, values } = buildSettingsFieldStructure(document);
-    const fields = [...values.keys()]
-        .sort((a, b) => a.localeCompare(b))
-        .map((fieldPath) => ({
-            path: fieldPath,
-            etag: resolveJsonResourceValidator({
-                account,
-                resource: `settings:field:${fieldPath}`,
-                value: values.get(fieldPath),
-                cacheEntry,
-            }),
-        }));
-    const directoryRepresentation = createPrivateRepresentation({
-        account,
-        resource: 'settings:fields',
-        text: JSON.stringify({ containers, fields }),
-        contentType: 'application/json; charset=utf-8',
-    });
+    let directoryRepresentation;
+    if (grouped) {
+        const { containers, groups, fields: fieldValues } = buildGroupedSettingsStructure(document);
+        const groupEntries = SETTINGS_GROUP_IDS
+            .filter(id => groups.has(id))
+            .map((id) => ({
+                id,
+                etag: resolveJsonResourceValidator({
+                    account,
+                    resource: `settings:group:${id}`,
+                    value: { group: id, fields: groups.get(id) },
+                    cacheEntry,
+                }),
+            }));
+        const fields = [...fieldValues.keys()]
+            .sort((a, b) => a.localeCompare(b))
+            .map((fieldPath) => ({
+                path: fieldPath,
+                etag: resolveJsonResourceValidator({
+                    account,
+                    resource: `settings:field:${fieldPath}`,
+                    value: fieldValues.get(fieldPath),
+                    cacheEntry,
+                }),
+            }));
+        directoryRepresentation = createPrivateRepresentation({
+            account,
+            resource: 'settings:fields:grouped',
+            text: JSON.stringify({ containers, groups: groupEntries, fields }),
+            contentType: 'application/json; charset=utf-8',
+        });
+    } else {
+        const { containers, values } = buildSettingsFieldStructure(document);
+        const fields = [...values.keys()]
+            .sort((a, b) => a.localeCompare(b))
+            .map((fieldPath) => ({
+                path: fieldPath,
+                etag: resolveJsonResourceValidator({
+                    account,
+                    resource: `settings:field:${fieldPath}`,
+                    value: values.get(fieldPath),
+                    cacheEntry,
+                }),
+            }));
+        directoryRepresentation = createPrivateRepresentation({
+            account,
+            resource: 'settings:fields',
+            text: JSON.stringify({ containers, fields }),
+            contentType: 'application/json; charset=utf-8',
+        });
+    }
     if (cacheEntry?.derived instanceof Map) {
         cacheEntry.derived.set(derivedKey, directoryRepresentation);
     }
@@ -534,24 +573,35 @@ function getLatestBackup(userDirectories, handle) {
 export const router = express.Router();
 
 async function isSettingsLeafPath(handle, segments) {
-    if (segments.length === 0 || segments.length > 2) {
+    if (segments.length === 0 || segments.length > 3) {
         return false;
     }
-    if (segments[0] !== 'extension_settings') {
-        return segments.length === 1;
+    if (segments[0] === 'extension_settings') {
+        if (segments.length === 1) {
+            const field = await getSettingsRepo().getFieldType(handle, '/extension_settings');
+            return !field.exists || field.type !== 'object';
+        }
+        return segments.length === 2;
     }
-    if (segments.length === 1) {
-        const field = await getSettingsRepo().getFieldType(handle, '/extension_settings');
-        return !field.exists || field.type !== 'object';
+    if (segments[0] === 'oai_settings') {
+        if (segments.length === 1) {
+            return true;
+        }
+        if (segments.length === 3 && segments[1] === 'extensions') {
+            const field = await getSettingsRepo().getFieldType(handle, '/oai_settings/extensions');
+            return field.exists && field.type === 'object';
+        }
+        return false;
     }
-    return true;
+    return segments.length === 1;
 }
 
 router.get('/fields', async function (request, response) {
     try {
         const account = request.user.profile.handle;
+        const grouped = String(request.query?.mode ?? '') === 'grouped';
         const { document, cacheEntry } = await loadOrInitializeSettingsReadEntry(request);
-        const representation = buildSettingsDirectoryRepresentation({ account, document, cacheEntry });
+        const representation = buildSettingsDirectoryRepresentation({ account, document, cacheEntry, grouped });
         return sendPrivateRepresentation(request, response, representation);
     } catch (error) {
         if (error instanceof SyntaxError) {
@@ -567,6 +617,62 @@ router.get('/fields', async function (request, response) {
             code: 'read_failed',
             resource: 'settings',
             detail: 'Failed to read the settings field directory.',
+            status: 500,
+        });
+    }
+});
+
+router.get('/group', async function (request, response) {
+    const groupId = String(request.query?.group ?? '');
+    if (!SETTINGS_GROUP_IDS.includes(groupId)) {
+        return sendResourceReadError(response, {
+            code: 'invalid_args',
+            resource: 'settings:group',
+            detail: `Invalid settings group: ${groupId}`,
+            status: 400,
+        });
+    }
+    const authenticated = String(request.user?.profile?.handle || '');
+    const requested = String(request.query?.account || '');
+    if (!authenticated || requested !== authenticated) {
+        return sendResourceReadError(response, {
+            code: 'forbidden',
+            resource: `settings:group:${groupId}`,
+            detail: 'Resource account does not match the authenticated account.',
+            status: 403,
+        });
+    }
+    try {
+        const { document, cacheEntry } = await loadOrInitializeSettingsReadEntry(request);
+        const extracted = extractSettingsGroupPayload(document, groupId);
+        if (!extracted.exists) {
+            return sendResourceReadError(response, {
+                code: 'not_found',
+                resource: `settings:group:${groupId}`,
+                detail: 'Settings group does not exist.',
+                status: 404,
+            });
+        }
+        return sendJsonResource(request, response, {
+            resource: `settings:group:${groupId}`,
+            value: extracted.payload,
+            cacheEntry,
+            retainText: false,
+        });
+    } catch (error) {
+        if (error instanceof SyntaxError) {
+            return sendResourceReadError(response, {
+                code: 'invalid_resource',
+                resource: `settings:group:${groupId}`,
+                detail: 'Settings document is not valid JSON.',
+                status: 422,
+            });
+        }
+        console.error('Error reading settings group:', error);
+        return sendResourceReadError(response, {
+            code: 'read_failed',
+            resource: `settings:group:${groupId}`,
+            detail: 'Failed to read the settings group.',
             status: 500,
         });
     }

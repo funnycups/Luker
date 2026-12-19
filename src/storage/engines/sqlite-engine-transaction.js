@@ -3,14 +3,18 @@ import { assertSafeRepoNameShape } from '../name-validation.js';
 import { chatHeaderWithIntegrity, chatLocation, parseChatDocument, parseChatJson } from './chat-record.js';
 import { registerSqlChatMove } from './chat-move.js';
 import { toSqlJsonPath } from './json-field-path.js';
+import { jsonTypeOf } from './json-value.js';
 import { randomUUID } from 'node:crypto';
 import { findNameMatch } from '../../util.js';
 
 export class SqliteTransaction {
-    constructor({ db, handle, directoriesByHandle }) {
+    constructor({ db, handle, directoriesByHandle, settingsCache = null, getSettingsWriteEpoch = null }) {
         this._db = db;
         this._handle = handle;
         this._directoriesByHandle = directoriesByHandle;
+        this._settingsCache = settingsCache;
+        this._getSettingsWriteEpoch = getSettingsWriteEpoch;
+        this._settingsMutated = false;
         this._handlers = new Map();
         registerChatHandler(this);
         registerSettingsHandler(this);
@@ -245,6 +249,51 @@ export function registerSettingsHandler(tx) {
                             ON CONFLICT(handle) DO UPDATE SET doc = excluded.doc, updated_at = excluded.updated_at`),
         del: db.prepare('DELETE FROM settings WHERE handle = ?'),
     };
+    function readSettingsCacheEntry(handle) {
+        if (!tx._settingsCache || tx._settingsMutated) {
+            const row = stmt.get.get(handle);
+            if (!row) return null;
+            try {
+                return { value: JSON.parse(row.doc), cacheEntry: null };
+            } catch (err) {
+                throw new SyntaxError(`Corrupt settings JSON for handle "${handle}": ${err.message}`, { cause: err });
+            }
+        }
+        const dataVersion = db.pragma('data_version', { simple: true });
+        const writeEpoch = tx._getSettingsWriteEpoch ? tx._getSettingsWriteEpoch() : 0;
+        const cached = tx._settingsCache.get(handle);
+        if (cached && cached.dataVersion === dataVersion && cached.writeEpoch === writeEpoch) {
+            return cached;
+        }
+        const row = stmt.get.get(handle);
+        if (!row) {
+            tx._settingsCache.delete(handle);
+            return null;
+        }
+        let value;
+        try {
+            value = JSON.parse(row.doc);
+        } catch (err) {
+            tx._settingsCache.delete(handle);
+            throw new SyntaxError(`Corrupt settings JSON for handle "${handle}": ${err.message}`, { cause: err });
+        }
+        return tx._settingsCache.store(handle, { dataVersion, writeEpoch, value });
+    }
+
+    function walkObjectField(doc, segments) {
+        let current = doc;
+        let parentType;
+        for (const segment of segments) {
+            if (current === null || typeof current !== 'object' || Array.isArray(current)
+                || !Object.prototype.hasOwnProperty.call(current, segment)) {
+                return { exists: false };
+            }
+            parentType = jsonTypeOf(current);
+            current = current[segment];
+        }
+        return { exists: true, value: current, type: jsonTypeOf(current), parentType };
+    }
+
     tx._handlers.set('settings', {
         get(key) {
             const row = stmt.get.get(key.handle);
@@ -256,15 +305,18 @@ export function registerSettingsHandler(tx) {
             }
         },
         read(key) {
-            const row = stmt.get.get(key.handle);
-            if (!row) return { exists: false };
-            try {
-                return { exists: true, valid: true, value: JSON.parse(row.doc) };
-            } catch (err) {
-                throw new SyntaxError(`Corrupt settings JSON for handle "${key.handle}": ${err.message}`, { cause: err });
-            }
+            const entry = readSettingsCacheEntry(key.handle);
+            if (!entry) return { exists: false };
+            return { exists: true, valid: true, value: entry.value, cacheEntry: entry.cacheEntry };
         },
         getResourceField(key, segments) {
+            if (tx._settingsCache && !tx._settingsMutated) {
+                const entry = readSettingsCacheEntry(key.handle);
+                if (!entry) return { exists: false };
+                const resolved = walkObjectField(entry.value, segments);
+                if (!resolved.exists) return { exists: false };
+                return { ...resolved, cacheEntry: entry.cacheEntry };
+            }
             const path = toSqlJsonPath(segments);
             const row = stmt.field.get(path, path, key.handle);
             if (!row || row.type == null) return { exists: false };
@@ -281,6 +333,13 @@ export function registerSettingsHandler(tx) {
             return { exists: true, value, type };
         },
         getResourceFieldType(key, segments) {
+            if (tx._settingsCache && !tx._settingsMutated) {
+                const entry = readSettingsCacheEntry(key.handle);
+                if (!entry) return { exists: false };
+                const resolved = walkObjectField(entry.value, segments);
+                if (!resolved.exists) return { exists: false };
+                return { exists: true, type: resolved.type };
+            }
             const path = toSqlJsonPath(segments);
             const row = stmt.fieldType.get(path, key.handle);
             if (!row || row.type == null) return { exists: false };
@@ -293,9 +352,13 @@ export function registerSettingsHandler(tx) {
         },
         put(key, record) {
             stmt.upsert.run(key.handle, JSON.stringify(record.doc), Date.now());
+            tx._settingsMutated = true;
         },
         delete(key) {
             const result = stmt.del.run(key.handle);
+            if (result.changes > 0) {
+                tx._settingsMutated = true;
+            }
             return result.changes > 0;
         },
         list() { throw new Error('SqliteTransaction.list: settings is a singleton'); },
