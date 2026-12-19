@@ -1,6 +1,8 @@
 /* Responsive 5-category User Settings layout, setting rows, switches, and search states. */
 
 #user-settings-block.openDrawer {
+    --us-control-height: max(28px, calc(var(--mainFontSize, 14px) * 1.15 + 8px));
+    --us-row-padding: 6px 10px;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -25,14 +27,18 @@
     z-index: 2;
     flex: 0 0 auto;
     min-width: 0;
-    gap: 8px;
-    padding: 10px 14px;
+    gap: 4px;
+    padding: 6px 10px;
     border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
 }
 
 #user-settings-block [name="userSettingsRowOne"] {
     align-items: center;
     min-width: 0;
+}
+
+#user-settings-block .luker-us-header :is(select, .menu_button) {
+    min-height: var(--us-control-height);
 }
 
 #user-settings-block [name="userSettingsRowOne"] h3 {
@@ -44,7 +50,7 @@
 
 #user-settings-block [name="UserSettingsRowTwo"] {
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     flex-wrap: wrap;
     min-width: 0;
 }
@@ -77,9 +83,9 @@
 #user-settings-block #settingsSearch {
     width: 100%;
     min-width: 0;
-    min-height: 34px;
+    min-height: var(--us-control-height);
     margin: 0;
-    padding: 6px 34px 6px 32px;
+    padding: 3px 32px 3px max(30px, calc(16px + 0.9em));
     border-radius: var(--lt-radius-sm, 8px);
 }
 
@@ -134,8 +140,8 @@
     display: flex;
     flex-direction: row;
     flex-wrap: nowrap;
-    gap: 6px;
-    padding: 8px 12px;
+    gap: 4px;
+    padding: 6px 10px;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
@@ -150,10 +156,10 @@
     appearance: none;
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 5px;
     flex: 0 0 auto;
-    min-height: 36px;
-    padding: 6px 12px;
+    min-height: var(--us-control-height);
+    padding: 4px 9px;
     margin: 0;
     border: 1px solid transparent;
     border-radius: 999px;
@@ -197,17 +203,17 @@
     min-width: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 12px 14px 16px;
+    padding: 8px 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 10px;
     overscroll-behavior: contain;
 }
 
 #user-settings-block .luker-us-panel {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 8px;
     min-width: 0;
 }
 
@@ -299,7 +305,7 @@
 
 #user-settings-block .luker-us-card-title {
     margin: 0;
-    padding: 10px 12px 8px;
+    padding: var(--us-row-padding);
     font-size: max(12px, calc(var(--mainFontSize, 14px) * 0.84));
     font-weight: 600;
     letter-spacing: 0.02em;
@@ -360,8 +366,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    min-height: 44px;
-    padding: 10px 14px;
+    min-height: 36px;
+    padding: var(--us-row-padding);
     cursor: pointer;
     list-style: none;
     user-select: none;
@@ -424,8 +430,8 @@
 #user-settings-block .luker-us-more-body {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 2px 10px 10px;
+    gap: 8px;
+    padding: 2px 8px 8px;
 }
 
 /* ====== Setting Rows & Typography ====== */
@@ -434,9 +440,9 @@
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    min-height: 44px;
-    padding: 8px 12px;
+    gap: 8px;
+    min-height: 40px;
+    padding: var(--us-row-padding);
     margin: 0;
     width: 100%;
     min-width: 0;
@@ -458,7 +464,7 @@
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px;
     flex: 1 1 0%;
     min-width: 0;
     margin: 0;
@@ -469,6 +475,10 @@
     display: flex;
     align-items: center;
     flex: 0 0 auto;
+}
+
+#user-settings-block .luker-us-row-action .menu_button {
+    min-height: var(--us-control-height);
 }
 
 #user-settings-block .luker-us-row-action .tags_view {
@@ -520,7 +530,7 @@
 
 #user-settings-block .luker-us-row-desc {
     font-size: max(12px, calc(var(--mainFontSize, 14px) * 0.84));
-    line-height: 1.45;
+    line-height: 1.35;
     opacity: 0.72;
     color: var(--SmartThemeBodyColor);
     width: auto;
@@ -542,8 +552,8 @@
 #user-settings-block .luker-us-field {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 10px 12px;
+    gap: 4px;
+    padding: var(--us-row-padding);
     width: 100%;
     min-width: 0;
 }
@@ -553,6 +563,10 @@
     width: 100%;
     min-width: 0;
     margin: 0;
+}
+
+#user-settings-block .luker-us-field select {
+    min-height: var(--us-control-height);
 }
 
 /* Hairline dividers between consecutive visible rows inside cards and sub-drawers */
@@ -567,7 +581,7 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 8px;
+    gap: 6px;
     flex: 0 1 auto;
     min-width: 150px;
     max-width: 240px;
@@ -577,24 +591,33 @@
 #user-settings-block .luker-us-row-control input[type="number"]:not(.neo-range-input) {
     width: 100%;
     min-width: 0;
-    min-height: 36px;
+    min-height: var(--us-control-height);
     margin: 0;
-    padding: 5px 24px 5px 8px;
+    padding: 3px 24px 3px 8px;
     text-overflow: ellipsis;
 }
 
 #user-settings-block .luker-us-row-control input[type="number"]:not(.neo-range-input) {
-    padding: 5px 8px;
+    padding: 3px 8px;
 }
 
 #user-settings-block .luker-us-row-control .select2-selection--single {
-    min-height: 36px;
-    height: max(36px, calc(1.15em + 8px));
+    min-height: var(--us-control-height);
+    height: var(--us-control-height);
 }
 
 #user-settings-block .luker-us-row-control .menu_button {
     margin: 0;
-    min-height: 34px;
+    min-height: var(--us-control-height);
+}
+
+#user-settings-block .luker-us-row-control > button.menu_button:only-child {
+    min-width: min(100%, 7.5em);
+    max-width: 100%;
+    padding: 3px 5px;
+    white-space: normal;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
 }
 
 #user-settings-block .luker-us-slider-control {
@@ -614,9 +637,9 @@
     flex: 0 0 auto;
     width: 64px;
     min-width: 56px;
-    min-height: 32px;
+    min-height: var(--us-control-height);
     margin: 0;
-    padding: 4px 6px;
+    padding: 3px 6px;
     border-radius: var(--lt-radius-sm, 6px);
     font-variant-numeric: tabular-nums;
 }
@@ -642,11 +665,29 @@
 }
 
 #user-settings-block .luker-us-theme-controls {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 6px;
+    --us-theme-gap: 4px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--us-theme-gap);
+    width: min(56%, 380px);
     min-width: min(100%, 220px);
-    max-width: 300px;
+    max-width: 100%;
+}
+
+#user-settings-block .luker-us-theme-controls > .flex-container {
+    flex: 1 1 calc(max(185px, 10em) + var(--us-control-height) * 2 + var(--us-theme-gap) * 2);
+    width: auto;
+    min-width: 0;
+    gap: inherit;
+}
+
+#user-settings-block .luker-us-theme-controls .menu_button,
+#user-settings-block .luker-us-inline-actions .menu_button {
+    flex: none;
+    width: var(--us-control-height);
+    padding: 0;
 }
 
 #user-settings-block .luker-us-theme-controls select,
@@ -659,7 +700,8 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 6px;
+    flex: 0 0 auto;
+    gap: inherit;
 }
 
 #user-settings-block .luker-us-inline-actions {
@@ -676,12 +718,12 @@
 
 #user-settings-block #UI-presets-block > #theme-palette-row,
 #user-settings-block #UI-presets-block > #theme-appearance-drawer {
-    width: calc(100% - 24px);
-    margin: 4px 12px 10px;
+    width: calc(100% - 20px);
+    margin: 0 10px 6px;
 }
 
 #user-settings-block .luker-us-card > .inline-drawer {
-    padding: 4px 12px 8px;
+    padding: 2px 10px 4px;
 }
 
 #user-settings-block .luker-us-card > .inline-drawer + .inline-drawer {
@@ -689,8 +731,8 @@
 }
 
 #user-settings-block .inline-drawer-header.userSettingsInnerExpandable {
-    margin: 4px 0;
-    padding: 7px 10px !important;
+    margin: 3px 0;
+    padding: 5px 8px !important;
     border-radius: var(--lt-radius-sm, 8px);
 }
 
@@ -809,8 +851,8 @@
 
     #user-settings-block .luker-us-nav-tab {
         width: 100%;
-        min-height: 38px;
-        padding: 8px 10px;
+        min-height: 32px;
+        padding: 5px 8px;
         border-radius: var(--lt-radius-sm, 8px);
         border-color: transparent;
         border-left: 3px solid transparent;
@@ -837,7 +879,7 @@
         scrollbar-width: none;
         border-right: 0;
         border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
-        padding: 8px 12px;
+        padding: 6px 10px;
     }
 
     #user-settings-block .luker-us-nav-tab {
@@ -854,10 +896,10 @@
 }
 
 @container user-settings (max-width: 480px) {
-    #user-settings-block .luker-us-row--control {
+    #user-settings-block .luker-us-row--control:not(:has(> .luker-us-row-control > button:only-child)) {
         flex-direction: column;
         align-items: stretch;
-        gap: 8px;
+        gap: 5px;
     }
 
     #user-settings-block .luker-us-row-control,
@@ -868,6 +910,18 @@
         min-width: 0;
         max-width: 100%;
         justify-content: flex-start;
+    }
+
+    #user-settings-block .luker-us-theme-controls {
+        justify-content: flex-end;
+    }
+
+    /* A single action fits beside its description even in the narrow drawer. */
+    #user-settings-block .luker-us-row-control:has(> button:only-child) {
+        width: auto;
+        min-width: min(7.5em, 45%);
+        max-width: 45%;
+        justify-content: flex-end;
     }
 
     #user-settings-block .luker-us-row--with-action {
@@ -893,7 +947,7 @@
 
 @media screen and (max-width: 720px) {
     #user-settings-block .luker-us-header {
-        padding: 8px 10px;
+        padding: 6px 8px;
     }
 
     #user-settings-block #user-settings-block-content {
@@ -909,7 +963,7 @@
         scrollbar-width: none;
         border-right: 0;
         border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
-        padding: 8px 10px;
+        padding: 6px 8px;
     }
 
     #user-settings-block .luker-us-nav-tab {
@@ -925,7 +979,17 @@
     }
 
     #user-settings-block .luker-us-panels {
-        padding: 10px 10px 14px;
+        padding: 8px 8px 12px;
+    }
+}
+
+@media (pointer: coarse) {
+    #user-settings-block.openDrawer {
+        --us-control-height: max(34px, calc(var(--mainFontSize, 14px) * 1.15 + 8px));
+    }
+
+    #user-settings-block .luker-us-theme-controls {
+        --us-theme-gap: 6px;
     }
 }
 
