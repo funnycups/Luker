@@ -21,6 +21,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Updated Impersonate to submit replies through tool calls and open a draft picker modal with optional labels, fill, and fill-and-send actions when multiple candidates are returned.
 - Added a "Scroll to start of new messages" option under User Settings to align new replies and swipes to the start of the message instead of the bottom.
 - Bundled built-in frontend scripts and static assets with immutable content-hashed caching, inlined extension manifest discovery, and parallelized extension asset prefetching while preserving extension loading order and third-party extension compatibility.
+- Unified native popup styling with Workbench and migrated What's New, Update Center, onboarding, and Web Search confirmation modals onto the native popup.
 - Fixed redundant startup requests for World Info lists, user avatars, recent chats, and reasoning templates, as well as unintended Quick Reply and settings saves triggered during boot.
 - Fixed server crashes when a generation or upstream request is cancelled before the request is sent.
 
