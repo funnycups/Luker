@@ -11,6 +11,9 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import request from 'supertest';
 
+import { router as trashRouter } from '../../src/endpoints/trash.js';
+import { getPresetRepo, initStorage } from '../../src/storage/index.js';
+import { stageTrashEntry } from '../../src/trash/service.js';
 import {
     acquireReader,
     acquireWriter,
@@ -553,7 +556,9 @@ describe('gate coverage', () => {
         ['/api/backgrounds/all', false], ['/api/backgrounds/upload', true],
         ['/api/vector/delete', true], ['/api/vector/purge', true], ['/api/vector/purge-all', true],
         ['/api/secrets/write', true], ['/api/secrets/rotate', true], ['/api/secrets/read', false], ['/api/secrets/find', false],
-        ['/api/extensions/switch', true], ['/api/extensions/move', true], ['/api/extensions/delete', true],
+        ['/api/extensions/branches', true], ['/api/extensions/switch', true], ['/api/extensions/move', true], ['/api/extensions/delete', true],
+        ['/api/presets/restore', false], ['/api/presets/restore-default', true],
+        ['/api/settings/load-snapshot', false],
         ['/api/stats/recreate', true],
         ['/api/sd/comfy/save-workflow', true], ['/api/sd/comfy/rename-workflow', true],
         ['/api/assets/get', false], ['/api/assets/delete', true],
@@ -565,8 +570,20 @@ describe('gate coverage', () => {
         expect(matchGatedRoute(requestPath)).toEqual(expect.objectContaining({ dirty }));
     });
 
+    test('preset delete includes skills category and dead legacy routes are removed', () => {
+        expect(matchGatedRoute('/api/presets/delete')?.categories).toContain('skills');
+        for (const deadRoute of [
+            '/api/sysprompt/save', '/api/sysprompt/delete',
+            '/api/instruct/save', '/api/instruct/delete',
+            '/api/context/save', '/api/context/delete',
+            '/api/reasoning/save', '/api/reasoning/delete',
+        ]) {
+            expect(matchGatedRoute(deadRoute)).toBeNull();
+        }
+    });
+
     test.each([
-        '/api/extensions/branches', '/api/extensions/version', '/api/extensions/install', '/api/extensions/update',
+        '/api/extensions/version', '/api/extensions/install', '/api/extensions/update',
         '/api/vector/insert', '/api/vector/query', '/api/vector/query-by-vector', '/api/vector/query-multi', '/api/vector/list', '/api/vector/rerank',
         '/api/assets/download', '/api/content/importURL', '/api/content/importUUID', '/api/skills/import-from-url', '/api/skills/import-from-url/',
         '/api/stats/update', '/api/stats/get', '/api/images/list', '/api/images/folders', '/api/backgrounds/folders',
@@ -588,5 +605,49 @@ describe('gate coverage', () => {
         expect(extensions).toMatch(/await git\.clone\(url, clonePath, cloneOptions\)/);
         expect(read('endpoints/assets.js')).toMatch(/runGatedWrite\(syncOwner,\s*async \(\) => \{\s*fs\.copyFileSync\(tempPath, file_path\);/);
         expect(read('endpoints/skills.js')).toMatch(/runGatedWrite\(owner,\s*\(\) => repo\.install\(args\)\)/);
+    });
+
+    test('POST /api/trash/restore emits dirty notification exactly once', async () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-trash-dirty-'));
+        const dirs = {
+            root,
+            backups: path.join(root, 'backups'),
+            openAI_Settings: path.join(root, 'OpenAI Settings'),
+            novelAI_Settings: path.join(root, 'NovelAI Settings'),
+            koboldAI_Settings: path.join(root, 'KoboldAI Settings'),
+            textGen_Settings: path.join(root, 'TextGen Settings'),
+            instruct: path.join(root, 'instruct'),
+            context: path.join(root, 'context'),
+            sysprompt: path.join(root, 'sysprompt'),
+            reasoning: path.join(root, 'reasoning'),
+        };
+        for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true });
+        await initStorage({ mode: 'fs', directoriesByHandle: () => dirs });
+        const owner = { handle: 'alice', directories: dirs };
+        const staged = await stageTrashEntry(owner, {
+            kind: 'preset',
+            repoRecords: [{ kind: 'preset', apiId: 'openai', name: 'RestoreOnce', doc: { temperature: 0.7 } }],
+            summary: { apiId: 'openai', names: ['RestoreOnce'] },
+        });
+        const dirty = [];
+        setDirtyListener((info) => dirty.push(info));
+        try {
+            const app = express();
+            app.use(express.json());
+            app.use((req, _res, next) => {
+                req.user = { profile: { handle: 'alice' }, directories: dirs };
+                next();
+            });
+            app.use(syncWriteGateMiddleware());
+            app.use('/api/trash', trashRouter);
+            await request(app).post('/api/trash/restore').send({ tokenId: staged.tokenId }).expect(200);
+            await until(() => getGateState(root).readers === 0);
+            await tick();
+            expect(await getPresetRepo().exists('alice', 'openai', 'RestoreOnce')).toBe(true);
+            expect(dirty).toHaveLength(1);
+        } finally {
+            setDirtyListener(null);
+            fs.rmSync(root, { recursive: true, force: true });
+        }
     });
 });

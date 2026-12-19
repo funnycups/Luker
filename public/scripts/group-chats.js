@@ -2580,6 +2580,9 @@ export async function deleteGroupChat(groupId, chatId, { jumpToNewChat = true, m
  * @returns {Promise<string[]>} List of imported file names
  */
 export async function importGroupChat(formData, { refresh = true } = {}) {
+    if (selected_group && formData instanceof FormData && !formData.has('group_id') && !formData.has('groupId')) {
+        formData.append('group_id', selected_group);
+    }
     const fetchResult = await fetch('/api/chats/group/import', {
         method: 'POST',
         headers: getRequestHeaders({ omitContentType: true }),
@@ -2591,11 +2594,15 @@ export async function importGroupChat(formData, { refresh = true } = {}) {
         const data = await fetchResult.json();
         if (data.res) {
             const chatId = data.res;
-            const group = groups.find(x => x.id == selected_group);
+            const groupIndex = groups.findIndex(x => x.id == selected_group);
 
-            if (group) {
-                group.chats.push(chatId);
-                await editGroup(selected_group, true, true);
+            if (groupIndex !== -1) {
+                if (!data.group || typeof data.group !== 'object' || Array.isArray(data.group)) {
+                    console.error('Invalid response from /api/chats/group/import: missing group object', data);
+                    toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Group chat could not be saved`);
+                    throw new Error(`Invalid response from /api/chats/group/import: missing group object for chat "${chatId}"`);
+                }
+                groups[groupIndex] = { ...groups[groupIndex], ...data.group };
                 if (refresh) {
                     await displayPastChats();
                 }
@@ -2620,13 +2627,11 @@ export async function importGroupChat(formData, { refresh = true } = {}) {
  * @returns {Promise<void>} Promise that resolves when the group chat is saved
  */
 export async function saveGroupBookmarkChat(groupId, name, metadata, mesId, chatData = undefined) {
-    const group = groups.find(x => x.id === groupId);
+    const groupIndex = groups.findIndex(x => x.id === groupId);
 
-    if (!group) {
+    if (groupIndex === -1) {
         return;
     }
-
-    group.chats.push(name);
 
     /** @type {ChatHeader} */
     const chatHeader = {
@@ -2642,19 +2647,30 @@ export async function saveGroupBookmarkChat(groupId, name, metadata, mesId, chat
             ? chat.slice(0, Number(mesId) + 1)
             : chat;
 
-    await editGroup(groupId, true, false);
-
     const saveChatRequest = await compressRequest({
         method: 'POST',
         headers: getRequestHeaders(),
-        body: JSON.stringify({ id: name, chat: [chatHeader, ...trimmedChat] }),
+        body: JSON.stringify({
+            id: name,
+            chat: [chatHeader, ...trimmedChat],
+            register_group_id: groupId,
+        }),
     });
     const response = await fetch('/api/chats/group/save', saveChatRequest);
 
     if (!response.ok) {
         toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Group chat could not be saved`);
         console.error('Group chat could not be saved', response);
+        return;
     }
+
+    const result = await response.json();
+    if (!result?.group || typeof result.group !== 'object' || Array.isArray(result.group)) {
+        console.error('Invalid response from /api/chats/group/save: missing group object', result);
+        toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Group chat could not be saved`);
+        throw new Error(`Invalid response from /api/chats/group/save: missing group object for group "${groupId}"`);
+    }
+    groups[groupIndex] = { ...groups[groupIndex], ...result.group };
 }
 
 function onSendTextareaInput() {

@@ -54,7 +54,7 @@ function buildOwnerFromRequest(request) {
 router.post('/restore', async (request, response, next) => {
     try {
         const owner = buildOwnerFromRequest(request);
-        const result = await restoreTrashEntry(owner, request.body?.tokenId);
+        const result = await restoreTrashEntry(owner, request.body?.tokenId, { syncGate: false });
         return response.json(result);
     } catch (error) {
         return handleTrashRouteError(error, response, next, 'Trash restore failed');

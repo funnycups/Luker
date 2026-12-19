@@ -58,8 +58,6 @@ import {
     StorageReadOnlyError,
     UnsupportedPatchOpError,
 } from '../storage/errors.js';
-import { getStorageEngine } from '../storage/index.js';
-import { withWorldReferenceOperation } from '../storage/world-reference-coordination.js';
 import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
 import { tryParse } from '../util.js';
 
@@ -70,11 +68,6 @@ function ownerFromRequest(request) {
         handle: request.user.profile.handle,
         directories: request.user.directories,
     };
-}
-
-/** Retain operation identity before asynchronous source acquisition. */
-function characterWrite(handler) {
-    return (request, response, next) => withWorldReferenceOperation(getStorageEngine(), request.user.profile.handle, () => handler(request, response, next)).catch(next);
 }
 
 function getUploadPath(request) {
@@ -159,7 +152,7 @@ function requireSanitizedStateTarget(request, response, { requireNamespace = tru
     return { avatarUrl, namespace };
 }
 
-router.post('/create', getFileNameValidationFunction('file_name'), characterWrite(async function (request, response, next) {
+router.post('/create', getFileNameValidationFunction('file_name'), async function (request, response, next) {
     const uploadPath = getUploadPath(request);
     try {
         if (!request.body) return response.sendStatus(400);
@@ -186,9 +179,9 @@ router.post('/create', getFileNameValidationFunction('file_name'), characterWrit
     } finally {
         removeUploadedFile(uploadPath);
     }
-}));
+});
 
-router.post('/rename', validateAvatarUrlMiddleware, characterWrite(async function (request, response, next) {
+router.post('/rename', validateAvatarUrlMiddleware, async function (request, response, next) {
     if (!request.body?.avatar_url || !request.body?.new_name) {
         return response.sendStatus(400);
     }
@@ -216,9 +209,9 @@ router.post('/rename', validateAvatarUrlMiddleware, characterWrite(async functio
         console.error(err);
         return response.sendStatus(500);
     }
-}));
+});
 
-router.post('/rename-atomic', characterWrite(async function (request, response, next) {
+router.post('/rename-atomic', async function (request, response, next) {
     const body = request.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
         return response.status(400).send({ error: 'Request body must be a JSON object.' });
@@ -276,9 +269,9 @@ router.post('/rename-atomic', characterWrite(async function (request, response, 
         console.error(err);
         return response.status(500).send({ error: String(err?.message || err) });
     }
-}));
+});
 
-router.post('/patch', validateAvatarUrlMiddleware, characterWrite(async function (request, response, next) {
+router.post('/patch', validateAvatarUrlMiddleware, async function (request, response, next) {
     if (typeof request.body?.avatar_url !== 'string' || !request.body.avatar_url
         || request.body.avatar_url === '.' || request.body.avatar_url === '..') {
         return response.status(400).send('Error: invalid avatar.');
@@ -313,9 +306,9 @@ router.post('/patch', validateAvatarUrlMiddleware, characterWrite(async function
         console.error('An error occurred while patching character data.', error);
         return response.status(500).send({ error: String(error?.message || error) });
     }
-}));
+});
 
-router.post('/edit', validateAvatarUrlMiddleware, characterWrite(async function (request, response, next) {
+router.post('/edit', validateAvatarUrlMiddleware, async function (request, response, next) {
     const uploadPath = getUploadPath(request);
     try {
         if (!request.body) {
@@ -350,9 +343,9 @@ router.post('/edit', validateAvatarUrlMiddleware, characterWrite(async function 
     } finally {
         removeUploadedFile(uploadPath);
     }
-}));
+});
 
-router.post('/edit-avatar', validateAvatarUrlMiddleware, characterWrite(async function (request, response, next) {
+router.post('/edit-avatar', validateAvatarUrlMiddleware, async function (request, response, next) {
     const uploadPath = getUploadPath(request);
     try {
         if (!request.file) {
@@ -385,9 +378,9 @@ router.post('/edit-avatar', validateAvatarUrlMiddleware, characterWrite(async fu
     } finally {
         removeUploadedFile(uploadPath);
     }
-}));
+});
 
-router.post('/edit-attribute', validateAvatarUrlMiddleware, characterWrite(async function (request, response, next) {
+router.post('/edit-attribute', validateAvatarUrlMiddleware, async function (request, response, next) {
     if (!request.body) {
         console.warn('Error: no response body detected');
         return response.status(400).send('Error: no response body detected');
@@ -425,9 +418,9 @@ router.post('/edit-attribute', validateAvatarUrlMiddleware, characterWrite(async
         console.error('An error occurred, character edit invalidated.', err);
         return response.sendStatus(500);
     }
-}));
+});
 
-router.post('/merge-attributes', getFileNameValidationFunction('avatar'), characterWrite(async function (request, response, next) {
+router.post('/merge-attributes', getFileNameValidationFunction('avatar'), async function (request, response, next) {
     try {
         if (Array.isArray(request.body?.avatars)) {
             const result = await bulkMergeCharacterAttributes(ownerFromRequest(request), {
@@ -465,7 +458,7 @@ router.post('/merge-attributes', getFileNameValidationFunction('avatar'), charac
         }
         return response.status(500).send({ message: 'Unexpected error while saving character.', error: exception.toString() });
     }
-}));
+});
 
 router.post('/delete', validateAvatarUrlMiddleware, async function (request, response, next) {
     if (!request.body || !request.body.avatar_url) {
@@ -495,7 +488,7 @@ router.post('/delete', validateAvatarUrlMiddleware, async function (request, res
     }
 });
 
-router.post('/delete-batch', characterWrite(async function (request, response, next) {
+router.post('/delete-batch', async function (request, response, next) {
     const body = request.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
         return response.status(400).send({ error: 'Request body must be a JSON object.' });
@@ -562,7 +555,7 @@ router.post('/delete-batch', characterWrite(async function (request, response, n
         console.error(err);
         return response.sendStatus(500);
     }
-}));
+});
 
 router.post('/all', async function (request, response) {
     try {
@@ -891,7 +884,7 @@ router.post('/chats', validateAvatarUrlMiddleware, async function (request, resp
     }
 });
 
-router.post('/import', characterWrite(async function (request, response, next) {
+router.post('/import', async function (request, response, next) {
     const uploadPath = getUploadPath(request);
     try {
         if (!request.body || !request.file) return response.sendStatus(400);
@@ -921,9 +914,9 @@ router.post('/import', characterWrite(async function (request, response, next) {
     } finally {
         removeUploadedFile(uploadPath);
     }
-}));
+});
 
-router.post('/duplicate', validateAvatarUrlMiddleware, characterWrite(async function (request, response, next) {
+router.post('/duplicate', validateAvatarUrlMiddleware, async function (request, response, next) {
     try {
         if (!request.body?.avatar_url) {
             console.warn('avatar URL not found in request body');
@@ -955,9 +948,9 @@ router.post('/duplicate', validateAvatarUrlMiddleware, characterWrite(async func
         console.error(error);
         return response.send({ error: true });
     }
-}));
+});
 
-router.post('/batch-favorite', characterWrite(async function (request, response, next) {
+router.post('/batch-favorite', async function (request, response, next) {
     const body = request.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
         return response.status(400).send({ error: 'Request body must be a JSON object.' });
@@ -1007,9 +1000,9 @@ router.post('/batch-favorite', characterWrite(async function (request, response,
         console.error(err);
         return response.status(500).send({ error: String(err?.message || err) });
     }
-}));
+});
 
-router.post('/batch-duplicate', characterWrite(async function (request, response, next) {
+router.post('/batch-duplicate', async function (request, response, next) {
     const body = request.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
         return response.status(400).send({ error: 'Request body must be a JSON object.' });
@@ -1039,7 +1032,7 @@ router.post('/batch-duplicate', characterWrite(async function (request, response
         console.error(err);
         return response.status(500).send({ error: String(err?.message || err) });
     }
-}));
+});
 
 router.post('/export', validateAvatarUrlMiddleware, async function (request, response) {
     try {

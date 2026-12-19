@@ -1442,6 +1442,7 @@ export async function renameCharacterChats(
         previousDisplayName = '',
         renameChatFiles = false,
         activeChat = '',
+        syncCharacterPointer = false,
         syncGate = true,
     } = {},
 ) {
@@ -1565,6 +1566,10 @@ export async function renameCharacterChats(
             }
         }
 
+        if (syncCharacterPointer && renamedActiveChat) {
+            await writeCharacterChatPointer(owner, avatarUrl, renamedActiveChat);
+        }
+
         return {
             updatedCount,
             renamedFiles,
@@ -1668,17 +1673,37 @@ export async function importCharacterChats(
 }
 
 /**
- * Imports a group chat from JSONL text.
+ * Imports a group chat from JSONL text, optionally registering the imported
+ * chat ID into `groupId`'s `chats` array within the same write gate and
+ * rolling back the created chat if group registration fails.
  * @param {{ handle: string, directories?: object }} owner
- * @param {{ rawData: string, syncGate?: boolean }} options
- * @returns {Promise<{ chatName: string }>}
+ * @param {{ rawData: string, groupId?: string | null, syncGate?: boolean }} options
+ * @returns {Promise<{ chatName: string, group?: Record<string, any> }>}
  */
-export async function importGroupChat(owner, { rawData, syncGate = true } = {}) {
+export async function importGroupChat(owner, { rawData, groupId = null, syncGate = true } = {}) {
     const handle = resolveHandle(owner);
     const { header, body } = parseGroupJsonlImport(rawData);
 
+    let normalizedGroupId = null;
+    if (groupId !== null && groupId !== undefined && groupId !== '') {
+        if (typeof groupId !== 'string') {
+            throw new ChatValidationError('invalid_group_id', 400);
+        }
+        const trimmed = groupId.trim();
+        if (!trimmed || trimmed === '.' || trimmed === '..' || /[/\\\x00]/.test(trimmed)) {
+            throw new ChatValidationError('invalid_group_id', 400);
+        }
+        normalizedGroupId = trimmed;
+    }
+
     return withOptionalSyncGate(owner, syncGate, async () => {
         const repo = getChatRepo();
+        const groupRepo = normalizedGroupId ? getGroupRepo() : null;
+        const targetGroup = normalizedGroupId ? await groupRepo.get(handle, normalizedGroupId) : null;
+        if (normalizedGroupId && !targetGroup) {
+            throw new ChatValidationError('group_not_found', 404);
+        }
+
         const chatName = humanizedDateTime();
         const targetMeta = resolveChatTarget(owner, {
             isGroup: true,
@@ -1686,8 +1711,27 @@ export async function importGroupChat(owner, { rawData, syncGate = true } = {}) 
             parentGroupId: chatName,
         });
         await repo.save(handle, '', chatName, header, body, null, targetMeta.repoOptions);
+
+        let nextGroup = null;
+        if (normalizedGroupId && targetGroup) {
+            const existingChats = Array.isArray(targetGroup.chats) ? targetGroup.chats : [];
+            nextGroup = existingChats.includes(chatName)
+                ? targetGroup
+                : { ...cloneJsonRecord(targetGroup), chats: [...existingChats, chatName] };
+            try {
+                await groupRepo.save(handle, normalizedGroupId, nextGroup);
+            } catch (err) {
+                try {
+                    await repo.delete(handle, '', chatName, targetMeta.repoOptions);
+                } catch (rollbackErr) {
+                    console.error('[chats] failed to roll back imported group chat:', rollbackErr);
+                }
+                throw err;
+            }
+        }
+
         await afterChatWrite(owner, targetMeta, { skipBackup: true });
-        return { chatName };
+        return nextGroup ? { chatName, group: nextGroup } : { chatName };
     });
 }
 

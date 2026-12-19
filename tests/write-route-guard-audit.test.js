@@ -83,7 +83,6 @@ const READ_ONLY_POST_ROUTES = new Set([
     'POST /api/content/importURL',
     'POST /api/content/importUUID',
     'POST /api/data-maid/report',
-    'POST /api/extensions/branches',
     'POST /api/extensions/version',
     'POST /api/files/sanitize-filename',
     'POST /api/files/verify',

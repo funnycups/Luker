@@ -14,7 +14,7 @@ import {
     getUserTotalStorageBytes,
 } from '../admin-settings.js';
 import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
-import { flushSettingsBackups } from './settings.js';
+import { flushSettingsBackups } from '../settings/service.js';
 import { evictStatsForHandle, flushAllStats, replaceAllStatsFromStorage } from '../stats/service.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';

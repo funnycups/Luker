@@ -2918,9 +2918,32 @@ export async function initPresetManager() {
                 return;
             }
 
-            await presetManager.deletePreset();
-            await presetManager.savePreset(name, data.preset);
-            const option = presetManager.findPreset(name);
+            const headers = createIdempotencyHeaders(getRequestHeaders());
+            const response = await fetch('/api/presets/restore-default', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ apiId: presetManager.apiId, name }),
+            });
+
+            if (!response.ok) {
+                const errorToast = !presetManager.isAdvancedFormatting() ? t`Failed to restore default preset` : t`Failed to restore default template`;
+                toastr.error(errorToast);
+                return;
+            }
+
+            const restored = await response.json();
+            const hasValidPreset = restored?.preset && typeof restored.preset === 'object' && !Array.isArray(restored.preset);
+            if (typeof restored?.name !== 'string' || !restored.name.trim() || !hasValidPreset) {
+                console.error('Invalid response from /api/presets/restore-default', restored);
+                const errorToast = !presetManager.isAdvancedFormatting() ? t`Failed to restore default preset` : t`Failed to restore default template`;
+                toastr.error(errorToast);
+                return;
+            }
+            const restoredName = restored.name;
+            const restoredPreset = restored.preset;
+            invalidateResourceReadsByPrefix('/api/presets/');
+            presetManager.updateList(restoredName, restoredPreset, { select: false });
+            const option = presetManager.findPreset(restoredName);
             presetManager.selectPreset(option);
             const successToast = !presetManager.isAdvancedFormatting() ? t`Default preset restored` : t`Default template restored`;
             toastr.success(successToast);

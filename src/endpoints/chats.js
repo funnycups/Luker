@@ -54,7 +54,8 @@ import {
     splitChat,
     updateMetadata,
 } from '../chats/service.js';
-import { mergeCharacterAttributes } from '../characters/service.js';
+import { GroupNotFoundError, GroupValidationError } from '../groups/errors.js';
+import { saveGroupChatAndRegister } from '../groups/service.js';
 
 export const router = express.Router();
 
@@ -280,6 +281,9 @@ function handleChatWriteError(response, error, {
         if (notFoundMessage && error.code === 'chat_not_found') {
             return response.status(error.status).send({ error: notFoundMessage });
         }
+        return response.status(error.status).send({ error: error.code });
+    }
+    if (error instanceof GroupNotFoundError || error instanceof GroupValidationError) {
         return response.status(error.status).send({ error: error.code });
     }
     if (error instanceof InvalidArgumentError) {
@@ -834,15 +838,9 @@ router.post('/rename-character', validateAvatarUrlMiddleware, async function (re
                 : '',
             renameChatFiles: Boolean(request.body?.rename_chat_files),
             activeChat: typeof request.body?.active_chat === 'string' ? request.body.active_chat : '',
+            syncCharacterPointer: true,
             syncGate: false,
         });
-
-        if (result.renamedActiveChat) {
-            await mergeCharacterAttributes(owner, {
-                update: { avatar: avatarUrl, chat: result.renamedActiveChat },
-                syncGate: false,
-            });
-        }
 
         return response.send({ ok: true, ...result });
     } catch (error) {
@@ -928,12 +926,20 @@ router.post('/group/import', async function (request, response) {
         }
 
         const data = readUploadedTempFile(filedata);
-        const { chatName } = await importGroupChat(ownerFromRequest(request), {
+        const groupId = request.body?.group_id ?? request.body?.groupId ?? null;
+        const { chatName, group } = await importGroupChat(ownerFromRequest(request), {
             rawData: data,
+            groupId,
             syncGate: false,
         });
-        return response.send({ res: chatName });
+        return response.send(group ? { res: chatName, group } : { res: chatName });
     } catch (error) {
+        if (error instanceof ChatValidationError) {
+            return response.status(error.status).send({ error: error.code });
+        }
+        if (error instanceof StorageReadOnlyError) {
+            return response.status(503).send({ error: 'storage_read_only', message: error.message });
+        }
         console.error(error);
         return response.send({ error: true });
     }
@@ -1032,6 +1038,25 @@ router.post('/group/save', async function (request, response) {
         const chatData = request.body.chat;
         if (!Array.isArray(chatData)) {
             return response.status(400).send({ error: 'The request\'s body.chat is not an array.' });
+        }
+
+        const registerGroupId = request.body.register_group_id ?? request.body.registerGroupId;
+        if (registerGroupId !== undefined && registerGroupId !== null && registerGroupId !== '') {
+            const { integrity, group } = await saveGroupChatAndRegister(
+                ownerFromRequest(request),
+                {
+                    id: request.body.id,
+                    chatData,
+                    registerGroupId,
+                    force: Boolean(request.body.force),
+                    checkIntegrity: isChatIntegrityCheckEnabled(),
+                    allowHeaderless: true,
+                    syncGate: false,
+                },
+            );
+
+            acknowledgeGenerationFromValueOrPersistTarget(request, chatData, buildGroupPersistTargetHint(request));
+            return response.send({ ok: true, integrity, group });
         }
 
         const { integrity } = await saveChat(

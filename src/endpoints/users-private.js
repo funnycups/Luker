@@ -16,8 +16,8 @@ import yauzl from 'yauzl';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 
 import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion, getUserDirectories, getUserBackupTargets, normalizeUserBackupSelection } from '../users.js';
-import { SETTINGS_FILE, PUBLIC_DIRECTORIES, UPLOADS_DIRECTORY } from '../constants.js';
-import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
+import { PUBLIC_DIRECTORIES, UPLOADS_DIRECTORY } from '../constants.js';
+import { checkForNewContent } from './content-manager.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
 import { buildLanUrlCandidateDetails, color, Cache, getConfigValue, ensureDirectory, hasGitMetadataSegment, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
@@ -35,7 +35,7 @@ import { describeFetchFailure } from '../sync/backends/lan/client.js';
 import { listForUser, mergeReadIds } from '../announcements.js';
 import { evaluateWhatsNew, getRuntimeIdentity, shouldApplyAck } from '../whats-new.js';
 import { getStorageEngine } from '../storage/index.js';
-import { RestoreDumpInvalidError } from '../storage/errors.js';
+import { RestoreDumpInvalidError, StorageReadOnlyError } from '../storage/errors.js';
 import { ENGINE_META_ENTRY, ENGINE_DUMP_ENTRY } from '../storage/engine-backup-entries.js';
 import { crossModeRestore, resolveExportedEngineCategories } from '../storage/migration/cross-mode-restore.js';
 import {
@@ -45,6 +45,7 @@ import {
     hasAnyEngineCategory,
 } from '../storage/migration/selection-mapping.js';
 import { evictStatsForHandle, replaceStatsFromStorage } from '../stats/service.js';
+import { resetSettings } from '../settings/service.js';
 import {
     CrossModeScratchCredsRequiredError,
     CrossModeScratchConnectionError,
@@ -2291,13 +2292,16 @@ router.post('/reset-settings', async (request, response) => {
             return response.status(403).json({ error: 'Incorrect password' });
         }
 
-        const pathToFile = path.join(request.user.directories.root, SETTINGS_FILE);
-        await fsPromises.rm(pathToFile, { force: true });
-        await checkForNewContent([request.user.directories], [CONTENT_TYPES.SETTINGS]);
-        invalidateLegacyThemeMigration(request.user.profile.handle);
+        await resetSettings({
+            handle: request.user.profile.handle,
+            directories: request.user.directories,
+        }, { syncGate: false });
 
         return response.sendStatus(204);
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return response.status(503).json({ error: 'storage_read_only', message: error.message });
+        }
         console.error('Reset settings failed', error);
         return response.sendStatus(500);
     }

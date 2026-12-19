@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import mime from 'mime-types';
-import { getSettingsBackupFilePrefix } from '../endpoints/settings.js';
+import { getSettingsBackupFilePrefix } from '../settings/service.js';
 import { CHAT_BACKUPS_PREFIX } from '../chats/backups.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { parseChatBackupFileName, parseSettingsBackupFileName } from '../backup-prune.js';

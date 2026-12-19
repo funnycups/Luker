@@ -85,6 +85,22 @@ export class PresetRepo {
             tx.putPresetState(this._key(handle, apiId, name), namespace, doc));
     }
 
+    async patchState(handle, apiId, name, namespace, patchOps) {
+        assertWritable();
+        return this._engine.withTransaction(handle, async (tx) => {
+            const key = this._key(handle, apiId, name);
+            const existing = await tx.getPresetState(key, namespace);
+            const seed = existing ?? {};
+            const next = applyJsonPatch(seed, patchOps);
+            await tx.putPresetState(key, namespace, next);
+            return {
+                state: next,
+                created: existing == null,
+                applied: patchOps.length,
+            };
+        });
+    }
+
     async deleteState(handle, apiId, name, namespace) {
         assertWritable();
         return this._engine.withTransaction(handle, (tx) =>
