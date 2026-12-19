@@ -15,6 +15,10 @@ import {
 } from '../admin-settings.js';
 import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
 import { flushSettingsBackups } from './settings.js';
+import { evictStatsForHandle } from '../stats/service.js';
+import { invalidateRecentChatIndex } from '../chats/recent-index.js';
+import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
+import { withWriterLock } from '../sync/in-progress-gate.js';
 import {
     KEY_PREFIX,
     toKey,
@@ -1153,6 +1157,7 @@ router.post('/create', requireAdminMiddleware, async (request, response) => {
         await ensurePublicDirectoriesExist();
         const directories = getUserDirectories(newUser.handle);
         await checkForNewContent([directories], [CONTENT_TYPES.SETTINGS]);
+        evictStatsForHandle(newUser.handle);
         return response.json({ handle: newUser.handle });
     } catch (error) {
         console.error('User create failed:', error);
@@ -1185,31 +1190,41 @@ router.post('/delete', requireAdminMiddleware, async (request, response) => {
             return response.status(404).json({ error: 'User not found' });
         }
 
-        // Order: disable the user in keyv first (locks out every auth path
-        // immediately even if a later step throws, while keeping the keyv
-        // record present so an admin can re-POST /delete after a transient
-        // failure without hitting the 404 existence check), then sweep engine
-        // rows, then run the optional fs.rm dir wipe, and finally remove the
-        // keyv record. engine.deleteUser runs BEFORE fs.rm so sqlite can
-        // close+evict its cached Database handle without racing the directory rm.
-        if (user.enabled) {
-            user.enabled = false;
-            await storage.setItem(userKey, user);
-        }
+        const targetHandle = request.body.handle;
+        const directories = getUserDirectories(targetHandle);
+        const performDelete = async () => {
+            // Order: disable the user in keyv first (locks out every auth path
+            // immediately even if a later step throws, while keeping the keyv
+            // record present so an admin can re-POST /delete after a transient
+            // failure without hitting the 404 existence check), evict cached
+            // stats, sweep engine rows, run the optional fs.rm dir wipe, drop
+            // derived caches, and finally remove the keyv record.
+            // engine.deleteUser runs BEFORE fs.rm so sqlite can close+evict its
+            // cached Database handle without racing the directory rm.
+            if (user.enabled) {
+                user.enabled = false;
+                await storage.setItem(userKey, user);
+            }
 
-        await getStorageEngine().deleteUser(request.body.handle);
+            evictStatsForHandle(targetHandle);
+            await getStorageEngine().deleteUser(targetHandle);
 
-        if (request.body.purge) {
-            const directories = getUserDirectories(request.body.handle);
-            console.info('Deleting data directories for', request.body.handle);
-            await fsPromises.rm(directories.root, { recursive: true, force: true });
-        }
+            if (request.body.purge) {
+                console.info('Deleting data directories for', targetHandle);
+                await fsPromises.rm(directories.root, { recursive: true, force: true });
+            }
 
-        const trashTarget = globalThis.DATA_ROOT || getUserDirectories(request.body.handle);
-        await purgeUserTrash(trashTarget, request.body.handle);
-        clearIdempotencyStoreForHandle(request.body.handle);
+            await invalidateRecentChatIndex({ handle: targetHandle, directories });
+            invalidateLegacyThemeMigration(targetHandle);
 
-        await storage.removeItem(userKey);
+            const trashTarget = globalThis.DATA_ROOT || directories;
+            await purgeUserTrash(trashTarget, targetHandle);
+            clearIdempotencyStoreForHandle(targetHandle);
+
+            await storage.removeItem(userKey);
+        };
+
+        await withWriterLock(directories.root, performDelete);
 
         return response.sendStatus(204);
     } catch (error) {

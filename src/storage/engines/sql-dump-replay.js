@@ -1,5 +1,7 @@
 import { StringDecoder } from 'node:string_decoder';
 import { RestoreDumpInvalidError } from '../errors.js';
+import { normalizeEngineCategories } from '../migration/selection-mapping.js';
+import { isTableSelected } from './user-tables.js';
 
 function parseDumpRecord(line) {
     let record;
@@ -77,20 +79,37 @@ function isScalarParam(value) {
  * breaks a constraint, such as two rows of different accounts sharing a key.
  * `dialect.isInvalidRow` tells those errors apart from the others.
  * @param {AsyncIterable<Buffer|string>} stream
- * @param {{tables: readonly {name: string, cols: string[]}[], placeholder: (index: number) => string, isInvalidRow: (err: unknown) => boolean}} dialect
+ * @param {{tables: readonly {name: string, cols: string[], pkCols?: readonly string[]}[], placeholder: (index: number) => string, isInvalidRow: (err: unknown) => boolean, buildUpsertSql?: (table: {name: string, cols: string[], pkCols?: readonly string[]}) => string}} dialect
  * @param {string} handle
  * @param {(sql: string, params: unknown[]) => Promise<unknown>} execute
+ * @param {{categories?: Record<string, unknown>|null, mode?: 'overwrite'|'merge'}} [options]
  */
-export async function replaySqlDump(stream, dialect, handle, execute) {
+export async function replaySqlDump(stream, dialect, handle, execute, { categories = null, mode = 'overwrite' } = {}) {
+    if (mode !== 'overwrite' && mode !== 'merge') {
+        throw new Error(`replaySqlDump: unsupported restore mode "${mode}"`);
+    }
+    if (mode === 'merge' && typeof dialect.buildUpsertSql !== 'function') {
+        throw new Error('replaySqlDump: merge mode requires dialect.buildUpsertSql');
+    }
+    const normalizedCategories = categories == null ? null : normalizeEngineCategories(categories);
     const statements = new Map();
     for (const table of dialect.tables) {
         if (table.cols[0] !== 'handle') {
             throw new Error(`dump table ${table.name} must start with the handle column`);
         }
         const sql = dumpInsertSql(table, dialect.placeholder);
-        statements.set(sql, { sql, columnCount: table.cols.length });
+        const upsertSql = mode === 'merge' ? dialect.buildUpsertSql(table) : null;
+        statements.set(sql, {
+            tableName: table.name,
+            sql,
+            upsertSql,
+            columnCount: table.cols.length,
+            bucketIndex: table.name === 'named_docs' ? table.cols.indexOf('bucket') : -1,
+        });
     }
     for await (const record of readDumpRecords(stream)) {
+        // Validate every line before category filtering so malformed or
+        // injected records on unselected tables still reject the entire dump.
         const statement = statements.get(record.sql);
         if (!statement) {
             throw new RestoreDumpInvalidError('record is not an INSERT written by the engine dump');
@@ -101,8 +120,23 @@ export async function replaySqlDump(stream, dialect, handle, execute) {
         if (!record.params.every(isScalarParam)) {
             throw new RestoreDumpInvalidError('record params must be strings, numbers, booleans or null');
         }
+        if (statement.tableName === 'named_docs') {
+            const bucket = record.params[statement.bucketIndex];
+            if (typeof bucket !== 'string') {
+                throw new RestoreDumpInvalidError('named_docs bucket param must be a string');
+            }
+            if (normalizedCategories) {
+                const selected = bucket === 'globalStates'
+                    ? normalizedCategories.globalStates
+                    : normalizedCategories.namedDocs;
+                if (!selected) continue;
+            }
+        } else if (normalizedCategories && !isTableSelected(statement.tableName, normalizedCategories)) {
+            continue;
+        }
+        const targetSql = mode === 'merge' ? statement.upsertSql : statement.sql;
         try {
-            await execute(statement.sql, [handle, ...record.params.slice(1)]);
+            await execute(targetSql, [handle, ...record.params.slice(1)]);
         } catch (err) {
             if (dialect.isInvalidRow(err)) throw new RestoreDumpInvalidError(err.message);
             throw err;

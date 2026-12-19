@@ -22,16 +22,25 @@ const DEFAULT_RETRIES = { transient: 3 };
 // (JSON_EXTRACT of doc.header.chat_metadata.integrity) — the engine derives
 // it on INSERT/UPDATE and rejects explicit writes.
 const DUMP_TABLES = Object.freeze([
-    { name: 'settings', cols: ['handle', 'doc', 'updated_at'] },
-    { name: 'stats', cols: ['handle', 'doc', 'updated_at'] },
-    { name: 'groups_table', cols: ['handle', 'id', 'doc', 'updated_at', 'created_at'] },
-    { name: 'named_docs', cols: ['handle', 'bucket', 'name', 'doc', 'updated_at'] },
-    { name: 'worlds', cols: ['handle', 'name', 'doc', 'updated_at'] },
-    { name: 'presets', cols: ['handle', 'dir_key', 'name', 'doc', 'updated_at'] },
-    { name: 'preset_states', cols: ['handle', 'dir_key', 'name', 'namespace', 'doc'] },
-    { name: 'chats', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'doc', 'updated_at', 'created_at'] },
-    { name: 'chat_states', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'namespace', 'doc'] },
+    { name: 'settings', cols: ['handle', 'doc', 'updated_at'], pkCols: ['handle'] },
+    { name: 'stats', cols: ['handle', 'doc', 'updated_at'], pkCols: ['handle'] },
+    { name: 'groups_table', cols: ['handle', 'id', 'doc', 'updated_at', 'created_at'], pkCols: ['handle', 'id'] },
+    { name: 'named_docs', cols: ['handle', 'bucket', 'name', 'doc', 'updated_at'], pkCols: ['handle', 'bucket', 'name'] },
+    { name: 'worlds', cols: ['handle', 'name', 'doc', 'updated_at'], pkCols: ['handle', 'name'] },
+    { name: 'presets', cols: ['handle', 'dir_key', 'name', 'doc', 'updated_at'], pkCols: ['handle', 'dir_key', 'name'] },
+    { name: 'preset_states', cols: ['handle', 'dir_key', 'name', 'namespace', 'doc'], pkCols: ['handle', 'dir_key', 'name', 'namespace'] },
+    { name: 'chats', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'doc', 'updated_at', 'created_at'], pkCols: ['handle', 'char_dir', 'name', 'is_group', 'group_id'] },
+    { name: 'chat_states', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'namespace', 'doc'], pkCols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'namespace'] },
 ]);
+
+function buildMysqlUpsertSql(table) {
+    const pkSet = new Set(table.pkCols);
+    const updates = table.cols.filter((c) => !pkSet.has(c)).map((c) => `${c} = new.${c}`);
+    if (table.name === 'worlds') {
+        updates.push('revision = NULL');
+    }
+    return `${dumpInsertSql(table, () => '?')} AS new ON DUPLICATE KEY UPDATE ${updates.join(', ')}`;
+}
 
 // Constraint violations, then values strict mode refuses for their column type.
 const DUMP_INVALID_ROW_ERRORS = new Set([
@@ -41,13 +50,17 @@ const DUMP_INVALID_ROW_ERRORS = new Set([
     'ER_WARN_DATA_OUT_OF_RANGE', 'ER_DATA_TOO_LONG', 'WARN_DATA_TRUNCATED',
 ]);
 
-const DUMP_DIALECT = Object.freeze({
+export const MYSQL_DUMP_DIALECT = Object.freeze({
     tables: DUMP_TABLES,
     placeholder: () => '?',
     isInvalidRow: (err) => DUMP_INVALID_ROW_ERRORS.has(err?.code),
+    buildUpsertSql: buildMysqlUpsertSql,
 });
 
-import { deleteUserRows } from './user-tables.js';
+const DUMP_DIALECT = MYSQL_DUMP_DIALECT;
+
+import { deleteUserRows, isTableSelected, namedDocBucketCondition } from './user-tables.js';
+import { normalizeEngineCategories } from '../migration/selection-mapping.js';
 
 // mysql2 parses JSON columns into JS objects by default; Postgres returns
 // JSONB as JS objects too. Normalize to JSON.stringify so `restoreUser` re-
@@ -288,8 +301,9 @@ export class MysqlEngine {
      * @param {string} handle
      * @returns {Promise<import('node:stream').Readable>}
      */
-    async dumpUser(handle) {
+    async dumpUser(handle, { categories = null } = {}) {
         await this._ensureSchema();
+        const normalizedCategories = categories == null ? null : normalizeEngineCategories(categories);
         const self = this;
 
         async function* generate() {
@@ -302,12 +316,16 @@ export class MysqlEngine {
             conn.on('error', onConnectionError);
             try {
                 for (const t of DUMP_TABLES) {
+                    if (normalizedCategories && !isTableSelected(t.name, normalizedCategories)) {
+                        continue;
+                    }
                     const colsCsv = t.cols.join(', ');
                     const sqlText = dumpInsertSql(t, DUMP_DIALECT.placeholder);
-                    const [rows] = await conn.query(
-                        `SELECT ${colsCsv} FROM ${t.name} WHERE handle = ?`,
-                        [handle],
-                    );
+                    const cond = t.name === 'named_docs' ? namedDocBucketCondition(normalizedCategories) : null;
+                    const selectSql = cond
+                        ? `SELECT ${colsCsv} FROM ${t.name} WHERE handle = ? AND ${cond}`
+                        : `SELECT ${colsCsv} FROM ${t.name} WHERE handle = ?`;
+                    const [rows] = await conn.query(selectSql, [handle]);
                     for (const row of rows) {
                         const params = t.cols.map((c) => normalizeDumpValue(row[c]));
                         yield JSON.stringify({ sql: sqlText, params }) + '\n';
@@ -335,7 +353,10 @@ export class MysqlEngine {
      * @param {string} handle
      * @param {import('node:stream').Readable} stream
      */
-    async restoreUser(handle, stream) {
+    async restoreUser(handle, stream, { categories = null, mode = 'overwrite' } = {}) {
+        if (mode !== 'overwrite' && mode !== 'merge') {
+            throw new Error(`Unsupported MySQL restore mode: "${mode}"`);
+        }
         await this._ensureSchema();
         try {
             const conn = await withRetry(
@@ -358,18 +379,20 @@ export class MysqlEngine {
                 // coercion, whatever the server's own sql_mode. The
                 // connection goes back to the pool with its mode unchanged,
                 // or is destroyed when that cannot be done.
-                const [[{ mode }]] = await conn.query('SELECT @@SESSION.sql_mode AS mode');
-                const strictMode = mode.split(',').includes('STRICT_ALL_TABLES') ? mode : [mode, 'STRICT_ALL_TABLES'].filter(Boolean).join(',');
+                const [[{ mode: sqlMode }]] = await conn.query('SELECT @@SESSION.sql_mode AS mode');
+                const strictMode = sqlMode.split(',').includes('STRICT_ALL_TABLES') ? sqlMode : [sqlMode, 'STRICT_ALL_TABLES'].filter(Boolean).join(',');
                 await conn.query('SET SESSION sql_mode = ?', [strictMode]);
                 try {
                     await conn.beginTransaction();
                     began = true;
                     await completeTransaction(async () => {
-                        await deleteUserRows(conn, handle, '?');
+                        if (mode === 'overwrite') {
+                            await deleteUserRows(conn, handle, '?', categories);
+                        }
                         // `execute` binds params server-side; `query` would splice
                         // the uploaded values into the SQL text with client-side
                         // escaping that does not follow the server's sql_mode.
-                        await replaySqlDump(stream, DUMP_DIALECT, handle, (sql, params) => conn.execute(sql, params));
+                        await replaySqlDump(stream, DUMP_DIALECT, handle, (sql, params) => conn.execute(sql, params), { categories, mode });
                     }, () => conn.commit(), () => conn.rollback());
                 } catch (err) {
                     failure = err;
@@ -377,7 +400,7 @@ export class MysqlEngine {
                 } finally {
                     if (!connectionErrored && !(failure && (!began || failure instanceof TransactionOutcomeUnknownError))) {
                         try {
-                            await conn.query('SET SESSION sql_mode = ?', [mode]);
+                            await conn.query('SET SESSION sql_mode = ?', [sqlMode]);
                             modeRestored = true;
                         } catch (sqlModeErr) {
                             logEngineError(this.kind, 'restore-user-sql-mode', handle, sqlModeErr);

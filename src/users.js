@@ -24,7 +24,11 @@ import { filterValidIpPatterns, getIpFromRequest } from './express-common.js';
 import { extensionsEnabledFeatureGuard } from './endpoints/extensions.js';
 import { getStorageEngine } from './storage/index.js';
 import { ENGINE_META_ENTRY, ENGINE_DUMP_ENTRY } from './storage/engine-backup-entries.js';
-import { classifyBackupDirEntry } from './storage/migration/selection-mapping.js';
+import {
+    classifyBackupDirEntry,
+    selectionToEngineCategories,
+    hasAnyEngineCategory,
+} from './storage/migration/selection-mapping.js';
 import { getInitialSeenVersionFields } from './whats-new.js';
 import { appendExtensionDirectoryToArchive } from './git/safe-git-archive.js';
 import { isStagingEntryName } from './sync/staging.js';
@@ -1634,28 +1638,29 @@ export async function createBackupArchive(handle, response, selectionInput = und
 
     archive.append(JSON.stringify(manifest, null, 2), { name: 'manifest.json' });
 
-    // When the storage engine is anything other
-    // than `fs`, the on-disk file tree is NOT the full backup — repo data
-    // lives in a database the user can't ship as files. Capture it as an
-    // opaque dump alongside a meta descriptor so the restore side can
-    // validate engine kind before consuming. fs mode early-returns null from
-    // dumpUser and we skip both entries entirely, leaving the legacy ZIP
-    // shape unchanged.
+    // When the storage engine is anything other than `fs`, repo data lives in
+    // a database rather than on disk. Skip the engine dump entirely for pure
+    // filesystem selections; otherwise capture only the selected categories
+    // and record them in `_engine_meta.json` so restores intersect accurately.
     const engine = getStorageEngine();
     if (engine.kind !== 'fs') {
-        const dumpStream = await engine.dumpUser(handle);
-        if (dumpStream != null) {
-            const engineMeta = {
-                engineKind: engine.kind,
-                schemaVersion: 1,
-                createdAt: new Date().toISOString(),
-                handle,
-            };
-            // _engine_meta.json MUST be appended before _engine_dump.bin so
-            // restoreUserBackupArchive's analyze pass observes the meta entry
-            // first when walking the central directory in order.
-            archive.append(JSON.stringify(engineMeta, null, 2), { name: ENGINE_META_ENTRY });
-            archive.append(dumpStream, { name: ENGINE_DUMP_ENTRY });
+        const engineCategories = selectionToEngineCategories(selection);
+        if (hasAnyEngineCategory(engineCategories)) {
+            const dumpStream = await engine.dumpUser(handle, { categories: engineCategories });
+            if (dumpStream != null) {
+                const engineMeta = {
+                    engineKind: engine.kind,
+                    schemaVersion: 1,
+                    createdAt: new Date().toISOString(),
+                    handle,
+                    categories: engineCategories,
+                };
+                // _engine_meta.json MUST be appended before _engine_dump.bin so
+                // restoreUserBackupArchive's analyze pass observes the meta entry
+                // first when walking the central directory in order.
+                archive.append(JSON.stringify(engineMeta, null, 2), { name: ENGINE_META_ENTRY });
+                archive.append(dumpStream, { name: ENGINE_DUMP_ENTRY });
+            }
         }
     }
 

@@ -139,6 +139,12 @@ export class MigrationRunner {
                 }
             }
         }
+        const hasGlobalStates = Boolean(
+            categories
+            && Object.prototype.hasOwnProperty.call(categories, 'globalStates')
+            && categories.globalStates !== undefined,
+        );
+        this._includeGlobalStates = hasGlobalStates ? !!categories.globalStates : this._categories.settings;
     }
 
     /**
@@ -320,8 +326,8 @@ export class MigrationRunner {
     // --------------------------------------------------------------------
 
     async _copyAll(srcHandle, dstHandle, stats, onProgress) {
-        // Settings + globalStates (per-namespace global state documents travel
-        // with settings in backups and restores).
+        // Settings + globalStates (per-namespace global state documents default
+        // to following `settings`, or honor an explicit `globalStates` override).
         if (this._categories.settings) {
             const settings = await this._src.settings.get(srcHandle);
             if (settings != null) {
@@ -334,6 +340,8 @@ export class MigrationRunner {
                 }
                 stats.settings = 1;
             }
+        }
+        if (this._includeGlobalStates) {
             const globalStateList = await this._src.namedDoc.list(srcHandle, 'globalStates');
             for (const item of globalStateList) {
                 const name = item.key.name;
@@ -348,6 +356,8 @@ export class MigrationRunner {
                 }
                 stats.named_docs++;
             }
+        }
+        if (this._categories.settings || this._includeGlobalStates) {
             onProgress({ stage: 'settings-copied', handle: srcHandle, counts: snapshotCounts(stats) });
         }
 

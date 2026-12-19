@@ -847,4 +847,65 @@ describe('MigrationRunner: destHandle', () => {
             fs.rmSync(dstRoot, { recursive: true, force: true });
         }
     });
+
+    test('supports independent globalStates flag without breaking 7-key callers', async () => {
+        const allFalse = {
+            settings: false, presets: false, namedDocs: false,
+            worlds: false, chats: false, groups: false, stats: false,
+        };
+        const makeCaseRepos = () => {
+            const root = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-gs-split-'));
+            const srcHarness = makeMultiHandleFsEngine({ root: path.join(root, 'src') });
+            const dstHarness = makeMultiHandleFsEngine({ root: path.join(root, 'dst') });
+            srcHarness.dirsForHandle('u');
+            dstHarness.dirsForHandle('u');
+            return {
+                root,
+                srcRepos: buildReposForTest(srcHarness.engine),
+                dstRepos: buildReposForTest(dstHarness.engine),
+                backupRoot: path.join(root, '_backups'),
+                srcRoot: path.join(root, 'src', 'u'),
+            };
+        };
+
+        // Case 1: settings=true, globalStates=false copies settings only.
+        const c1 = makeCaseRepos();
+        try {
+            await c1.srcRepos.settings.save('u', { marker: 'src-settings' });
+            await c1.srcRepos.namedDoc.save('u', 'globalStates', 'gs1', { marker: 'src-gs' });
+            await c1.dstRepos.namedDoc.save('u', 'globalStates', 'gs1', { marker: 'dst-gs' });
+            const runner = new MigrationRunner({
+                sourceRepos: c1.srcRepos,
+                destRepos: c1.dstRepos,
+                snapshotPaths: { backupRoot: c1.backupRoot, getUserRoot: () => c1.srcRoot },
+                categories: { ...allFalse, settings: true, globalStates: false },
+                skipInternalSnapshot: true,
+            });
+            await runner.migrateUser('u');
+            expect(await c1.dstRepos.settings.get('u')).toEqual({ marker: 'src-settings' });
+            expect(await c1.dstRepos.namedDoc.get('u', 'globalStates', 'gs1')).toEqual({ marker: 'dst-gs' });
+        } finally {
+            fs.rmSync(c1.root, { recursive: true, force: true });
+        }
+
+        // Case 2: settings=false, globalStates=true copies globalStates only.
+        const c2 = makeCaseRepos();
+        try {
+            await c2.srcRepos.settings.save('u', { marker: 'src-settings' });
+            await c2.dstRepos.settings.save('u', { marker: 'dst-settings' });
+            await c2.srcRepos.namedDoc.save('u', 'globalStates', 'gs1', { marker: 'src-gs' });
+            const runner = new MigrationRunner({
+                sourceRepos: c2.srcRepos,
+                destRepos: c2.dstRepos,
+                snapshotPaths: { backupRoot: c2.backupRoot, getUserRoot: () => c2.srcRoot },
+                categories: { ...allFalse, settings: false, globalStates: true },
+                skipInternalSnapshot: true,
+            });
+            await runner.migrateUser('u');
+            expect(await c2.dstRepos.settings.get('u')).toEqual({ marker: 'dst-settings' });
+            expect(await c2.dstRepos.namedDoc.get('u', 'globalStates', 'gs1')).toEqual({ marker: 'src-gs' });
+        } finally {
+            fs.rmSync(c2.root, { recursive: true, force: true });
+        }
+    });
 });

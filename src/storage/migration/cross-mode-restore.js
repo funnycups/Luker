@@ -43,7 +43,15 @@ import { MigrationRunner } from './runner.js';
 import { snapshotUser, restoreFromSnapshot, removeSnapshot } from './backup.js';
 import { acquireMigrationLock, releaseMigrationLock, makeHolderId, startHeartbeat, stopHeartbeat } from './lock.js';
 import { materializeTransientSource } from './transient-source.js';
-import { selectionToRunnerCategories, FS_TREE_CATEGORIES, classifyBackupDirEntry } from './selection-mapping.js';
+import {
+    ENGINE_CATEGORY_KEYS,
+    FS_TREE_CATEGORIES,
+    classifyBackupDirEntry,
+    selectionToEngineCategories,
+    normalizeEngineCategories,
+    intersectEngineCategories,
+    hasAnyEngineCategory,
+} from './selection-mapping.js';
 import { RestoreDumpInvalidError } from '../errors.js';
 import {
     CrossModeScratchCredsRequiredError,
@@ -67,8 +75,25 @@ const CONVERT_STAGES = [
  */
 
 /**
+ * Resolve the 8-key engine category map exported by an archive.
+ * Legacy metadata omitting `categories` is treated as exporting all 8 categories;
+ * a non-object `categories` field throws `RestoreDumpInvalidError`.
+ *
+ * @param {{ categories?: unknown }|null|undefined} engineMeta
+ */
+export function resolveExportedEngineCategories(engineMeta) {
+    if (!engineMeta || engineMeta.categories === undefined || engineMeta.categories === null) {
+        return Object.fromEntries(ENGINE_CATEGORY_KEYS.map((key) => [key, true]));
+    }
+    if (typeof engineMeta.categories !== 'object' || Array.isArray(engineMeta.categories)) {
+        throw new RestoreDumpInvalidError(`Invalid ${ENGINE_META_ENTRY} categories: expected an object`);
+    }
+    return normalizeEngineCategories(engineMeta.categories);
+}
+
+/**
  * @param {string} zipPath
- * @param {{ engineKind: string, handle?: string }} engineMeta
+ * @param {{ engineKind: string, handle?: string, categories?: Record<string, unknown> }} engineMeta
  * @param {object} dirs        Live user's `directories` object (must have `.root`).
  * @param {object} selection   10-key backup-category selection.
  * @param {'merge'|'overwrite'} mode
@@ -82,16 +107,21 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
     if (!currentEngine?.kind) throw new Error('crossModeRestore: currentEngine is required');
     if (!dataRoot) throw new Error('crossModeRestore: dataRoot is required');
 
+    const requestedCategories = selectionToEngineCategories(selection);
+    const exportedCategories = resolveExportedEngineCategories(engineMeta);
+    const effectiveCategories = intersectEngineCategories(requestedCategories, exportedCategories);
+    const shouldMigrateEngine = hasAnyEngineCategory(effectiveCategories);
+
     const handle = path.basename(dirs.root);
     const backupRoot = path.join(dataRoot, '_storage-migrations');
     fs.mkdirSync(backupRoot, { recursive: true });
 
-    // Gate: if backup is from mysql/pg, the operator must supply a scratch DB
-    // connection string. This is a 400, not a 500 — the UI prompts and retries.
-    if (engineMeta.engineKind === 'mysql' && !scratchCreds?.mysqlUrl) {
+    // Gate: if backup is from mysql/pg and engine data will be migrated, the
+    // operator must supply a scratch DB connection string (400, not 500).
+    if (shouldMigrateEngine && engineMeta.engineKind === 'mysql' && !scratchCreds?.mysqlUrl) {
         throw new CrossModeScratchCredsRequiredError('mysql');
     }
-    if (engineMeta.engineKind === 'postgres' && !scratchCreds?.postgresUrl) {
+    if (shouldMigrateEngine && engineMeta.engineKind === 'postgres' && !scratchCreds?.postgresUrl) {
         throw new CrossModeScratchCredsRequiredError('postgres');
     }
 
@@ -123,55 +153,79 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
 
     let cleanupWarning = null;
     try {
-        // 1. Materialize transient source engine populated from the ZIP.
-        transient = await materializeTransientSource(engineMeta, zipPath, {
-            dataRoot, scratchHandle, scratchCreds,
-        });
+        let migrationStats = {
+            settings: 0,
+            presets: 0,
+            preset_states: 0,
+            worlds: 0,
+            chats: 0,
+            chat_states: 0,
+            named_docs: 0,
+            groups: 0,
+            stats: 0,
+        };
 
-        // 2. Snapshot live destination (overwrite mode only — merge mode
-        //    intentionally has no rollback per spec §4.2/4.3).
-        if (mode === 'overwrite') {
-            try {
-                snapshotPath = await snapshotUser({
-                    handle,
-                    userRoot: dirs.root,
-                    backupRoot,
-                    engine: currentEngine,
-                });
-            } catch (err) {
-                throw new CrossModeConversionFailedError(err, {
-                    rollback: 'not-started',
-                    snapshotPath: null,
-                });
-            }
-        }
+        if (shouldMigrateEngine) {
+            // 1. Materialize transient source engine populated from the ZIP.
+            transient = await materializeTransientSource(engineMeta, zipPath, {
+                dataRoot, scratchHandle, scratchCreds,
+            });
 
-        // 3. MigrationRunner: scratch source → live destination.
-        const sourceRepos = buildRepos(transient.engine);
-        const destRepos = buildRepos(currentEngine);
-        const runner = new MigrationRunner({
-            sourceRepos,
-            sourceEngine: transient.engine,
-            destRepos,
-            snapshotPaths: {
-                dataRoot,
-                backupRoot,
-                getUserRoot: () => transient.scratchDirs.root,
-            },
-            categories: selectionToRunnerCategories(selection),
-            skipInternalSnapshot: true,
-        });
-
-        destinationStarted = true;
-        const migrationStats = await runner.migrateUser(scratchHandle, {
-            destHandle: handle,
-            onProgress: (event) => {
-                if (!onProgress || !event?.stage) return;
+            // 2. Snapshot live destination (overwrite mode only — merge mode
+            //    intentionally proceeds without a destination snapshot).
+            if (mode === 'overwrite') {
                 try {
-                    onProgress({ phase: 'convert', stage: event.stage, counts: event.counts });
-                } catch { /* sink errors */ }
-            },
-        });
+                    snapshotPath = await snapshotUser({
+                        handle,
+                        userRoot: dirs.root,
+                        backupRoot,
+                        engine: currentEngine,
+                    });
+                } catch (err) {
+                    throw new CrossModeConversionFailedError(err, {
+                        rollback: 'not-started',
+                        snapshotPath: null,
+                    });
+                }
+            }
+
+            // 3. MigrationRunner: scratch source → live destination.
+            const sourceRepos = buildRepos(transient.engine);
+            const destRepos = buildRepos(currentEngine);
+            const runnerCategories = {
+                settings: effectiveCategories.settings,
+                globalStates: effectiveCategories.globalStates,
+                presets: effectiveCategories.presets,
+                namedDocs: effectiveCategories.namedDocs,
+                worlds: effectiveCategories.worlds,
+                chats: effectiveCategories.chats,
+                groups: effectiveCategories.groups,
+                stats: effectiveCategories.stats,
+            };
+            const runner = new MigrationRunner({
+                sourceRepos,
+                sourceEngine: transient.engine,
+                destRepos,
+                snapshotPaths: {
+                    dataRoot,
+                    backupRoot,
+                    getUserRoot: () => transient.scratchDirs.root,
+                },
+                categories: runnerCategories,
+                skipInternalSnapshot: true,
+            });
+
+            destinationStarted = true;
+            migrationStats = await runner.migrateUser(scratchHandle, {
+                destHandle: handle,
+                onProgress: (event) => {
+                    if (!onProgress || !event?.stage) return;
+                    try {
+                        onProgress({ phase: 'convert', stage: event.stage, counts: event.counts });
+                    } catch { /* sink errors */ }
+                },
+            });
+        }
 
         // 4. Extract fs-tree categories straight into the live user's dirs.
         const extractResult = await extractFsTreeCategories(zipPath, dirs, selection, {
@@ -184,12 +238,14 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
             try { removeSnapshot(snapshotPath); } catch { /* preserve on rm failure */ }
             snapshotPath = null;
         }
-        try {
-            await transient.cleanup();
-        } catch (err) {
-            cleanupWarning = err instanceof Error ? err.message : String(err);
+        if (transient) {
+            try {
+                await transient.cleanup();
+            } catch (err) {
+                cleanupWarning = err instanceof Error ? err.message : String(err);
+            }
+            transient = null;
         }
-        transient = null;
 
         return {
             restoredCount: extractResult.restoredCount,

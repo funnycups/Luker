@@ -37,8 +37,14 @@ import { evaluateWhatsNew, getRuntimeIdentity, shouldApplyAck } from '../whats-n
 import { getStorageEngine } from '../storage/index.js';
 import { RestoreDumpInvalidError } from '../storage/errors.js';
 import { ENGINE_META_ENTRY, ENGINE_DUMP_ENTRY } from '../storage/engine-backup-entries.js';
-import { crossModeRestore } from '../storage/migration/cross-mode-restore.js';
-import { selectionToRunnerCategories } from '../storage/migration/selection-mapping.js';
+import { crossModeRestore, resolveExportedEngineCategories } from '../storage/migration/cross-mode-restore.js';
+import {
+    selectionToEngineCategories,
+    normalizeEngineCategories,
+    intersectEngineCategories,
+    hasAnyEngineCategory,
+} from '../storage/migration/selection-mapping.js';
+import { evictStatsForHandle, replaceStatsFromStorage } from '../stats/service.js';
 import {
     CrossModeScratchCredsRequiredError,
     CrossModeScratchConnectionError,
@@ -953,7 +959,7 @@ async function rollbackRestoreSnapshots(snapshots) {
     return results.filter((snap) => snap !== null);
 }
 
-async function restoreEngineDumpEntry(uploadPath, engine, handle) {
+async function restoreEngineDumpEntry(uploadPath, engine, handle, { categories = null, mode = 'overwrite' } = {}) {
     await new Promise((resolve, reject) => {
         yauzl.open(uploadPath, { lazyEntries: true, decodeStrings: true }, (openError, zipfile) => {
             if (openError) {
@@ -987,7 +993,7 @@ async function restoreEngineDumpEntry(uploadPath, engine, handle) {
                         return;
                     }
                     try {
-                        await engine.restoreUser(handle, readStream);
+                        await engine.restoreUser(handle, readStream, { categories, mode });
                         if (!readStream.destroyed && !readStream.readableEnded) {
                             readStream.on('error', () => {});
                             readStream.destroy();
@@ -1064,6 +1070,20 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
     // transient FsEngine from the ZIP and run MigrationRunner into the live
     // db engine. This subsumes the legacy 400 "run storage-migrate" error.
     const currentEngine = getStorageEngine();
+    const hasEngineDump = Boolean(analysis.engineMeta);
+    const requestedCategories = selectionToEngineCategories(selection);
+    const exportedCategories = hasEngineDump
+        ? resolveExportedEngineCategories(analysis.engineMeta)
+        : null;
+    const effectiveCategories = hasEngineDump
+        ? intersectEngineCategories(requestedCategories, exportedCategories)
+        : null;
+    const hasEffectiveEngineCategories = hasEngineDump && hasAnyEngineCategory(effectiveCategories);
+
+    if (mode === 'overwrite' && analysis.report.targetableEntries === 0 && !hasEffectiveEngineCategories) {
+        throw new Error('Archive does not match selected restore categories. Overwrite was cancelled to protect existing data.');
+    }
+
     const effectiveMeta = analysis.engineMeta || (currentEngine.kind !== 'fs' ? { engineKind: 'fs' } : null);
     if (effectiveMeta && effectiveMeta.engineKind !== currentEngine.kind) {
         // Cross-mode restore delegation. Returns a normalized
@@ -1083,6 +1103,12 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
                 includeGlobalExtensions: !!options.includeGlobalExtensions,
             },
         );
+        const shouldRefreshStats = hasEngineDump
+            ? Boolean(effectiveCategories.stats)
+            : Boolean(crossResult.crossMode?.converted && (crossResult.crossMode.converted.chats > 0 || crossResult.crossMode.converted.stats > 0));
+        if (shouldRefreshStats) {
+            await replaceStatsFromStorage(handle);
+        }
         const totalMs = Date.now() - restoreStart;
         console.info(`[user-backup] Cross-mode restore done: source=${effectiveMeta.engineKind} dest=${currentEngine.kind} entries=${crossResult.restoredCount} failed=${crossResult.failedCount} total=${totalMs}ms`);
         return {
@@ -1090,8 +1116,7 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
             preflight: analysis.report,
         };
     }
-    const selectsEngineCategories = Object.values(selectionToRunnerCategories(selection)).some(Boolean);
-    const willRestoreEngineDump = Boolean(analysis.engineMeta && currentEngine.kind !== 'fs' && selectsEngineCategories);
+    const willRestoreEngineDump = Boolean(hasEngineDump && currentEngine.kind !== 'fs' && hasEffectiveEngineCategories);
 
     if (willRestoreEngineDump) {
         if (analysis.report.engineDumpEntries > 1) {
@@ -1100,10 +1125,6 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
         if (analysis.report.engineDumpEntries === 0) {
             throw new RestoreDumpInvalidError(`backup archive is missing ${ENGINE_DUMP_ENTRY}`);
         }
-    }
-
-    if (mode === 'overwrite' && analysis.report.targetableEntries === 0 && !willRestoreEngineDump) {
-        throw new Error('Archive does not match selected restore categories. Overwrite was cancelled to protect existing data.');
     }
 
     /** @type {{type: 'file'|'directory'|'directory-contents'|'created', original: string, snapshot?: string|null, snapshotName?: string|null, complete?: boolean}[]} */
@@ -1363,7 +1384,10 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
         // Engine-side restoreUser is atomic; any failure rolls back FS
         // snapshots/undo entries in the catch block below.
         if (willRestoreEngineDump) {
-            await restoreEngineDumpEntry(uploadPath, currentEngine, handle);
+            await restoreEngineDumpEntry(uploadPath, currentEngine, handle, {
+                categories: effectiveCategories,
+                mode,
+            });
         }
 
         if (snapshots.length > 0) {
@@ -1373,6 +1397,12 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
             }
             await discardRestoreSnapshots(snapshots);
             discardMs = Date.now() - tDiscard;
+        }
+        const shouldRefreshStats = hasEngineDump
+            ? Boolean(effectiveCategories.stats)
+            : Boolean(selection.chats && (result.preflight.categoryStats?.chats?.restoredEntries || 0) > 0);
+        if (shouldRefreshStats) {
+            await replaceStatsFromStorage(handle);
         }
     } catch (extractError) {
         extractMs = Date.now() - tExtract;
@@ -1950,13 +1980,20 @@ router.post('/restore-backup/probe', async (request, response) => {
             && (meta.engineKind === 'mysql' || meta.engineKind === 'postgres')
             ? meta.engineKind
             : null;
-        return response.json({
+        const responseBody = {
             engineKind: meta.engineKind,
             schemaVersion: meta.schemaVersion || 1,
             sourceHandle: meta.handle || null,
             crossModeRequired,
             scratchCredsNeeded,
-        });
+        };
+        if (meta.categories !== undefined && meta.categories !== null) {
+            if (typeof meta.categories !== 'object' || Array.isArray(meta.categories)) {
+                return response.status(400).json({ error: `Invalid ${ENGINE_META_ENTRY} categories: expected an object` });
+            }
+            responseBody.categories = normalizeEngineCategories(meta.categories);
+        }
+        return response.json(responseBody);
     } catch (err) {
         console.error('Restore backup probe failed:', err);
         return response.status(500).json({ error: err?.message || 'Probe failed' });
@@ -2350,14 +2387,19 @@ router.post('/reset-step2', async (request, response) => {
             return response.status(400).json({ error: 'Incorrect code' });
         }
 
-        console.info('Resetting account data:', request.user.profile.handle);
+        const handle = request.user.profile.handle;
+        console.info('Resetting account data:', handle);
+        evictStatsForHandle(handle);
+        await getStorageEngine().deleteUser(handle);
         await fsPromises.rm(request.user.directories.root, { recursive: true, force: true });
-        await purgeUserTrash(request.user, request.user.profile.handle);
-        clearIdempotencyStoreForHandle(request.user.profile.handle);
+        await invalidateRecentChatIndex({ handle, directories: request.user.directories });
+        invalidateLegacyThemeMigration(handle);
+        await purgeUserTrash(request.user, handle);
+        clearIdempotencyStoreForHandle(handle);
 
         await ensurePublicDirectoriesExist();
         await checkForNewContent([request.user.directories]);
-        invalidateLegacyThemeMigration(request.user.profile.handle);
+        invalidateLegacyThemeMigration(handle);
 
         await resetLimiter.delete(ip);
         RESET_CACHE.remove(request.user.profile.handle);

@@ -22,25 +22,38 @@ const DEFAULT_RETRIES = { transient: 3 };
 // (doc #>> '{header,chat_metadata,integrity}') — Postgres rejects explicit
 // writes to it with `cannot insert into column "integrity"`.
 const DUMP_TABLES = Object.freeze([
-    { name: 'settings', cols: ['handle', 'doc', 'updated_at'] },
-    { name: 'stats', cols: ['handle', 'doc', 'updated_at'] },
-    { name: 'groups_table', cols: ['handle', 'id', 'doc', 'updated_at', 'created_at'] },
-    { name: 'named_docs', cols: ['handle', 'bucket', 'name', 'doc', 'updated_at'] },
-    { name: 'worlds', cols: ['handle', 'name', 'doc', 'updated_at'] },
-    { name: 'presets', cols: ['handle', 'dir_key', 'name', 'doc', 'updated_at'] },
-    { name: 'preset_states', cols: ['handle', 'dir_key', 'name', 'namespace', 'doc'] },
-    { name: 'chats', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'doc', 'updated_at', 'created_at'] },
-    { name: 'chat_states', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'namespace', 'doc'] },
+    { name: 'settings', cols: ['handle', 'doc', 'updated_at'], pkCols: ['handle'] },
+    { name: 'stats', cols: ['handle', 'doc', 'updated_at'], pkCols: ['handle'] },
+    { name: 'groups_table', cols: ['handle', 'id', 'doc', 'updated_at', 'created_at'], pkCols: ['handle', 'id'] },
+    { name: 'named_docs', cols: ['handle', 'bucket', 'name', 'doc', 'updated_at'], pkCols: ['handle', 'bucket', 'name'] },
+    { name: 'worlds', cols: ['handle', 'name', 'doc', 'updated_at'], pkCols: ['handle', 'name'] },
+    { name: 'presets', cols: ['handle', 'dir_key', 'name', 'doc', 'updated_at'], pkCols: ['handle', 'dir_key', 'name'] },
+    { name: 'preset_states', cols: ['handle', 'dir_key', 'name', 'namespace', 'doc'], pkCols: ['handle', 'dir_key', 'name', 'namespace'] },
+    { name: 'chats', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'doc', 'updated_at', 'created_at'], pkCols: ['handle', 'char_dir', 'name', 'is_group', 'group_id'] },
+    { name: 'chat_states', cols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'namespace', 'doc'], pkCols: ['handle', 'char_dir', 'name', 'is_group', 'group_id', 'namespace'] },
 ]);
 
-const DUMP_DIALECT = Object.freeze({
+function buildPgUpsertSql(table) {
+    const pkSet = new Set(table.pkCols);
+    const updates = table.cols.filter((c) => !pkSet.has(c)).map((c) => `${c} = EXCLUDED.${c}`);
+    if (table.name === 'worlds') {
+        updates.push('revision = NULL');
+    }
+    return `${dumpInsertSql(table, (i) => `$${i + 1}`)} ON CONFLICT (${table.pkCols.join(', ')}) DO UPDATE SET ${updates.join(', ')}`;
+}
+
+export const PG_DUMP_DIALECT = Object.freeze({
     tables: DUMP_TABLES,
     placeholder: (i) => `$${i + 1}`,
     // SQLSTATE class 22: data exception; class 23: integrity constraint violation.
     isInvalidRow: (err) => typeof err?.code === 'string' && (err.code.startsWith('22') || err.code.startsWith('23')),
+    buildUpsertSql: buildPgUpsertSql,
 });
 
-import { deleteUserRows } from './user-tables.js';
+const DUMP_DIALECT = PG_DUMP_DIALECT;
+
+import { deleteUserRows, isTableSelected, namedDocBucketCondition } from './user-tables.js';
+import { normalizeEngineCategories } from '../migration/selection-mapping.js';
 
 // pg parses JSONB into JS objects by default; mysql2 parses JSON the same way.
 // Normalize to JSON.stringify so `restoreUser` re-inserts a value the driver
@@ -221,8 +234,9 @@ export class PgEngine {
      * @param {string} handle
      * @returns {Promise<import('node:stream').Readable>}
      */
-    async dumpUser(handle) {
+    async dumpUser(handle, { categories = null } = {}) {
         await this._ensureSchema();
+        const normalizedCategories = categories == null ? null : normalizeEngineCategories(categories);
         const self = this;
 
         async function* generate() {
@@ -235,12 +249,16 @@ export class PgEngine {
             client.on('error', onConnectionError);
             try {
                 for (const t of DUMP_TABLES) {
+                    if (normalizedCategories && !isTableSelected(t.name, normalizedCategories)) {
+                        continue;
+                    }
                     const colsCsv = t.cols.join(', ');
                     const sqlText = dumpInsertSql(t, DUMP_DIALECT.placeholder);
-                    const { rows } = await client.query(
-                        `SELECT ${colsCsv} FROM ${t.name} WHERE handle = $1`,
-                        [handle],
-                    );
+                    const cond = t.name === 'named_docs' ? namedDocBucketCondition(normalizedCategories) : null;
+                    const selectSql = cond
+                        ? `SELECT ${colsCsv} FROM ${t.name} WHERE handle = $1 AND ${cond}`
+                        : `SELECT ${colsCsv} FROM ${t.name} WHERE handle = $1`;
+                    const { rows } = await client.query(selectSql, [handle]);
                     for (const row of rows) {
                         const params = t.cols.map((c) => normalizeDumpValue(row[c]));
                         yield JSON.stringify({ sql: sqlText, params }) + '\n';
@@ -267,13 +285,18 @@ export class PgEngine {
      * @param {string} handle
      * @param {import('node:stream').Readable} stream
      */
-    async restoreUser(handle, stream) {
+    async restoreUser(handle, stream, { categories = null, mode = 'overwrite' } = {}) {
+        if (mode !== 'overwrite' && mode !== 'merge') {
+            throw new Error(`Unsupported Postgres restore mode: "${mode}"`);
+        }
         await this._ensureSchema();
         try {
             const client = await withRetry(() => this._pool.connect(), { retries: this._retries.transient });
             await this._runClientTransaction(client, handle, 'restore-user-connection', async () => {
-                await deleteUserRows(client, handle, '$1');
-                await replaySqlDump(stream, DUMP_DIALECT, handle, (sql, params) => client.query(sql, params));
+                if (mode === 'overwrite') {
+                    await deleteUserRows(client, handle, '$1', categories);
+                }
+                await replaySqlDump(stream, DUMP_DIALECT, handle, (sql, params) => client.query(sql, params), { categories, mode });
             });
         } catch (err) {
             logEngineError(this.kind, 'restore-user', handle, err);
