@@ -1,0 +1,77 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+import express from 'express';
+
+import { PUBLIC_DIRECTORIES } from '../constants.js';
+import { extensionsEnabledFeatureGuard } from '../endpoints/extensions.js';
+import { invalidateFirefoxCache, isPathUnderParent, resolveExtensionFile } from '../util.js';
+
+/**
+ * Creates a route handler for serving files from a specific directory.
+ * @param {(req: import('express').Request) => string} directoryFn A function that returns the directory path to serve files from
+ * @returns {import('express').RequestHandler}
+ */
+function createRouteHandler(directoryFn) {
+    return async (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+            return res.sendStatus(405);
+        }
+        try {
+            const directory = directoryFn(req);
+            const filePath = decodeURIComponent(req.params[0]);
+            const fullPath = path.join(directory, filePath);
+            if (!isPathUnderParent(directory, path.resolve(fullPath))) {
+                return res.sendStatus(403);
+            }
+            const exists = fs.existsSync(fullPath);
+            if (!exists) {
+                return res.sendStatus(404);
+            }
+
+            invalidateFirefoxCache(filePath, req, res);
+            return res.sendFile(filePath, { root: directory });
+        } catch (error) {
+            return res.sendStatus(500);
+        }
+    };
+}
+
+/**
+ * Creates a route handler for serving extensions.
+ * @param {(req: import('express').Request) => string} directoryFn A function that returns the directory path to serve files from
+ * @returns {import('express').RequestHandler}
+ */
+function createExtensionsRouteHandler(directoryFn) {
+    return async (req, res) => {
+        try {
+            const directory = directoryFn(req);
+            const filePath = decodeURIComponent(req.params[0]);
+            for (const root of [directory, PUBLIC_DIRECTORIES.globalExtensions]) {
+                const result = resolveExtensionFile(root, filePath);
+                if (result.status === 'ok') {
+                    return res.sendFile(result.path);
+                }
+                if (result.status === 'forbidden') {
+                    return res.sendStatus(403);
+                }
+            }
+
+            return res.sendStatus(404);
+        } catch (error) {
+            return res.sendStatus(500);
+        }
+    };
+}
+
+/**
+ * Express router for serving files from the user's directories.
+ */
+export const router = express.Router();
+router.use('/backgrounds/*', createRouteHandler(req => req.user.directories.backgrounds));
+router.use('/characters/*', createRouteHandler(req => req.user.directories.characters));
+router.use('/User%20Avatars/*', createRouteHandler(req => req.user.directories.avatars));
+router.use('/assets/*', createRouteHandler(req => req.user.directories.assets));
+router.use('/user/images/*', createRouteHandler(req => req.user.directories.userImages));
+router.use('/user/files/*', createRouteHandler(req => req.user.directories.files));
+router.use('/scripts/extensions/third-party/*', extensionsEnabledFeatureGuard, createExtensionsRouteHandler(req => req.user.directories.extensions));

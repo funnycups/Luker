@@ -97,6 +97,63 @@ const EXPECTED_UTIL_EXPORTS = [
     'uuidv4',
 ];
 
+const EXPECTED_USERS_EXPORTS = [
+    'ENABLE_ACCOUNTS',
+    'KEY_PREFIX',
+    'QUOTA_ENFORCED_PATH_PREFIXES',
+    'USER_BACKUP_SELECTION_DEFAULTS',
+    'cleanUploads',
+    'createBackupArchive',
+    'enforceUserQuotaMiddleware',
+    'ensurePublicDirectoriesExist',
+    'getAccountVersion',
+    'getAllEnabledUsers',
+    'getAllUserHandles',
+    'getCookieSecret',
+    'getCookieSessionName',
+    'getCsrfSecret',
+    'getMigrationBackupDirectory',
+    'getPasswordHash',
+    'getPasswordSalt',
+    'getSessionCookieAge',
+    'getUserAvatar',
+    'getUserBackupTargets',
+    'getUserByHandle',
+    'getUserDirectories',
+    'getUserDirectoriesList',
+    'initUserStorage',
+    'isQuotaEnforcedRequest',
+    'isRequestAdmin',
+    'loginPageMiddleware',
+    'migratePublicOverrides',
+    'migrateSystemPrompts',
+    'migrateUserData',
+    'normalizeUserBackupSelection',
+    'requireAdminMiddleware',
+    'requireLoginMiddleware',
+    'resolveUserFromBasicAuth',
+    'router',
+    'setUserDataMiddleware',
+    'shouldRedirectToLogin',
+    'toAvatarKey',
+    'toKey',
+    'tryAutoLogin',
+    'verifySecuritySettings',
+];
+
+const EXPECTED_USERS_SUBMODULES = [
+    'auth-middleware.js',
+    'backup.js',
+    'config.js',
+    'crypto.js',
+    'directories.js',
+    'migrations.js',
+    'quota-middleware.js',
+    'security-audit.js',
+    'static-router.js',
+    'storage.js',
+];
+
 function collectJsFiles(dir) {
     const files = [];
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -317,5 +374,45 @@ describe('backend architecture invariants', () => {
         expect(googleEndpointMod.getAccessToken).toBe(googleApiConfigMod.getAccessToken);
         expect(googleEndpointMod.getProjectIdFromServiceAccount).toBe(googleApiConfigMod.getProjectIdFromServiceAccount);
         expect(googleEndpointMod.getGoogleApiConfig).toBe(googleApiConfigMod.getGoogleApiConfig);
+    });
+
+    test('src/users.js preserves exact 41-export surface as a thin barrel', async () => {
+        const usersModule = await import('../../src/users.js');
+        expect(Object.keys(usersModule).sort()).toEqual(EXPECTED_USERS_EXPORTS);
+
+        const usersSource = fs.readFileSync(path.join(SRC_ROOT, 'users.js'), 'utf8');
+        const lineCount = usersSource.trimEnd().split(/\r?\n/).length;
+        expect(lineCount).toBeLessThanOrEqual(150);
+    });
+
+    test('src/users/ contains the 10 submodules and isolates endpoints imports to static-router.js', () => {
+        const usersDir = path.join(SRC_ROOT, 'users');
+        expect(fs.existsSync(usersDir)).toBe(true);
+
+        const actualFiles = fs.readdirSync(usersDir)
+            .filter(name => name.endsWith('.js'))
+            .sort();
+        expect(actualFiles).toEqual(EXPECTED_USERS_SUBMODULES);
+
+        const endpointsImporters = [];
+        for (const name of actualFiles) {
+            const fullPath = path.join(usersDir, name);
+            const source = fs.readFileSync(fullPath, 'utf8');
+            const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+            walkAst(ast, (node) => {
+                if (
+                    node.type === 'ImportDeclaration'
+                    || node.type === 'ExportAllDeclaration'
+                    || (node.type === 'ExportNamedDeclaration' && node.source)
+                    || (node.type === 'ImportExpression' && node.source?.type === 'Literal' && typeof node.source.value === 'string')
+                ) {
+                    const spec = node.source.value;
+                    if (typeof spec === 'string' && spec.startsWith('../endpoints/')) {
+                        endpointsImporters.push(name);
+                    }
+                }
+            });
+        }
+        expect([...new Set(endpointsImporters)].sort()).toEqual(['static-router.js']);
     });
 });

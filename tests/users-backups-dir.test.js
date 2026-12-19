@@ -9,7 +9,7 @@ import * as constants from '../src/constants.js';
 import * as users from '../src/users.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const USERS_SOURCE = fs.readFileSync(path.join(REPO_ROOT, 'src', 'users.js'), 'utf8');
+const USERS_SOURCE = fs.readFileSync(path.join(REPO_ROOT, 'src', 'users', 'migrations.js'), 'utf8');
 
 // The body of migrateUserData, up to the next top-level export. Slicing the
 // source (instead of matching the whole file) keeps the call-site assertion
@@ -17,7 +17,7 @@ const USERS_SOURCE = fs.readFileSync(path.join(REPO_ROOT, 'src', 'users.js'), 'u
 function migrateUserDataBody() {
     const start = USERS_SOURCE.indexOf('export async function migrateUserData(');
     if (start === -1) {
-        throw new Error('migrateUserData is not defined in src/users.js');
+        throw new Error('migrateUserData is not defined in src/users/migrations.js');
     }
     const rest = USERS_SOURCE.slice(start);
     const end = rest.indexOf('\nexport ', 1);
