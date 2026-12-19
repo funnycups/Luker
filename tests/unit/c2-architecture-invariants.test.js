@@ -154,6 +154,62 @@ const EXPECTED_USERS_SUBMODULES = [
     'storage.js',
 ];
 
+const EXPECTED_CHATS_EXPORTS = [
+    'appendMessages',
+    'branchChatAtomic',
+    'convertSoloChatToGroup',
+    'deleteChat',
+    'deleteChatAtomic',
+    'deleteChatState',
+    'deleteGroupAtomic',
+    'exportChat',
+    'getChat',
+    'getChatState',
+    'getChatStateBatch',
+    'getChatSummary',
+    'getRecentChats',
+    'importCharacterChats',
+    'importGroupChat',
+    'listGroupChats',
+    'mergeChats',
+    'patchChatState',
+    'patchMessages',
+    'patchMetadata',
+    'renameCharacterChats',
+    'renameChat',
+    'renameChatAtomic',
+    'resolveChatTarget',
+    'saveChat',
+    'searchChats',
+    'setChatState',
+    'splitChat',
+    'updateMetadata',
+];
+
+const CHATS_LEAF_FEATURE_MODULES = [
+    'atomic-branch-convert.js',
+    'atomic-delete-rename.js',
+    'mutations.js',
+    'operations.js',
+    'read.js',
+    'state.js',
+];
+
+const EXPECTED_CHATS_SUBMODULES = [
+    'atomic-branch-convert.js',
+    'atomic-delete-rename.js',
+    'backups.js',
+    'common.js',
+    'errors.js',
+    'importers.js',
+    'mutations.js',
+    'operations.js',
+    'read.js',
+    'recent-index.js',
+    'state.js',
+    'transforms.js',
+];
+
 function collectJsFiles(dir) {
     const files = [];
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -431,5 +487,41 @@ describe('backend architecture invariants', () => {
         const serverMainSource = fs.readFileSync(path.join(SRC_ROOT, 'server-main.js'), 'utf8');
         const serverMainLines = serverMainSource.trimEnd().split(/\r?\n/).length;
         expect(serverMainLines).toBeLessThanOrEqual(90);
+    });
+
+    test('src/chats/service.js preserves exact 29-export surface as a pure barrel with acyclic star-DAG submodules', async () => {
+        const chatsServiceModule = await import('../../src/chats/service.js');
+        expect(Object.keys(chatsServiceModule).sort()).toEqual(EXPECTED_CHATS_EXPORTS);
+
+        const serviceSource = fs.readFileSync(path.join(SRC_ROOT, 'chats', 'service.js'), 'utf8');
+        const serviceLines = serviceSource.trimEnd().split(/\r?\n/).length;
+        expect(serviceLines).toBeLessThanOrEqual(90);
+
+        const chatsDir = path.join(SRC_ROOT, 'chats');
+        const actualSubmodules = fs.readdirSync(chatsDir)
+            .filter(name => name.endsWith('.js') && name !== 'service.js')
+            .sort();
+        expect(actualSubmodules).toEqual(EXPECTED_CHATS_SUBMODULES);
+
+        for (const name of actualSubmodules) {
+            const source = fs.readFileSync(path.join(chatsDir, name), 'utf8');
+            const lines = source.trimEnd().split(/\r?\n/).length;
+            expect({ file: name, overLimit: lines > 900 ? lines : false }).toEqual({
+                file: name,
+                overLimit: false,
+            });
+        }
+
+        const leafSet = new Set(CHATS_LEAF_FEATURE_MODULES.map(name => path.join(chatsDir, name)));
+        const crossEdges = [];
+        for (const name of CHATS_LEAF_FEATURE_MODULES) {
+            const fullPath = path.join(chatsDir, name);
+            for (const dep of allGraph.get(fullPath) ?? []) {
+                if (leafSet.has(dep)) {
+                    crossEdges.push(`${name} -> ${path.basename(dep)}`);
+                }
+            }
+        }
+        expect(crossEdges).toEqual([]);
     });
 });
