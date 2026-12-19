@@ -1,4 +1,4 @@
-import { assembleGroupedResourceFields, loadResourceBootstrap } from './resource-read.js';
+import { assembleGroupedResourceFields, loadResourceBootstrap, readResourceJson, resourceQuery } from './resource-read.js';
 import { assembleJsonFields } from './util/resource-fields.js';
 import {
     listThemeDirectory,
@@ -9,9 +9,21 @@ import {
     loadNamedDocumentEntries,
     loadPresetDocumentEntries,
     loadPresetResources,
+    primeNamedDocumentNames,
     readThemeDocument,
     stampNamedDocuments,
 } from './named-resource-read.js';
+
+const STARTUP_CATALOG_PRESET_APIS = Object.freeze([
+    'novel',
+    'openai',
+    'textgenerationwebui',
+    'kobold',
+    'instruct',
+    'context',
+    'sysprompt',
+    'reasoning',
+]);
 
 // Mirrors DEFAULT_REASONING_TEMPLATE in reasoning.js without pulling DOM/UI
 // dependencies into this pure loader module.
@@ -98,9 +110,39 @@ async function loadAdvancedPreset(apiId, { signal } = {}) {
     return stampNamedDocuments(await loadPresetDocumentEntries(apiId, { signal }));
 }
 
+async function loadStartupResourceCatalog({ signal } = {}) {
+    const query = await resourceQuery({}, { signal });
+    const { value } = await readResourceJson(`/api/resources/catalog?${query}`, { signal });
+    const validPresets = value?.presets && typeof value.presets === 'object' && !Array.isArray(value.presets)
+        && STARTUP_CATALOG_PRESET_APIS.every((apiId) => Array.isArray(value.presets[apiId]));
+    const validWorldInfo = value?.worldInfo && typeof value.worldInfo === 'object' && !Array.isArray(value.worldInfo)
+        && Array.isArray(value.worldInfo.names)
+        && Array.isArray(value.worldInfo.items);
+    const validThemes = value?.themes && typeof value.themes === 'object' && !Array.isArray(value.themes)
+        && Array.isArray(value.themes.names)
+        && Array.isArray(value.themes.builtin)
+        && Array.isArray(value.themes.user);
+    if (!validPresets || !validWorldInfo || !validThemes
+        || !Array.isArray(value?.movingUI)
+        || !Array.isArray(value?.quickReplies)) {
+        throw new Error('Startup resource catalog response has an invalid shape.');
+    }
+    return value;
+}
+
 export async function loadSettingsEnvelope({ bootstrap = false, signal } = {}) {
     const metadata = await loadResourceBootstrap({ signal });
-    const settingsDocument = await loadSettingsDocument({ signal });
+    const [settingsDocument, catalog] = bootstrap
+        ? await Promise.all([
+            loadSettingsDocument({ signal }),
+            loadStartupResourceCatalog({ signal }),
+        ])
+        : [await loadSettingsDocument({ signal }), null];
+    if (bootstrap) {
+        primeNamedDocumentNames('quickReplies', catalog.quickReplies);
+    } else {
+        primeNamedDocumentNames('quickReplies', null);
+    }
     const selected = selectedPresetNames(settingsDocument, { activeApiOnly: bootstrap });
     const selectedThemeName = typeof settingsDocument?.power_user?.theme === 'string'
         ? settingsDocument.power_user.theme
@@ -128,15 +170,19 @@ export async function loadSettingsEnvelope({ bootstrap = false, signal } = {}) {
         sysprompt,
         reasoning,
     ] = await Promise.all([
-        loadPresetResources({ selected, complete: !bootstrap, signal }),
-        listWorldInfoNames({ signal }),
+        loadPresetResources({
+            selected,
+            complete: !bootstrap,
+            prefetchedCatalog: bootstrap ? catalog.presets : null,
+            signal,
+        }),
+        bootstrap ? Promise.resolve(catalog.worldInfo.names) : listWorldInfoNames({ signal }),
         bootstrap
-            ? Promise.all([
-                listThemeDirectory({ signal }),
-                selectedThemeName
-                    ? readThemeDocument(selectedThemeName, { source: selectedThemeSource, signal })
-                    : Promise.resolve(null),
-            ]).then(async ([directory, initialTheme]) => {
+            ? (selectedThemeName
+                ? readThemeDocument(selectedThemeName, { source: selectedThemeSource, signal })
+                : Promise.resolve(null)
+            ).then(async (initialTheme) => {
+                const directory = catalog.themes;
                 let activeTheme = initialTheme;
                 if (!activeTheme && selectedThemeName && selectedThemeSource) {
                     const builtinList = Array.isArray(directory?.builtin) ? directory.builtin : [];
@@ -162,20 +208,20 @@ export async function loadSettingsEnvelope({ bootstrap = false, signal } = {}) {
                 themes: await loadAllThemeDocuments(directory, { signal }),
             })),
         bootstrap
-            ? loadLazyNamedDocumentEntries('movingUI', [], { signal })
-            : loadNamedDocumentEntries('movingUI', { signal }).then(stampNamedDocuments),
-        bootstrap ? [] : loadNamedDocumentEntries('quickReplies', { signal }),
+            ? loadLazyNamedDocumentEntries('movingUI', [], { prefetchedNames: catalog.movingUI, signal })
+            : loadNamedDocumentEntries('movingUI', { signal, usePrimed: false }).then(stampNamedDocuments),
+        bootstrap ? [] : loadNamedDocumentEntries('quickReplies', { signal, usePrimed: false }),
         bootstrap
-            ? loadLazyPresetDocumentEntries('instruct', selectedInstructNames, { signal })
+            ? loadLazyPresetDocumentEntries('instruct', selectedInstructNames, { prefetchedNames: catalog.presets.instruct, signal })
             : loadAdvancedPreset('instruct', { signal }),
         bootstrap
-            ? loadLazyPresetDocumentEntries('context', selectedContextNames, { signal })
+            ? loadLazyPresetDocumentEntries('context', selectedContextNames, { prefetchedNames: catalog.presets.context, signal })
             : loadAdvancedPreset('context', { signal }),
         bootstrap
-            ? loadLazyPresetDocumentEntries('sysprompt', selectedSyspromptNames, { signal })
+            ? loadLazyPresetDocumentEntries('sysprompt', selectedSyspromptNames, { prefetchedNames: catalog.presets.sysprompt, signal })
             : loadAdvancedPreset('sysprompt', { signal }),
         bootstrap
-            ? loadLazyPresetDocumentEntries('reasoning', selectedReasoningNames, { signal })
+            ? loadLazyPresetDocumentEntries('reasoning', selectedReasoningNames, { prefetchedNames: catalog.presets.reasoning, signal })
             : loadAdvancedPreset('reasoning', { signal }),
     ]);
 
@@ -243,6 +289,7 @@ export async function loadSettingsEnvelope({ bootstrap = false, signal } = {}) {
         ...presetData,
         settings: JSON.stringify(settingsDocument),
         world_names,
+        ...(bootstrap ? { world_info_items: catalog.worldInfo.items } : {}),
         themes,
         theme_directory: themeDirectory,
         active_theme: activeTheme,

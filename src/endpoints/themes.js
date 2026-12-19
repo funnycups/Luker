@@ -17,24 +17,28 @@ import { isForwardedStorageError } from '../middleware/storage-errors.js';
 
 export const router = express.Router();
 
+export async function getThemeDirectory(handle) {
+    await ensureLegacyThemesMigrated(handle);
+    const entries = await getNamedDocRepo().list(handle, 'themes');
+    const builtinNames = listBuiltinThemeNames();
+    const userNameSet = new Set();
+    for (const entry of entries) {
+        const name = entry?.key?.name;
+        if (typeof name === 'string' && name.length > 0) {
+            userNameSet.add(name);
+        }
+    }
+    const userNames = [...userNameSet].sort((a, b) => a.localeCompare(b));
+    const names = [...new Set([...builtinNames, ...userNames])].sort((a, b) => a.localeCompare(b));
+    return { names, builtin: builtinNames, user: userNames };
+}
+
 router.get('/list', async (request, response) => {
     try {
-        const handle = request.user.profile.handle;
-        await ensureLegacyThemesMigrated(handle);
-        const entries = await getNamedDocRepo().list(handle, 'themes');
-        const builtinNames = listBuiltinThemeNames();
-        const userNameSet = new Set();
-        for (const entry of entries) {
-            const name = entry?.key?.name;
-            if (typeof name === 'string' && name.length > 0) {
-                userNameSet.add(name);
-            }
-        }
-        const userNames = [...userNameSet].sort((a, b) => a.localeCompare(b));
-        const names = [...new Set([...builtinNames, ...userNames])].sort((a, b) => a.localeCompare(b));
+        const value = await getThemeDirectory(request.user.profile.handle);
         return sendJsonResource(request, response, {
             resource: 'themes:list',
-            value: { names, builtin: builtinNames, user: userNames },
+            value,
         });
     } catch (error) {
         console.error('Error reading themes directory:', error);

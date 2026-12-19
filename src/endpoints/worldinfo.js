@@ -231,9 +231,35 @@ export function resolveWorldInfoFilename(directory, worldInfoName) {
 
 export const router = express.Router();
 
+function formatWorldInfoDirectoryItems(entries) {
+    return entries.map(({ key, name, extensions }) => ({
+        file_id: key.name,
+        name,
+        extensions,
+    }));
+}
+
+export async function getWorldInfoListWithMetadata(handle) {
+    const entries = await getWorldInfoRepo().list(handle);
+    const items = formatWorldInfoDirectoryItems(entries);
+    const names = items
+        .map((item) => item.file_id)
+        .filter((name) => typeof name === 'string' && name.length > 0)
+        .sort((a, b) => a.localeCompare(b));
+    return { names, items };
+}
+
 router.get('/list', async (request, response) => {
     try {
-        const names = await getWorldInfoRepo().listNames(request.user.profile.handle);
+        const handle = request.user.profile.handle;
+        if (request.query?.includeMetadata === 'true') {
+            const value = await getWorldInfoListWithMetadata(handle);
+            return sendJsonResource(request, response, {
+                resource: 'world-list:meta',
+                value,
+            });
+        }
+        const names = await getWorldInfoRepo().listNames(handle);
         return sendJsonResource(request, response, {
             resource: 'world-list',
             value: { names },
@@ -318,12 +344,7 @@ router.get('/get', async (request, response) => {
 router.post('/list', async (request, response) => {
     try {
         const items = await getWorldInfoRepo().list(request.user.profile.handle);
-        const data = items.map(({ key, name, extensions }) => ({
-            file_id: key.name,
-            name,
-            extensions,
-        }));
-        return response.send(data);
+        return response.send(formatWorldInfoDirectoryItems(items));
     } catch (err) {
         console.error('Error reading World Info directory:', err);
         return response.sendStatus(500);

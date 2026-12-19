@@ -1329,8 +1329,13 @@ export function setWorldInfoSettings(settings, data) {
     $('#world_info').trigger('change');
     $('#world_editor_select').val('');
     $('#world_editor_select').trigger('change');
-    renderWorldInfoManager();
-    void refreshWorldInfoManagerMetadata();
+    if (Array.isArray(data?.world_info_items)) {
+        applyWorldInfoManagerMetadataItems(data.world_info_items);
+        renderWorldInfoManager();
+    } else {
+        renderWorldInfoManager();
+        void refreshWorldInfoManagerMetadata();
+    }
 
     eventSource.on(event_types.CHAT_CHANGED, () => {
         const hasWorldInfo = hasChatWorldInfoSelection();
@@ -4849,6 +4854,19 @@ async function promptWorldInfoTags(name) {
     return setWorldInfoTags(name, parseStringArray(String(nextValue || '')));
 }
 
+function applyWorldInfoManagerMetadataItems(items) {
+    worldInfoManagerMetadata.clear();
+    if (Array.isArray(items)) {
+        items.forEach((entry) => {
+            const name = String(entry?.file_id || entry?.name || '').trim();
+            if (!name) {
+                return;
+            }
+            setWorldInfoManagerMetadata(name, entry?.extensions);
+        });
+    }
+}
+
 async function refreshWorldInfoManagerMetadata() {
     const result = await fetch('/api/worldinfo/list', {
         method: 'POST',
@@ -4861,17 +4879,7 @@ async function refreshWorldInfoManagerMetadata() {
     }
 
     const data = await result.json();
-    worldInfoManagerMetadata.clear();
-    if (Array.isArray(data)) {
-        data.forEach((entry) => {
-            const name = String(entry?.file_id || entry?.name || '').trim();
-            if (!name) {
-                return;
-            }
-            setWorldInfoManagerMetadata(name, entry?.extensions);
-        });
-    }
-
+    applyWorldInfoManagerMetadataItems(data);
     renderWorldInfoManager();
     return true;
 }

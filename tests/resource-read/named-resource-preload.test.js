@@ -376,6 +376,26 @@ describe('lazy advanced formatting and movingUI bootstrap hydration', () => {
                     text: async () => JSON.stringify(fields.get(fieldPath)),
                 };
             }
+            if (parsed.pathname === '/api/resources/catalog') {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: new Headers({ 'content-type': 'application/json' }),
+                    text: async () => JSON.stringify({
+                        presets: Object.fromEntries(
+                            Object.entries(presetCatalog).map(([apiId, docs]) => [apiId, Object.keys(docs)]),
+                        ),
+                        worldInfo: { names: [], items: [] },
+                        themes: {
+                            names: Object.keys(namedCatalog.themes),
+                            builtin: ['NightTheme'],
+                            user: ['DayTheme'],
+                        },
+                        movingUI: Object.keys(namedCatalog['moving-ui']),
+                        quickReplies: [],
+                    }),
+                };
+            }
             if (parsed.pathname === '/api/worldinfo/list') {
                 return {
                     ok: true,
@@ -456,6 +476,8 @@ describe('lazy advanced formatting and movingUI bootstrap hydration', () => {
             { name: 'Default', _summary: true },
             { name: 'Compact', _summary: true },
         ]);
+        expect(fetchedUrls.filter(url => url.includes('/api/resources/catalog'))).toHaveLength(1);
+        expect(fetchedUrls.some(url => url.includes('/list?'))).toBe(false);
         expect(fetchedUrls.some(url => url.includes('/api/moving-ui/get'))).toBe(false);
 
         expect(envelope.instruct).toEqual([

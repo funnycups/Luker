@@ -464,9 +464,13 @@ jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommand.js', 
     SlashCommand: { fromProps: () => ({}) },
 }));
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandArgument.js', () => ({
-    ARGUMENT_TYPE: { STRING: 'string' },
-    SlashCommandArgument: { fromProps: () => ({}) },
-    SlashCommandNamedArgument: { fromProps: () => ({}) },
+    ARGUMENT_TYPE: { STRING: 'string', BOOLEAN: 'boolean', NUMBER: 'number' },
+    SlashCommandArgument: class {
+        static fromProps = () => ({});
+    },
+    SlashCommandNamedArgument: class {
+        static fromProps = () => ({});
+    },
 }));
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandEnumValue.js', () => ({
     SlashCommandEnumValue: class {},
@@ -474,8 +478,16 @@ jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandEnumVa
 }));
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandCommonEnumsProvider.js', () => ({
     commonEnumMatchProviders: {},
-    commonEnumProviders: {},
-    enumIcons: {},
+    commonEnumProviders: {
+        boolean: () => () => [],
+        characters: () => [],
+        worlds: () => [],
+    },
+    enumIcons: {
+        getDataTypeIcon: () => '',
+        getRoleIcon: () => '',
+        getWiStatusIcon: () => '',
+    },
 }));
 jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandClosure.js', () => ({
     SlashCommandClosure: class {},
@@ -1180,5 +1192,79 @@ describe('5. search-tools & memory-graph refreshList: false when lorebook exists
         currentSetGlobalSelection.mockClear();
         await memoryGraphMod.syncMemoryLorebookActivation(mockLukerContext, { enabled: true });
         expect(currentSetGlobalSelection).toHaveBeenCalledWith('__MEMORY_GRAPH__', true, expect.objectContaining({ refreshList: true }));
+    });
+});
+
+describe('6. setWorldInfoSettings world_info_items hydration', () => {
+    test('hydrates manager metadata from data.world_info_items without firing POST /api/worldinfo/list, and falls back to POST when absent', async () => {
+        const origStructuredClone = globalThis.structuredClone;
+        // Node's global structuredClone returns root-realm objects, whereas jsdom's
+        // Object.prototype check in world-info.js expects same-realm plain objects.
+        globalThis.structuredClone = (value) => JSON.parse(JSON.stringify(value));
+        document.body.innerHTML = `
+            <select id="world_info" multiple></select>
+            <select id="world_editor_select"></select>
+            <div id="world_info_manager">
+                <div id="world_info_manager_active_panel"></div>
+                <div id="world_info_manager_active_list"></div>
+                <div id="world_info_manager_list"></div>
+                <div id="world_info_manager_drawer_summary"></div>
+            </div>
+        `;
+        const fetchMock = jest.fn(async (url, init) => {
+            if (url === '/api/worldinfo/list' && init?.method === 'POST') {
+                return {
+                    ok: true,
+                    json: async () => [
+                        { file_id: 'LegacyBook', name: 'LegacyBook', extensions: { luker: { tags: ['from-post'] } } },
+                    ],
+                };
+            }
+            throw new Error(`Unexpected fetch: ${init?.method || 'GET'} ${url}`);
+        });
+        globalThis.fetch = fetchMock;
+
+        try {
+            worldInfoMod.setWorldInfoSettings(
+                { world_info_settings: { world_info_depth: 4 } },
+                {
+                    world_names: ['AlphaBook'],
+                    world_info_items: [
+                        { file_id: 'AlphaBook', name: 'Alpha Display', extensions: { luker: { tags: ['hydrated-tag'] } } },
+                    ],
+                },
+            );
+            await flushMicrotasksAndTurn();
+
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(document.getElementById('world_info_manager_list').textContent).toContain('hydrated-tag');
+
+            // Explicit empty array also skips POST /api/worldinfo/list and clears prior metadata.
+            fetchMock.mockClear();
+            worldInfoMod.setWorldInfoSettings(
+                { world_info_settings: { world_info_depth: 4 } },
+                {
+                    world_names: ['AlphaBook'],
+                    world_info_items: [],
+                },
+            );
+            await flushMicrotasksAndTurn();
+
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(document.getElementById('world_info_manager_list').textContent).not.toContain('hydrated-tag');
+
+            // Absent world_info_items preserves POST /api/worldinfo/list refresh.
+            fetchMock.mockClear();
+            worldInfoMod.setWorldInfoSettings(
+                { world_info_settings: { world_info_depth: 4 } },
+                { world_names: ['LegacyBook'] },
+            );
+            await flushMicrotasksAndTurn();
+
+            expect(fetchMock).toHaveBeenCalledWith('/api/worldinfo/list', expect.objectContaining({ method: 'POST' }));
+            expect(document.getElementById('world_info_manager_list').textContent).toContain('from-post');
+        } finally {
+            globalThis.structuredClone = origStructuredClone;
+        }
     });
 });

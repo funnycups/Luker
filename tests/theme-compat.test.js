@@ -334,6 +334,31 @@ describe('Theme backward compatibility: sparse import, drafts, coexistence & res
                 const { fields } = buildGroupedSettingsStructure(activeSettings);
                 return createJsonResponse(fields.get(fieldPath), { etag: `W/"f:${fieldPath}"` });
             }
+            if (parsed.pathname === '/api/resources/catalog') {
+                const builtinList = Object.keys(builtinDocs).sort((a, b) => a.localeCompare(b));
+                const userList = Object.keys(userDocs).sort((a, b) => a.localeCompare(b));
+                const allNames = [...new Set([...builtinList, ...userList])].sort((a, b) => a.localeCompare(b));
+                return createJsonResponse({
+                    presets: {
+                        novel: [],
+                        openai: [],
+                        textgenerationwebui: [],
+                        kobold: [],
+                        instruct: [],
+                        context: [],
+                        sysprompt: [],
+                        reasoning: [],
+                    },
+                    worldInfo: { names: [], items: [] },
+                    themes: {
+                        names: allNames,
+                        builtin: builtinList,
+                        user: userList,
+                    },
+                    movingUI: [],
+                    quickReplies: [],
+                });
+            }
             if (parsed.pathname === '/api/themes/list') {
                 const builtinList = Object.keys(builtinDocs).sort((a, b) => a.localeCompare(b));
                 const userList = Object.keys(userDocs).sort((a, b) => a.localeCompare(b));

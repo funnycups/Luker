@@ -52,8 +52,41 @@ async function readNamedEntries(bucket, names, { signal, concurrency = BULK_RESO
     }, { signal, abortOnError: true });
 }
 
-export async function listNamedDocuments(bucket, { signal } = {}) {
+const primedNamedDocumentNames = new Map();
+
+/**
+ * Registers or clears a one-shot startup name list for a named-document bucket.
+ * The next `listNamedDocuments(bucket)` call consumes and deletes the entry.
+ */
+export function primeNamedDocumentNames(bucket, names) {
+    namedRoute(bucket);
+    if (names === null || names === undefined) {
+        primedNamedDocumentNames.delete(bucket);
+        return;
+    }
+    if (!Array.isArray(names)) {
+        throw new TypeError(`primeNamedDocumentNames: expected an array or null for ${bucket}`);
+    }
+    primedNamedDocumentNames.set(bucket, [...names]);
+}
+
+function consumePrimedNamedDocumentNames(bucket) {
+    if (!primedNamedDocumentNames.has(bucket)) {
+        return null;
+    }
+    const names = primedNamedDocumentNames.get(bucket);
+    primedNamedDocumentNames.delete(bucket);
+    return names;
+}
+
+export async function listNamedDocuments(bucket, { signal, usePrimed = true } = {}) {
     const route = namedRoute(bucket);
+    if (usePrimed) {
+        const primed = consumePrimedNamedDocumentNames(bucket);
+        if (primed !== null) {
+            return primed;
+        }
+    }
     const query = await resourceQuery({}, { signal });
     const { value } = await readResourceJson(`${route}/list?${query}`, { signal });
     return Array.isArray(value?.names) ? value.names : [];
@@ -204,11 +237,16 @@ export async function readPresetDocument(apiId, name, { signal } = {}) {
     }
 }
 
-export async function loadNamedDocumentEntries(bucket, { signal, concurrency = BULK_RESOURCE_READ_CONCURRENCY } = {}) {
-    let names = await listNamedDocuments(bucket, { signal });
+export async function loadNamedDocumentEntries(
+    bucket,
+    { signal, concurrency = BULK_RESOURCE_READ_CONCURRENCY, prefetchedNames, usePrimed = true } = {},
+) {
+    let names = Array.isArray(prefetchedNames)
+        ? [...prefetchedNames]
+        : await listNamedDocuments(bucket, { signal, usePrimed });
     let entries = await readNamedEntries(bucket, names, { signal, concurrency });
     if (entries.some(entry => entry?.missing)) {
-        names = await listNamedDocuments(bucket, { signal });
+        names = await listNamedDocuments(bucket, { signal, usePrimed: false });
         entries = await readNamedEntries(bucket, names, { signal, concurrency });
         assertNoMissing(entries);
     }
@@ -253,15 +291,17 @@ function resolveRequestedNamesWithoutFallback(names, rawSelected) {
 export async function loadLazyNamedDocumentEntries(
     bucket,
     selectedNames = [],
-    { signal, concurrency = BULK_RESOURCE_READ_CONCURRENCY } = {},
+    { signal, concurrency = BULK_RESOURCE_READ_CONCURRENCY, prefetchedNames, usePrimed = true } = {},
 ) {
-    let names = await listNamedDocuments(bucket, { signal });
+    let names = Array.isArray(prefetchedNames)
+        ? [...prefetchedNames]
+        : await listNamedDocuments(bucket, { signal, usePrimed });
     let targets = resolveRequestedNamesWithoutFallback(names, selectedNames);
     let fetchedEntries = targets.length > 0
         ? await readNamedEntries(bucket, targets, { signal, concurrency })
         : [];
     if (fetchedEntries.some(entry => entry?.missing)) {
-        names = await listNamedDocuments(bucket, { signal });
+        names = await listNamedDocuments(bucket, { signal, usePrimed: false });
         targets = resolveRequestedNamesWithoutFallback(names, selectedNames);
         fetchedEntries = targets.length > 0
             ? await readNamedEntries(bucket, targets, { signal, concurrency })
@@ -338,9 +378,11 @@ export async function loadPresetDocumentEntries(apiId, { signal, concurrency = B
 export async function loadLazyPresetDocumentEntries(
     apiId,
     selectedNames = [],
-    { signal, concurrency = BULK_RESOURCE_READ_CONCURRENCY } = {},
+    { signal, concurrency = BULK_RESOURCE_READ_CONCURRENCY, prefetchedNames } = {},
 ) {
-    let names = await listPresetDocuments(apiId, { signal });
+    let names = Array.isArray(prefetchedNames)
+        ? [...prefetchedNames]
+        : await listPresetDocuments(apiId, { signal });
     let targets = resolveRequestedNamesWithoutFallback(names, selectedNames);
     let fetchedEntries = targets.length > 0
         ? await readPresetEntries(apiId, targets, { signal, concurrency })
@@ -532,6 +574,7 @@ export async function loadPresetResources({
     apiIds = PRESET_API_IDS,
     signal,
     concurrency = BULK_RESOURCE_READ_CONCURRENCY,
+    prefetchedCatalog = null,
 } = {}) {
     const requestedApis = Array.from(new Set(
         (Array.isArray(apiIds) ? apiIds : PRESET_API_IDS)
@@ -588,9 +631,22 @@ export async function loadPresetResources({
     };
 
     const namesByApi = new Map();
-    await mapWithConcurrency(requestedApis, concurrency, async (apiId, _index, itemSignal) => {
-        namesByApi.set(apiId, await listPresetDocuments(apiId, { signal: itemSignal }));
-    }, { signal, abortOnError: true });
+    const apisToList = [];
+    for (const apiId of requestedApis) {
+        const prefetched = prefetchedCatalog && typeof prefetchedCatalog === 'object'
+            ? prefetchedCatalog[apiId]
+            : null;
+        if (Array.isArray(prefetched)) {
+            namesByApi.set(apiId, [...prefetched]);
+        } else {
+            apisToList.push(apiId);
+        }
+    }
+    if (apisToList.length > 0) {
+        await mapWithConcurrency(apisToList, concurrency, async (apiId, _index, itemSignal) => {
+            namesByApi.set(apiId, await listPresetDocuments(apiId, { signal: itemSignal }));
+        }, { signal, abortOnError: true });
+    }
 
     const entriesByApi = await fetchEntriesForApis(requestedApis, namesByApi);
     const missingApis = requestedApis.filter(apiId => entriesByApi.get(apiId).some(entry => entry?.missing));
