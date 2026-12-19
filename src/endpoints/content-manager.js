@@ -16,7 +16,16 @@ import {
     getUserTargetByType,
     seedContentForUser,
 } from '../content-seeding/index.js';
-import { getConfigValue, isValidUrl } from '../util.js';
+import { isValidUrl } from '../util.js';
+import {
+    HostNotWhitelistedError,
+    buildHostNotWhitelistedPayload,
+    fetchFromWhitelistedHost,
+    getHostFromUrl,
+    getHttpProtocolFromUrl,
+    isHostWhitelisted,
+    normalizeApprovedHosts,
+} from '../import-whitelist.js';
 import { write } from '../character-card-parser.js';
 import { Jimp, JimpMime } from '../jimp.js';
 import { DEFAULT_AVATAR_PATH } from '../constants.js';
@@ -29,11 +38,12 @@ export {
     getDefaultPresetFile,
     getDefaultPresets,
     getGlobalTargetByType,
+    getHostFromUrl,
     getUserTargetByType,
+    isHostWhitelisted,
     seedContentForUser,
 };
 
-const WHITELIST_GENERIC_URL_DOWNLOAD_SOURCES = getConfigValue('whitelistImportDomains', []);
 const USER_AGENT = 'Luker';
 
 async function downloadChubLorebook(id) {
@@ -317,15 +327,16 @@ function parseAICC(url) {
 
 /**
  * Download character card from generic url.
- * @param {String} url
+ * @param {string} url Target URL
+ * @param {{ approvedHosts?: Set<string> | null }} [options={}]
  */
-async function downloadGenericPng(url) {
+async function downloadGenericPng(url, { approvedHosts = null } = {}) {
     try {
-        const result = await fetch(url);
+        const { response: result, finalUrl } = await fetchFromWhitelistedHost(url, { approvedHosts });
 
         if (result.ok) {
             const buffer = Buffer.from(await result.arrayBuffer());
-            let fileName = sanitize(result.url.split('?')[0].split('/').reverse()[0]);
+            let fileName = sanitize((finalUrl || result.url).split('?')[0].split('/').reverse()[0]);
             const contentType = result.headers.get('content-type') || 'image/png'; //yoink it from AICC function lol
 
             // The `importCharacter()` function detects the MIME (content-type) of the file
@@ -347,7 +358,9 @@ async function downloadGenericPng(url) {
             };
         }
     } catch (error) {
-        console.error('Error downloading file: ', error);
+        if (!(error instanceof HostNotWhitelistedError)) {
+            console.error('Error downloading file: ', error);
+        }
         throw error;
     }
     return null;
@@ -588,29 +601,6 @@ function getUuidFromUrl(url) {
     return uuid;
 }
 
-/**
- * Filter to get the domain host of a url instead of a blanket string search.
- * @param {String} url URL to strip
- * @returns {String} Domain name
- */
-export function getHostFromUrl(url) {
-    try {
-        const urlObj = new URL(url);
-        return urlObj.hostname;
-    } catch {
-        return '';
-    }
-}
-
-/**
- * Checks if host is part of generic download source whitelist.
- * @param {String} host Host to check
- * @returns {boolean} If the host is on the whitelist.
- */
-export function isHostWhitelisted(host) {
-    return WHITELIST_GENERIC_URL_DOWNLOAD_SOURCES.includes(host);
-}
-
 export const router = express.Router();
 
 router.post('/importURL', async (request, response) => {
@@ -618,9 +608,16 @@ router.post('/importURL', async (request, response) => {
         return response.sendStatus(400);
     }
 
+    const isAdmin = Boolean(request.user?.profile?.admin);
+
     try {
         const url = request.body.url;
         const host = getHostFromUrl(url);
+        if (!host) {
+            return response.sendStatus(400);
+        }
+
+        const approvedHosts = isAdmin ? normalizeApprovedHosts(request.body?.approvedHosts) : null;
         let result;
         let type;
 
@@ -630,7 +627,7 @@ router.post('/importURL', async (request, response) => {
         const isAICharacterCardsContent = host.includes('aicharactercards.com');
         const isRisu = host.includes('realm.risuai.net');
         const isPerchance = host.includes('perchance.org');
-        const isGeneric = isHostWhitelisted(host);
+        const isGeneric = isHostWhitelisted(host, approvedHosts);
 
         if (isPygmalionContent) {
             const uuid = getUuidFromUrl(url);
@@ -686,10 +683,15 @@ router.post('/importURL', async (request, response) => {
         } else if (isGeneric) {
             console.info('Downloading from generic url:', url);
             type = 'character';
-            result = await downloadGenericPng(url);
+            result = await downloadGenericPng(url, { approvedHosts });
         } else {
-            console.error(`Received an import for "${getHostFromUrl(url)}", but site is not whitelisted. This domain must be added to the config key "whitelistImportDomains" to allow import from this source.`);
-            return response.sendStatus(404);
+            console.error(`Received an import for "${host}", but site is not whitelisted. This domain must be added to the config key "whitelistImportDomains" to allow import from this source.`);
+            return response.status(403).json(buildHostNotWhitelistedPayload({
+                host,
+                protocol: getHttpProtocolFromUrl(url),
+                isRedirect: false,
+                canApprove: isAdmin,
+            }));
         }
 
         if (!result) {
@@ -701,6 +703,15 @@ router.post('/importURL', async (request, response) => {
         response.set('X-Custom-Content-Type', type);
         return response.send(result.buffer);
     } catch (error) {
+        if (error instanceof HostNotWhitelistedError) {
+            console.error(`Received an import for "${error.host}", but site is not whitelisted. This domain must be added to the config key "whitelistImportDomains" to allow import from this source.`);
+            return response.status(403).json(buildHostNotWhitelistedPayload({
+                host: error.host,
+                protocol: error.protocol,
+                isRedirect: error.isRedirect,
+                canApprove: isAdmin,
+            }));
+        }
         console.error('Importing custom content failed', error);
         return response.sendStatus(500);
     }

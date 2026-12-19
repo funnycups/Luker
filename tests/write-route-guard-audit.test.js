@@ -179,6 +179,7 @@ const ACCOUNT_AND_ADMIN_GLOBAL_ROUTES = new Set([
     'POST /api/users/enable',
     'POST /api/users/import/config',
     'POST /api/users/import/global-extensions',
+    'POST /api/users/import-whitelist/add',
     'POST /api/users/logs/clear',
     'POST /api/users/logout',
     'POST /api/users/plugins/delete',

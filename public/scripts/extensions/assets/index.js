@@ -8,7 +8,7 @@ import { getRequestHeaders, processDroppedFiles, eventSource, event_types } from
 import { deleteExtension, EMPTY_AUTHOR, extensionNames, getAuthorFromUrl, getContext, installExtension, renderExtensionTemplateAsync, isOfficialExtension } from '../../extensions.js';
 import { POPUP_TYPE, Popup, callGenericPopup } from '../../popup.js';
 import { accountStorage } from '../../util/AccountStorage.js';
-import { escapeHtml, flashHighlight, getStringHash, isValidUrl } from '../../utils.js';
+import { escapeHtml, fetchWithImportApproval, flashHighlight, getStringHash, isValidUrl } from '../../utils.js';
 import { t, translate } from '../../i18n.js';
 import { SlashCommandParser } from '/scripts/slash-commands/SlashCommandParser.js';
 export { MODULE_NAME };
@@ -387,12 +387,16 @@ async function installAsset(url, assetType, filename) {
         }
 
         const body = { url, category, filename };
-        const result = await fetch('/api/assets/download', {
+        const outcome = await fetchWithImportApproval((approvedHosts) => fetch('/api/assets/download', {
             method: 'POST',
             headers: getRequestHeaders(),
-            body: JSON.stringify(body),
+            body: JSON.stringify(approvedHosts.length > 0 ? { ...body, approvedHosts } : body),
             cache: 'no-cache',
-        });
+        }));
+        if (outcome.cancelled || outcome.blocked || outcome.approvalError) {
+            return false;
+        }
+        const result = outcome.response;
         if (result.ok) {
             console.debug(DEBUG_PREFIX, 'Download success.');
             if (category === 'character') {

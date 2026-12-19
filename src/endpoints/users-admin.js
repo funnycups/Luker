@@ -68,6 +68,7 @@ import {
     sanitizeGitEntryContent,
 } from '../git/safe-git-archive.js';
 import { persistBackupConfig, readBackupConfigState, validateBackupConfigPayload } from '../backup-config.js';
+import { persistApprovedImportHost } from '../import-whitelist.js';
 import { pruneAllUsersBackups } from '../backup-prune.js';
 import {
     installServerPlugin,
@@ -644,6 +645,38 @@ router.post('/config/save', requireAdminMiddleware, async (request, response) =>
             return response.status(400).json({ error: error.message });
         }
         console.error('Config save failed:', error);
+        return response.status(500).json({ error: String(error?.message || error) });
+    }
+});
+
+router.post('/import-whitelist/add', requireAdminMiddleware, async (request, response) => {
+    try {
+        const configPath = getConfigFilePath();
+        if (!configPath) {
+            return response.status(500).json({ error: 'Config path not initialized' });
+        }
+
+        const result = await persistApprovedImportHost({
+            configPath,
+            safetyCheck: validateConfigSafety,
+            host: request.body?.host,
+        });
+        if (!result.ok) {
+            return response.status(result.status).json({
+                error: result.error,
+                ...(result.code ? { code: result.code } : {}),
+                ...(result.envKey ? { envKey: result.envKey } : {}),
+                ...(result.codes ? { codes: result.codes } : {}),
+            });
+        }
+
+        return response.json({
+            ok: true,
+            host: result.host,
+            domains: result.domains,
+        });
+    } catch (error) {
+        console.error('Import whitelist add failed:', error);
         return response.status(500).json({ error: String(error?.message || error) });
     }
 });

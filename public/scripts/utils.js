@@ -18,6 +18,7 @@ import { getCurrentLocale, t } from './i18n.js';
 import { importWorldInfo } from './world-info.js';
 import { transientSessionHeaders } from './lib/transient-session.js';
 import { escapeHtml } from './lib/html-escape.js';
+import { fetchWithImportHostApproval, readImportErrorPayload } from './lib/import-host-approval.js';
 import { getStringHash } from './lib/string-hash.js';
 import { normalizeSearchText, paginateSelect2Options } from './lib/search-normalize.js';
 import {
@@ -3190,6 +3191,22 @@ export function setupScrollToTop({ scrollContainerId, buttonId, drawerId, visibi
 }
 
 /**
+ * Wraps an external import fetch with interactive admin approval when the
+ * target host (or a redirect target) is not yet in `whitelistImportDomains`.
+ * @param {(approvedHosts: string[]) => Promise<Response>} performFetch Fetch callback receiving one-time approved hosts
+ * @returns {Promise<{ response: Response, errorPayload: Record<string, any> | null, cancelled: boolean, blocked: boolean, approvalError: boolean }>}
+ */
+export async function fetchWithImportApproval(performFetch) {
+    return fetchWithImportHostApproval(performFetch, {
+        confirmPopup: (header, html, options) => Popup.show.confirm(header, html, options),
+        popupResults: POPUP_RESULT,
+        notifyError: (message, title) => toastr.error(message, title),
+        fetchImpl: fetch,
+        getRequestHeaders,
+    });
+}
+
+/**
  * Imports content from an external URL.
  * @param {string} url URL or UUID of the content to import.
  * @param {Object} [options={}] Options object.
@@ -3200,14 +3217,20 @@ export function setupScrollToTop({ scrollContainerId, buttonId, drawerId, visibi
  */
 export async function importFromExternalUrl(url, { preserveFileName = null, preserveChat = null, replaceMode = false } = {}) {
     let request;
+    let errorPayload = null;
 
     if (isValidUrl(url)) {
         console.debug('Custom content import started for URL: ', url);
-        request = await fetch('/api/content/importURL', {
+        const outcome = await fetchWithImportApproval((approvedHosts) => fetch('/api/content/importURL', {
             method: 'POST',
             headers: getRequestHeaders(),
-            body: JSON.stringify({ url }),
-        });
+            body: JSON.stringify(approvedHosts.length > 0 ? { url, approvedHosts } : { url }),
+        }));
+        if (outcome.cancelled || outcome.blocked || outcome.approvalError) {
+            return null;
+        }
+        request = outcome.response;
+        errorPayload = outcome.errorPayload;
     } else {
         console.debug('Custom content import started for Char UUID: ', url);
         request = await fetch('/api/content/importUUID', {
@@ -3215,11 +3238,15 @@ export async function importFromExternalUrl(url, { preserveFileName = null, pres
             headers: getRequestHeaders(),
             body: JSON.stringify({ url }),
         });
+        if (!request.ok) {
+            errorPayload = await readImportErrorPayload(request);
+        }
     }
 
     if (!request.ok) {
-        toastr.info(request.statusText, 'Custom content import failed');
-        console.error('Custom content import failed', request.status, request.statusText);
+        const detail = errorPayload?.message || errorPayload?.error || request.statusText;
+        toastr.info(detail, t`Custom content import failed`);
+        console.error('Custom content import failed', request.status, request.statusText, errorPayload);
         return null;
     }
 

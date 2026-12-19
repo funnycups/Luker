@@ -5,11 +5,18 @@ import { finished } from 'node:stream/promises';
 import mime from 'mime-types';
 import express from 'express';
 import sanitize from 'sanitize-filename';
-import fetch from 'node-fetch';
 
 import { UNSAFE_EXTENSIONS } from '../constants.js';
 import { clientRelativePath, isValidUrl } from '../util.js';
-import { getHostFromUrl, isHostWhitelisted } from './content-manager.js';
+import {
+    HostNotWhitelistedError,
+    buildHostNotWhitelistedPayload,
+    fetchFromWhitelistedHost,
+    getHostFromUrl,
+    getHttpProtocolFromUrl,
+    isHostWhitelisted,
+    normalizeApprovedHosts,
+} from '../import-whitelist.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { makeStagingPath, isStagingEntryName } from '../sync/staging.js';
 
@@ -212,11 +219,22 @@ router.post('/download', async (request, response) => {
 
         const url = String(request.body.url);
         const inputCategory = request.body.category;
+        const isAdmin = Boolean(request.user?.profile?.admin);
+        const approvedHosts = isAdmin ? normalizeApprovedHosts(request.body?.approvedHosts) : null;
 
         const host = getHostFromUrl(url);
-        if (!isHostWhitelisted(host)) {
+        if (!host) {
+            console.warn('Asset download failed: Must be a valid HTTP(S) URL');
+            return response.sendStatus(400);
+        }
+        if (!isHostWhitelisted(host, approvedHosts)) {
             console.error(`Received an import for "${host}", but site is not whitelisted. This domain must be added to the config key "whitelistImportDomains" to allow import from this source.`);
-            return response.sendStatus(404);
+            return response.status(403).json(buildHostNotWhitelistedPayload({
+                host,
+                protocol: getHttpProtocolFromUrl(url),
+                isRedirect: false,
+                canApprove: isAdmin,
+            }));
         }
 
         // Check category
@@ -244,7 +262,7 @@ router.post('/download', async (request, response) => {
         const tempPath = path.join(stagingDir, request.body.filename);
         console.info('Request received to download', url, 'to', file_path);
 
-        const res = await fetch(url);
+        const { response: res } = await fetchFromWhitelistedHost(url, { approvedHosts });
         if (!res.ok || res.body === null) {
             throw new Error(`Unexpected response ${res.statusText}`);
         }
@@ -269,8 +287,18 @@ router.post('/download', async (request, response) => {
         await removeStaging();
         response.sendStatus(200);
     } catch (error) {
-        console.error(error);
         await removeStaging();
+        if (error instanceof HostNotWhitelistedError) {
+            const isAdmin = Boolean(request.user?.profile?.admin);
+            console.error(`Received an import for "${error.host}", but site is not whitelisted. This domain must be added to the config key "whitelistImportDomains" to allow import from this source.`);
+            return response.status(403).json(buildHostNotWhitelistedPayload({
+                host: error.host,
+                protocol: error.protocol,
+                isRedirect: error.isRedirect,
+                canApprove: isAdmin,
+            }));
+        }
+        console.error(error);
         response.sendStatus(500);
     }
 });
