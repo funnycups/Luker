@@ -11,6 +11,7 @@ import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.j
 import { SlashCommandParserError } from '../../../slash-commands/SlashCommandParserError.js';
 import { SlashCommandScope } from '../../../slash-commands/SlashCommandScope.js';
 import { accountStorage } from '../../../util/AccountStorage.js';
+import { resolvePublicAssetUrl } from '../../../util/asset-url.js';
 import { debounce, delay, getSortableDelay, showFontAwesomePicker } from '../../../utils.js';
 import { log, quickReplyApi, warn } from '../index.js';
 import { QuickReplyContextLink } from './QuickReplyContextLink.js';
@@ -382,7 +383,7 @@ export class QuickReply {
     }
 
     async showEditor() {
-        const response = await fetch('/scripts/extensions/quick-reply/html/qrEditor.html', { cache: 'no-store' });
+        const response = await fetch(resolvePublicAssetUrl('scripts/extensions/quick-reply/html/qrEditor.html'));
         if (response.ok) {
             this.template = document.createRange().createContextualFragment(await response.text()).querySelector('#qr--modalEditor');
             /**@type {HTMLElement} */

@@ -15,6 +15,8 @@
 // we throw; client-tokenizers/index.js converts that to a null return and
 // tokenizers.js routes the count through the server tokenizer endpoint.
 
+import { resolvePublicAssetUrl } from '../util/asset-url.js';
+
 // Mirrors MODEL_URLS in workers/sentencepiece-worker.js — keep in sync.
 const MODEL_URLS = {
     llama: '/tokenizers/llama.model',
@@ -41,7 +43,7 @@ function ensureWorker() {
 
     try {
         workerInstance = new Worker(
-            new URL('../workers/sentencepiece-worker.js', import.meta.url),
+            resolvePublicAssetUrl('scripts/workers/sentencepiece-worker.js'),
             { type: 'module' },
         );
     } catch (error) {

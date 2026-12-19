@@ -9,6 +9,7 @@ import { button, iconButton, selectInput, sharedIcon } from './lens-shared/ui.js
 import { createDialogLifecycle, showChoiceOnboardingModal } from './lens-shared/onboarding-modal.js';
 import { ensureWhatsNewStyles, renderChangelogMarkdown, resolveWhatsNewTheme } from './whats-new.js';
 import { formatCompactVersion } from './util/version-display.js';
+import { resolvePublicAssetUrl } from './util/asset-url.js';
 
 const UPDATE_CENTER_CSS_ID = 'lw-update-center-css';
 const VALID_RINGS = new Set(['release', 'prerelease', 'dev']);
@@ -189,7 +190,7 @@ export function ensureUpdateCenterStyles(doc = globalThis.document) {
         ucLink = doc.createElement('link');
         ucLink.id = UPDATE_CENTER_CSS_ID;
         ucLink.rel = 'stylesheet';
-        ucLink.href = new URL('../css/update-center.css', import.meta.url).href;
+        ucLink.href = resolvePublicAssetUrl('css/update-center.css');
         doc.head.appendChild(ucLink);
     }
     links.push(ucLink);

@@ -12,6 +12,7 @@
 //   4. explanations live in the `?` popup, never under a control;
 //   5. complex-view entries are buttons at the bottom.
 
+import { resolvePublicAssetUrl } from '../../lib/asset-url.js';
 import {
     bindTextCommitControl,
     isDisabled,
@@ -59,7 +60,7 @@ export function ensureNativeSettingsStyles(doc = globalThis.document) {
     const link = doc.createElement('link');
     link.id = STYLE_ID;
     link.rel = 'stylesheet';
-    link.href = new URL('./native.css', import.meta.url).href;
+    link.href = resolvePublicAssetUrl('scripts/lens-shared/settings-schema/native.css');
     doc.head.appendChild(link);
 }
 

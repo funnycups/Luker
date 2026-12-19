@@ -61,6 +61,7 @@ import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
 import { buildSdModeSummary } from './behavior-summary-models.js';
 import { withProfileRetry } from '../connection-manager/profile-retry.js';
 import { oai_settings } from '../../openai.js';
+import { resolvePublicAssetUrl } from '../../util/asset-url.js';
 import { power_user } from '/scripts/power-user.js';
 import { MacrosParser } from '/scripts/macros.js';
 import { initIllustration } from './illustration/index.js';
@@ -5941,7 +5942,7 @@ async function onComfyOpenWorkflowEditorClick() {
             file_name: extension_settings.sd.comfy_workflow,
         }),
     })).json();
-    const editorHtml = $(await $.get('scripts/extensions/stable-diffusion/comfyWorkflowEditor.html'));
+    const editorHtml = $(await $.get(resolvePublicAssetUrl('scripts/extensions/stable-diffusion/comfyWorkflowEditor.html')));
     const saveValue = (/** @type {Popup} */ _popup) => {
         workflow = $('#sd_comfy_workflow_editor_workflow').val().toString();
         return true;

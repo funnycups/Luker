@@ -3,6 +3,7 @@
 // Shared UI primitives for the lens and workbench surfaces. All DOM nodes are
 // built with h() using textContent / createTextNode — never innerHTML.
 
+import { resolvePublicAssetUrl } from '../lib/asset-url.js';
 import { h } from './util.js';
 import { fitToViewport } from './viewport.js';
 
@@ -256,7 +257,7 @@ export function ensureDialogStyles(doc = globalThis.document) {
         link = doc.createElement('link');
         link.id = TOKENS_CSS_ID;
         link.rel = 'stylesheet';
-        link.href = new URL('./tokens.css', import.meta.url).href;
+        link.href = resolvePublicAssetUrl('scripts/lens-shared/tokens.css');
         doc.head.appendChild(link);
     }
     return link;

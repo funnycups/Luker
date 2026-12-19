@@ -8,6 +8,7 @@ import { h } from './util.js';
 import { button, iconButton, sharedIcon } from './ui.js';
 import { fitToViewport } from './viewport.js';
 import { loadPrefs } from './prefs.js';
+import { resolvePublicAssetUrl } from '../lib/asset-url.js';
 
 const TOKENS_CSS_ID = 'luker-lens-shared-tokens-css';
 const ONBOARDING_MODAL_CSS_ID = 'luker-lens-shared-onboarding-modal-css';
@@ -41,7 +42,7 @@ export function ensureOnboardingModalStyles(doc = globalThis.document) {
         tokensLink = doc.createElement('link');
         tokensLink.id = TOKENS_CSS_ID;
         tokensLink.rel = 'stylesheet';
-        tokensLink.href = new URL('./tokens.css', import.meta.url).href;
+        tokensLink.href = resolvePublicAssetUrl('scripts/lens-shared/tokens.css');
         doc.head.appendChild(tokensLink);
     }
     links.push(/** @type {HTMLLinkElement} */ (tokensLink));
@@ -51,7 +52,7 @@ export function ensureOnboardingModalStyles(doc = globalThis.document) {
         modalLink = doc.createElement('link');
         modalLink.id = ONBOARDING_MODAL_CSS_ID;
         modalLink.rel = 'stylesheet';
-        modalLink.href = new URL('./onboarding-modal.css', import.meta.url).href;
+        modalLink.href = resolvePublicAssetUrl('scripts/lens-shared/onboarding-modal.css');
         doc.head.appendChild(modalLink);
     }
     links.push(/** @type {HTMLLinkElement} */ (modalLink));

@@ -5,6 +5,7 @@
 // Binds to a real backing `<select>` as the single source of truth for `.value`,
 // `<option>` elements, form state, and bubbling `change` events.
 
+import { resolvePublicAssetUrl } from '../lib/asset-url.js';
 import { h, clear, put } from './util.js';
 import { sharedIcon } from './ui.js';
 
@@ -42,7 +43,7 @@ export function ensureGroupedPresetSelectStyles(doc = globalThis.document) {
         link = doc.createElement('link');
         link.id = STYLE_LINK_ID;
         link.rel = 'stylesheet';
-        link.href = new URL('./grouped-preset-select.css', import.meta.url).href;
+        link.href = resolvePublicAssetUrl('scripts/lens-shared/grouped-preset-select.css');
         doc.head.appendChild(link);
     }
     return /** @type {HTMLLinkElement} */ (link);

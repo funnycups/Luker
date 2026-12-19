@@ -8,6 +8,7 @@ import {
     getBuiltinPresetMeta,
 } from '../lib/builtin-presets.js';
 import { escapeHtml } from '../lib/html-escape.js';
+import { resolvePublicAssetUrl } from '../lib/asset-url.js';
 import { loadPrefs } from './prefs.js';
 import { h } from './util.js';
 import { getWorkbenchApi } from './workbench-api.js';
@@ -64,7 +65,7 @@ export function ensureBuiltinPresetViewerStyles(doc = globalThis.document) {
         tokensLink = doc.createElement('link');
         tokensLink.id = TOKENS_CSS_ID;
         tokensLink.rel = 'stylesheet';
-        tokensLink.href = new URL('./tokens.css', import.meta.url).href;
+        tokensLink.href = resolvePublicAssetUrl('scripts/lens-shared/tokens.css');
         doc.head.appendChild(tokensLink);
     }
     links.push(/** @type {HTMLLinkElement} */ (tokensLink));
@@ -74,7 +75,7 @@ export function ensureBuiltinPresetViewerStyles(doc = globalThis.document) {
         viewerLink = doc.createElement('link');
         viewerLink.id = VIEWER_CSS_ID;
         viewerLink.rel = 'stylesheet';
-        viewerLink.href = new URL('./builtin-preset-viewer.css', import.meta.url).href;
+        viewerLink.href = resolvePublicAssetUrl('scripts/lens-shared/builtin-preset-viewer.css');
         doc.head.appendChild(viewerLink);
     }
     links.push(/** @type {HTMLLinkElement} */ (viewerLink));

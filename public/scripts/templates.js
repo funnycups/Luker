@@ -1,5 +1,6 @@
 import { DOMPurify, Handlebars } from '../lib.js';
 import { applyLocale } from './i18n.js';
+import { resolvePublicAssetUrl } from './util/asset-url.js';
 
 /**
  * @type {Map<string, function>}
@@ -69,7 +70,7 @@ export async function renderTemplateAsync(templateId, templateData = {}, sanitiz
     }
 
     try {
-        const pathToTemplate = fullPath ? templateId : `/scripts/templates/${templateId}.html`;
+        const pathToTemplate = resolvePublicAssetUrl(fullPath ? templateId : `/scripts/templates/${templateId}.html`);
         const template = await fetchTemplateAsync(pathToTemplate);
         let result = template(templateData);
 
@@ -111,7 +112,7 @@ export function renderTemplate(templateId, templateData = {}, sanitize = true, l
     }
 
     try {
-        const pathToTemplate = fullPath ? templateId : `/scripts/templates/${templateId}.html`;
+        const pathToTemplate = resolvePublicAssetUrl(fullPath ? templateId : `/scripts/templates/${templateId}.html`);
         const template = fetchTemplateSync(pathToTemplate);
         let result = template(templateData);
 

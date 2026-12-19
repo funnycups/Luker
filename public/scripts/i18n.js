@@ -1,4 +1,5 @@
 import { buildScopedI18n } from './lib/scoped-i18n.js';
+import { resolvePublicAssetUrl } from './util/asset-url.js';
 import { registerLensSharedLocaleData } from './lens-shared/locale-data.js';
 import { registerRunPanelLocaleData } from './run-panel/locale-data.js';
 
@@ -169,8 +170,9 @@ async function loadLocaleData(language) {
         return {};
     }
 
-    const data = await fetch(`./locales/${language}.json`).then(response => {
-        console.log(`Loading locale data from ./locales/${language}.json`);
+    const localeUrl = resolvePublicAssetUrl(`locales/${language}.json`);
+    const data = await fetch(localeUrl).then(response => {
+        console.log(`Loading locale data from ${localeUrl}`);
         if (!response.ok) {
             return {};
         }
@@ -375,7 +377,7 @@ export async function initLocales() {
         import('./power-user.js'),
         import('./secrets.js'),
     ]);
-    langs = await fetch('/locales/lang.json').then(response => response.json());
+    langs = await fetch(resolvePublicAssetUrl('locales/lang.json')).then(response => response.json());
     localeData = await getLocaleData(localeFile);
     registerLensSharedLocaleData(addLocaleData);
     registerRunPanelLocaleData(addLocaleData);

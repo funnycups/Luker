@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { resolvePublicAssetUrl } from '../../../lib/asset-url.js';
 import { h, clear, put } from '../../../lens-shared/util.js';
 import { segmented } from '../../../lens-shared/ui.js';
 import { createStudioView } from './views/studio-view.js';
@@ -19,7 +20,7 @@ export function ensureSdLensStyles(doc = globalThis.document) {
         const link = doc.createElement('link');
         link.id = STYLE_LINK_ID;
         link.rel = 'stylesheet';
-        link.href = new URL('./style.css', import.meta.url).href;
+        link.href = resolvePublicAssetUrl('scripts/extensions/stable-diffusion/lens/style.css');
         doc.head.appendChild(link);
     }
 }

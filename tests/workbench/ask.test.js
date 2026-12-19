@@ -1643,7 +1643,7 @@ describe('workbench Ask model & source readers', () => {
         expect(suggestEnum).toContain('memory');
 
         const { JSDOM } = await import('jsdom');
-        const dom = new JSDOM('<!doctype html><html><body></body></html>');
+        const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
         const prevWindow = globalThis.window;
         const prevDocument = globalThis.document;
         const prevHTMLElement = globalThis.HTMLElement;
@@ -1872,7 +1872,7 @@ describe('workbench Ask model & source readers', () => {
 
     test('ask page guards concurrent session deletion in send() and increments selectionVersion on scope change even when session is null', async () => {
         const { JSDOM } = await import('jsdom');
-        const dom = new JSDOM('<!doctype html><html><body></body></html>');
+        const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
         const prevWindow = globalThis.window;
         const prevDocument = globalThis.document;
         const prevHTMLElement = globalThis.HTMLElement;
@@ -2003,7 +2003,7 @@ describe('workbench Ask model & source readers', () => {
 
     test('ask page locks existing session pre-run via pendingSessions and bails regenerate() when store.update returns null', async () => {
         const { JSDOM } = await import('jsdom');
-        const dom = new JSDOM('<!doctype html><html><body></body></html>');
+        const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
         const prevWindow = globalThis.window;
         const prevDocument = globalThis.document;
         const prevHTMLElement = globalThis.HTMLElement;

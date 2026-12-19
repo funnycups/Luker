@@ -7,6 +7,8 @@
 // through the server endpoint — never loading a second tokenizer copy onto the
 // renderer main thread.
 
+import { resolvePublicAssetUrl } from '../util/asset-url.js';
+
 // ---- Worker bridge -------------------------------------------------------
 
 let workerInstance = null;
@@ -20,7 +22,7 @@ function ensureWorker() {
 
     try {
         workerInstance = new Worker(
-            new URL('../workers/tiktoken-worker.js', import.meta.url),
+            resolvePublicAssetUrl('scripts/workers/tiktoken-worker.js'),
             { type: 'module' },
         );
     } catch (error) {

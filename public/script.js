@@ -11,6 +11,7 @@ import {
     lodash,
 } from './lib.js';
 
+import { resolvePublicAssetUrl } from './scripts/util/asset-url.js';
 import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initNavPanelPins, initRossMods, initSendTextareaState } from './scripts/RossAscends-mods.js';
 import {
     abortGenerationControllers,
@@ -12410,7 +12411,7 @@ function ensureObjectPatchWorker() {
     }
 
     try {
-        objectPatchWorker = new Worker(new URL('./scripts/workers/object-patch-worker.js', import.meta.url), { type: 'module' });
+        objectPatchWorker = new Worker(resolvePublicAssetUrl('scripts/workers/object-patch-worker.js'), { type: 'module' });
     } catch (error) {
         console.warn('Failed to initialize object patch worker', error);
         objectPatchWorker = null;

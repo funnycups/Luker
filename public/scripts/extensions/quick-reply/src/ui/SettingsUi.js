@@ -1,4 +1,5 @@
 import { Popup } from '../../../../popup.js';
+import { resolvePublicAssetUrl } from '../../../../util/asset-url.js';
 import { getSortableDelay } from '../../../../utils.js';
 import { log, warn } from '../../index.js';
 import { QuickReply } from '../QuickReply.js';
@@ -120,7 +121,7 @@ export class SettingsUi {
     }
     async render() {
         if (!this.dom) {
-            const response = await fetch('/scripts/extensions/quick-reply/html/settings.html', { cache: 'no-store' });
+            const response = await fetch(resolvePublicAssetUrl('scripts/extensions/quick-reply/html/settings.html'));
             if (response.ok) {
                 this.template = document.createRange().createContextualFragment(await response.text()).querySelector('#qr--settings');
                 // @ts-ignore

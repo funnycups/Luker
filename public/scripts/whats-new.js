@@ -9,6 +9,7 @@ import { button, iconButton, sharedIcon } from './lens-shared/ui.js';
 import { fitToViewport } from './lens-shared/viewport.js';
 import { loadPrefs } from './lens-shared/prefs.js';
 import { formatCompactVersion } from './util/version-display.js';
+import { resolvePublicAssetUrl } from './util/asset-url.js';
 
 const TOKENS_CSS_ID = 'luker-lens-shared-tokens-css';
 const WHATS_NEW_CSS_ID = 'lw-whats-new-css';
@@ -33,7 +34,7 @@ export function ensureWhatsNewStyles(doc = globalThis.document) {
         tokensLink = doc.createElement('link');
         tokensLink.id = TOKENS_CSS_ID;
         tokensLink.rel = 'stylesheet';
-        tokensLink.href = new URL('./lens-shared/tokens.css', import.meta.url).href;
+        tokensLink.href = resolvePublicAssetUrl('scripts/lens-shared/tokens.css');
         doc.head.appendChild(tokensLink);
     }
     links.push(tokensLink);
@@ -43,7 +44,7 @@ export function ensureWhatsNewStyles(doc = globalThis.document) {
         wnLink = doc.createElement('link');
         wnLink.id = WHATS_NEW_CSS_ID;
         wnLink.rel = 'stylesheet';
-        wnLink.href = new URL('../css/whats-new.css', import.meta.url).href;
+        wnLink.href = resolvePublicAssetUrl('css/whats-new.css');
         doc.head.appendChild(wnLink);
     }
     links.push(wnLink);

@@ -12,6 +12,7 @@
 // mobile traces; moving it off-thread keeps the UI responsive. A synchronous
 // in-thread fallback stays available for environments without Web Workers.
 
+import { resolvePublicAssetUrl } from '../util/asset-url.js';
 import { loadUmdScript } from './umd-loader.js';
 
 const LIB_URL = '/lib/tokenizers/web-tokenizers/index.js';
@@ -42,7 +43,7 @@ function ensureWorker() {
     if (workerInstance) return workerInstance;
 
     try {
-        workerInstance = new Worker(new URL('../workers/tokenizer-worker.js', import.meta.url));
+        workerInstance = new Worker(resolvePublicAssetUrl('scripts/workers/tokenizer-worker.js'));
     } catch (error) {
         console.warn('[web-tokenizer-adapter] Failed to spawn worker, falling back to main-thread tokenizer', error);
         workerDisabled = true;

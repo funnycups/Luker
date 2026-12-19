@@ -1,3 +1,4 @@
+import { resolvePublicAssetUrl } from '../../util/asset-url.js';
 import { debounce_timeout } from '../../constants.js';
 import { debounceAsync, splitRecursive } from '../../utils.js';
 import { getPreviewString, saveTtsProviderSettings } from './index.js';
@@ -88,7 +89,7 @@ export class KokoroTtsProvider {
                 }
 
                 // Create a new worker
-                this.worker = new Worker(new URL('./kokoro-worker.js', import.meta.url), { type: 'module' });
+                this.worker = new Worker(resolvePublicAssetUrl('scripts/extensions/tts/kokoro-worker.js'), { type: 'module' });
 
                 // Set up message handling
                 this.worker.onmessage = this.handleWorkerMessage.bind(this);

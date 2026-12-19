@@ -4,6 +4,7 @@
 // RunStore (orchestrator, search-tools, …) in one floating window across
 // desktop and mobile viewports, with configurable small/large default size.
 
+import { resolvePublicAssetUrl } from '../lib/asset-url.js';
 import { h, clear, put, copyText, debounce } from '../lens-shared/util.js';
 import { accountLocalStorage, currentAccountHandle } from '../lens-shared/current-account.js';
 import { loadPrefs as loadSharedPrefs } from '../lens-shared/prefs.js';
@@ -127,14 +128,14 @@ export function ensureDockStyles(doc = globalThis.document) {
         const link = doc.createElement('link');
         link.id = TOKENS_CSS_ID;
         link.rel = 'stylesheet';
-        link.href = new URL('../lens-shared/tokens.css', import.meta.url).href;
+        link.href = resolvePublicAssetUrl('scripts/lens-shared/tokens.css');
         doc.head.appendChild(link);
     }
     if (!doc.getElementById(DOCK_CSS_ID) && !doc.querySelector('link[href*="run-panel/dock.css"]')) {
         const link = doc.createElement('link');
         link.id = DOCK_CSS_ID;
         link.rel = 'stylesheet';
-        link.href = new URL('./dock.css', import.meta.url).href;
+        link.href = resolvePublicAssetUrl('scripts/run-panel/dock.css');
         doc.head.appendChild(link);
     }
 }

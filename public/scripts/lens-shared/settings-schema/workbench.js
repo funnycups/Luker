@@ -7,6 +7,7 @@
 // native renderer (./core.js), so both surfaces behave identically. The host
 // page injects its own `helpButton` so `?` popups match the Workbench.
 
+import { resolvePublicAssetUrl } from '../../lib/asset-url.js';
 import { h } from '../util.js';
 import { button, switchControl } from '../ui.js';
 import {
@@ -39,7 +40,7 @@ export function ensureWorkbenchSettingsStyles(doc = globalThis.document) {
     const link = doc.createElement('link');
     link.id = STYLE_ID;
     link.rel = 'stylesheet';
-    link.href = new URL('./workbench.css', import.meta.url).href;
+    link.href = resolvePublicAssetUrl('scripts/lens-shared/settings-schema/workbench.css');
     doc.head.appendChild(link);
 }
 

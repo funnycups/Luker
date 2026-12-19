@@ -6,6 +6,7 @@
 import { h, clear, put } from './util.js';
 import { sharedIcon } from './ui.js';
 import { normalizeImageAttachments } from '../lib/multimodal-messages.js';
+import { resolvePublicAssetUrl } from '../lib/asset-url.js';
 
 const CSS_LINK_ID = 'luker-lens-shared-image-attachments-css';
 
@@ -24,7 +25,7 @@ export function ensureImageAttachmentsStyles(doc = globalThis.document) {
     const link = doc.createElement('link');
     link.id = CSS_LINK_ID;
     link.rel = 'stylesheet';
-    link.href = new URL('./image-attachments.css', import.meta.url).href;
+    link.href = resolvePublicAssetUrl('scripts/lens-shared/image-attachments.css');
     doc.head.appendChild(link);
 }
 

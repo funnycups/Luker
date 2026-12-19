@@ -3,6 +3,7 @@
 // Workbench shell: the floating window, the left rail and page/workspace
 // switching, shared state (snapshot, settings), toasts, and live refresh.
 
+import { resolvePublicAssetUrl } from '../../lib/asset-url.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { h, put, clear, debounce, formatTokens, scrollChildIntoView } from '../../lens-shared/util.js';
 import { emptyState } from '../../lens-shared/ui.js';
@@ -61,7 +62,7 @@ export function ensureWorkbenchStyles(doc = globalThis.document, onLoad = null) 
         wbLink = doc.createElement('link');
         wbLink.id = WORKBENCH_CSS_ID;
         wbLink.rel = 'stylesheet';
-        wbLink.href = new URL('./style.css', import.meta.url).href;
+        wbLink.href = resolvePublicAssetUrl('scripts/extensions/workbench/style.css');
         doc.head.appendChild(wbLink);
     }
     if (typeof onLoad === 'function' && wbLink && !wbLink.sheet) {
