@@ -37,15 +37,15 @@ let versionInfo;
 let releaseRingOutcome;
 
 function onboardingDialog(page) {
-    return page.locator('.lw-dialog.uc-dialog.uc-onboarding-dialog');
+    return page.locator('dialog.popup.uc-dialog.uc-onboarding-dialog');
 }
 
 function updateCenterDialog(page) {
-    return page.locator('.lw-dialog.uc-dialog:not(.uc-onboarding-dialog)');
+    return page.locator('dialog.popup.uc-dialog:not(.uc-onboarding-dialog)');
 }
 
 function anyUpdateDialog(page) {
-    return page.locator('.lw-dialog.uc-dialog');
+    return page.locator('dialog.popup.uc-dialog');
 }
 
 function listRequests() {
@@ -115,6 +115,8 @@ test.afterAll(async () => {
 
 test('ring onboarding, settings persistence, and three-ring Update Center flows work end to end', async ({ page }) => {
     await page.addInitScript(() => { localStorage.setItem('language', 'en'); });
+    // Clear any non-blocking CLI startup check made by the server process before the browser connects.
+    stub.clearRequests();
     await awaitMainUI(page, server.baseURL);
 
     // 1. First visit with updateRing === null opens Ring Onboarding with prerelease checked by default.
@@ -133,7 +135,7 @@ test('ring onboarding, settings persistence, and three-ring Update Center flows 
     const confirmCheck = page.waitForResponse(response =>
         new URL(response.url()).pathname === '/api/system/update-check'
         && response.request().method() === 'POST');
-    await onboarding.locator('button.lw-btn.is-primary').click();
+    await onboarding.locator('button.popup-btn.is-primary').click();
     expect((await confirmRingSave).ok()).toBe(true);
     expect((await confirmCheck).ok()).toBe(true);
 
@@ -229,16 +231,20 @@ test('ring onboarding, settings persistence, and three-ring Update Center flows 
 
 async function dismissStartupUpdateModals(page) {
     const onboarding = onboardingDialog(page);
-    const onboardingShown = await onboarding.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
-    if (!onboardingShown) return;
-    await onboarding.locator('button.lw-btn.is-primary').click();
-    await onboarding.waitFor({ state: 'detached', timeout: 10_000 });
     const dialog = updateCenterDialog(page);
-    const dialogShown = await dialog.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false);
-    if (dialogShown) {
-        await dialog.locator('.uc-head-controls button').click();
-        await dialog.waitFor({ state: 'detached', timeout: 10_000 });
+    const firstShown = await Promise.race([
+        onboarding.waitFor({ state: 'visible', timeout: 10_000 }).then(() => 'onboarding', () => null),
+        dialog.waitFor({ state: 'visible', timeout: 10_000 }).then(() => 'update', () => null),
+    ]);
+    if (!firstShown) return;
+    if (firstShown === 'onboarding') {
+        await onboarding.locator('button.popup-btn.is-primary').click();
+        await onboarding.waitFor({ state: 'detached', timeout: 10_000 });
+        const dialogShown = await dialog.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false);
+        if (!dialogShown) return;
     }
+    await dialog.locator('.uc-head-controls button').click();
+    await dialog.waitFor({ state: 'detached', timeout: 10_000 });
 }
 
 function findOverlappingSiblings(children) {

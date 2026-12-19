@@ -42,13 +42,13 @@ function readSettingsJson(server) {
 async function dismissCoreOnboardingDialogsIfShown(page) {
     // Wait for either a core settings-onboarding dialog (notification / keep-alive)
     // or Workbench Quick Setup modal to mount from the sequential queue.
-    const anyModal = page.locator('.lw-dialog.so-dialog, .lw-dialog.lw-onb-dialog').first();
+    const anyModal = page.locator('dialog.popup.so-dialog, dialog.popup.lw-onb-dialog').first();
     await expect(anyModal).toBeVisible({ timeout: 20_000 });
 
     for (let i = 0; i < 3; i += 1) {
-        const coreDialog = page.locator('.lw-dialog.so-dialog').first();
+        const coreDialog = page.locator('dialog.popup.so-dialog').first();
         if (!(await coreDialog.isVisible().catch(() => false))) break;
-        const laterBtn = coreDialog.locator('button.lw-btn.is-ghost').first();
+        const laterBtn = coreDialog.locator('button.popup-btn.is-ghost').first();
         await expect(laterBtn).toBeVisible({ timeout: 5_000 });
         await laterBtn.click();
         await coreDialog.waitFor({ state: 'detached', timeout: 10_000 });
@@ -97,7 +97,7 @@ test.describe('Workbench Simple mode, Quick Setup onboarding, and Ask proposals'
         await awaitMainUI(page, server.baseURL);
         await dismissCoreOnboardingDialogsIfShown(page);
 
-        const quickSetup = page.locator('.lw-dialog.lw-onb-dialog');
+        const quickSetup = page.locator('dialog.popup.lw-onb-dialog');
         await expect(quickSetup).toBeVisible({ timeout: 15_000 });
         await expect(quickSetup.locator('.lw-onb-card[data-value="long-story-memory"]')).toHaveAttribute('aria-checked', 'true');
 
@@ -109,7 +109,7 @@ test.describe('Workbench Simple mode, Quick Setup onboarding, and Ask proposals'
             },
             { timeout: 10_000 },
         );
-        await quickSetup.locator('.lw-onb-foot button.lw-btn.is-ghost').click();
+        await quickSetup.locator('.lw-onb-foot button.popup-btn.is-ghost').click();
         await quickSetup.waitFor({ state: 'detached', timeout: 10_000 });
         await saveReq;
 
@@ -132,8 +132,8 @@ test.describe('Workbench Simple mode, Quick Setup onboarding, and Ask proposals'
         // Reload browser even after clearing localStorage: Quick Setup must NOT re-open, and persisted Simple mode remains intact.
         await page.evaluate(() => window.localStorage.clear());
         await reloadAndAwaitOnboardingQueue(page, server.baseURL);
-        await expect(page.locator('.lw-dialog.lw-onb-dialog')).toHaveCount(0);
-        await expect(page.locator('.lw-dialog.so-dialog')).toHaveCount(0);
+        await expect(page.locator('dialog.popup.lw-onb-dialog')).toHaveCount(0);
+        await expect(page.locator('dialog.popup.so-dialog')).toHaveCount(0);
 
         await openWorkbench(page, { via: 'topbar' });
         await expect(workbenchLayer(page)).toHaveAttribute('data-ui-mode', 'simple');
@@ -153,7 +153,7 @@ test.describe('Workbench Simple mode, Quick Setup onboarding, and Ask proposals'
         await awaitMainUI(page, server.baseURL);
         await dismissCoreOnboardingDialogsIfShown(page);
 
-        const quickSetup = page.locator('.lw-dialog.lw-onb-dialog');
+        const quickSetup = page.locator('dialog.popup.lw-onb-dialog');
         await expect(quickSetup).toBeVisible({ timeout: 15_000 });
 
         const longStoryCard = quickSetup.locator('.lw-onb-card[data-value="long-story-memory"]');
@@ -161,7 +161,7 @@ test.describe('Workbench Simple mode, Quick Setup onboarding, and Ask proposals'
         await longStoryCard.click();
         await expect(longStoryCard).toHaveAttribute('aria-checked', 'true');
 
-        await quickSetup.locator('.lw-onb-foot button.lw-btn.is-primary').click();
+        await quickSetup.locator('.lw-onb-foot button.popup-btn.is-primary').click();
         await quickSetup.waitFor({ state: 'detached', timeout: 10_000 });
 
         await expect.poll(() => {
@@ -185,7 +185,7 @@ test.describe('Workbench Simple mode, Quick Setup onboarding, and Ask proposals'
 
         // Reload browser: Quick Setup stays dismissed and Balanced Memory Graph + Simple mode persist.
         await reloadAndAwaitOnboardingQueue(page, server.baseURL);
-        await expect(page.locator('.lw-dialog.lw-onb-dialog')).toHaveCount(0);
+        await expect(page.locator('dialog.popup.lw-onb-dialog')).toHaveCount(0);
 
         const liveAfterReload = await page.evaluate(() => {
             const ctx = window.Luker.getContext();

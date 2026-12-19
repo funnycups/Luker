@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 //
-// Post-update "What's New" modal rendered with Workbench / lens-shared styles.
+// Post-update "What's New" modal rendered in the native <dialog class="popup"> shell.
 // Builds every DOM node through h() and textContent — never innerHTML.
 
 import { h } from './lens-shared/util.js';
-import { button, iconButton, sharedIcon } from './lens-shared/ui.js';
-import { fitToViewport } from './lens-shared/viewport.js';
-import { loadPrefs } from './lens-shared/prefs.js';
+import { sharedIcon } from './lens-shared/ui.js';
+import { openNativePopupDialog, popupButton, popupIconButton } from './lib/popup-dialog.js';
 import { formatCompactVersion } from './util/version-display.js';
 import { resolvePublicAssetUrl } from './util/asset-url.js';
 
-const TOKENS_CSS_ID = 'luker-lens-shared-tokens-css';
-const WHATS_NEW_CSS_ID = 'lw-whats-new-css';
+const WHATS_NEW_CSS_ID = 'luker-whats-new-css';
 const DOCS_ORIGIN = 'https://luker.cups.moe';
 
 function makeTranslator(translateFn) {
@@ -23,21 +21,13 @@ function makeTranslator(translateFn) {
 }
 
 /**
- * Lazy-loads lens-shared tokens and whats-new modal styles once per document.
+ * Lazy-loads What's New modal styles once per document.
  * @param {Document} [doc]
+ * @returns {HTMLLinkElement[]}
  */
 export function ensureWhatsNewStyles(doc = globalThis.document) {
     const links = [];
     if (!doc?.head) return links;
-    let tokensLink = doc.getElementById(TOKENS_CSS_ID) || doc.querySelector('link[href*="lens-shared/tokens.css"]');
-    if (!tokensLink) {
-        tokensLink = doc.createElement('link');
-        tokensLink.id = TOKENS_CSS_ID;
-        tokensLink.rel = 'stylesheet';
-        tokensLink.href = resolvePublicAssetUrl('scripts/lens-shared/tokens.css');
-        doc.head.appendChild(tokensLink);
-    }
-    links.push(tokensLink);
 
     let wnLink = doc.getElementById(WHATS_NEW_CSS_ID) || doc.querySelector('link[href*="css/whats-new.css"]');
     if (!wnLink) {
@@ -47,24 +37,8 @@ export function ensureWhatsNewStyles(doc = globalThis.document) {
         wnLink.href = resolvePublicAssetUrl('css/whats-new.css');
         doc.head.appendChild(wnLink);
     }
-    links.push(wnLink);
+    links.push(/** @type {HTMLLinkElement} */ (wnLink));
     return links;
-}
-
-/**
- * Resolves the light/dark theme matching Workbench preferences and page theme.
- * @returns {'light' | 'dark'}
- */
-export function resolveWhatsNewTheme() {
-    const prefs = loadPrefs();
-    if (prefs.theme === 'light' || prefs.theme === 'dark') {
-        return prefs.theme;
-    }
-    const docTheme = globalThis.document?.documentElement?.dataset?.theme;
-    if (docTheme === 'light' || docTheme === 'dark') {
-        return docTheme;
-    }
-    return globalThis.matchMedia?.('(prefers-color-scheme: light)')?.matches ? 'light' : 'dark';
 }
 
 /**
@@ -120,7 +94,7 @@ function renderInline(text, { allowBold = true } = {}) {
             const safeHref = resolveSafeHref(rawHref);
             if (safeHref) {
                 out.push(h('a', {
-                    class: 'lw-link',
+                    class: 'popup-link',
                     href: safeHref,
                     target: '_blank',
                     rel: 'noopener noreferrer',
@@ -139,7 +113,7 @@ function renderInline(text, { allowBold = true } = {}) {
             const safeHref = resolveSafeHref(clean);
             if (safeHref) {
                 out.push(h('a', {
-                    class: 'lw-link',
+                    class: 'popup-link',
                     href: safeHref,
                     target: '_blank',
                     rel: 'noopener noreferrer',
@@ -271,7 +245,7 @@ export function renderChangelogMarkdown(source) {
 }
 
 /**
- * Mounts and displays the Workbench-styled post-update modal.
+ * Mounts and displays the post-update modal in the unified native `<dialog class="popup">` shell.
  * Resolves after dismissal and any `onAck` callback finish.
  * @param {Record<string, any>} payload
  * @param {{ onAck?: () => Promise<void> | void, host?: HTMLElement, translate?: (key: string) => string }} [options]
@@ -279,7 +253,7 @@ export function renderChangelogMarkdown(source) {
  */
 export function showWhatsNewModal(payload, { onAck = null, host = document.body, translate = null } = {}) {
     const doc = host?.ownerDocument || document;
-    const styleLinks = ensureWhatsNewStyles(doc);
+    ensureWhatsNewStyles(doc);
     const tr = makeTranslator(translate);
     const isDev = payload?.kind === 'dev';
 
@@ -293,15 +267,15 @@ export function showWhatsNewModal(payload, { onAck = null, host = document.body,
     const pills = [];
     if (isDev && payload.previousRevision && payload.currentRevision) {
         pills.push(h('span', {
-            class: 'lw-pilltag wn-range-pill',
+            class: 'popup-pill wn-range-pill',
             text: `${payload.previousRevision} → ${payload.currentRevision}`,
         }));
         if (formattedCurrentVersion) {
-            pills.push(h('span', { class: 'lw-pilltag', text: `v${formattedCurrentVersion}` }));
+            pills.push(h('span', { class: 'popup-pill', text: `v${formattedCurrentVersion}` }));
         }
     } else if (formattedPreviousVersion && formattedCurrentVersion) {
         pills.push(h('span', {
-            class: 'lw-pilltag wn-range-pill',
+            class: 'popup-pill wn-range-pill',
             text: `v${formattedPreviousVersion} → v${formattedCurrentVersion}`,
         }));
     }
@@ -310,7 +284,7 @@ export function showWhatsNewModal(payload, { onAck = null, host = document.body,
     const bodyChildren = sections.length > 0
         ? sections.map((section) => {
             const headChildren = section.unreleased
-                ? [h('span', { class: 'lw-pilltag is-warn', text: tr('Unreleased') })]
+                ? [h('span', { class: 'popup-pill is-warn', text: tr('Unreleased') })]
                 : [
                     h('span', { class: 'wn-version-label', text: `v${section.version}` }),
                     section.date ? h('span', { class: 'wn-version-date', text: section.date }) : null,
@@ -332,7 +306,7 @@ export function showWhatsNewModal(payload, { onAck = null, host = document.body,
     const safeChangelogUrl = resolveSafeHref(payload?.changelogUrl);
     if (safeChangelogUrl) {
         footerLinks.push(h('a', {
-            class: 'lw-link wn-changelog-link',
+            class: 'popup-link wn-changelog-link',
             href: safeChangelogUrl,
             target: '_blank',
             rel: 'noopener noreferrer',
@@ -342,7 +316,7 @@ export function showWhatsNewModal(payload, { onAck = null, host = document.body,
     const safeCompareUrl = resolveSafeHref(payload?.compareUrl);
     if (safeCompareUrl) {
         footerLinks.push(h('a', {
-            class: 'lw-link wn-compare-link',
+            class: 'popup-link wn-compare-link',
             href: safeCompareUrl,
             target: '_blank',
             rel: 'noopener noreferrer',
@@ -350,57 +324,15 @@ export function showWhatsNewModal(payload, { onAck = null, host = document.body,
         }));
     }
 
-    const returnFocus = doc.activeElement;
     let settled = false;
-    let viewportFit = null;
-    const pendingStyleCleanups = [];
 
     return new Promise((resolve) => {
-        const focusableSelector = 'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
-
-        const onDocumentKeydown = (event) => {
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                event.stopPropagation();
-                void dismiss();
-                return;
-            }
-            if (event.key === 'Tab') {
-                const focusables = Array.from(panel.querySelectorAll(focusableSelector));
-                if (focusables.length === 0) {
-                    event.preventDefault();
-                    panel.focus({ preventScroll: true });
-                    return;
-                }
-                const first = focusables[0];
-                const last = focusables[focusables.length - 1];
-                const active = doc.activeElement;
-                if (event.shiftKey) {
-                    if (active === first || !panel.contains(active) || active === panel) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        /** @type {HTMLElement} */ (last).focus({ preventScroll: true });
-                    }
-                } else if (active === last || !panel.contains(active) || active === panel) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    /** @type {HTMLElement} */ (first).focus({ preventScroll: true });
-                }
-            }
-        };
+        let dialogHandle = null;
 
         const dismiss = async () => {
             if (settled) return;
             settled = true;
-            for (const cleanup of pendingStyleCleanups) cleanup();
-            pendingStyleCleanups.length = 0;
-            viewportFit?.destroy();
-            viewportFit = null;
-            doc.removeEventListener('keydown', onDocumentKeydown, true);
-            backdrop.remove();
-            if (returnFocus?.isConnected && typeof returnFocus.focus === 'function') {
-                returnFocus.focus({ preventScroll: true });
-            }
+            dialogHandle?.close();
             if (typeof onAck === 'function') {
                 try {
                     await onAck();
@@ -414,49 +346,30 @@ export function showWhatsNewModal(payload, { onAck = null, host = document.body,
             resolve();
         };
 
-        const closeBtn = iconButton('x', tr('Close'), () => { void dismiss(); });
-        const gotItBtn = button(tr('Got it'), () => { void dismiss(); }, { primary: true });
+        const closeBtn = popupIconButton(sharedIcon('x', { size: 16 }), tr('Close'), () => { void dismiss(); });
+        const gotItBtn = popupButton(tr('Got it'), () => { void dismiss(); }, { primary: true });
 
-        const panel = h('div', {
-            class: 'lw-dialog wn-dialog',
-            role: 'dialog',
-            'aria-modal': 'true',
-            'aria-label': titleText,
-            tabIndex: -1,
-        },
-        h('header', { class: 'lw-dialog-head wn-head' },
+        const headerEl = h('header', { class: 'popup-head wn-head' },
             h('span', { class: 'wn-head-badge', 'aria-hidden': 'true' }, sharedIcon('check', { size: 15 })),
             h('div', { class: 'wn-head-main' },
-                h('h3', { class: 'lw-dialog-title wn-title', text: titleText }),
+                h('h3', { class: 'popup-title wn-title', text: titleText }),
                 pills.length > 0 ? h('div', { class: 'wn-meta-pills' }, pills) : null),
-            closeBtn),
-        h('div', { class: 'lw-dialog-body wn-body' }, bodyChildren),
-        h('footer', { class: 'lw-dialog-foot wn-foot' },
+            closeBtn);
+
+        const bodyEl = h('div', { class: 'popup-scroll-body wn-body' }, bodyChildren);
+
+        const footerEl = h('footer', { class: 'popup-foot wn-foot' },
             h('div', { class: 'wn-foot-links' }, footerLinks),
-            gotItBtn));
+            gotItBtn);
 
-        const backdrop = h('div', {
-            class: 'lw-dialog-backdrop lw-surface wn-backdrop',
-            dataset: { theme: resolveWhatsNewTheme() },
-            onMousedown: (event) => {
-                if (event.target === backdrop) void dismiss();
-            },
-        }, panel);
-
-        doc.addEventListener('keydown', onDocumentKeydown, true);
-        host.appendChild(backdrop);
-        if (host === doc.body) {
-            backdrop.style.position = 'fixed';
-            viewportFit = fitToViewport(backdrop, { resetAnimation: false });
-            for (const link of styleLinks) {
-                if (!link.sheet) {
-                    const onLoad = () => viewportFit?.refresh();
-                    link.addEventListener('load', onLoad, { once: true });
-                    pendingStyleCleanups.push(() => link.removeEventListener('load', onLoad));
-                }
-            }
-        }
-        globalThis.requestAnimationFrame?.(() => panel.focus({ preventScroll: true }));
+        dialogHandle = openNativePopupDialog({
+            content: [headerEl, bodyEl, footerEl],
+            className: 'wn-dialog',
+            ariaLabel: titleText,
+            host,
+            closeOnBackdropClick: true,
+            onDismiss: () => { void dismiss(); },
+        });
     });
 }
 

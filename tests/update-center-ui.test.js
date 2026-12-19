@@ -208,13 +208,13 @@ describe('showRingOnboardingModal', () => {
         const onConfirm = jest.fn(async () => {});
         const modalPromise = showRingOnboardingModal({ onConfirm });
 
-        const backdrop = document.querySelector('.lw-dialog-backdrop.lw-surface.uc-backdrop');
-        expect(backdrop).not.toBeNull();
-        expect(backdrop.textContent).not.toMatch(/;/);
-        expect(backdrop.textContent).not.toMatch(/\([^)]*\)/);
-        expect(backdrop.textContent).not.toMatch(/\b(best|safest)\b/i);
+        const dialog = document.querySelector('dialog.popup.popup--flush.uc-dialog');
+        expect(dialog).not.toBeNull();
+        expect(dialog.textContent).not.toMatch(/;/);
+        expect(dialog.textContent).not.toMatch(/\([^)]*\)/);
+        expect(dialog.textContent).not.toMatch(/\b(best|safest)\b/i);
 
-        const radios = Array.from(backdrop.querySelectorAll('[role="radio"]'));
+        const radios = Array.from(dialog.querySelectorAll('[role="radio"]'));
         expect(radios).toHaveLength(3);
         expect(radios.map((el) => el.dataset.ring)).toEqual(['release', 'prerelease', 'dev']);
         expect(radios[1].getAttribute('aria-checked')).toBe('true');
@@ -235,18 +235,18 @@ describe('showRingOnboardingModal', () => {
         radios[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
         expect(radios[0].getAttribute('aria-checked')).toBe('true');
 
-        const confirmBtn = /** @type {HTMLButtonElement} */ (backdrop.querySelector('button.lw-btn.is-primary'));
+        const confirmBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary'));
         confirmBtn.click();
         await expect(modalPromise).resolves.toBe('confirmed');
         expect(onConfirm).toHaveBeenCalledWith('release');
-        expect(document.querySelector('.uc-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.uc-dialog')).toBeNull();
     });
 
     test('resolves dismissed without calling onConfirm on Cancel, Escape, and backdrop click', async () => {
         const onConfirm = jest.fn();
 
         const p1 = showRingOnboardingModal({ onConfirm });
-        const cancelBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-backdrop .lw-dialog-foot button.lw-btn.is-ghost'));
+        const cancelBtn = /** @type {HTMLButtonElement} */ (document.querySelector('dialog.popup.uc-dialog .popup-foot button.popup-btn.is-ghost'));
         cancelBtn.click();
         await expect(p1).resolves.toBe('dismissed');
 
@@ -255,8 +255,9 @@ describe('showRingOnboardingModal', () => {
         await expect(p2).resolves.toBe('dismissed');
 
         const p3 = showRingOnboardingModal({ onConfirm });
-        const backdrop = document.querySelector('.uc-backdrop');
-        backdrop.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        const dialog = document.querySelector('dialog.popup.uc-dialog');
+        dialog.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await expect(p3).resolves.toBe('dismissed');
 
         expect(onConfirm).not.toHaveBeenCalled();
@@ -279,8 +280,8 @@ describe('showUpdateCenterModal', () => {
         expect(dialog.querySelectorAll('script')).toHaveLength(0);
         expect(dialog.textContent).toContain('<script>window.__xss = 1</script>');
         expect(dialog.querySelector('strong')?.textContent).toBe('Update Center');
-        expect(dialog.querySelector('.lw-dialog-foot button.lw-btn.is-primary')?.textContent).toContain('Update Now');
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('.uc-head .lw-ibtn')).click();
+        expect(dialog.querySelector('.popup-foot button.popup-btn.is-primary')?.textContent).toContain('Update Now');
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('.uc-head .popup-ibtn')).click();
         await p;
 
         const cases = [
@@ -302,9 +303,9 @@ describe('showUpdateCenterModal', () => {
                 }),
                 win: c.win,
             });
-            const btn = document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary');
+            const btn = document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary');
             expect(btn?.textContent).toContain(c.label);
-            /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+            /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
             await mp;
         }
     });
@@ -337,8 +338,8 @@ describe('showUpdateCenterModal', () => {
         expect(iosDialog.textContent).toContain('2 commits behind');
         expect(iosDialog.textContent).toContain('feat: unify update center');
         expect(iosDialog.textContent).toContain('GitHub Actions');
-        expect(iosDialog.querySelector('.lw-dialog-foot button.lw-btn.is-primary')?.textContent).toContain('Open GitHub Actions');
-        /** @type {HTMLButtonElement} */ (iosDialog.querySelector('.uc-head .lw-ibtn')).click();
+        expect(iosDialog.querySelector('.popup-foot button.popup-btn.is-primary')?.textContent).toContain('Open GitHub Actions');
+        /** @type {HTMLButtonElement} */ (iosDialog.querySelector('.uc-head .popup-ibtn')).click();
         await iosDevPromise;
 
         const harmonyDevPromise = showUpdateCenterModal({
@@ -352,8 +353,8 @@ describe('showUpdateCenterModal', () => {
         });
         const harmonyDialog = document.querySelector('.uc-dialog');
         expect(harmonyDialog.textContent).toContain('HarmonyOS');
-        expect(harmonyDialog.querySelector('.lw-dialog-foot button.lw-btn.is-primary')?.textContent).toContain('View Repository Commits');
-        /** @type {HTMLButtonElement} */ (harmonyDialog.querySelector('.uc-head .lw-ibtn')).click();
+        expect(harmonyDialog.querySelector('.popup-foot button.popup-btn.is-primary')?.textContent).toContain('View Repository Commits');
+        /** @type {HTMLButtonElement} */ (harmonyDialog.querySelector('.uc-head .popup-ibtn')).click();
         await harmonyDevPromise;
     });
 
@@ -369,9 +370,9 @@ describe('showUpdateCenterModal', () => {
                 action: { kind: 'self-update-git', url: 'https://github.com/funnycups/Luker/releases/tag/v2.9.0' },
             }),
         });
-        expect(document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')?.textContent).toContain('Switch to v2.9.0');
+        expect(document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary')?.textContent).toContain('Switch to v2.9.0');
         expect(document.querySelector('.uc-dialog')?.textContent).toContain('unreleased commits');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await alignPromise;
 
         const reattachPromise = showUpdateCenterModal({
@@ -385,8 +386,8 @@ describe('showUpdateCenterModal', () => {
                 action: { kind: 'self-update-git', url: 'https://github.com/funnycups/Luker/commits/release' },
             }),
         });
-        expect(document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')?.textContent).toContain('Switch to Dev Branch');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        expect(document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary')?.textContent).toContain('Switch to Dev Branch');
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await reattachPromise;
 
         const unknownPromise = showUpdateCenterModal({
@@ -402,7 +403,7 @@ describe('showUpdateCenterModal', () => {
             win: { LukerAndroid: { getSupportedAbis: () => '["arm64-v8a"]' }, location: { hostname: '127.0.0.1' } },
         });
         expect(document.querySelector('.uc-dialog')?.textContent).toContain('commit tracking metadata');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await unknownPromise;
 
         const onRetryCheck = jest.fn(async () => makeResult({
@@ -430,7 +431,7 @@ describe('showUpdateCenterModal', () => {
         await waitForSelector('.uc-status-card');
         expect(onRetryCheck).toHaveBeenCalledTimes(1);
         expect(document.querySelector('.uc-dialog')?.textContent).toContain('Luker is up to date.');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await errorPromise;
     });
 
@@ -478,14 +479,14 @@ describe('showUpdateCenterModal', () => {
             win,
         });
 
-        const primaryBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary'));
+        const primaryBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary'));
         primaryBtn.click();
         await waitForSelector('.uc-progress-track');
 
-        const closeBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn'));
+        const closeBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn'));
         expect(closeBtn.disabled).toBe(true);
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-        expect(document.querySelector('.uc-backdrop')).not.toBeNull();
+        expect(document.querySelector('dialog.popup.uc-dialog')).not.toBeNull();
 
         progressListener({ received: 5 * 1024 * 1024, total: 10 * 1024 * 1024 });
         expect(document.querySelector('.uc-progress-meta')?.textContent).toContain('50%');
@@ -499,7 +500,7 @@ describe('showUpdateCenterModal', () => {
         expect(document.querySelector('.uc-dialog')?.textContent).toContain('HTTP 404 download error');
 
         // Retry second attempt -> registers fresh listener cleanly without duplicate callbacks
-        const retryBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary'));
+        const retryBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary'));
         expect(retryBtn.textContent).toContain('Retry');
         retryBtn.click();
         await waitForSelector('.uc-progress-track');
@@ -513,7 +514,7 @@ describe('showUpdateCenterModal', () => {
         expect(onUpdateProgress).toHaveBeenLastCalledWith(null);
         expect(document.querySelector('.uc-dialog')?.textContent).toContain('Installer downloaded and opened.');
 
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await modalPromise;
         expect(onUpdateProgress.mock.calls.filter(([arg]) => arg === null).length).toBeGreaterThanOrEqual(2);
     });
@@ -571,13 +572,13 @@ describe('showUpdateCenterModal', () => {
             delayImpl: () => Promise.resolve(),
         });
 
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary')).click();
         await waitForSelector('.uc-callout.is-danger');
         expect(document.querySelector('.uc-log-viewer')?.textContent).toContain('Fetching remote updates...');
         expect(document.querySelector('.uc-log-viewer')?.textContent).toContain('Failed to fetch remote updates.');
 
         // Retry succeeds with restart banner & Copy Logs works
-        const retryBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary'));
+        const retryBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary'));
         retryBtn.click();
         await waitForSelector('.uc-callout.is-warn');
         expect(document.querySelector('.uc-log-viewer')?.textContent).toContain('Checked out v2.10.0.');
@@ -594,7 +595,7 @@ describe('showUpdateCenterModal', () => {
         await flushMicrotasks();
         expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Checked out v2.10.0.'));
 
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await modalPromise;
     });
 
@@ -612,11 +613,11 @@ describe('showUpdateCenterModal', () => {
             }),
             win: { navigator: { clipboard: { writeText } }, location: { hostname: '127.0.0.1' } },
         });
-        const copyBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary'));
+        const copyBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary'));
         copyBtn.click();
         await flushMicrotasks();
         expect(writeText).toHaveBeenCalledWith('docker pull ghcr.io/funnycups/luker:v2.10.0');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await dockerPromise;
 
         const installApkFromUrl = jest.fn();
@@ -631,10 +632,10 @@ describe('showUpdateCenterModal', () => {
             }),
             win: { LukerAndroid: { installApkFromUrl, getSupportedAbis: () => '["arm64-v8a"]' }, location: { hostname: '127.0.0.1' } },
         });
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary')).click();
         await waitForSelector('.uc-callout.is-ok');
         expect(installApkFromUrl).toHaveBeenCalledWith('https://example.invalid/app.apk', 'app-arm64-v8a-release.apk');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await androidPromise;
 
         const iosOpen = jest.fn(async () => true);
@@ -645,9 +646,9 @@ describe('showUpdateCenterModal', () => {
             }),
             win: { LukerIOS: { openExternalUrl: iosOpen }, location: { hostname: '127.0.0.1' } },
         });
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary')).click();
         expect(iosOpen).toHaveBeenCalledWith('https://github.com/funnycups/Luker/releases/tag/v2.10.0');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await iosPromise;
 
         const harmonyOpen = jest.fn();
@@ -658,9 +659,9 @@ describe('showUpdateCenterModal', () => {
             }),
             win: { LukerHarmony: { openExternalUrl: harmonyOpen }, location: { hostname: '127.0.0.1' } },
         });
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary')).click();
         expect(harmonyOpen).toHaveBeenCalledWith('https://github.com/funnycups/Luker/commits/release');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await harmonyPromise;
     });
 
@@ -711,7 +712,7 @@ describe('showUpdateCenterModal', () => {
         expect(document.querySelector('.uc-dialog')?.textContent).not.toContain('Stale Release Notes Should Not Render');
         expect(select.value).toBe('dev');
 
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await modalPromise;
     });
 
@@ -755,7 +756,7 @@ describe('showUpdateCenterModal', () => {
         expect(document.querySelector('.uc-status-card')).not.toBeNull();
         expect(document.querySelector('.uc-callout.is-danger')).toBeNull();
 
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await modalPromise;
     });
 
@@ -781,10 +782,10 @@ describe('showUpdateCenterModal', () => {
                 location: { hostname: '127.0.0.1' },
             },
         });
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary')).click();
         await waitForSelector('.uc-callout.is-ok');
         expect(document.querySelector('.uc-callout.is-ok')?.textContent).toContain('Restart Luker to use the new version.');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await appImagePromise;
 
         const aheadPromise = showUpdateCenterModal({
@@ -800,7 +801,7 @@ describe('showUpdateCenterModal', () => {
         });
         expect(document.querySelector('.uc-status-card')).not.toBeNull();
         expect(document.querySelector('.uc-dialog')?.textContent).toContain('installed version is newer');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await aheadPromise;
     });
 
@@ -818,14 +819,14 @@ describe('showUpdateCenterModal', () => {
             }),
             win: { location: { hostname: '127.0.0.1' } },
         });
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary')).click();
         await waitForSelector('.uc-callout.is-danger');
         expect(document.querySelector('.uc-callout.is-danger')?.textContent).toContain('Desktop update bridge is unavailable.');
         expect(document.querySelector('.uc-progress-fill.is-indeterminate')).toBeNull();
         expect(document.querySelector('.uc-dialog')?.textContent).not.toContain('Starting download…');
         expect(document.querySelector('.uc-progress-track')?.getAttribute('aria-valuenow')).toBe('0');
-        expect(document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')?.textContent).toContain('Retry');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        expect(document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary')?.textContent).toContain('Retry');
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await missingBridgePromise;
 
         // Invalid asset URL -> inline error callout without unhandled rejection
@@ -850,11 +851,11 @@ describe('showUpdateCenterModal', () => {
                 location: { hostname: '127.0.0.1' },
             },
         });
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary')).click();
         await waitForSelector('.uc-callout.is-danger');
         expect(document.querySelector('.uc-callout.is-danger')?.textContent).toContain('Release does not include a compatible installer asset.');
         expect(document.querySelector('.uc-progress-fill.is-indeterminate')).toBeNull();
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await badUrlPromise;
 
         // Chunked download with total === 0 completing -> drops is-indeterminate and Starting download…
@@ -883,7 +884,7 @@ describe('showUpdateCenterModal', () => {
                 location: { hostname: '127.0.0.1' },
             },
         });
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary')).click();
         await waitForSelector('.uc-progress-fill.is-indeterminate');
         expect(document.querySelector('.uc-progress-meta')?.textContent).toBe('Starting download…');
 
@@ -893,7 +894,7 @@ describe('showUpdateCenterModal', () => {
         expect(document.querySelector('.uc-progress-fill.is-indeterminate')).toBeNull();
         expect(document.querySelector('.uc-progress-meta')?.textContent).toBe('Update Complete');
         expect(document.querySelector('.uc-progress-track')?.getAttribute('aria-valuenow')).toBe('100');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await chunkedPromise;
     });
 });
@@ -909,7 +910,7 @@ describe('createUpdateCenterController', () => {
             fetchImpl,
         });
         await nonAdminCtrl.runStartupCheck({ waitForPrerequisites: async () => {} });
-        expect(document.querySelector('.uc-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.uc-dialog')).toBeNull();
         expect(fetchImpl).not.toHaveBeenCalled();
 
         const disabledCtrl = createUpdateCenterController({
@@ -919,7 +920,7 @@ describe('createUpdateCenterController', () => {
             fetchImpl,
         });
         await disabledCtrl.runStartupCheck({ waitForPrerequisites: async () => {} });
-        expect(document.querySelector('.uc-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.uc-dialog')).toBeNull();
         expect(fetchImpl).not.toHaveBeenCalled();
     });
 
@@ -967,14 +968,14 @@ describe('createUpdateCenterController', () => {
 
         const runPromise = controller.runStartupCheck({ waitForPrerequisites: () => gate });
         await flushMicrotasks();
-        expect(document.querySelector('.uc-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.uc-dialog')).toBeNull();
 
         releaseGate();
         await waitForSelector('.uc-onboarding-dialog');
         expect(document.querySelector('[data-ring="prerelease"]')?.getAttribute('aria-checked')).toBe('true');
 
         // Confirm prerelease -> saves ring -> checks manual: true -> transitions into Modal 2
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-onboarding-dialog button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-onboarding-dialog button.popup-btn.is-primary')).click();
         await waitForSelector('.uc-dialog:not(.uc-onboarding-dialog)');
 
         expect(onRingPersisted).toHaveBeenCalledWith('prerelease');
@@ -985,9 +986,9 @@ describe('createUpdateCenterController', () => {
                 body: { ring: 'prerelease', client: { shell: 'web', isLocalBackend: true }, manual: true },
             },
         ]);
-        expect(document.querySelector('.uc-dialog .lw-dialog-foot button.lw-btn.is-primary')?.textContent).toContain('Switch to v2.9.0');
+        expect(document.querySelector('.uc-dialog .popup-foot button.popup-btn.is-primary')?.textContent).toContain('Switch to v2.9.0');
 
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await runPromise;
 
         // Up-to-date path after onboarding shows toast instead of Modal 2
@@ -1009,9 +1010,9 @@ describe('createUpdateCenterController', () => {
         });
         const p2 = toastController.openManualCheck();
         await waitForSelector('.uc-onboarding-dialog');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-onboarding-dialog button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-onboarding-dialog button.popup-btn.is-primary')).click();
         await p2;
-        expect(document.querySelector('.uc-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.uc-dialog')).toBeNull();
         expect(toastrSuccess).toHaveBeenCalledTimes(1);
     });
 
@@ -1050,12 +1051,12 @@ describe('createUpdateCenterController', () => {
         await controller.changeRingFromSettings('release');
         expect(onRingPersisted).toHaveBeenCalledWith('release');
         expect(toastrSuccess).toHaveBeenCalledTimes(1);
-        expect(document.querySelector('.uc-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.uc-dialog')).toBeNull();
 
         const p = controller.changeRingFromSettings('dev');
         await waitForSelector('.uc-dialog');
         expect(onRingPersisted).toHaveBeenCalledWith('dev');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await p;
     });
 
@@ -1071,7 +1072,7 @@ describe('createUpdateCenterController', () => {
             })),
         });
         await suppressedCtrl.runStartupCheck();
-        expect(document.querySelector('.uc-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.uc-dialog')).toBeNull();
 
         const canSwitchCtrl = createUpdateCenterController({
             getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
@@ -1084,7 +1085,7 @@ describe('createUpdateCenterController', () => {
             })),
         });
         await canSwitchCtrl.runStartupCheck();
-        expect(document.querySelector('.uc-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.uc-dialog')).toBeNull();
 
         const activeCtrl = createUpdateCenterController({
             getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
@@ -1098,12 +1099,12 @@ describe('createUpdateCenterController', () => {
         });
         const firstRun = activeCtrl.runStartupCheck();
         await waitForSelector('.uc-dialog');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await firstRun;
 
         // Second call in same session must not re-open modal
         await activeCtrl.runStartupCheck();
-        expect(document.querySelector('.uc-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.uc-dialog')).toBeNull();
     });
 
     test('openManualCheck surfaces HTTP errors in Modal 2 error card instead of swallowing them', async () => {
@@ -1120,7 +1121,7 @@ describe('createUpdateCenterController', () => {
         const p = controller.openManualCheck();
         await waitForSelector('.uc-callout.is-danger');
         expect(document.querySelector('.uc-callout.is-danger')?.textContent).toContain('Bad Gateway from upstream');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await p;
     });
 
@@ -1191,7 +1192,7 @@ describe('createUpdateCenterController', () => {
         expect(onRingPersisted).toHaveBeenCalledWith('dev');
         expect(checkCalls).toEqual(['prerelease', 'dev']);
 
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await modalPromise;
 
         // 2) Overlapping changeRingFromSettings calls
@@ -1215,8 +1216,8 @@ describe('createUpdateCenterController', () => {
     test('onboarding roving tabindex excludes unselected radio cards and Tab wraps cleanly across dialog bounds', async () => {
         const focusModal = showRingOnboardingModal({ onConfirm: async () => {} });
         const radios = Array.from(document.querySelectorAll('.uc-onboarding-dialog [role="radio"]'));
-        const confirmBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-onboarding-dialog button.lw-btn.is-primary'));
-        const closeOnboardingBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-onboarding-dialog .uc-head .lw-ibtn'));
+        const confirmBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-onboarding-dialog button.popup-btn.is-primary'));
+        const closeOnboardingBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.uc-onboarding-dialog .uc-head .popup-ibtn'));
 
         expect(radios.map((el) => el.getAttribute('tabindex'))).toEqual(['-1', '0', '-1']);
         confirmBtn.focus();
@@ -1260,7 +1261,7 @@ describe('createUpdateCenterController', () => {
         expect(document.querySelector('.uc-callout.is-danger')?.textContent).toContain('HTTP 500 saving channel');
         expect(select.value).toBe('prerelease');
 
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await modalPromise;
     });
 
@@ -1349,7 +1350,7 @@ describe('createUpdateCenterController', () => {
         expect(document.querySelector('.uc-callout.is-danger')?.textContent).toContain('Database unavailable');
         expect(ctrlSelect.value).toBe('dev');
 
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-dialog .uc-head .popup-ibtn')).click();
         await openPromise;
     });
 
@@ -1450,7 +1451,7 @@ describe('createUpdateCenterController', () => {
 
         const onbPromise = onbCtrl.runStartupCheck();
         await waitForSelector('.uc-onboarding-dialog');
-        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-onboarding-dialog button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.uc-onboarding-dialog button.popup-btn.is-primary')).click();
         await flushMicrotasks();
         await onbCtrl.changeRingFromSettings('dev');
         expect(toastrSuccess).toHaveBeenCalledTimes(1);
@@ -1464,15 +1465,15 @@ describe('createUpdateCenterController', () => {
 });
 
 describe('styles, security, and CSS invariants', () => {
-    test('ensureUpdateCenterStyles injects tokens, whats-new, and update-center stylesheets once', () => {
+    test('ensureUpdateCenterStyles injects whats-new and update-center stylesheets once', () => {
         const links1 = ensureUpdateCenterStyles();
         const links2 = ensureUpdateCenterStyles();
-        expect(links1.length).toBeGreaterThanOrEqual(3);
+        expect(links1).toHaveLength(2);
         expect(links2).toHaveLength(links1.length);
-        expect(document.querySelectorAll('#lw-update-center-css')).toHaveLength(1);
+        expect(document.querySelectorAll('#luker-update-center-css')).toHaveLength(1);
     });
 
-    test('update-center.js has zero innerHTML, zero unescaped semicolons in tr keys, and update-center.css qualifies .lw-dialog-backdrop.uc-backdrop with mobile rules', () => {
+    test('update-center.js has zero innerHTML, zero unescaped semicolons in tr keys, and update-center.css scopes dialog.popup.uc-dialog with mobile rules', () => {
         const jsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/scripts/update-center.js'), 'utf8');
         const cssSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/css/update-center.css'), 'utf8');
 
@@ -1481,7 +1482,7 @@ describe('styles, security, and CSS invariants', () => {
         for (const match of jsSrc.matchAll(/\btr\(\s*'([^']*)'/g)) {
             expect(match[1]).not.toContain(';');
         }
-        expect(cssSrc).toContain('.lw-dialog-backdrop.uc-backdrop');
+        expect(cssSrc).toContain('dialog.popup.uc-dialog');
         expect(cssSrc).toContain('@media (max-width: 720px)');
     });
 

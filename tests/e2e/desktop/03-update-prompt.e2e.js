@@ -1,7 +1,7 @@
 // The desktop update path, driven the way a user hits it: on first boot,
 // Ring Onboarding persists the selected channel, the backend compares the
 // running version against a release served by a real HTTP stub, and the
-// Update Center `.lw-dialog` hands the asset to the preload bridge, which
+// Update Center native popup dialog hands the asset to the preload bridge, which
 // downloads it into the userData updates staging folder.
 //
 // The stub stands in for the release host (an external service), never for
@@ -33,11 +33,11 @@ let stub;
 let desktop;
 
 function onboardingDialog(page) {
-    return page.locator('.lw-dialog.uc-dialog.uc-onboarding-dialog');
+    return page.locator('dialog.popup.uc-dialog.uc-onboarding-dialog');
 }
 
 function updateCenterDialog(page) {
-    return page.locator('.lw-dialog.uc-dialog:not(.uc-onboarding-dialog)');
+    return page.locator('dialog.popup.uc-dialog:not(.uc-onboarding-dialog)');
 }
 
 async function awaitDesktopUI(app) {
@@ -51,7 +51,7 @@ async function confirmRingOnboarding(page) {
     const onboarding = onboardingDialog(page);
     await expect(onboarding).toBeVisible({ timeout: 30_000 });
     await expect(onboarding.locator('[data-ring="prerelease"]')).toHaveAttribute('aria-checked', 'true');
-    await onboarding.locator('button.lw-btn.is-primary').click();
+    await onboarding.locator('button.popup-btn.is-primary').click();
     await expect(onboarding).toHaveCount(0, { timeout: 10_000 });
 }
 
@@ -92,12 +92,12 @@ test('first launch confirms ring onboarding and shows Desktop Update Center with
     await expect(dialog.locator('.uc-release-card')).toContainText(RELEASE_NOTES_HEADING);
     await expect(dialog.locator('.uc-release-card')).toContainText(RELEASE_NOTES_ITEM);
     await expect(dialog.locator('.uc-asset-row')).toContainText(ASSET_NAME);
-    await expect(dialog.locator('.lw-dialog-foot button.lw-btn.is-primary')).toHaveText('Download and Install');
+    await expect(dialog.locator('.popup-foot button.popup-btn.is-primary')).toHaveText('Download and Install');
 });
 
 test('clicking Download and Install downloads the installer and shows in-place completion state', async () => {
     const dialog = updateCenterDialog(desktop.page);
-    await dialog.locator('.lw-dialog-foot button.lw-btn.is-primary').click();
+    await dialog.locator('.popup-foot button.popup-btn.is-primary').click();
 
     const destination = join(desktop.userData, 'updates', ASSET_NAME);
     await expect.poll(() => existsSync(destination), { timeout: 30_000 }).toBe(true);
@@ -124,7 +124,7 @@ test('relaunch clears the staged installer and opens Update Center directly with
     await expect(dialog).toBeVisible({ timeout: 30_000 });
     await expect(dialog.locator('.uc-title')).toHaveText('Update Available');
     await expect(dialog.locator('select.uc-ring-select')).toHaveValue('prerelease');
-    await expect(dialog.locator('.lw-dialog-foot button.lw-btn.is-primary')).toHaveText('Download and Install');
+    await expect(dialog.locator('.popup-foot button.popup-btn.is-primary')).toHaveText('Download and Install');
 });
 
 test('the shell reports how it was installed', async () => {
@@ -148,12 +148,12 @@ test('a failing asset download surfaces error in-place with Retry and leaves zer
 
         const dialog = updateCenterDialog(failing.page);
         await expect(dialog).toBeVisible({ timeout: 30_000 });
-        await dialog.locator('.lw-dialog-foot button.lw-btn.is-primary').click();
+        await dialog.locator('.popup-foot button.popup-btn.is-primary').click();
 
         await expect(dialog.locator('.uc-title')).toHaveText('Update Failed', { timeout: 30_000 });
         await expect(dialog.locator('.uc-callout.is-danger')).toContainText('Update Failed');
         await expect(dialog.locator('.uc-callout.is-danger')).toContainText(/404/);
-        await expect(dialog.locator('.lw-dialog-foot button.lw-btn.is-primary')).toHaveText('Retry');
+        await expect(dialog.locator('.popup-foot button.popup-btn.is-primary')).toHaveText('Retry');
 
         const updatesDir = join(failing.userData, 'updates');
         expect(existsSync(join(updatesDir, ASSET_NAME))).toBe(false);
@@ -161,7 +161,7 @@ test('a failing asset download surfaces error in-place with Retry and leaves zer
 
         // Restoring the stub and clicking Retry recovers in the same Update Center dialog.
         stub.setAssetStatus(200);
-        await dialog.locator('.lw-dialog-foot button.lw-btn.is-primary').click();
+        await dialog.locator('.popup-foot button.popup-btn.is-primary').click();
         await expect(dialog.locator('.uc-title')).toHaveText('Update Complete', { timeout: 30_000 });
         await expect(dialog.locator('.uc-callout.is-ok')).toContainText('Installer downloaded and opened.');
         expect(readFileSync(join(updatesDir, ASSET_NAME))).toEqual(Buffer.from(ASSET_BYTES));
@@ -196,7 +196,7 @@ test('a release with no asset for this platform offers Open Release Page and ope
         await expect(dialog).toBeVisible({ timeout: 30_000 });
         await expect(dialog.locator('.uc-asset-row')).toHaveCount(0);
 
-        const primaryBtn = dialog.locator('.lw-dialog-foot button.lw-btn.is-primary');
+        const primaryBtn = dialog.locator('.popup-foot button.popup-btn.is-primary');
         await expect(primaryBtn).toHaveText('Open Release Page');
         await primaryBtn.click();
 
@@ -233,7 +233,7 @@ test('replacing a running bundle in place shows the restart completion message',
 
         const dialog = updateCenterDialog(appimage.page);
         await expect(dialog).toBeVisible({ timeout: 30_000 });
-        await dialog.locator('.lw-dialog-foot button.lw-btn.is-primary').click();
+        await dialog.locator('.popup-foot button.popup-btn.is-primary').click();
 
         await expect(dialog.locator('.uc-title')).toHaveText('Update Complete', { timeout: 30_000 });
         await expect(dialog.locator('.uc-callout.is-ok'))

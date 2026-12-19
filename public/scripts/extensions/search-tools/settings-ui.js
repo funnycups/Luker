@@ -13,7 +13,6 @@ import { BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { createBehaviorSummary, createExternalFieldFocuser, summaryModelToLines } from '../../lens-shared/behavior-summary.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
-import { confirmDialog } from '../../lens-shared/ui.js';
 import { createEmitter } from '../../lens-shared/settings-schema/core.js';
 import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
 import { onActivate } from '../../lens-shared/settings-schema/native.js';
@@ -350,14 +349,15 @@ export function createSearchToolsSettingsUi(deps) {
                     const cfg = typeof confirmConfig === 'string'
                         ? { title: i18n('Manage stored search entries'), message: confirmConfig, okLabel: i18n('Delete') }
                         : confirmConfig;
-                    const dialogHost = popup.dlg || popup.content?.closest?.('dialog') || document.body;
-                    const approved = await confirmDialog(dialogHost, {
-                        title: cfg.title || i18n('Manage stored search entries'),
-                        message: cfg.message || '',
-                        okLabel: cfg.okLabel || i18n('Delete'),
-                        cancelLabel: i18n('Cancel'),
+                    const confirmTitle = escapeHtml(cfg.title || i18n('Manage stored search entries'));
+                    const confirmBody = cfg.message ? `<p>${escapeHtml(cfg.message)}</p>` : '';
+                    const confirmPopup = new Popup(`<h3>${confirmTitle}</h3>${confirmBody}`, POPUP_TYPE.CONFIRM, '', {
+                        okButton: cfg.okLabel || i18n('Delete'),
+                        cancelButton: i18n('Cancel'),
                         danger: true,
+                        closeOnBackdropClick: true,
                     });
+                    const approved = await confirmPopup.show();
                     if (!approved) return;
                 }
                 await mutationFn();

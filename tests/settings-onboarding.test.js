@@ -163,7 +163,7 @@ describe('Prompt 1: message_notification', () => {
         const h = makeHarness();
         const runPromise = h.controller.runStartupOnboarding();
 
-        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const dialog = await waitForSelector('dialog.popup.lw-onb-dialog');
         expect(dialog.textContent).not.toMatch(/;/);
         expect(dialog.textContent).not.toMatch(/\([^)]*\)/);
         const radios = Array.from(dialog.querySelectorAll('[role="radio"]'));
@@ -172,7 +172,7 @@ describe('Prompt 1: message_notification', () => {
 
         // Select status mode and confirm
         /** @type {HTMLButtonElement} */ (radios[1]).click();
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary')).click();
 
         const result = await runPromise;
         await flushMicrotasks();
@@ -189,7 +189,7 @@ describe('Prompt 1: message_notification', () => {
         expect(h.powerUser.message_complete_notification).toBe(true);
         expect(h.powerUser.message_complete_notification_detail_mode).toBe('status');
         expect(h.powerUser.luker_onboarding_completed).toContain('message_notification');
-        expect(document.querySelector('.lw-onb-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.lw-onb-dialog')).toBeNull();
         expect(h.toastr.success).toHaveBeenCalledWith('Notification settings saved.');
     });
 
@@ -212,13 +212,13 @@ describe('Prompt 1: message_notification', () => {
         });
         const runPromise = h.controller.runStartupOnboarding();
 
-        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const dialog = await waitForSelector('dialog.popup.lw-onb-dialog');
         /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-value="off"]')).click();
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary')).click();
 
         const result = await runPromise;
         expect(result.shown).toEqual(['message_notification']);
-        expect(document.querySelector('.lw-onb-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.lw-onb-dialog')).toBeNull();
         expect(h.ensureMessageNotificationPermission).not.toHaveBeenCalled();
         expect(h.applyMessageNotificationPreference).toHaveBeenCalledWith(expect.objectContaining({
             enabled: false,
@@ -239,17 +239,17 @@ describe('Prompt 1: message_notification', () => {
         const sharedPowerUser = { luker_onboarding_completed: [] };
         const h1 = makeHarness({ powerUser: sharedPowerUser });
         const p1 = h1.controller.runStartupOnboarding();
-        const d1 = await waitForSelector('.lw-dialog.lw-onb-dialog');
-        /** @type {HTMLButtonElement} */ (d1.querySelector('button.lw-btn.is-ghost')).click();
+        const d1 = await waitForSelector('dialog.popup.lw-onb-dialog');
+        /** @type {HTMLButtonElement} */ (d1.querySelector('button.popup-btn.is-ghost')).click();
         await p1;
 
         expect(h1.powerUser.luker_onboarding_completed).toEqual([]);
 
         const h2 = makeHarness({ powerUser: h1.powerUser });
         const p2 = h2.controller.runStartupOnboarding();
-        const d2 = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const d2 = await waitForSelector('dialog.popup.lw-onb-dialog');
         expect(d2).not.toBeNull();
-        /** @type {HTMLButtonElement} */ (d2.querySelector('button.lw-btn.is-ghost')).click();
+        /** @type {HTMLButtonElement} */ (d2.querySelector('button.popup-btn.is-ghost')).click();
         await p2;
     });
 
@@ -266,8 +266,8 @@ describe('Prompt 1: message_notification', () => {
         });
         const runPromise = h.controller.runStartupOnboarding();
 
-        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
-        const confirmBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary'));
+        const dialog = await waitForSelector('dialog.popup.lw-onb-dialog');
+        const confirmBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary'));
 
         // First attempt: permission denied -> stays open in modal with inline callout
         confirmBtn.click();
@@ -281,7 +281,7 @@ describe('Prompt 1: message_notification', () => {
         await runPromise;
         await flushMicrotasks();
         expect(h.applyMessageNotificationPreference).toHaveBeenCalledTimes(1);
-        expect(document.querySelector('.lw-onb-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.lw-onb-dialog')).toBeNull();
         expect(h.toastr.error).toHaveBeenCalledWith('HTTP 500 write failed', 'Failed to update notification settings.');
     });
 
@@ -304,8 +304,8 @@ describe('Prompt 1: message_notification', () => {
             notificationEnv: { supported: true, kind: 'android', browserPermission: null },
         });
         const pAndroid = hAndroid.controller.runStartupOnboarding();
-        const dAndroid = await waitForSelector('.lw-dialog.lw-onb-dialog');
-        /** @type {HTMLButtonElement} */ (dAndroid.querySelector('button.lw-btn.is-primary')).click();
+        const dAndroid = await waitForSelector('dialog.popup.lw-onb-dialog');
+        /** @type {HTMLButtonElement} */ (dAndroid.querySelector('button.popup-btn.is-primary')).click();
         await pAndroid;
         expect(hAndroid.powerUser.message_complete_notification).toBe(true);
 
@@ -313,8 +313,8 @@ describe('Prompt 1: message_notification', () => {
             notificationEnv: { supported: true, kind: 'ios', browserPermission: null },
         });
         const pIos = hIos.controller.runStartupOnboarding();
-        const dIos = await waitForSelector('.lw-dialog.lw-onb-dialog');
-        /** @type {HTMLButtonElement} */ (dIos.querySelector('button.lw-btn.is-primary')).click();
+        const dIos = await waitForSelector('dialog.popup.lw-onb-dialog');
+        /** @type {HTMLButtonElement} */ (dIos.querySelector('button.popup-btn.is-primary')).click();
         await pIos;
         expect(hIos.deviceStorage.setItem).toHaveBeenCalledWith(NOTIFICATION_PERMISSION_STORAGE_KEY, 'handled');
     });
@@ -331,10 +331,10 @@ describe('Prompt 2: message_notification_permission', () => {
         });
 
         const runPromise = h.controller.runStartupOnboarding();
-        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const dialog = await waitForSelector('dialog.popup.lw-onb-dialog');
         expect(dialog.querySelectorAll('[role="radio"]')).toHaveLength(0);
 
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary')).click();
         const result = await runPromise;
 
         expect(result.shown).toEqual(['message_notification_permission']);
@@ -354,8 +354,8 @@ describe('Prompt 2: message_notification_permission', () => {
         });
 
         const runPromise = h.controller.runStartupOnboarding();
-        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
-        const primaryBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary'));
+        const dialog = await waitForSelector('dialog.popup.lw-onb-dialog');
+        const primaryBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary'));
 
         // Still default (user closed bubble)
         primaryBtn.click();
@@ -368,7 +368,7 @@ describe('Prompt 2: message_notification_permission', () => {
         await flushMicrotasks();
         expect(dialog.querySelector('.lw-onb-callout.is-danger')?.textContent).toContain('blocked');
 
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('.lw-dialog-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('.popup-head .popup-ibtn')).click();
         await runPromise;
     });
 
@@ -379,9 +379,9 @@ describe('Prompt 2: message_notification_permission', () => {
             deviceStorage: storage,
         });
         const p1 = h1.controller.runStartupOnboarding();
-        const d1 = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const d1 = await waitForSelector('dialog.popup.lw-onb-dialog');
         // Header close does NOT write dismissed
-        /** @type {HTMLButtonElement} */ (d1.querySelector('.lw-dialog-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (d1.querySelector('.popup-head .popup-ibtn')).click();
         await p1;
         expect(storage.getItem(NOTIFICATION_PERMISSION_STORAGE_KEY)).toBeNull();
 
@@ -391,8 +391,8 @@ describe('Prompt 2: message_notification_permission', () => {
             deviceStorage: storage,
         });
         const p2 = h2.controller.runStartupOnboarding();
-        const d2 = await waitForSelector('.lw-dialog.lw-onb-dialog');
-        /** @type {HTMLButtonElement} */ (d2.querySelector('button.lw-btn.is-ghost')).click();
+        const d2 = await waitForSelector('dialog.popup.lw-onb-dialog');
+        /** @type {HTMLButtonElement} */ (d2.querySelector('button.popup-btn.is-ghost')).click();
         await p2;
         expect(storage.getItem(NOTIFICATION_PERMISSION_STORAGE_KEY)).toBe('dismissed');
 
@@ -415,14 +415,14 @@ describe('Prompt 2: message_notification_permission', () => {
         });
 
         const p1 = h1.controller.runStartupOnboarding();
-        const d1 = await waitForSelector('.lw-dialog.lw-onb-dialog');
-        /** @type {HTMLButtonElement} */ (d1.querySelector('button.lw-btn.is-primary')).click();
+        const d1 = await waitForSelector('dialog.popup.lw-onb-dialog');
+        /** @type {HTMLButtonElement} */ (d1.querySelector('button.popup-btn.is-primary')).click();
         await flushMicrotasks();
 
         expect(storage.getItem(NOTIFICATION_PERMISSION_STORAGE_KEY)).toBe('handled');
         expect(d1.querySelector('.lw-onb-callout.is-danger')?.textContent).toContain('iOS');
 
-        /** @type {HTMLButtonElement} */ (d1.querySelector('.lw-dialog-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (d1.querySelector('.popup-head .popup-ibtn')).click();
         await p1;
 
         const h2 = makeHarness({
@@ -478,11 +478,11 @@ describe('Prompt 3: mobile_keep_alive', () => {
             keepAlivePlatform: 'ios',
         });
         const pIos = hIos.controller.runStartupOnboarding();
-        const dIos = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const dIos = await waitForSelector('dialog.popup.lw-onb-dialog');
         const radios = Array.from(dIos.querySelectorAll('[role="radio"]'));
         expect(radios.map((el) => el.dataset.value)).toEqual(['ios', 'off']);
         expect(radios[0].getAttribute('aria-checked')).toBe('true');
-        /** @type {HTMLButtonElement} */ (dIos.querySelector('button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (dIos.querySelector('button.popup-btn.is-primary')).click();
         const rIos = await pIos;
         await flushMicrotasks();
 
@@ -536,7 +536,7 @@ describe('Prompt 3: mobile_keep_alive', () => {
         });
 
         const runPromise = h.controller.runStartupOnboarding();
-        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const dialog = await waitForSelector('dialog.popup.lw-onb-dialog');
         const radios = Array.from(dialog.querySelectorAll('[role="radio"]'));
         expect(radios.map((el) => el.dataset.value)).toEqual(['pip', 'audio', 'off']);
         expect(radios[0].getAttribute('aria-checked')).toBe('true');
@@ -547,7 +547,7 @@ describe('Prompt 3: mobile_keep_alive', () => {
 
         // Confirm triggers setKeepAliveMode('pip') synchronously before microtasks yield
         Promise.resolve().then(() => { order.push('microtask'); });
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary')).click();
         order.push('after-click-sync');
 
         await runPromise;
@@ -566,12 +566,12 @@ describe('Prompt 3: mobile_keep_alive', () => {
             availableWebModes: { pip: false, audio: true },
         });
         const p1 = h1.controller.runStartupOnboarding();
-        const d1 = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const d1 = await waitForSelector('dialog.popup.lw-onb-dialog');
         const radios = Array.from(d1.querySelectorAll('[role="radio"]'));
         expect(radios.map((el) => el.dataset.value)).toEqual(['audio', 'off']);
         expect(radios[0].getAttribute('aria-checked')).toBe('true');
         expect(radios[0].textContent).toContain('Recommended');
-        /** @type {HTMLButtonElement} */ (d1.querySelector('button.lw-btn.is-ghost')).click();
+        /** @type {HTMLButtonElement} */ (d1.querySelector('button.popup-btn.is-ghost')).click();
         await p1;
         expect(h1.releasePipKeepAlive).toHaveBeenCalledTimes(1);
 
@@ -599,12 +599,12 @@ describe('Prompt 3: mobile_keep_alive', () => {
         });
 
         const runPromise = h.controller.runStartupOnboarding();
-        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary')).click();
+        const dialog = await waitForSelector('dialog.popup.lw-onb-dialog');
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary')).click();
         await flushMicrotasks();
 
         expect(dialog.querySelector('.lw-onb-callout.is-danger')?.textContent).toContain('Failed to enable Android background keep-alive.');
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-ghost')).click();
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-ghost')).click();
         await runPromise;
     });
 
@@ -624,12 +624,12 @@ describe('Prompt 3: mobile_keep_alive', () => {
         });
 
         const runPromise = h.controller.runStartupOnboarding();
-        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary')).click();
+        const dialog = await waitForSelector('dialog.popup.lw-onb-dialog');
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary')).click();
         await runPromise;
         await flushMicrotasks();
 
-        expect(document.querySelector('.lw-onb-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.lw-onb-dialog')).toBeNull();
         expect(h.toastr.error).toHaveBeenCalledWith('HTTP 502 gateway', 'Failed to update background keep-alive.');
     });
 });
@@ -646,16 +646,16 @@ describe('Queue sequencing, prerequisites, and re-entrancy', () => {
         const runPromise = h.controller.runStartupOnboarding();
 
         // First modal: Notification
-        const firstDialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const firstDialog = await waitForSelector('dialog.popup.lw-onb-dialog');
         expect(firstDialog.getAttribute('aria-label')).toBe('Generation Complete Notification');
         /** @type {HTMLButtonElement} */ (firstDialog.querySelector('[data-value="content"]')).click();
-        /** @type {HTMLButtonElement} */ (firstDialog.querySelector('button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (firstDialog.querySelector('button.popup-btn.is-primary')).click();
 
         // Wait for second modal: Mobile Keep-Alive
         await flushMicrotasks();
-        const secondDialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const secondDialog = await waitForSelector('dialog.popup.lw-onb-dialog');
         expect(secondDialog.getAttribute('aria-label')).toBe('Background keep-alive on mobile');
-        /** @type {HTMLButtonElement} */ (secondDialog.querySelector('button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (secondDialog.querySelector('button.popup-btn.is-primary')).click();
 
         const result = await runPromise;
         expect(result.shown).toEqual(['message_notification', 'mobile_keep_alive:android']);
@@ -670,8 +670,8 @@ describe('Queue sequencing, prerequisites, and re-entrancy', () => {
         });
         const duplicateRun = h.controller.runStartupOnboarding();
 
-        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-ghost')).click();
+        const dialog = await waitForSelector('dialog.popup.lw-onb-dialog');
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-ghost')).click();
 
         const [r1, r2] = await Promise.all([firstRun, duplicateRun]);
         expect(r1.shown).toEqual(['message_notification']);

@@ -1,64 +1,48 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later
- * Shared onboarding modals built on lens-shared tokens (.lw-dialog).
- *
- * Selectors qualify `.lw-dialog-backdrop.lw-onb-backdrop` (specificity >= 0,3,0)
- * so modal layout stays authoritative even when Workbench / lens stylesheets
- * `@import` lens-shared/tokens.css later in document order.
+ * Shared onboarding modals styled on native <dialog class="popup"> (--popup-* tokens).
  */
 
-body > .lw-dialog-backdrop.lw-surface.lw-onb-backdrop {
-    z-index: 2147482000;
-    align-items: center;
-    align-items: safe center;
-    padding:
-        max(20px, env(safe-area-inset-top, 0px))
-        max(16px, env(safe-area-inset-right, 0px))
-        max(20px, env(safe-area-inset-bottom, 0px))
-        max(16px, env(safe-area-inset-left, 0px));
-}
-
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-dialog {
-    width: min(540px, 100%);
-    max-height: min(100%, 84vh, 760px);
-    max-height: min(100%, 84dvh, 760px);
+dialog.popup.lw-onb-dialog {
+    width: min(540px, calc(100dvw - 32px));
+    max-height: min(84vh, 760px);
+    max-height: min(84dvh, 760px);
 }
 
 /* ---- Header ---- */
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head {
-    flex: none;
+dialog.popup.lw-onb-dialog .lw-onb-head {
     flex-wrap: wrap;
     gap: 10px 12px;
     padding: 14px 14px 14px 18px;
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head-badge {
+dialog.popup.lw-onb-dialog .lw-onb-head-badge {
     display: grid;
     place-items: center;
     flex: none;
     width: 28px;
     height: 28px;
     border-radius: 8px;
-    background: var(--lw-accent-soft);
-    color: var(--lw-accent);
+    background: var(--popup-accent-soft);
+    color: var(--popup-accent);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head-badge.is-warn {
-    background: var(--lw-amber-soft);
-    color: var(--lw-amber);
+dialog.popup.lw-onb-dialog .lw-onb-head-badge.is-warn {
+    background: var(--popup-amber-soft);
+    color: var(--popup-amber);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head-badge.is-danger {
-    background: var(--lw-danger-soft);
-    color: var(--lw-danger);
+dialog.popup.lw-onb-dialog .lw-onb-head-badge.is-danger {
+    background: var(--popup-danger-soft);
+    color: var(--popup-danger);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head-badge.is-info {
-    background: var(--lw-blue-soft);
-    color: var(--lw-blue);
+dialog.popup.lw-onb-dialog .lw-onb-head-badge.is-info {
+    background: var(--popup-blue-soft);
+    color: var(--popup-blue);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head-main {
+dialog.popup.lw-onb-dialog .lw-onb-head-main {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -67,166 +51,158 @@ body > .lw-dialog-backdrop.lw-surface.lw-onb-backdrop {
     min-width: 0;
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-title {
+dialog.popup.lw-onb-dialog .lw-onb-title {
     flex: 0 1 auto;
     margin: 0;
     font-size: 15px;
     line-height: 1.3;
-    color: var(--lw-text);
+    color: var(--popup-text);
 }
 
 /* ---- Body ---- */
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-body {
-    flex: 1 1 auto;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+dialog.popup.lw-onb-dialog .lw-onb-body {
     padding: 16px 18px;
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
-    touch-action: pan-y;
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-intro {
+dialog.popup.lw-onb-dialog .lw-onb-intro {
     margin: 0;
     font-size: 13px;
     line-height: 1.55;
-    color: var(--lw-muted);
+    color: var(--popup-muted);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-note {
+dialog.popup.lw-onb-dialog .lw-onb-note {
     margin: 0;
     font-size: 12.5px;
     line-height: 1.5;
-    color: var(--lw-muted);
+    color: var(--popup-muted);
 }
 
 /* ---- Radio Cards ---- */
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-radio-group {
+dialog.popup.lw-onb-dialog .lw-onb-radio-group {
     display: flex;
     flex-direction: column;
     gap: 10px;
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card {
+dialog.popup.lw-onb-dialog .lw-onb-card {
     display: flex;
     flex-direction: column;
     align-items: stretch;
     gap: 6px;
     width: 100%;
+    margin: 0;
     padding: 13px 15px;
-    border: 1px solid var(--lw-border);
-    border-radius: var(--lw-r);
-    background: var(--lw-surface-2);
-    color: var(--lw-text);
+    border: 1px solid var(--popup-border);
+    border-radius: var(--popup-r);
+    background: var(--popup-surface-2);
+    color: var(--popup-text);
+    font-family: var(--popup-font);
     text-align: left;
     cursor: pointer;
-    transition: border-color var(--lw-dur), background var(--lw-dur);
+    transition: border-color var(--popup-dur), background-color var(--popup-dur);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card:hover:not(:disabled) {
-    border-color: var(--lw-border-strong);
-    background: var(--lw-hover);
+dialog.popup.lw-onb-dialog .lw-onb-card:hover:not(:disabled) {
+    border-color: var(--popup-border-strong);
+    background: var(--popup-hover);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card[aria-checked="true"] {
-    border-color: var(--lw-accent);
-    background: var(--lw-accent-soft);
+dialog.popup.lw-onb-dialog .lw-onb-card[aria-checked="true"] {
+    border-color: var(--popup-accent);
+    background: var(--popup-accent-soft);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card:disabled {
+dialog.popup.lw-onb-dialog .lw-onb-card:disabled {
     opacity: 0.6;
     cursor: default;
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card-head {
+dialog.popup.lw-onb-dialog .lw-onb-card-head {
     display: flex;
     align-items: center;
     gap: 9px;
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card-dot {
+dialog.popup.lw-onb-dialog .lw-onb-card-dot {
     flex: none;
     width: 16px;
     height: 16px;
     border-radius: 50%;
-    border: 1.5px solid var(--lw-border-strong);
-    background: var(--lw-surface);
+    border: 1.5px solid var(--popup-border-strong);
+    background: var(--popup-surface);
     position: relative;
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card[aria-checked="true"] .lw-onb-card-dot {
-    border-color: var(--lw-accent);
+dialog.popup.lw-onb-dialog .lw-onb-card[aria-checked="true"] .lw-onb-card-dot {
+    border-color: var(--popup-accent);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card[aria-checked="true"] .lw-onb-card-dot::after {
+dialog.popup.lw-onb-dialog .lw-onb-card[aria-checked="true"] .lw-onb-card-dot::after {
     content: "";
     position: absolute;
     inset: 3px;
     border-radius: 50%;
-    background: var(--lw-accent);
+    background: var(--popup-accent);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card-title {
+dialog.popup.lw-onb-dialog .lw-onb-card-title {
     font-size: 13.5px;
     font-weight: 600;
-    color: var(--lw-text);
+    color: var(--popup-text);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card-desc {
+dialog.popup.lw-onb-dialog .lw-onb-card-desc {
     margin: 0;
     padding-left: 25px;
     font-size: 12.5px;
     line-height: 1.5;
-    color: var(--lw-muted);
+    color: var(--popup-muted);
 }
 
 /* ---- Callouts ---- */
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout {
+dialog.popup.lw-onb-dialog .lw-onb-callout {
     display: flex;
     align-items: flex-start;
     gap: 10px;
     padding: 11px 13px;
-    border-radius: var(--lw-r);
-    border: 1px solid var(--lw-border);
-    background: var(--lw-surface-2);
+    border-radius: var(--popup-r);
+    border: 1px solid var(--popup-border);
+    background: var(--popup-surface-2);
     font-size: 12.5px;
     line-height: 1.5;
-    color: var(--lw-text);
+    color: var(--popup-text);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout.is-info {
-    border-color: var(--lw-blue);
-    background: var(--lw-blue-soft);
+dialog.popup.lw-onb-dialog .lw-onb-callout.is-info {
+    border-color: var(--popup-blue);
+    background: var(--popup-blue-soft);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout.is-danger {
-    border-color: var(--lw-danger);
-    background: var(--lw-danger-soft);
+dialog.popup.lw-onb-dialog .lw-onb-callout.is-danger {
+    border-color: var(--popup-danger);
+    background: var(--popup-danger-soft);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout-icon {
+dialog.popup.lw-onb-dialog .lw-onb-callout-icon {
     flex: none;
     display: inline-flex;
     margin-top: 1px;
-    color: var(--lw-muted);
+    color: var(--popup-muted);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout.is-danger .lw-onb-callout-icon {
-    color: var(--lw-danger);
+dialog.popup.lw-onb-dialog .lw-onb-callout.is-danger .lw-onb-callout-icon {
+    color: var(--popup-danger);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout.is-info .lw-onb-callout-icon {
-    color: var(--lw-blue);
+dialog.popup.lw-onb-dialog .lw-onb-callout.is-info .lw-onb-callout-icon {
+    color: var(--popup-blue);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout-content {
+dialog.popup.lw-onb-dialog .lw-onb-callout-content {
     flex: 1;
     min-width: 0;
     display: flex;
@@ -234,20 +210,19 @@ body > .lw-dialog-backdrop.lw-surface.lw-onb-backdrop {
     gap: 3px;
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout-title {
+dialog.popup.lw-onb-dialog .lw-onb-callout-title {
     font-weight: 600;
-    color: var(--lw-text);
+    color: var(--popup-text);
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-callout-msg {
-    color: var(--lw-muted);
+dialog.popup.lw-onb-dialog .lw-onb-callout-msg {
+    color: var(--popup-muted);
     overflow-wrap: anywhere;
 }
 
 /* ---- Footer ---- */
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-foot {
-    flex: none;
+dialog.popup.lw-onb-dialog .lw-onb-foot {
     justify-content: space-between;
     align-items: center;
     flex-wrap: wrap;
@@ -255,7 +230,7 @@ body > .lw-dialog-backdrop.lw-surface.lw-onb-backdrop {
     padding: 12px 18px 14px;
 }
 
-.lw-dialog-backdrop.lw-onb-backdrop .lw-onb-foot-actions {
+dialog.popup.lw-onb-dialog .lw-onb-foot-actions {
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
@@ -266,42 +241,24 @@ body > .lw-dialog-backdrop.lw-surface.lw-onb-backdrop {
 /* ---- Mobile safe-area & touch targets ---- */
 
 @media (max-width: 720px) {
-    body > .lw-dialog-backdrop.lw-surface.lw-onb-backdrop {
-        padding:
-            calc(12px + env(safe-area-inset-top, 0px))
-            calc(12px + env(safe-area-inset-right, 0px))
-            calc(12px + env(safe-area-inset-bottom, 0px))
-            calc(12px + env(safe-area-inset-left, 0px));
+    dialog.popup.lw-onb-dialog {
+        width: calc(100dvw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+        max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
     }
 
-    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-dialog {
-        max-height: 100%;
-    }
-
-    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head {
+    dialog.popup.lw-onb-dialog .lw-onb-head {
         padding: 12px 10px 12px 14px;
     }
 
-    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-head .lw-ibtn {
-        width: 36px;
-        height: 36px;
-    }
-
-    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-body {
+    dialog.popup.lw-onb-dialog .lw-onb-body {
         padding: 12px 14px;
     }
 
-    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-card {
+    dialog.popup.lw-onb-dialog .lw-onb-card {
         padding: 12px 13px;
     }
 
-    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-foot {
+    dialog.popup.lw-onb-dialog .lw-onb-foot {
         padding: 10px 14px 12px;
-    }
-
-    .lw-dialog-backdrop.lw-onb-backdrop .lw-onb-foot .lw-btn {
-        height: 36px;
-        padding: 0 16px;
-        font-size: 13px;
     }
 }

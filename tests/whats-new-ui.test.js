@@ -7,7 +7,6 @@ import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import {
     createWhatsNewInitializer,
     renderChangelogMarkdown,
-    resolveWhatsNewTheme,
     showWhatsNewModal,
 } from '../public/scripts/whats-new.js';
 
@@ -113,20 +112,6 @@ describe('renderChangelogMarkdown', () => {
     });
 });
 
-describe('resolveWhatsNewTheme', () => {
-    test('prefers workbench pref over document dataset and media query', () => {
-        document.documentElement.dataset.theme = 'light';
-        localStorage.setItem('workbench.prefs.v1', JSON.stringify({ theme: 'dark' }));
-        expect(resolveWhatsNewTheme()).toBe('dark');
-
-        localStorage.setItem('workbench.prefs.v1', JSON.stringify({ theme: 'light' }));
-        expect(resolveWhatsNewTheme()).toBe('light');
-
-        localStorage.clear();
-        expect(resolveWhatsNewTheme()).toBe('light');
-    });
-});
-
 describe('showWhatsNewModal', () => {
     const releasePayload = {
         show: true,
@@ -145,30 +130,30 @@ describe('showWhatsNewModal', () => {
         compareUrl: null,
     };
 
-    test('renders Workbench-styled modal with multi-version sections and calls onAck once on Got it', async () => {
+    test('renders native popup modal with multi-version sections and calls onAck once on Got it', async () => {
         const onAck = jest.fn(async () => {});
         const modalPromise = showWhatsNewModal(releasePayload, { onAck });
 
-        const backdrop = document.querySelector('.lw-dialog-backdrop.lw-surface.wn-backdrop');
-        expect(backdrop).not.toBeNull();
-        expect(backdrop.querySelector('.lw-dialog-title')?.textContent).toContain('v2.9.0-rc.4');
-        expect(backdrop.querySelector('.wn-range-pill')?.textContent).toContain('v2.9.0-rc.2');
-        expect(backdrop.querySelector('.wn-range-pill')?.textContent).toContain('v2.9.0-rc.4');
+        const dialog = document.querySelector('dialog.popup.popup--flush.wn-dialog');
+        expect(dialog).not.toBeNull();
+        expect(dialog.querySelector('.popup-title')?.textContent).toContain('v2.9.0-rc.4');
+        expect(dialog.querySelector('.wn-range-pill')?.textContent).toContain('v2.9.0-rc.2');
+        expect(dialog.querySelector('.wn-range-pill')?.textContent).toContain('v2.9.0-rc.4');
 
-        const versionCards = backdrop.querySelectorAll('.wn-version');
+        const versionCards = dialog.querySelectorAll('.wn-version');
         expect(versionCards).toHaveLength(3);
         expect(versionCards[0].textContent).toContain('Fixed session naming.');
         expect(versionCards[1].textContent).toContain('v2.9.0-rc.4');
         expect(versionCards[2].textContent).toContain('v2.9.0-rc.3');
 
-        const fullLink = backdrop.querySelector('a.wn-changelog-link');
+        const fullLink = dialog.querySelector('a.wn-changelog-link');
         expect(fullLink?.getAttribute('href')).toBe('https://luker.cups.moe/changelog');
 
-        const gotItBtn = /** @type {HTMLButtonElement} */ (backdrop.querySelector('button.lw-btn.is-primary'));
+        const gotItBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary'));
         gotItBtn.click();
         await modalPromise;
 
-        expect(document.querySelector('.wn-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.wn-dialog')).toBeNull();
         expect(onAck).toHaveBeenCalledTimes(1);
     });
 
@@ -188,15 +173,15 @@ describe('showWhatsNewModal', () => {
         const onAck = jest.fn(async () => {});
         const modalPromise = showWhatsNewModal(devPayload, { onAck });
 
-        const backdrop = document.querySelector('.wn-backdrop');
-        expect(backdrop.querySelector('.lw-dialog-title')?.textContent).toContain('a8bd55a9e');
-        expect(backdrop.querySelector('.wn-range-pill')?.textContent).toContain('9d17a9735');
-        expect(backdrop.querySelector('.wn-range-pill')?.textContent).toContain('a8bd55a9e');
-        expect(backdrop.querySelector('.wn-empty-note')?.textContent?.trim().length).toBeGreaterThan(0);
-        expect(backdrop.querySelector('a.wn-compare-link')?.getAttribute('href')).toBe(devPayload.compareUrl);
+        const dialog = document.querySelector('dialog.popup.wn-dialog');
+        expect(dialog.querySelector('.popup-title')?.textContent).toContain('a8bd55a9e');
+        expect(dialog.querySelector('.wn-range-pill')?.textContent).toContain('9d17a9735');
+        expect(dialog.querySelector('.wn-range-pill')?.textContent).toContain('a8bd55a9e');
+        expect(dialog.querySelector('.wn-empty-note')?.textContent?.trim().length).toBeGreaterThan(0);
+        expect(dialog.querySelector('a.wn-compare-link')?.getAttribute('href')).toBe(devPayload.compareUrl);
 
         // Dismiss via Escape key
-        backdrop.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         await modalPromise;
         expect(onAck).toHaveBeenCalledTimes(1);
     });
@@ -210,7 +195,7 @@ describe('showWhatsNewModal', () => {
             throw new Error('network down');
         });
         const p1 = showWhatsNewModal({ ...releasePayload, sections: [] }, { onAck: failingAck });
-        const closeBtn = /** @type {HTMLButtonElement} */ (document.querySelector('.wn-backdrop .lw-ibtn'));
+        const closeBtn = /** @type {HTMLButtonElement} */ (document.querySelector('dialog.popup.wn-dialog .popup-ibtn'));
         closeBtn.click();
         await p1;
 
@@ -220,8 +205,9 @@ describe('showWhatsNewModal', () => {
 
         const okAck = jest.fn(async () => {});
         const p2 = showWhatsNewModal({ ...releasePayload, sections: [] }, { onAck: okAck });
-        const backdrop = document.querySelector('.wn-backdrop');
-        backdrop.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        const dialog = document.querySelector('dialog.popup.wn-dialog');
+        dialog.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        dialog.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await p2;
         expect(okAck).toHaveBeenCalledTimes(1);
 
@@ -237,9 +223,9 @@ describe('showWhatsNewModal', () => {
         const onAck = jest.fn(async () => {});
         const modalPromise = showWhatsNewModal({ ...releasePayload, sections: [] }, { onAck });
 
-        const dialog = document.querySelector('.wn-dialog');
-        const closeBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('.lw-ibtn'));
-        const gotItBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary'));
+        const dialog = document.querySelector('dialog.popup.wn-dialog');
+        const closeBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('.popup-ibtn'));
+        const gotItBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary'));
 
         // Tab from last focusable wraps to first focusable inside dialog.
         gotItBtn.focus();
@@ -259,64 +245,41 @@ describe('showWhatsNewModal', () => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await modalPromise;
 
-        expect(document.querySelector('.wn-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.wn-dialog')).toBeNull();
         expect(onAck).toHaveBeenCalledTimes(1);
     });
 
-    test('pins body-hosted backdrop to visualViewport, focuses dialog panel without focus ring on Got it, and cleans up viewport listeners on dismiss', async () => {
-        const origVV = globalThis.visualViewport;
+    test('focuses dialog container without stray focus ring on Got it and restores prior focus on dismiss', async () => {
         const origRAF = globalThis.requestAnimationFrame;
         const origCAF = globalThis.cancelAnimationFrame;
-        const vvListeners = new Map();
-        const mockVV = {
-            width: 390,
-            height: 844,
-            offsetLeft: 0,
-            offsetTop: 12,
-            addEventListener: (ev, fn) => {
-                if (!vvListeners.has(ev)) vvListeners.set(ev, new Set());
-                vvListeners.get(ev).add(fn);
-            },
-            removeEventListener: (ev, fn) => vvListeners.get(ev)?.delete(fn),
-        };
-        Object.defineProperty(globalThis, 'visualViewport', { value: mockVV, configurable: true });
         globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
         globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 
+        const trigger = document.createElement('button');
+        trigger.textContent = 'Trigger';
+        document.body.appendChild(trigger);
+        trigger.focus();
+
         try {
             const modalPromise = showWhatsNewModal({ ...releasePayload, sections: [] });
-            const backdrop = /** @type {HTMLElement} */ (document.querySelector('.wn-backdrop'));
-            const panel = /** @type {HTMLElement} */ (backdrop.querySelector('.wn-dialog'));
-            const closeBtn = /** @type {HTMLButtonElement} */ (backdrop.querySelector('.wn-head .lw-ibtn'));
-            const gotItBtn = /** @type {HTMLButtonElement} */ (backdrop.querySelector('button.lw-btn.is-primary'));
+            const dialog = /** @type {HTMLDialogElement} */ (document.querySelector('dialog.popup.wn-dialog'));
+            const closeBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('.wn-head .popup-ibtn'));
+            const gotItBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary'));
 
-            expect(backdrop.style.position).toBe('fixed');
-            expect(backdrop.style.top).toBe('12px');
-            expect(backdrop.style.width).toBe('390px');
-            expect(backdrop.style.height).toBe('844px');
-            expect(vvListeners.get('resize')?.size).toBe(1);
-
-            // Initial focus lands on panel (no stray focus-visible ring on Got it), and Tab enters controls cleanly.
+            // Initial focus lands on dialog (no stray focus-visible ring on Got it), and Tab enters controls cleanly.
             await new Promise(r => setTimeout(r, 10));
-            expect(document.activeElement).toBe(panel);
+            expect(document.activeElement).toBe(dialog);
             expect(document.activeElement).not.toBe(gotItBtn);
 
-            const tabFromPanel = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
-            document.dispatchEvent(tabFromPanel);
-            expect(tabFromPanel.defaultPrevented).toBe(true);
+            const tabFromDialog = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+            document.dispatchEvent(tabFromDialog);
+            expect(tabFromDialog.defaultPrevented).toBe(true);
             expect(document.activeElement).toBe(closeBtn);
-
-            // Visual viewport resize updates backdrop box in pixels.
-            mockVV.height = 610;
-            for (const fn of vvListeners.get('resize') || []) fn();
-            await new Promise(r => setTimeout(r, 10));
-            expect(backdrop.style.height).toBe('610px');
 
             gotItBtn.click();
             await modalPromise;
-            expect(vvListeners.get('resize')?.size).toBe(0);
+            expect(document.activeElement).toBe(trigger);
         } finally {
-            Object.defineProperty(globalThis, 'visualViewport', { value: origVV, configurable: true });
             globalThis.requestAnimationFrame = origRAF;
             globalThis.cancelAnimationFrame = origCAF;
         }
@@ -367,13 +330,13 @@ describe('initWhatsNew coordination', () => {
 
         releaseGate();
         // Wait for modal to mount
-        for (let i = 0; i < 20 && !document.querySelector('.wn-backdrop'); i++) {
+        for (let i = 0; i < 20 && !document.querySelector('dialog.popup.wn-dialog'); i++) {
             await new Promise(r => setTimeout(r, 5));
         }
         expect(calls).toEqual([{ url: '/api/users/whats-new', body: { locale: 'zh-cn' } }]);
-        expect(document.querySelector('.wn-backdrop')).not.toBeNull();
+        expect(document.querySelector('dialog.popup.wn-dialog')).not.toBeNull();
 
-        /** @type {HTMLButtonElement} */ (document.querySelector('.wn-backdrop button.lw-btn.is-primary')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('dialog.popup.wn-dialog button.popup-btn.is-primary')).click();
         await runPromise;
 
         expect(calls).toEqual([

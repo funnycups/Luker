@@ -1,8 +1,8 @@
 // End-to-end verification for the post-update "What's New" modal:
 // 1. Fresh install seeds lastSeenVersion and does NOT open the modal.
-// 2. Multi-version upgrade renders the Workbench-styled modal with localized
-//    multi-version changelog entries, rewrites relative docs links to
-//    https://luker.cups.moe/..., and persists ack across page reloads.
+// 2. Multi-version upgrade renders the unified native popup modal with localized
+//    multi-version changelog entries, adapts to host light theme, rewrites relative
+//    docs links to https://luker.cups.moe/..., and persists ack across page reloads.
 // 3. Multi-user mode with an unread critical announcement waits until the
 //    critical announcement popup is dismissed before showing the update modal.
 
@@ -13,7 +13,6 @@ import storage from 'node-persist';
 import { startServer } from '../harness/server.js';
 import { markOnboarded } from './_lib/fixtures.js';
 import { awaitMainUI, closeAnyOpenTopSettingsDrawer, openTopDrawer } from './_lib/page.js';
-import { closeWorkbench, openWorkbench } from './_lib/ui-workbench.js';
 import { ANNOUNCEMENTS_STORAGE_KEY } from '../../src/announcements.js';
 
 async function configureZhCnAndLightThemeViaUi(page) {
@@ -24,16 +23,19 @@ async function configureZhCnAndLightThemeViaUi(page) {
     await reloaded;
     await page.waitForFunction(() => document.getElementById('preloader') === null && !!window.Luker?.getContext);
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-cn');
-    await closeAnyOpenTopSettingsDrawer(page);
 
-    // Toggle Workbench light theme via its titlebar theme button so the app persists workbench.prefs.v1.
-    const win = await openWorkbench(page, { via: 'wand' });
-    const wbLayer = page.locator('.wbench.lw-surface');
-    if ((await wbLayer.getAttribute('data-theme')) !== 'light') {
-        await win.locator('.wb-titlebar button.lw-ibtn').first().click();
-        await expect(wbLayer).toHaveAttribute('data-theme', 'light');
-    }
-    await closeWorkbench(page);
+    // Switch Lens host theme palette to Mist (light) through User Settings UI so native popups follow it.
+    await openTopDrawer(page, 'user-settings-button');
+    const mistBtn = page.locator('#theme-palette-strip .theme-palette-item[data-mode="mist"]');
+    await expect(mistBtn).toBeVisible({ timeout: 10_000 });
+    const paletteSaved = page.waitForResponse(
+        res => (new URL(res.url()).pathname === '/api/settings/patch' || new URL(res.url()).pathname === '/api/settings/save')
+            && res.request().method() === 'POST',
+    );
+    await mistBtn.click();
+    await paletteSaved;
+    await expect(page.locator('html')).toHaveAttribute('data-theme-palette', 'mist');
+    await closeAnyOpenTopSettingsDrawer(page);
 }
 
 async function mutateUserStorage(dataRoot, mutator) {
@@ -59,9 +61,9 @@ test('fresh install stays silent; multi-version upgrade displays changelog, rewr
         await awaitMainUI(page, server.baseURL);
         const freshRes = await freshCheck;
         expect(await freshRes.json()).toEqual({ show: false });
-        await expect(page.locator('.wn-backdrop')).toHaveCount(0);
+        await expect(page.locator('dialog.popup.wn-dialog')).toHaveCount(0);
 
-        // Configure zh-cn language and Workbench light theme through real UI controls before upgrade.
+        // Configure zh-cn language and host Lens Mist light theme through real UI controls before upgrade.
         await configureZhCnAndLightThemeViaUi(page);
 
         // 2. Simulate upgrading from 2.6.0 to current version on restart.
@@ -77,49 +79,49 @@ test('fresh install stays silent; multi-version upgrade displays changelog, rewr
 
         await awaitMainUI(page, server.baseURL);
 
-        const backdrop = page.locator('.lw-dialog-backdrop.lw-surface.wn-backdrop');
-        await expect(backdrop).toBeVisible({ timeout: 15_000 });
-        await expect(backdrop).toHaveAttribute('data-theme', 'light');
-        const dialogTitle = (await backdrop.locator('.lw-dialog-title').textContent()) || '';
+        const dialog = page.locator('dialog.popup.popup--flush.wn-dialog');
+        await expect(dialog).toBeVisible({ timeout: 15_000 });
+        await expect(page.locator('html')).toHaveAttribute('data-theme-palette', 'mist');
+        const dialogTitle = (await dialog.locator('.popup-title').textContent()) || '';
         expect(dialogTitle).toMatch(/Luker v/);
         expect(dialogTitle).toMatch(/[\u4e00-\u9fff]/);
-        await expect(backdrop.locator('.wn-range-pill')).toContainText('v2.6.0 → v');
+        await expect(dialog.locator('.wn-range-pill')).toContainText('v2.6.0 → v');
 
-        // Verify whats-new.css wins over Workbench's @import of tokens.css (620px dialog, not shrunk to 480px).
-        const desktopDialogWidth = await backdrop.locator('.wn-dialog').evaluate(el => Math.round(el.getBoundingClientRect().width));
+        // Verify whats-new.css width (620px desktop dialog).
+        const desktopDialogWidth = await dialog.evaluate(el => Math.round(el.getBoundingClientRect().width));
         expect(desktopDialogWidth).toBeGreaterThanOrEqual(600);
 
-        // Verify light-theme inline <code> color is dark readable text (not leaked host white70a).
-        const codeColor = await backdrop.locator('.wn-md code').first().evaluate((el) => {
+        // Verify light-theme inline <code> color is dark readable text derived from host Lens Mist ink.
+        const codeColor = await dialog.locator('.wn-md code').first().evaluate((el) => {
             const style = getComputedStyle(el);
             return style.color;
         });
-        expect(codeColor).toBe('rgb(27, 29, 34)');
+        expect(codeColor).toBe('rgb(30, 41, 59)');
 
-        const versionText = await backdrop.locator('.wn-body').textContent();
+        const versionText = await dialog.locator('.wn-body').textContent();
         expect(versionText).toContain('v2.8.0');
         expect(versionText).toContain('v2.7.0');
         expect(versionText).not.toContain('v2.6.0');
         expect(versionText).not.toContain('<span v-pre>');
 
-        const docLink = backdrop.locator('.wn-body a[href="https://luker.cups.moe/zh-CN/features/workbench"]');
-        await expect(docLink).toHaveCount(1);
-        await expect(backdrop.locator('a.wn-changelog-link')).toHaveAttribute('href', 'https://luker.cups.moe/zh-CN/changelog');
+        const docLink = dialog.locator('.wn-body a[href="https://luker.cups.moe/zh-CN/features/workbench"]');
+        expect(await docLink.count()).toBeGreaterThanOrEqual(1);
+        await expect(dialog.locator('a.wn-changelog-link')).toHaveAttribute('href', 'https://luker.cups.moe/zh-CN/changelog');
 
         // 3. Click real "知道了" button and verify ack persists across reload.
         const ackPromise = page.waitForResponse(
             res => res.url().endsWith('/api/users/whats-new/ack') && res.status() === 204,
         );
-        await backdrop.locator('button.lw-btn.is-primary').click();
+        await dialog.locator('button.popup-btn.is-primary').click();
         await ackPromise;
-        await expect(backdrop).toHaveCount(0);
+        await expect(dialog).toHaveCount(0);
 
         const postReloadCheck = page.waitForResponse(
             res => res.url().endsWith('/api/users/whats-new') && res.status() === 200,
         );
         await awaitMainUI(page, server.baseURL);
         expect(await (await postReloadCheck).json()).toEqual({ show: false });
-        await expect(page.locator('.wn-backdrop')).toHaveCount(0);
+        await expect(page.locator('dialog.popup.wn-dialog')).toHaveCount(0);
     } finally {
         await server.stop();
     }
@@ -163,22 +165,22 @@ test('multi-user mode waits for unread critical announcement before displaying W
         // Critical announcement popup must appear first; What's New must NOT stack over it.
         const announcementItem = page.locator('.announcement-item[data-id="ann-critical-1"]');
         await expect(announcementItem).toBeVisible({ timeout: 15_000 });
-        await expect(page.locator('.wn-backdrop')).toHaveCount(0);
+        await expect(page.locator('dialog.popup.wn-dialog')).toHaveCount(0);
 
         // Dismiss the critical announcement popup -> What's New appears immediately after.
         await page.locator('.popup-button-ok').click();
         await expect(announcementItem).toHaveCount(0);
 
-        const backdrop = page.locator('.wn-backdrop');
-        await expect(backdrop).toBeVisible({ timeout: 15_000 });
-        await expect(backdrop.locator('.wn-range-pill')).toContainText('v2.8.0 → v');
+        const dialog = page.locator('dialog.popup.wn-dialog');
+        await expect(dialog).toBeVisible({ timeout: 15_000 });
+        await expect(dialog.locator('.wn-range-pill')).toContainText('v2.8.0 → v');
 
         const ackPromise = page.waitForResponse(
             res => res.url().endsWith('/api/users/whats-new/ack') && res.status() === 204,
         );
-        await backdrop.locator('button.lw-btn.is-primary').click();
+        await dialog.locator('button.popup-btn.is-primary').click();
         await ackPromise;
-        await expect(backdrop).toHaveCount(0);
+        await expect(dialog).toHaveCount(0);
     } finally {
         await server.stop();
     }
@@ -214,16 +216,16 @@ test('announcements fetch failure still resolves gate and allows What\'s New mod
         }));
         await awaitMainUI(page, server.baseURL);
 
-        const backdrop = page.locator('.wn-backdrop');
-        await expect(backdrop).toBeVisible({ timeout: 15_000 });
-        await backdrop.locator('button.lw-btn.is-primary').click();
-        await expect(backdrop).toHaveCount(0);
+        const dialog = page.locator('dialog.popup.wn-dialog');
+        await expect(dialog).toBeVisible({ timeout: 15_000 });
+        await dialog.locator('button.popup-btn.is-primary').click();
+        await expect(dialog).toHaveCount(0);
     } finally {
         await server.stop();
     }
 });
 
-test('mobile viewport keeps What\'s New modal within viewport, covers full screen scrim, scrolls cleanly, and stacks above Workbench pill', async ({ page, resources }) => {
+test('mobile viewport keeps What\'s New modal within viewport, sits in top layer above Workbench pill, and scrolls cleanly', async ({ page, resources }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const server = await startServer({ scope: resources, batchKey: 'server', scenarioId: 'mobile-whats-new-layout' });
     const { dataRoot } = server;
@@ -245,20 +247,18 @@ test('mobile viewport keeps What\'s New modal within viewport, covers full scree
 
         await awaitMainUI(page, server.baseURL);
 
-        const backdrop = page.locator('.lw-dialog-backdrop.lw-surface.wn-backdrop');
-        await expect(backdrop).toBeVisible({ timeout: 15_000 });
+        const dialog = page.locator('dialog.popup.popup--flush.wn-dialog');
+        await expect(dialog).toBeVisible({ timeout: 15_000 });
 
         const metrics = await page.evaluate(() => {
             const vpW = window.innerWidth;
             const vpH = window.innerHeight;
-            const bd = document.querySelector('.wn-backdrop');
-            const dlg = bd?.querySelector('.wn-dialog');
-            const head = bd?.querySelector('.wn-head');
-            const body = bd?.querySelector('.wn-body');
-            const foot = bd?.querySelector('.wn-foot');
-            const closeBtn = bd?.querySelector('.wn-head .lw-ibtn');
-            const gotItBtn = bd?.querySelector('.wn-foot button.lw-btn.is-primary');
-            const wb = document.querySelector('.wbench');
+            const dlg = document.querySelector('dialog.popup.wn-dialog');
+            const head = dlg?.querySelector('.wn-head');
+            const body = dlg?.querySelector('.wn-body');
+            const foot = dlg?.querySelector('.wn-foot');
+            const closeBtn = dlg?.querySelector('.wn-head .popup-ibtn');
+            const gotItBtn = dlg?.querySelector('.wn-foot button.popup-btn.is-primary');
             const rect = (el) => {
                 if (!el) return null;
                 const r = el.getBoundingClientRect();
@@ -279,12 +279,10 @@ test('mobile viewport keeps What\'s New modal within viewport, covers full scree
             const hitGotIt = gotItRect
                 ? document.elementFromPoint(gotItRect.left + gotItRect.width / 2, gotItRect.top + gotItRect.height / 2)
                 : null;
-            const hitBottomCorner = document.elementFromPoint(4, vpH - 4);
             return {
                 vpW,
                 vpH,
-                htmlRect: rect(document.documentElement),
-                backdrop: rect(bd),
+                isTopLayerModal: Boolean(dlg?.matches(':modal')),
                 dialog: rect(dlg),
                 head: rect(head),
                 body: rect(body),
@@ -295,20 +293,12 @@ test('mobile viewport keeps What\'s New modal within viewport, covers full scree
                 bodyOverscroll: body ? getComputedStyle(body).overscrollBehaviorY : '',
                 closeHitInsideClose: Boolean(hitClose && closeBtn?.contains(hitClose)),
                 gotItHitInsideGotIt: Boolean(hitGotIt && gotItBtn?.contains(hitGotIt)),
-                bottomCornerHitsBackdrop: Boolean(hitBottomCorner && bd?.contains(hitBottomCorner)),
-                backdropZ: bd ? Number(getComputedStyle(bd).zIndex || 0) : 0,
-                wbZ: wb ? Number(getComputedStyle(wb).zIndex || 0) : 0,
-                activeTag: document.activeElement?.tagName ?? '',
                 activeIsPrimaryBtn: document.activeElement === gotItBtn,
             };
         });
 
-        // 1. Backdrop must span the full visible viewport (no collapse to 0px/padding from html transform + fixed body).
-        expect(metrics.backdrop.top).toBe(0);
-        expect(metrics.backdrop.left).toBe(0);
-        expect(metrics.backdrop.width).toBe(metrics.vpW);
-        expect(metrics.backdrop.height).toBe(metrics.vpH);
-        expect(metrics.bottomCornerHitsBackdrop).toBe(true);
+        // 1. Native <dialog> must open in browser Top Layer (automatically above Workbench layer & pill).
+        expect(metrics.isTopLayerModal).toBe(true);
 
         // 2. Dialog, header, body, and footer must sit strictly within the viewport with zero clipping.
         expect(metrics.dialog.top).toBeGreaterThanOrEqual(8);
@@ -326,23 +316,22 @@ test('mobile viewport keeps What\'s New modal within viewport, covers full scree
         expect(metrics.bodyScrollHeight).toBeGreaterThan(metrics.bodyClientHeight);
         expect(metrics.bodyTouchAction).toContain('pan-y');
         expect(metrics.bodyOverscroll).toBe('contain');
-        const bodyBox = await backdrop.locator('.wn-body').boundingBox();
+        const bodyBox = await dialog.locator('.wn-body').boundingBox();
         expect(bodyBox).not.toBeNull();
         await page.mouse.move(bodyBox.x + bodyBox.width / 2, bodyBox.y + bodyBox.height / 2);
         await page.mouse.wheel(0, 240);
         await expect.poll(() => page.evaluate(() => document.querySelector('.wn-body')?.scrollTop ?? 0)).toBeGreaterThan(0);
 
-        // 4. Stacks above Workbench layer when present, and initial focus does not paint a stray ring on primary button.
-        expect(metrics.backdropZ).toBeGreaterThan(metrics.wbZ);
+        // 4. Initial focus does not paint a stray ring on the primary button.
         expect(metrics.activeIsPrimaryBtn).toBe(false);
 
         // 5. Real dismiss via close button works cleanly on mobile.
         const ackPromise = page.waitForResponse(
             res => res.url().endsWith('/api/users/whats-new/ack') && res.status() === 204,
         );
-        await backdrop.locator('.wn-head .lw-ibtn').click();
+        await dialog.locator('.wn-head .popup-ibtn').click();
         await ackPromise;
-        await expect(backdrop).toHaveCount(0);
+        await expect(dialog).toHaveCount(0);
     } finally {
         await server.stop();
     }

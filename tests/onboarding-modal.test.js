@@ -5,9 +5,7 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
 import {
-    createDialogLifecycle,
     ensureOnboardingModalStyles,
-    resolveOnboardingTheme,
     showActionOnboardingModal,
     showChoiceOnboardingModal,
 } from '../public/scripts/lens-shared/onboarding-modal.js';
@@ -23,22 +21,14 @@ afterEach(() => {
     localStorage.clear();
 });
 
-describe('ensureOnboardingModalStyles & resolveOnboardingTheme', () => {
-    test('loads lens-shared tokens and onboarding-modal stylesheets once per document', () => {
+describe('ensureOnboardingModalStyles', () => {
+    test('loads onboarding-modal stylesheet once per document', () => {
         const first = ensureOnboardingModalStyles(document);
         const second = ensureOnboardingModalStyles(document);
-        expect(first).toHaveLength(2);
-        expect(second).toHaveLength(2);
-        expect(document.head.querySelectorAll('link[rel="stylesheet"]')).toHaveLength(2);
-        expect(document.getElementById('luker-lens-shared-tokens-css')).not.toBeNull();
+        expect(first).toHaveLength(1);
+        expect(second).toHaveLength(1);
+        expect(document.head.querySelectorAll('link[rel="stylesheet"]')).toHaveLength(1);
         expect(document.getElementById('luker-lens-shared-onboarding-modal-css')).not.toBeNull();
-    });
-
-    test('resolves theme from document dataset when workbench prefs are unset', () => {
-        document.documentElement.dataset.theme = 'light';
-        expect(resolveOnboardingTheme()).toBe('light');
-        document.documentElement.dataset.theme = 'dark';
-        expect(resolveOnboardingTheme()).toBe('dark');
     });
 });
 
@@ -65,10 +55,10 @@ describe('showChoiceOnboardingModal', () => {
             onConfirm,
         });
 
-        const backdrop = document.querySelector('.lw-dialog-backdrop.lw-surface.lw-onb-backdrop');
-        expect(backdrop).not.toBeNull();
+        const dialog = document.querySelector('dialog.popup.popup--flush.lw-onb-dialog');
+        expect(dialog).not.toBeNull();
 
-        const radios = Array.from(backdrop.querySelectorAll('[role="radio"]'));
+        const radios = Array.from(dialog.querySelectorAll('[role="radio"]'));
         expect(radios).toHaveLength(3);
         expect(radios[1].getAttribute('aria-checked')).toBe('true');
         expect(radios[1].textContent).toContain('Recommended');
@@ -94,11 +84,11 @@ describe('showChoiceOnboardingModal', () => {
         expect(radios[0].getAttribute('aria-checked')).toBe('true');
         expect(selectedEvents).toEqual(['gamma', 'beta', 'alpha', 'gamma', 'alpha']);
 
-        const confirmBtn = /** @type {HTMLButtonElement} */ (backdrop.querySelector('button.lw-btn.is-primary'));
+        const confirmBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary'));
         confirmBtn.click();
         await expect(modalPromise).resolves.toBe('confirmed');
         expect(onConfirm).toHaveBeenCalledWith('alpha');
-        expect(document.querySelector('.lw-onb-backdrop')).toBeNull();
+        expect(document.querySelector('dialog.popup.lw-onb-dialog')).toBeNull();
     });
 
     test('runs onBeforeConfirmSync synchronously inside the Confirm click stack before microtasks yield', async () => {
@@ -123,7 +113,7 @@ describe('showChoiceOnboardingModal', () => {
             onConfirm,
         });
 
-        const confirmBtn = /** @type {HTMLButtonElement} */ (document.querySelector('button.lw-btn.is-primary'));
+        const confirmBtn = /** @type {HTMLButtonElement} */ (document.querySelector('button.popup-btn.is-primary'));
         Promise.resolve().then(() => {
             order.push('microtask');
         });
@@ -155,17 +145,19 @@ describe('showChoiceOnboardingModal', () => {
             onConfirm,
         });
 
-        const confirmBtn = /** @type {HTMLButtonElement} */ (document.querySelector('button.lw-btn.is-primary'));
-        const laterBtn = /** @type {HTMLButtonElement} */ (document.querySelector('button.lw-btn.is-ghost'));
+        const confirmBtn = /** @type {HTMLButtonElement} */ (document.querySelector('button.popup-btn.is-primary'));
+        const laterBtn = /** @type {HTMLButtonElement} */ (document.querySelector('button.popup-btn.is-ghost'));
         confirmBtn.click();
 
         expect(confirmBtn.disabled).toBe(true);
         expect(laterBtn.disabled).toBe(true);
 
         // Escape and backdrop click are ignored while busy
+        const dlg = document.querySelector('dialog.popup.lw-onb-dialog');
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-        document.querySelector('.lw-onb-backdrop').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-        expect(document.querySelector('.lw-onb-backdrop')).not.toBeNull();
+        dlg.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        dlg.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(document.querySelector('dialog.popup.lw-onb-dialog')).not.toBeNull();
 
         rejectConfirm(new Error('Network timeout'));
         await flushMicrotasks();
@@ -196,7 +188,7 @@ describe('showChoiceOnboardingModal', () => {
             laterLabel: 'Decide later',
             onDismiss,
         });
-        /** @type {HTMLButtonElement} */ (document.querySelector('button.lw-btn.is-ghost')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('button.popup-btn.is-ghost')).click();
         await expect(p1).resolves.toBe('dismissed');
         expect(document.activeElement).toBe(trigger);
 
@@ -208,7 +200,7 @@ describe('showChoiceOnboardingModal', () => {
             laterLabel: 'Decide later',
             onDismiss,
         });
-        /** @type {HTMLButtonElement} */ (document.querySelector('.lw-dialog-head .lw-ibtn')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('.popup-head .popup-ibtn')).click();
         await expect(p2).resolves.toBe('dismissed');
 
         const p3 = showChoiceOnboardingModal({
@@ -230,7 +222,9 @@ describe('showChoiceOnboardingModal', () => {
             laterLabel: 'Decide later',
             onDismiss,
         });
-        document.querySelector('.lw-onb-backdrop').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        const dlg4 = document.querySelector('dialog.popup.lw-onb-dialog');
+        dlg4.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        dlg4.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await expect(p4).resolves.toBe('dismissed');
 
         expect(onDismiss).toHaveBeenCalledTimes(4);
@@ -260,16 +254,16 @@ describe('showActionOnboardingModal', () => {
             onSecondary,
         });
 
-        const dialog = document.querySelector('.lw-dialog.lw-onb-dialog');
+        const dialog = document.querySelector('dialog.popup.lw-onb-dialog');
         expect(dialog).not.toBeNull();
         expect(dialog.textContent).toContain('You can change this anytime in User Settings.');
 
-        const primaryBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-primary'));
+        const primaryBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-primary'));
         primaryBtn.click();
         await flushMicrotasks();
 
         expect(dialog.querySelector('.lw-onb-callout.is-danger')?.textContent).toContain('Permission blocked');
-        expect(document.querySelector('.lw-onb-backdrop')).not.toBeNull();
+        expect(document.querySelector('dialog.popup.lw-onb-dialog')).not.toBeNull();
 
         primaryBtn.click();
         await expect(p1).resolves.toBe('primary');
@@ -283,7 +277,7 @@ describe('showActionOnboardingModal', () => {
             secondaryLabel: 'Do not ask on this device',
             onSecondary,
         });
-        /** @type {HTMLButtonElement} */ (document.querySelector('button.lw-btn.is-ghost')).click();
+        /** @type {HTMLButtonElement} */ (document.querySelector('button.popup-btn.is-ghost')).click();
         await expect(p2).resolves.toBe('secondary');
         expect(onSecondary).toHaveBeenCalledTimes(1);
 
@@ -294,36 +288,5 @@ describe('showActionOnboardingModal', () => {
         });
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
         await expect(p3).resolves.toBe('dismissed');
-    });
-});
-
-describe('createDialogLifecycle', () => {
-    test('traps Tab focus inside the panel', () => {
-        const backdrop = document.createElement('div');
-        const panel = document.createElement('div');
-        panel.tabIndex = -1;
-        const first = document.createElement('button');
-        const last = document.createElement('button');
-        panel.append(first, last);
-        backdrop.appendChild(panel);
-
-        const lifecycle = createDialogLifecycle({
-            doc: document,
-            host: document.body,
-            backdrop,
-            panel,
-            styleLinks: [],
-        });
-        lifecycle.mount(() => lifecycle.cleanup());
-
-        last.focus();
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
-        expect(document.activeElement).toBe(first);
-
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
-        expect(document.activeElement).toBe(last);
-
-        lifecycle.cleanup();
-        expect(lifecycle.isSettled()).toBe(true);
     });
 });

@@ -44,18 +44,18 @@ export async function onboardS3Page(page, baseURL) {
     expect((await saved).ok()).toBe(true);
 
     // Dismiss follow-up startup onboarding dialogs (core settings-onboarding prompts + Workbench quick-setup)
-    // so subsequent clicks in the main UI are not blocked by .lw-onb-backdrop.
-    const followUpModal = page.locator('.lw-dialog.so-dialog, .lw-dialog.lw-onb-dialog').first();
+    // so subsequent clicks in the main UI are not blocked by native onboarding dialogs.
+    const followUpModal = page.locator('dialog.popup.so-dialog, dialog.popup.lw-onb-dialog').first();
     const shown = await followUpModal.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
     if (shown) {
         for (let i = 0; i < 4; i += 1) {
-            const coreDialog = page.locator('.lw-dialog.so-dialog').first();
+            const coreDialog = page.locator('dialog.popup.so-dialog').first();
             if (!(await coreDialog.isVisible().catch(() => false))) break;
-            const laterBtn = coreDialog.locator('button.lw-btn.is-ghost').first();
+            const laterBtn = coreDialog.locator('button.popup-btn.is-ghost').first();
             await laterBtn.click();
             await coreDialog.waitFor({ state: 'detached', timeout: 10_000 });
         }
-        const quickSetup = page.locator('.lw-dialog.lw-onb-dialog').first();
+        const quickSetup = page.locator('dialog.popup.lw-onb-dialog').first();
         if (await quickSetup.isVisible().catch(() => false)) {
             const onbSaved = page.waitForResponse(
                 response => {
@@ -65,8 +65,8 @@ export async function onboardS3Page(page, baseURL) {
                 },
                 { timeout: 10_000 },
             );
-            await quickSetup.locator('.lw-onb-foot button.lw-btn.is-ghost').click();
-            await expect(page.locator('.lw-onb-backdrop')).toHaveCount(0, { timeout: 10_000 });
+            await quickSetup.locator('.lw-onb-foot button.popup-btn.is-ghost').click();
+            await expect(page.locator('dialog.popup.lw-onb-dialog')).toHaveCount(0, { timeout: 10_000 });
             expect((await onbSaved).ok()).toBe(true);
         }
     }

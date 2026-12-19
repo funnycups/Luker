@@ -321,7 +321,6 @@ export function createSettingsOnboardingController({
                     host: getHost(),
                     translate,
                     win,
-                    backdropClass: 'so-backdrop so-notification-backdrop',
                     dialogClass: 'so-dialog so-notification-dialog',
                 });
             },
@@ -386,7 +385,6 @@ export function createSettingsOnboardingController({
                     host: getHost(),
                     translate,
                     win,
-                    backdropClass: 'so-backdrop so-notification-permission-backdrop',
                     dialogClass: 'so-dialog so-notification-permission-dialog',
                 });
             },
@@ -465,7 +463,6 @@ export function createSettingsOnboardingController({
                     host: getHost(),
                     translate,
                     win,
-                    backdropClass: 'so-backdrop so-keep-alive-backdrop',
                     dialogClass: 'so-dialog so-keep-alive-dialog',
                 });
             },

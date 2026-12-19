@@ -8,6 +8,7 @@ import { devices } from '@playwright/test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
+import { SETTINGS_ONBOARDING_IDS } from '../../../public/scripts/lib/settings-onboarding-state.js';
 import { awaitMainUI, openUserSettingsDrawer, reloadAndAwait, selectUserSettingsCategory } from '../_lib/page.js';
 
 let server;
@@ -22,7 +23,7 @@ function resetSettingsOnboardingState() {
     const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
     settings.firstRun = false;
     settings.power_user = settings.power_user || {};
-    settings.power_user.luker_onboarding_completed = [];
+    settings.power_user.luker_onboarding_completed = [SETTINGS_ONBOARDING_IDS.WORKBENCH_QUICK_SETUP];
     settings.power_user.message_complete_notification = false;
     settings.power_user.message_complete_notification_detail_mode = 'content';
     settings.power_user.luker_mobile_keep_alive_android_enabled = false;
@@ -34,19 +35,19 @@ function resetSettingsOnboardingState() {
 }
 
 function notificationDialog(page) {
-    return page.locator('.lw-dialog.so-dialog.so-notification-dialog');
+    return page.locator('dialog.popup.so-dialog.so-notification-dialog');
 }
 
 function permissionDialog(page) {
-    return page.locator('.lw-dialog.so-dialog.so-notification-permission-dialog');
+    return page.locator('dialog.popup.so-dialog.so-notification-permission-dialog');
 }
 
 function keepAliveDialog(page) {
-    return page.locator('.lw-dialog.so-dialog.so-keep-alive-dialog');
+    return page.locator('dialog.popup.so-dialog.so-keep-alive-dialog');
 }
 
 function anySettingsOnboardingDialog(page) {
-    return page.locator('.lw-dialog.so-dialog');
+    return page.locator('dialog.popup.so-dialog');
 }
 
 async function reloadAndAwaitStartupOnboardingSettled(page) {
@@ -123,7 +124,7 @@ test.describe.serial('independent settings onboarding prompts', () => {
 
             await dialog.locator('[data-value="status"]').click();
             await expect(dialog.locator('[data-value="status"]')).toHaveAttribute('aria-checked', 'true');
-            await dialog.locator('button.lw-btn.is-primary').click();
+            await dialog.locator('button.popup-btn.is-primary').click();
             await expect(dialog).toHaveCount(0, { timeout: 10_000 });
             await patchResponse;
             await expect(page.locator('#toast-container .toast-success')).toContainText('Notification settings saved.', { timeout: 10_000 });
@@ -186,7 +187,7 @@ test.describe.serial('independent settings onboarding prompts', () => {
                 { timeout: 10_000 },
             );
 
-            await dialog.locator('button.lw-btn.is-primary').click();
+            await dialog.locator('button.popup-btn.is-primary').click();
             await expect(dialog).toHaveCount(0, { timeout: 10_000 });
             await harmonyPatch;
             await expect(harmonyPage.locator('#toast-container .toast-success')).toContainText('Background keep-alive settings saved.', { timeout: 10_000 });
@@ -229,7 +230,7 @@ test.describe.serial('independent settings onboarding prompts', () => {
                 res => new URL(res.url()).pathname === '/api/settings/patch' && res.status() === 200,
                 { timeout: 10_000 },
             );
-            await dialog.locator('button.lw-btn.is-primary').click();
+            await dialog.locator('button.popup-btn.is-primary').click();
             await expect(dialog).toHaveCount(0, { timeout: 10_000 });
             await androidPatch;
 
@@ -259,7 +260,7 @@ test.describe.serial('independent settings onboarding prompts', () => {
                 { timeout: 10_000 },
             );
             await dialog.locator('[data-value="audio"]').click();
-            await dialog.locator('button.lw-btn.is-primary').click();
+            await dialog.locator('button.popup-btn.is-primary').click();
             await expect(dialog).toHaveCount(0, { timeout: 10_000 });
             await mobilePatch;
 
@@ -286,7 +287,7 @@ test.describe.serial('independent settings onboarding prompts', () => {
             await expect(dialog).toBeVisible({ timeout: 20_000 });
             await expect(notificationDialog(dismissPage)).toHaveCount(0);
 
-            await dialog.locator('button.lw-btn.is-ghost').click();
+            await dialog.locator('button.popup-btn.is-ghost').click();
             await expect(dialog).toHaveCount(0, { timeout: 10_000 });
 
             await reloadAndAwaitStartupOnboardingSettled(dismissPage);
@@ -304,7 +305,7 @@ test.describe.serial('independent settings onboarding prompts', () => {
             const dialog = permissionDialog(grantPage);
             await expect(dialog).toBeVisible({ timeout: 20_000 });
 
-            await dialog.locator('button.lw-btn.is-primary').click();
+            await dialog.locator('button.popup-btn.is-primary').click();
             await expect(dialog).toHaveCount(0, { timeout: 10_000 });
             const reqCount = await grantPage.evaluate(() => window.__e2eNotifRequestCount);
             expect(reqCount).toBe(1);

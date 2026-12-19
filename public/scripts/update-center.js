@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
 //
-// Unified Update Center (.lw-dialog) modals and startup/settings controller.
+// Unified Update Center modals rendered in the native <dialog class="popup"> shell.
 // Builds every DOM node through h() and textContent without HTML string parsing.
 
 import { copyText, formatTime, h } from './lens-shared/util.js';
-import { button, iconButton, selectInput, sharedIcon } from './lens-shared/ui.js';
-import { createDialogLifecycle, showChoiceOnboardingModal } from './lens-shared/onboarding-modal.js';
-import { ensureWhatsNewStyles, renderChangelogMarkdown, resolveWhatsNewTheme } from './whats-new.js';
+import { sharedIcon } from './lens-shared/ui.js';
+import { showChoiceOnboardingModal } from './lens-shared/onboarding-modal.js';
+import { openNativePopupDialog, popupButton, popupIconButton, popupSelect } from './lib/popup-dialog.js';
+import { ensureWhatsNewStyles, renderChangelogMarkdown } from './whats-new.js';
 import { formatCompactVersion } from './util/version-display.js';
 import { resolvePublicAssetUrl } from './util/asset-url.js';
 
-const UPDATE_CENTER_CSS_ID = 'lw-update-center-css';
+const UPDATE_CENTER_CSS_ID = 'luker-update-center-css';
 const VALID_RINGS = new Set(['release', 'prerelease', 'dev']);
 const ACTIONABLE_STATUSES = new Set(['update_available', 'can_switch_target', 'revision_unknown']);
 
@@ -179,7 +180,7 @@ async function copyTextWithWindow(text, win) {
 }
 
 /**
- * Lazy-loads lens-shared tokens, whats-new markdown styles, and update-center modal styles once per document.
+ * Lazy-loads whats-new markdown styles and update-center modal styles once per document.
  * @param {Document} [doc]
  */
 export function ensureUpdateCenterStyles(doc = globalThis.document) {
@@ -328,7 +329,7 @@ export function showRingOnboardingModal({
 } = {}) {
     const targetHost = host || win?.document?.body || document.body;
     const doc = targetHost?.ownerDocument || document;
-    const styleLinks = ensureUpdateCenterStyles(doc);
+    ensureUpdateCenterStyles(doc);
     const tr = makeTranslator(translate);
 
     const options = [
@@ -365,8 +366,6 @@ export function showRingOnboardingModal({
         host: targetHost,
         translate,
         win,
-        styleLinks,
-        backdropClass: 'uc-backdrop uc-onboarding-backdrop',
         dialogClass: 'uc-dialog uc-onboarding-dialog',
         headClass: 'uc-head',
         titleClass: 'uc-title',
@@ -567,7 +566,7 @@ export function showUpdateCenterModal({
 } = {}) {
     const targetHost = host || win?.document?.body || document.body;
     const doc = targetHost?.ownerDocument || document;
-    const styleLinks = ensureUpdateCenterStyles(doc);
+    ensureUpdateCenterStyles(doc);
     const tr = makeTranslator(translate);
     const client = detectUpdateClient(win);
 
@@ -582,18 +581,20 @@ export function showUpdateCenterModal({
     let lastFailedRingChange = null;
     let logEntries = [];
     let dockerCopied = false;
+    let dialogHandle = null;
+    const isClosed = () => Boolean(dialogHandle?.isClosed());
 
     const headBadge = h('span', { class: 'uc-head-badge', 'aria-hidden': 'true' });
-    const titleEl = h('h3', { class: 'lw-dialog-title uc-title' });
+    const titleEl = h('h3', { class: 'popup-title uc-title' });
     const pillsEl = h('div', { class: 'uc-meta-pills' });
     const envStripEl = h('div', { class: 'uc-env-strip' });
-    const bodyEl = h('div', { class: 'lw-dialog-body uc-body' });
+    const bodyEl = h('div', { class: 'popup-scroll-body uc-body' });
     const footLinksEl = h('div', { class: 'uc-foot-links' });
     const footActionsEl = h('div', { class: 'uc-foot-actions' });
 
     bodyEl.addEventListener('click', (event) => {
         if (!shouldBridgeExternalLinks(win)) return;
-        const targetEl = event.target instanceof Element ? event.target.closest('a.lw-link[href]') : null;
+        const targetEl = event.target instanceof Element ? event.target.closest('a.popup-link[href]') : null;
         if (!targetEl) return;
         const href = targetEl.getAttribute('href');
         if (href && resolveSafeHttpUrl(href)) {
@@ -622,7 +623,7 @@ export function showUpdateCenterModal({
 
         try {
             const nextResult = await runner();
-            if (lifecycle.isSettled() || mySeq !== checkSeq) {
+            if (isClosed() || mySeq !== checkSeq) {
                 return;
             }
             if (nextResult == null) {
@@ -658,7 +659,7 @@ export function showUpdateCenterModal({
             modalState = nextResult.status || 'up_to_date';
             render();
         } catch (error) {
-            if (lifecycle.isSettled() || mySeq !== checkSeq) {
+            if (isClosed() || mySeq !== checkSeq) {
                 return;
             }
             const fallbackRing = normalizeRing(getCurrentRing?.()) || confirmedRing;
@@ -705,7 +706,7 @@ export function showUpdateCenterModal({
         }
     };
 
-    const ringSelect = selectInput([
+    const ringSelect = popupSelect([
         { value: 'release', label: tr('Release') },
         { value: 'prerelease', label: tr('Pre-release') },
         { value: 'dev', label: tr('Dev') },
@@ -715,36 +716,13 @@ export function showUpdateCenterModal({
     });
 
     let closeModal = () => {};
-    const closeBtn = iconButton('x', tr('Close'), () => { void closeModal(); });
+    const closeBtn = popupIconButton(sharedIcon('x', { size: 16 }), tr('Close'), () => { void closeModal(); });
 
-    const panel = h('div', {
-        class: 'lw-dialog uc-dialog',
-        role: 'dialog',
-        'aria-modal': 'true',
-        tabIndex: -1,
-    },
-    h('header', { class: 'lw-dialog-head uc-head' },
+    const headerEl = h('header', { class: 'popup-head uc-head' },
         headBadge,
         h('div', { class: 'uc-head-main' }, titleEl, pillsEl),
-        h('div', { class: 'uc-head-controls' }, ringSelect, closeBtn)),
-    envStripEl,
-    bodyEl,
-    h('footer', { class: 'lw-dialog-foot uc-foot' }, footLinksEl, footActionsEl));
-
-    const backdrop = h('div', {
-        class: 'lw-dialog-backdrop lw-surface uc-backdrop',
-        dataset: { theme: resolveWhatsNewTheme() },
-    }, panel);
-
-    const lifecycle = createDialogLifecycle({
-        doc,
-        host: targetHost,
-        backdrop,
-        panel,
-        styleLinks,
-        canDismiss: () => modalState !== 'running',
-        onCleanup: clearProgressBridge,
-    });
+        h('div', { class: 'uc-head-controls' }, ringSelect, closeBtn));
+    const footerEl = h('footer', { class: 'popup-foot uc-foot' }, footLinksEl, footActionsEl);
 
     const renderHeader = () => {
         const desc = getHeaderDescriptor(modalState, currentResult, executionOutcome, tr);
@@ -752,12 +730,12 @@ export function showUpdateCenterModal({
         while (headBadge.firstChild) headBadge.removeChild(headBadge.firstChild);
         headBadge.appendChild(sharedIcon(desc.icon, { size: 15 }));
         titleEl.textContent = desc.title;
-        panel.setAttribute('aria-label', desc.title);
+        dialogHandle?.setAriaLabel(desc.title);
 
         while (pillsEl.firstChild) pillsEl.removeChild(pillsEl.firstChild);
         const rangeText = buildTransitionPill(currentResult);
         if (rangeText) {
-            pillsEl.appendChild(h('span', { class: 'lw-pilltag uc-range-pill', text: rangeText }));
+            pillsEl.appendChild(h('span', { class: 'popup-pill uc-range-pill', text: rangeText }));
         }
 
         ringSelect.value = activeRing;
@@ -820,7 +798,7 @@ export function showUpdateCenterModal({
             const behindCount = Number(target.commitsBehind);
             const behindBadge = Number.isFinite(behindCount) && behindCount > 0
                 ? h('span', {
-                    class: 'lw-pilltag is-warn',
+                    class: 'popup-pill is-warn',
                     text: behindCount === 1 ? tr('1 commit behind') : tr('${0} commits behind', behindCount),
                 })
                 : null;
@@ -875,8 +853,8 @@ export function showUpdateCenterModal({
                     h('span', { class: 'uc-docker-title' },
                         sharedIcon('terminal', { size: 15 }),
                         h('span', { text: tr('Docker Update Command') })),
-                    button(dockerCopied ? tr('Copied!') : tr('Copy'), () => { void handleDockerCopy(cmdText); }, {
-                        iconName: dockerCopied ? 'check' : 'copy',
+                    popupButton(dockerCopied ? tr('Copied!') : tr('Copy'), () => { void handleDockerCopy(cmdText); }, {
+                        icon: sharedIcon(dockerCopied ? 'check' : 'copy', { size: 14 }),
                         small: true,
                     })),
                 h('pre', { class: 'uc-code-block' }, h('code', { text: cmdText })),
@@ -989,9 +967,9 @@ export function showUpdateCenterModal({
             bodyEl.appendChild(h('section', { class: 'uc-log-panel' },
                 h('div', { class: 'uc-log-head' },
                     h('span', { class: 'uc-log-status' },
-                        modalState === 'running' ? h('span', { class: 'lw-spinner', 'aria-hidden': 'true' }) : null,
+                        modalState === 'running' ? h('span', { class: 'popup-spinner', 'aria-hidden': 'true' }) : null,
                         h('span', { text: outcome.statusLabel || tr('Update Logs') })),
-                    button(outcome.logsCopied ? tr('Copied!') : tr('Copy Logs'), () => {
+                    popupButton(outcome.logsCopied ? tr('Copied!') : tr('Copy Logs'), () => {
                         void copyTextWithWindow(logText, win).then((ok) => {
                             if (ok && executionOutcome?.mode === 'node') {
                                 executionOutcome.logsCopied = true;
@@ -999,7 +977,7 @@ export function showUpdateCenterModal({
                             }
                         });
                     }, {
-                        iconName: outcome.logsCopied ? 'check' : 'copy',
+                        icon: sharedIcon(outcome.logsCopied ? 'check' : 'copy', { size: 14 }),
                         small: true,
                     })),
                 viewerEl));
@@ -1027,8 +1005,8 @@ export function showUpdateCenterModal({
         while (bodyEl.firstChild) bodyEl.removeChild(bodyEl.firstChild);
 
         if (modalState === 'checking') {
-            bodyEl.appendChild(h('div', { class: 'lw-loading' },
-                h('span', { class: 'lw-spinner', 'aria-hidden': 'true' }),
+            bodyEl.appendChild(h('div', { class: 'popup-loading' },
+                h('span', { class: 'popup-spinner', 'aria-hidden': 'true' }),
                 h('span', { text: tr('Checking for updates…') })));
             return;
         }
@@ -1040,7 +1018,7 @@ export function showUpdateCenterModal({
                 'alert',
                 tr('Could not check for updates'),
                 msg,
-                button(tr('Retry'), triggerRetryCheck, { iconName: 'refresh', small: true }),
+                popupButton(tr('Retry'), triggerRetryCheck, { icon: sharedIcon('refresh', { size: 14 }), small: true }),
             ));
             return;
         }
@@ -1081,14 +1059,14 @@ export function showUpdateCenterModal({
         if (modalState !== 'checking') {
             const linkMeta = getFooterLinkMeta(currentResult, tr);
             if (linkMeta?.url) {
-                const anchor = createSafeLink(linkMeta.url, `${linkMeta.label} ↗`, 'lw-link uc-foot-link', win);
+                const anchor = createSafeLink(linkMeta.url, `${linkMeta.label} ↗`, 'popup-link uc-foot-link', win);
                 if (anchor) footLinksEl.appendChild(anchor);
             }
         }
 
         const isActionable = ACTIONABLE_STATUSES.has(modalState);
         const secondaryLabel = isActionable ? tr('Later') : tr('Close');
-        const closeActionBtn = button(secondaryLabel, () => { void closeModal(); }, {
+        const closeActionBtn = popupButton(secondaryLabel, () => { void closeModal(); }, {
             ghost: true,
             disabled: modalState === 'running',
         });
@@ -1103,28 +1081,29 @@ export function showUpdateCenterModal({
                 const iconName = currentResult?.action?.kind === 'docker-instructions' && dockerCopied
                     ? 'check'
                     : actionMeta.icon;
-                footActionsEl.appendChild(button(label, () => { void executePrimaryAction(); }, {
-                    iconName,
+                footActionsEl.appendChild(popupButton(label, () => { void executePrimaryAction(); }, {
+                    icon: iconName ? sharedIcon(iconName, { size: 14 }) : null,
                     primary: true,
                 }));
             }
         } else if (modalState === 'completed' && executionOutcome?.failed) {
-            footActionsEl.appendChild(button(tr('Retry'), () => { void executePrimaryAction(); }, {
-                iconName: 'refresh',
+            footActionsEl.appendChild(popupButton(tr('Retry'), () => { void executePrimaryAction(); }, {
+                icon: sharedIcon('refresh', { size: 14 }),
                 primary: true,
             }));
         }
     };
 
     const render = () => {
-        const hadFocusInside = panel.contains(doc.activeElement);
+        const dlgEl = dialogHandle?.dlg;
+        const hadFocusInside = Boolean(dlgEl?.contains(doc.activeElement));
         const selectHadFocus = doc.activeElement === ringSelect;
         renderHeader();
         renderEnvStrip();
         renderBody();
         renderFooter();
-        if (hadFocusInside && !selectHadFocus && !panel.contains(doc.activeElement)) {
-            panel.focus({ preventScroll: true });
+        if (hadFocusInside && !selectHadFocus && dlgEl && !dlgEl.contains(doc.activeElement)) {
+            dlgEl.focus({ preventScroll: true });
         }
     };
 
@@ -1162,7 +1141,7 @@ export function showUpdateCenterModal({
             render();
 
             const handleProgress = (progress) => {
-                if (lifecycle.isSettled() || myRunSeq !== runSeq || executionOutcome?.mode !== 'desktop') {
+                if (isClosed() || myRunSeq !== runSeq || executionOutcome?.mode !== 'desktop') {
                     return;
                 }
                 const received = Math.max(0, Number(progress?.received) || 0);
@@ -1185,7 +1164,7 @@ export function showUpdateCenterModal({
             }
 
             await bridge.installUpdateFromUrl(safeAssetUrl, asset.name);
-            if (lifecycle.isSettled() || myRunSeq !== runSeq) return;
+            if (isClosed() || myRunSeq !== runSeq) return;
             const flavour = String(bridge.installFlavour || '').trim().toLowerCase();
             executionOutcome.received = executionOutcome.total || executionOutcome.received;
             executionOutcome.failed = false;
@@ -1195,7 +1174,7 @@ export function showUpdateCenterModal({
             modalState = 'completed';
             render();
         } catch (error) {
-            if (lifecycle.isSettled() || myRunSeq !== runSeq) return;
+            if (isClosed() || myRunSeq !== runSeq) return;
             executionOutcome.failed = true;
             executionOutcome.errorMessage = String(error?.message || error || tr('Desktop download failed.'));
             modalState = 'completed';
@@ -1269,7 +1248,7 @@ export function showUpdateCenterModal({
 
         try {
             const startResult = await onRunAction?.(result);
-            if (lifecycle.isSettled() || myRunSeq !== runSeq) return;
+            if (isClosed() || myRunSeq !== runSeq) return;
             if (startResult?.alreadyRunning) {
                 pushLogLine('info', tr('An update task is already running. Attaching to the current task…'));
             } else if (startResult?.started) {
@@ -1281,12 +1260,12 @@ export function showUpdateCenterModal({
             const seenIds = new Set();
             let finalState = null;
 
-            while (!lifecycle.isSettled() && myRunSeq === runSeq) {
+            while (!isClosed() && myRunSeq === runSeq) {
                 if (typeof fetchUpdateStatus !== 'function') {
                     throw new Error(tr('Update status payload is invalid.'));
                 }
                 const payload = await fetchUpdateStatus({ sinceId, limit: 600 });
-                if (lifecycle.isSettled() || myRunSeq !== runSeq) return;
+                if (isClosed() || myRunSeq !== runSeq) return;
                 const gitState = payload?.git;
                 if (!gitState) {
                     throw new Error(tr('Update status payload is invalid.'));
@@ -1312,7 +1291,7 @@ export function showUpdateCenterModal({
                 await delayImpl(pollIntervalMs);
             }
 
-            if (lifecycle.isSettled() || myRunSeq !== runSeq) return;
+            if (isClosed() || myRunSeq !== runSeq) return;
             if (!finalState) {
                 throw new Error(tr('Update finished without status.'));
             }
@@ -1329,7 +1308,7 @@ export function showUpdateCenterModal({
             modalState = 'completed';
             render();
         } catch (error) {
-            if (lifecycle.isSettled() || myRunSeq !== runSeq) return;
+            if (isClosed() || myRunSeq !== runSeq) return;
             const message = String(error?.message || error || tr('Update Failed'));
             if (!logEntries.some((entry) => entry.message === message)) {
                 pushLogLine('error', message);
@@ -1356,11 +1335,11 @@ export function showUpdateCenterModal({
         if (typeof onRunAction === 'function') {
             try {
                 const customOutcome = await onRunAction(result);
-                if (customOutcome?.handled === true || lifecycle.isSettled()) {
+                if (customOutcome?.handled === true || isClosed()) {
                     return;
                 }
             } catch (error) {
-                if (lifecycle.isSettled() || myRunSeq !== runSeq) return;
+                if (isClosed() || myRunSeq !== runSeq) return;
                 const message = String(error?.message || error || tr('Update Failed'));
                 if (kind === 'desktop-install' || kind === 'android-install') {
                     executionOutcome = {
@@ -1423,13 +1402,22 @@ export function showUpdateCenterModal({
     return new Promise((resolve) => {
         closeModal = () => {
             if (modalState === 'running') return;
-            if (lifecycle.cleanup()) {
+            if (dialogHandle?.close()) {
                 resolve();
             }
         };
 
         render();
-        lifecycle.mount(closeModal);
+        dialogHandle = openNativePopupDialog({
+            content: [headerEl, envStripEl, bodyEl, footerEl],
+            className: 'uc-dialog',
+            ariaLabel: titleEl.textContent || '',
+            host: targetHost,
+            canDismiss: () => modalState !== 'running',
+            closeOnBackdropClick: true,
+            onDismiss: () => { void closeModal(); },
+            onClose: clearProgressBridge,
+        });
 
         if (!currentResult && typeof onRetryCheck === 'function') {
             void runCheckWithToken(activeRing, () => onRetryCheck(activeRing));

@@ -219,7 +219,7 @@ describe('controller.registerPrompt before runStartupOnboarding()', () => {
             id: 'ext_first',
             shouldPrompt: () => true,
             run: async () => {
-                expect(document.querySelector('.lw-onb-backdrop')).toBeNull();
+                expect(document.querySelector('dialog.popup.lw-onb-dialog')).toBeNull();
                 activePrompts += 1;
                 maxConcurrent = Math.max(maxConcurrent, activePrompts);
                 events.push('ext_first:start');
@@ -244,9 +244,9 @@ describe('controller.registerPrompt before runStartupOnboarding()', () => {
 
         const runPromise = controller.runStartupOnboarding();
 
-        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const dialog = await waitForSelector('dialog.popup.lw-onb-dialog');
         expect(events).toEqual([]);
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-ghost')).click();
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-ghost')).click();
 
         const result = await runPromise;
         expect(maxConcurrent).toBe(1);
@@ -363,7 +363,7 @@ describe('controller.registerPrompt while in-flight or after completion', () => 
             shouldPrompt: () => true,
             run: async () => {
                 events.push('workbench:start');
-                expect(document.querySelector('.lw-onb-backdrop')).toBeNull();
+                expect(document.querySelector('dialog.popup.lw-onb-dialog')).toBeNull();
                 events.push('workbench:end');
             },
         });
@@ -372,9 +372,9 @@ describe('controller.registerPrompt while in-flight or after completion', () => 
         expect(events).toEqual([]);
 
         releaseGate();
-        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const dialog = await waitForSelector('dialog.popup.lw-onb-dialog');
         expect(events).toEqual([]);
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-ghost')).click();
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-ghost')).click();
 
         const result = await runPromise;
         expect(events).toEqual(['workbench:start', 'workbench:end']);
@@ -388,21 +388,21 @@ describe('controller.registerPrompt while in-flight or after completion', () => 
         });
 
         const runPromise = controller.runStartupOnboarding();
-        const dialog = await waitForSelector('.lw-dialog.lw-onb-dialog');
+        const dialog = await waitForSelector('dialog.popup.lw-onb-dialog');
 
         controller.registerPrompt({
             id: 'late_during_builtin',
             shouldPrompt: () => true,
             run: async () => {
                 events.push('late:run');
-                expect(document.querySelector('.lw-onb-backdrop')).toBeNull();
+                expect(document.querySelector('dialog.popup.lw-onb-dialog')).toBeNull();
             },
         });
 
         await flushMicrotasks();
         expect(events).toEqual([]);
 
-        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.lw-btn.is-ghost')).click();
+        /** @type {HTMLButtonElement} */ (dialog.querySelector('button.popup-btn.is-ghost')).click();
         const result = await runPromise;
         expect(events).toEqual(['late:run']);
         expect(result.shown).toEqual(['message_notification', 'late_during_builtin']);

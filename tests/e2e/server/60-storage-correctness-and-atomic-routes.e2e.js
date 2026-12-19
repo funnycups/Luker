@@ -503,7 +503,7 @@ test.describe('#59 — storage correctness and atomic routes', () => {
         });
 
         await awaitMainUI(page, server.baseURL);
-        await expect(page.locator('.lw-onb-backdrop')).toHaveCount(0);
+        await expect(page.locator('dialog.popup.lw-onb-dialog')).toHaveCount(0);
 
         // Save a live chat for default_Seraphina referencing one user image.
         const liveChatSave = await apiFetch(page, '/api/chats/save', {
