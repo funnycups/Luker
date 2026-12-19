@@ -219,9 +219,6 @@ jest.unstable_mockModule('../public/script.js', () => ({
     saveSettingsDebounced: saveSettingsDebouncedMock,
 }));
 
-jest.unstable_mockModule('../public/scripts/lib/chat-integrity-recovery.js', () => ({
-    parseServerChatPayload: jest.fn(),
-}));
 jest.unstable_mockModule('../public/scripts/utils.js', () => ({
     shuffle: (a) => a,
     onlyUnique: (v, i, a) => a.indexOf(v) === i,

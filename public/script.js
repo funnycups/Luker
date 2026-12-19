@@ -19,13 +19,13 @@ import {
     registerObjectPatchWorkerResetListener,
 } from './scripts/lib/object-patch-worker.js';
 import {
-    attachChatMessagePatchTests,
     buildChatMessagePatchOperations,
     buildChatMetadataPatchOperations,
     buildChatMetadataPatchOperationsAsync,
     createChatStateClient,
     getChatMessageMutationMeta as getChatMessageMutationMetaPure,
 } from './scripts/chats/state-client.js';
+import { createChatPersistenceController } from './scripts/chats/persistence.js';
 import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initNavPanelPins, initRossMods, initSendTextareaState } from './scripts/RossAscends-mods.js';
 import {
     abortGenerationControllers,
@@ -192,9 +192,6 @@ import { executeDeleteCharacterChatFlow, executeRenameChatFlow } from './scripts
 import {
     createChatIntegrityStore,
     isPlainObject,
-    summarizeAppendedMessages,
-    summarizeJsonPatchOperations,
-    validateChatWriteAckPayload,
 } from './scripts/lib/chat-integrity-recovery.js';
 import {
     resolveStreamingFinalReturn,
@@ -629,17 +626,6 @@ function summarizeLukerPersistTargetForDebug(persistTarget) {
     return {
         kind: String(persistTarget.kind || ''),
     };
-}
-
-function summarizeLukerGenerationIdsForMessages(messages) {
-    if (!Array.isArray(messages) || messages.length === 0) {
-        return [];
-    }
-
-    return [...new Set(messages
-        .map(message => String(message?.extra?.luker_generation_id || '').trim())
-        .filter(Boolean))]
-        .slice(0, 8);
 }
 
 function logLukerPersistenceDebug(api, phase, details = {}) {
@@ -12249,6 +12235,52 @@ const {
 
 let activeChatSaveContext = null;
 
+const chatPersistenceController = createChatPersistenceController({
+    chatIntegrityStore,
+    getChat: () => chat,
+    getChatMetadata: () => chat_metadata,
+    getCharacters: () => characters,
+    getThisChid: () => this_chid,
+    getSelectedGroup: () => selected_group,
+    getGroups: () => groups,
+    getName2: () => name2,
+    neutralCharacterName,
+    getCurrentChatId,
+    getCharacterName,
+    getRequestHeaders,
+    getIsChatSaving: () => isChatSaving,
+    getActiveChatSaveContext: () => activeChatSaveContext,
+    isChatTransitionInProgress,
+    resolveChatStateTarget,
+    rememberChatMessageSnapshot,
+    rememberChatMetadataSnapshot,
+    getChatMessageSnapshot,
+    refreshSnapshotIntegrityFromActiveLive,
+    refreshChatWriteSnapshotsFromServer,
+    applyIntegrityFromWritePayloadToTarget,
+    invalidateChatWriteSnapshot,
+    resolveChatWriteConflictForTarget,
+    consumePendingForceOverwrite,
+    applyOrRefreshConflictSnapshot,
+    applyServerChatSnapshot,
+    runSerializedChatWrite,
+    saveGroupChat,
+    saveTokenCacheDebounced,
+    saveItemizedPromptsDebounced,
+    compressRequest,
+    waitUntilCondition,
+    isEqual: lodash.isEqual,
+    toastr,
+    t,
+});
+
+const {
+    buildActiveChatSaveContext,
+    finishActiveChatSaveContext,
+    saveChatMetadataForContext,
+    saveChatInternal,
+} = chatPersistenceController;
+
 export {
     cloneAsJsonWire,
     listPresetDocuments,
@@ -12385,233 +12417,8 @@ export async function resolveChatWriteConflictForTarget(response, target = null,
  * @param {ChatMessage[]} messages Messages to append.
  * @returns {Promise<boolean>} True on successful append.
  */
-async function appendChatMessagesInternal(messages, retryCount = 0, context = null) {
-    if (!Array.isArray(messages) || messages.length === 0) {
-        return true;
-    }
-
-    // Data-loss guard: refuse to append when chat is not fully loaded (see
-    // saveChatInternal for full rationale). appendChatMessagesInternal returns
-    // boolean; return false so the caller's saveChatConditional fallback also
-    // trips the guard in saveChatInternal instead of full-saving an empty body.
-    // Without a resolvable save target there is nothing to overwrite, so drop
-    // the write silently instead of raising a data-loss alert.
-    const metadata = context?.metadataSnapshot ?? cloneAsJsonWire(chat_metadata);
-    if (!metadata?.integrity) {
-        if (isChatTransitionInProgress()) {
-            console.debug('[ChatWrite] Append dropped: chat transition in progress.');
-            return false;
-        }
-        if (!resolveChatStateTarget()) {
-            console.debug('[ChatWrite] Append dropped: no active chat target.');
-            return false;
-        }
-        console.error('[ChatWrite] Append refused: chat not fully loaded (integrity missing).');
-        toastr.error(
-            t`Refusing to save: chat is not fully loaded. Reload the page to prevent data loss.`,
-            t`Chat save aborted`,
-            { timeOut: 15000, preventDuplicates: true },
-        );
-        return false;
-    }
-
-    /** @type {ReturnType<typeof resolveChatStateTarget> | null} */
-    let target = null;
-    try {
-        target = context?.target ?? resolveChatStateTarget();
-        const generationIds = summarizeLukerGenerationIdsForMessages(messages);
-
-        // Optimistic snapshot commit: set BEFORE the fetch to what BE state will
-        // be once it applies our append. `chat[]` is irrelevant here — only the
-        // bytes we hand to BE matter. Previously we set the snapshot from `chat`
-        // after the await, which absorbed any plugin / streaming / swipe mutation
-        // happening on `chat[i]` during the await window and silently smuggled
-        // those changes into snapshot without ever sending them to BE → drift.
-        const previousMessages = target ? chatIntegrityStore.getRawMessageSnapshot(target) : null;
-        // An unacknowledged group initialization needs the caller's complete
-        // save, not an append that would omit its displayed greeting.
-        if (target?.is_group && !Array.isArray(previousMessages)) {
-            return false;
-        }
-        if (Array.isArray(previousMessages) && target) {
-            // rememberChatMessageSnapshot deep-clones internally, so spreading
-            // raw references is safe here — they get frozen on `.set`.
-            rememberChatMessageSnapshot(target, [...previousMessages, ...messages]);
-        }
-
-        const lukerGenerationId = typeof context?.lukerGenerationId === 'string'
-            ? context.lukerGenerationId.trim()
-            : '';
-
-        if (target?.is_group) {
-            const groupChatId = target.id;
-            refreshSnapshotIntegrityFromActiveLive(target, metadata);
-            const response = await fetch('/api/chats/group/append', {
-                method: 'POST',
-                cache: 'no-cache',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    id: groupChatId,
-                    messages: messages,
-                    chat_metadata: { ...metadata },
-                    integrity: metadata.integrity,
-                    ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
-                }),
-            });
-
-            if (response.ok) {
-                const payload = await response.json().catch(() => null);
-                const ack = validateChatWriteAckPayload(payload, { requireAppended: true });
-                if (!ack.valid) {
-                    // Truncated or malformed 200 body: do not misinterpret as server dedup
-                    // and trigger a full snapshot fetch; drop optimistic snapshot so caller falls back.
-                    invalidateChatWriteSnapshot(target);
-                    return false;
-                }
-                const appendedCount = ack.appended;
-                const skippedCount = Number(payload?.skipped || 0);
-                console.debug('[ChatWrite]', {
-                    phase: 'append_result',
-                    target: { kind: 'group', id: String(groupChatId) },
-                    generation_ids: generationIds,
-                    appended: appendedCount,
-                    skipped: skippedCount,
-                    matched_existing_generation_id: Boolean(payload?.matched_existing_generation_id),
-                });
-                if (appendedCount < messages.length) {
-                    // BE dedup happened (content match against last-stored msg, OR
-                    // gen-id match against sidecar). Either way, our optimistic
-                    // snapshot already grew with the full messages array but BE
-                    // didn't accept all of them — the unaccepted ones are now
-                    // phantom entries in snapshot that BE has no copy of. Refresh
-                    // from server truth to realign before the next write builds
-                    // diffs against a snapshot BE can't match.
-                    const refreshed = await refreshChatWriteSnapshotsFromServer(target);
-                    if (!refreshed) {
-                        invalidateChatWriteSnapshot(target);
-                        return false;
-                    }
-                    return Boolean(lodash.isEqual(refreshed.messages, context.messagesSnapshot));
-                }
-                if (typeof payload.integrity !== 'string' || !payload.integrity.trim()) {
-                    invalidateChatWriteSnapshot(target);
-                    return false;
-                }
-                applyIntegrityFromWritePayloadToTarget(payload, target, metadata);
-                // Snapshot already committed optimistically before the fetch.
-                return true;
-            }
-            // Any 409 surfaces via resolveChatWriteConflictForTarget (toast + event + snapshot
-            // invalidation + integrity refresh). Returning false lets the caller's
-            // saveChatConditional fallback do a full /api/chats/save and restore
-            // BE = FE (FE-wins).
-            await resolveChatWriteConflictForTarget(response, target, metadata, retryCount, {
-                endpoint: 'chats/group/append',
-                opSummary: summarizeAppendedMessages(messages),
-                sentIntegrity: metadata.integrity,
-            });
-            return false;
-        }
-
-        const fileName = characters[this_chid]?.chat;
-        const avatar = characters[this_chid]?.avatar;
-        const charName = getCharacterName(characters[this_chid]);
-
-        if (!fileName || !avatar || !charName) {
-            return false;
-        }
-
-        const response = await fetch('/api/chats/append', {
-            method: 'POST',
-            cache: 'no-cache',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({
-                ch_name: charName,
-                file_name: fileName,
-                messages: messages,
-                avatar_url: avatar,
-                chat_metadata: { ...metadata },
-                integrity: metadata.integrity,
-                ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
-            }),
-        });
-
-        if (response.ok) {
-            const payload = await response.json().catch(() => null);
-            const ack = validateChatWriteAckPayload(payload, { requireAppended: true });
-            if (!ack.valid) {
-                // Truncated or malformed 200 body: do not misinterpret as server dedup
-                // and trigger a full snapshot fetch; drop optimistic snapshot so caller falls back.
-                invalidateChatWriteSnapshot(target);
-                return false;
-            }
-            const appendedCount = ack.appended;
-            const skippedCount = Number(payload?.skipped || 0);
-            console.debug('[ChatWrite]', {
-                phase: 'append_result',
-                target: { kind: 'character', avatar_url: String(avatar), file_name: String(fileName) },
-                generation_ids: generationIds,
-                appended: appendedCount,
-                skipped: skippedCount,
-                matched_existing_generation_id: Boolean(payload?.matched_existing_generation_id),
-            });
-            if (appendedCount < messages.length) {
-                // BE dedup happened (content match against last-stored msg, OR
-                // gen-id match against sidecar). Either way, our optimistic
-                // snapshot already grew with the full messages array but BE
-                // didn't accept all of them — the unaccepted ones are now
-                // phantom entries in snapshot that BE has no copy of. Refresh
-                // from server truth to realign before the next write builds
-                // diffs against a snapshot BE can't match.
-                const refreshed = await refreshChatWriteSnapshotsFromServer(target);
-                if (!refreshed) {
-                    // Drop the optimistic snapshot on refresh failure so the caller's
-                    // fallback does not compute an empty diff and skip persistence.
-                    invalidateChatWriteSnapshot(target);
-                    return false;
-                }
-                return Boolean(lodash.isEqual(refreshed.messages, chat));
-            }
-            if (typeof payload.integrity !== 'string' || !payload.integrity.trim()) {
-                invalidateChatWriteSnapshot(target);
-                return false;
-            }
-            applyIntegrityFromWritePayloadToTarget(payload, target, metadata);
-            // Snapshot already committed optimistically before the fetch.
-            return true;
-        }
-        // See group-branch comment: any 409 → toast/event/snapshot-invalidate via
-        // resolveChatWriteConflictForTarget, then return false to let caller full-save.
-        await resolveChatWriteConflictForTarget(response, target, metadata, retryCount, {
-            endpoint: 'chats/append',
-            opSummary: summarizeAppendedMessages(messages),
-            sentIntegrity: metadata.integrity,
-        });
-        return false;
-    } catch (error) {
-        console.warn('Incremental chat append failed', error);
-        // Fetch threw (network error / abort / CORS / disconnect) after the
-        // optimistic snapshot commit. Drop the snapshot so the next save
-        // re-syncs from BE. (Same rationale as the non-409 branch inside
-        // resolveChatWriteConflictForTarget, but exceptions bypass it.)
-        if (target) {
-            invalidateChatWriteSnapshot(target);
-        }
-        return false;
-    }
-}
-
 export async function appendChatMessages(messages, retryCount = 0, options = {}) {
-    const queuedMessages = cloneAsJsonWire(messages) ?? messages;
-    const lukerGenerationId = (options && typeof options === 'object' && typeof options.lukerGenerationId === 'string')
-        ? options.lukerGenerationId.trim()
-        : '';
-    const baseContext = selected_group ? buildActiveChatSaveContext() : null;
-    if (selected_group && !baseContext) return false;
-    const context = lukerGenerationId
-        ? { ...(baseContext || {}), lukerGenerationId }
-        : baseContext;
-    return await runSerializedChatWrite(() => appendChatMessagesInternal(queuedMessages, retryCount, context));
+    return await chatPersistenceController.appendChatMessages(messages, retryCount, options);
 }
 
 /**
@@ -12620,259 +12427,16 @@ export async function appendChatMessages(messages, retryCount = 0, options = {})
  * @param {object[]|object} operations Patch operations (single op or op array).
  * @returns {Promise<boolean>} True on successful patch.
  */
-async function patchChatMessagesInternal(operations, retryCount = 0, context = null) {
-    const normalizedOperations = Array.isArray(operations)
-        ? operations
-        : (operations && typeof operations === 'object' ? [operations] : []);
-
-    if (normalizedOperations.length === 0) {
-        return true;
-    }
-
-    // Data-loss guard: refuse to patch when chat is not fully loaded (see
-    // saveChatInternal for full rationale). Same false-return semantics as
-    // appendChatMessagesInternal: a write with no resolvable save target has
-    // nothing to overwrite, so it is dropped silently.
-    const metadata = context?.metadataSnapshot ?? cloneAsJsonWire(chat_metadata);
-    if (!metadata?.integrity) {
-        if (isChatTransitionInProgress()) {
-            console.debug('[ChatWrite] Patch dropped: chat transition in progress.');
-            return false;
-        }
-        if (!resolveChatStateTarget()) {
-            console.debug('[ChatWrite] Patch dropped: no active chat target.');
-            return false;
-        }
-        console.error('[ChatWrite] Patch refused: chat not fully loaded (integrity missing).');
-        toastr.error(
-            t`Refusing to save: chat is not fully loaded. Reload the page to prevent data loss.`,
-            t`Chat save aborted`,
-            { timeOut: 15000, preventDuplicates: true },
-        );
-        return false;
-    }
-
-    /** @type {ReturnType<typeof resolveChatStateTarget> | null} */
-    let target = null;
-    try {
-        target = context?.target ?? resolveChatStateTarget();
-        const previousMessages = target ? chatIntegrityStore.getRawMessageSnapshot(target) : null;
-        const guardedOperations = attachChatMessagePatchTests(previousMessages, normalizedOperations);
-
-        if (Array.isArray(previousMessages) && target) {
-            try {
-                const patchResult = applyJsonPatch(previousMessages, normalizedOperations, false, false);
-                if (Array.isArray(patchResult?.newDocument)) {
-                    rememberChatMessageSnapshot(target, patchResult.newDocument);
-                }
-            } catch (error) {
-                // Simulation failed (e.g. caller-supplied op targets a path that
-                // no longer exists in snapshot). Skip optimistic commit; the
-                // actual BE response will drive what happens next.
-                console.debug('[ChatWrite] optimistic snapshot simulation failed', error);
-            }
-        }
-
-        const lukerGenerationId = typeof context?.lukerGenerationId === 'string'
-            ? context.lukerGenerationId.trim()
-            : '';
-
-        if (target?.is_group) {
-            const groupChatId = target.id;
-            refreshSnapshotIntegrityFromActiveLive(target, metadata);
-            const response = await fetch('/api/chats/group/patch', {
-                method: 'POST',
-                cache: 'no-cache',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    id: groupChatId,
-                    operations: guardedOperations,
-                    chat_metadata: { ...metadata },
-                    integrity: metadata.integrity,
-                    ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
-                }),
-            });
-
-            if (response.ok) {
-                const payload = await response.json().catch(() => null);
-                if (payload?.ok !== true || typeof payload.integrity !== 'string' || !payload.integrity.trim()) {
-                    invalidateChatWriteSnapshot(target);
-                    return false;
-                }
-                applyIntegrityFromWritePayloadToTarget(payload, target, metadata);
-                // Snapshot already committed optimistically before the fetch.
-                return true;
-            }
-            // Any 409 surfaces via resolveChatWriteConflictForTarget; returning false lets
-            // the caller's saveChatConditional fallback do a full /api/chats/save.
-            // No rebuild-and-retry: full save is bulletproof and avoids the
-            // "diff itself was wrong" failure mode.
-            await resolveChatWriteConflictForTarget(response, target, metadata, retryCount, {
-                endpoint: 'chats/group/patch',
-                opSummary: summarizeJsonPatchOperations(guardedOperations),
-                sentIntegrity: metadata.integrity,
-            });
-            return false;
-        }
-
-        const fileName = characters[this_chid]?.chat;
-        const avatar = characters[this_chid]?.avatar;
-        const charName = getCharacterName(characters[this_chid]);
-
-        if (!fileName || !avatar || !charName) {
-            return false;
-        }
-
-        const response = await fetch('/api/chats/patch', {
-            method: 'POST',
-            cache: 'no-cache',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({
-                ch_name: charName,
-                file_name: fileName,
-                operations: guardedOperations,
-                avatar_url: avatar,
-                chat_metadata: { ...metadata },
-                integrity: metadata.integrity,
-                ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
-            }),
-        });
-
-        if (response.ok) {
-            const payload = await response.json().catch(() => null);
-            if (payload?.ok !== true || typeof payload.integrity !== 'string' || !payload.integrity.trim()) {
-                invalidateChatWriteSnapshot(target);
-                return false;
-            }
-            applyIntegrityFromWritePayloadToTarget(payload, target, metadata);
-            // Snapshot already committed optimistically before the fetch.
-            return true;
-        }
-        // See group-branch comment: full-save fallback via the caller covers all
-        // 409 cases; resolveChatWriteConflictForTarget handles toast/event/snapshot.
-        await resolveChatWriteConflictForTarget(response, target, metadata, retryCount, {
-            endpoint: 'chats/patch',
-            opSummary: summarizeJsonPatchOperations(guardedOperations),
-            sentIntegrity: metadata.integrity,
-        });
-        return false;
-    } catch (error) {
-        console.warn('Incremental chat patch failed', error);
-        // Fetch threw after the optimistic snapshot commit — drop the snapshot
-        // so the next save re-syncs from BE. See appendChatMessagesInternal
-        // for the full rationale.
-        if (target) {
-            invalidateChatWriteSnapshot(target);
-        }
-        return false;
-    }
-}
-
 export async function patchChatMessages(operations, retryCount = 0) {
-    const queuedOperations = cloneAsJsonWire(operations) ?? operations;
-    const context = selected_group ? buildActiveChatSaveContext() : null;
-    if (selected_group && !context) return false;
-    return await runSerializedChatWrite(() => patchChatMessagesInternal(queuedOperations, retryCount, context));
-}
-
-function buildActiveChatSaveContext({ withMetadata = undefined, chatName = undefined, mesId = undefined, withMessages = true } = {}) {
-    const activeTarget = resolveChatStateTarget();
-    if (!activeTarget) {
-        return null;
-    }
-
-    const metadataPatch = (withMetadata && typeof withMetadata === 'object')
-        ? (cloneAsJsonWire(withMetadata) ?? withMetadata)
-        : {};
-    const baseMetadata = isPlainObject(chat_metadata)
-        ? (cloneAsJsonWire(chat_metadata) ?? chat_metadata)
-        : {};
-    const metadataSnapshot = {
-        ...baseMetadata,
-        ...metadataPatch,
-    };
-    const requestedChatId = String(chatName || '').trim();
-    const chatIdSnapshot = requestedChatId || String(getCurrentChatId() || '').trim() || null;
-    const endIndex = Number.isInteger(mesId) && Number(mesId) >= 0 && Number(mesId) < chat.length
-        ? Number(mesId) + 1
-        : chat.length;
-    const messagesSnapshot = withMessages
-        ? (cloneAsJsonWire(chat.slice(0, endIndex)) ?? chat.slice(0, endIndex))
-        : null;
-
-    if (activeTarget.is_group) {
-        const groupId = String(selected_group || '').trim();
-        const group = groups.find(x => String(x?.id || '') === groupId);
-        if (!groupId || !group?.chat_id) {
-            return null;
-        }
-
-        return {
-            kind: 'group',
-            target: activeTarget,
-            groupId,
-            chatIdSnapshot,
-            metadataSnapshot,
-            messagesSnapshot,
-        };
-    }
-
-    const characterId = this_chid;
-    const avatarUrl = String(activeTarget.avatar_url || '').trim();
-    const fileName = requestedChatId || String(activeTarget.file_name || '').trim();
-    const charName = String(activeTarget.char_name || getCharacterName(characters[characterId]) || '').trim();
-    if (characterId === undefined || !avatarUrl || !fileName || !charName) {
-        return null;
-    }
-
-    return {
-        kind: 'character',
-        target: { is_group: false, avatar_url: avatarUrl, file_name: fileName, char_name: charName },
-        characterId,
-        avatarUrl,
-        fileName,
-        charName,
-        chatIdSnapshot,
-        metadataSnapshot,
-        messagesSnapshot,
-    };
-}
-
-function finishActiveChatSaveContext(saveContext) {
-    if (!saveContext) {
-        return;
-    }
-
-    saveTokenCacheDebounced();
-    if (saveContext.chatIdSnapshot) {
-        saveItemizedPromptsDebounced(saveContext.chatIdSnapshot);
-    }
+    return await chatPersistenceController.patchChatMessages(operations, retryCount);
 }
 
 export function shouldBlockChatSwitchWhileSaving() {
-    return Boolean(isChatSaving && !activeChatSaveContext);
+    return chatPersistenceController.shouldBlockChatSwitchWhileSaving();
 }
 
 export async function waitForChatSwitchAvailability({ requireCompletedSave = false } = {}) {
-    const predicate = requireCompletedSave
-        ? () => !isChatSaving
-        : () => !shouldBlockChatSwitchWhileSaving();
-
-    try {
-        await waitUntilCondition(predicate, debounce_timeout.extended, 10);
-        return true;
-    } catch {
-        console.warn(requireCompletedSave
-            ? 'Timeout waiting for chat save to finish before changing chats'
-            : 'Timeout waiting for chat to reach a safe switch state');
-        toastr.info(
-            requireCompletedSave
-                ? t`Please wait until the current chat is fully saved before deleting or replacing it.`
-                : t`Please wait until the chat is saved before changing or closing chats.`,
-            t`Your chat is still saving...`,
-        );
-        return false;
-    }
+    return await chatPersistenceController.waitForChatSwitchAvailability({ requireCompletedSave });
 }
 
 /**
@@ -12881,217 +12445,8 @@ export async function waitForChatSwitchAvailability({ requireCompletedSave = fal
  * @param {object} [withMetadata] Optional metadata patch to merge before save.
  * @returns {Promise<boolean>} True on successful metadata save.
  */
-async function saveChatMetadataInternal(withMetadata = undefined, retryCount = 0, context = null) {
-    // Data-loss guard: refuse to save when chat is not fully loaded (see
-    // saveChatInternal for full rationale). A write with no resolvable save
-    // target has nothing to overwrite, so it is dropped silently.
-    if (!(context?.kind === 'group' ? context.metadataSnapshot?.integrity : chat_metadata?.integrity)) {
-        if (isChatTransitionInProgress()) {
-            console.debug('[ChatWrite] Metadata save dropped: chat transition in progress.');
-            return false;
-        }
-        if (!context?.target && !resolveChatStateTarget()) {
-            console.debug('[ChatWrite] Metadata save dropped: no active chat target.');
-            return false;
-        }
-        const guardTarget = context?.target ?? resolveChatStateTarget();
-        if (guardTarget) {
-            consumePendingForceOverwrite(guardTarget);
-        }
-        console.error('[ChatWrite] Metadata save refused: chat not fully loaded (integrity missing).');
-        toastr.error(
-            t`Refusing to save: chat is not fully loaded. Reload the page to prevent data loss.`,
-            t`Chat save aborted`,
-            { timeOut: 15000, preventDuplicates: true },
-        );
-        return false;
-    }
-
-    let resolvedTarget = null;
-    try {
-        const saveContext = context ?? buildActiveChatSaveContext({ withMetadata });
-        if (!saveContext?.target) {
-            return false;
-        }
-        const metadata = isPlainObject(saveContext.metadataSnapshot)
-            ? saveContext.metadataSnapshot
-            : {};
-        const target = saveContext.target;
-        resolvedTarget = target;
-        // Consume the force-overwrite marker set by a prior 409 recovery so
-        // this metadata save carries force:true. See saveChatInternal for
-        // full rationale.
-        const forceRecovery = consumePendingForceOverwrite(target);
-        const effectiveForce = Boolean(forceRecovery);
-
-        const previousMetadata = target ? chatIntegrityStore.getRawMetadataSnapshot(target) : null;
-        const operations = await buildChatMetadataPatchOperationsAsync(previousMetadata, metadata);
-
-        // Nothing changed.
-        if (operations.length === 0) {
-            return true;
-        }
-
-        // Prefer metadata patch route to avoid re-sending huge metadata payloads.
-        if (target.is_group) {
-            // Pull freshest integrity from live chat_metadata before sending so a
-            // queued task can't ship the integrity its snapshot captured at queue time.
-            refreshSnapshotIntegrityFromActiveLive(target, metadata);
-            const response = await fetch('/api/chats/group/meta/patch', {
-                method: 'POST',
-                cache: 'no-cache',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    id: target.id,
-                    operations,
-                    integrity: metadata?.integrity,
-                    force: effectiveForce,
-                }),
-            });
-
-            if (response.ok) {
-                const payload = await response.json().catch(() => null);
-                if (payload?.ok !== true || typeof payload.integrity !== 'string' || !payload.integrity.trim()) {
-                    invalidateChatWriteSnapshot(target);
-                    return false;
-                }
-                applyIntegrityFromWritePayloadToTarget(payload, target, metadata);
-                rememberChatMetadataSnapshot(target, metadata);
-                return true;
-            }
-            const conflictSnapshot = { attempted: false, snapshot: null, error: null, corrupted: false };
-            const conflictResolution = await resolveChatWriteConflictForTarget(response, target, metadata, retryCount, {
-                endpoint: 'chats/group/meta/patch',
-                opSummary: summarizeJsonPatchOperations(operations),
-                sentIntegrity: metadata?.integrity,
-                onServerSnapshot: (result) => {
-                    conflictSnapshot.attempted = true;
-                    conflictSnapshot.snapshot = result?.snapshot ?? null;
-                    conflictSnapshot.error = result?.error ?? null;
-                    conflictSnapshot.corrupted = Boolean(result?.corrupted);
-                },
-            });
-            if (conflictResolution !== 'none') {
-                let appliedSnapshot = null;
-                if (conflictResolution === 'integrity') {
-                    appliedSnapshot = await applyOrRefreshConflictSnapshot(target, conflictSnapshot, metadata);
-                } else if (conflictResolution === 'snapshot' && conflictSnapshot.attempted) {
-                    if (conflictSnapshot.error) {
-                        throw conflictSnapshot.error;
-                    }
-                    if (conflictSnapshot.snapshot) {
-                        appliedSnapshot = applyServerChatSnapshot(conflictSnapshot.snapshot, metadata);
-                    }
-                }
-                if (appliedSnapshot?.existsOnServer === false) {
-                    // Chat does not exist on server yet; return false so callers fall
-                    // back to a full save instead of creating a header-only chat.
-                    consumePendingForceOverwrite(target);
-                    return false;
-                }
-                return await saveChatMetadataInternal(withMetadata, retryCount + 1, {
-                    ...(saveContext ?? {}),
-                    metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata,
-                });
-            }
-        } else {
-            const charName = String(saveContext.charName || target.char_name || getCharacterName(characters[this_chid]) || '').trim();
-            if (!charName) {
-                return false;
-            }
-            refreshSnapshotIntegrityFromActiveLive(target, metadata);
-            const response = await fetch('/api/chats/meta/patch', {
-                method: 'POST',
-                cache: 'no-cache',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    ch_name: charName,
-                    file_name: target.file_name,
-                    avatar_url: target.avatar_url,
-                    operations,
-                    integrity: metadata?.integrity,
-                    force: effectiveForce,
-                }),
-            });
-
-            if (response.ok) {
-                const payload = await response.json().catch(() => null);
-                if (payload?.ok !== true || typeof payload.integrity !== 'string' || !payload.integrity.trim()) {
-                    invalidateChatWriteSnapshot(target);
-                    return false;
-                }
-                applyIntegrityFromWritePayloadToTarget(payload, target, metadata);
-                rememberChatMetadataSnapshot(target, metadata);
-                return true;
-            }
-            const conflictSnapshot = { attempted: false, snapshot: null, error: null, corrupted: false };
-            const conflictResolution = await resolveChatWriteConflictForTarget(response, target, metadata, retryCount, {
-                endpoint: 'chats/meta/patch',
-                opSummary: summarizeJsonPatchOperations(operations),
-                sentIntegrity: metadata?.integrity,
-                onServerSnapshot: (result) => {
-                    conflictSnapshot.attempted = true;
-                    conflictSnapshot.snapshot = result?.snapshot ?? null;
-                    conflictSnapshot.error = result?.error ?? null;
-                    conflictSnapshot.corrupted = Boolean(result?.corrupted);
-                },
-            });
-            if (conflictResolution !== 'none') {
-                let appliedSnapshot = null;
-                if (conflictResolution === 'integrity') {
-                    appliedSnapshot = await applyOrRefreshConflictSnapshot(target, conflictSnapshot, metadata);
-                } else if (conflictResolution === 'snapshot' && conflictSnapshot.attempted) {
-                    if (conflictSnapshot.error) {
-                        throw conflictSnapshot.error;
-                    }
-                    if (conflictSnapshot.snapshot) {
-                        appliedSnapshot = applyServerChatSnapshot(conflictSnapshot.snapshot, metadata);
-                    }
-                }
-                if (appliedSnapshot?.existsOnServer === false) {
-                    // Chat does not exist on server yet; return false so callers fall
-                    // back to a full save instead of creating a header-only chat.
-                    consumePendingForceOverwrite(target);
-                    return false;
-                }
-                return await saveChatMetadataInternal(withMetadata, retryCount + 1, {
-                    ...(saveContext ?? {}),
-                    metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata,
-                });
-            }
-        }
-
-        return false;
-    } catch (error) {
-        if (resolvedTarget) {
-            // Clear pending force-overwrite marker when conflict snapshot recovery fails
-            // so caller full-save fallbacks never carry a stale force:true.
-            invalidateChatWriteSnapshot(resolvedTarget);
-            consumePendingForceOverwrite(resolvedTarget);
-        }
-        console.warn('Incremental chat metadata save failed', error);
-        return false;
-    }
-}
-
-async function saveChatMetadataForContext(withMetadata, retryCount, context) {
-    if (context?.kind !== 'group') {
-        return await saveChatMetadataInternal(withMetadata, retryCount, context);
-    }
-    // A metadata-only acknowledgement cannot establish unsaved messages.
-    // An acknowledged empty message array is a valid existing conversation.
-    if (Array.isArray(getChatMessageSnapshot(context.target))) {
-        const saved = await saveChatMetadataInternal(withMetadata, retryCount, context);
-        if (saved) return true;
-    }
-    return await saveGroupChat(context.groupId, true, false, 0, { ...context, skipSerialization: true });
-}
-
 export async function saveChatMetadata(withMetadata = undefined, retryCount = 0) {
-    const metadataPatch = cloneAsJsonWire(withMetadata) ?? withMetadata;
-    const context = selected_group ? buildActiveChatSaveContext({ withMetadata: metadataPatch }) : null;
-    if (selected_group && !context) return false;
-    return await runSerializedChatWrite(() => saveChatMetadataForContext(metadataPatch, retryCount, context));
+    return await chatPersistenceController.saveChatMetadata(withMetadata, retryCount);
 }
 
 /**
@@ -13105,305 +12460,8 @@ export async function saveChatMetadata(withMetadata = undefined, retryCount = 0)
  *
  * @returns {Promise<void>}
  */
-async function saveChatInternal({ chatName, withMetadata, mesId, force = false, _retryAttempt = 0 } = {}) {
-    // Data-loss guard: refuse to save when chat is not fully loaded.
-    // chat_metadata.integrity is filled in getChat's success path; if the
-    // fetch failed (5xx / network abort / OOM), the catch only toasts and
-    // leaves chat_metadata as {}. Writing now ships an empty body to
-    // /api/chats/save, whose null-integrity path (chats.js:2166) skips the
-    // integrity check and overwrites server data.
-    if (!chat_metadata?.integrity) {
-        if (isChatTransitionInProgress()) {
-            console.debug('[ChatWrite] Save dropped: chat transition in progress.');
-            return;
-        }
-        // Without a resolvable save target there is nothing to overwrite, so
-        // drop the write silently instead of raising a data-loss alert. An
-        // explicit chatName or caller-supplied context still counts as a
-        // target (bookmark/branch writes, internal fallbacks).
-        const hasExplicitTarget = typeof arguments?.[0] === 'string'
-            || Boolean(arguments?.[0]?.chatName)
-            || Boolean(arguments?.[0]?._context?.target);
-        if (!hasExplicitTarget && !resolveChatStateTarget()) {
-            console.debug('[ChatWrite] Save dropped: no active chat target.');
-            return;
-        }
-        const explicitChatName = typeof arguments?.[0] === 'string'
-            ? arguments[0].trim()
-            : String(arguments?.[0]?.chatName || '').trim();
-        const activeTarget = resolveChatStateTarget();
-        const guardTarget = arguments?.[0]?._context?.target
-            ?? (explicitChatName && activeTarget && !activeTarget.is_group
-                ? { ...activeTarget, file_name: explicitChatName }
-                : activeTarget);
-        if (guardTarget) {
-            consumePendingForceOverwrite(guardTarget);
-        }
-        console.error('[ChatWrite] Save refused: chat not fully loaded (integrity missing).');
-        toastr.error(
-            t`Refusing to save: chat is not fully loaded. Reload the page to prevent data loss.`,
-            t`Chat save aborted`,
-            { timeOut: 15000, preventDuplicates: true },
-        );
-        return;
-    }
-
-    const saveContext = arguments?.[0]?._context ?? buildActiveChatSaveContext({ withMetadata, chatName, mesId });
-    const target = saveContext?.target ?? resolveChatStateTarget();
-
-    if (target?.is_group) {
-        consumePendingForceOverwrite(target);
-        toastr.error(t`Operation was aborted to prevent data corruption.`, t`saveChat called for a group chat`);
-        throw new Error('saveChat called for a group chat');
-    }
-
-    if (arguments.length > 0 && typeof arguments[0] !== 'object') {
-        console.trace('saveChat called with positional arguments. Please use an object instead.');
-        [chatName, withMetadata, mesId, force] = arguments;
-    }
-
-    const metadata = isPlainObject(saveContext?.metadataSnapshot)
-        ? saveContext.metadataSnapshot
-        : { ...chat_metadata, ...(withMetadata || {}) };
-    const fileName = String(saveContext?.fileName ?? chatName ?? characters[this_chid]?.chat ?? '').trim();
-
-    if (!fileName && name2 === neutralCharacterName) {
-        if (target) consumePendingForceOverwrite(target);
-        // TODO: Do something for a temporary chat with no character.
-        return;
-    }
-
-    if (!fileName) {
-        if (target) consumePendingForceOverwrite(target);
-        console.warn('saveChat called without chat_name and no chat file found');
-        return;
-    }
-
-    const charName = String(saveContext?.charName || target?.char_name || getCharacterName(characters[this_chid]) || '').trim();
-    const avatar = String(saveContext?.avatarUrl || target?.avatar_url || characters[this_chid]?.avatar || '').trim();
-    if (!charName || !avatar) {
-        if (target) consumePendingForceOverwrite(target);
-        console.warn('saveChat called without active character identity');
-        return;
-    }
-
-    if (saveContext?.characterId !== undefined && characters[saveContext.characterId]) {
-        characters[saveContext.characterId].date_last_chat = Date.now();
-    } else if (characters[this_chid]) {
-        characters[this_chid].date_last_chat = Date.now();
-    }
-
-    const stagedFromContext = Array.isArray(saveContext?.messagesSnapshot);
-    const liveTrimmedChat = stagedFromContext
-        ? saveContext.messagesSnapshot
-        : ((mesId !== undefined && mesId >= 0 && mesId < chat.length)
-            ? chat.slice(0, Number(mesId) + 1)
-            : chat.slice());
-    // Freeze a stable deep clone before any await: third-party plugins can
-    // mutate chat[i] in-place during the network round-trip, and a shallow slice would let those
-    // mutations leak into the snapshot via shared message references — producing test/N guards on
-    // the next write that BE has no chance of matching. Retries already pass a cloned snapshot.
-    const trimmedChat = stagedFromContext
-        ? liveTrimmedChat
-        : (cloneAsJsonWire(liveTrimmedChat) ?? liveTrimmedChat);
-
-    /** @type {ChatHeader} */
-    const chatHeader = {
-        chat_metadata: metadata,
-        user_name: 'unused',
-        character_name: 'unused',
-    };
-
-    /** @type {{is_group:boolean, avatar_url?:string, file_name?:string, char_name?:string, id?:string} | null} */
-    let writeTarget = null;
-    try {
-        // "Save as branch/checkpoint" writes to a different chat file, so snapshot keys must follow the destination file.
-        writeTarget = target?.is_group
-            ? target
-            : { is_group: false, avatar_url: avatar, file_name: fileName, char_name: charName };
-        // Consume the force-overwrite marker set by a prior 409 recovery so
-        // this save carries force:true — the server skips its integrity check
-        // and accepts the overwrite. Consumed once per save; the recursive
-        // retry below (line 14348) re-runs saveChatInternal which will consume
-        // its own marker if a fresh 409 sets one, or fall through to raw
-        // force (typically false) if not.
-        const forceRecovery = consumePendingForceOverwrite(writeTarget);
-        const effectiveForce = force || Boolean(forceRecovery);
-        const previousMessages = chatIntegrityStore.getRawMessageSnapshot(writeTarget);
-
-        const lukerGenerationId = typeof saveContext?.lukerGenerationId === 'string'
-            ? saveContext.lukerGenerationId.trim()
-            : '';
-
-        if (!effectiveForce && Array.isArray(previousMessages)) {
-            const operations = await buildChatMessagePatchOperations(previousMessages, trimmedChat, { nextIsWireForm: true });
-
-            if (operations.length > 0) {
-                refreshSnapshotIntegrityFromActiveLive(writeTarget, metadata);
-                // Commit the snapshot to the projected post-patch state BEFORE the fetch so the
-                // snapshot reflects what BE will hold once it applies our ops, not whatever chat[]
-                // has been mutated into by plugins while we await.
-                rememberChatMessageSnapshot(writeTarget, trimmedChat, { takeOwnership: true });
-                const patchResult = await fetch('/api/chats/patch', {
-                    method: 'POST',
-                    cache: 'no-cache',
-                    headers: getRequestHeaders(),
-                    body: JSON.stringify({
-                        ch_name: charName,
-                        file_name: fileName,
-                        operations,
-                        avatar_url: avatar,
-                        chat_metadata: metadata,
-                        integrity: metadata?.integrity,
-                        force: effectiveForce,
-                        ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
-                    }),
-                });
-
-                if (patchResult.ok) {
-                    const payload = await patchResult.json().catch(() => null);
-                    if (validateChatWriteAckPayload(payload).valid) {
-                        applyIntegrityFromWritePayloadToTarget(payload, writeTarget, metadata);
-                        rememberChatMetadataSnapshot(writeTarget, metadata);
-                        return;
-                    }
-                    // Unverified patch acknowledgement (truncated 200 body or legacy no-op
-                    // patch with empty integrity): drop the optimistic snapshot and fall
-                    // through to full /api/chats/save instead of trusting the write.
-                    invalidateChatWriteSnapshot(writeTarget);
-                } else if (!effectiveForce) {
-                    const conflictSnapshot = { attempted: false, snapshot: null, error: null, corrupted: false };
-                    const conflictResolution = await resolveChatWriteConflictForTarget(patchResult, writeTarget, metadata, _retryAttempt, {
-                        endpoint: 'chats/patch (save-internal)',
-                        opSummary: summarizeJsonPatchOperations(operations),
-                        sentIntegrity: metadata?.integrity,
-                        onServerSnapshot: (result) => {
-                            conflictSnapshot.attempted = true;
-                            conflictSnapshot.snapshot = result?.snapshot ?? null;
-                            conflictSnapshot.error = result?.error ?? null;
-                            conflictSnapshot.corrupted = Boolean(result?.corrupted);
-                        },
-                    });
-                    if (conflictResolution !== 'none') {
-                        if (conflictResolution === 'integrity') {
-                            await applyOrRefreshConflictSnapshot(writeTarget, conflictSnapshot, metadata, { allowNonForcedReadFailure: true });
-                        } else if (conflictResolution === 'snapshot' && conflictSnapshot.attempted) {
-                            if (conflictSnapshot.error) {
-                                throw conflictSnapshot.error;
-                            }
-                            if (conflictSnapshot.snapshot) {
-                                // Snapshot 409 already armed force:true for the retry full save;
-                                // reuse the diagnostic snapshot with zero extra fetches.
-                                applyServerChatSnapshot(conflictSnapshot.snapshot, metadata);
-                            }
-                        }
-                        await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat } });
-                        return;
-                    }
-                }
-            } else {
-                const metadataSaved = await saveChatMetadataInternal(withMetadata, _retryAttempt, { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat });
-                if (metadataSaved) {
-                    rememberChatMessageSnapshot(writeTarget, trimmedChat, { takeOwnership: true });
-                    return;
-                }
-            }
-        }
-
-        refreshSnapshotIntegrityFromActiveLive(writeTarget, metadata);
-        // Same pre-await commit as the patch path: snapshot must represent what we are sending,
-        // not whatever chat[] looks like after plugins mutate it during the round-trip.
-        rememberChatMessageSnapshot(writeTarget, trimmedChat, { takeOwnership: true });
-        const saveChatRequest = await compressRequest({
-            method: 'POST',
-            cache: 'no-cache',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({
-                ch_name: charName,
-                file_name: fileName,
-                chat: [chatHeader, ...trimmedChat],
-                avatar_url: avatar,
-                force: effectiveForce,
-                ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
-            }),
-        });
-        const result = await fetch('/api/chats/save', saveChatRequest);
-
-        if (result.ok) {
-            const payload = await result.json().catch(() => null);
-            if (validateChatWriteAckPayload(payload).valid) {
-                applyIntegrityFromWritePayloadToTarget(payload, writeTarget, metadata);
-                rememberChatMetadataSnapshot(writeTarget, metadata);
-                return;
-            }
-            // Symmetric with saveGroupChatInternal: a truncated or integrity-less 200
-            // body is an unverified write; throw to invalidate snapshots and alert the user.
-            const ackError = new Error('Invalid chat write acknowledgement');
-            ackError.useGenericSaveToast = true;
-            throw ackError;
-        }
-
-        if (!effectiveForce) {
-            const conflictSnapshot = { attempted: false, snapshot: null, error: null, corrupted: false };
-            const conflictResolution = await resolveChatWriteConflictForTarget(result, writeTarget, metadata, _retryAttempt, {
-                endpoint: 'chats/save (full)',
-                opSummary: `full ${Array.isArray(trimmedChat) ? trimmedChat.length : 0} msgs`,
-                sentIntegrity: metadata?.integrity,
-                onServerSnapshot: (snapshotResult) => {
-                    conflictSnapshot.attempted = true;
-                    conflictSnapshot.snapshot = snapshotResult?.snapshot ?? null;
-                    conflictSnapshot.error = snapshotResult?.error ?? null;
-                    conflictSnapshot.corrupted = Boolean(snapshotResult?.corrupted);
-                },
-            });
-            if (conflictResolution !== 'none') {
-                if (conflictResolution === 'integrity') {
-                    await applyOrRefreshConflictSnapshot(writeTarget, conflictSnapshot, metadata, { allowNonForcedReadFailure: true });
-                } else if (conflictResolution === 'snapshot' && conflictSnapshot.attempted) {
-                    if (conflictSnapshot.error) {
-                        throw conflictSnapshot.error;
-                    }
-                    if (conflictSnapshot.snapshot) {
-                        applyServerChatSnapshot(conflictSnapshot.snapshot, metadata);
-                    }
-                }
-                await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat } });
-                return;
-            }
-        }
-
-        // Surface server-side error body (e.g. "file_name exceeds 128 bytes",
-        // "file_name contains characters that cannot appear in a stored name")
-        // so users see the real reason instead of a generic connection toast.
-        // resolveChatWriteConflictForTarget only reads the body on 409, so on
-        // 4xx/5xx the body is still consumable here.
-        let serverError = '';
-        try {
-            const payload = await result.json();
-            if (payload && typeof payload.error === 'string') {
-                serverError = payload.error.trim();
-            }
-        } catch { /* not JSON */ }
-        throw new Error(serverError || result.statusText);
-    } catch (error) {
-        console.error(error);
-        const detail = error?.corrupted
-            ? t`Chat data is corrupted. Reload the page to retry.`
-            : (!error?.useGenericSaveToast && error?.message ? String(error.message).trim() : '');
-        toastr.error(detail || t`Check the server connection and reload the page to prevent data loss.`, t`Chat could not be saved`);
-        // Fetch threw after the optimistic snapshot commit — drop the snapshot
-        // so the next save re-syncs from BE. See appendChatMessagesInternal
-        // for the full rationale.
-        if (writeTarget) {
-            invalidateChatWriteSnapshot(writeTarget);
-            consumePendingForceOverwrite(writeTarget);
-        }
-    }
-}
-
 export async function saveChat() {
-    const args = cloneAsJsonWire(Array.from(arguments)) ?? Array.from(arguments);
-    return await runSerializedChatWrite(() => saveChatInternal(...args));
+    return await chatPersistenceController.saveChat(...arguments);
 }
 
 /**

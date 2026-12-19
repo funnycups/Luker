@@ -12,6 +12,7 @@ const D1_MODULES = [
     'public/scripts/character/api-client.js',
     'public/scripts/lib/object-patch-worker.js',
     'public/scripts/chats/state-client.js',
+    'public/scripts/chats/persistence.js',
 ];
 
 const EXPECTED_SCRIPT_JS_EXPORTS = [
