@@ -193,8 +193,8 @@ html:not(.theme-palettes-active) #theme-palette-row {
 
 #theme-appearance-panel .theme-appearance-reset-btn {
     padding: 0;
-    width: var(--us-control-height);
-    height: var(--us-control-height);
+    width: var(--us-control-height, 28px);
+    height: var(--us-control-height, 28px);
     flex: none;
     font-size: 11px;
     line-height: 1;
@@ -227,7 +227,7 @@ html:not(.theme-palettes-active) #theme-palette-row {
 #theme-appearance-panel .theme-custom-font-input {
     width: 100%;
     min-width: 0;
-    min-height: var(--us-control-height);
+    min-height: var(--us-control-height, 28px);
     margin: 0;
     box-sizing: border-box;
 }
@@ -391,7 +391,7 @@ html:not(.theme-palettes-active) #theme-palette-row {
     flex-wrap: wrap;
     gap: 1px 2px;
     min-width: 0;
-    min-height: var(--us-control-height);
+    min-height: var(--us-control-height, 28px);
     padding: 3px 2px;
     margin: 0;
     border: 1px solid var(--SmartThemeBorderColor);
@@ -465,6 +465,13 @@ html:not(.theme-palettes-active) #theme-palette-row {
     #theme-appearance-panel input[type="range"].theme-typo-range::-moz-range-thumb {
         width: 16px;
         height: 16px;
+    }
+}
+
+@media (pointer: coarse) {
+    #theme-appearance-panel input[type="range"].theme-typo-range {
+        height: 28px;
+        min-height: 28px;
     }
 }
 

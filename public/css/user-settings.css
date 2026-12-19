@@ -1,11 +1,8 @@
 /* Responsive 5-category User Settings layout, setting rows, switches, and search states. */
 
-#user-settings-block {
+#user-settings-block.openDrawer {
     --us-control-height: max(28px, calc(var(--mainFontSize, 14px) * 1.15 + 8px));
     --us-row-padding: 6px 10px;
-}
-
-#user-settings-block.openDrawer {
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -88,7 +85,7 @@
     min-width: 0;
     min-height: var(--us-control-height);
     margin: 0;
-    padding: 3px 32px 3px 30px;
+    padding: 3px 32px 3px max(30px, calc(16px + 0.9em));
     border-radius: var(--lt-radius-sm, 8px);
 }
 
@@ -480,6 +477,10 @@
     flex: 0 0 auto;
 }
 
+#user-settings-block .luker-us-row-action .menu_button {
+    min-height: var(--us-control-height);
+}
+
 #user-settings-block .luker-us-row-action .tags_view {
     aspect-ratio: auto;
     margin: 0;
@@ -562,6 +563,10 @@
     width: 100%;
     min-width: 0;
     margin: 0;
+}
+
+#user-settings-block .luker-us-field select {
+    min-height: var(--us-control-height);
 }
 
 /* Hairline dividers between consecutive visible rows inside cards and sub-drawers */
@@ -660,15 +665,20 @@
 }
 
 #user-settings-block .luker-us-theme-controls {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 4px;
-    width: clamp(280px, 45cqi, 320px);
-    min-width: 0;
+    --us-theme-gap: 4px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--us-theme-gap);
+    width: min(56%, 380px);
+    min-width: min(100%, 220px);
     max-width: 100%;
 }
 
 #user-settings-block .luker-us-theme-controls > .flex-container {
+    flex: 1 1 calc(max(185px, 10em) + var(--us-control-height) * 2 + var(--us-theme-gap) * 2);
+    width: auto;
     min-width: 0;
     gap: inherit;
 }
@@ -690,6 +700,7 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
+    flex: 0 0 auto;
     gap: inherit;
 }
 
@@ -901,6 +912,10 @@
         justify-content: flex-start;
     }
 
+    #user-settings-block .luker-us-theme-controls {
+        justify-content: flex-end;
+    }
+
     /* A single action fits beside its description even in the narrow drawer. */
     #user-settings-block .luker-us-row-control:has(> button:only-child) {
         width: auto;
@@ -965,6 +980,16 @@
 
     #user-settings-block .luker-us-panels {
         padding: 8px 8px 12px;
+    }
+}
+
+@media (pointer: coarse) {
+    #user-settings-block.openDrawer {
+        --us-control-height: max(34px, calc(var(--mainFontSize, 14px) * 1.15 + 8px));
+    }
+
+    #user-settings-block .luker-us-theme-controls {
+        --us-theme-gap: 6px;
     }
 }
 
