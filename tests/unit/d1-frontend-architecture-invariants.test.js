@@ -24,6 +24,7 @@ const D2A_MODULES = [
     'public/scripts/generation/streaming-processor.js',
     'public/scripts/generation/response-extractor.js',
     'public/scripts/messages/media-pipeline.js',
+    'public/scripts/messages/renderer.js',
 ];
 
 const GUARDED_MODULES = [...D1_MODULES, ...D2A_MODULES];

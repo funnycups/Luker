@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
-import { MEDIA_DISPLAY, MEDIA_TYPE, SCROLL_BEHAVIOR } from '../../public/scripts/constants.js';
+import { MEDIA_DISPLAY, MEDIA_TYPE, SCROLL_BEHAVIOR, debounce_timeout } from '../../public/scripts/constants.js';
+import { eventSource, event_types } from '../../public/scripts/events.js';
 import {
     MESSAGE_MEDIA_LAZY_ROOT_MARGIN,
     MESSAGE_MEDIA_SELECTOR,
@@ -8,6 +9,10 @@ import {
     ensureMessageMediaIsArray,
     getMediaIndex,
 } from '../../public/scripts/messages/media-pipeline.js';
+import {
+    createMessageRenderer,
+    formatCharacterAvatar,
+} from '../../public/scripts/messages/renderer.js';
 
 function matchesSimpleSelector(el, selector) {
     if (!el || typeof selector !== 'string') return false;
@@ -34,15 +39,27 @@ function matchesSimpleSelector(el, selector) {
 
 function matchesCompoundSelector(el, token) {
     if (!el || !token) return false;
-    const attrMatch = token.match(/^\[([^\]=]+)\]$/);
-    if (attrMatch) {
-        return el.hasAttribute(attrMatch[1]);
+    let remaining = token;
+    const attrMatches = [...remaining.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g)];
+    remaining = remaining.replace(/\[[^\]]+\]/g, '');
+    const idMatch = remaining.match(/#([a-zA-Z0-9_-]+)/);
+    if (idMatch && el.getAttribute('id') !== idMatch[1]) {
+        return false;
     }
-    const tagMatch = token.match(/^[a-zA-Z0-9_-]+/);
+    remaining = remaining.replace(/#[a-zA-Z0-9_-]+/g, '');
+    const classes = [...remaining.matchAll(/\.([a-zA-Z0-9_-]+)/g)].map((m) => m[1]);
+    remaining = remaining.replace(/\.[a-zA-Z0-9_-]+/g, '');
+    const tagMatch = remaining.match(/^[a-zA-Z0-9_-]+/);
     if (tagMatch && el.tagName !== tagMatch[0].toUpperCase()) {
         return false;
     }
-    const classes = [...token.matchAll(/\.([a-zA-Z0-9_-]+)/g)].map((m) => m[1]);
+    for (const [, name, expected] of attrMatches) {
+        if (expected === undefined) {
+            if (!el.hasAttribute(name)) return false;
+        } else if (el.getAttribute(name) !== expected) {
+            return false;
+        }
+    }
     return classes.every((cls) => el.classList.contains(cls));
 }
 
@@ -59,7 +76,11 @@ function createFakeDomClasses() {
             this.isConnected = true;
             this.listeners = new Map();
             this.scrollHeight = 0;
+            this.clientHeight = 0;
             this.scrollTop = 0;
+            this.innerHTML = '';
+            this.style = {};
+            this._rect = { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
             const classes = new Set();
             this._classes = classes;
             this.classList = {
@@ -191,6 +212,10 @@ function createFakeDomClasses() {
             if (idx >= 0) this.parentElement.children.splice(idx, 1);
             this.parentElement = null;
         }
+
+        getBoundingClientRect() {
+            return this._rect;
+        }
     }
 
     class FakeDocumentFragment {
@@ -273,7 +298,7 @@ function createFakeDomClasses() {
 }
 
 function createFakeJQuery(templates = {}) {
-    function wrap(input) {
+    function wrap(input, prevItems = []) {
         const items = Array.isArray(input) ? input.filter(Boolean) : (input ? [input] : []);
         const api = {
             length: items.length,
@@ -291,12 +316,18 @@ function createFakeJQuery(templates = {}) {
                         found.push(...el.querySelectorAll(selector));
                     }
                 }
-                return wrap(found);
+                return wrap(found, items);
             },
             clone() {
                 return wrap(items.map((el) => el.cloneNode(true)));
             },
             attr(name, value) {
+                if (name && typeof name === 'object') {
+                    for (const [key, val] of Object.entries(name)) {
+                        api.attr(key, val);
+                    }
+                    return api;
+                }
                 if (value === undefined) return items[0]?.getAttribute(name) ?? undefined;
                 for (const el of items) {
                     if (value === null || value === undefined) {
@@ -354,21 +385,12 @@ function createFakeJQuery(templates = {}) {
                 return api;
             },
             append(...args) {
+                const nodes = normalizeNodes(args);
                 for (const el of items) {
-                    for (const arg of args) {
-                        if (Array.isArray(arg)) {
-                            for (const item of arg) {
-                                const nodes = typeof item?.get === 'function' ? item.get() : [item];
-                                for (const node of nodes) {
-                                    if (node) el.appendChild(node);
-                                }
-                            }
-                        } else {
-                            const nodes = typeof arg?.get === 'function' ? arg.get() : [arg];
-                            for (const node of nodes) {
-                                if (node) el.appendChild(node);
-                            }
-                        }
+                    for (const node of nodes) {
+                        if (node.parentElement) node.remove();
+                        node.parentElement = el;
+                        el.children.push(node);
                     }
                 }
                 return api;
@@ -381,13 +403,196 @@ function createFakeJQuery(templates = {}) {
                 for (const el of items) el.addEventListener(eventName, handler);
                 return api;
             },
+            toArray() {
+                return items.slice();
+            },
+            children(selector) {
+                const out = [];
+                for (const el of items) {
+                    for (const child of el.children) {
+                        if (!selector || matchesSimpleSelector(child, selector)) {
+                            out.push(child);
+                        }
+                    }
+                }
+                return wrap(out);
+            },
+            first() {
+                return wrap(items.length > 0 ? [items[0]] : []);
+            },
+            last() {
+                return wrap(items.length > 0 ? [items[items.length - 1]] : []);
+            },
+            slice(start, end) {
+                return wrap(items.slice(start, end));
+            },
+            filter(selector) {
+                return wrap(items.filter((el) => matchesSimpleSelector(el, selector)));
+            },
+            nextAll(selector) {
+                const out = [];
+                for (const el of items) {
+                    if (!el.parentElement) continue;
+                    const idx = el.parentElement.children.indexOf(el);
+                    if (idx < 0) continue;
+                    for (let i = idx + 1; i < el.parentElement.children.length; i++) {
+                        const sib = el.parentElement.children[i];
+                        if (!selector || matchesSimpleSelector(sib, selector)) {
+                            out.push(sib);
+                        }
+                    }
+                }
+                return wrap([...new Set(out)]);
+            },
+            addBack() {
+                return wrap([...new Set([...prevItems, ...items])]);
+            },
+            prepend(...args) {
+                for (const el of items) {
+                    const nodes = normalizeNodes(args);
+                    for (let i = nodes.length - 1; i >= 0; i--) {
+                        const node = nodes[i];
+                        if (node.parentElement) node.remove();
+                        node.parentElement = el;
+                        el.children.unshift(node);
+                    }
+                }
+                return api;
+            },
+            after(...args) {
+                for (const el of items) {
+                    if (!el.parentElement) continue;
+                    const nodes = normalizeNodes(args);
+                    const idx = el.parentElement.children.indexOf(el);
+                    if (idx < 0) continue;
+                    for (let i = 0; i < nodes.length; i++) {
+                        const node = nodes[i];
+                        if (node.parentElement) node.remove();
+                        node.parentElement = el.parentElement;
+                        el.parentElement.children.splice(idx + 1 + i, 0, node);
+                    }
+                }
+                return api;
+            },
+            before(...args) {
+                for (const el of items) {
+                    if (!el.parentElement) continue;
+                    const nodes = normalizeNodes(args);
+                    const idx = el.parentElement.children.indexOf(el);
+                    if (idx < 0) continue;
+                    for (let i = 0; i < nodes.length; i++) {
+                        const node = nodes[i];
+                        if (node.parentElement) node.remove();
+                        node.parentElement = el.parentElement;
+                        el.parentElement.children.splice(idx + i, 0, node);
+                    }
+                }
+                return api;
+            },
+            insertAfter(target) {
+                wrap(target).after(items);
+                return api;
+            },
+            insertBefore(target) {
+                wrap(target).before(items);
+                return api;
+            },
+            prev(selector) {
+                const out = [];
+                for (const el of items) {
+                    if (!el.parentElement) continue;
+                    const idx = el.parentElement.children.indexOf(el);
+                    if (idx > 0) {
+                        const sib = el.parentElement.children[idx - 1];
+                        if (!selector || matchesSimpleSelector(sib, selector)) out.push(sib);
+                    }
+                }
+                return wrap(out);
+            },
+            next(selector) {
+                const out = [];
+                for (const el of items) {
+                    if (!el.parentElement) continue;
+                    const idx = el.parentElement.children.indexOf(el);
+                    if (idx >= 0 && idx + 1 < el.parentElement.children.length) {
+                        const sib = el.parentElement.children[idx + 1];
+                        if (!selector || matchesSimpleSelector(sib, selector)) out.push(sib);
+                    }
+                }
+                return wrap(out);
+            },
+            replaceWith(node) {
+                for (const el of items) {
+                    if (!el.parentElement) continue;
+                    const idx = el.parentElement.children.indexOf(el);
+                    if (idx >= 0) {
+                        const next = typeof node?.get === 'function' ? node.get(0) : node;
+                        if (next.parentElement) next.remove();
+                        next.parentElement = el.parentElement;
+                        el.parentElement.children[idx] = next;
+                        el.parentElement = null;
+                    }
+                }
+                return api;
+            },
+            remove() {
+                for (const el of items) el.remove();
+                return api;
+            },
+            html(value) {
+                if (value === undefined) return items[0]?.innerHTML ?? '';
+                for (const el of items) {
+                    el.innerHTML = String(value);
+                    el.textContent = String(value);
+                }
+                return api;
+            },
+            show() {
+                for (const el of items) el.style.display = '';
+                return api;
+            },
+            hide() {
+                for (const el of items) el.style.display = 'none';
+                return api;
+            },
+            parent() {
+                return wrap(items.map((el) => el.parentElement).filter(Boolean));
+            },
         };
+        api[0] = items[0];
         return api;
+    }
+
+    function normalizeNodes(args) {
+        const nodes = [];
+        for (const arg of args) {
+            if (typeof arg === 'string') {
+                const idMatch = arg.match(/id="([^"]+)"/);
+                const el = templates.__createElement ? templates.__createElement('div') : null;
+                if (el) {
+                    if (idMatch) el.setAttribute('id', idMatch[1]);
+                    el.innerHTML = arg;
+                    el.textContent = arg;
+                    nodes.push(el);
+                }
+            } else if (Array.isArray(arg)) {
+                nodes.push(...normalizeNodes(arg));
+            } else if (arg && typeof arg.get === 'function') {
+                nodes.push(...arg.get());
+            } else if (arg) {
+                nodes.push(arg);
+            }
+        }
+        return nodes;
     }
 
     return function fakeJQuery(selectorOrNode) {
         if (typeof selectorOrNode === 'string') {
-            return wrap(templates[selectorOrNode] ? [templates[selectorOrNode]] : []);
+            if (templates[selectorOrNode]) return wrap([templates[selectorOrNode]]);
+            if (templates.__root && selectorOrNode.startsWith('#')) {
+                return wrap(templates.__root.querySelectorAll(selectorOrNode));
+            }
+            return wrap([]);
         }
         if (selectorOrNode && typeof selectorOrNode.get === 'function') {
             return selectorOrNode;
@@ -910,5 +1115,548 @@ describe('message media pipeline', () => {
         expect(copyText).toHaveBeenCalledWith('console.log(42);');
         expect(initialToastr.info).not.toHaveBeenCalled();
         expect(replacedToastr.info).toHaveBeenCalledWith('Copied!', '', { timeOut: 2000 });
+    });
+});
+
+function createRendererMessageTemplate(dom) {
+    const mes = new dom.FakeElement('div');
+    mes.classList.add('mes');
+    const avatarWrap = new dom.FakeElement('div');
+    avatarWrap.classList.add('avatar');
+    const avatarImg = new dom.FakeHTMLImageElement();
+    avatarWrap.appendChild(avatarImg);
+    const chName = new dom.FakeElement('div');
+    chName.classList.add('ch_name');
+    const nameText = new dom.FakeElement('span');
+    nameText.classList.add('name_text');
+    chName.appendChild(nameText);
+    const mesBias = new dom.FakeElement('div');
+    mesBias.classList.add('mes_bias');
+    const timestamp = new dom.FakeElement('span');
+    timestamp.classList.add('timestamp');
+    const mesIdDisplay = new dom.FakeElement('span');
+    mesIdDisplay.classList.add('mesIDDisplay');
+    const tokenDisplay = new dom.FakeElement('span');
+    tokenDisplay.classList.add('tokenCounterDisplay');
+    const mesTimer = new dom.FakeElement('span');
+    mesTimer.classList.add('mes_timer');
+    const mesPrompt = new dom.FakeElement('div');
+    mesPrompt.classList.add('mes_prompt');
+    mesPrompt.style.display = 'none';
+    const mesText = new dom.FakeElement('div');
+    mesText.classList.add('mes_text');
+    const reasoningTitle = new dom.FakeElement('span');
+    reasoningTitle.classList.add('mes_reasoning_header_title');
+    mes.appendChild(avatarWrap);
+    mes.appendChild(chName);
+    mes.appendChild(mesBias);
+    mes.appendChild(timestamp);
+    mes.appendChild(mesIdDisplay);
+    mes.appendChild(tokenDisplay);
+    mes.appendChild(mesTimer);
+    mes.appendChild(mesPrompt);
+    mes.appendChild(reasoningTitle);
+    mes.appendChild(mesText);
+    return mes;
+}
+
+function createRendererHarness(dom, overrides = {}) {
+    const chatRoot = new dom.FakeElement('div');
+    chatRoot.setAttribute('id', 'chat');
+    setGlobal('document', {
+        body: new dom.FakeElement('body'),
+        addEventListener: jest.fn(),
+        createElement: (tag) => {
+            if (tag === 'img') return new dom.FakeHTMLImageElement();
+            if (tag === 'video') return new dom.FakeHTMLVideoElement();
+            if (tag === 'audio') return new dom.FakeHTMLAudioElement();
+            return new dom.FakeElement(tag);
+        },
+    });
+    setGlobal('window', {
+        addEventListener: jest.fn(),
+        matchMedia: () => ({ matches: false }),
+        innerWidth: 1024,
+        innerHeight: 768,
+    });
+    const fakeJQuery = createFakeJQuery({
+        __root: chatRoot,
+        __createElement: (tag) => new dom.FakeElement(tag),
+    });
+    setGlobal('$', fakeJQuery);
+    const messageTemplate = fakeJQuery(createRendererMessageTemplate(dom));
+    const chatElement = fakeJQuery(chatRoot);
+
+    const state = {
+        chat: [],
+        characters: [],
+        userAvatar: 'user.png',
+        thisChid: 0,
+        thisEditMesId: undefined,
+        itemizedPrompts: [],
+        lastAutoScrollTop: null,
+        mesForShowdownParse: undefined,
+        powerUser: {
+            auto_scroll_chat_to_bottom: true,
+            auto_scroll_to_new_message_top: false,
+            waifuMode: false,
+            chat_truncation: 0,
+            show_user_prompt_bias: false,
+            user_prompt_bias: '',
+            auto_fix_generated_markdown: true,
+            encode_tags: false,
+            allow_name2_display: true,
+            timestamp_model_icon: false,
+            reasoning: { prefix: '<think>', suffix: '</think>' },
+        },
+        ...overrides.state,
+    };
+
+    const calls = [];
+    const MessageFormatter = {
+        stage: {
+            BEFORE_REGEX: 'beforeRegex',
+            AFTER_REGEX: 'afterRegex',
+            AFTER_MARKDOWN: 'afterMarkdown',
+        },
+        runStage: jest.fn((stage, text) => {
+            calls.push(`stage:${stage}`);
+            return text;
+        }),
+    };
+
+    const host = {
+        lodash: {
+            range: (start, end, step = 1) => {
+                const out = [];
+                for (let i = start; i < end; i += step) out.push(i);
+                return out;
+            },
+        },
+        DOMPurify: {
+            sanitize: jest.fn((html, cfg) => {
+                calls.push(`sanitize:${cfg.ADD_TAGS.join(',')}`);
+                return html;
+            }),
+        },
+        SVGInject: jest.fn(async () => {}),
+        moment: jest.fn((ts) => ({
+            _ms: Number(ts),
+            diff(other, unit, asFloat) {
+                const delta = (this._ms - other._ms) / (unit === 'seconds' ? 1000 : 1);
+                return asFloat ? delta : Math.trunc(delta);
+            },
+            format() {
+                return `FMT(${this._ms})`;
+            },
+        })),
+        COMMENT_NAME_DEFAULT: 'Comment',
+        systemUserName: 'Luker System',
+        defaultAvatar: 'img/ai4.png',
+        systemAvatar: 'img/logo.png',
+        MessageFormatter,
+        regex_placement: {
+            REASONING: 1,
+            USER_INPUT: 2,
+            SLASH_COMMAND: 3,
+            AI_OUTPUT: 4,
+        },
+        getRegexedString: jest.fn((text) => {
+            calls.push('regex');
+            return text;
+        }),
+        fixMarkdown: jest.fn((text) => {
+            calls.push('fixMarkdown');
+            return text;
+        }),
+        canUseNegativeLookbehind: () => true,
+        escapeHtml: (s) => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+        escapeRegex: (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+        encodeStyleTags: jest.fn((html) => {
+            calls.push('encodeStyleTags');
+            return html.replace(/<style>([\s\S]*?)<\/style>/g, '<custom-style>$1</custom-style>');
+        }),
+        decodeStyleTags: jest.fn((html, opts) => {
+            calls.push(`decodeStyleTags:${opts?.prefix ?? ''}`);
+            return html.replace(/<custom-style>([\s\S]*?)<\/custom-style>/g, '<style>$1</style>');
+        }),
+        getConverter: () => ({
+            makeHtml: jest.fn((text) => {
+                calls.push('makeHtml');
+                return `<p>${text}</p>`;
+            }),
+        }),
+        setMesForShowdownParse: jest.fn((value) => {
+            state.mesForShowdownParse = value;
+            calls.push('setMesForShowdownParse');
+        }),
+        getChat: () => state.chat,
+        getChatElement: () => chatElement,
+        getMessageTemplate: () => messageTemplate,
+        getPowerUser: () => state.powerUser,
+        getCharacters: () => state.characters,
+        getUserAvatar: () => state.userAvatar,
+        getThisChid: () => state.thisChid,
+        getThisEditMesId: () => state.thisEditMesId,
+        getItemizedPrompts: () => state.itemizedPrompts,
+        setLastAutoScrollTop: jest.fn((val) => {
+            state.lastAutoScrollTop = val;
+        }),
+        substituteParams: jest.fn((text) => String(text).replace('{{char}}', 'Alice')),
+        getThumbnailUrl: (type, name) => `/thumb/${type}/${name}`,
+        timestampToMoment: () => ({ isValid: () => true, format: () => 'Jan 1 12:00' }),
+        getLastMessageId: () => state.chat.length - 1,
+        isElementInViewport: jest.fn(() => false),
+        clamp: (n, min, max) => Math.max(min, Math.min(max, n)),
+        delay: jest.fn(() => Promise.resolve()),
+        applyCharacterTagsToMessageDivs: jest.fn(),
+        applyStylePins: jest.fn(),
+        updateBookmarkDisplay: jest.fn(),
+        updateReasoningUI: jest.fn(),
+        renderMessageCitations: jest.fn(),
+        refreshSwipeButtons: jest.fn(),
+        updateSwipeCounter: jest.fn(),
+        updateEditArrowClasses: jest.fn(),
+        appendMediaToMessage: jest.fn(),
+        addCopyToCodeBlocks: jest.fn(),
+        ...overrides.host,
+    };
+
+    const renderer = createMessageRenderer(host);
+    return { renderer, host, state, calls, chatRoot, chatElement, messageTemplate, fakeJQuery };
+}
+
+describe('message renderer', () => {
+    test('formatCharacterAvatar and getCharacterAvatar resolve character avatars and fall back to defaultAvatar', () => {
+        const dom = installDomGlobals();
+        const { renderer, state } = createRendererHarness(dom);
+        state.characters = [
+            { avatar: 'alice.png' },
+            { avatar: 'none' },
+            {},
+        ];
+
+        expect(formatCharacterAvatar('alice.png')).toBe('characters/alice.png');
+        expect(renderer.formatCharacterAvatar('bob.png')).toBe('characters/bob.png');
+        expect(renderer.getCharacterAvatar(0)).toBe('characters/alice.png');
+        expect(renderer.getCharacterAvatar(1)).toBe('img/ai4.png');
+        expect(renderer.getCharacterAvatar(2)).toBe('img/ai4.png');
+        expect(renderer.getCharacterAvatar(99)).toBe('img/ai4.png');
+    });
+
+    test('formatGenerationTimer formats valid durations with optional TTFT, reasoning, and token rate and handles missing or invalid values', () => {
+        const dom = installDomGlobals();
+        const { renderer } = createRendererHarness(dom);
+
+        expect(renderer.formatGenerationTimer(null, 2000, 10)).toEqual({});
+        expect(renderer.formatGenerationTimer(1000, null, 10)).toEqual({});
+
+        const full = renderer.formatGenerationTimer(1000, 3500, 50, 800, 250);
+        expect(full.timerValue).toBe('2.5s');
+        expect(full.timerTitle).toBe([
+            'Generation queued: FMT(1000)',
+            'Reply received: FMT(3500)',
+            'Time to generate: 2.5 seconds',
+            'Time to first token: 0.25 seconds',
+            'Time to think: 0.8 seconds',
+            'Token rate: 20.000 t/s',
+        ].join('\n'));
+
+        const minimal = renderer.formatGenerationTimer(1000, 2000, 0);
+        expect(minimal.timerValue).toBe('1.0s');
+        expect(minimal.timerTitle).not.toContain('Time to first token');
+        expect(minimal.timerTitle).not.toContain('Time to think');
+        expect(minimal.timerTitle).not.toContain('Token rate');
+
+        const negative = renderer.formatGenerationTimer(5000, 2000, 10);
+        expect(negative.timerValue).toBe('');
+        expect(negative.timerTitle).toContain('Time to generate: -3 seconds');
+    });
+
+    test('messageFormatting preserves pipeline order, style-tag encode/decode, setMesForShowdownParse lifecycle, and isSystem handling', () => {
+        const dom = installDomGlobals();
+        const { renderer, host, state, calls } = createRendererHarness(dom);
+
+        // Empty message returns early without updating mesForShowdownParse.
+        expect(renderer.messageFormatting('', 'Alice', false, false, 0)).toBe('');
+        expect(host.setMesForShowdownParse).not.toHaveBeenCalled();
+
+        // Message 0 macro substitution mutates chat[0].mes when display_text does not match.
+        state.chat = [
+            { mes: 'Hello {{char}} "hi" <think>x</think> <style>p{color:red}</style> <code>a &amp; b</code>', is_system: false },
+            { mes: 'User line', is_system: false },
+        ];
+        state.powerUser.user_prompt_bias = 'Prefix: ';
+        state.powerUser.allow_name2_display = false;
+        const formatted = renderer.messageFormatting(
+            'Prefix: Hello {{char}} "hi" <think>x</think> <style>p{color:red}</style> <code>a &amp; b</code>',
+            'Alice',
+            false,
+            false,
+            0,
+            { CUSTOM_FLAG: true },
+            false,
+        );
+
+        expect(state.mesForShowdownParse).toContain('Hello Alice');
+        expect(host.getRegexedString).toHaveBeenCalledWith(
+            expect.not.stringContaining('Prefix: '),
+            host.regex_placement.AI_OUTPUT,
+            { characterOverride: 'Alice', isMarkdown: true, depth: 1 },
+        );
+        expect(host.DOMPurify.sanitize).toHaveBeenCalledWith(
+            expect.stringContaining('<custom-style>p{color:red}</custom-style>'),
+            expect.objectContaining({
+                MESSAGE_SANITIZE: true,
+                ADD_TAGS: ['custom-style'],
+                CUSTOM_FLAG: true,
+            }),
+        );
+        expect(formatted).toContain('<q>"hi"</q>');
+        expect(formatted).toContain('&lt;think&gt;x&lt;/think&gt;');
+        expect(formatted).toContain('<style>p{color:red}</style>');
+        expect(formatted).toContain('<code>a & b</code>');
+        expect(calls).toEqual([
+            'setMesForShowdownParse',
+            'stage:beforeRegex',
+            'regex',
+            'stage:afterRegex',
+            'fixMarkdown',
+            'makeHtml',
+            'stage:afterMarkdown',
+            'encodeStyleTags',
+            'sanitize:custom-style',
+            'decodeStyleTags:.mes_text ',
+        ]);
+
+        // System message owned by systemUserName skips regex and markdown conversion (fixMarkdown still runs when enabled).
+        calls.length = 0;
+        const sysOut = renderer.messageFormatting('System *raw*', 'Luker System', true, false, 1);
+        expect(sysOut).toBe('System *raw*');
+        expect(calls).toEqual([
+            'setMesForShowdownParse',
+            'fixMarkdown',
+            'encodeStyleTags',
+            'sanitize:custom-style',
+            'decodeStyleTags:.mes_text ',
+        ]);
+
+        // Non-systemUserName hidden/comment message is normalized to isSystem=false and runs markdown.
+        calls.length = 0;
+        renderer.messageFormatting('Comment text', 'Comment', true, false, 1);
+        expect(calls).toContain('makeHtml');
+    });
+
+    test('createModelIcon, updateMessageBlock, addOneMessage, and updateMessageElement render messages and preserve active editors', () => {
+        const dom = installDomGlobals();
+        class FakeImage {
+            constructor() {
+                this.src = '';
+                this.title = '';
+                const classes = new Set();
+                this.classList = {
+                    add: (...names) => names.forEach((n) => classes.add(n)),
+                    contains: (n) => classes.has(n),
+                };
+            }
+        }
+        setGlobal('Image', FakeImage);
+
+        const { renderer, host, state, chatRoot, fakeJQuery } = createRendererHarness(dom);
+        const icon = renderer.createModelIcon('openai', 'gpt-test');
+        expect(icon).toBeInstanceOf(FakeImage);
+        expect(icon.classList.contains('icon-svg')).toBe(true);
+        expect(icon.src).toBe('/img/openai.svg');
+        expect(icon.title).toBe('openai - gpt-test');
+        expect(renderer.createModelIcon('anthropic').title).toBe('anthropic');
+
+        // addOneMessage supports forceId and insert:false without touching chatRoot.
+        state.characters = [{ avatar: 'alice.png' }];
+        state.chat = [{ name: 'Alice', mes: 'First', is_user: false, is_system: false, send_date: 1, extra: { token_count: 12, api: 'openai', model: 'm1' } }];
+        const detached = renderer.addOneMessage(state.chat[0], { forceId: 4, insert: false });
+        expect(detached.attr('mesid')).toBe('4');
+        expect(detached.find('.tokenCounterDisplay').text()).toBe('12t');
+        expect(detached.find('.timestamp').attr('title')).toBe('openai - m1');
+        expect(chatRoot.children).toHaveLength(0);
+
+        // updateMessageBlock re-renders .mes_text, then preserves active .edit_textarea.
+        renderer.addOneMessage(state.chat[0], { forceId: 0, insert: true, scroll: false });
+        renderer.updateMessageBlock(0, { ...state.chat[0], mes: 'Updated' });
+        const renderedEl = fakeJQuery(chatRoot).find('[mesid="0"]');
+        expect(renderedEl.find('.mes_text').html()).toContain('Updated');
+        expect(host.renderMessageCitations).toHaveBeenCalledWith(expect.any(Object), expect.any(Object), { sourcesLabel: 'Sources' });
+        expect(host.addCopyToCodeBlocks).toHaveBeenCalled();
+        expect(host.appendMediaToMessage).toHaveBeenCalled();
+
+        const editor = new dom.FakeElement('textarea');
+        editor.classList.add('edit_textarea');
+        renderedEl.find('.mes_text').append(editor);
+        renderer.updateMessageBlock(0, { ...state.chat[0], mes: 'ShouldNotOverwrite' });
+        expect(renderedEl.find('.mes_text').html()).toContain('Updated');
+
+        // updateMessageElement fills attributes, bias, and itemized prompt button.
+        state.itemizedPrompts = [{ mesId: 0 }];
+        const updatedEl = renderer.updateMessageElement(
+            { name: 'Alice', mes: 'Body', is_user: false, is_system: false, send_date: 1, extra: { bias: 'Note', token_count: 5 } },
+            { messageId: 0 },
+        );
+        expect(updatedEl.attr('mesid')).toBe('0');
+        expect(updatedEl.find('.mes_bias').html()).toContain('Note');
+        expect(updatedEl.find('.mes_prompt').get(0).style.display).toBe('');
+        expect(host.updateSwipeCounter).toHaveBeenCalled();
+    });
+
+    test('scrollChatToBottom respects preference, tracks lastAutoScrollTop, and coalesces requestAnimationFrame including id 0', () => {
+        const dom = installDomGlobals();
+        const { renderer, host, state, chatRoot } = createRendererHarness(dom);
+        chatRoot.scrollHeight = 1200;
+        chatRoot.clientHeight = 500;
+        chatRoot.scrollTop = 100;
+
+        // Disabled auto-scroll is a no-op.
+        state.powerUser.auto_scroll_chat_to_bottom = false;
+        renderer.scrollChatToBottom();
+        expect(chatRoot.scrollTop).toBe(100);
+        expect(host.setLastAutoScrollTop).not.toHaveBeenCalled();
+
+        // Immediate mode scrolls to bottom and records lastAutoScrollTop.
+        state.powerUser.auto_scroll_chat_to_bottom = true;
+        renderer.scrollChatToBottom();
+        expect(chatRoot.scrollTop).toBe(700);
+        expect(state.lastAutoScrollTop).toBe(700);
+
+        // Deferred mode resolves rAF/cAF dynamically and cancels requestId === 0 properly.
+        const scheduled = new Map();
+        const ids = [0, 1];
+        const raf = jest.fn((cb) => {
+            const id = ids.shift();
+            scheduled.set(id, cb);
+            return id;
+        });
+        const caf = jest.fn((id) => {
+            scheduled.delete(id);
+        });
+        setGlobal('requestAnimationFrame', raf);
+        setGlobal('cancelAnimationFrame', caf);
+
+        chatRoot.scrollHeight = 1600;
+        renderer.scrollChatToBottom({ waitForFrame: true });
+        renderer.scrollChatToBottom({ waitForFrame: true });
+        expect(caf).toHaveBeenCalledWith(0);
+        expect(scheduled.has(0)).toBe(false);
+        expect(scheduled.has(1)).toBe(true);
+
+        scheduled.get(1)();
+        expect(chatRoot.scrollTop).toBe(1100);
+        expect(state.lastAutoScrollTop).toBe(1100);
+    });
+
+    test('scrollOnMediaLoad waits for incomplete image and media elements before scrolling', () => {
+        const dom = installDomGlobals();
+        const { renderer, state, chatRoot } = createRendererHarness(dom);
+        chatRoot.scrollHeight = 900;
+        chatRoot.clientHeight = 400;
+        chatRoot.scrollTop = 0;
+        state.powerUser.auto_scroll_chat_to_bottom = true;
+
+        const rafCallbacks = [];
+        setGlobal('requestAnimationFrame', jest.fn((cb) => {
+            rafCallbacks.push(cb);
+            return rafCallbacks.length;
+        }));
+        setGlobal('cancelAnimationFrame', jest.fn());
+
+        const block = new dom.FakeElement('div');
+        block.classList.add('mes_block');
+        const img = new dom.FakeHTMLImageElement();
+        img.complete = false;
+        const video = new dom.FakeHTMLVideoElement();
+        video.readyState = dom.FakeHTMLMediaElement.HAVE_NOTHING;
+        block.appendChild(img);
+        block.appendChild(video);
+        chatRoot.appendChild(block);
+
+        renderer.scrollOnMediaLoad();
+        expect(rafCallbacks).toHaveLength(0);
+
+        img.dispatchEvent({ type: 'load' });
+        expect(rafCallbacks).toHaveLength(0);
+
+        video.dispatchEvent({ type: 'loadeddata' });
+        expect(rafCallbacks).toHaveLength(1);
+        rafCallbacks[0]();
+        expect(chatRoot.scrollTop).toBe(500);
+    });
+
+    test('printMessages, redisplayChat, and showMoreMessages manage manualTruncationOverride stepping', async () => {
+        const dom = installDomGlobals();
+        const { renderer, host, state, chatRoot, fakeJQuery } = createRendererHarness(dom);
+        state.characters = [{ avatar: 'alice.png' }];
+        state.powerUser.chat_truncation = 2;
+        state.chat = [0, 1, 2, 3, 4].map((i) => ({
+            name: 'Alice',
+            mes: `msg-${i}`,
+            is_user: false,
+            is_system: false,
+            send_date: i + 1,
+            extra: {},
+        }));
+
+        const emitSpy = jest.spyOn(eventSource, 'emit').mockResolvedValue(undefined);
+        const rafCallbacks = [];
+        setGlobal('requestAnimationFrame', jest.fn((cb) => {
+            rafCallbacks.push(cb);
+            return rafCallbacks.length;
+        }));
+        setGlobal('cancelAnimationFrame', jest.fn());
+
+        // printMessages resets manualTruncationOverride and renders only the trailing 2 messages.
+        await renderer.printMessages();
+        expect(chatRoot.children.map((el) => el.getAttribute('id') || el.getAttribute('mesid'))).toEqual([
+            'show_more_messages',
+            '3',
+            '4',
+        ]);
+        expect(chatRoot.children.at(-1).classList.contains('last_mes')).toBe(true);
+        expect(host.delay).toHaveBeenCalledWith(debounce_timeout.short);
+        expect(host.applyCharacterTagsToMessageDivs).toHaveBeenCalledWith({ mesIds: [3, 4] });
+        expect(host.refreshSwipeButtons).toHaveBeenCalledWith(false, false);
+        expect(host.applyStylePins).toHaveBeenCalled();
+        expect(host.updateEditArrowClasses).toHaveBeenCalled();
+
+        // showMoreMessages sets manualTruncationOverride=true and steps backward by chat_truncation.
+        host.isElementInViewport.mockReturnValue(true);
+        chatRoot.scrollHeight = 400;
+        await renderer.showMoreMessages();
+        expect(chatRoot.children.map((el) => el.getAttribute('id') || el.getAttribute('mesid'))).toEqual([
+            'show_more_messages',
+            '1',
+            '2',
+            '3',
+            '4',
+        ]);
+        expect(emitSpy).toHaveBeenCalledWith(event_types.MORE_MESSAGES_LOADED);
+
+        // Appending a new message while manualTruncationOverride is true does NOT truncate old DOM nodes.
+        state.chat.push({ name: 'Alice', mes: 'msg-5', is_user: false, is_system: false, send_date: 6, extra: {} });
+        renderer.addOneMessage(state.chat[5], { scroll: false });
+        expect(fakeJQuery(chatRoot).children('.mes')).toHaveLength(5);
+
+        // Loading the final remaining message removes #show_more_messages.
+        await renderer.showMoreMessages();
+        expect(chatRoot.children.map((el) => el.getAttribute('mesid'))).toEqual(['0', '1', '2', '3', '4', '5']);
+
+        // Calling printMessages after chat clear resets manualTruncationOverride so addOneMessage truncates again.
+        chatRoot.children.length = 0;
+        await renderer.printMessages();
+        expect(fakeJQuery(chatRoot).children('.mes')).toHaveLength(2);
+        state.chat.push({ name: 'Alice', mes: 'msg-6', is_user: false, is_system: false, send_date: 7, extra: {} });
+        renderer.addOneMessage(state.chat[6], { scroll: false });
+        expect(fakeJQuery(chatRoot).children('.mes')).toHaveLength(2);
+        expect(chatRoot.children.map((el) => el.getAttribute('id') || el.getAttribute('mesid'))).toEqual([
+            'show_more_messages',
+            '5',
+            '6',
+        ]);
     });
 });

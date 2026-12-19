@@ -80,7 +80,6 @@ import {
 } from './scripts/world-info.js';
 
 import {
-    computeChatAutoScrollTarget,
     getLastMessageScrollTop,
     resolveChatScrollLock,
     shouldAutoScrollToNewMessageTop,
@@ -463,6 +462,10 @@ import {
     ensureMessageMediaIsArray as ensureMessageMediaIsArrayImpl,
     getMediaIndex as getMediaIndexImpl,
 } from './scripts/messages/media-pipeline.js';
+import {
+    createMessageRenderer,
+    formatCharacterAvatar as formatCharacterAvatarImpl,
+} from './scripts/messages/renderer.js';
 import { createFlushableDebouncedSave } from './scripts/lib/settings-save-coordinator.js';
 import { activePresetApiId, loadSettingsEnvelope } from './scripts/settings-resource-read.js';
 import { PRESET_API_IDS, listPresetDocuments, loadPresetResources, readPresetDocument } from './scripts/named-resource-read.js';
@@ -2270,78 +2273,12 @@ export async function replaceCurrentChat() {
     }
 }
 
-/**
- * When true, per-message DOM truncation in addOneMessage is suppressed because the user
- * manually loaded older messages via "Show more messages". Reset by printMessages(),
- * which runs on every chat reload/switch/reset path.
- */
-let manualTruncationOverride = false;
-
 export async function showMoreMessages(messagesToLoad = null) {
-    manualTruncationOverride = true;
-    const showMoreButton = $('#show_more_messages');
-    const firstDisplayedMesId = chatElement.children('.mes').first().attr('mesid');
-    let messageId = Number(firstDisplayedMesId);
-    let count = messagesToLoad || power_user.chat_truncation || Number.MAX_SAFE_INTEGER;
-
-    // If there are no messages displayed, or the message somehow has no mesid, we default to one higher than last message id,
-    // so the first "new" message being shown will be the last available message
-    if (isNaN(messageId)) {
-        messageId = getLastMessageId() + 1;
-    }
-
-    console.debug('Inserting messages before', messageId, 'count', count, 'chat length', chat.length);
-    const prevHeight = chatElement.prop('scrollHeight');
-    const isButtonInView = isElementInViewport($('#show_more_messages')[0]);
-    const firstId = clamp(messageId - count, 0, Infinity);
-    const messageElements = chat.slice(firstId, messageId).map((message, offset) => addOneMessage(message, {
-        scroll: false,
-        forceId: firstId + offset,
-        showSwipes: false,
-        insert: false,
-    })[0]);
-
-    if (messageElements.length) {
-        if (showMoreButton[0]) {
-            showMoreButton.after(messageElements);
-        } else {
-            chatElement.prepend(messageElements);
-        }
-        applyCharacterTagsToMessageDivs({ mesIds: lodash.range(firstId, messageId, 1) });
-    }
-    messageId = firstId;
-    refreshSwipeButtons();
-
-    if (messageId == 0) {
-        $('#show_more_messages').remove();
-    }
-
-    if (isButtonInView) {
-        const newHeight = chatElement.prop('scrollHeight');
-        chatElement.scrollTop(newHeight - prevHeight);
-    }
-
-    applyStylePins();
-    await eventSource.emit(event_types.MORE_MESSAGES_LOADED);
+    return messageRenderer.showMoreMessages(messagesToLoad);
 }
 
 export async function printMessages() {
-    manualTruncationOverride = false;
-    let startIndex = 0;
-    let count = power_user.chat_truncation || Number.MAX_SAFE_INTEGER;
-
-    if (chat.length > count) {
-        startIndex = chat.length - count;
-        startIndex = Math.max(0, startIndex);
-        if (!$('#show_more_messages').length) {
-            chatElement.append('<div id="show_more_messages">Show more messages</div>');
-        }
-    }
-
-    await redisplayChat({ startIndex, fade: false });
-
-    scrollChatToBottom({ waitForFrame: true });
-    delay(debounce_timeout.short).then(() => scrollOnMediaLoad());
+    return messageRenderer.printMessages();
 }
 
 /**
@@ -2352,74 +2289,11 @@ export async function printMessages() {
  * @param {Boolean} [options.fade=true] When false, the swipe chevrons will not fade in.
  */
 export async function redisplayChat({ targetChat = chat, startIndex = 0, fade = true } = {}) {
-    const messageElements = chatElement.find('.mes');
-    messageElements.removeClass('last_mes');
-
-    //Remove messages after index.
-    messageElements.filter(`.mes[mesid="${startIndex}"]`).nextAll('.mes').addBack().remove();
-
-    const t1 = performance.now();
-
-    const messages = targetChat.slice(startIndex);
-
-    if (messages.length > 0) {
-        const newMessageElements = messages.map((message, offset) => {
-            const i = startIndex + offset;
-            const messageElement = addOneMessage(message, { scroll: false, forceId: i, showSwipes: false, insert: false });
-
-            return messageElement[0];
-        });
-
-        //The last_mes has been removed, add it to the new last message.
-        newMessageElements.at(-1).classList.add('last_mes');
-
-        //Append to chat in one DOM update.
-        chatElement.append(newMessageElements);
-
-        applyCharacterTagsToMessageDivs({ mesIds: lodash.range(startIndex, targetChat.length, 1) });
-    }
-
-    refreshSwipeButtons(false, fade);
-    applyStylePins();
-    updateEditArrowClasses();
-
-    console.info(`Rendered ${targetChat.length - startIndex} messages in ${((performance.now() - t1) / 1000).toFixed(3)} seconds.`);
+    return messageRenderer.redisplayChat({ targetChat, startIndex, fade });
 }
 
 export function scrollOnMediaLoad() {
-    const started = Date.now();
-    const media = chatElement.find('.mes_block img, .mes_block video, .mes_block audio').toArray();
-    let mediaLoaded = 0;
-
-    for (const currentElement of media) {
-        if (currentElement instanceof HTMLImageElement) {
-            if (currentElement.complete) {
-                incrementAndCheck();
-            } else {
-                currentElement.addEventListener('load', incrementAndCheck);
-                currentElement.addEventListener('error', incrementAndCheck);
-            }
-        }
-        if (currentElement instanceof HTMLMediaElement) {
-            if (currentElement.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-                incrementAndCheck();
-            } else {
-                currentElement.addEventListener('loadeddata', incrementAndCheck);
-                currentElement.addEventListener('error', incrementAndCheck);
-            }
-        }
-    }
-
-    function incrementAndCheck() {
-        const MAX_DELAY = 1000; // 1 second
-        if ((Date.now() - started) > MAX_DELAY) {
-            return;
-        }
-        mediaLoaded++;
-        if (mediaLoaded === media.length) {
-            scrollChatToBottom({ waitForFrame: true });
-        }
-    }
+    return messageRenderer.scrollOnMediaLoad();
 }
 
 /**
@@ -2857,458 +2731,16 @@ export async function sendTextareaMessage() {
     }
 }
 
-/**
- * Formats raw message text into an HTML string ready for DOM insertion.
- *
- * The pipeline is, in order:
- *   1. Prompt-bias stripping (message 0 only)
- *   2. Comment / hidden-message normalisation
- *   3. `beforeRegex` extension hooks (see {@link MessageFormatter})
- *   4. Custom regex rules (`getRegexedString`)
- *   5. `afterRegex` extension hooks
- *   6. Markdown auto-fix (`fixMarkdown`)
- *   7. HTML tag encoding (`encode_tags`)
- *   8. Showdown Markdown → HTML conversion
- *   9. `afterMarkdown` extension hooks
- *  10. Name-prefix stripping (`allow_name2_display`)
- *  11. DOMPurify sanitization
- *
- * All extension hooks run **before** DOMPurify (steps 3, 5, 9) so their
- * output is always sanitised.
- *
- * @param {string} mes - Raw message text.
- * @param {string} ch_name - Character name associated with the message.
- * @param {boolean} isSystem - Whether the message is a system message.
- * @param {boolean} isUser - Whether the message was sent by the user.
- * @param {number} messageId - Index of the message in the chat array, or -1
- *   for transient messages (e.g. streaming previews).
- * @param {Partial<DOMPurify.Config>} [sanitizerOverrides] - DOMPurify option
- *   overrides. Merged on top of the default config.
- * @param {boolean} [isReasoning=false] - Whether the message is reasoning/thinking
- *   output (affects regex placement and some display rules).
- * @returns {string} Sanitized HTML string ready to assign to `innerHTML`.
- */
 export function messageFormatting(mes, ch_name, isSystem, isUser, messageId, sanitizerOverrides = {}, isReasoning = false) {
-    if (!mes) {
-        return '';
-    }
-
-    if (Number(messageId) === 0 && !isSystem && !isUser && !isReasoning) {
-        const mesBeforeReplace = mes;
-        const chatMessage = chat[messageId];
-        mes = substituteParams(mes, undefined, ch_name);
-        if (chatMessage && chatMessage.mes === mesBeforeReplace && chatMessage.extra?.display_text !== mesBeforeReplace) {
-            chatMessage.mes = mes;
-        }
-    }
-
-    mesForShowdownParse = mes;
-
-    // Force isSystem = false on comment messages so they get formatted properly
-    if (ch_name === COMMENT_NAME_DEFAULT && isSystem && !isUser) {
-        isSystem = false;
-    }
-
-    // Let hidden messages have markdown
-    if (isSystem && ch_name !== systemUserName) {
-        isSystem = false;
-    }
-
-    // Prompt bias replacement should be applied on the raw message
-    const replacedPromptBias = power_user.user_prompt_bias && substituteParams(power_user.user_prompt_bias);
-    if (!power_user.show_user_prompt_bias && ch_name && !isUser && !isSystem && replacedPromptBias && mes.startsWith(replacedPromptBias)) {
-        mes = mes.slice(replacedPromptBias.length);
-    }
-
-    if (!isSystem) {
-        function getRegexPlacement() {
-            try {
-                if (isReasoning) {
-                    return regex_placement.REASONING;
-                }
-                if (isUser) {
-                    return regex_placement.USER_INPUT;
-                } else if (chat[messageId]?.extra?.type === 'narrator') {
-                    return regex_placement.SLASH_COMMAND;
-                } else {
-                    return regex_placement.AI_OUTPUT;
-                }
-            } catch {
-                return regex_placement.AI_OUTPUT;
-            }
-        }
-
-        const regexPlacement = getRegexPlacement();
-        const usableMessages = chat.map((x, index) => ({ message: x, index: index })).filter(x => !x.message.is_system);
-        const indexOf = usableMessages.findIndex(x => x.index === Number(messageId));
-        const depth = messageId >= 0 && indexOf !== -1 ? (usableMessages.length - indexOf - 1) : undefined;
-
-        mes = MessageFormatter.runStage(MessageFormatter.stage.BEFORE_REGEX, mes,
-            { ch_name, isSystem, isUser, messageId, isReasoning },
-        );
-
-        // Always override the character name
-        mes = getRegexedString(mes, regexPlacement, {
-            characterOverride: ch_name,
-            isMarkdown: true,
-            depth: depth,
-        });
-
-        mes = MessageFormatter.runStage(MessageFormatter.stage.AFTER_REGEX, mes,
-            { ch_name, isSystem, isUser, messageId, isReasoning },
-        );
-    }
-
-    if (power_user.auto_fix_generated_markdown) {
-        mes = fixMarkdown(mes, true);
-    }
-
-    if (!isSystem && power_user.encode_tags) {
-        mes = canUseNegativeLookbehind()
-            ? mes.replaceAll('<', '&lt;').replace(new RegExp('(?<!^|\\n\\s*)>', 'g'), '&gt;')
-            : mes.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-    }
-
-    // Make sure reasoning strings are always shown, even if they include "<" or ">"
-    [power_user.reasoning.prefix, power_user.reasoning.suffix].forEach((reasoningString) => {
-        if (!reasoningString || !reasoningString.trim().length) {
-            return;
-        }
-        // Only replace the first occurrence of the reasoning string
-        if (mes.includes(reasoningString)) {
-            mes = mes.replace(reasoningString, escapeHtml(reasoningString));
-        }
-    });
-
-    if (!isSystem) {
-        // Save double quotes in tags as a special character to prevent them from being encoded
-        if (!power_user.encode_tags) {
-            mes = mes.replace(/<([^>]+)>/g, function (_, contents) {
-                return '<' + contents.replace(/"/g, '\ufffe') + '>';
-            });
-        }
-
-        mes = mes.replace(
-            /<style>[\s\S]*?<\/style>|```[\s\S]*?```|~~~[\s\S]*?~~~|``[\s\S]*?``|`[\s\S]*?`|(".*?")|(\u201C.*?\u201D)|(\u00AB.*?\u00BB)|(\u300C.*?\u300D)|(\u300E.*?\u300F)|(\uFF02.*?\uFF02)/gim,
-            function (match, p1, p2, p3, p4, p5, p6) {
-                if (p1) {
-                    // English double quotes
-                    return `<q>"${p1.slice(1, -1)}"</q>`;
-                } else if (p2) {
-                    // Curly double quotes “ ”
-                    return `<q>“${p2.slice(1, -1)}”</q>`;
-                } else if (p3) {
-                    // Guillemets « »
-                    return `<q>«${p3.slice(1, -1)}»</q>`;
-                } else if (p4) {
-                    // Corner brackets 「 」
-                    return `<q>「${p4.slice(1, -1)}」</q>`;
-                } else if (p5) {
-                    // White corner brackets 『 』
-                    return `<q>『${p5.slice(1, -1)}』</q>`;
-                } else if (p6) {
-                    // Fullwidth quotes ＂ ＂
-                    return `<q>＂${p6.slice(1, -1)}＂</q>`;
-                } else {
-                    // Return the original match if no quotes are found
-                    return match;
-                }
-            },
-        );
-
-        // Restore double quotes in tags
-        if (!power_user.encode_tags) {
-            mes = mes.replace(/\ufffe/g, '"');
-        }
-
-        mes = mes.replaceAll('\\begin{align*}', '$$');
-        mes = mes.replaceAll('\\end{align*}', '$$');
-        mes = converter.makeHtml(mes);
-
-        mes = mes.replace(/<code(.*)>[\s\S]*?<\/code>/g, function (match) {
-            // Firefox creates extra newlines from <br>s in code blocks, so we replace them before converting newlines to <br>s.
-            return match.replace(/\n/gm, '\u0000');
-        });
-        mes = mes.replace(/\u0000/g, '\n'); // Restore converted newlines
-        mes = mes.trim();
-
-        mes = mes.replace(/<code(.*)>[\s\S]*?<\/code>/g, function (match) {
-            return match.replace(/&amp;/g, '&');
-        });
-
-        mes = MessageFormatter.runStage(MessageFormatter.stage.AFTER_MARKDOWN, mes,
-            { ch_name, isSystem, isUser, messageId, isReasoning },
-        );
-    }
-
-    if (!power_user.allow_name2_display && ch_name && !isUser && !isSystem) {
-        mes = mes.replace(new RegExp(`(^|\n)${escapeRegex(ch_name)}:`, 'g'), '$1');
-    }
-
-    /** @type {DOMPurify.Config} */
-    const config = {
-        RETURN_DOM: false,
-        RETURN_DOM_FRAGMENT: false,
-        RETURN_TRUSTED_TYPE: false,
-        MESSAGE_SANITIZE: true,
-        ADD_TAGS: ['custom-style'],
-        ...sanitizerOverrides,
-    };
-    mes = encodeStyleTags(mes);
-    mes = DOMPurify.sanitize(mes, config);
-    mes = decodeStyleTags(mes, { prefix: '.mes_text ' });
-
-    return mes;
+    return messageRenderer.messageFormatting(mes, ch_name, isSystem, isUser, messageId, sanitizerOverrides, isReasoning);
 }
 
-/**
- * Creates an Image element for the given API/model icon.
- * The image references the matching SVG file from `/img/` and includes a tooltip with API and model info.
- * The caller is responsible for appending the image to the DOM and optionally calling `SVGInject` on it.
- *
- * @param {string} apiName - API identifier matching an SVG file in /img/ (e.g. 'openai', 'openrouter', 'claude')
- * @param {string} [modelName=''] - Model name shown in the tooltip
- * @returns {HTMLImageElement} The image element (not yet in the DOM)
- */
 export function createModelIcon(apiName, modelName = '') {
-    const image = new Image();
-    image.classList.add('icon-svg');
-    image.src = `/img/${apiName}.svg`;
-    image.title = modelName ? `${apiName} - ${modelName}` : apiName;
-    return image;
+    return messageRenderer.createModelIcon(apiName, modelName);
 }
 
-/**
- * Inserts or replaces an SVG icon adjacent to the provided message's timestamp.
- *
- * @param {JQuery<HTMLElement>} mes - The message element containing the timestamp where the icon should be inserted or replaced.
- * @param {ChatMessageExtra} extra - Contains the API and model details.
- */
-function insertSVGIcon(mes, extra) {
-    const apiName = extra?.api || '';
-
-    if (!apiName) {
-        return;
-    }
-
-    const insertOrReplaceSVG = (image, className, targetSelector, insertBefore) => {
-        image.onload = async function () {
-            let existingSVG = insertBefore ? mes.find(targetSelector).prev(`.${className}`) : mes.find(targetSelector).next(`.${className}`);
-            if (existingSVG.length) {
-                existingSVG.replaceWith(image);
-            } else {
-                if (insertBefore) mes.find(targetSelector).before(image);
-                else mes.find(targetSelector).after(image);
-            }
-            await SVGInject(image);
-        };
-    };
-
-    const insertIcon = (className, targetSelector, insertBefore) => {
-        const image = createModelIcon(apiName, extra?.model);
-        image.classList.add(className);
-        insertOrReplaceSVG(image, className, targetSelector, insertBefore);
-    };
-
-    insertIcon('timestamp-icon', '.timestamp');
-    insertIcon('thinking-icon', '.mes_reasoning_header_title', true);
-}
-
-let modelMetadataTapHintBound = false;
-let modelMetadataTapHintElement = null;
-let modelMetadataTapHintTarget = null;
-
-function isCoarsePointerDevice() {
-    return window.matchMedia('(hover: none), (pointer: coarse)').matches;
-}
-
-function hideModelMetadataTapHint() {
-    if (!modelMetadataTapHintElement) {
-        return;
-    }
-
-    modelMetadataTapHintElement.style.display = 'none';
-    modelMetadataTapHintTarget = null;
-}
-
-function getModelMetadataHintText(target) {
-    const directTitle = String(target?.getAttribute?.('title') || '').trim();
-    if (directTitle) {
-        return directTitle;
-    }
-
-    const fallbackTitle = String(target?.closest?.('.mes')?.querySelector?.('.timestamp')?.getAttribute?.('title') || '').trim();
-    return fallbackTitle;
-}
-
-function positionModelMetadataTapHint(target) {
-    if (!modelMetadataTapHintElement) {
-        return;
-    }
-
-    const rect = target.getBoundingClientRect();
-    const viewportPadding = 8;
-    const hintRect = modelMetadataTapHintElement.getBoundingClientRect();
-    const hintWidth = hintRect.width;
-    const hintHeight = hintRect.height;
-
-    const left = clamp(
-        Math.round(rect.left + (rect.width / 2) - (hintWidth / 2)),
-        viewportPadding,
-        Math.max(viewportPadding, window.innerWidth - hintWidth - viewportPadding),
-    );
-
-    let top = Math.round(rect.bottom + viewportPadding);
-    if (top + hintHeight > window.innerHeight - viewportPadding) {
-        top = Math.round(rect.top - hintHeight - viewportPadding);
-    }
-    top = clamp(
-        top,
-        viewportPadding,
-        Math.max(viewportPadding, window.innerHeight - hintHeight - viewportPadding),
-    );
-
-    modelMetadataTapHintElement.style.left = `${left}px`;
-    modelMetadataTapHintElement.style.top = `${top}px`;
-}
-
-function showModelMetadataTapHint(target, text) {
-    if (!modelMetadataTapHintElement) {
-        modelMetadataTapHintElement = document.createElement('div');
-        modelMetadataTapHintElement.className = 'model_metadata_tap_hint';
-        document.body.appendChild(modelMetadataTapHintElement);
-    }
-
-    modelMetadataTapHintElement.textContent = text;
-    modelMetadataTapHintElement.style.display = 'block';
-    modelMetadataTapHintTarget = target;
-    positionModelMetadataTapHint(target);
-}
-
-function ensureModelMetadataTapHintBinding() {
-    if (modelMetadataTapHintBound) {
-        return;
-    }
-
-    modelMetadataTapHintBound = true;
-
-    $(document).on('click', '#chat .timestamp-icon, #chat .timestamp', function (event) {
-        if (!isCoarsePointerDevice()) {
-            return;
-        }
-
-        const text = getModelMetadataHintText(this);
-        if (!text) {
-            return;
-        }
-
-        if (modelMetadataTapHintTarget === this && modelMetadataTapHintElement?.style.display === 'block') {
-            hideModelMetadataTapHint();
-            event.preventDefault();
-            event.stopPropagation();
-            return;
-        }
-
-        showModelMetadataTapHint(this, text);
-        event.preventDefault();
-        event.stopPropagation();
-    });
-
-    $(document).on('pointerdown', function (event) {
-        if (!modelMetadataTapHintElement || modelMetadataTapHintElement.style.display !== 'block') {
-            return;
-        }
-
-        const target = event.target;
-        const clickedOnTrigger = $(target).closest('#chat .timestamp-icon, #chat .timestamp').length > 0;
-        const clickedOnTooltip = modelMetadataTapHintElement.contains(target);
-        if (!clickedOnTrigger && !clickedOnTooltip) {
-            hideModelMetadataTapHint();
-        }
-    });
-
-    window.addEventListener('resize', hideModelMetadataTapHint);
-    window.addEventListener('scroll', hideModelMetadataTapHint, true);
-}
-
-
-function getMessageFromTemplate({
-    mesId,
-    swipeId,
-    characterName,
-    isUser,
-    avatarImg,
-    bias,
-    isSystem,
-    title,
-    timerValue,
-    timerTitle,
-    bookmarkLink,
-    forceAvatar,
-    timestamp,
-    tokenCount,
-    extra,
-    type,
-}) {
-    const mes = messageTemplate.clone();
-    mes.attr({
-        'mesid': mesId,
-        'swipeid': swipeId,
-        'ch_name': characterName,
-        'is_user': isUser,
-        'is_system': !!isSystem,
-        'bookmark_link': bookmarkLink,
-        'force_avatar': !!forceAvatar,
-        'timestamp': timestamp,
-        ...(type ? { type } : {}),
-    });
-    mes.find('.avatar img').attr('src', avatarImg);
-    mes.find('.ch_name .name_text').text(characterName);
-    mes.find('.mes_bias').html(bias);
-    mes.find('.timestamp').text(timestamp).attr('title', `${extra?.api ? extra.api + ' - ' : ''}${extra?.model ?? ''}`);
-    mes.find('.mesIDDisplay').text(`#${mesId}`);
-    tokenCount && mes.find('.tokenCounterDisplay').text(`${tokenCount}t`);
-    title && mes.attr('title', title);
-    timerValue && mes.find('.mes_timer').attr('title', timerTitle).text(timerValue);
-    bookmarkLink && updateBookmarkDisplay(mes);
-
-    updateReasoningUI(mes);
-
-    if (power_user.timestamp_model_icon && extra?.api) {
-        insertSVGIcon(mes, extra);
-    }
-
-    ensureModelMetadataTapHintBinding();
-
-    return mes;
-}
-
-/**
- * Re-renders a message block with updated content.
- * @param {number} messageId Message ID
- * @param {object} message Message object
- * @param {object} [options={}] Optional arguments
- * @param {boolean} [options.rerenderMessage=true] Whether to re-render the message content (inside <c>.mes_text</c>)
- */
 export function updateMessageBlock(messageId, message, { rerenderMessage = true } = {}) {
-    const messageElement = chatElement.find(`[mesid="${messageId}"]`);
-    if (messageElement.length === 0) {
-        return;
-    }
-
-    // MESSAGE_EDITED listeners may refresh the block before the editor fully closes.
-    // Preserve the live textarea so confirm/cancel can finish against the same DOM.
-    const hasActiveEditor = messageElement.find('.edit_textarea').length > 0;
-    if (rerenderMessage && !hasActiveEditor) {
-        const text = message?.extra?.display_text ?? message.mes;
-        messageElement.find('.mes_text').html(messageFormatting(text, message.name, message.is_system, message.is_user, messageId, {}, false));
-    }
-
-    updateReasoningUI(messageElement);
-
-    addCopyToCodeBlocks(messageElement);
-    renderMessageCitations(message, messageElement, { sourcesLabel: t`Sources` });
-    appendMediaToMessage(message, messageElement);
+    return messageRenderer.updateMessageBlock(messageId, message, { rerenderMessage });
 }
 
 const messageMediaPipeline = createMessageMediaPipeline({
@@ -3361,470 +2793,74 @@ export function addCopyToCodeBlocks(messageElement) {
     return messageMediaPipeline.addCopyToCodeBlocks(messageElement);
 }
 
-/**
- * Shows or hides the Prompt display button
- * @param {ChatMessage} message Message object
- * @param {object} options Options
- * @param {number} [options.messageId] Message ID
- * @param {JQuery<HTMLElement>} [options.messageElement] Message element
- * @return {void}
- */
-function updateMessageItemizedPromptButton(message, { messageId = chat.indexOf(message), messageElement = chatElement.find(`.mes[mesid="${messageId}"]`) }) {
-    //if we have itemized messages, and the array isn't null..
-    if (!message.is_user && Array.isArray(itemizedPrompts) && itemizedPrompts.length > 0) {
-        const itemizedPrompt = itemizedPrompts.find(x => Number(x.mesId) === Number(messageId));
-        if (itemizedPrompt) {
-            messageElement.find('.mes_prompt').show();
-        }
-    }
-}
+const messageRenderer = createMessageRenderer({
+    lodash,
+    DOMPurify,
+    SVGInject,
+    moment,
+    COMMENT_NAME_DEFAULT,
+    systemUserName,
+    defaultAvatar: default_avatar,
+    systemAvatar: system_avatar,
+    MessageFormatter,
+    regex_placement,
+    getRegexedString,
+    fixMarkdown,
+    canUseNegativeLookbehind,
+    escapeHtml,
+    escapeRegex,
+    encodeStyleTags,
+    decodeStyleTags,
+    getConverter: () => converter,
+    setMesForShowdownParse: (value) => { mesForShowdownParse = value; },
+    getChat: () => chat,
+    getChatElement: () => chatElement,
+    getMessageTemplate: () => messageTemplate,
+    getPowerUser: () => power_user,
+    getCharacters: () => characters,
+    getUserAvatar: () => user_avatar,
+    getThisChid: () => this_chid,
+    getThisEditMesId: () => this_edit_mes_id,
+    getItemizedPrompts: () => itemizedPrompts,
+    setLastAutoScrollTop: (value) => { lastAutoScrollTop = value; },
+    substituteParams: (...args) => substituteParams(...args),
+    getThumbnailUrl: (...args) => getThumbnailUrl(...args),
+    timestampToMoment,
+    getLastMessageId,
+    isElementInViewport,
+    clamp,
+    delay,
+    applyCharacterTagsToMessageDivs,
+    applyStylePins,
+    updateBookmarkDisplay,
+    updateReasoningUI,
+    renderMessageCitations,
+    refreshSwipeButtons: (...args) => refreshSwipeButtons(...args),
+    updateSwipeCounter: (...args) => updateSwipeCounter(...args),
+    updateEditArrowClasses: (...args) => updateEditArrowClasses(...args),
+    appendMediaToMessage: (...args) => appendMediaToMessage(...args),
+    addCopyToCodeBlocks: (...args) => addCopyToCodeBlocks(...args),
+});
+const { formatGenerationTimer } = messageRenderer;
 
-/**
- * Gets messageFormatting for a ChatMessage object.
- * @param {ChatMessage} message
- * @param {object} options Options
- * @param {number} [options.messageId] Message ID
- * @returns {string} Formatted message HTML
- */
-function getMessageTextHTML(message, { messageId = chat.indexOf(message) }) {
-    // if mes.extra.uses_system_ui is true, set an override on the sanitizer options
-    /** @type {Partial<DOMPurify.Config>} */
-    const sanitizerOverrides = message.extra?.uses_system_ui ? { MESSAGE_ALLOW_SYSTEM_UI: true } : {};
-
-    return messageFormatting(
-        message.extra?.display_text || message.mes,
-        message.name,
-        message.is_system,
-        message.is_user,
-        messageId,
-        sanitizerOverrides,
-        false,
-    );
-}
-
-/**
- * Adds a single message to the chat.
- * @param {ChatMessage} mes Message object
- * @param {object} [options] Options
- * @param {string} [options.type=undefined|'swipe'] Deprecated. Use updateMessageElement instead.
- * @param {number} [options.insertAfter=null] Message ID to insert the new message after
- * @param {boolean} [options.scroll=true] Whether to scroll to the new message
- * @param {number} [options.insertBefore=null] Message ID to insert the new message before
- * @param {number} [options.forceId=null] Force the message ID
- * @param {boolean} [options.showSwipes=true] Whether to refresh the swipe buttons.
- * @param {boolean} [options.insert=true] Whether to insert the message into the DOM.
- * @returns {JQuery<HTMLElement>} The newly added message element
- */
 export function addOneMessage(mes, { type = 'normal', insertAfter = null, scroll = true, insertBefore = null, forceId = null, showSwipes = true, insert = true } = {}) {
-    let messageText = mes.mes;
-    const momentDate = timestampToMoment(mes.send_date);
-    const timestamp = momentDate.isValid() ? momentDate.format('LL LT') : '';
-
-    if (mes?.extra?.display_text) {
-        messageText = mes.extra.display_text;
-    }
-
-    // Forbidden black magic
-    // This allows to use "continue" on user messages
-    if (type === 'swipe' && mes.swipe_id === undefined) {
-        mes.swipe_id = 0;
-        mes.swipes = [mes.mes];
-    }
-
-    // Resolve message index for both append and explicit insert scenarios.
-    const messageId = (() => {
-        if (typeof forceId === 'number') {
-            return forceId;
-        }
-        if (typeof insertBefore === 'number') {
-            return insertBefore - 1;
-        }
-        if (typeof insertAfter === 'number') {
-            return insertAfter + 1;
-        }
-        const index = chat.indexOf(mes);
-        return index !== -1 ? index : chat.length - 1;
-    })();
-
-    let avatarImg = getThumbnailUrl('persona', user_avatar);
-    const isSystem = mes.is_system;
-    const title = mes.title;
-
-    //for non-user mesages
-    if (!mes.is_user) {
-        if (mes.force_avatar) {
-            avatarImg = mes.force_avatar;
-        } else if (this_chid === undefined) {
-            avatarImg = system_avatar;
-        } else {
-            if (characters[this_chid].avatar !== 'none') {
-                avatarImg = getThumbnailUrl('avatar', characters[this_chid].avatar);
-            } else {
-                avatarImg = default_avatar;
-            }
-        }
-        //old processing:
-        //if messge is from sytem, use the name provided in the message JSONL to proceed,
-        //if not system message, use name2 (char's name) to proceed
-        //characterName = mes.is_system || mes.force_avatar ? mes.name : name2;
-    } else if (mes.is_user && mes.force_avatar) {
-        // Special case for persona images.
-        avatarImg = mes.force_avatar;
-    }
-
-    // if mes.extra.uses_system_ui is true, set an override on the sanitizer options
-    const sanitizerOverrides = mes.extra?.uses_system_ui ? { MESSAGE_ALLOW_SYSTEM_UI: true } : {};
-
-    messageText = messageFormatting(
-        messageText,
-        mes.name,
-        isSystem,
-        mes.is_user,
-        chat.indexOf(mes),
-        sanitizerOverrides,
-        false,
-    );
-    const bias = messageFormatting(mes.extra?.bias ?? '', '', false, false, -1, {}, false);
-    let bookmarkLink = mes?.extra?.bookmark_link ?? '';
-
-    let params = {
-        mesId: messageId,
-        swipeId: mes.swipe_id ?? 0,
-        characterName: mes.name,
-        isUser: mes.is_user,
-        avatarImg: avatarImg,
-        bias: bias,
-        isSystem: isSystem,
-        title: title,
-        bookmarkLink: bookmarkLink,
-        forceAvatar: mes.force_avatar,
-        timestamp: timestamp,
-        extra: mes.extra,
-        tokenCount: mes.extra?.token_count ?? 0,
-        type: mes.extra?.type ?? '',
-        ...formatGenerationTimer(mes.gen_started, mes.gen_finished, mes.extra?.token_count, mes.extra?.reasoning_duration, mes.extra?.time_to_first_token),
-    };
-
-    const renderedMessage = getMessageFromTemplate(params);
-
-    if (type !== 'swipe' && insert) {
-        if (typeof insertAfter !== 'number' && typeof insertBefore !== 'number') {
-            chatElement.append(renderedMessage);
-        } else if (typeof insertAfter === 'number' && insertAfter >= 0) {
-            const target = chatElement.find(`.mes[mesid="${insertAfter}"]`);
-            $(renderedMessage).insertAfter(target);
-        } else if (typeof insertBefore === 'number' && insertBefore >= 0) {
-            const target = chatElement.find(`.mes[mesid="${insertBefore}"]`);
-            $(renderedMessage).insertBefore(target);
-        } else {
-            chatElement.append(renderedMessage);
-        }
-    }
-
-    const newMessage = insert ? chatElement.find(`[mesid="${messageId}"]`) : renderedMessage;
-    const isSmallSys = mes?.extra?.isSmallSys;
-
-    if (isSmallSys === true) {
-        newMessage.addClass('smallSysMes');
-    }
-
-    if (Array.isArray(mes?.extra?.tool_invocations)) {
-        newMessage.addClass('toolCall');
-    }
-
-    //shows or hides the Prompt display button
-    let mesIdToFind = type === 'swipe' ? messageId - 1 : messageId;  //Number(newMessage.attr('mesId'));
-
-    //if we have itemized messages, and the array isn't null..
-    if (params.isUser === false && Array.isArray(itemizedPrompts) && itemizedPrompts.length > 0) {
-        const itemizedPrompt = itemizedPrompts.find(x => Number(x.mesId) === Number(mesIdToFind));
-        if (itemizedPrompt) {
-            newMessage.find('.mes_prompt').show();
-        }
-    }
-
-    if (type === 'swipe') {
-        newMessage.attr('swipeid', params.swipeId);
-        newMessage.find('.mes_text').html(messageText).attr('title', title);
-        newMessage.find('.timestamp').text(timestamp).attr('title', `${params.extra.api} - ${params.extra.model}`);
-        updateReasoningUI(newMessage);
-        renderMessageCitations(mes, newMessage, { sourcesLabel: t`Sources` });
-        appendMediaToMessage(mes, newMessage, scroll ? SCROLL_BEHAVIOR.ADJUST : SCROLL_BEHAVIOR.NONE);
-        if (power_user.timestamp_model_icon && params.extra?.api) {
-            insertSVGIcon(newMessage, params.extra);
-        }
-
-        if (mes.swipe_id == mes.swipes.length - 1) {
-            newMessage.find('.mes_timer').text(params.timerValue).attr('title', params.timerTitle);
-            newMessage.find('.tokenCounterDisplay').text(`${params.tokenCount}t`);
-        } else {
-            newMessage.find('.mes_timer').empty();
-            newMessage.find('.tokenCounterDisplay').empty();
-        }
-    } else {
-        newMessage.find('.mes_text').append(messageText);
-        renderMessageCitations(mes, newMessage, { sourcesLabel: t`Sources` });
-        appendMediaToMessage(mes, newMessage, scroll ? SCROLL_BEHAVIOR.ADJUST : SCROLL_BEHAVIOR.NONE);
-    }
-
-    addCopyToCodeBlocks(newMessage);
-
-    // Set the swipes counter for all non-user messages.
-    if (!params.isUser) {
-        updateSwipeCounter(messageId, { messageElement: newMessage });
-    }
-
-    // The caller should handle the rest after adding a message to DOM.
-    if (!insert) {
-        return newMessage;
-    }
-
-    //last_mes should always be updated.
-    chatElement.find('.mes').removeClass('last_mes');
-    chatElement.find('.mes').last().addClass('last_mes');
-
-    // Apply chat_truncation cap when a new message was appended. Skipped on swipes
-    // (in-place update, no new DOM node), mid-chat inserts (not a new message arrival),
-    // during message editing (removing a .mes would destroy its unsaved <textarea>),
-    // and after the user manually loaded older messages via "Show more" (until chat
-    // reload/switch/reset resets the override via printMessages).
-    if (
-        type !== 'swipe'
-        && typeof insertAfter !== 'number'
-        && typeof insertBefore !== 'number'
-        && !manualTruncationOverride
-        && !(this_edit_mes_id >= 0)
-    ) {
-        const cap = Number(power_user.chat_truncation);
-        if (cap > 0) {
-            const excess = chatElement.children('.mes').length - cap;
-            if (excess > 0) {
-                chatElement.children('.mes').slice(0, excess).remove();
-                if (!$('#show_more_messages').length) {
-                    chatElement.prepend('<div id="show_more_messages">Show more messages</div>');
-                }
-            }
-        }
-    }
-
-    if (showSwipes) refreshSwipeButtons();
-    // Don't scroll if not inserting last
-    if (typeof insertAfter !== 'number' && typeof insertBefore !== 'number' && scroll) {
-        scrollChatToBottom({ waitForFrame: true });
-    }
-
-    applyCharacterTagsToMessageDivs({ mesIds: messageId });
-    updateEditArrowClasses();
-    return newMessage;
+    return messageRenderer.addOneMessage(mes, { type, insertAfter, scroll, insertBefore, forceId, showSwipes, insert });
 }
 
-/**
- * Creates the element of a single message as if it were the last message or at forceMesId
- * @param {ChatMessage} mes Message object
- * @param {object} [options] Options
- * @param {number} [options.messageId=chat.length - 1] Force the message ID
- * @param {JQuery<HTMLElement>} [options.messageElement=messageTemplate.clone()] This message element will be updated with the ChatMessage object.
- * @param {SCROLL_BEHAVIOR} [options.adjustMediaScroll=SCROLL_BEHAVIOR.NONE] Scroll behavior option passed to appendMediaToMessage.
- * @returns {JQuery<HTMLElement>} Rendered HTMLElement.
- */
 export function updateMessageElement(mes, { messageId = chat.length - 1, messageElement = messageTemplate.clone(), adjustMediaScroll = SCROLL_BEHAVIOR.NONE } = {}) {
-    let avatarImg = getThumbnailUrl('persona', user_avatar);
-
-    //for non-user messages
-    if (!mes.is_user) {
-        if (mes.force_avatar) {
-            avatarImg = mes.force_avatar;
-        } else if (this_chid === undefined) {
-            avatarImg = system_avatar;
-        } else if (characters[this_chid] && characters[this_chid].avatar !== 'none') {
-            avatarImg = getThumbnailUrl('avatar', characters[this_chid].avatar);
-        } else {
-            avatarImg = default_avatar;
-        }
-        //old processing:
-        //if message is from system, use the name provided in the message JSONL to proceed,
-        //if not system message, use name2 (char's name) to proceed
-        //characterName = mes.is_system || mes.force_avatar ? mes.name : name2;
-    } else if (mes.is_user && mes.force_avatar) {
-        // Special case for persona images.
-        avatarImg = mes.force_avatar;
-    }
-    const momentDate = timestampToMoment(mes.send_date);
-    const timestamp = momentDate.isValid() ? momentDate.format('LL LT') : '';
-    const messageHTML = getMessageTextHTML(mes, { messageId });
-    const bookmarkLink = mes?.extra?.bookmark_link;
-    const tokenCount = mes.extra?.token_count;
-    const { timerValue, timerTitle } = formatGenerationTimer(mes.gen_started, mes.gen_finished, mes.extra?.token_count, mes.extra?.reasoning_duration, mes.extra?.time_to_first_token);
-
-    messageElement.attr({
-        'mesid': messageId,
-        'swipeid': mes.swipe_id ?? 0,
-        'ch_name': mes.name,
-        'is_user': mes.is_user,
-        'is_system': !!mes.is_system,
-        'bookmark_link': bookmarkLink,
-        'force_avatar': !!mes.force_avatar,
-        'timestamp': timestamp,
-        // ...(type ?? { type }),
-        'type': mes.extra?.type ?? '',
-    });
-
-    messageElement.find('.avatar img').attr('src', avatarImg);
-    messageElement.find('.ch_name .name_text').text(mes.name);
-    messageElement.find('.timestamp').text(timestamp).attr('title', `${mes.extra?.api ? mes.extra.api + ' - ' : ''}${mes.extra?.model ?? ''}`);
-    messageElement.find('.mesIDDisplay').text(`#${messageId}`);
-    tokenCount && messageElement.find('.tokenCounterDisplay').text(`${tokenCount}t`);
-    mes.title && messageElement.attr('title', mes.title);
-    timerValue && messageElement.find('.mes_timer').attr('title', timerTitle).text(timerValue);
-    bookmarkLink && updateBookmarkDisplay(messageElement);
-
-    if (mes.extra?.bias !== '') {
-        const bias = messageFormatting(mes.extra?.bias, '', false, false, -1, {}, false);
-        messageElement.find('.mes_bias').html(bias);
-    }
-
-    updateReasoningUI(messageElement);
-
-    if (power_user.timestamp_model_icon && mes.extra?.api) {
-        insertSVGIcon(messageElement, mes.extra);
-    }
-
-    if (mes?.extra?.isSmallSys === true) {
-        messageElement.addClass('smallSysMes');
-    }
-
-    if (Array.isArray(mes?.extra?.tool_invocations)) {
-        messageElement.addClass('toolCall');
-    }
-
-    updateMessageItemizedPromptButton(mes, { messageId, messageElement });
-
-    messageElement.find('.avatar img').on('error', function () {
-        $(this).hide();
-        $(this).parent().html('<div class="missing-avatar fa-solid fa-user-slash"></div>');
-    });
-
-    renderMessageCitations(mes, messageElement, { sourcesLabel: t`Sources` });
-    appendMediaToMessage(mes, messageElement, adjustMediaScroll);
-    messageElement.find('.mes_text').html(messageHTML);
-    addCopyToCodeBlocks(messageElement);
-
-    // Set the swipes counter for all non-user messages.
-    if (!mes.is_user) {
-        updateSwipeCounter(messageId, { message: mes, messageElement });
-    }
-
-    return messageElement;
+    return messageRenderer.updateMessageElement(mes, { messageId, messageElement, adjustMediaScroll });
 }
 
-/**
- * Returns the URL of the avatar for the given character Id.
- * @param {number|string} characterId Character Id
- * @returns {string} Avatar URL
- */
 export function getCharacterAvatar(characterId) {
-    const character = characters[characterId];
-    const avatarImg = character?.avatar;
-
-    if (!avatarImg || avatarImg === 'none') {
-        return default_avatar;
-    }
-
-    return formatCharacterAvatar(avatarImg);
+    return messageRenderer.getCharacterAvatar(characterId);
 }
 
 export function formatCharacterAvatar(characterAvatar) {
-    return `characters/${characterAvatar}`;
+    return formatCharacterAvatarImpl(characterAvatar);
 }
 
-/**
- * Formats the title for the generation timer.
- * @param {MessageTimestamp} gen_started Date when generation was started
- * @param {MessageTimestamp} gen_finished Date when generation was finished
- * @param {number} tokenCount Number of tokens generated (0 if not available)
- * @param {number?} [reasoningDuration=null] Reasoning duration (null if no reasoning was done)
- * @param {number?} [timeToFirstToken=null] Time to first token
- * @returns {Object} Object containing the formatted timer value and title
- * @example
- * const { timerValue, timerTitle } = formatGenerationTimer(gen_started, gen_finished, tokenCount);
- * console.log(timerValue); // 1.2s
- * console.log(timerTitle); // Generation queued: 12:34:56 7 Jan 2021\nReply received: 12:34:57 7 Jan 2021\nTime to generate: 1.2 seconds\nToken rate: 5 t/s
- */
-function formatGenerationTimer(gen_started, gen_finished, tokenCount, reasoningDuration = null, timeToFirstToken = null) {
-    if (!gen_started || !gen_finished) {
-        return {};
-    }
-
-    const dateFormat = 'HH:mm:ss D MMM YYYY';
-    const start = moment(gen_started);
-    const finish = moment(gen_finished);
-    const seconds = finish.diff(start, 'seconds', true);
-    const timerValue = `${seconds.toFixed(1)}s`;
-    const timerTitle = [
-        `Generation queued: ${start.format(dateFormat)}`,
-        `Reply received: ${finish.format(dateFormat)}`,
-        `Time to generate: ${seconds} seconds`,
-        timeToFirstToken ? `Time to first token: ${timeToFirstToken / 1000} seconds` : '',
-        reasoningDuration > 0 ? `Time to think: ${reasoningDuration / 1000} seconds` : '',
-        tokenCount > 0 ? `Token rate: ${Number(tokenCount / seconds).toFixed(3)} t/s` : '',
-    ].filter(x => x).join('\n').trim();
-
-    if (isNaN(seconds) || seconds < 0) {
-        return { timerValue: '', timerTitle };
-    }
-
-    return { timerValue, timerTitle };
-}
-
-let requestId = null;
-
-/**
- * Scrolls the chat to the bottom if configured to do so.
- * @param {object} [options] Options
- * @param {boolean} [options.waitForFrame] If true, waits for the animation frame before scrolling
- */
 export function scrollChatToBottom({ waitForFrame } = {}) {
-    if (!power_user.auto_scroll_chat_to_bottom) {
-        return;
-    }
-
-    const doScroll = () => {
-        const container = chatElement[0];
-        if (!container) {
-            requestId = null;
-            return;
-        }
-
-        const scrollToMessageTop = shouldAutoScrollToNewMessageTop(power_user);
-        const lastMessageTop = scrollToMessageTop ? getLastMessageScrollTop(container) : null;
-        const position = computeChatAutoScrollTarget({
-            scrollHeight: container.scrollHeight,
-            clientHeight: container.clientHeight,
-            lastMessageTop,
-            scrollToMessageTop,
-        });
-
-        if (Math.abs(container.scrollTop - position) >= 1) {
-            container.scrollTop = position;
-        }
-        lastAutoScrollTop = container.scrollTop;
-        requestId = null;
-    };
-
-    // Do not check truthiness. requestId can loop to zero.
-    if (requestId !== null) {
-        cancelAnimationFrame(requestId);
-    }
-
-    if (!waitForFrame) {
-        doScroll();
-        return;
-    }
-
-    // This prevents layout thrashing.
-    // https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame#return_value
-    // https://gist.github.com/paulirish/5d52fb081b3570c81e3a#file-what-forces-layout-md
-    requestId = requestAnimationFrame(() => doScroll());
+    return messageRenderer.scrollChatToBottom({ waitForFrame });
 }
 
 /**
