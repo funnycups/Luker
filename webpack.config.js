@@ -13,11 +13,17 @@ import { getVersion, color } from './src/util.js';
 // demand inside webpack-serve.js's runWebpackCompiler.
 const webpackVersion = createRequire(import.meta.url)('webpack/package.json').version;
 
+export const VENDOR_ENTRY_NAMES = Object.freeze([
+    'lib.core',
+    'lib.optional',
+    'codemirror',
+]);
+
 /**
  * Generate a cache version string based on the application version, Git revision, and Webpack version.
  * @returns {string} The cache version string.
  */
-function getWebpackCacheVersion() {
+export function getWebpackCacheVersion() {
     return crypto.createHash('sha256')
         .update(JSON.stringify([appVersion.lukerVersion, appVersion.gitRevision, webpackVersion]))
         .digest('hex')
@@ -25,11 +31,29 @@ function getWebpackCacheVersion() {
 }
 
 /**
+ * Resolve the root directory where frontend bundle caches and outputs are stored.
+ * @param {{ forceDist?: boolean }} [options]
+ * @returns {string}
+ * @throws {Error} If the DATA_ROOT variable is not set when not targeting dist.
+ */
+export function getWebpackRoot({ forceDist = false } = {}) {
+    if (forceDist || isDocker()) {
+        return path.resolve(process.cwd(), 'dist', '_webpack');
+    }
+
+    if (typeof globalThis.DATA_ROOT === 'string') {
+        return path.resolve(globalThis.DATA_ROOT, '_webpack');
+    }
+
+    throw new Error('DATA_ROOT variable is not set.');
+}
+
+/**
  * Prune old Webpack cache directories that do not match the current cache version.
  * @param {string} webpackRoot The root directory where Webpack caches are stored.
  * @param {string} currentCacheVersion The current cache version to keep.
  */
-function pruneWebpackCache(webpackRoot, currentCacheVersion) {
+export function pruneWebpackCache(webpackRoot, currentCacheVersion) {
     try {
         if (!fs.existsSync(webpackRoot)) {
             return;
@@ -64,46 +88,49 @@ const appVersion = await getVersion();
  * @param {object} options Configuration options.
  * @param {boolean} [options.forceDist=false] Whether to force the use the /dist folder.
  * @param {boolean} [options.pruneCache=false] Whether to prune old cache directories.
+ * @param {boolean} [options.hashed=false] Whether to emit content-hashed vendor filenames for the dual-stage builder.
+ * @param {string} [options.cacheVersion] Optional shared cache version override.
+ * @param {string} [options.outputDir] Optional explicit output directory override.
+ * @param {string} [options.cacheDir] Optional explicit cache directory override.
+ * @param {string} [options.publicDir] Optional explicit public directory override.
  * @returns {import('webpack').Configuration}
  * @throws {Error} If the DATA_ROOT variable is not set.
  * */
-export default function getPublicLibConfig({ forceDist = false, pruneCache = false } = {}) {
-    function getWebpackRoot() {
-        if (forceDist || isDocker()) {
-            return path.resolve(process.cwd(), 'dist', '_webpack');
+export default function getPublicLibConfig({
+    forceDist = false,
+    pruneCache = false,
+    hashed = false,
+    cacheVersion,
+    outputDir,
+    cacheDir,
+    publicDir = path.join(serverDirectory, 'public'),
+} = {}) {
+    const resolvedCacheVersion = cacheVersion || getWebpackCacheVersion();
+    const webpackRoot = (!outputDir || !cacheDir) ? getWebpackRoot({ forceDist }) : null;
+    const cacheDirectory = cacheDir || path.join(webpackRoot, resolvedCacheVersion, 'cache');
+    const outputDirectory = outputDir || path.join(webpackRoot, resolvedCacheVersion, 'output');
+
+    if (pruneCache && webpackRoot) {
+        pruneWebpackCache(webpackRoot, resolvedCacheVersion);
+    }
+
+    const entry = hashed
+        ? {
+            'lib.core': path.join(publicDir, 'lib-bundle-core.js'),
+            'lib.optional': path.join(publicDir, 'lib-bundle-optional.js'),
+            'codemirror': path.join(publicDir, 'lib-bundle-codemirror.js'),
         }
+        : {
+            'lib.core.bundle': path.join(publicDir, 'lib-bundle-core.js'),
+            'lib.optional.bundle': path.join(publicDir, 'lib-bundle-optional.js'),
+            'codemirror.bundle': path.join(publicDir, 'lib-bundle-codemirror.js'),
+        };
 
-        if (typeof globalThis.DATA_ROOT === 'string') {
-            return path.resolve(globalThis.DATA_ROOT, '_webpack');
-        }
-
-        throw new Error('DATA_ROOT variable is not set.');
-    }
-
-    function getCacheDirectory() {
-        return path.join(webpackRoot, cacheVersion, 'cache');
-    }
-
-    function getOutputDirectory() {
-        return path.join(webpackRoot, cacheVersion, 'output');
-    }
-
-    const webpackRoot = getWebpackRoot();
-    const cacheVersion = getWebpackCacheVersion();
-    const cacheDirectory = getCacheDirectory();
-    const outputDirectory = getOutputDirectory();
-
-    if (pruneCache) {
-        pruneWebpackCache(webpackRoot, cacheVersion);
-    }
+    const filenamePattern = hashed ? '[name].[contenthash:12].js' : '[name].js';
 
     return {
         mode: 'production',
-        entry: {
-            'lib.core.bundle': path.join(serverDirectory, 'public/lib-bundle-core.js'),
-            'lib.optional.bundle': path.join(serverDirectory, 'public/lib-bundle-optional.js'),
-            'codemirror.bundle': path.join(serverDirectory, 'public/lib-bundle-codemirror.js'),
-        },
+        entry,
         cache: {
             type: 'filesystem',
             cacheDirectory: cacheDirectory,
@@ -128,9 +155,20 @@ export default function getPublicLibConfig({ forceDist = false, pruneCache = fal
         },
         output: {
             path: outputDirectory,
-            filename: '[name].js',
+            filename: filenamePattern,
+            chunkFilename: filenamePattern,
             clean: true,
             libraryTarget: 'module',
         },
     };
+}
+
+/**
+ * Returns the Webpack configuration emitting flat content-hashed vendor chunks
+ * consumed by the dual-stage frontend builder.
+ * @param {Omit<Parameters<typeof getPublicLibConfig>[0], 'hashed'>} [options]
+ * @returns {import('webpack').Configuration}
+ */
+export function getHashedVendorLibConfig(options = {}) {
+    return getPublicLibConfig({ ...options, hashed: true });
 }

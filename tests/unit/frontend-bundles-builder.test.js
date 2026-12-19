@@ -1,0 +1,766 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { describe, expect, jest, test, afterEach } from '@jest/globals';
+import { parseAst } from '@rollup/wasm-node/parseAst';
+
+import {
+    ASSET_MANIFEST_FILENAME,
+    LEGACY_VENDOR_FILES,
+    validateBundleOutputDir,
+} from '../../src/frontend-bundles/prebuilt.js';
+import {
+    buildFrontendGraph,
+    scanModuleExports,
+} from '../../src/frontend-bundles/scanner.js';
+import {
+    buildRollupBundles,
+    buildVendorWrapperSource,
+    synthesizeFacadeSource,
+} from '../../src/frontend-bundles/rollup-builder.js';
+import {
+    computeBuildCacheVersion,
+    runFrontendBuild,
+} from '../../src/frontend-bundles/index.js';
+import getPublicLibConfig, { getHashedVendorLibConfig } from '../../webpack.config.js';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const REAL_PUBLIC_DIR = path.join(REPO_ROOT, 'public');
+
+const BUNDLED_EXTENSION_FRAME_RE = /\/_assets\/(?:lazy\.)?ext\.([a-z0-9_-]+)\.[a-z0-9_.-]+\.js(?=$|[:?#)\s])/;
+
+/** @type {string[]} */
+const tempDirs = [];
+
+function makeTempDir(prefix) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+}
+
+function writeFiles(rootDir, files) {
+    for (const [relPath, content] of Object.entries(files)) {
+        const absPath = path.join(rootDir, relPath);
+        fs.mkdirSync(path.dirname(absPath), { recursive: true });
+        fs.writeFileSync(absPath, content, 'utf8');
+    }
+}
+
+function createSyntheticPublicDir(extraFiles = {}) {
+    const publicDir = makeTempDir('luker-builder-pub-');
+    writeFiles(publicDir, {
+        'lib/structured-clone/monkey-patch.js': 'globalThis.__monkeyPatched = true;\n',
+        'lib/swiped-events.js': 'globalThis.__swipedLoaded = true;\n',
+        'lib/eventemitter.js': 'export class EventEmitter {}\n',
+        'lib.js': 'export const LIB_MARKER = "lib";\n',
+        'scripts/luker-toast.js': 'globalThis.__toastLoaded = true;\n',
+        'scripts/i18n.js': 'export function t(s) { return s; }\n',
+        'scripts/request-inspector.js': 'import { count } from "../script.js";\nexport const seenInitialCount = count;\n',
+        'scripts/favicon-theme.js': 'export const FAVICON_STANDALONE = true;\n',
+        'init.js': [
+            'function startSelfProfilerAtEarliestPoint() {',
+            '    globalThis.__profilerStarted = true;',
+            '}',
+            'startSelfProfilerAtEarliestPoint();',
+            'function safePerfMark(name) {',
+            '    globalThis.__perfMarks = globalThis.__perfMarks || [];',
+            '    globalThis.__perfMarks.push(name);',
+            '}',
+            'function safePerfMeasure() {}',
+            'async function initializeApplication() {',
+            '    await import("./script.js");',
+            '}',
+            'initializeApplication();',
+            '',
+        ].join('\n'),
+        'script.js': [
+            'import { getLabel, bumpFromB, fromStar } from "./scripts/b.js";',
+            'import "./scripts/side-effect.js";',
+            'export let count = 1;',
+            'export function increment() { count += 1; return count; }',
+            'export function readBLabel() { return getLabel(); }',
+            'export function triggerBumpFromB() { return bumpFromB(); }',
+            'export { fromStar };',
+            'export * from "./scripts/star-source.js";',
+            'export default function defaultFn() { return `default:${count}`; }',
+            'export async function loadLazy() { return import("./scripts/lazy-mod.js"); }',
+            '',
+        ].join('\n'),
+        'scripts/b.js': [
+            'import { count, increment } from "../script.js";',
+            'export function getLabel() { return `b:${count}`; }',
+            'export function bumpFromB() { return increment(); }',
+            'export { starValue as fromStar } from "./star-source.js";',
+            '',
+        ].join('\n'),
+        'scripts/star-source.js': [
+            'export let starValue = 10;',
+            'export function bumpStar() { starValue += 5; return starValue; }',
+            'export default "star-default-must-not-leak";',
+            '',
+        ].join('\n'),
+        'scripts/side-effect.js': 'globalThis.__sideEffectRuns = (globalThis.__sideEffectRuns || 0) + 1;\n',
+        'scripts/lazy-mod.js': 'export const lazyAnswer = 42;\n',
+        'scripts/extensions/alpha/manifest.json': JSON.stringify({ display_name: 'Alpha', js: 'index.js', loading_order: 1 }),
+        'scripts/extensions/alpha/index.js': [
+            'export const alphaName = "alpha";',
+            'export async function loadAlphaLazy() { return import("./lazy-panel.js"); }',
+            '',
+        ].join('\n'),
+        'scripts/extensions/alpha/lazy-panel.js': 'export const alphaPanel = "ready";\n',
+        'scripts/extensions/third-party/custom/index.js': 'export const thirdParty = true;\n',
+        'css/style.css': 'body { color: black; }\n',
+        'css/user.css': 'body { color: red; }\n',
+        ...extraFiles,
+    });
+    return publicDir;
+}
+
+afterEach(() => {
+    while (tempDirs.length > 0) {
+        const dir = tempDirs.pop();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+describe('dual-stage frontend bundle builder', () => {
+    test('preserves live ESM bindings across circular dependencies, export *, default, side-effect-only, and lazy chunks', async () => {
+        const publicDir = createSyntheticPublicDir();
+        const outputDir = makeTempDir('luker-builder-out-');
+        const graph = buildFrontendGraph({ publicDir, parseAst });
+
+        const { manifest } = await buildRollupBundles({
+            publicDir,
+            outputDir,
+            graph,
+            vendorBundles: {
+                libCore: 'lib.core.000000000001.js',
+                libOptional: 'lib.optional.000000000002.js',
+                codemirror: 'codemirror.000000000003.js',
+            },
+            minify: false,
+        });
+
+        expect(manifest.schemaVersion).toBe(1);
+        expect(manifest.staticTreeHash).toMatch(/^[0-9a-f]{12}$/);
+        expect(manifest.bundles.appCore).toMatch(/^\/_assets\/app\.core\.[0-9a-f]+\.js$/);
+        expect(manifest.bundles.appInit).toMatch(/^\/_assets\/app\.init\.[0-9a-f]+\.js$/);
+        expect(manifest.bundles.faviconTheme).toMatch(/^\/_assets\/favicon-theme\.[0-9a-f]+\.js$/);
+        expect(manifest.bundles.extensions.alpha).toMatch(/^\/_assets\/ext\.alpha\.[0-9a-f]+\.js$/);
+
+        // Flat output directory with no subdirectories
+        for (const file of manifest.files) {
+            expect(file).not.toContain('/');
+            expect(fs.existsSync(path.join(outputDir, file))).toBe(true);
+        }
+
+        // favicon-theme is completely standalone from app.core
+        const faviconFile = path.basename(manifest.bundles.faviconTheme);
+        const faviconCode = fs.readFileSync(path.join(outputDir, faviconFile), 'utf8');
+        expect(faviconCode).not.toContain(path.basename(manifest.bundles.appCore));
+
+        // app.init dynamically imports app.core and never statically imports it
+        const appInitFile = path.basename(manifest.bundles.appInit);
+        const appInitCode = fs.readFileSync(path.join(outputDir, appInitFile), 'utf8');
+        const appCoreFile = path.basename(manifest.bundles.appCore);
+        expect(appInitCode).toContain(`import('/_assets/${appCoreFile}')`);
+        expect(appInitCode).not.toMatch(new RegExp(`from\\s+['"]/_assets/${appCoreFile.replace(/\./g, '\\.')}['"]`));
+        expect(appInitCode).toContain('startSelfProfilerAtEarliestPoint');
+
+        // Side-effect-only module facade metadata
+        expect(manifest.facades['/scripts/side-effect.js']).toBeDefined();
+        expect(manifest.facades['/scripts/side-effect.js'].sideEffectOnly).toBe(true);
+        expect(manifest.facades['/scripts/side-effect.js'].exports).toEqual([]);
+        expect(synthesizeFacadeSource(manifest.facades['/scripts/side-effect.js'])).toBe(
+            `import '${manifest.bundles.appCore}';\n`,
+        );
+
+        // Dynamic lazy chunks appear in facades with matching extension naming convention
+        expect(manifest.facades['/scripts/lazy-mod.js']).toBeDefined();
+        expect(manifest.facades['/scripts/lazy-mod.js'].chunk).toMatch(/^\/_assets\/lazy\.[a-z0-9_.-]+\.js$/);
+        expect(manifest.facades['/scripts/extensions/alpha/lazy-panel.js']).toBeDefined();
+        const alphaLazyChunk = manifest.facades['/scripts/extensions/alpha/lazy-panel.js'].chunk;
+        expect(alphaLazyChunk).toMatch(/^\/_assets\/lazy\.ext\.alpha\.[a-z0-9_.-]+\.js$/);
+        expect(alphaLazyChunk.match(BUNDLED_EXTENSION_FRAME_RE)?.[1]).toBe('alpha');
+
+        // Execute the synthesized thin facade against the real emitted Rollup chunk
+        const scriptFacadeEntry = manifest.facades['/script.js'];
+        expect(scriptFacadeEntry).toBeDefined();
+        const exportedLocalNames = scriptFacadeEntry.exports.map(([, exportedName]) => exportedName);
+        expect(exportedLocalNames).toContain('count');
+        expect(exportedLocalNames).toContain('increment');
+        expect(exportedLocalNames).toContain('starValue');
+        expect(exportedLocalNames).toContain('bumpStar');
+        expect(exportedLocalNames).toContain('default');
+
+        const starSourceFacade = manifest.facades['/scripts/star-source.js'];
+        expect(starSourceFacade.exports.map(([, name]) => name)).toContain('default');
+        // export * from './star-source.js' must not shadow script.js's own default
+        expect(scriptFacadeEntry.exports.filter(([, name]) => name === 'default')).toHaveLength(1);
+
+        // app.core is emitted as a single merged chunk (no entry -> duplicate manual chunk hop)
+        const appCoreChunks = manifest.files.filter(file => /^app\.core\.[0-9a-f]+\.js$/.test(file));
+        expect(appCoreChunks).toHaveLength(1);
+
+        // Rewrite '/_assets/' -> './' only in a temp test runner copy so Node executes the real emitted chunk bytes
+        fs.writeFileSync(path.join(outputDir, 'package.json'), JSON.stringify({ type: 'module' }));
+        const runnerFacadePath = path.join(outputDir, '__test_script_facade.mjs');
+        const facadeSource = synthesizeFacadeSource(scriptFacadeEntry).replaceAll('/_assets/', './');
+        fs.writeFileSync(runnerFacadePath, facadeSource, 'utf8');
+
+        const probeCode = [
+            `import * as mod from ${JSON.stringify(pathToFileURL(runnerFacadePath).href)};`,
+            'const before = { count: mod.count, label: mod.readBLabel(), def: mod.default(), star: mod.starValue, sideEffects: globalThis.__sideEffectRuns };',
+            'const incResult = mod.increment();',
+            'const after = { count: mod.count, label: mod.readBLabel(), def: mod.default(), incResult };',
+            'const fromB = mod.triggerBumpFromB();',
+            'const starAfter = mod.bumpStar();',
+            'console.log(JSON.stringify({ before, after, fromB, countAfterB: mod.count, starAfter, starBinding: mod.starValue, sideEffectsAfter: globalThis.__sideEffectRuns }));',
+        ].join('\n');
+        const observed = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', probeCode], { encoding: 'utf8' }));
+        expect(observed).toEqual({
+            before: { count: 1, label: 'b:1', def: 'default:1', star: 10, sideEffects: 1 },
+            after: { count: 2, label: 'b:2', def: 'default:2', incResult: 2 },
+            fromB: 3,
+            countAfterB: 3,
+            starAfter: 15,
+            starBinding: 15,
+            sideEffectsAfter: 1,
+        });
+    });
+
+    test('fails fast when any bundled built-in module contains new URL(..., import.meta.url)', async () => {
+        const publicDir = createSyntheticPublicDir({
+            'scripts/bad-asset-url.js': 'export const badUrl = new URL("./foo.css", import.meta.url);\n',
+            'script.js': 'export { badUrl } from "./scripts/bad-asset-url.js";\n',
+        });
+        const outputDir = makeTempDir('luker-builder-guard-');
+        const graph = buildFrontendGraph({ publicDir, parseAst });
+
+        const scan = scanModuleExports(path.join(publicDir, 'scripts/bad-asset-url.js'), { parseAst });
+        expect(scan.hasImportMetaUrl).toBe(true);
+
+        await expect(buildRollupBundles({
+            publicDir,
+            outputDir,
+            graph,
+            vendorBundles: {
+                libCore: 'lib.core.000000000001.js',
+                libOptional: 'lib.optional.000000000002.js',
+                codemirror: 'codemirror.000000000003.js',
+            },
+            minify: false,
+        })).rejects.toThrow(/scripts\/bad-asset-url\.js/);
+    });
+
+    test('generates vendor compatibility wrappers with absolute /_assets/ specifiers and omits default export for named-only bundles', () => {
+        const coreWrapper = buildVendorWrapperSource({
+            hashedFilename: 'lib.core.abc123def456.js',
+            hasDefault: true,
+        });
+        expect(coreWrapper).toContain('export * from \'/_assets/lib.core.abc123def456.js\';');
+        expect(coreWrapper).toContain('export { default } from \'/_assets/lib.core.abc123def456.js\';');
+        expect(coreWrapper).not.toContain('./lib.core.');
+
+        const optionalWrapper = buildVendorWrapperSource({
+            hashedFilename: 'lib.optional.111222333444.js',
+            hasDefault: true,
+        });
+        expect(optionalWrapper).toContain('export * from \'/_assets/lib.optional.111222333444.js\';');
+        expect(optionalWrapper).toContain('export { default } from \'/_assets/lib.optional.111222333444.js\';');
+
+        const cmWrapper = buildVendorWrapperSource({
+            hashedFilename: 'codemirror.999888777666.js',
+            hasDefault: false,
+        });
+        expect(cmWrapper).toContain('export * from \'/_assets/codemirror.999888777666.js\';');
+        expect(cmWrapper).not.toContain('export { default }');
+    });
+
+    test('staticTreeHash changes for built-in CSS/template edits and ignores third-party and user.css', () => {
+        const publicDir = createSyntheticPublicDir({
+            'scripts/templates/dialog.html': '<div>hello</div>\n',
+        });
+
+        const baseHash = buildFrontendGraph({ publicDir, parseAst }).staticTreeHash;
+
+        // Ignore third-party edits
+        writeFiles(publicDir, {
+            'scripts/extensions/third-party/custom/index.js': 'export const thirdParty = false;\n',
+            'scripts/extensions/third-party/custom/style.css': '.x { display: block; }\n',
+        });
+        expect(buildFrontendGraph({ publicDir, parseAst }).staticTreeHash).toBe(baseHash);
+
+        // Ignore user.css edits
+        writeFiles(publicDir, {
+            'css/user.css': 'body { color: green; }\n',
+        });
+        expect(buildFrontendGraph({ publicDir, parseAst }).staticTreeHash).toBe(baseHash);
+
+        // Reflect built-in CSS edits
+        writeFiles(publicDir, {
+            'css/style.css': 'body { color: blue; }\n',
+        });
+        const afterCssHash = buildFrontendGraph({ publicDir, parseAst }).staticTreeHash;
+        expect(afterCssHash).not.toBe(baseHash);
+
+        // Reflect built-in template edits
+        writeFiles(publicDir, {
+            'scripts/templates/dialog.html': '<div>updated</div>\n',
+        });
+        const afterTemplateHash = buildFrontendGraph({ publicDir, parseAst }).staticTreeHash;
+        expect(afterTemplateHash).not.toBe(afterCssHash);
+    });
+
+    test('validateBundleOutputDir rejects missing manifest, missing legacy wrapper, or missing chunk file', () => {
+        const dir = makeTempDir('luker-validate-');
+        expect(validateBundleOutputDir(path.join(dir, 'does-not-exist')).valid).toBe(false);
+
+        // Missing manifest
+        for (const legacy of LEGACY_VENDOR_FILES) {
+            fs.writeFileSync(path.join(dir, legacy), 'export {};\n');
+        }
+        const noManifest = validateBundleOutputDir(dir);
+        expect(noManifest.valid).toBe(false);
+        expect(noManifest.missing).toContain(ASSET_MANIFEST_FILENAME);
+
+        // Missing legacy wrapper
+        const manifest = {
+            schemaVersion: 1,
+            staticTreeHash: '0123456789ab',
+            bundles: {
+                libCore: '/_assets/lib.core.000000000001.js',
+                libOptional: '/_assets/lib.optional.000000000002.js',
+                codemirror: '/_assets/codemirror.000000000003.js',
+                appInit: '/_assets/app.init.000000000004.js',
+                appCore: '/_assets/app.core.000000000005.js',
+                faviconTheme: '/_assets/favicon-theme.000000000006.js',
+                extensions: {},
+            },
+            facades: {},
+            files: [
+                'app.core.000000000005.js',
+            ],
+        };
+        fs.writeFileSync(path.join(dir, 'lib.core.000000000001.js'), 'export {};\n');
+        fs.writeFileSync(path.join(dir, 'lib.optional.000000000002.js'), 'export {};\n');
+        fs.writeFileSync(path.join(dir, 'codemirror.000000000003.js'), 'export {};\n');
+        fs.writeFileSync(path.join(dir, 'app.init.000000000004.js'), 'export {};\n');
+        fs.writeFileSync(path.join(dir, 'app.core.000000000005.js'), 'export {};\n');
+        fs.writeFileSync(path.join(dir, 'favicon-theme.000000000006.js'), 'export {};\n');
+        fs.writeFileSync(path.join(dir, ASSET_MANIFEST_FILENAME), JSON.stringify(manifest));
+        fs.unlinkSync(path.join(dir, 'codemirror.bundle.js'));
+        const missingLegacy = validateBundleOutputDir(dir);
+        expect(missingLegacy.valid).toBe(false);
+        expect(missingLegacy.missing).toContain('codemirror.bundle.js');
+
+        // Missing chunk file
+        fs.writeFileSync(path.join(dir, 'codemirror.bundle.js'), 'export {};\n');
+        fs.unlinkSync(path.join(dir, 'app.core.000000000005.js'));
+        const missingChunk = validateBundleOutputDir(dir);
+        expect(missingChunk.valid).toBe(false);
+        expect(missingChunk.missing).toContain('app.core.000000000005.js');
+
+        // Missing file referenced by bundles map
+        fs.writeFileSync(path.join(dir, 'app.core.000000000005.js'), 'export {};\n');
+        fs.unlinkSync(path.join(dir, 'favicon-theme.000000000006.js'));
+        const missingBundleRef = validateBundleOutputDir(dir);
+        expect(missingBundleRef.valid).toBe(false);
+        expect(missingBundleRef.missing).toContain('favicon-theme.000000000006.js');
+
+        // Complete valid directory
+        fs.writeFileSync(path.join(dir, 'favicon-theme.000000000006.js'), 'export {};\n');
+        const valid = validateBundleOutputDir(dir);
+        expect(valid.valid).toBe(true);
+        expect(valid.manifest.schemaVersion).toBe(1);
+
+        // Non-plain-object or invalid bundles.extensions entries must fail closed
+        for (const badExtensions of [[], 'broken', null, { alpha: 'ext.alpha.000000000007.js' }, { alpha: '/_assets/ext.unlisted.000000000007.js' }]) {
+            fs.writeFileSync(path.join(dir, 'ext.alpha.000000000007.js'), 'export {};\n');
+            fs.writeFileSync(path.join(dir, 'ext.unlisted.000000000007.js'), 'export {};\n');
+            fs.writeFileSync(path.join(dir, ASSET_MANIFEST_FILENAME), JSON.stringify({
+                ...manifest,
+                bundles: {
+                    ...manifest.bundles,
+                    extensions: badExtensions,
+                },
+            }));
+            expect(validateBundleOutputDir(dir).valid).toBe(false);
+        }
+
+        // Valid extensions entry pointing to an /_assets/ file listed in manifest.files succeeds
+        fs.writeFileSync(path.join(dir, ASSET_MANIFEST_FILENAME), JSON.stringify({
+            ...manifest,
+            bundles: {
+                ...manifest.bundles,
+                extensions: { alpha: '/_assets/ext.alpha.000000000007.js' },
+            },
+            files: [...manifest.files, 'ext.alpha.000000000007.js'],
+        }));
+        expect(validateBundleOutputDir(dir).valid).toBe(true);
+    });
+
+    test('smoke-builds real Luker public/ tree into a flat validated bundle output with manifest facades', async () => {
+        const tempRoot = makeTempDir('luker-real-build-');
+        const outputDir = path.join(tempRoot, 'output');
+        const cacheDir = path.join(tempRoot, 'cache');
+
+        const result = await runFrontendBuild({
+            publicDir: REAL_PUBLIC_DIR,
+            outputDir,
+            cacheDir,
+            minify: false,
+            pruneCache: false,
+        });
+
+        expect(result.outputDir).toBe(outputDir);
+        const validation = validateBundleOutputDir(outputDir);
+        expect(validation.valid).toBe(true);
+
+        const { manifest } = result;
+        expect(manifest.schemaVersion).toBe(1);
+        expect(manifest.staticTreeHash).toMatch(/^[0-9a-f]{12}$/);
+
+        // All emitted entries on disk are flat files (no subdirectories)
+        const diskEntries = fs.readdirSync(outputDir, { withFileTypes: true });
+        expect(diskEntries.every(entry => entry.isFile())).toBe(true);
+
+        // Unhashed legacy compatibility wrappers must never appear in immutable manifest.files
+        for (const legacyFile of LEGACY_VENDOR_FILES) {
+            expect(fs.existsSync(path.join(outputDir, legacyFile))).toBe(true);
+            expect(manifest.files).not.toContain(legacyFile);
+        }
+
+        // Vendor wrappers use absolute /_assets/ URLs and omit default for codemirror
+        const libCoreWrapper = fs.readFileSync(path.join(outputDir, 'lib.core.bundle.js'), 'utf8');
+        expect(libCoreWrapper).toContain(`export * from '${manifest.bundles.libCore}';`);
+        expect(libCoreWrapper).toContain(`export { default } from '${manifest.bundles.libCore}';`);
+
+        const libOptionalWrapper = fs.readFileSync(path.join(outputDir, 'lib.optional.bundle.js'), 'utf8');
+        expect(libOptionalWrapper).toContain(`export * from '${manifest.bundles.libOptional}';`);
+        expect(libOptionalWrapper).toContain(`export { default } from '${manifest.bundles.libOptional}';`);
+
+        const codemirrorWrapper = fs.readFileSync(path.join(outputDir, 'codemirror.bundle.js'), 'utf8');
+        expect(codemirrorWrapper).toContain(`export * from '${manifest.bundles.codemirror}';`);
+        expect(codemirrorWrapper).not.toContain('export { default }');
+
+        // favicon-theme is strictly separate from app.core
+        const faviconFile = path.basename(manifest.bundles.faviconTheme);
+        const appCoreFile = path.basename(manifest.bundles.appCore);
+        const appInitFile = path.basename(manifest.bundles.appInit);
+        expect(fs.readFileSync(path.join(outputDir, faviconFile), 'utf8')).not.toContain(appCoreFile);
+
+        // app.init dynamically imports app.core
+        const appInitCode = fs.readFileSync(path.join(outputDir, appInitFile), 'utf8');
+        expect(appInitCode).toContain(`import('${manifest.bundles.appCore}')`);
+        expect(appInitCode).not.toMatch(new RegExp(`from\\s+['"]${manifest.bundles.appCore.replace(/\./g, '\\.')}['"]`));
+
+        // Single chunk per entry (no duplicate entry -> manualChunk hop)
+        expect(manifest.files.filter(f => /^app\.core\.[0-9a-f]+\.js$/.test(f))).toHaveLength(1);
+        expect(manifest.files.filter(f => /^ext\.shared\.[0-9a-f]+\.js$/.test(f))).toHaveLength(1);
+
+        // Vendor imports use absolute /_assets/ URLs (never relative ../../../../_assets/)
+        const appCoreCode = fs.readFileSync(path.join(outputDir, appCoreFile), 'utf8');
+        expect(appCoreCode).toContain(manifest.bundles.libCore);
+        expect(appCoreCode).not.toMatch(/\.\.\/.*_assets\//);
+        expect(appCoreCode).toContain(manifest.bundles.libOptional);
+        expect(appCoreCode).not.toContain('./scripts/st-context.js');
+
+        // All 21 built-in extensions present as single chunks matching EventEmitter stack regex
+        const extNames = Object.keys(manifest.bundles.extensions).sort();
+        expect(extNames).toHaveLength(21);
+        for (const extName of extNames) {
+            const extUrl = manifest.bundles.extensions[extName];
+            expect(extUrl.match(BUNDLED_EXTENSION_FRAME_RE)?.[1]).toBe(extName);
+            expect(manifest.files.filter(f => new RegExp(`^ext\\.${extName}\\.[0-9a-f]+\\.js$`).test(f))).toHaveLength(1);
+        }
+
+        // Core, regex/engine.js, and extension lazy facades present with expected naming/exports
+        const scriptFacade = manifest.facades['/script.js'];
+        expect(scriptFacade).toBeDefined();
+        expect(scriptFacade.chunk).toBe(manifest.bundles.appCore);
+        const scriptExports = scriptFacade.exports.map(([, name]) => name);
+        expect(scriptExports).toEqual(expect.arrayContaining(['chat', 'this_chid', 'characters', 'saveSettingsDebounced']));
+
+        const regexEngineFacade = manifest.facades['/scripts/extensions/regex/engine.js'];
+        expect(regexEngineFacade).toBeDefined();
+        const regexExports = regexEngineFacade.exports.map(([, name]) => name);
+        expect(regexExports).toEqual(expect.arrayContaining(['getRegexedString', 'runRegexScript', 'getRegexScripts']));
+
+        const mgLensFacade = manifest.facades['/scripts/extensions/memory-graph/lens/index.js'];
+        expect(mgLensFacade).toBeDefined();
+        expect(mgLensFacade.chunk).toMatch(/^\/_assets\/lazy\.ext\.memory-graph\.index\.[0-9a-f]{12}\.js$/);
+        expect(mgLensFacade.chunk.match(BUNDLED_EXTENSION_FRAME_RE)?.[1]).toBe('memory-graph');
+
+        // Every emitted JS chunk must have zero static bare ImportDeclaration/re-export specifiers
+        const invalidStaticSpecifiers = [];
+        for (const file of manifest.files) {
+            if (!file.endsWith('.js')) continue;
+            const ast = parseAst(fs.readFileSync(path.join(outputDir, file), 'utf8'));
+            for (const stmt of ast.body) {
+                if ((stmt.type === 'ImportDeclaration' || stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportAllDeclaration') && stmt.source) {
+                    const spec = stmt.source.value;
+                    if (!spec.startsWith('/_assets/') && !spec.startsWith('./')) {
+                        invalidStaticSpecifiers.push(`${file}: ${stmt.type} -> ${spec}`);
+                    }
+                }
+            }
+        }
+        expect(invalidStaticSpecifiers).toEqual([]);
+
+        // Cache version is deterministic and warm repeat skips compilation
+        const v1 = computeBuildCacheVersion({ publicDir: REAL_PUBLIC_DIR });
+        const v2 = computeBuildCacheVersion({ publicDir: REAL_PUBLIC_DIR });
+        expect(v1).toBe(v2);
+        expect(v1).toMatch(/^[0-9a-f]{16}$/);
+
+        const warmResult = await runFrontendBuild({
+            publicDir: REAL_PUBLIC_DIR,
+            outputDir,
+            cacheDir,
+            minify: false,
+            pruneCache: false,
+        });
+        expect(warmResult.skipped).toBe(true);
+        expect(warmResult.cacheVersion).toBe(result.cacheVersion);
+    }, 120000);
+
+    test('propagates secondary extension owners across shared transitive lazy modules and names chunks neutrally', async () => {
+        const publicDir = createSyntheticPublicDir({
+            'scripts/extensions/alpha/index.js': [
+                'export async function loadShared() { return import("../../shared-lazy.js"); }',
+                '',
+            ].join('\n'),
+            'scripts/extensions/beta/manifest.json': JSON.stringify({ display_name: 'Beta', js: 'index.js', loading_order: 2 }),
+            'scripts/extensions/beta/index.js': [
+                'export async function loadShared() { return import("../../shared-lazy.js"); }',
+                'export async function loadMixed() { return import("../../mixed-dep.js"); }',
+                '',
+            ].join('\n'),
+            'scripts/shared-lazy.js': [
+                'import { mixedValue } from "./mixed-dep.js";',
+                'export const sharedFromLazy = () => mixedValue;',
+                'export async function loadNested() { return import("./nested-lazy.js"); }',
+                '',
+            ].join('\n'),
+            'scripts/mixed-dep.js': 'export const mixedValue = "mixed";\n',
+            'scripts/nested-lazy.js': 'export const nestedValue = "nested";\n',
+        });
+        const outputDir = makeTempDir('luker-builder-shared-lazy-');
+        const graph = buildFrontendGraph({ publicDir, parseAst });
+
+        const sharedPath = path.join(publicDir, 'scripts/shared-lazy.js');
+        const nestedPath = path.join(publicDir, 'scripts/nested-lazy.js');
+        const mixedPath = path.join(publicDir, 'scripts/mixed-dep.js');
+
+        expect([...graph.lazyModules.get(sharedPath)].sort()).toEqual(['alpha', 'beta']);
+        expect([...graph.lazyModules.get(nestedPath)].sort()).toEqual(['alpha', 'beta']);
+        expect([...graph.lazyModules.get(mixedPath)].sort()).toEqual(['alpha', 'beta']);
+
+        const { manifest } = await buildRollupBundles({
+            publicDir,
+            outputDir,
+            graph,
+            vendorBundles: {
+                libCore: 'lib.core.000000000001.js',
+                libOptional: 'lib.optional.000000000002.js',
+                codemirror: 'codemirror.000000000003.js',
+            },
+            minify: false,
+        });
+
+        expect(manifest.facades['/scripts/shared-lazy.js'].chunk).toMatch(/^\/_assets\/lazy\.shared-lazy\.[0-9a-f]{12}\.js$/);
+        expect(manifest.facades['/scripts/nested-lazy.js'].chunk).toMatch(/^\/_assets\/lazy\.nested-lazy\.[0-9a-f]{12}\.js$/);
+        expect(manifest.facades['/scripts/mixed-dep.js'].chunk).toMatch(/^\/_assets\/lazy\.mixed-dep\.[0-9a-f]{12}\.js$/);
+    });
+
+    test('fails fast when an emitted chunk contains a static bare unresolved import specifier', async () => {
+        const publicDir = createSyntheticPublicDir({
+            'scripts/bare-import.js': 'import fs from "fs";\nexport const read = fs?.readFileSync;\n',
+            'script.js': 'export let count = 1;\nexport { read } from "./scripts/bare-import.js";\n',
+        });
+        const outputDir = makeTempDir('luker-builder-bare-guard-');
+        const graph = buildFrontendGraph({ publicDir, parseAst });
+
+        await expect(buildRollupBundles({
+            publicDir,
+            outputDir,
+            graph,
+            vendorBundles: {
+                libCore: 'lib.core.000000000001.js',
+                libOptional: 'lib.optional.000000000002.js',
+                codemirror: 'codemirror.000000000003.js',
+            },
+            minify: false,
+        })).rejects.toThrow(/bare.*import|"fs"|fs/i);
+    });
+
+    test('exposes canonical extension entry exports directly on ext.<name> chunks for manifest hooks', async () => {
+        const publicDir = createSyntheticPublicDir({
+            'scripts/extensions/hooked/manifest.json': JSON.stringify({
+                display_name: 'Hooked',
+                js: 'index.js',
+                loading_order: 1,
+                hooks: { activate: 'activate' },
+            }),
+            'scripts/extensions/hooked/index.js': [
+                'import { helperActivate } from "./helper.js";',
+                'export function activate() { return "entry:" + helperActivate(); }',
+                'export default "hooked-default";',
+                '',
+            ].join('\n'),
+            'scripts/extensions/hooked/helper.js': [
+                'export function activate() { return "sibling"; }',
+                'export function helperActivate() { return "ok"; }',
+                '',
+            ].join('\n'),
+            'scripts/extensions/core-owned/manifest.json': JSON.stringify({
+                display_name: 'CoreOwned',
+                js: 'index.js',
+                loading_order: 2,
+                hooks: { activate: 'init' },
+            }),
+            'scripts/extensions/core-owned/index.js': 'export function init() { return "core-owned-init"; }\n',
+            'script.js': [
+                'import { init as coreOwnedInit } from "./scripts/extensions/core-owned/index.js";',
+                'export let count = 1;',
+                'export { coreOwnedInit };',
+                '',
+            ].join('\n'),
+        });
+        const outputDir = makeTempDir('luker-builder-ext-hooks-');
+        const graph = buildFrontendGraph({ publicDir, parseAst });
+
+        const { manifest } = await buildRollupBundles({
+            publicDir,
+            outputDir,
+            graph,
+            vendorBundles: {
+                libCore: 'lib.core.000000000001.js',
+                libOptional: 'lib.optional.000000000002.js',
+                codemirror: 'codemirror.000000000003.js',
+            },
+            minify: false,
+        });
+
+        const hookedFile = path.basename(manifest.bundles.extensions.hooked);
+        const coreOwnedFile = path.basename(manifest.bundles.extensions['core-owned']);
+        // Core-owned extension entry must keep app.core as its canonical facade owner.
+        expect(manifest.facades['/scripts/extensions/core-owned/index.js'].chunk).toBe(manifest.bundles.appCore);
+
+        fs.writeFileSync(path.join(outputDir, 'package.json'), JSON.stringify({ type: 'module' }));
+        const probeCode = [
+            `const hooked = await import(${JSON.stringify(pathToFileURL(path.join(outputDir, hookedFile)).href)});`,
+            `const coreOwned = await import(${JSON.stringify(pathToFileURL(path.join(outputDir, coreOwnedFile)).href)});`,
+            'console.log(JSON.stringify({',
+            '  hookedActivateType: typeof hooked.activate,',
+            '  hookedActivateResult: typeof hooked.activate === "function" ? hooked.activate() : null,',
+            '  hookedDefault: hooked.default ?? null,',
+            '  coreOwnedInitType: typeof coreOwned.init,',
+            '  coreOwnedInitResult: typeof coreOwned.init === "function" ? coreOwned.init() : null,',
+            '}));',
+        ].join('\n');
+        const observed = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', probeCode], { encoding: 'utf8' }));
+        expect(observed).toEqual({
+            hookedActivateType: 'function',
+            hookedActivateResult: 'entry:ok',
+            hookedDefault: 'hooked-default',
+            coreOwnedInitType: 'function',
+            coreOwnedInitResult: 'core-owned-init',
+        });
+    });
+
+    test('computeBuildCacheVersion hashes package-lock.json stats', () => {
+        const lockPath = path.join(REPO_ROOT, 'package-lock.json');
+        const baseline = computeBuildCacheVersion({ publicDir: makeTempDir('luker-lock-pub-') });
+        const realStatSync = fs.statSync;
+        const statCalls = [];
+        const statSpy = jest.spyOn(fs, 'statSync').mockImplementation((targetPath, ...args) => {
+            const resolved = path.resolve(String(targetPath));
+            statCalls.push(resolved);
+            const stat = realStatSync(targetPath, ...args);
+            if (resolved === lockPath) {
+                return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+                    size: stat.size + 17,
+                    mtimeMs: stat.mtimeMs + 1000,
+                });
+            }
+            return stat;
+        });
+        try {
+            const changed = computeBuildCacheVersion({ publicDir: makeTempDir('luker-lock-pub-2-') });
+            expect(statCalls).toContain(lockPath);
+            expect(changed).not.toBe(baseline);
+        } finally {
+            statSpy.mockRestore();
+        }
+    });
+
+    test('auto-split shared chunk named ext.helper.js does not emit an ext.<name> filename matching extension frame regex', async () => {
+        const publicDir = createSyntheticPublicDir({
+            'script.js': [
+                'export let count = 1;',
+                'export async function loadFirst() { return import("./scripts/lazy-one.js"); }',
+                'export async function loadSecond() { return import("./scripts/lazy-two.js"); }',
+                '',
+            ].join('\n'),
+            'scripts/lazy-one.js': [
+                'import { helperValue } from "./ext.helper.js";',
+                'export function readOne() { return "one:" + helperValue; }',
+                '',
+            ].join('\n'),
+            'scripts/lazy-two.js': [
+                'import { helperValue } from "./ext.helper.js";',
+                'export function readTwo() { return "two:" + helperValue; }',
+                '',
+            ].join('\n'),
+            'scripts/ext.helper.js': 'export const helperValue = "shared-helper";\n',
+        });
+        const outputDir = makeTempDir('luker-builder-ext-collision-');
+        const graph = buildFrontendGraph({ publicDir, parseAst });
+
+        const { manifest } = await buildRollupBundles({
+            publicDir,
+            outputDir,
+            graph,
+            vendorBundles: {
+                libCore: 'lib.core.000000000001.js',
+                libOptional: 'lib.optional.000000000002.js',
+                codemirror: 'codemirror.000000000003.js',
+            },
+            minify: false,
+        });
+
+        const helperChunks = manifest.files.filter(file => file.includes('helper'));
+        expect(helperChunks.length).toBeGreaterThanOrEqual(1);
+        for (const chunkFile of helperChunks) {
+            expect(chunkFile).not.toMatch(/^ext\./);
+            expect(`/_assets/${chunkFile}`).not.toMatch(BUNDLED_EXTENSION_FRAME_RE);
+        }
+    });
+
+    test('keeps default getPublicLibConfig backward-compatible and exposes getHashedVendorLibConfig', () => {
+        const tempRoot = makeTempDir('luker-wp-cfg-');
+        const outputDir = path.join(tempRoot, 'output');
+        const cacheDir = path.join(tempRoot, 'cache');
+
+        const legacyConfig = getPublicLibConfig({ outputDir, cacheDir });
+        expect(Object.keys(legacyConfig.entry)).toEqual([
+            'lib.core.bundle',
+            'lib.optional.bundle',
+            'codemirror.bundle',
+        ]);
+        expect(legacyConfig.output?.filename).toBe('[name].js');
+
+        const hashedConfig = getHashedVendorLibConfig({ outputDir, cacheDir });
+        expect(Object.keys(hashedConfig.entry)).toEqual([
+            'lib.core',
+            'lib.optional',
+            'codemirror',
+        ]);
+        expect(hashedConfig.output?.filename).toBe('[name].[contenthash:12].js');
+        expect(hashedConfig.output?.chunkFilename).toBe('[name].[contenthash:12].js');
+    });
+});
