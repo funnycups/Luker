@@ -38,7 +38,14 @@ var EventEmitter = function (autoFireAfterEmit = []) {
     this.listenerMaxOrder = 0;
 };
 
+const LEGACY_EXTENSION_FRAME_RE = /\/scripts\/extensions\/(third-party\/[^/\s:()]+|[^/\s:()]+)\//;
+const BUNDLED_EXTENSION_FRAME_RE = /\/_assets\/(?:lazy\.)?ext\.([a-z0-9_-]+)\.[a-z0-9_.-]+\.js(?=$|[:?#)\s])/;
+
 /**
+ * Infers the extension identifier responsible for a listener registration from a stack trace.
+ * Matches both unbundled `/scripts/extensions/...` frames and bundled `/_assets/ext.<name>...js`
+ * frames, skipping `shared` extension chunks so calls routed through shared helpers attribute
+ * to the calling extension frame.
  * @param {string} stack
  * @returns {string}
  */
@@ -48,8 +55,22 @@ function inferExtensionIdFromStack(stack) {
     }
 
     const normalized = stack.replaceAll('\\', '/');
-    const match = normalized.match(/\/scripts\/extensions\/(third-party\/[^/\s:()]+|[^/\s:()]+)\//);
-    return match ? String(match[1] || '').trim() : '';
+    for (const line of normalized.split('\n')) {
+        const legacyMatch = line.match(LEGACY_EXTENSION_FRAME_RE);
+        if (legacyMatch) {
+            return String(legacyMatch[1] || '').trim();
+        }
+
+        const bundledMatch = line.match(BUNDLED_EXTENSION_FRAME_RE);
+        if (bundledMatch) {
+            const candidate = String(bundledMatch[1] || '').trim();
+            if (candidate && candidate !== 'shared') {
+                return candidate;
+            }
+        }
+    }
+
+    return '';
 }
 
 /**
@@ -354,4 +375,4 @@ EventEmitter.prototype.once = function (event, listener) {
     });
 };
 
-export { EventEmitter }
+export { EventEmitter, inferExtensionIdFromStack }

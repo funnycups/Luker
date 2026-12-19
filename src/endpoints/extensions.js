@@ -1426,6 +1426,8 @@ router.post('/delete', async (request, response) => {
  * If the folder is called third-party, search for subfolders instead
  */
 router.get('/discover', function (request, response) {
+    const includeManifests = request.query.includeManifests === 'true';
+
     if (!fs.existsSync(path.join(request.user.directories.extensions))) {
         fs.mkdirSync(path.join(request.user.directories.extensions));
     }
@@ -1465,13 +1467,49 @@ router.get('/discover', function (request, response) {
         return manifestExists;
     };
 
+    /**
+     * Reads and parses an extension's manifest.json from an already-verified folder.
+     * Returns null and logs a warning when the file cannot be read or is not a JSON object.
+     * @param {string} parentDirectory Directory containing extension folders
+     * @param {string} folder Extension folder name
+     * @returns {object | null}
+     */
+    const readInlineManifest = (parentDirectory, folder) => {
+        const manifestPath = path.join(parentDirectory, folder, 'manifest.json');
+        try {
+            const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                console.warn(color.yellow(`Extension manifest "${manifestPath}" is not a JSON object.`));
+                return null;
+            }
+            return parsed;
+        } catch (error) {
+            console.warn(color.yellow(`Failed to parse extension manifest "${manifestPath}": ${error?.message || error}`));
+            return null;
+        }
+    };
+
+    /**
+     * Formats a discovered extension entry, optionally embedding its parsed manifest.
+     * @param {string} parentDirectory Directory containing extension folders
+     * @param {string} folder Extension folder name
+     * @param {'system' | 'local' | 'global'} type Extension source type
+     * @param {string} name Extension identifier exposed to clients
+     * @returns {{ type: string, name: string, manifest?: object | null }}
+     */
+    const toExtensionEntry = (parentDirectory, folder, type, name) => (
+        includeManifests
+            ? { type, name, manifest: readInlineManifest(parentDirectory, folder) }
+            : { type, name }
+    );
+
     // Get all folders in system extensions folder, excluding third-party
     const builtInExtensions = fs
         .readdirSync(PUBLIC_DIRECTORIES.extensions)
         .filter(f => isDirectory(PUBLIC_DIRECTORIES.extensions, f))
         .filter(f => f !== 'third-party')
         .filter(f => hasManifest(PUBLIC_DIRECTORIES.extensions, f))
-        .map(f => ({ type: 'system', name: f }));
+        .map(f => toExtensionEntry(PUBLIC_DIRECTORIES.extensions, f, 'system', f));
 
     // Get all folders in local extensions folder
     const userExtensions = fs
@@ -1479,17 +1517,18 @@ router.get('/discover', function (request, response) {
         .filter(f => !isStagingEntryName(f))
         .filter(f => isDirectory(request.user.directories.extensions, f))
         .filter(f => hasManifest(request.user.directories.extensions, f))
-        .map(f => ({ type: 'local', name: `third-party/${f}` }));
+        .map(f => toExtensionEntry(request.user.directories.extensions, f, 'local', `third-party/${f}`));
 
     // Get all folders in global extensions folder
     // In case of a conflict, the extension will be loaded from the user folder
+    const userExtensionNames = new Set(userExtensions.map(e => e.name));
     const globalExtensions = fs
         .readdirSync(PUBLIC_DIRECTORIES.globalExtensions)
         .filter(f => !isStagingEntryName(f))
         .filter(f => isDirectory(PUBLIC_DIRECTORIES.globalExtensions, f))
         .filter(f => hasManifest(PUBLIC_DIRECTORIES.globalExtensions, f))
-        .map(f => ({ type: 'global', name: `third-party/${f}` }))
-        .filter(f => !userExtensions.some(e => e.name === f.name));
+        .filter(f => !userExtensionNames.has(`third-party/${f}`))
+        .map(f => toExtensionEntry(PUBLIC_DIRECTORIES.globalExtensions, f, 'global', `third-party/${f}`));
 
     // Combine all extensions
     const allExtensions = [...builtInExtensions, ...userExtensions, ...globalExtensions];

@@ -307,11 +307,14 @@ function getNameSelector(name, { prefix = 'third-party' } = {}) {
 
 /**
  * Discovers extensions from the API.
- * @returns {Promise<{name: string, type: string}[]>}
+ * @param {object} [options] Discovery options
+ * @param {boolean} [options.includeManifests=true] Request inline manifest objects in the discovery response
+ * @returns {Promise<{name: string, type: string, manifest?: object | null}[]>}
  */
-async function discoverExtensions() {
+async function discoverExtensions({ includeManifests = true } = {}) {
     try {
-        const response = await fetch('/api/extensions/discover');
+        const query = includeManifests ? '?includeManifests=true' : '';
+        const response = await fetch(`/api/extensions/discover${query}`);
 
         if (response.ok) {
             const extensions = await response.json();
@@ -445,7 +448,7 @@ async function callExtensionHook(name, hookName) {
         return;
     }
 
-    const url = `/scripts/extensions/${name}/${manifest.js}`;
+    const { url } = resolveExtensionJsUrl(name, manifest.js);
     console.debug(`callExtensionHook: Calling hook "${hookName}" (function "${hookFunctionName}") for extension "${name}"`);
 
     try {
@@ -564,13 +567,136 @@ async function getManifests(names) {
 }
 
 /**
+ * Evaluates whether an extension is eligible to be prefetched and activated in the current pass.
+ * @param {string} name Extension identifier
+ * @param {object} manifest Extension manifest
+ * @param {string[]} allExtensionNames All discovered extension identifiers
+ * @param {string} clientVersion Current client version string
+ * @returns {{
+ *   eligible: boolean,
+ *   isAlreadyActive: boolean,
+ *   isDisabled: boolean,
+ *   meetsClientMinimumVersion: boolean,
+ *   meetsExtensionDeps: boolean,
+ *   missingDependencies: string[],
+ *   disabledDependencies: string[],
+ *   hasInvalidDependenciesField: boolean,
+ *   normalizedOrder: number,
+ * }}
+ */
+function evaluateExtensionEligibility(name, manifest, allExtensionNames, clientVersion) {
+    const extensionDependencies = manifest.dependencies;
+    const minClientVersion = manifest.minimum_client_version;
+    const isAlreadyActive = activeExtensions.has(name);
+    const isDisabled = extension_settings.disabledExtensions.includes(name);
+    const normalizedOrder = normalizeExtensionLoadingOrder(manifest);
+
+    // Client version requirement: pass if 'minimum_client_version' is undefined.
+    const meetsClientMinimumVersion = minClientVersion !== undefined
+        ? versionCompare(clientVersion, minClientVersion)
+        : true;
+
+    // Extension dependencies: pass if 'dependencies' is undefined or not an array;
+    // check subset and disabled status when it is an array.
+    let meetsExtensionDeps = true;
+    let missingDependencies = [];
+    let disabledDependencies = [];
+    let hasInvalidDependenciesField = false;
+
+    if (extensionDependencies !== undefined) {
+        if (Array.isArray(extensionDependencies)) {
+            meetsExtensionDeps = isSubsetOf(allExtensionNames, extensionDependencies);
+            missingDependencies = extensionDependencies.filter(dep => !allExtensionNames.includes(dep));
+            if (meetsExtensionDeps) {
+                disabledDependencies = extensionDependencies.filter(dep => extension_settings.disabledExtensions.includes(dep));
+                if (disabledDependencies.length > 0) {
+                    meetsExtensionDeps = false;
+                }
+            }
+        } else {
+            hasInvalidDependenciesField = true;
+        }
+    }
+
+    return {
+        eligible: !isAlreadyActive && meetsExtensionDeps && meetsClientMinimumVersion && !isDisabled,
+        isAlreadyActive,
+        isDisabled,
+        meetsClientMinimumVersion,
+        meetsExtensionDeps,
+        missingDependencies,
+        disabledDependencies,
+        hasInvalidDependenciesField,
+        normalizedOrder,
+    };
+}
+
+/**
+ * Ensures a prefetch `<link>` exists once in `document.head` for the exact href.
+ * @param {'modulepreload' | 'preload'} rel Link relation
+ * @param {string} href Target URL attribute value
+ * @param {string} [asValue=''] Optional `as` attribute for `rel="preload"`
+ * @returns {HTMLLinkElement}
+ */
+function ensureHeadPrefetchLink(rel, href, asValue = '') {
+    const selector = asValue ? `link[rel="${rel}"][as="${asValue}"]` : `link[rel="${rel}"]`;
+    for (const existing of document.head.querySelectorAll(selector)) {
+        if (existing.getAttribute('href') === href) {
+            return /** @type {HTMLLinkElement} */ (existing);
+        }
+    }
+    const link = document.createElement('link');
+    link.rel = rel;
+    if (asValue) {
+        link.as = asValue;
+        link.setAttribute('as', asValue);
+    }
+    link.href = href;
+    document.head.appendChild(link);
+    return link;
+}
+
+/**
+ * Starts parallel network prefetch for all eligible extensions before wave execution begins.
+ * JS uses `<link rel="modulepreload">` (never `import()`), CSS uses `<link rel="preload" as="style">`
+ * (never attaching `<link rel="stylesheet">`), and locale JSON starts `fetch()` into a Map
+ * (never calling `addLocaleData()`).
+ * @param {Array<[string, object]>} eligibleExtensions Eligible `[name, manifest]` entries
+ * @param {string} currentLocale Active locale code
+ * @returns {Map<string, Promise<object | null>>} In-flight locale promises keyed by extension name
+ */
+function prefetchEligibleExtensionAssets(eligibleExtensions, currentLocale) {
+    /** @type {Map<string, Promise<object | null>>} */
+    const localePromises = new Map();
+
+    for (const [name, manifest] of eligibleExtensions) {
+        if (manifest.js) {
+            const { url } = resolveExtensionJsUrl(name, manifest.js);
+            ensureHeadPrefetchLink('modulepreload', url);
+        }
+        if (manifest.css) {
+            const url = resolveExtensionAssetUrl(name, manifest.css);
+            ensureHeadPrefetchLink('preload', url, 'style');
+        }
+        const localePromise = fetchExtensionLocaleData(name, manifest, currentLocale);
+        if (localePromise) {
+            localePromises.set(name, localePromise);
+        }
+    }
+
+    return localePromises;
+}
+
+/**
  * Tries to activate all available extensions that are not already active.
  *
- * Extensions are activated in groups by `loading_order` (ascending):
- * within the same `loading_order`, activation runs in parallel; between
- * different `loading_order` values, the next group only starts after the
- * previous group's activate hooks have all settled. This preserves the
- * upstream contract that an extension with lower `loading_order` finishes
+ * Eligible extensions have their JS, CSS, and locale assets prefetched in parallel
+ * before wave execution starts, while side effects (`addLocaleData()`, attaching
+ * `<link rel="stylesheet">`, JS `import()`, and `activate` hooks) execute strictly
+ * in `loading_order` waves (ascending): within the same `loading_order`, activation
+ * runs in parallel; between different `loading_order` values, the next group only
+ * starts after the previous group's activate hooks have all settled. This preserves
+ * the upstream contract that an extension with lower `loading_order` finishes
  * initializing — including event listener registration — before any
  * higher-`loading_order` extension starts, while still parallelizing
  * extensions that share an order.
@@ -587,52 +713,41 @@ async function activateExtensions() {
     extensionLoadErrors.clear();
     const clientVersion = EXTENSIONS_CLIENT_VERSION.split(':')[1];
     const extensions = Object.entries(manifests).sort((a, b) => sortManifestsByOrder(a[1], b[1]));
-    const extensionNames = extensions.map(x => x[0]);
+    const discoveredExtensionNames = extensions.map(x => x[0]);
+    const currentLocale = getCurrentLocale();
+
+    const eligibleExtensions = extensions.filter(([name, manifest]) =>
+        evaluateExtensionEligibility(name, manifest, discoveredExtensionNames, clientVersion).eligible,
+    );
+    const prefetchedLocales = prefetchEligibleExtensionAssets(eligibleExtensions, currentLocale);
 
     async function activateOne(name, manifest) {
-        const extensionDependencies = manifest.dependencies;
         const minClientVersion = manifest.minimum_client_version;
         const displayName = manifest.display_name || name;
+        const status = evaluateExtensionEligibility(name, manifest, discoveredExtensionNames, clientVersion);
 
-        if (activeExtensions.has(name)) {
+        if (status.isAlreadyActive) {
             return;
         }
-        // Client version requirement: pass if 'minimum_client_version' is undefined or null.
-        let meetsClientMinimumVersion = true;
-        if (minClientVersion !== undefined) {
-            meetsClientMinimumVersion = versionCompare(clientVersion, minClientVersion);
+        if (status.hasInvalidDependenciesField) {
+            console.warn(`Extension ${name}: manifest.json 'dependencies' field is not an array. Loading allowed, but any intended requirements were not verified to exist.`);
         }
 
-        // Extension dependencies: pass if 'dependencies' is undefined or not an array; check subset and disabled status if it's an array
-        let meetsExtensionDeps = true;
-        let missingDependencies = [];
-        let disabledDependencies = [];
-        if (extensionDependencies !== undefined) {
-            if (Array.isArray(extensionDependencies)) {
-                // Check if all dependencies exist
-                meetsExtensionDeps = isSubsetOf(extensionNames, extensionDependencies);
-                missingDependencies = extensionDependencies.filter(dep => !extensionNames.includes(dep));
-                // Check for disabled dependencies
-                if (meetsExtensionDeps) {
-                    disabledDependencies = extensionDependencies.filter(dep => extension_settings.disabledExtensions.includes(dep));
-                    if (disabledDependencies.length > 0) {
-                        // Fail if any dependencies are disabled
-                        meetsExtensionDeps = false;
-                    }
-                }
-            } else {
-                console.warn(`Extension ${name}: manifest.json 'dependencies' field is not an array. Loading allowed, but any intended requirements were not verified to exist.`);
-            }
-        }
+        const {
+            eligible,
+            isDisabled,
+            meetsClientMinimumVersion,
+            meetsExtensionDeps,
+            missingDependencies,
+            disabledDependencies,
+            normalizedOrder,
+        } = status;
 
-        const isDisabled = extension_settings.disabledExtensions.includes(name);
-        const normalizedOrder = normalizeExtensionLoadingOrder(manifest);
-
-        if (meetsExtensionDeps && meetsClientMinimumVersion && !isDisabled) {
+        if (eligible) {
             startupDiagnostics.extensionStart(name, normalizedOrder);
             try {
                 console.debug('Activating extension', name);
-                await addExtensionLocale(name, manifest);
+                await addExtensionLocale(name, manifest, { localePromises: prefetchedLocales, currentLocale });
 
                 const hasJs = Boolean(manifest.js);
                 const hasCss = Boolean(manifest.css);
@@ -790,6 +905,77 @@ function formatExtensionLoadError(err, fallbackUrl = '') {
 }
 
 /**
+ * Returns whether an extension identifier refers to a third-party extension.
+ * @param {string} name Extension identifier
+ * @returns {boolean}
+ */
+function isThirdPartyExtension(name) {
+    return String(name || '').startsWith('third-party/');
+}
+
+/**
+ * Returns the normalized immutable static asset prefix for built-in assets.
+ * @returns {string}
+ */
+function getBuiltInAssetBase() {
+    const raw = globalThis.__LUKER_ASSET_BASE__;
+    if (typeof raw !== 'string') {
+        return '';
+    }
+    return raw.trim().replace(/\/+$/, '');
+}
+
+/**
+ * Builds the canonical unbundled public URL for an extension asset.
+ * @param {string} name Extension identifier
+ * @param {string} relativePath Asset path relative to the extension folder
+ * @returns {string}
+ */
+function getOriginalExtensionAssetUrl(name, relativePath) {
+    return `/scripts/extensions/${name}/${relativePath}`;
+}
+
+/**
+ * Resolves the JS entry URL for an extension.
+ * Built-in extensions use their bundled entry URL from `__LUKER_EXT_BUNDLES__` when available;
+ * third-party extensions always keep their original `/scripts/extensions/third-party/...` URL.
+ * @param {string} name Extension identifier
+ * @param {string} jsFile Entry JS path from the manifest
+ * @returns {{ url: string, originalUrl: string }}
+ */
+function resolveExtensionJsUrl(name, jsFile) {
+    const originalUrl = getOriginalExtensionAssetUrl(name, jsFile);
+    if (isThirdPartyExtension(name)) {
+        return { url: originalUrl, originalUrl };
+    }
+    const bundles = globalThis.__LUKER_EXT_BUNDLES__;
+    const bundled = bundles && typeof bundles === 'object' && Object.hasOwn(bundles, name)
+        ? bundles[name]
+        : undefined;
+    if (typeof bundled === 'string' && bundled.trim().length > 0) {
+        return { url: bundled.trim(), originalUrl };
+    }
+    return { url: originalUrl, originalUrl };
+}
+
+/**
+ * Resolves a non-JS static asset URL (CSS or locale JSON) for an extension.
+ * Built-in extensions prefix with `__LUKER_ASSET_BASE__` when present;
+ * third-party extensions always keep their original `/scripts/extensions/third-party/...` URL.
+ * @param {string} name Extension identifier
+ * @param {string} relativePath Asset path relative to the extension folder
+ * @returns {string}
+ */
+function resolveExtensionAssetUrl(name, relativePath) {
+    const originalUrl = getOriginalExtensionAssetUrl(name, relativePath);
+    if (isThirdPartyExtension(name)) {
+        return originalUrl;
+    }
+    const assetBase = getBuiltInAssetBase();
+    return assetBase ? `${assetBase}${originalUrl}` : originalUrl;
+}
+
+/**
  * Adds a CSS file for an extension.
  * @param {string} name Extension name
  * @param {object} manifest Extension manifest
@@ -800,7 +986,7 @@ function addExtensionStyle(name, manifest) {
         return Promise.resolve();
     }
 
-    const url = `/scripts/extensions/${name}/${manifest.css}`;
+    const url = resolveExtensionAssetUrl(name, manifest.css);
     const id = sanitizeSelector(`${name}-css`);
     return loadExtensionStylesheet({
         doc: document,
@@ -821,24 +1007,23 @@ function addExtensionScript(name, manifest) {
         return Promise.resolve();
     }
 
-    const url = `/scripts/extensions/${name}/${manifest.js}`;
+    const { url, originalUrl } = resolveExtensionJsUrl(name, manifest.js);
     const id = sanitizeSelector(`${name}-js`);
 
-    if (findLoadedExtensionScript({ doc: document, url })) {
+    if (findLoadedExtensionScript({ doc: document, url: originalUrl })) {
         return Promise.resolve();
     }
 
     // Marker element for de-dup + DOM inspection. The real load semantics
-    // (error detail) still go through import() below; marker.src is set so
-    // third-party extensions that self-locate by scanning document.scripts
-    // for their own src (e.g. `for s of scripts: if s.src.includes('foo.js')`)
-    // keep working. Module map is URL-keyed and shared with import(), so the
-    // module still evaluates exactly once.
+    // (error detail) still go through import() below; marker.src is set to the
+    // resolved load URL so third-party extensions that self-locate by scanning
+    // document.scripts for their own src keep working. Module map is URL-keyed
+    // and shared with import(), so the module still evaluates exactly once.
     const marker = document.createElement('script');
     marker.id = id;
     marker.type = 'module';
     marker.src = url;
-    marker.dataset.extensionSrc = url;
+    marker.dataset.extensionSrc = originalUrl;
     document.body.appendChild(marker);
 
     return import(new URL(url, window.location.href).href).then(
@@ -851,39 +1036,59 @@ function addExtensionScript(name, manifest) {
 }
 
 /**
- * Adds a localization data for an extension.
- * @param {string} name Extension name
+ * Starts fetching the localization JSON for an extension without applying it yet.
+ * @param {string} name Extension identifier
  * @param {object} manifest Manifest object
+ * @param {string} currentLocale Active locale code
+ * @returns {Promise<object | null> | null} Null when the manifest has no file for the locale
  */
-function addExtensionLocale(name, manifest) {
-    // No i18n data in the manifest
+function fetchExtensionLocaleData(name, manifest, currentLocale) {
     if (!manifest.i18n || typeof manifest.i18n !== 'object') {
-        return Promise.resolve();
+        return null;
     }
 
-    const currentLocale = getCurrentLocale();
     const localeFile = manifest.i18n[currentLocale];
-
-    // Manifest doesn't provide a locale file for the current locale
     if (!localeFile) {
-        return Promise.resolve();
+        return null;
     }
 
-    return fetch(`/scripts/extensions/${name}/${localeFile}`)
+    return fetch(resolveExtensionAssetUrl(name, localeFile))
         .then(async response => {
             if (!response.ok) {
                 throw new Error(`HTTP ${response.status}: ${response.statusText}`);
             }
 
             const data = await response.json();
-
-            if (data && typeof data === 'object') {
-                addLocaleData(currentLocale, data);
-            }
+            return data && typeof data === 'object' ? data : null;
         })
         .catch(err => {
             console.log('Could not load extension locale data for ' + name, err);
+            return null;
         });
+}
+
+/**
+ * Adds localization data for an extension, reusing a prefetched Promise when provided.
+ * @param {string} name Extension name
+ * @param {object} manifest Manifest object
+ * @param {object} [options] Optional prefetch context
+ * @param {Map<string, Promise<object | null>>} [options.localePromises] Pre-wave locale fetch map
+ * @param {string} [options.currentLocale] Active locale captured before wave execution
+ */
+function addExtensionLocale(name, manifest, { localePromises = null, currentLocale = getCurrentLocale() } = {}) {
+    const localePromise = localePromises?.has(name)
+        ? localePromises.get(name)
+        : fetchExtensionLocaleData(name, manifest, currentLocale);
+
+    if (!localePromise) {
+        return Promise.resolve();
+    }
+
+    return localePromise.then(data => {
+        if (data && typeof data === 'object') {
+            addLocaleData(currentLocale, data);
+        }
+    });
 }
 
 /**
@@ -1848,10 +2053,26 @@ export async function bootstrapExtensions(options = null) {
 
         // Activate offline extensions
         await eventSource.emit(event_types.EXTENSIONS_FIRST_LOAD);
-        const extensions = await discoverExtensions();
+        const extensions = await discoverExtensions({ includeManifests: true });
         extensionNames = extensions.map(x => x.name);
         extensionTypes = Object.fromEntries(extensions.map(x => [x.name, x.type]));
-        manifests = await getManifests(extensionNames);
+
+        // Hydrate manifests returned inline by discover; only fetch individually when omitted
+        // by a server that did not include the field. An explicit `manifest: null` means the
+        // server already inspected manifest.json and rejected it as unreadable or invalid.
+        const inlineManifests = {};
+        const namesMissingInlineManifest = [];
+        for (const ext of extensions) {
+            if (!Object.hasOwn(ext, 'manifest') || ext.manifest === undefined) {
+                namesMissingInlineManifest.push(ext.name);
+            } else if (ext.manifest && typeof ext.manifest === 'object' && !Array.isArray(ext.manifest)) {
+                inlineManifests[ext.name] = ext.manifest;
+            }
+        }
+        const fetchedManifests = namesMissingInlineManifest.length > 0
+            ? await getManifests(namesMissingInlineManifest)
+            : {};
+        manifests = { ...inlineManifests, ...fetchedManifests };
 
         // An extension without a loadable manifest cannot be used: drop it so state queries
         // and the extensions list do not report a ghost entry (e.g. leftover folder on disk)
