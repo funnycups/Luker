@@ -455,6 +455,14 @@ class PromptManager {
         this._groupEditSelection = null;
         this._groupEditCollapsed = new Set();
 
+        // Drag-hold state (guards the mousedown/touchstart -> sortable start dwell window)
+        this._isDragging = false;
+        this._isDragPending = false;
+        this._dragHandleAbort = null;
+        this._dragHoldAbort = null;
+        this._pendingRenderAfterDrag = false;
+        this._pendingRenderAfterDragTryGenerate = false;
+
         // Batched toggle undo state
         this.toggleUndoBatch = null;
         this.toggleUndoTimer = null;
@@ -1521,7 +1529,7 @@ class PromptManager {
         }
         const requestId = ++this.renderRequestId;
 
-        waitUntilCondition(() => !is_send_press && !is_group_generating && !this._isDragging, 1024 * 1024, 100).catch(() => {
+        waitUntilCondition(() => !is_send_press && !is_group_generating && !this.#isDragActive(), 1024 * 1024, 100).catch(() => {
             console.log('Timeout while waiting for send press to be false');
             throw new Error('prompt-manager-render-skip');
         }).then(async () => {
@@ -1532,7 +1540,7 @@ class PromptManager {
             const renderProfileId = `prompt-manager-render-${requestId}`;
             this.profileStart(renderProfileId);
             const scrollPosition = this.#getScrollPosition();
-            const rendered = await this.renderPromptManager(requestId);
+            const rendered = await this.renderPromptManager(requestId, afterTryGenerate);
             if (!rendered || requestId !== this.renderRequestId) {
                 this.profileEnd(renderProfileId);
                 return;
@@ -3693,9 +3701,10 @@ class PromptManager {
      * Preloads all templates before clearing the DOM so concurrent observers
      * never witness an empty prompt list or missing group-edit UI mid-render.
      * @param {number|null} [requestId]
+     * @param {boolean} [afterTryGenerate]
      * @returns {Promise<boolean>}
      */
-    async renderPromptManager(requestId = null) {
+    async renderPromptManager(requestId = null, afterTryGenerate = false) {
         const { prefix } = this.configuration;
         let selectedPromptIndex = 0;
         const existingAppendSelect = document.getElementById(`${prefix}prompt_manager_footer_append_prompt`);
@@ -3736,6 +3745,12 @@ class PromptManager {
             : null;
 
         if (requestId !== null && requestId !== this.renderRequestId) {
+            return false;
+        }
+
+        if (this.#isDragActive()) {
+            this._pendingRenderAfterDrag = true;
+            this._pendingRenderAfterDragTryGenerate = Boolean(this._pendingRenderAfterDragTryGenerate || afterTryGenerate);
             return false;
         }
 
@@ -5032,6 +5047,26 @@ class PromptManager {
      * @property {string} identifier
      * @returns {void}
      */
+    #isDragActive() {
+        return Boolean(this._isDragging || this._isDragPending);
+    }
+
+    #clearDragHold() {
+        if (this._dragHoldAbort) {
+            this._dragHoldAbort.abort();
+            this._dragHoldAbort = null;
+        }
+        this._isDragPending = false;
+    }
+
+    #flushPendingRenderAfterDrag() {
+        if (this.#isDragActive() || !this._pendingRenderAfterDrag) return;
+        const afterTryGenerate = Boolean(this._pendingRenderAfterDragTryGenerate);
+        this._pendingRenderAfterDrag = false;
+        this._pendingRenderAfterDragTryGenerate = false;
+        this.render(afterTryGenerate);
+    }
+
     _teardownDeferredDraggable() {
         if (this._draggableVisibilityObserver) {
             this._draggableVisibilityObserver.disconnect();
@@ -5041,6 +5076,11 @@ class PromptManager {
             this._deferredDraggableAbort.abort();
             this._deferredDraggableAbort = null;
         }
+        if (this._dragHandleAbort) {
+            this._dragHandleAbort.abort();
+            this._dragHandleAbort = null;
+        }
+        this.#clearDragHold();
         this._draggableDeferred = false;
         this._isDragging = false;
     }
@@ -5181,6 +5221,7 @@ class PromptManager {
             },
             stop: () => {
                 this._isDragging = false;
+                this.#clearDragHold();
                 const $list = $(listSelector);
                 $list.find('li.prompt-manager-group.is-drop-target').removeClass('is-drop-target');
 
@@ -5208,17 +5249,23 @@ class PromptManager {
                     this.saveServiceSettings();
                 }
 
-                // Re-render so DOM attributes (data-pm-group-id, the
-                // prompt-manager-group-child class + indent) and any
-                // collapse-state changes reflect the new membership.
-                if (shouldRerender || (dragAutoExpandedGroupIds && dragAutoExpandedGroupIds.size > 0)) {
-                    this.renderPromptManagerListItems();
-                }
-
+                const hadAutoExpandedGroups = Boolean(dragAutoExpandedGroupIds && dragAutoExpandedGroupIds.size > 0);
                 dragAutoExpandedGroupIds = null;
                 dragStartedInSearchMode = false;
                 this._lastDragDropGroupId = null;
                 this._dragDidMutate = false;
+
+                if (this._pendingRenderAfterDrag) {
+                    this.#flushPendingRenderAfterDrag();
+                    return;
+                }
+
+                // Re-render so DOM attributes (data-pm-group-id, the
+                // prompt-manager-group-child class + indent) and any
+                // collapse-state changes reflect the new membership.
+                if (shouldRerender || hadAutoExpandedGroups) {
+                    this.renderPromptManagerListItems();
+                }
             },
             update: (event, ui) => {
                 const listNode = document.getElementById(`${this.configuration.prefix}prompt_manager_list`);
@@ -5296,6 +5343,40 @@ class PromptManager {
                 this._dragDidMutate = true;
             },
         });
+
+        // Guard the dwell window between handle press and Sortable `start`
+        // (50ms desktop / 750ms mobile) so background renders cannot destroy
+        // the Sortable instance while the user is holding a drag handle.
+        const handleAbort = new AbortController();
+        this._dragHandleAbort = handleAbort;
+        const onHandlePress = (event) => {
+            if (event.type === 'mousedown' && event.button !== 0) return;
+            if (!(event.target instanceof Element) || !event.target.closest('.prompt-manager-marker-handle')) return;
+            this.#clearDragHold();
+            this._isDragPending = true;
+            const releaseController = new AbortController();
+            this._dragHoldAbort = releaseController;
+            const release = () => {
+                this.#clearDragHold();
+                if (!this._isDragging) {
+                    this.#flushPendingRenderAfterDrag();
+                }
+            };
+            for (const releaseEvent of ['mouseup', 'touchend', 'touchcancel', 'blur']) {
+                window.addEventListener(releaseEvent, release, {
+                    capture: true,
+                    once: true,
+                    signal: releaseController.signal,
+                });
+            }
+        };
+        for (const pressEvent of ['mousedown', 'touchstart']) {
+            listNode.addEventListener(pressEvent, onHandlePress, {
+                capture: true,
+                passive: true,
+                signal: handleAbort.signal,
+            });
+        }
 
         // Suppress native long-press context menu on drag handles.
         $(listSelector)

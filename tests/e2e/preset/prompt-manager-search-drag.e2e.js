@@ -39,15 +39,10 @@ async function dragRowOntoTarget(page, sourceId, targetId, position = 'top') {
     await page.waitForTimeout(30);
 
     const sourceBox = await sourceHandle.boundingBox();
-    const targetBox = await targetRow.boundingBox();
-    if (!sourceBox || !targetBox) throw new Error('missing bounding box for search drag');
+    if (!sourceBox) throw new Error('missing source bounding box for search drag');
 
     const startX = sourceBox.x + sourceBox.width / 2;
     const startY = sourceBox.y + sourceBox.height / 2;
-    const endX = targetBox.x + targetBox.width / 2;
-    const endY = position === 'top'
-        ? targetBox.y + 4
-        : targetBox.y + targetBox.height - 4;
 
     await page.mouse.move(startX, startY);
     await page.mouse.down();
@@ -56,6 +51,16 @@ async function dragRowOntoTarget(page, sourceId, targetId, position = 'top') {
     await page.waitForTimeout(20);
     await page.mouse.move(startX + 8, startY + 4);
     await page.waitForTimeout(20);
+
+    // Measure the target row after lifting the dragged row: replacing the row
+    // with the compact placeholder can shift the drawer's bottom scroll clamp.
+    const targetBox = await targetRow.boundingBox();
+    if (!targetBox) throw new Error('missing target bounding box for search drag');
+
+    const endX = targetBox.x + targetBox.width / 2;
+    const endY = position === 'top'
+        ? targetBox.y + targetBox.height * 0.25
+        : targetBox.y + targetBox.height * 0.75;
 
     const steps = 25;
     for (let i = 1; i <= steps; i += 1) {
