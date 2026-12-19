@@ -7,7 +7,7 @@ import { S3Client, CreateBucketCommand } from '@aws-sdk/client-s3';
 import { startRustfsContainer } from './s3-container.js';
 import { settleCleanup } from './container-lifecycle.js';
 import { startS3Proxy } from './s3-proxy.js';
-import { startServer } from '../../harness/server.js';
+import { resolveWarmupBundlesDir, startServer } from '../../harness/server.js';
 import { backendCard, openLanSyncPanel, setSyncSchedule, userRootOf } from './sync.js';
 import { createWorldBook, selectWorldBook } from './ui-worldinfo.js';
 
@@ -140,8 +140,7 @@ export function s3Fixture(test) {
             if (!scope) throw new Error('S3 fixture device requires a managed test scope');
             const server = await startServer({ scope, batchKey: 'sync', scenarioId: `s3-${name}-${randomBytes(4).toString('hex')}`, extraEnv: { TZ: 'UTC', ...extraEnv }, extraConfig, onboarding });
             if (jitless || process.env.LUKER_TASK12_ACTUAL_JITLESS === '1' || process.env.LUKER_TASK13_ACTUAL_JITLESS === '1' || process.env.LUKER_TASK14_ACTUAL_JITLESS === '1') {
-                const cache = path.join(server.dataRoot, '_webpack');
-                const bundles = fs.readdirSync(cache).map(dir => path.join(cache, dir, 'output')).find(dir => fs.existsSync(path.join(dir, 'lib.core.bundle.js')));
+                const bundles = resolveWarmupBundlesDir(server.dataRoot);
                 expect(bundles).toBeTruthy();
                 await server.restart({ jitless: true, extraEnv: { LUKER_FORCE_JITLESS: '1', LUKER_PREBUILT_BUNDLES_DIR: bundles } });
                 expect(server.execArgv).toContain('--jitless');

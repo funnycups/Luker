@@ -16,6 +16,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveGitBuildMeta, writeBuildMetaFile } from '../../scripts/build-meta.mjs';
+import {
+    ASSET_MANIFEST_FILENAME,
+    LEGACY_VENDOR_FILES,
+    resolveLatestBundleOutputDir,
+} from '../../src/frontend-bundles/prebuilt.js';
 
 const SCRIPT_DIR = fileURLToPath(new URL('.', import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, '..', '..');
@@ -58,8 +63,6 @@ function isShippableDocMarkdown(relativePath) {
     const segments = normalized.split('/').slice(1);
     return !segments.some(seg => EXCLUDED_DOC_DIRS.has(seg) || seg.startsWith('.'));
 }
-
-const BUNDLE_FILES = ['lib.core.bundle.js', 'lib.optional.bundle.js', 'codemirror.bundle.js'];
 
 // Runtime state, other platforms' sources, and debug artifacts stay out of
 // the top level of each copied entry. A directory with one of these names
@@ -157,23 +160,27 @@ export function copyBackendTree({ repoRoot = REPO_ROOT, staging = STAGING_BACKEN
     writeBuildMetaFile(staging, resolveGitBuildMeta(repoRoot, env));
 }
 
-function findBundleOutput() {
-    const webpackRoot = path.join(REPO_ROOT, 'dist', '_webpack');
-    const candidates = fs.existsSync(webpackRoot)
-        ? fs.readdirSync(webpackRoot).map(name => path.join(webpackRoot, name, 'output'))
-        : [];
-    const complete = candidates.find(dir => BUNDLE_FILES.every(file => fs.existsSync(path.join(dir, file))));
-    if (!complete) {
-        throw new Error(`no complete frontend bundle output under ${webpackRoot}; expected ${BUNDLE_FILES.join(', ')}`);
+function findBundleOutput(repoRoot = REPO_ROOT) {
+    const webpackRoot = path.join(repoRoot, 'dist', '_webpack');
+    const { dir, errors } = resolveLatestBundleOutputDir(webpackRoot);
+    if (dir) {
+        return dir;
     }
-    return complete;
+    throw new Error(
+        `no complete frontend bundle output under ${webpackRoot}; expected ${ASSET_MANIFEST_FILENAME}, ${LEGACY_VENDOR_FILES.join(', ')}, and all manifest files` +
+        (errors.length > 0 ? `: ${errors.join(' | ')}` : ''),
+    );
 }
 
-function stageBundles() {
-    const output = findBundleOutput();
-    fs.mkdirSync(BUNDLE_DIR, { recursive: true });
-    for (const file of BUNDLE_FILES) {
-        fs.copyFileSync(path.join(output, file), path.join(BUNDLE_DIR, file));
+export function stageBundles({ repoRoot = REPO_ROOT, bundleDir = BUNDLE_DIR } = {}) {
+    const output = findBundleOutput(repoRoot);
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+    fs.mkdirSync(bundleDir, { recursive: true });
+    for (const entry of fs.readdirSync(output, { withFileTypes: true })) {
+        const sourcePath = path.join(output, entry.name);
+        if (fs.statSync(sourcePath).isFile()) {
+            fs.copyFileSync(sourcePath, path.join(bundleDir, entry.name));
+        }
     }
 }
 

@@ -6,6 +6,12 @@ const RUNTIME_TREE_VERSION_FILE = '.runtime-tree-version';
 const PACKAGED_RUNTIME_TREE_VERSION_FILE = 'runtime-tree-version.txt';
 const RUNTIME_TREE_MARKER_FILE = '.bundle-tree-version';
 const SERVER_PLUGINS_ALIAS = '_server-plugins';
+const REQUIRED_PREBUILT_BUNDLES = [
+    'asset-manifest.json',
+    'lib.core.bundle.js',
+    'lib.optional.bundle.js',
+    'codemirror.bundle.js',
+];
 
 function isSymbolicLink(targetPath) {
     try {
@@ -199,7 +205,17 @@ export function prepareHarmonyRuntime({
     }
 
     const prebuiltCandidate = path.join(resolvedRuntime, '_prebuilt-bundles');
-    const prebuiltBundlesDir = fs.existsSync(prebuiltCandidate) ? prebuiltCandidate : null;
+    const prebuiltExists = fs.existsSync(prebuiltCandidate);
+    const missingPrebuilt = prebuiltExists
+        ? REQUIRED_PREBUILT_BUNDLES.filter((name) => {
+            const filePath = path.join(prebuiltCandidate, name);
+            return !fs.existsSync(filePath) || !fs.statSync(filePath).isFile();
+        })
+        : REQUIRED_PREBUILT_BUNDLES;
+    if (prebuiltExists && missingPrebuilt.length > 0) {
+        log('WARN', `ignoring incomplete _prebuilt-bundles directory; missing: ${missingPrebuilt.join(', ')}`);
+    }
+    const prebuiltBundlesDir = missingPrebuilt.length === 0 ? prebuiltCandidate : null;
 
     const cliArgs = [
         '--port', String(port),

@@ -28,10 +28,11 @@ final class LukerRuntimeManager {
     private static let serverPluginsAliasName = "_server-plugins"
     private static let bundleProjectDirName = "nodejs-project"
     private static let prebuiltBundlesDirName = "_prebuilt-bundles"
-    /// Must match PREBUILT_BUNDLE_FILES in src/middleware/webpack-serve.js. If any
-    /// file is missing, the server-side resolver rejects the whole dir and falls
-    /// back to compiling Webpack in-process.
+    /// Must match ASSET_MANIFEST_FILENAME and LEGACY_VENDOR_FILES in
+    /// src/frontend-bundles/prebuilt.js. If any required file is missing, the
+    /// server-side resolver rejects the directory and recompiles in-process.
     private static let requiredPrebuiltBundles: Set<String> = [
+        "asset-manifest.json",
         "lib.core.bundle.js",
         "lib.optional.bundle.js",
         "codemirror.bundle.js",

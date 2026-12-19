@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import isDocker from 'is-docker';
 import { applyYamlChanges, materializeSeed, parseYamlConfigDocument } from './seed.js';
 import { SETTINGS_ONBOARDING_IDS } from '../../public/scripts/lib/settings-onboarding-state.js';
+import { resolveLatestBundleOutputDir } from '../../src/frontend-bundles/prebuilt.js';
 
 const repository = path.resolve(fileURLToPath(new URL('../../', import.meta.url)));
 const mapping = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -200,8 +201,5 @@ export async function startServer(options = {}) {
 
 export function resolveWarmupBundlesDir(dataRoot) {
     const cache = isDocker() ? path.join(repository, 'dist', '_webpack') : path.join(dataRoot, '_webpack');
-    if (!fs.existsSync(cache)) return null;
-    return fs.readdirSync(cache)
-        .map(name => path.join(cache, name, 'output'))
-        .find(directory => fs.existsSync(path.join(directory, 'lib.core.bundle.js'))) || null;
+    return resolveLatestBundleOutputDir(cache).dir;
 }

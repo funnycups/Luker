@@ -42,10 +42,36 @@ function createMinimalStageRepo(repoRoot, { version = '2.9.0' } = {}) {
     fs.writeFileSync(path.join(repoRoot, 'docs', 'zh-CN', 'changelog.md'), '# Changelog\n');
     fs.writeFileSync(path.join(repoRoot, 'docs', 'zh-TW', 'changelog.md'), '# Changelog\n');
 
-    fs.mkdirSync(path.join(repoRoot, 'dist'), { recursive: true });
-    for (const bundle of ['lib.core.bundle.js', 'lib.optional.bundle.js', 'codemirror.bundle.js']) {
-        fs.writeFileSync(path.join(repoRoot, 'dist', bundle), `// ${bundle}\n`);
+    const distDir = path.join(repoRoot, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    const legacyFiles = ['lib.core.bundle.js', 'lib.optional.bundle.js', 'codemirror.bundle.js'];
+    const hashedFiles = {
+        libCore: 'lib.core.111111111111.js',
+        libOptional: 'lib.optional.222222222222.js',
+        codemirror: 'codemirror.333333333333.js',
+        appInit: 'app.init.444444444444.js',
+        appCore: 'app.core.555555555555.js',
+        faviconTheme: 'favicon-theme.666666666666.js',
+    };
+    const fileNames = Object.values(hashedFiles).sort();
+    for (const fileName of [...legacyFiles, ...fileNames]) {
+        fs.writeFileSync(path.join(distDir, fileName), `// ${fileName}\n`);
     }
+    fs.writeFileSync(path.join(distDir, 'asset-manifest.json'), JSON.stringify({
+        schemaVersion: 1,
+        staticTreeHash: '0123456789ab',
+        bundles: {
+            libCore: `/_assets/${hashedFiles.libCore}`,
+            libOptional: `/_assets/${hashedFiles.libOptional}`,
+            codemirror: `/_assets/${hashedFiles.codemirror}`,
+            appInit: `/_assets/${hashedFiles.appInit}`,
+            appCore: `/_assets/${hashedFiles.appCore}`,
+            faviconTheme: `/_assets/${hashedFiles.faviconTheme}`,
+            extensions: {},
+        },
+        facades: {},
+        files: fileNames,
+    }, null, 2));
 
     fs.mkdirSync(path.join(repoRoot, 'node_modules'), { recursive: true });
 }

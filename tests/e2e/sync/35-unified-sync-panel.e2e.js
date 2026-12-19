@@ -1,5 +1,5 @@
 import { test, expect } from '../../harness/playwright.js';
-import { startServer } from '../../harness/server.js';
+import { resolveWarmupBundlesDir, startServer } from '../../harness/server.js';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,10 +43,9 @@ async function device(browser, name, extraEnv = {}) {
     const server = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: `unified-${name}-${randomBytes(4).toString('hex')}`, extraEnv });
     servers.push(server);
     if (process.env.LUKER_TASK11_ACTUAL_JITLESS === '1') {
-        // Packaged deployments supply these genuine webpack outputs. Build
+        // Packaged deployments supply these genuine frontend bundle outputs. Build
         // on normal Node, then serve the same bytes in the jitless process.
-        const cache = path.join(server.dataRoot, '_webpack');
-        const bundles = fs.readdirSync(cache).map(dir => path.join(cache, dir, 'output')).find(dir => fs.existsSync(path.join(dir, 'lib.core.bundle.js')));
+        const bundles = resolveWarmupBundlesDir(server.dataRoot);
         expect(bundles).toBeTruthy();
         await server.restart({ jitless: true, extraEnv: { LUKER_FORCE_JITLESS: '1', LUKER_PREBUILT_BUNDLES_DIR: bundles } });
     }

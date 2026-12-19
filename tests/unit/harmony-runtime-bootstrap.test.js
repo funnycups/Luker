@@ -49,7 +49,10 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
         writeFile(path.join(sourceRoot, 'whitelist.txt'), '127.0.0.1\n');
         writeFile(path.join(sourceRoot, 'plugins', 'builtin-plugin.js'), 'module.exports = 1;\n');
         writeFile(path.join(sourceRoot, 'runtime-tree-version.txt'), 'sha256-123456\n');
+        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'asset-manifest.json'), '{}\n');
         writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'lib.core.bundle.js'), '// core\n');
+        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'lib.optional.bundle.js'), '// optional\n');
+        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'codemirror.bundle.js'), '// codemirror\n');
 
         const result = prepareHarmonyRuntime({
             sourceRoot,
@@ -70,6 +73,9 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
             'module.exports = 1;\n',
         );
         expect(fs.readFileSync(path.join(runtimeRoot, 'whitelist.txt'), 'utf8')).toBe('127.0.0.1\n');
+        expect(
+            fs.readFileSync(path.join(runtimeRoot, '_prebuilt-bundles', 'asset-manifest.json'), 'utf8'),
+        ).toBe('{}\n');
         expect(
             fs.readFileSync(path.join(runtimeRoot, '_prebuilt-bundles', 'lib.core.bundle.js'), 'utf8'),
         ).toBe('// core\n');
@@ -228,6 +234,32 @@ describe('HarmonyOS copy-based runtime bootstrap', () => {
             'module.exports = 4;\n',
         );
         expect(fs.readFileSync(path.join(sourceRoot, 'server.js'), 'utf8')).toBe('// source server\n');
+    });
+
+    test('rejects an incomplete _prebuilt-bundles directory missing manifest or legacy wrappers', () => {
+        const root = makeTempDir('luker-harmony-incomplete-');
+        tempDirs.push(root);
+
+        const sourceRoot = path.join(root, 'resfile', 'luker');
+        const dataRoot = path.join(root, 'el2', 'luker-data');
+        const runtimeRoot = path.join(root, 'el2', 'luker-runtime');
+        const logs = [];
+
+        writeFile(path.join(sourceRoot, 'server.js'), 'export default {};\n');
+        writeFile(path.join(sourceRoot, 'runtime-tree-version.txt'), 'sha256-incomplete\n');
+        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'lib.core.bundle.js'), '// core\n');
+        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'lib.optional.bundle.js'), '// optional\n');
+        writeFile(path.join(sourceRoot, '_prebuilt-bundles', 'codemirror.bundle.js'), '// codemirror\n');
+
+        const result = prepareHarmonyRuntime({
+            sourceRoot,
+            runtimeRoot,
+            dataRoot,
+            log: (level, message) => logs.push({ level, message }),
+        });
+
+        expect(result.prebuiltBundlesDir).toBeNull();
+        expect(logs.some(entry => entry.level === 'WARN' && entry.message.includes('asset-manifest.json'))).toBe(true);
     });
 
     test('node_ctl.c keeps preserve-symlinks flags and Index.ets keeps retry and export on startup failure', () => {

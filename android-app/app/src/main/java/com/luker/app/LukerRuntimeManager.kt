@@ -37,10 +37,11 @@ object LukerRuntimeManager {
     private const val NODE_PROJECT_ASSET_PATH = "luker"
     private const val PREBUILT_BUNDLES_ASSET_PATH = "_prebuilt-bundles"
     private const val PREBUILT_BUNDLES_RUNTIME_DIR_NAME = "_prebuilt-bundles"
-    // Must match PREBUILT_BUNDLE_FILES in src/middleware/webpack-serve.js. If any
-    // file is missing, the server-side resolver rejects the whole dir and falls
-    // back to compiling Webpack in-process — a 30 s+ regression on Android.
+    // Must match ASSET_MANIFEST_FILENAME and LEGACY_VENDOR_FILES in
+    // src/frontend-bundles/prebuilt.js. If any required file is missing, the
+    // server-side resolver rejects the directory and recompiles in-process.
     private val REQUIRED_PREBUILT_BUNDLES = setOf(
+        "asset-manifest.json",
         "lib.core.bundle.js",
         "lib.optional.bundle.js",
         "codemirror.bundle.js",
@@ -618,15 +619,15 @@ object LukerRuntimeManager {
     }
 
     /**
-     * Releases the prebuilt frontend Webpack bundles that the APK packager
+     * Releases the prebuilt frontend bundles that the APK packager
      * generated under `assets/_prebuilt-bundles/` into the runtime root. The
-     * server resolves them via the `LUKER_PREBUILT_BUNDLES_DIR` env var so the
-     * in-process Webpack compile is skipped entirely on Android.
+     * server resolves them via `LUKER_PREBUILT_BUNDLES_DIR` so in-process
+     * bundling is skipped on Android.
      */
     private fun copyPrebuiltBundlesIfPresent(assetManager: AssetManager, runtimeRoot: File) {
         val entries = runCatching { assetManager.list(PREBUILT_BUNDLES_ASSET_PATH) }.getOrNull()
         if (entries.isNullOrEmpty()) {
-            Log.i(TAG, "No prebuilt frontend bundles bundled; server will fall back to in-process Webpack compile.")
+            Log.i(TAG, "No prebuilt frontend bundles bundled; server will compile frontend bundles in-process.")
             return
         }
         val missing = REQUIRED_PREBUILT_BUNDLES - entries.toSet()
@@ -634,7 +635,7 @@ object LukerRuntimeManager {
             Log.e(
                 TAG,
                 "Prebuilt bundle ship is incomplete (missing: ${missing.joinToString()}). " +
-                    "Server will fall back to in-process Webpack compile.",
+                    "Server will compile frontend bundles in-process.",
             )
             return
         }
@@ -643,12 +644,12 @@ object LukerRuntimeManager {
         for (entry in entries) {
             val assetPath = "$PREBUILT_BUNDLES_ASSET_PATH/$entry"
             try {
-                copyAssetFile(assetManager, assetPath, File(target, entry))
+                copyAssetDirectory(assetManager, assetPath, File(target, entry))
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to release prebuilt bundle $entry", t)
             }
         }
-        Log.i(TAG, "Released ${entries.size} prebuilt frontend bundle(s) to ${target.absolutePath}")
+        Log.i(TAG, "Released ${entries.size} prebuilt frontend bundle entry(ies) to ${target.absolutePath}")
     }
 
     fun isServerReady(): Boolean {

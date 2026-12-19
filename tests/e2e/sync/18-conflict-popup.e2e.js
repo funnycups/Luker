@@ -10,7 +10,7 @@
 // does. Device labels are configured through Device settings before pairing.
 
 import { test, expect } from '../../harness/playwright.js';
-import { startServer } from '../../harness/server.js';
+import { resolveWarmupBundlesDir, startServer } from '../../harness/server.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,8 +46,7 @@ async function start(testInfo, envB = {}) {
     B = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: `popup-${testInfo.testId}-B`, extraEnv: envB });
     if (process.env.LUKER_TASK11_ACTUAL_JITLESS === '1') {
         for (const server of [A, B]) {
-            const cache = path.join(server.dataRoot, '_webpack');
-            const bundles = fs.readdirSync(cache).map(dir => path.join(cache, dir, 'output')).find(dir => fs.existsSync(path.join(dir, 'lib.core.bundle.js')));
+            const bundles = resolveWarmupBundlesDir(server.dataRoot);
             expect(bundles).toBeTruthy();
             await server.restart({ jitless: true, extraEnv: { LUKER_FORCE_JITLESS: '1', LUKER_PREBUILT_BUNDLES_DIR: bundles } });
         }

@@ -49,9 +49,8 @@ fun parseAppVersionCode(versionName: String): Int {
 val appVersionName = parseAppVersionName(packageJsonFile)
 val appVersionCode = parseAppVersionCode(appVersionName)
 
-// Pre-compile the three frontend Webpack bundles at build time so the
-// APK ships them as static assets. Skips the (very slow) in-process
-// Webpack compile that would otherwise run on the phone on first launch.
+// Pre-compile frontend bundles at build time so the APK ships them as static
+// assets and skips in-process compilation on first launch.
 val prebuildFrontendBundles by tasks.registering(Exec::class) {
     workingDir = projectRootDir
     commandLine("node", "docker/build-lib.js")
@@ -59,9 +58,11 @@ val prebuildFrontendBundles by tasks.registering(Exec::class) {
     inputs.file(File(projectRootDir, "webpack.config.js"))
     inputs.file(File(projectRootDir, "docker/build-lib.js"))
     inputs.file(File(projectRootDir, "src/middleware/webpack-serve.js"))
-    inputs.file(File(projectRootDir, "public/lib-bundle-core.js"))
-    inputs.file(File(projectRootDir, "public/lib-bundle-optional.js"))
-    inputs.file(File(projectRootDir, "public/lib-bundle-codemirror.js"))
+    inputs.dir(File(projectRootDir, "src/frontend-bundles"))
+    inputs.files(fileTree(File(projectRootDir, "public")) {
+        exclude("scripts/extensions/third-party/**")
+        exclude("css/user.css")
+    })
     inputs.file(File(projectRootDir, "package.json"))
     inputs.file(File(projectRootDir, "package-lock.json"))
     outputs.dir(outputDir)
@@ -108,6 +109,11 @@ val prepareNodeProject by tasks.registering(Exec::class) {
     inputs.file(File(projectRootDir, "plugins.js"))
     inputs.file(bootstrapFile)
     inputs.dir(File(projectRootDir, "src"))
+    inputs.dir(File(projectRootDir, "src/frontend-bundles"))
+    inputs.files(fileTree(File(projectRootDir, "public")) {
+        exclude("scripts/extensions/third-party/**")
+        exclude("css/user.css")
+    })
     inputs.dir(File(projectRootDir, "dist/_webpack"))
     outputs.file(tarFile)
     outputs.file(tarSizeFile)

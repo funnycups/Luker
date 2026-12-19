@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { copyBackendTree } from '../../desktop-app/scripts/prepare-backend.mjs';
+import { copyBackendTree, stageBundles } from '../../desktop-app/scripts/prepare-backend.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DESKTOP_PACKAGE = path.join(REPO_ROOT, 'desktop-app', 'package.json');
@@ -184,4 +184,96 @@ test('staging fails instead of shipping everything when it cannot list public', 
 
     expect(() => copyBackendTree({ repoRoot: repo, staging })).toThrow(/public\//);
     fs.rmSync(root, { recursive: true, force: true });
+});
+
+function writeValidBundleOutput(bundleDir, extraFiles = {}) {
+    fs.mkdirSync(bundleDir, { recursive: true });
+    const legacyFiles = ['lib.core.bundle.js', 'lib.optional.bundle.js', 'codemirror.bundle.js'];
+    const hashedFiles = {
+        libCore: 'lib.core.111111111111.js',
+        libOptional: 'lib.optional.222222222222.js',
+        codemirror: 'codemirror.333333333333.js',
+        appInit: 'app.init.444444444444.js',
+        appCore: 'app.core.555555555555.js',
+        faviconTheme: 'favicon-theme.666666666666.js',
+        extDemo: 'ext.demo.777777777777.js',
+        ...extraFiles,
+    };
+    const fileNames = [...new Set(Object.values(hashedFiles))].sort();
+    const manifest = {
+        schemaVersion: 1,
+        staticTreeHash: '0123456789ab',
+        bundles: {
+            libCore: `/_assets/${hashedFiles.libCore}`,
+            libOptional: `/_assets/${hashedFiles.libOptional}`,
+            codemirror: `/_assets/${hashedFiles.codemirror}`,
+            appInit: `/_assets/${hashedFiles.appInit}`,
+            appCore: `/_assets/${hashedFiles.appCore}`,
+            faviconTheme: `/_assets/${hashedFiles.faviconTheme}`,
+            extensions: {
+                demo: `/_assets/${hashedFiles.extDemo}`,
+            },
+        },
+        facades: {},
+        files: fileNames,
+    };
+    for (const fileName of [...legacyFiles, ...fileNames]) {
+        fs.writeFileSync(path.join(bundleDir, fileName), `// ${fileName}\n`);
+    }
+    fs.writeFileSync(path.join(bundleDir, 'asset-manifest.json'), JSON.stringify(manifest, null, 2));
+    return { manifest, fileNames, legacyFiles };
+}
+
+test('stageBundles requires asset-manifest.json and all manifest files and copies the full output directory', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-desktop-bundles-'));
+    const repoRoot = path.join(root, 'repo');
+    const bundleDir = path.join(root, 'staging', '_prebuilt-bundles');
+    const webpackOutput = path.join(repoRoot, 'dist', '_webpack', 'deadbeef', 'output');
+    try {
+        fs.mkdirSync(webpackOutput, { recursive: true });
+        for (const legacy of ['lib.core.bundle.js', 'lib.optional.bundle.js', 'codemirror.bundle.js']) {
+            fs.writeFileSync(path.join(webpackOutput, legacy), `// ${legacy}\n`);
+        }
+
+        expect(() => stageBundles({ repoRoot, bundleDir })).toThrow(/asset-manifest\.json/);
+
+        const { fileNames, legacyFiles } = writeValidBundleOutput(webpackOutput, { lazyChunk: 'lazy.view.888888888888.js' });
+        fs.unlinkSync(path.join(webpackOutput, 'lazy.view.888888888888.js'));
+        expect(() => stageBundles({ repoRoot, bundleDir })).toThrow(/lazy\.view\.888888888888\.js/);
+
+        writeValidBundleOutput(webpackOutput, { lazyChunk: 'lazy.view.888888888888.js' });
+        fs.mkdirSync(bundleDir, { recursive: true });
+        fs.writeFileSync(path.join(bundleDir, 'stale.000000000000.js'), '// stale\n');
+
+        stageBundles({ repoRoot, bundleDir });
+        expect(fs.readdirSync(bundleDir).sort()).toEqual([
+            'asset-manifest.json',
+            ...legacyFiles,
+            ...fileNames,
+        ].sort());
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('stageBundles selects the newest valid cache dir by asset-manifest.json mtimeMs', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-desktop-bundles-mtime-'));
+    const repoRoot = path.join(root, 'repo');
+    const bundleDir = path.join(root, 'staging', '_prebuilt-bundles');
+    const earlierOutput = path.join(repoRoot, 'dist', '_webpack', '0000aaaa', 'output');
+    const laterOutput = path.join(repoRoot, 'dist', '_webpack', 'ffffbbbb', 'output');
+    try {
+        writeValidBundleOutput(earlierOutput, { marker: 'lazy.older.111111111111.js' });
+        writeValidBundleOutput(laterOutput, { marker: 'lazy.newer.222222222222.js' });
+        const olderTime = new Date('2026-01-01T00:00:00.000Z');
+        const newerTime = new Date('2026-01-02T00:00:00.000Z');
+        fs.utimesSync(path.join(earlierOutput, 'asset-manifest.json'), olderTime, olderTime);
+        fs.utimesSync(path.join(laterOutput, 'asset-manifest.json'), newerTime, newerTime);
+
+        stageBundles({ repoRoot, bundleDir });
+        expect(fs.existsSync(path.join(bundleDir, 'lazy.newer.222222222222.js'))).toBe(true);
+        expect(fs.existsSync(path.join(bundleDir, 'lazy.older.111111111111.js'))).toBe(false);
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
 });

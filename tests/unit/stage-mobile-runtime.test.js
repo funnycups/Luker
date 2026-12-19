@@ -14,6 +14,76 @@ function makeTempDir(prefix) {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+function writeValidBundleOutput(bundleDir, extraFiles = {}) {
+    fs.mkdirSync(bundleDir, { recursive: true });
+    const legacyFiles = ['lib.core.bundle.js', 'lib.optional.bundle.js', 'codemirror.bundle.js'];
+    const hashedFiles = {
+        libCore: 'lib.core.111111111111.js',
+        libOptional: 'lib.optional.222222222222.js',
+        codemirror: 'codemirror.333333333333.js',
+        appInit: 'app.init.444444444444.js',
+        appCore: 'app.core.555555555555.js',
+        faviconTheme: 'favicon-theme.666666666666.js',
+        extDemo: 'ext.demo.777777777777.js',
+        ...extraFiles,
+    };
+    const fileNames = [...new Set(Object.values(hashedFiles))].sort();
+    const manifest = {
+        schemaVersion: 1,
+        staticTreeHash: '0123456789ab',
+        bundles: {
+            libCore: `/_assets/${hashedFiles.libCore}`,
+            libOptional: `/_assets/${hashedFiles.libOptional}`,
+            codemirror: `/_assets/${hashedFiles.codemirror}`,
+            appInit: `/_assets/${hashedFiles.appInit}`,
+            appCore: `/_assets/${hashedFiles.appCore}`,
+            faviconTheme: `/_assets/${hashedFiles.faviconTheme}`,
+            extensions: {
+                demo: `/_assets/${hashedFiles.extDemo}`,
+            },
+        },
+        facades: {},
+        files: fileNames,
+    };
+    for (const fileName of [...legacyFiles, ...fileNames]) {
+        fs.writeFileSync(path.join(bundleDir, fileName), `// ${fileName}\n`);
+    }
+    fs.writeFileSync(path.join(bundleDir, 'asset-manifest.json'), JSON.stringify(manifest, null, 2));
+    return { manifest, fileNames, legacyFiles };
+}
+
+function makeMinimalStageRepo(repoRoot) {
+    fs.writeFileSync(path.join(repoRoot, 'server.js'), 'console.log("server");\n');
+    fs.writeFileSync(path.join(repoRoot, 'webpack.config.js'), 'export default {};\n');
+    fs.writeFileSync(path.join(repoRoot, 'plugins.js'), 'export default {};\n');
+    fs.writeFileSync(path.join(repoRoot, 'package.json'), JSON.stringify({ name: 'luker', version: '2.9.0' }));
+    fs.writeFileSync(path.join(repoRoot, 'package-lock.json'), JSON.stringify({ name: 'luker', lockfileVersion: 3 }));
+    fs.mkdirSync(path.join(repoRoot, 'public', 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, 'public', 'scripts', 'app.js'), 'console.log("app");\n');
+    fs.mkdirSync(path.join(repoRoot, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, 'src', 'index.js'), 'export const ok = true;\n');
+    fs.mkdirSync(path.join(repoRoot, 'node_modules'), { recursive: true });
+    fs.mkdirSync(path.join(repoRoot, 'default'), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, 'default', 'config.yaml'), 'port: 8000\n');
+    fs.mkdirSync(path.join(repoRoot, 'plugins'), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, 'plugins', 'keep.txt'), 'plugin\n');
+    fs.mkdirSync(path.join(repoRoot, 'docs', 'zh-CN'), { recursive: true });
+    fs.mkdirSync(path.join(repoRoot, 'docs', 'zh-TW'), { recursive: true });
+    fs.mkdirSync(path.join(repoRoot, 'docs', 'guide'), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, 'docs', 'changelog.md'), '# Changelog\n');
+    fs.writeFileSync(path.join(repoRoot, 'docs', 'zh-CN', 'changelog.md'), '# Changelog\n');
+    fs.writeFileSync(path.join(repoRoot, 'docs', 'zh-TW', 'changelog.md'), '# Changelog\n');
+    fs.writeFileSync(path.join(repoRoot, 'docs', 'guide', 'getting-started.md'), '# Guide\n');
+    return (_cmd, args) => {
+        const target = args[args.length - 1];
+        if (target === 'public') return 'public/scripts/app.js\0';
+        if (target === 'default') return 'default/config.yaml\0';
+        if (target === 'plugins') return 'plugins/keep.txt\0';
+        if (target === 'docs') return 'docs/changelog.md\0docs/zh-CN/changelog.md\0docs/zh-TW/changelog.md\0docs/guide/getting-started.md\0';
+        return '';
+    };
+}
+
 describe('stage-mobile-runtime', () => {
     const tempDirs = [];
 
@@ -145,10 +215,7 @@ describe('stage-mobile-runtime', () => {
         fs.writeFileSync(path.join(repoRoot, 'docs', '.vitepress', 'dist', 'out.md'), '# built\n');
         fs.writeFileSync(path.join(repoRoot, 'docs', 'superpowers', 'draft.md'), '# draft\n');
 
-        fs.mkdirSync(path.join(repoRoot, 'dist'), { recursive: true });
-        fs.writeFileSync(path.join(repoRoot, 'dist', 'lib.core.bundle.js'), '// core\n');
-        fs.writeFileSync(path.join(repoRoot, 'dist', 'lib.optional.bundle.js'), '// optional\n');
-        fs.writeFileSync(path.join(repoRoot, 'dist', 'codemirror.bundle.js'), '// cm\n');
+        writeValidBundleOutput(path.join(repoRoot, 'dist'));
 
         // node_modules with prod-pkg, dev-pkg, __tests__/test/examples, and duplicate ONNX wasm binaries
         fs.mkdirSync(path.join(repoRoot, 'node_modules', 'prod-pkg', '__tests__'), { recursive: true });
@@ -217,7 +284,10 @@ describe('stage-mobile-runtime', () => {
         expect(fs.existsSync(path.join(outputDir, 'server.js'))).toBe(true);
         expect(fs.existsSync(path.join(outputDir, 'bootstrap.js'))).toBe(true);
         expect(fs.existsSync(path.join(outputDir, 'config.yaml'))).toBe(true);
+        expect(fs.existsSync(path.join(outputDir, '_prebuilt-bundles', 'asset-manifest.json'))).toBe(true);
         expect(fs.existsSync(path.join(outputDir, '_prebuilt-bundles', 'lib.core.bundle.js'))).toBe(true);
+        expect(fs.existsSync(path.join(outputDir, '_prebuilt-bundles', 'app.core.555555555555.js'))).toBe(true);
+        expect(fs.existsSync(path.join(outputDir, '_prebuilt-bundles', 'ext.demo.777777777777.js'))).toBe(true);
         expect(fs.existsSync(path.join(outputDir, 'public', 'scripts', 'app.js'))).toBe(true);
         expect(fs.existsSync(path.join(outputDir, 'public', 'untracked-junk.tmp'))).toBe(false);
         expect(fs.existsSync(path.join(outputDir, 'docs', 'changelog.md'))).toBe(true);
@@ -279,10 +349,7 @@ describe('stage-mobile-runtime', () => {
         fs.writeFileSync(path.join(repoRoot, 'docs', '.vitepress', 'config.ts'), 'export default {};\n');
         fs.writeFileSync(path.join(repoRoot, 'docs', '.vitepress', 'dist', 'out.md'), '# built\n');
         fs.writeFileSync(path.join(repoRoot, 'docs', 'superpowers', 'draft.md'), '# draft\n');
-        fs.mkdirSync(path.join(repoRoot, 'dist'), { recursive: true });
-        for (const bundle of ['lib.core.bundle.js', 'lib.optional.bundle.js', 'codemirror.bundle.js']) {
-            fs.writeFileSync(path.join(repoRoot, 'dist', bundle), `// ${bundle}\n`);
-        }
+        writeValidBundleOutput(path.join(repoRoot, 'dist'));
 
         const tarOutDir = makeTempDir('luker-stage-idem-tar-');
         tempDirs.push(tarOutDir);
@@ -350,5 +417,85 @@ describe('stage-mobile-runtime', () => {
         execFileSync('tar', ['-xf', tarOut, '-C', extractDir]);
         expect(fs.readFileSync(path.join(extractDir, 'server.js'), 'utf8')).toBe('console.log("hello tar");\n');
         expect(fs.readFileSync(path.join(extractDir, deepRelFile), 'utf8')).toBe('export const deep = 42;\n');
+    });
+
+    test('stageMobileRuntime rejects legacy-only and incomplete bundle manifests', () => {
+        const repoRoot = makeTempDir('luker-stage-legacy-');
+        const outputDir = makeTempDir('luker-stage-legacy-out-');
+        tempDirs.push(repoRoot, outputDir);
+        const fakeGitExec = makeMinimalStageRepo(repoRoot);
+
+        const webpackOutput = path.join(repoRoot, 'dist', '_webpack', 'abc123', 'output');
+        fs.mkdirSync(webpackOutput, { recursive: true });
+        for (const bundle of ['lib.core.bundle.js', 'lib.optional.bundle.js', 'codemirror.bundle.js']) {
+            fs.writeFileSync(path.join(webpackOutput, bundle), `// ${bundle}\n`);
+        }
+
+        expect(() => stageMobileRuntime({
+            repoRoot,
+            outputDir,
+            execFileSyncImpl: fakeGitExec,
+        })).toThrow(/asset-manifest\.json/);
+
+        const { fileNames } = writeValidBundleOutput(webpackOutput);
+        const missingChunk = fileNames.find(name => name.startsWith('ext.demo.'));
+        fs.unlinkSync(path.join(webpackOutput, missingChunk));
+
+        expect(() => stageMobileRuntime({
+            repoRoot,
+            outputDir,
+            execFileSyncImpl: fakeGitExec,
+        })).toThrow(missingChunk);
+    });
+
+    test('stageMobileRuntime copies asset-manifest.json and all flat chunks from dist/_webpack/*/output', () => {
+        const repoRoot = makeTempDir('luker-stage-full-');
+        const outputDir = makeTempDir('luker-stage-full-out-');
+        tempDirs.push(repoRoot, outputDir);
+        const fakeGitExec = makeMinimalStageRepo(repoRoot);
+
+        const webpackOutput = path.join(repoRoot, 'dist', '_webpack', 'cafebabe', 'output');
+        const { fileNames, legacyFiles } = writeValidBundleOutput(webpackOutput, { lazyChunk: 'lazy.panel.888888888888.js' });
+        fs.writeFileSync(path.join(webpackOutput, 'lib.core.111111111111.js.LICENSE.txt'), 'MIT');
+
+        stageMobileRuntime({
+            repoRoot,
+            outputDir,
+            execFileSyncImpl: fakeGitExec,
+        });
+
+        const stagedBundlesDir = path.join(outputDir, '_prebuilt-bundles');
+        expect(fs.readdirSync(stagedBundlesDir).sort()).toEqual([
+            'asset-manifest.json',
+            ...legacyFiles,
+            ...fileNames,
+            'lib.core.111111111111.js.LICENSE.txt',
+        ].sort());
+    });
+
+    test('stageMobileRuntime selects the newest valid cache dir by asset-manifest.json mtimeMs', () => {
+        const repoRoot = makeTempDir('luker-stage-mtime-');
+        const outputDir = makeTempDir('luker-stage-mtime-out-');
+        tempDirs.push(repoRoot, outputDir);
+        const fakeGitExec = makeMinimalStageRepo(repoRoot);
+
+        const earlierOutput = path.join(repoRoot, 'dist', '_webpack', '0000aaaa', 'output');
+        const laterOutput = path.join(repoRoot, 'dist', '_webpack', 'ffffbbbb', 'output');
+        writeValidBundleOutput(earlierOutput, { marker: 'lazy.older.111111111111.js' });
+        writeValidBundleOutput(laterOutput, { marker: 'lazy.newer.222222222222.js' });
+        const olderTime = new Date('2026-01-01T00:00:00.000Z');
+        const newerTime = new Date('2026-01-02T00:00:00.000Z');
+        fs.utimesSync(path.join(earlierOutput, 'asset-manifest.json'), olderTime, olderTime);
+        fs.utimesSync(path.join(laterOutput, 'asset-manifest.json'), newerTime, newerTime);
+
+        stageMobileRuntime({
+            repoRoot,
+            outputDir,
+            execFileSyncImpl: fakeGitExec,
+        });
+
+        const stagedBundlesDir = path.join(outputDir, '_prebuilt-bundles');
+        expect(fs.existsSync(path.join(stagedBundlesDir, 'lazy.newer.222222222222.js'))).toBe(true);
+        expect(fs.existsSync(path.join(stagedBundlesDir, 'lazy.older.111111111111.js'))).toBe(false);
     });
 });

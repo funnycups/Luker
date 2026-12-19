@@ -65,15 +65,27 @@ if (!fs.existsSync(dataRoot)) {
   fs.mkdirSync(dataRoot, { recursive: true });
 }
 
-// The APK packager releases prebuilt frontend Webpack bundles into
-// runtime root under _prebuilt-bundles/. The server picks them up via this
-// env var and skips its in-process Webpack compile when all three files
-// (lib.core.bundle.js, lib.optional.bundle.js, codemirror.bundle.js) are
-// present, which is the biggest single win on cold start.
+// The APK packager releases prebuilt frontend bundles into runtime root under
+// _prebuilt-bundles/. Only set LUKER_PREBUILT_BUNDLES_DIR when
+// asset-manifest.json and all three legacy compatibility wrappers are present.
+const REQUIRED_PREBUILT_BUNDLES = [
+  'asset-manifest.json',
+  'lib.core.bundle.js',
+  'lib.optional.bundle.js',
+  'codemirror.bundle.js',
+];
 if (!process.env.LUKER_PREBUILT_BUNDLES_DIR) {
   const candidate = path.join(runtimeRoot, '_prebuilt-bundles');
   if (fs.existsSync(candidate)) {
-    process.env.LUKER_PREBUILT_BUNDLES_DIR = candidate;
+    const missing = REQUIRED_PREBUILT_BUNDLES.filter((name) => {
+      const filePath = path.join(candidate, name);
+      return !fs.existsSync(filePath) || !fs.statSync(filePath).isFile();
+    });
+    if (missing.length === 0) {
+      process.env.LUKER_PREBUILT_BUNDLES_DIR = candidate;
+    } else {
+      console.warn(`Ignoring incomplete _prebuilt-bundles directory; missing: ${missing.join(', ')}`);
+    }
   }
 }
 
