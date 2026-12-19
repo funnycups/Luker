@@ -450,16 +450,28 @@ dialog:has(#loader) {
     border-color: var(--lt-accent-line);
 }
 
-.menu_button.popup-button-ok,
+.menu_button.popup-button-ok:not(.redWarningBG),
 .mes_edit_done {
     color: var(--lt-on-accent) !important;
     background-color: var(--lt-accent) !important;
     border-color: transparent !important;
 }
 
-.menu_button.popup-button-ok:hover,
+.menu_button.popup-button-ok:not(.redWarningBG):hover,
 .mes_edit_done:hover {
     filter: brightness(1.08) !important;
+}
+
+dialog.popup.popup--danger .popup-controls .menu_button.popup-button-ok {
+    color: var(--lt-bad) !important;
+    background-color: var(--lt-bad-soft) !important;
+    border-color: var(--lt-bad) !important;
+}
+
+dialog.popup.popup--danger .popup-controls .menu_button.popup-button-ok:hover {
+    color: #ffffff !important;
+    background-color: var(--lt-bad) !important;
+    filter: none !important;
 }
 
 .redWarningBG,

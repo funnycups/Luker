@@ -105,4 +105,51 @@ describe('Popup customButtons keyboard Enter handling', () => {
         const result = await showPromise;
         expect(result).toBe(POPUP_RESULT.CUSTOM2);
     });
+
+    test('supports danger, flush, className, ariaLabel, backdrop click dismissal, and focus restoration', async () => {
+        const trigger = document.createElement('button');
+        trigger.textContent = 'Trigger';
+        document.body.appendChild(trigger);
+        trigger.focus();
+
+        const popup = new Popup('<p>Delete backup?</p>', POPUP_TYPE.CONFIRM, '', {
+            danger: true,
+            flush: true,
+            className: 'custom-a custom-b',
+            ariaLabel: 'Delete confirmation',
+            closeOnBackdropClick: true,
+        });
+
+        const showPromise = popup.show();
+        expect(popup.dlg.classList.contains('popup--danger')).toBe(true);
+        expect(popup.dlg.classList.contains('popup--flush')).toBe(true);
+        expect(popup.dlg.classList.contains('custom-a')).toBe(true);
+        expect(popup.dlg.classList.contains('custom-b')).toBe(true);
+        expect(popup.dlg.getAttribute('aria-label')).toBe('Delete confirmation');
+        expect(Popup.util.isPopupOpen()).toBe(true);
+
+        // Drag from inside popup body onto backdrop must NOT dismiss
+        popup.content.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        popup.dlg.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(Popup.util.isPopupOpen()).toBe(true);
+
+        // Direct backdrop click dismisses with CANCELLED and restores focus
+        popup.dlg.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        popup.dlg.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await expect(showPromise).resolves.toBe(POPUP_RESULT.CANCELLED);
+        expect(Popup.util.isPopupOpen()).toBe(false);
+        expect(document.activeElement).toBe(trigger);
+    });
+
+    test('hides empty .popup-controls when TEXT popup suppresses all buttons', async () => {
+        const popup = new Popup('<div>Custom body</div>', POPUP_TYPE.TEXT, '', {
+            flush: true,
+            okButton: false,
+            cancelButton: false,
+        });
+        expect(popup.buttonControls.style.display).toBe('none');
+        const p = popup.show();
+        await popup.completeCancelled();
+        await p;
+    });
 });

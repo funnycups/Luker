@@ -5,13 +5,50 @@ dialog {
     color: var(--SmartThemeBodyColor);
 }
 
-/* Closed state of the dialog */
+/* Closed & base state of the native dialog */
 .popup {
-    width: 500px;
-    text-align: center;
-    box-shadow: 0px 0px 14px var(--black70a);
-    border: 1px solid var(--SmartThemeBorderColor);
-    padding: 4px 14px;
+    --popup-font: var(--lt-font, var(--mainFontFamily, "Inter", "SF Pro Text", system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif));
+    --popup-mono: var(--lt-mono, var(--monoFontFamily, "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace));
+    --popup-r-xs: 4px;
+    --popup-r-sm: var(--lt-radius-sm, 6px);
+    --popup-r: 8px;
+    --popup-r-lg: var(--lt-radius, 12px);
+    --popup-ease: var(--lt-ease, cubic-bezier(0.2, 0.8, 0.2, 1));
+    --popup-dur: 160ms;
+
+    --popup-surface: var(--lt-surface, var(--SmartThemeBlurTintColor));
+    --popup-text: var(--lt-ink, var(--SmartThemeBodyColor));
+    --popup-muted: var(--lt-dim, var(--SmartThemeEmColor, color-mix(in srgb, var(--popup-text) 68%, transparent)));
+    --popup-faint: var(--lt-faint, color-mix(in srgb, var(--popup-text) 46%, transparent));
+    --popup-surface-2: color-mix(in srgb, var(--popup-text) 4.5%, var(--popup-surface));
+    --popup-field: var(--lt-field, color-mix(in srgb, var(--popup-text) 5%, var(--popup-surface)));
+    --popup-hover: var(--lt-fill, color-mix(in srgb, var(--popup-text) 6%, transparent));
+    --popup-active: var(--lt-fill-2, color-mix(in srgb, var(--popup-text) 10%, transparent));
+    --popup-border: var(--lt-hair, color-mix(in srgb, var(--popup-text) 14%, transparent));
+    --popup-border-strong: var(--lt-hair-strong, color-mix(in srgb, var(--popup-text) 22%, transparent));
+    --popup-accent: var(--lt-accent, var(--SmartThemeQuoteColor));
+    --popup-accent-soft: var(--lt-accent-soft, color-mix(in srgb, var(--popup-accent) 16%, transparent));
+    --popup-ok-bg: var(--lt-accent, color-mix(in srgb, var(--SmartThemeQuoteColor) 24%, var(--SmartThemeBlurTintColor)));
+    --popup-ok-border: var(--lt-accent, color-mix(in srgb, var(--SmartThemeQuoteColor) 60%, transparent));
+    --popup-ok-fg: var(--lt-on-accent, var(--SmartThemeBodyColor));
+    --popup-amber: #d4941a;
+    --popup-amber-soft: color-mix(in srgb, #d4941a 14%, transparent);
+    --popup-blue: #3b8ee8;
+    --popup-blue-soft: color-mix(in srgb, #3b8ee8 14%, transparent);
+    --popup-danger: var(--lt-bad, #e0604f);
+    --popup-danger-soft: var(--lt-bad-soft, color-mix(in srgb, #e0604f 14%, transparent));
+    --popup-shadow:
+        0 24px 64px -16px color-mix(in srgb, var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.65)) 85%, rgba(0, 0, 0, 0.45)),
+        0 0 0 1px var(--popup-border);
+
+    width: min(480px, calc(100dvw - 2em));
+    text-align: left;
+    font-family: var(--popup-font);
+    font-size: 13px;
+    line-height: 1.55;
+    box-shadow: var(--popup-shadow);
+    border: 1px solid var(--popup-border);
+    padding: 0;
     background-color: var(--SmartThemeBlurTintColor);
     /* Defensive opacity: when a theme sets --SmartThemeBlurTintColor with
        alpha < 1, the popup background relies on the ::backdrop blur to read
@@ -34,7 +71,7 @@ dialog {
        layers with the ::backdrop, reducing the chance Chromium drops the
        backdrop-filter rasterization while the user scrolls inside. */
     isolation: isolate;
-    border-radius: 10px;
+    border-radius: var(--popup-r-lg);
     display: flex;
     flex-direction: column;
 
@@ -51,6 +88,26 @@ dialog {
 
     /* Variables setup */
     --popup-animation-speed: var(--animation-duration-slow);
+}
+
+.popup:not(.transparent_dialogue_popup):not(:has(#loader)) *,
+.popup:not(.transparent_dialogue_popup):not(:has(#loader)) *::before,
+.popup:not(.transparent_dialogue_popup):not(:has(#loader)) *::after {
+    box-sizing: border-box;
+    text-shadow: none;
+}
+
+.popup.transparent_dialogue_popup,
+.popup:has(#loader) {
+    background-color: transparent;
+    background-image: none;
+    border: 0;
+    box-shadow: none;
+    text-align: center;
+}
+
+.popup:has(.img_enlarged_container) {
+    text-align: center;
 }
 
 /** Popup styles applied to the main popup */
@@ -73,7 +130,8 @@ dialog {
     overflow: hidden;
     width: min(100%, 100vw);
     height: 100%;
-    padding: 1px;
+    padding: 0;
+    border-radius: calc(var(--popup-r-lg) - 1px);
 }
 
 .popup:not(:has(.img_enlarged_container)) .popup-body {
@@ -81,15 +139,59 @@ dialog {
 }
 
 .popup .popup-content {
-    margin-top: 10px;
-    padding: 0 8px;
+    margin-top: 0;
+    padding: 16px 18px;
     overflow: hidden;
     flex-grow: 1;
+    color: var(--popup-text);
 }
 
-.popup .popup-content h3:first-child {
-    /* No double spacing for the first heading needed, the .popup-content already has margin */
-    margin-top: 0px;
+.popup.transparent_dialogue_popup .popup-content,
+.popup:has(#loader) .popup-content {
+    padding: 0;
+}
+
+.popup.popup--flush .popup-content {
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+}
+
+.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush) .popup-content p {
+    margin: 0 0 8px;
+}
+
+.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush) .popup-content p:last-child {
+    margin-bottom: 0;
+}
+
+/* Promote leading <h3> into an edge-to-edge title bar matching Workbench dialogs */
+.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush) .popup-content > h3:first-child {
+    margin: -16px -18px 14px -18px;
+    padding: 13px 18px;
+    border-bottom: 1px solid var(--popup-border);
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: -0.005em;
+    color: var(--popup-text);
+    text-align: left;
+}
+
+.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush) .popup-content > h3:first-child:last-child {
+    margin-bottom: -16px;
+    border-bottom: 0;
+}
+
+.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush):has(> .popup-button-close[style*="block"]) .popup-content > h3:first-child {
+    padding-right: 48px;
+}
+
+.popup:not(.transparent_dialogue_popup):not(:has(#loader)):not(.popup--flush):has(> .popup-button-close[style*="block"]) .popup-content:not(:has(> h3:first-child)) {
+    padding-right: 46px;
 }
 
 .popup.vertical_scrolling_dialogue_popup .popup-content {
@@ -106,11 +208,11 @@ dialog {
 
 /* Opening animation */
 .popup[opening] {
-    animation: pop-in var(--popup-animation-speed) ease-in-out;
+    animation: pop-in var(--popup-animation-speed) var(--popup-ease);
 }
 
 .popup[opening]::backdrop {
-    animation: fade-in var(--popup-animation-speed) ease-in-out;
+    animation: fade-in var(--popup-animation-speed) ease-out;
 }
 
 /* Fix toast container snapping into the backdrop while the animation is running */
@@ -120,13 +222,18 @@ dialog {
 
 /* Open state of the dialog */
 .popup[open] {
-    color: var(--SmartThemeBodyColor);
+    color: var(--popup-text);
+}
+
+.popup[tabindex="-1"]:focus,
+.popup[tabindex="-1"]:focus-visible {
+    outline: none;
 }
 
 .popup[open]::backdrop {
     backdrop-filter: var(--SmartThemeBackdropFilter2x);
     -webkit-backdrop-filter: var(--SmartThemeBackdropFilter2x);
-    background-color: var(--black30a);
+    background-color: rgba(8, 10, 14, 0.45);
 }
 
 body.no-blur .popup[open]::backdrop {
@@ -136,11 +243,11 @@ body.no-blur .popup[open]::backdrop {
 
 /* Closing animation */
 .popup[closing] {
-    animation: pop-out var(--popup-animation-speed) ease-in-out;
+    animation: pop-out var(--popup-animation-speed) ease-in;
 }
 
 .popup[closing]::backdrop {
-    animation: fade-out var(--popup-animation-speed) ease-in-out;
+    animation: fade-out var(--popup-animation-speed) ease-in;
 }
 
 /* Edge inset to match Toastr default spacing */
@@ -149,7 +256,7 @@ body.no-blur .popup[open]::backdrop {
 }
 
 .popup #toast-container {
-    /* Popups are centered by default; toasts should not be */
+    /* Popups align left; keep toasts explicitly left-aligned as well */
     text-align: left;
 }
 
@@ -168,10 +275,11 @@ body.no-blur .popup[open]::backdrop {
 }
 
 .popup-crop-wrap {
-    margin: 10px auto;
+    margin: 14px 18px;
     max-height: 75vh;
     max-height: 75dvh;
-    max-width: 100%;
+    max-width: calc(100% - 36px);
+    text-align: center;
 }
 
 .popup-crop-wrap img {
@@ -180,24 +288,125 @@ body.no-blur .popup[open]::backdrop {
 }
 
 .popup-inputs {
-    margin-top: 10px;
-    font-size: smaller;
+    margin-top: 0;
+    padding: 0 18px 16px;
+    font-size: 12.5px;
+    text-align: left;
 }
 
-.popup-inputs label span {
-    /* Make the title of the custom inputs a bit darker, but keep their text at default opacity. */
-    opacity: 0.7;
+.popup-inputs > label {
+    margin: 0 0 10px;
+}
+
+.popup-inputs > label:last-child {
+    margin-bottom: 0;
+}
+
+.popup-inputs label.checkbox_label {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 4px 6px;
+    margin-left: -6px;
+    margin-right: -6px;
+    border-radius: var(--popup-r-sm);
+    cursor: pointer;
+}
+
+.popup-inputs label.checkbox_label:hover {
+    background-color: var(--popup-hover);
+}
+
+.popup-inputs label.checkbox_label input[type="checkbox"] {
+    margin: 0;
+    flex: none;
+}
+
+.popup-inputs label.checkbox_label span {
+    opacity: 1;
+    color: var(--popup-text);
+}
+
+.popup-inputs label.text_label {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+}
+
+.popup-inputs label.text_label span {
+    opacity: 1;
+    color: var(--popup-muted);
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.popup-inputs label.text_label .text_pole {
+    width: 100%;
+    min-height: 32px;
+    margin: 0;
+    padding: 6px 10px;
+    border-radius: var(--popup-r-sm);
+    border: 1px solid var(--popup-border-strong);
+    background-color: var(--popup-field);
+    color: var(--popup-text);
+    font-size: 12.5px;
+    box-shadow: none;
+}
+
+.popup-inputs label.text_label .text_pole:focus {
+    outline: none;
+    border-color: var(--popup-accent);
+    box-shadow: 0 0 0 2px var(--popup-accent-soft);
 }
 
 .popup-input {
-    margin-top: 10px;
+    width: calc(100% - 36px);
+    min-width: 0;
+    margin: 0 18px 16px;
+    padding: 8px 10px;
+    border-radius: var(--popup-r-sm);
+    border: 1px solid var(--popup-border-strong);
+    background-color: var(--popup-field);
+    color: var(--popup-text);
+    font-family: var(--popup-font);
+    font-size: 13px;
+    line-height: 1.5;
+    box-shadow: none;
+    transition: border-color var(--popup-dur), box-shadow var(--popup-dur);
 }
 
+.popup textarea.popup-input[rows="1"] {
+    height: 36px;
+    min-height: 36px;
+    padding: 7px 10px;
+    resize: none;
+    overflow: hidden;
+}
+
+.popup-input:focus {
+    outline: none;
+    border-color: var(--popup-accent);
+    box-shadow: 0 0 0 2px var(--popup-accent-soft);
+}
+
+.popup-input::placeholder {
+    color: var(--popup-faint);
+    opacity: 1;
+}
+
+/* Footer controls bar */
 .popup-controls {
-    margin-top: 10px;
+    width: 100%;
+    margin-top: 0;
+    padding: 11px 16px 13px;
+    border-top: 1px solid var(--popup-border);
     display: flex;
-    align-self: center;
-    gap: 20px;
+    align-self: stretch;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
     flex-wrap: wrap;
 }
 
@@ -205,12 +414,8 @@ body.no-blur .popup[open]::backdrop {
     box-shadow: 0 0 5px var(--white20a);
 }
 
-.menu_button.popup-button-ok {
-    background-color: var(--crimson70a);
-}
-
-.menu_button.popup-button-ok:hover {
-    background-color: var(--crimson-hover);
+.popup-controls .menu_button.menu_button_default {
+    box-shadow: none;
 }
 
 .popup-controls .menu_button {
@@ -218,10 +423,28 @@ body.no-blur .popup[open]::backdrop {
     width: unset;
     min-width: max-content;
     max-width: 100%;
+    height: 30px;
+    min-height: 30px;
+    padding: 0 13px;
+    margin: 0;
+    gap: 6px;
     white-space: nowrap;
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
     writing-mode: horizontal-tb;
     text-orientation: mixed;
+    border-radius: var(--popup-r-sm);
+    border: 1px solid var(--popup-border-strong);
+    background-color: var(--popup-hover);
+    color: var(--popup-text);
+    font-family: var(--popup-font);
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1;
+    box-shadow: none;
+    filter: none;
+    transition: background-color var(--popup-dur), border-color var(--popup-dur), color var(--popup-dur), filter var(--popup-dur);
 
     /* Fix weird animation issue with fonts on brightness filter */
     backface-visibility: hidden;
@@ -229,11 +452,100 @@ body.no-blur .popup[open]::backdrop {
     -webkit-font-smoothing: subpixel-antialiased;
 }
 
-.popup-controls .menu_button:hover:focus-visible {
-    filter: brightness(1.3) saturate(1.3);
+.popup-controls .menu_button:hover {
+    background-color: var(--popup-active);
+    border-color: var(--popup-faint);
+    filter: none;
 }
 
-.popup .popup-button-close {
+.popup-controls .menu_button:focus-visible {
+    outline: 2px solid var(--popup-accent);
+    outline-offset: 2px;
+    filter: none;
+}
+
+.popup-controls .popup-button-custom {
+    order: 0;
+}
+
+.popup-controls .popup-button-cancel {
+    order: 10;
+    border-color: transparent;
+    background-color: transparent;
+    color: var(--popup-muted);
+}
+
+.popup-controls .popup-button-cancel:hover {
+    border-color: transparent;
+    background-color: var(--popup-hover);
+    color: var(--popup-text);
+}
+
+.popup-controls .menu_button.popup-button-ok {
+    order: 20;
+    border-color: var(--popup-ok-border);
+    background-color: var(--popup-ok-bg);
+    color: var(--popup-ok-fg);
+    font-weight: 600;
+}
+
+.popup-controls .menu_button.popup-button-ok:hover {
+    filter: brightness(1.07);
+}
+
+.popup.popup--danger .popup-controls .menu_button.popup-button-ok,
+.popup-controls .menu_button.popup-button-ok.redWarningBG,
+.popup-controls .menu_button.redWarningBG {
+    border-color: var(--popup-danger) !important;
+    background-color: var(--popup-danger-soft) !important;
+    color: var(--popup-danger) !important;
+    font-weight: 600;
+}
+
+.popup.popup--danger .popup-controls .menu_button.popup-button-ok:hover,
+.popup-controls .menu_button.popup-button-ok.redWarningBG:hover,
+.popup-controls .menu_button.redWarningBG:hover {
+    background-color: var(--popup-danger) !important;
+    color: #ffffff !important;
+    filter: none !important;
+}
+
+/* Inset close icon button — direct child only so custom reparenting (e.g. swipe-picker) stays untouched */
+.popup:not(.transparent_dialogue_popup) > .popup-button-close {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: var(--popup-r-sm);
+    background: transparent;
+    color: var(--popup-muted);
+    font-size: 14px;
+    line-height: 30px;
+    text-align: center;
+    opacity: 1;
+    filter: none;
+    cursor: pointer;
+    transition: background-color var(--popup-dur), color var(--popup-dur);
+
+    /* Fix weird animation issue with font-scaling during popup open */
+    backface-visibility: hidden;
+}
+
+.popup:not(.transparent_dialogue_popup) > .popup-button-close::before {
+    content: "\f00d";
+}
+
+.popup:not(.transparent_dialogue_popup) > .popup-button-close:hover {
+    background-color: var(--popup-hover);
+    color: var(--popup-text);
+    filter: none;
+}
+
+.popup.transparent_dialogue_popup > .popup-button-close {
     position: absolute;
     top: -6px;
     right: -6px;
@@ -241,9 +553,276 @@ body.no-blur .popup[open]::backdrop {
     height: 24px;
     font-size: 20px;
     padding: 2px 3px 3px 2px;
-
     filter: brightness(0.8);
-
-    /* Fix weird animation issue with font-scaling during popup open */
     backface-visibility: hidden;
+}
+
+/* ---- Shared primitives for custom-layout (.popup--flush) native dialogs ---- */
+
+.popup .popup-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 12px 12px 18px;
+    border-bottom: 1px solid var(--popup-border);
+}
+
+.popup .popup-title {
+    flex: 1;
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--popup-text);
+}
+
+.popup .popup-scroll-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px 18px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+}
+
+.popup .popup-foot {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 11px 16px 13px;
+    border-top: 1px solid var(--popup-border);
+}
+
+.popup .popup-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex: none;
+    height: 30px;
+    padding: 0 13px;
+    margin: 0;
+    border: 1px solid var(--popup-border-strong);
+    border-radius: var(--popup-r-sm);
+    background: var(--popup-hover);
+    color: var(--popup-text);
+    font-family: var(--popup-font);
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: none;
+    transition: background-color var(--popup-dur), border-color var(--popup-dur), color var(--popup-dur), filter var(--popup-dur);
+}
+
+.popup .popup-btn:hover:not(:disabled) {
+    background: var(--popup-active);
+    border-color: var(--popup-faint);
+}
+
+.popup .popup-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.popup .popup-btn:focus-visible {
+    outline: 2px solid var(--popup-accent);
+    outline-offset: 2px;
+}
+
+.popup .popup-btn.is-primary {
+    border-color: var(--popup-ok-border);
+    background: var(--popup-ok-bg);
+    color: var(--popup-ok-fg);
+    font-weight: 600;
+}
+
+.popup .popup-btn.is-primary:hover:not(:disabled) {
+    filter: brightness(1.07);
+}
+
+.popup .popup-btn.is-danger {
+    border-color: var(--popup-danger);
+    background: var(--popup-danger-soft);
+    color: var(--popup-danger);
+    font-weight: 600;
+}
+
+.popup .popup-btn.is-danger:hover:not(:disabled) {
+    background: var(--popup-danger);
+    color: #ffffff;
+}
+
+.popup .popup-btn.is-ghost {
+    border-color: transparent;
+    background: transparent;
+    color: var(--popup-muted);
+}
+
+.popup .popup-btn.is-ghost:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--popup-hover);
+    color: var(--popup-text);
+}
+
+.popup .popup-btn.is-sm {
+    height: 26px;
+    padding: 0 9px;
+    font-size: 12px;
+}
+
+.popup .popup-ibtn {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: var(--popup-r-sm);
+    background: transparent;
+    color: var(--popup-muted);
+    cursor: pointer;
+    transition: background-color var(--popup-dur), color var(--popup-dur);
+}
+
+.popup .popup-ibtn:hover:not(:disabled) {
+    background: var(--popup-hover);
+    color: var(--popup-text);
+}
+
+.popup .popup-ibtn:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.popup .popup-ibtn:focus-visible {
+    outline: 2px solid var(--popup-accent);
+    outline-offset: 2px;
+}
+
+.popup .popup-select {
+    width: 100%;
+    min-width: 0;
+    height: 30px;
+    margin: 0;
+    padding: 0 26px 0 8px;
+    border: 1px solid var(--popup-border-strong);
+    border-radius: var(--popup-r-sm);
+    background-color: var(--popup-field);
+    color: var(--popup-text);
+    font-family: var(--popup-font);
+    font-size: 12.5px;
+    box-shadow: none;
+}
+
+.popup .popup-select:focus {
+    outline: none;
+    border-color: var(--popup-accent);
+    box-shadow: 0 0 0 2px var(--popup-accent-soft);
+}
+
+.popup .popup-select option {
+    background-color: var(--popup-surface);
+    color: var(--popup-text);
+}
+
+.popup .popup-pill {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    background: var(--popup-hover);
+    color: var(--popup-muted);
+    white-space: nowrap;
+}
+
+.popup .popup-pill.is-ok {
+    background: var(--popup-accent-soft);
+    color: var(--popup-accent);
+}
+
+.popup .popup-pill.is-warn {
+    background: var(--popup-amber-soft);
+    color: var(--popup-amber);
+}
+
+.popup .popup-pill.is-bad {
+    background: var(--popup-danger-soft);
+    color: var(--popup-danger);
+}
+
+.popup .popup-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 0;
+    background: none;
+    padding: 0;
+    color: var(--popup-accent);
+    font-size: 12px;
+    font-weight: 500;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.popup .popup-link:hover {
+    text-decoration: underline;
+}
+
+.popup .popup-loading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--popup-muted);
+    font-size: 12.5px;
+}
+
+.popup .popup-spinner {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 2px solid var(--popup-border-strong);
+    border-top-color: var(--popup-accent);
+    animation: popup-spin 0.8s linear infinite;
+}
+
+@keyframes popup-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@media (max-width: 720px) {
+    .popup:not(.transparent_dialogue_popup) .popup-controls .menu_button,
+    .popup .popup-foot .popup-btn {
+        height: 36px;
+        min-height: 36px;
+        padding: 0 15px;
+        font-size: 13px;
+    }
+
+    .popup:not(.transparent_dialogue_popup) .popup-input {
+        font-size: 14px;
+    }
+
+    .popup:not(.transparent_dialogue_popup) > .popup-button-close,
+    .popup .popup-head .popup-ibtn {
+        width: 36px;
+        height: 36px;
+        line-height: 36px;
+    }
 }

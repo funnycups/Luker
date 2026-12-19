@@ -24,6 +24,11 @@ new Popup(content: string | HTMLElement | JQuery, type: POPUP_TYPE, inputValue?:
 | `customButtons` | `{ text, tooltip?, result?, classes?, icon?, action?, appendAtEnd? }` 数组 |
 | `customInputs` | `{ id, label, tooltip?, defaultState?, type?, rows?, min?, max?, step?, disabled? }` 数组 |
 | `allowEscapeClose` | 是否允许 Esc 关闭 |
+| `closeOnBackdropClick` | 点击遮罩背景时取消并关闭弹窗 |
+| `danger` | 将确认按钮渲染为危险操作样式 |
+| `flush` | 移除默认内边距以承载自定义铺满布局 |
+| `className` | 追加到弹窗元素的空格分隔 CSS 类名 |
+| `ariaLabel` | 设置到弹窗元素的无障碍标签 |
 | `onOpen(popup)` / `onClosing(popup)` / `onClose(popup)` | 生命周期钩子 |
 | `cropAspect` / `cropImage` | CROP 类型配置 |
 

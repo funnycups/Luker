@@ -554,14 +554,14 @@
     .popup {
         width: calc(100dvw - 16px);
         max-width: calc(100dvw - 16px);
-        padding: 4px 10px;
+        padding: 0;
     }
 
- /* Ensure content area gets priority space over textarea */
- .popup .popup-content {
- min-height: 80px;
- overflow-y: auto;
- }
+    /* Ensure content area gets priority space over textarea */
+    .popup:not(.popup--flush):not(.transparent_dialogue_popup) .popup-content {
+        min-height: 80px;
+        overflow-y: auto;
+    }
 
     /* Limit textarea height so it doesn't eat the screen */
     .popup textarea.popup-input {
@@ -571,8 +571,8 @@
 
     /* Tighter button spacing */
     .popup .popup-controls {
-        gap: 10px;
-        margin-top: 8px;
+        gap: 8px;
+        padding: 10px 14px 12px;
     }
 
     /* Large popup variant — full screen on mobile */

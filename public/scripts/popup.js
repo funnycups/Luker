@@ -1,4 +1,12 @@
 import dialogPolyfill from '../lib/dialog-polyfill.esm.js';
+import {
+    attachBackdropClickDismiss,
+    getTopmostNativePopupDialog,
+    installPopupTabTrap,
+    isAnyNativePopupOpen,
+    registerOpenPopupDialog,
+    unregisterOpenPopupDialog,
+} from './lib/popup-dialog.js';
 import { shouldSendOnEnter } from './RossAscends-mods.js';
 import { t } from './i18n.js';
 import { power_user, toastPositionClasses } from './power-user.js';
@@ -60,6 +68,11 @@ export const POPUP_RESULT = {
  * @property {(popup: Popup) => Promise<void?>|void?} [onOpen=null] - Handler called after the popup opens
  * @property {number?} [cropAspect=null] - Aspect ratio for the crop popup
  * @property {string?} [cropImage=null] - Image URL to display in the crop popup
+ * @property {boolean?} [danger=false] - Whether the affirmative button represents a destructive action
+ * @property {boolean?} [closeOnBackdropClick=false] - Whether clicking the dimmed backdrop outside the dialog cancels the popup
+ * @property {boolean?} [flush=false] - Whether to render flush full-bleed content without default content padding
+ * @property {string?} [className=''] - Additional space-separated CSS classes applied to the dialog element
+ * @property {string?} [ariaLabel=''] - Accessible label set on the dialog element
  */
 
 /**
@@ -184,6 +197,9 @@ export class Popup {
     /** @type {boolean} */ #isClosingPrevented;
     /** @type {number} */ #lastEscapePress = 0;
     /** @type {boolean} */ #isShowingForceCloseConfirm = false;
+    /** @type {Element | null} */ #returnFocus = null;
+    /** @type {(() => void) | null} */ #detachTabTrap = null;
+    /** @type {(() => void) | null} */ #detachBackdropClick = null;
 
     /**
      * Constructs a new Popup object with the given text content, type, inputValue, and options
@@ -216,6 +232,11 @@ export class Popup {
         onOpen = null,
         cropAspect = null,
         cropImage = null,
+        danger = false,
+        closeOnBackdropClick = false,
+        flush = false,
+        className = '',
+        ariaLabel = '',
     } = {}) {
         Popup.util.popups.push(this);
 
@@ -266,7 +287,24 @@ export class Popup {
         if (allowHorizontalScrolling) this.dlg.classList.add('horizontal_scrolling_dialogue_popup');
         if (allowVerticalScrolling) this.dlg.classList.add('vertical_scrolling_dialogue_popup');
         if (leftAlign) this.dlg.classList.add('left_aligned_dialogue_popup');
+        if (danger) this.dlg.classList.add('popup--danger');
+        if (flush) this.dlg.classList.add('popup--flush');
+        if (className) {
+            for (const cls of String(className).split(/\s+/).filter(Boolean)) {
+                this.dlg.classList.add(cls);
+            }
+        }
+        if (ariaLabel) this.dlg.setAttribute('aria-label', String(ariaLabel));
         if (animation) this.dlg.classList.add('popup--animation-' + animation);
+
+        if (closeOnBackdropClick) {
+            this.#detachBackdropClick = attachBackdropClickDismiss(this.dlg, {
+                canDismiss: () => this.#allowEscapeClose,
+                onBackdropClick: () => {
+                    void this.complete(POPUP_RESULT.CANCELLED);
+                },
+            });
+        }
 
         // If custom button captions are provided, we set them beforehand
         this.okButton.textContent = typeof okButton === 'string' ? okButton : 'OK';
@@ -460,6 +498,9 @@ export class Popup {
                 //Text shows OK if not explicitly set to false, and CANCEL only if defined as true or with a caption
                 if (okButton === false) this.okButton.style.display = 'none';
                 if (!cancelButton) this.cancelButton.style.display = 'none';
+                if (okButton === false && !cancelButton && !(customButtons?.length)) {
+                    this.buttonControls.style.display = 'none';
+                }
                 break;
             }
             case POPUP_TYPE.CONFIRM: {
@@ -686,12 +727,17 @@ export class Popup {
      * @returns {Promise<string|number|boolean?>} A promise that resolves with the value of the popup when it is completed.
      */
     async show() {
+        this.#returnFocus = document.activeElement;
         document.body.append(this.dlg);
 
         // Run opening animation
         this.dlg.setAttribute('opening', '');
 
         this.dlg.showModal();
+        registerOpenPopupDialog(this.dlg);
+        this.#detachTabTrap = installPopupTabTrap(document, this.dlg, {
+            isTopmost: () => getTopmostNativePopupDialog() === this.dlg,
+        });
 
         // We need to fix the toastr to be present inside this dialog
         fixToastrForDialogs();
@@ -826,6 +872,11 @@ export class Popup {
     #hide() {
         // We close the dialog, first running the animation
         this.dlg.setAttribute('closing', '');
+        unregisterOpenPopupDialog(this.dlg);
+        this.#detachTabTrap?.();
+        this.#detachTabTrap = null;
+        this.#detachBackdropClick?.();
+        this.#detachBackdropClick = null;
 
         // Once the hiding starts, we need to fix the toastr to the layer below
         fixToastrForDialogs();
@@ -855,6 +906,8 @@ export class Popup {
                     if (popup.lastFocus) focusWithoutVirtualKeyboard(popup.lastFocus);
                     else popup.setAutoFocus();
                 }
+            } else if (!isAnyNativePopupOpen() && this.#returnFocus?.isConnected && typeof /** @type {HTMLElement} */ (this.#returnFocus).focus === 'function') {
+                focusWithoutVirtualKeyboard(/** @type {HTMLElement} */ (this.#returnFocus));
             }
 
             this.#resolver(this.value);
@@ -880,7 +933,7 @@ export class Popup {
 
         /** @returns {boolean} Checks if any modal popup dialog is open */
         isPopupOpen() {
-            return Popup.util.popups.filter(x => x.dlg.hasAttribute('open')).length > 0;
+            return Popup.util.popups.filter(x => x.dlg.hasAttribute('open')).length > 0 || isAnyNativePopupOpen();
         },
 
         /**

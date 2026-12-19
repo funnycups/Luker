@@ -24,6 +24,11 @@ The full-control popup primitive. Use this when you need a result, custom button
 | `customButtons` | Array of `{ text, tooltip?, result?, classes?, icon?, action?, appendAtEnd? }` |
 | `customInputs` | Array of `{ id, label, tooltip?, defaultState?, type?, rows?, min?, max?, step?, disabled? }` |
 | `allowEscapeClose` | Allow Esc to dismiss |
+| `closeOnBackdropClick` | Cancel the popup when clicking the dimmed backdrop |
+| `danger` | Style the affirmative button for destructive actions |
+| `flush` | Render full-bleed custom content without default inner padding |
+| `className` | Space-separated CSS classes added to the dialog element |
+| `ariaLabel` | Accessible label assigned to the dialog element |
 | `onOpen(popup)` / `onClosing(popup)` / `onClose(popup)` | Lifecycle hooks |
 | `cropAspect` / `cropImage` | CROP type configuration |
 
