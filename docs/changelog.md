@@ -7,6 +7,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Documentation
 
 - Added the [Impersonate](/improvements/impersonate) guide covering isolated settings, tool-based reply submission, and multi-draft selection.
+- Updated the [Server Plugin Development](/development/server-plugin) guide with the World Info, presets, themes, settings, and groups domain service APIs and TypeScript declarations.
 
 ### Image Generation
 
@@ -36,6 +37,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed dragging a prompt while filtering in Prompt Manager removing unmatched prompt entries and clearing prompt groups.
 - Fixed Prompt Manager batch edit hiding the search bar while still applying active search filters and automatically selecting hidden entries between non-contiguous matches.
 - Fixed background Prompt Manager refreshes cancelling drag gestures during the press-and-hold delay before dragging starts.
+- Updated default preset restoration to overwrite only the preset document atomically while preserving preset states, preset skills, and preset group assignments.
 
 ### Storage & Sync
 
@@ -46,6 +48,13 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed LAN sync pairing and outbound sync failing when VPN or virtual tunnel interfaces override local routing or outrank broadcast LAN interfaces, and prevented scheduled sync runs from marking unaccepted pending pairings as failed.
 - Fixed severe startup stalls and high server memory usage on Android when loading large settings files.
 - Consolidated settings, character card core fields, and startup resource listings into static ETag-cached groups while keeping heavy built-in and third-party namespaces isolated, separated preset extension payloads from core preset parameters, and added byte-bounded settings read caching for SQLite.
+- Fixed same-mode database backup and restore ignoring category selections and merge mode, and fixed account reset, settings reset, and fresh database seeding leaving stale database rows or shadowing existing settings.
+- Updated Data Maid to read chats, groups, and settings from storage repositories in a single pass with database orphan chat preview and deletion, fixing false orphan detection of active images and attachments in database modes.
+- Added database-aware storage usage accounting across Storage Inspector, Admin Overview, and user quotas, switched migration snapshots to non-blocking async file copies, tightened read-only and sync write guards, and consolidated group chat import into an atomic server operation.
+
+### Server Plugins
+
+- Exposed frozen World Info, presets, themes, settings, and groups domain service APIs with TypeScript declarations on the server plugin host context.
 
 ### Client Apps
 
