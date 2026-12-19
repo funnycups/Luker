@@ -10,32 +10,72 @@ import { redactError, redactText, sanitizeUrl } from '../util/redact.js';
 import { setAdditionalHeaders } from '../additional-headers.js';
 import { readSecret, SECRET_KEYS, readProviderSecret } from './secrets.js';
 import { AIMLAPI_HEADERS, OPENROUTER_HEADERS, SILICONFLOW_ENDPOINT, ZAI_ENDPOINT, POLLINATIONS_ENDPOINT } from '../constants.js';
+import { assertHttpUpstreamUrl, isInvalidUrlError, resolveEndpointMode, resolveUpstreamEndpoint } from '../util/upstream-endpoint.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdOpenaiImage } from '../luker-dispatch/providers/sd/openai-image.js';
 
 export const router = express.Router();
+
+const PROXY_CAPTION_APIS = {
+    openai: {
+        source: 'openai',
+        secretKey: SECRET_KEYS.OPENAI,
+        getDefaultUrl: () => 'https://api.openai.com/v1',
+    },
+    xai: {
+        source: 'xai',
+        secretKey: SECRET_KEYS.XAI,
+        getDefaultUrl: () => 'https://api.x.ai/v1',
+    },
+    mistral: {
+        source: 'mistral',
+        secretKey: SECRET_KEYS.MISTRALAI,
+        getDefaultUrl: () => 'https://api.mistral.ai/v1',
+    },
+    moonshot: {
+        source: 'moonshot',
+        secretKey: SECRET_KEYS.MOONSHOT,
+        getDefaultUrl: () => 'https://api.moonshot.ai/v1',
+    },
+    zai: {
+        source: 'zai',
+        secretKey: SECRET_KEYS.ZAI,
+        getDefaultUrl: (body) => body?.zai_endpoint === ZAI_ENDPOINT.CODING
+            ? 'https://api.z.ai/api/coding/paas/v4'
+            : 'https://api.z.ai/api/paas/v4',
+    },
+};
 
 router.post('/caption-image', async (request, response) => {
     try {
         let key = '';
         let headers = {};
         let bodyParams = {};
-        const customBaseUrl = request.body.reverse_proxy || request.body.base_url || '';
+        let endpoint = null;
+        let apiUrl = '';
+        const api = request.body.api;
+        const proxyConfig = Object.hasOwn(PROXY_CAPTION_APIS, api) ? PROXY_CAPTION_APIS[api] : null;
 
-        if (request.body.api === 'openai' && !customBaseUrl) {
-            key = readProviderSecret(request, SECRET_KEYS.OPENAI);
-        }
-
-        if (request.body.api === 'xai' && !customBaseUrl) {
-            key = readProviderSecret(request, SECRET_KEYS.XAI);
-        }
-
-        if (request.body.api === 'mistral' && !customBaseUrl) {
-            key = readProviderSecret(request, SECRET_KEYS.MISTRALAI);
-        }
-
-        if (customBaseUrl && request.body.proxy_password) {
-            key = request.body.proxy_password;
+        if (proxyConfig) {
+            const { mode } = resolveEndpointMode(request.body);
+            const defaultUrl = proxyConfig.getDefaultUrl(request.body);
+            const savedSecret = mode === 'reverse_proxy' ? '' : readProviderSecret(request, proxyConfig.secretKey);
+            try {
+                endpoint = resolveUpstreamEndpoint({
+                    source: proxyConfig.source,
+                    body: request.body,
+                    defaultUrl,
+                    readSecret: () => savedSecret,
+                });
+                assertHttpUpstreamUrl(endpoint.url, 'upstream URL');
+            } catch (error) {
+                if (isInvalidUrlError(error)) {
+                    return response.status(400).send({ error: 'invalid_url', message: error.message });
+                }
+                throw error;
+            }
+            key = endpoint.apiKey;
+            apiUrl = `${endpoint.url}/chat/completions`;
         }
 
         if (request.body.api === 'custom') {
@@ -77,10 +117,6 @@ router.post('/caption-image', async (request, response) => {
             key = readSecret(request.user.directories, SECRET_KEYS.COHERE);
         }
 
-        if (request.body.api === 'moonshot' && !customBaseUrl) {
-            key = readProviderSecret(request, SECRET_KEYS.MOONSHOT);
-        }
-
         if (request.body.api === 'nanogpt') {
             key = readSecret(request.user.directories, SECRET_KEYS.NANOGPT);
         }
@@ -91,10 +127,6 @@ router.post('/caption-image', async (request, response) => {
 
         if (request.body.api === 'electronhub') {
             key = readSecret(request.user.directories, SECRET_KEYS.ELECTRONHUB);
-        }
-
-        if (request.body.api === 'zai' && !customBaseUrl) {
-            key = readProviderSecret(request, SECRET_KEYS.ZAI);
         }
 
         if (request.body.api === 'zai') {
@@ -112,7 +144,7 @@ router.post('/caption-image', async (request, response) => {
         }
 
         const noKeyTypes = ['custom', 'ooba', 'koboldcpp', 'vllm', 'llamacpp'];
-        if (!key && !customBaseUrl && !noKeyTypes.includes(request.body.api)) {
+        if (!key && !endpoint?.hasCustomUrl && !noKeyTypes.includes(request.body.api)) {
             console.warn('No key found for API', request.body.api);
             return response.sendStatus(400);
         }
@@ -143,19 +175,9 @@ router.post('/caption-image', async (request, response) => {
             excludeKeysByYaml(body, request.body.custom_exclude_body);
         }
 
-        let apiUrl = '';
-
         if (request.body.api === 'openrouter') {
             apiUrl = 'https://openrouter.ai/api/v1/chat/completions';
             Object.assign(headers, OPENROUTER_HEADERS);
-        }
-
-        if (request.body.api === 'openai') {
-            apiUrl = 'https://api.openai.com/v1/chat/completions';
-        }
-
-        if (customBaseUrl) {
-            apiUrl = `${customBaseUrl}/chat/completions`;
         }
 
         if (request.body.api === 'custom') {
@@ -174,25 +196,13 @@ router.post('/caption-image', async (request, response) => {
             }
         }
 
-        if (request.body.api === 'mistral') {
-            apiUrl = 'https://api.mistral.ai/v1/chat/completions';
-        }
-
         if (request.body.api === 'cohere') {
             apiUrl = 'https://api.cohere.ai/v2/chat';
-        }
-
-        if (request.body.api === 'xai') {
-            apiUrl = 'https://api.x.ai/v1/chat/completions';
         }
 
         if (request.body.api === 'pollinations') {
             const isAnonymous = request.body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS;
             apiUrl = isAnonymous ? 'https://text.pollinations.ai/v1/chat/completions' : 'https://gen.pollinations.ai/v1/chat/completions';
-        }
-
-        if (request.body.api === 'moonshot' && !customBaseUrl) {
-            apiUrl = 'https://api.moonshot.ai/v1/chat/completions';
         }
 
         if (request.body.api === 'nanogpt') {
@@ -205,12 +215,6 @@ router.post('/caption-image', async (request, response) => {
 
         if (request.body.api === 'electronhub') {
             apiUrl = 'https://api.electronhub.ai/v1/chat/completions';
-        }
-
-        if (request.body.api === 'zai' && !customBaseUrl) {
-            apiUrl = request.body.zai_endpoint === ZAI_ENDPOINT.CODING
-                ? 'https://api.z.ai/api/coding/paas/v4/chat/completions'
-                : 'https://api.z.ai/api/paas/v4/chat/completions';
         }
 
         // Handle video inlining for Z.AI
@@ -241,13 +245,15 @@ router.post('/caption-image', async (request, response) => {
         setAdditionalHeaders(request, { headers }, apiUrl);
         console.debug('Multimodal captioning request', body);
 
+        const requestHeaders = {
+            'Content-Type': 'application/json',
+            ...(endpoint?.mode === 'base_url' && !key ? {} : { Authorization: `Bearer ${key}` }),
+            ...headers,
+        };
+
         const result = await fetch(apiUrl, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${key}`,
-                ...headers,
-            },
+            headers: requestHeaders,
             body: JSON.stringify(body),
         });
 

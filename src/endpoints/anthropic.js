@@ -2,6 +2,7 @@ import fetch from 'node-fetch';
 import express from 'express';
 
 import { SECRET_KEYS, readProviderSecret } from './secrets.js';
+import { assertHttpUpstreamUrl, isInvalidUrlError, resolveEndpointMode, resolveUpstreamEndpoint } from '../util/upstream-endpoint.js';
 
 export const router = express.Router();
 
@@ -9,8 +10,24 @@ router.post('/caption-image', async (request, response) => {
     try {
         const mimeType = request.body.image.split(';')[0].split(':')[1];
         const base64Data = request.body.image.split(',')[1];
-        const baseUrl = request.body.reverse_proxy || request.body.base_url || 'https://api.anthropic.com/v1';
-        const url = `${baseUrl}/messages`;
+        const { mode } = resolveEndpointMode(request.body);
+        const savedSecret = mode === 'reverse_proxy' ? '' : readProviderSecret(request, SECRET_KEYS.CLAUDE);
+        let endpoint;
+        try {
+            endpoint = resolveUpstreamEndpoint({
+                source: 'claude',
+                body: request.body,
+                defaultUrl: 'https://api.anthropic.com/v1',
+                readSecret: () => savedSecret,
+            });
+            assertHttpUpstreamUrl(endpoint.url, 'upstream URL');
+        } catch (error) {
+            if (isInvalidUrlError(error)) {
+                return response.status(400).send({ error: 'invalid_url', message: error.message });
+            }
+            throw error;
+        }
+        const url = `${endpoint.url}/messages`;
         const body = {
             model: request.body.model,
             messages: [
@@ -33,14 +50,16 @@ router.post('/caption-image', async (request, response) => {
 
         console.debug('Multimodal captioning request', body);
 
+        const headers = {
+            'Content-Type': 'application/json',
+            'anthropic-version': '2023-06-01',
+            ...(endpoint.apiKey || endpoint.mode === 'reverse_proxy' ? { 'x-api-key': endpoint.apiKey } : {}),
+        };
+
         const result = await fetch(url, {
             body: JSON.stringify(body),
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'anthropic-version': '2023-06-01',
-                'x-api-key': request.body.proxy_password || readProviderSecret(request, SECRET_KEYS.CLAUDE) || '',
-            },
+            headers,
         });
 
         if (!result.ok) {
