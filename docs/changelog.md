@@ -28,6 +28,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Presets
 
 - Fixed dragging a prompt while filtering in Prompt Manager removing unmatched prompt entries and clearing prompt groups.
+- Fixed Prompt Manager batch edit hiding the search bar while still applying active search filters and automatically selecting hidden entries between non-contiguous matches.
 
 ### Storage & Sync
 

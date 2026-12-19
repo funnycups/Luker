@@ -4138,6 +4138,28 @@ class PromptManager {
                 return this.matchesPromptSearchFields(this.getPromptSearchFields(prompt), searchClauses);
             });
 
+        if (this._groupEditSelection && this._groupEditSelection.size > 0) {
+            const visibleIds = new Set(visiblePrompts.map(prompt => prompt.identifier));
+            let pruned = false;
+            for (const id of [...this._groupEditSelection]) {
+                if (!visibleIds.has(id)) {
+                    this._groupEditSelection.delete(id);
+                    pruned = true;
+                }
+            }
+            if (pruned) {
+                this.updateGroupEditUI();
+            }
+        }
+
+        if (searchQuery && visiblePrompts.length === 0) {
+            return `
+                <li class="${prefix}prompt_manager_prompt_disabled">
+                    <span>${escapeHtml(String(t`No prompts match your search.`))}</span>
+                </li>
+            `;
+        }
+
         let html = '';
 
         // Render group labels hierarchically
@@ -4411,10 +4433,11 @@ class PromptManager {
     _applyGroupEditCollapsedState() {
         const list = this.listElement;
         if (!list || !this._groupEditMode) return;
+        const isSearching = Boolean(String(this.promptListSearchQuery || '').trim());
         const items = list.querySelectorAll('.prompt-manager-group-editing');
         for (const item of items) {
             const gid = item.dataset.pmGroupId;
-            if (gid && this._isGroupOrAncestorCollapsedInEdit(gid)) {
+            if (!isSearching && gid && this._isGroupOrAncestorCollapsedInEdit(gid)) {
                 item.classList.add('prompt-manager-group-editing-hidden');
             } else {
                 item.classList.remove('prompt-manager-group-editing-hidden');
@@ -4437,11 +4460,13 @@ class PromptManager {
 
     /**
      * Toggle a prompt's selection in group edit mode.
-     * Auto-fills gaps to maintain contiguity.
+     * Auto-fills gaps to maintain contiguity when viewing the unfiltered list.
      * @param {string} identifier
      */
     toggleGroupEditSelection(identifier) {
         if (!this._groupEditSelection) return;
+
+        const isSearching = Boolean(String(this.promptListSearchQuery || '').trim());
 
         if (this._groupEditSelection.has(identifier)) {
             this._groupEditSelection.delete(identifier);
@@ -4449,8 +4474,9 @@ class PromptManager {
             this._groupEditSelection.add(identifier);
         }
 
-        // Auto-fill gaps: if selection is non-contiguous, fill in the middle
-        if (this._groupEditSelection.size > 1) {
+        // Auto-fill gaps only when the full list is visible so search-hidden
+        // entries are never silently pulled into batch operations.
+        if (!isSearching && this._groupEditSelection.size > 1) {
             const promptOrder = this.getPromptOrderForCharacter(this.activeCharacter);
             const selectedIndices = [...this._groupEditSelection]
                 .map(id => promptOrder.findIndex(e => e.identifier === id))
@@ -4471,15 +4497,11 @@ class PromptManager {
     }
 
     /**
-     * Render the group edit toolbar (replaces search bar area).
+     * Render the group edit toolbar above the prompt list.
      */
     renderGroupEditUI() {
         const { prefix } = this.configuration;
         const container = this.containerElement;
-
-        // Hide search bar
-        const searchBar = container.querySelector('.completion_prompt_manager_search');
-        if (searchBar) searchBar.style.display = 'none';
 
         // Hide footer
         const footer = container.querySelector(`.${prefix}prompt_manager_footer`);
@@ -4580,10 +4602,6 @@ class PromptManager {
 
         const toolbar = container?.querySelector('.prompt-manager-group-edit-toolbar');
         if (toolbar) toolbar.remove();
-
-        // Restore search bar
-        const searchBar = container?.querySelector('.completion_prompt_manager_search');
-        if (searchBar) searchBar.style.display = '';
 
         // Restore footer
         const footer = container?.querySelector(`.${prefix}prompt_manager_footer`);
