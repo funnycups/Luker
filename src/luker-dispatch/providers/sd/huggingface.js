@@ -20,7 +20,7 @@ import { dispatchLog as console } from '../../logging.js';
 //   • signal:ctx.signal threaded through the upstream POST — the legacy
 //     handler ignored aborts.
 
-import { SECRET_KEYS } from '../../../endpoints/secrets.js';
+import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 
 /**

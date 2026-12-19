@@ -22,7 +22,7 @@ import {
     ZAI_ENDPOINT,
 } from '../../../constants.js';
 import { createHmac } from 'node:crypto';
-import { SECRET_KEYS } from '../../../endpoints/secrets.js';
+import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { getCookieSecret } from '../../../users.js';
 import { TEXT_COMPLETION_MODELS } from '../../../endpoints/tokenizers.js';
 import {

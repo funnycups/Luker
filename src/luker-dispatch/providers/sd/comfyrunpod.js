@@ -28,7 +28,7 @@ import { dispatchLog as console } from '../../logging.js';
 import path from 'node:path';
 import urlJoin from 'url-join';
 import { delay, tryParse } from '../../../util.js';
-import { SECRET_KEYS } from '../../../endpoints/secrets.js';
+import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 
 /**

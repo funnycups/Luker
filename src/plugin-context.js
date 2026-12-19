@@ -77,11 +77,11 @@ import {
     splitChat,
     updateMetadata,
 } from './chats/service.js';
-import { SECRET_KEYS, SECRETS_FILE, SecretManager } from './endpoints/secrets.js';
+import { SECRET_KEYS, SECRETS_FILE, SecretManager } from './secrets/manager.js';
 import { HAS_WASM, IS_MOBILE_RUNTIME } from './runtime-capabilities.js';
 import { serverDirectory } from './server-directory.js';
 import { EVENT_NAMES, serverEvents } from './server-events.js';
-import { invalidateSkillMemoryIndex } from './server-startup.js';
+import { invalidateSkillMemoryIndex } from './skills/index-invalidation.js';
 import { createSkillRepository } from './skills/repository.js';
 import {
     ConflictError,

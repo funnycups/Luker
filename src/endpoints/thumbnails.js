@@ -9,7 +9,10 @@ import { imageSize as sizeOf } from 'image-size';
 import { getConfigValue, invalidateFirefoxCache, resolvePathWithinParent } from '../util.js';
 import { stripCharacterMetadata } from '../character-card-parser.js';
 import { getThumbnailResolution, isAnimatedWebP, isAnimatedApng, thumbnailDimensions as dimensions } from './image-metadata.js';
+import { getThumbnailFolder, invalidateThumbnail } from '../media/thumbnails.js';
 import { ResizeStrategy } from '@jimp/plugin-resize';
+
+export { invalidateThumbnail };
 
 export const publicRouter = express.Router();
 export const apiRouter = express.Router();
@@ -25,30 +28,6 @@ const pngFormat = String(getConfigValue('thumbnails.format', 'jpg')).toLowerCase
  * @typedef {'bg' | 'avatar' | 'persona'} ThumbnailType
  */
 
-
-/**
- * Gets a path to thumbnail folder based on the type.
- * @param {import('../users.js').UserDirectoryList} directories User directories
- * @param {ThumbnailType} type Thumbnail type
- * @returns {string} Path to the thumbnails folder
- */
-function getThumbnailFolder(directories, type) {
-    let thumbnailFolder;
-
-    switch (type) {
-        case 'bg':
-            thumbnailFolder = directories.thumbnailsBg;
-            break;
-        case 'avatar':
-            thumbnailFolder = directories.thumbnailsAvatar;
-            break;
-        case 'persona':
-            thumbnailFolder = directories.thumbnailsPersona;
-            break;
-    }
-
-    return thumbnailFolder;
-}
 
 /**
  * Gets a path to the original images folder based on the type.
@@ -72,24 +51,6 @@ function getOriginalFolder(directories, type) {
     }
 
     return originalFolder;
-}
-
-/**
- * Removes the generated thumbnail from the disk.
- * @param {import('../users.js').UserDirectoryList} directories User directories
- * @param {ThumbnailType} type Type of the thumbnail
- * @param {string} file Name of the file
- */
-export function invalidateThumbnail(directories, type, file) {
-    const folder = getThumbnailFolder(directories, type);
-    if (folder === undefined) throw new Error('Invalid thumbnail type');
-
-    const pathToThumbnail = resolvePathWithinParent(folder, file);
-    if (!pathToThumbnail) throw new Error('Invalid thumbnail path');
-
-    if (fs.existsSync(pathToThumbnail)) {
-        fs.unlinkSync(pathToThumbnail);
-    }
 }
 
 /**

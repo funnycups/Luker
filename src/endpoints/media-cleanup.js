@@ -5,9 +5,10 @@ import express from 'express';
 import sanitize from 'sanitize-filename';
 
 import { getChatRepo, getWorldInfoRepo } from '../storage/index.js';
+import { TRANSIENT_MEDIA_DIRNAME, resolveConfinedMediaPath } from '../storage/media-path-guard.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
 import { clientRelativePath, isPathUnderParent } from '../util.js';
-import { extractLocalMediaPaths, resolveUserImagePath } from '../media-references.js';
+import { extractLocalMediaPaths } from '../media-references.js';
 import { isCharacterFolderNameShared } from '../character-assets.js';
 import { getCharacterMetadataIndex, readCharacterData } from '../characters/cache.js';
 import { getStoredCharaCardV2 } from '../characters/transforms.js';
@@ -143,16 +144,18 @@ async function toExistingItems(userRoot, clientPaths) {
     const seen = new Set();
     const items = [];
     for (const clientPath of clientPaths) {
-        const diskPath = resolveUserImagePath(userRoot, clientPath);
-        if (!diskPath || seen.has(diskPath)) {
+        const resolved = await resolveConfinedMediaPath(userRoot, clientPath, {
+            allowedRoots: [path.join(userRoot, 'user', 'images')],
+            allowSandboxTmp: true,
+            rejectSymlinks: true,
+            requireFile: true,
+            mustExist: true,
+        });
+        if (!resolved || seen.has(resolved.diskPath)) {
             continue;
         }
-        seen.add(diskPath);
-        const stat = await fsPromises.stat(diskPath).catch(() => null);
-        if (!stat?.isFile()) {
-            continue;
-        }
-        items.push({ path: clientRelativePath(userRoot, diskPath), size: stat.size });
+        seen.add(resolved.diskPath);
+        items.push({ path: resolved.clientPath, size: resolved.stat.size });
     }
     return items.sort((a, b) => a.path.localeCompare(b.path));
 }
@@ -174,7 +177,7 @@ async function collectFilesUnder(dirAbs, out) {
  * Aggregates deduplicated media candidates, per-avatar path lists, and bound
  * lorebooks across one or more characters being deleted together.
  *
- * @param {object} user Authenticated user `{ profile: { handle }, directories }`
+ * @param {object} owner Standard owner `{ handle, directories }` (also accepts legacy `{ profile: { handle }, directories }`)
  * @param {string[]} avatars Character avatar PNG filenames
  * @param {{ includeChats?: boolean }} [options]
  * @returns {Promise<{
@@ -187,14 +190,17 @@ async function collectFilesUnder(dirAbs, out) {
  *   },
  * }>}
  */
-export async function collectCharactersBatchCandidates(user, avatars, { includeChats = true } = {}) {
+export async function collectCharactersBatchCandidates(owner, avatars, { includeChats = true } = {}) {
     if (!Array.isArray(avatars) || avatars.length === 0) {
         throw Object.assign(new Error('avatars array is required'), { status: 400 });
     }
-    const handle = user.profile.handle;
-    const dirs = user.directories;
+    const handle = owner?.handle ?? owner?.profile?.handle;
+    const dirs = owner?.directories;
+    if (typeof handle !== 'string' || !handle.trim() || !dirs) {
+        throw Object.assign(new Error('valid owner with handle and directories is required'), { status: 400 });
+    }
     const userRoot = dirs.root;
-    const owner = { handle, directories: dirs };
+    const normalizedOwner = { handle, directories: dirs };
 
     const uniqueAvatars = [];
     const seenAvatars = new Set();
@@ -209,7 +215,7 @@ export async function collectCharactersBatchCandidates(user, avatars, { includeC
         }
     }
 
-    const { index, unreadableDirectory } = await readSafeCharacterMetadataIndex(owner);
+    const { index, unreadableDirectory } = await readSafeCharacterMetadataIndex(normalizedOwner);
     const resolveWorldName = createWorldNameResolver(handle);
     const sharedFolderCache = new Map();
     const folderFilesCache = new Map();
@@ -236,7 +242,7 @@ export async function collectCharactersBatchCandidates(user, avatars, { includeC
                     folderName,
                     isCharacterFolderNameShared(dirs.characters, folderName, {
                         excludeAvatars: uniqueAvatars,
-                        owner,
+                        owner: normalizedOwner,
                     }),
                 );
             }
@@ -278,10 +284,17 @@ export async function collectCharactersBatchCandidates(user, avatars, { includeC
                     const target = { charDir, chatName, isGroup: false, groupId: undefined };
                     const { clientPaths, rawWorldInfoNames } = await inspectChatDeletionData(handle, target);
                     for (const clientPath of clientPaths) {
-                        const diskPath = resolveUserImagePath(userRoot, clientPath);
-                        if (diskPath) {
-                            allImages.set(diskPath, diskPath);
-                            avatarDiskPaths.add(diskPath);
+                        const resolved = await resolveConfinedMediaPath(userRoot, clientPath, {
+                            allowedRoots: [dirs.userImages],
+                            userImagesDir: dirs.userImages,
+                            allowSandboxTmp: true,
+                            rejectSymlinks: true,
+                            requireFile: true,
+                            mustExist: true,
+                        });
+                        if (resolved) {
+                            allImages.set(resolved.diskPath, resolved.diskPath);
+                            avatarDiskPaths.add(resolved.diskPath);
                         }
                     }
                     for (const rawWorldName of rawWorldInfoNames) {
@@ -392,12 +405,12 @@ export async function collectCharactersBatchCandidates(user, avatars, { includeC
  * chats reference, and any bound lorebooks when present.
  * @returns {Promise<{groups: Array<{kind: string, items: Array<{path: string, size: number}>}>, notes: string[], boundLorebooks?: {chatBound: Array<{name: string, chats: string[], avatar: string}>, characterImported: Array<{name: string, avatar: string}>}}>}
  */
-export async function collectCharacterCandidates(user, avatar) {
-    const avatarFile = parseSafeAvatarFilename(avatar, user?.directories?.characters);
+export async function collectCharacterCandidates(owner, avatar) {
+    const avatarFile = parseSafeAvatarFilename(avatar, owner?.directories?.characters);
     if (!avatarFile) {
         return { groups: [], notes: [] };
     }
-    const batch = await collectCharactersBatchCandidates(user, [avatarFile], { includeChats: true });
+    const batch = await collectCharactersBatchCandidates(owner, [avatarFile], { includeChats: true });
     const result = {
         groups: batch.groups,
         notes: batch.notes,
@@ -456,7 +469,8 @@ router.post('/deletion-candidates', async (request, response) => {
             if (!avatar) {
                 return response.status(400).send({ error: 'valid avatar is required' });
             }
-            const result = await collectCharacterCandidates(request.user, avatar);
+            const owner = { handle: request.user.profile.handle, directories: request.user.directories };
+            const result = await collectCharacterCandidates(owner, avatar);
             return response.send(result);
         }
 
@@ -465,8 +479,9 @@ router.post('/deletion-candidates', async (request, response) => {
             if (rawIncludeChats !== undefined && typeof rawIncludeChats !== 'boolean') {
                 return response.status(400).send({ error: 'includeChats must be a boolean' });
             }
+            const owner = { handle: request.user.profile.handle, directories: request.user.directories };
             const result = await collectCharactersBatchCandidates(
-                request.user,
+                owner,
                 request.body?.avatars,
                 { includeChats: rawIncludeChats ?? true },
             );
@@ -483,41 +498,71 @@ router.post('/deletion-candidates', async (request, response) => {
     }
 });
 
+async function resolveRealDirIfPresent(dirPath) {
+    try {
+        return await fsPromises.realpath(dirPath);
+    } catch (error) {
+        if (error?.code === 'ENOENT') {
+            return null;
+        }
+        throw error;
+    }
+}
+
 /**
  * Unlinks the requested client paths that resolve to existing files under the
- * allowed roots. Anything else is skipped; only genuine unlink errors fail.
- * Each distinct normalized target is processed once.
+ * allowed roots. Validates transient `_sandbox_tmp` authorization on the
+ * resolved canonical target before unlinking any file so directory symlinks
+ * inside `user/images` cannot bypass session ownership checks.
  * @returns {Promise<{deleted: string[], skipped: string[], failed: string[]}>}
  */
-async function deleteGuardedMediaFiles(userRoot, allowedRoots, paths) {
+async function deleteGuardedMediaFiles(request, userRoot, allowedRoots, paths) {
     const outcome = { deleted: [], skipped: [], failed: [] };
-    const seen = new Set();
+    const seenRealPaths = new Set();
+    const targetsToDelete = [];
+    const userImagesDir = allowedRoots[0];
+    const realTransientDir = await resolveRealDirIfPresent(path.join(userImagesDir, TRANSIENT_MEDIA_DIRNAME));
 
     for (const rawPath of paths) {
         if (typeof rawPath !== 'string' || !rawPath.startsWith('/')) {
             outcome.skipped.push(rawPath);
             continue;
         }
-        const diskPath = path.normalize(path.join(userRoot, rawPath));
-        if (seen.has(diskPath)) {
-            continue;
+        const resolved = await resolveConfinedMediaPath(userRoot, rawPath, {
+            allowedRoots,
+            userImagesDir,
+            allowSandboxTmp: true,
+            rejectSymlinks: true,
+            requireFile: true,
+            mustExist: true,
+        });
+        if (resolved && realTransientDir && (resolved.realPath === realTransientDir || isPathUnderParent(realTransientDir, resolved.realPath))) {
+            const relToTransient = path.relative(realTransientDir, resolved.realPath);
+            const canonicalTransientPath = relToTransient
+                ? path.join(userImagesDir, TRANSIENT_MEDIA_DIRNAME, relToTransient)
+                : path.join(userImagesDir, TRANSIENT_MEDIA_DIRNAME);
+            assertTransientMediaMutation(request, canonicalTransientPath);
+        } else {
+            assertTransientMediaMutation(request, path.normalize(path.join(userRoot, rawPath)));
         }
-        if (!allowedRoots.some(root => isPathUnderParent(root, diskPath))) {
+        if (!resolved) {
             outcome.skipped.push(rawPath);
             continue;
         }
-        seen.add(diskPath);
-        const stat = await fsPromises.stat(diskPath).catch(() => null);
-        if (!stat?.isFile()) {
-            outcome.skipped.push(rawPath);
+        if (seenRealPaths.has(resolved.realPath)) {
             continue;
         }
+        seenRealPaths.add(resolved.realPath);
+        targetsToDelete.push({ rawPath, ...resolved });
+    }
+
+    for (const target of targetsToDelete) {
         try {
-            await fsPromises.unlink(diskPath);
-            outcome.deleted.push(clientRelativePath(userRoot, diskPath));
+            await fsPromises.unlink(target.realPath);
+            outcome.deleted.push(target.clientPath);
         } catch (error) {
-            console.warn('Failed to delete media file:', diskPath, error);
-            outcome.failed.push(rawPath);
+            console.warn('Failed to delete media file:', target.realPath, error);
+            outcome.failed.push(target.rawPath);
         }
     }
 
@@ -532,12 +577,7 @@ router.post('/delete', async (request, response) => {
         }
         const userRoot = request.user.directories.root;
         const allowedRoots = [request.user.directories.userImages, request.user.directories.characters];
-        for (const rawPath of paths) {
-            if (typeof rawPath === 'string' && rawPath.startsWith('/')) {
-                assertTransientMediaMutation(request, path.normalize(path.join(userRoot, rawPath)));
-            }
-        }
-        return response.send(await deleteGuardedMediaFiles(userRoot, allowedRoots, paths));
+        return response.send(await deleteGuardedMediaFiles(request, userRoot, allowedRoots, paths));
     } catch (error) {
         console.error('Error deleting media files:', error);
         return response.status(error.status || 500).send({ error: error.message });

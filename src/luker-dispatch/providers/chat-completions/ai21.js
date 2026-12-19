@@ -6,7 +6,7 @@ import { dispatchLog as console } from '../../logging.js';
 // Consumes a DispatchContext (see src/luker-dispatch/context.js) and emits
 // head/chunk/end/error events; never touches Express request/response.
 
-import { SECRET_KEYS } from '../../../endpoints/secrets.js';
+import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { convertAI21Messages, getPromptNames } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';

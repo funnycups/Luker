@@ -9,7 +9,7 @@
 
 import fetch from 'node-fetch';
 
-import { SECRET_KEYS, readProviderSecret, readSecret } from '../endpoints/secrets.js';
+import { SECRET_KEYS, readProviderSecret, readSecret } from '../secrets/manager.js';
 import { getCommonCredentials } from './source-settings.js';
 import { getConfigValue, trimV1 } from '../util.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';

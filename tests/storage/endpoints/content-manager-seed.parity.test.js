@@ -20,7 +20,7 @@ import path from 'node:path';
 
 import { ENDPOINT_HARNESSES, makeEndpointHarness } from '../harness/endpoint-harness.js';
 import { seedContentForUser } from '../../../src/endpoints/content-manager.js';
-import { getWorldInfoRepo, getNamedDocRepo, getPresetRepo } from '../../../src/storage/index.js';
+import { getWorldInfoRepo, getNamedDocRepo, getPresetRepo, getSettingsRepo } from '../../../src/storage/index.js';
 
 // Tiny content index — three items spanning World / Theme / Preset.
 function makeContentIndex(srcDir) {
@@ -109,5 +109,23 @@ describe.each(ENDPOINT_HARNESSES)('content-manager seedContentForUser on $name',
         const persisted = await getNamedDocRepo().get(harness.handle, 'themes', 'seed-theme');
         expect(persisted).not.toBeNull();
         expect(persisted.accent).toBe('#userized');
+    });
+
+    test('settings seeding skips default template when legacy settings.json already exists on disk', async () => {
+        fs.writeFileSync(path.join(srcDir, 'default-settings.json'), JSON.stringify({ firstRun: true, source: 'default' }));
+        fs.writeFileSync(path.join(harness.dirs.root, 'settings.json'), JSON.stringify({ firstRun: false, source: 'existing-file' }));
+
+        await seedContentForUser(
+            [{ type: 'settings', filename: 'default-settings.json', folder: srcDir }],
+            harness.dirs,
+            ['settings'],
+        );
+
+        const stored = await getSettingsRepo().get(harness.handle);
+        if (mode === 'fs') {
+            expect(stored).toEqual({ firstRun: false, source: 'existing-file' });
+        } else {
+            expect(stored).toBeNull();
+        }
     });
 });

@@ -33,7 +33,7 @@ import { dispatchLog as console } from '../../logging.js';
 
 import path from 'node:path';
 import { delay, isValidUrl } from '../../../util.js';
-import { SECRET_KEYS } from '../../../endpoints/secrets.js';
+import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { rejectUnsupportedReferences, resolveSdSecret } from './sd-auth.js';
 

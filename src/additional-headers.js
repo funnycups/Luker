@@ -1,5 +1,5 @@
 import { TEXTGEN_TYPES, OPENROUTER_HEADERS, FEATHERLESS_HEADERS } from './constants.js';
-import { SECRET_KEYS, readSecret } from './endpoints/secrets.js';
+import { SECRET_KEYS, readSecret } from './secrets/manager.js';
 import { getConfigValue } from './util.js';
 
 /**

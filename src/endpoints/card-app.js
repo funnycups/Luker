@@ -7,11 +7,20 @@ import sanitize from 'sanitize-filename';
 import { createGitClient, isValidGitCommitHash, resolveGitBackend } from '../git/client.js';
 
 import {
+    deleteCardAppFiles,
+    extractCardAppFiles,
+    packCardAppFiles,
+    resolveSafeCardAppPath,
+} from '../characters/card-app-files.js';
+import { StorageReadOnlyError } from '../storage/errors.js';
+import { isStorageInitialized } from '../storage/index.js';
+import { assertWritable } from '../storage/read-only-mode.js';
+import {
     getConfigValue,
-    hasGitMetadataSegment,
     isGitMetadataSegment,
-    resolvePathWithinParent,
 } from '../util.js';
+
+export { deleteCardAppFiles, extractCardAppFiles, packCardAppFiles };
 
 export const router = express.Router();
 
@@ -60,35 +69,18 @@ function decodeCardAppPath(rawPath) {
     }
 }
 
-/**
- * Resolves a CardApp file or directory path strictly inside `charDir` and
- * rejects `.git` metadata segments (both before and after normalization) as
- * well as the `charDir` root itself.
- * @param {string} charDir
- * @param {string} requestedPath
- * @returns {string | null}
- */
-function resolveSafeCardAppPath(charDir, requestedPath) {
-    if (typeof requestedPath !== 'string' || !requestedPath || hasGitMetadataSegment(requestedPath)) {
-        return null;
+function assertCardAppWritable() {
+    if (isStorageInitialized()) {
+        assertWritable();
     }
+}
 
-    const fullPath = resolvePathWithinParent(charDir, requestedPath);
-    if (!fullPath) {
-        return null;
+function sendCardAppError(response, err, message) {
+    if (err instanceof StorageReadOnlyError) {
+        return response.status(503).json({ error: 'storage_read_only', message: err.message });
     }
-
-    const resolvedCharDir = path.resolve(charDir);
-    if (fullPath === resolvedCharDir) {
-        return null;
-    }
-
-    const relativeToCharDir = path.relative(resolvedCharDir, fullPath);
-    if (!relativeToCharDir || hasGitMetadataSegment(relativeToCharDir)) {
-        return null;
-    }
-
-    return fullPath;
+    console.error(`[card-app] ${message}:`, err);
+    return response.sendStatus(500);
 }
 
 /**
@@ -96,10 +88,13 @@ function resolveSafeCardAppPath(charDir, requestedPath) {
  * @param {string} charDir - The character's card-app directory
  */
 async function ensureGitRepo(charDir) {
+    const gitDir = path.join(charDir, '.git');
+    if (!fs.existsSync(gitDir)) {
+        assertCardAppWritable();
+    }
     if (!fs.existsSync(charDir)) {
         fs.mkdirSync(charDir, { recursive: true });
     }
-    const gitDir = path.join(charDir, '.git');
     if (!fs.existsSync(gitDir)) {
         const gitClient = getGitClient();
         await gitClient.init(charDir);
@@ -174,6 +169,7 @@ router.get('/:charId/files', (request, response) => {
  */
 router.put('/:charId/*', express.json({ limit: '5mb' }), (request, response) => {
     try {
+        assertCardAppWritable();
         const charId = sanitize(String(request.params.charId));
         const filePath = decodeCardAppPath(request.params[0]);
 
@@ -203,8 +199,7 @@ router.put('/:charId/*', express.json({ limit: '5mb' }), (request, response) => 
         autoCommit(charDir, `[Studio] write ${filePath}`).catch(() => {});
         return response.json({ ok: true });
     } catch (err) {
-        console.error('[card-app] Error writing file:', err);
-        return response.sendStatus(500);
+        return sendCardAppError(response, err, 'Error writing file');
     }
 });
 
@@ -214,6 +209,7 @@ router.put('/:charId/*', express.json({ limit: '5mb' }), (request, response) => 
  */
 router.delete('/:charId/*', (request, response) => {
     try {
+        assertCardAppWritable();
         const charId = sanitize(String(request.params.charId));
         const filePath = decodeCardAppPath(request.params[0]);
 
@@ -242,8 +238,7 @@ router.delete('/:charId/*', (request, response) => {
         autoCommit(charDir, `[Studio] delete ${filePath}`).catch(() => {});
         return response.json({ ok: true });
     } catch (err) {
-        console.error('[card-app] Error deleting file:', err);
-        return response.sendStatus(500);
+        return sendCardAppError(response, err, 'Error deleting file');
     }
 });
 
@@ -253,6 +248,7 @@ router.delete('/:charId/*', (request, response) => {
  */
 router.post('/:charId/rename', express.json(), (request, response) => {
     try {
+        assertCardAppWritable();
         const charId = sanitize(String(request.params.charId));
         const fromPath = String(request.body?.from || '').trim();
         const toPath = String(request.body?.to || '').trim();
@@ -283,8 +279,7 @@ router.post('/:charId/rename', express.json(), (request, response) => {
         autoCommit(charDir, `[Studio] rename ${fromPath} → ${toPath}`).catch(() => {});
         return response.json({ ok: true });
     } catch (err) {
-        console.error('[card-app] Error renaming file:', err);
-        return response.sendStatus(500);
+        return sendCardAppError(response, err, 'Error renaming file');
     }
 });
 
@@ -294,6 +289,7 @@ router.post('/:charId/rename', express.json(), (request, response) => {
  */
 router.post('/:charId/mkdir', express.json(), (request, response) => {
     try {
+        assertCardAppWritable();
         const charId = sanitize(String(request.params.charId));
         const dirPath = String(request.body?.path || '').trim();
 
@@ -313,8 +309,7 @@ router.post('/:charId/mkdir', express.json(), (request, response) => {
         }
         return response.json({ ok: true });
     } catch (err) {
-        console.error('[card-app] Error creating directory:', err);
-        return response.sendStatus(500);
+        return sendCardAppError(response, err, 'Error creating directory');
     }
 });
 
@@ -335,8 +330,7 @@ router.get('/:charId/history', async (request, response) => {
         const commits = await getGitClient().log(charDir, 50);
         return response.json({ commits });
     } catch (err) {
-        console.error('[card-app] Error getting history:', err);
-        return response.sendStatus(500);
+        return sendCardAppError(response, err, 'Error getting history');
     }
 });
 
@@ -346,6 +340,7 @@ router.get('/:charId/history', async (request, response) => {
  */
 router.post('/:charId/rollback', express.json(), async (request, response) => {
     try {
+        assertCardAppWritable();
         const charId = sanitize(String(request.params.charId));
         const hash = String(request.body?.hash || '').trim();
 
@@ -366,8 +361,7 @@ router.post('/:charId/rollback', express.json(), async (request, response) => {
         await getGitClient().resetHard(charDir, hash);
         return response.json({ ok: true });
     } catch (err) {
-        console.error('[card-app] Error rolling back:', err);
-        return response.sendStatus(500);
+        return sendCardAppError(response, err, 'Error rolling back');
     }
 });
 
@@ -434,149 +428,3 @@ router.get('/:charId/*', (request, response) => {
         return response.sendStatus(500);
     }
 });
-
-/**
- * Extract card_app.files from character data to the card-apps directory.
- * Removes the files content from the character data object (mutates it).
- * @param {object} charData - The character data object (parsed JSON)
- * @param {string} charId - The character ID (avatar name without .png)
- * @param {string} cardAppsDir - The card-apps base directory path
- * @returns {boolean} Whether any files were extracted
- */
-export function extractCardAppFiles(charData, charId, cardAppsDir) {
-    const cardApp = charData?.data?.extensions?.card_app;
-    if (!cardApp?.files || typeof cardApp.files !== 'object') {
-        return false;
-    }
-
-    const files = cardApp.files;
-    const entries = Object.entries(files);
-    if (entries.length === 0) {
-        return false;
-    }
-
-    const safeCharId = sanitize(charId);
-    if (!safeCharId) {
-        return false;
-    }
-
-    const charAppDir = path.join(cardAppsDir, safeCharId);
-    const resolvedCharAppDir = path.resolve(charAppDir);
-
-    for (const [filePath, content] of entries) {
-        const normalizedPath = String(filePath || '').replace(/\\/g, '/');
-        // Security: reject paths escaping charAppDir or containing `.git`
-        // segments both before and after per-segment filename sanitization
-        // (e.g. `.g:it/config` becomes `.git/config` after sanitize()).
-        const resolved = resolveSafeCardAppPath(charAppDir, normalizedPath);
-        if (!resolved) {
-            console.warn(`[card-app] Skipping file with invalid path: ${filePath}`);
-            continue;
-        }
-        const safeRelative = path.relative(resolvedCharAppDir, resolved).split(path.sep).join('/');
-        const sanitizedSegments = safeRelative.split('/').map(segment => sanitize(segment)).filter(Boolean);
-        if (sanitizedSegments.length === 0 || sanitizedSegments.some(isGitMetadataSegment)) {
-            console.warn(`[card-app] Skipping file with invalid path: ${filePath}`);
-            continue;
-        }
-        const fullPath = resolveSafeCardAppPath(charAppDir, sanitizedSegments.join('/'));
-        if (!fullPath) {
-            console.warn(`[card-app] Skipping file with invalid path: ${filePath}`);
-            continue;
-        }
-
-        // Create parent directories
-        const dir = path.dirname(fullPath);
-        if (!fs.existsSync(dir)) {
-            fs.mkdirSync(dir, { recursive: true });
-        }
-
-        // Write file content
-        if (typeof content === 'string') {
-            // Check if it's base64-encoded binary data
-            if (content.startsWith('data:')) {
-                // Data URL format: data:mime/type;base64,CONTENT
-                const base64Match = content.match(/^data:[^;]+;base64,(.+)$/);
-                if (base64Match) {
-                    fs.writeFileSync(fullPath, Buffer.from(base64Match[1], 'base64'));
-                } else {
-                    fs.writeFileSync(fullPath, content, 'utf8');
-                }
-            } else {
-                fs.writeFileSync(fullPath, content, 'utf8');
-            }
-        }
-    }
-
-    // Remove files content from character data to keep PNG small
-    delete cardApp.files;
-    console.info(`[card-app] Extracted ${entries.length} files for character: ${charId}`);
-    return true;
-}
-
-/**
- * Pack card-app files back into character data for export.
- * @param {object} charData - The character data object (parsed JSON, will be mutated)
- * @param {string} charId - The character ID (avatar name without .png)
- * @param {string} cardAppsDir - The card-apps base directory path
- * @returns {boolean} Whether any files were packed
- */
-export function packCardAppFiles(charData, charId, cardAppsDir) {
-    const cardApp = charData?.data?.extensions?.card_app;
-    if (!cardApp?.enabled) {
-        return false;
-    }
-
-    const charAppDir = path.join(cardAppsDir, sanitize(charId));
-    if (!fs.existsSync(charAppDir)) {
-        return false;
-    }
-
-    const files = {};
-    const textExtensions = new Set(['.js', '.css', '.html', '.htm', '.json', '.txt', '.md', '.svg', '.xml']);
-
-    function walkDir(dir, prefix = '') {
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const entry of entries) {
-            if (isGitMetadataSegment(entry.name)) continue;
-            const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
-            const fullPath = path.join(dir, entry.name);
-            if (entry.isDirectory()) {
-                walkDir(fullPath, relativePath);
-            } else if (entry.isFile()) {
-                const ext = path.extname(entry.name).toLowerCase();
-                if (textExtensions.has(ext)) {
-                    files[relativePath] = fs.readFileSync(fullPath, 'utf8');
-                } else {
-                    // Binary files as data URLs
-                    const mimeType = mime.lookup(fullPath) || 'application/octet-stream';
-                    const base64 = fs.readFileSync(fullPath).toString('base64');
-                    files[relativePath] = `data:${mimeType};base64,${base64}`;
-                }
-            }
-        }
-    }
-
-    walkDir(charAppDir);
-
-    if (Object.keys(files).length === 0) {
-        return false;
-    }
-
-    cardApp.files = files;
-    console.info(`[card-app] Packed ${Object.keys(files).length} files for character: ${charId}`);
-    return true;
-}
-
-/**
- * Delete card-app files for a character.
- * @param {string} charId - The character ID (avatar name without .png)
- * @param {string} cardAppsDir - The card-apps base directory path
- */
-export function deleteCardAppFiles(charId, cardAppsDir) {
-    const charAppDir = path.join(cardAppsDir, sanitize(charId));
-    if (fs.existsSync(charAppDir)) {
-        fs.rmSync(charAppDir, { recursive: true, force: true });
-        console.info(`[card-app] Deleted files for character: ${charId}`);
-    }
-}

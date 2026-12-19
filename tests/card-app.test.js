@@ -5,6 +5,7 @@ import os from 'node:os';
 import express from 'express';
 import request from 'supertest';
 import { router as cardAppRouter, extractCardAppFiles, packCardAppFiles, deleteCardAppFiles } from '../src/endpoints/card-app.js';
+import { initStorage, setReadOnly } from '../src/storage/index.js';
 
 // Use a temp directory for tests
 let tmpDir;
@@ -17,6 +18,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    setReadOnly(false);
     fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -479,6 +481,56 @@ describe('card-app HTTP routes security', () => {
             } else {
                 process.env.LUKER_GIT_BACKEND = prevBackend;
             }
+        }
+    });
+
+    test('rejects write routes and uninitialized history repo creation with 503 when storage is read-only', async () => {
+        const app = buildApp();
+        const charId = 'ro-char';
+
+        // Seed an existing repo and file while writable.
+        await request(app).put(`/api/card-app/${charId}/index.js`).send({ content: 'initial\n' }).expect(200);
+        const histRes = await request(app).get(`/api/card-app/${charId}/history`).expect(200);
+        const commitHash = histRes.body.commits[0].fullHash;
+
+        await initStorage({ mode: 'fs', directoriesByHandle: () => ({ cardApps: cardAppsDir }) });
+        setReadOnly(true);
+        try {
+            const putRes = await request(app).put(`/api/card-app/${charId}/index.js`).send({ content: 'mutated\n' });
+            expect(putRes.status).toBe(503);
+            expect(putRes.body?.error).toBe('storage_read_only');
+
+            const delRes = await request(app).delete(`/api/card-app/${charId}/index.js`);
+            expect(delRes.status).toBe(503);
+            expect(delRes.body?.error).toBe('storage_read_only');
+
+            const renameRes = await request(app).post(`/api/card-app/${charId}/rename`).send({ from: 'index.js', to: 'moved.js' });
+            expect(renameRes.status).toBe(503);
+            expect(renameRes.body?.error).toBe('storage_read_only');
+
+            const mkdirRes = await request(app).post(`/api/card-app/${charId}/mkdir`).send({ path: 'newdir' });
+            expect(mkdirRes.status).toBe(503);
+            expect(mkdirRes.body?.error).toBe('storage_read_only');
+
+            const rollbackRes = await request(app).post(`/api/card-app/${charId}/rollback`).send({ hash: commitHash });
+            expect(rollbackRes.status).toBe(503);
+            expect(rollbackRes.body?.error).toBe('storage_read_only');
+
+            // Uninitialized character dir must not initialize .git under read-only mode.
+            const freshHistRes = await request(app).get('/api/card-app/fresh-ro-char/history');
+            expect(freshHistRes.status).toBe(503);
+            expect(freshHistRes.body?.error).toBe('storage_read_only');
+            expect(fs.existsSync(path.join(cardAppsDir, 'fresh-ro-char'))).toBe(false);
+
+            // Existing repo history read stays permitted.
+            const existingHistRes = await request(app).get(`/api/card-app/${charId}/history`);
+            expect(existingHistRes.status).toBe(200);
+
+            expect(fs.readFileSync(path.join(cardAppsDir, charId, 'index.js'), 'utf8')).toBe('initial\n');
+            expect(fs.existsSync(path.join(cardAppsDir, charId, 'moved.js'))).toBe(false);
+            expect(fs.existsSync(path.join(cardAppsDir, charId, 'newdir'))).toBe(false);
+        } finally {
+            setReadOnly(false);
         }
     });
 });

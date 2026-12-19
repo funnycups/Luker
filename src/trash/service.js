@@ -21,6 +21,11 @@ import {
     isStorageInitialized,
 } from '../storage/index.js';
 import { decodeJsonPointer } from '../storage/json-pointer.js';
+import {
+    cloneJsonRecord as cloneJson,
+    encodeJsonPointerSegment,
+    isPlainRecord as isPlainObject,
+} from '../storage/json-utils.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
@@ -58,17 +63,6 @@ const UNSAFE_POINTER_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'
 
 /** @type {Map<string, Promise<void>>} */
 const trashTokenQueues = new Map();
-
-function isPlainObject(value) {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function cloneJson(value) {
-    if (value === undefined) {
-        return undefined;
-    }
-    return JSON.parse(JSON.stringify(value));
-}
 
 function assertValidHandle(rawHandle) {
     if (typeof rawHandle !== 'string') {
@@ -419,10 +413,6 @@ function decodeAndValidatePointer(rawPath, label) {
         }
     }
     return segments;
-}
-
-function encodeJsonPointerSegment(segment) {
-    return String(segment).replace(/~/g, '~0').replace(/\//g, '~1');
 }
 
 function formatJsonPointer(segments) {

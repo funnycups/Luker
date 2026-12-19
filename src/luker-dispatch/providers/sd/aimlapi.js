@@ -31,7 +31,7 @@ import { dispatchLog as console } from '../../logging.js';
 //     with the other 11 orphan dispatches.
 
 import { AIMLAPI_HEADERS } from '../../../constants.js';
-import { SECRET_KEYS } from '../../../endpoints/secrets.js';
+import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import {
     normalizeImagesBaseUrl,

@@ -2,7 +2,7 @@
 import { dispatchLog as console } from './logging.js';
 import fetch from 'node-fetch';
 import { createProxyBoundFetch, createRequestProxyAgent } from '../request-proxy.js';
-import { readSecret, getRequestedSecretId } from '../endpoints/secrets.js';
+import { readSecret, getRequestedSecretId } from '../secrets/manager.js';
 import { redactText } from '../util/redact.js';
 import {
     startInspection,

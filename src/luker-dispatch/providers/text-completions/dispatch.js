@@ -45,7 +45,7 @@ import {
     OPENROUTER_HEADERS,
     FEATHERLESS_HEADERS,
 } from '../../../constants.js';
-import { SECRET_KEYS } from '../../../endpoints/secrets.js';
+import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { getOverrideHeaders } from '../../../additional-headers.js';
 import { trimV1, getConfigValue } from '../../../util.js';
 import { pipeResponseBodyToEmit } from '../../response-stream.js';

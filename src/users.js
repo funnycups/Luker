@@ -16,8 +16,8 @@ import ipMatching from 'ip-matching';
 
 import { USER_DIRECTORY_TEMPLATE, DEFAULT_USER, PUBLIC_DIRECTORIES, SETTINGS_FILE, UPLOADS_DIRECTORY } from './constants.js';
 import { getConfigValue, color, delay, generateTimestamp, invalidateFirefoxCache, Cache, formatBytes, hasGitMetadataSegment, resolveExtensionFile, resolvePathWithinParent, isPathUnderParent, setPermissionsSync } from './util.js';
-import { readSecret, writeSecret, SECRETS_FILE } from './endpoints/secrets.js';
-import { getContentOfType } from './endpoints/content-manager.js';
+import { readSecret, writeSecret, SECRETS_FILE } from './secrets/manager.js';
+import { getContentOfType } from './content-seeding/index.js';
 import { serverDirectory } from './server-directory.js';
 import { getAdminSettings, getEffectiveUserQuotaBytes, getDirectorySizeBytes } from './admin-settings.js';
 import { filterValidIpPatterns, getIpFromRequest } from './express-common.js';

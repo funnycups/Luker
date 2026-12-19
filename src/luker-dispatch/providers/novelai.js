@@ -32,7 +32,7 @@ import { dispatchLog as console } from '../logging.js';
 //     the outgoing HTTP status. Runner-level status coding is out of
 //     scope here.
 
-import { SECRET_KEYS } from '../../endpoints/secrets.js';
+import { SECRET_KEYS } from '../../secrets/manager.js';
 import { pipeResponseBodyToEmit } from '../response-stream.js';
 import util from 'node:util';
 

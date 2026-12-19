@@ -12,7 +12,7 @@ import { ByafParser } from '../byaf.js';
 import { CharXParser, persistCharXAssets } from '../charx.js';
 import { refreshRecentChatIndexEntry } from '../chats/recent-index.js';
 import { DEFAULT_AVATAR_PATH } from '../constants.js';
-import { importRisuSprites } from '../endpoints/sprites.js';
+import { importRisuSprites } from '../media/sprites.js';
 import { getChatRepo } from '../storage/index.js';
 import {
     clientRelativePath,

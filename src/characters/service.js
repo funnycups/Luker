@@ -14,8 +14,8 @@ import { assertWorldNotBound, validateBindingPrecondition } from '../character-w
 import { deleteRecentChatIndexEntriesUnderDirectory, invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { renameCharacterChats } from '../chats/service.js';
 import { DEFAULT_AVATAR_PATH } from '../constants.js';
-import { deleteCardAppFiles, extractCardAppFiles, packCardAppFiles } from '../endpoints/card-app.js';
-import { invalidateThumbnail } from '../endpoints/thumbnails.js';
+import { deleteCardAppFiles, extractCardAppFiles, packCardAppFiles } from './card-app-files.js';
+import { invalidateThumbnail } from '../media/thumbnails.js';
 import { forbiddenRegExp } from '../middleware/validateFileName.js';
 import { packEmbedPayload } from '../skills/embed.js';
 import { invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
@@ -30,6 +30,8 @@ import {
     getWorldInfoRepo,
     isStorageInitialized,
 } from '../storage/index.js';
+import { cloneJsonRecord, encodeJsonPointerSegment, isPlainRecord } from '../storage/json-utils.js';
+import { resolveConfinedMediaPath } from '../storage/media-path-guard.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
@@ -39,9 +41,10 @@ import {
     withWorldReferenceOperation,
     withWorldReferenceWrite,
 } from '../storage/world-reference-coordination.js';
+import { buildWorldSettingsCleanupPlan } from '../storage/world-settings-cleanup.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
-import { resolveUserTrashRoot, stageTrashEntry } from '../trash/service.js';
-import { clientRelativePath, deepMerge, formatBytes, isPathUnderParent, resolvePathWithinParent } from '../util.js';
+import { rollbackStagedTrashEntry, stageTrashEntry } from '../trash/service.js';
+import { deepMerge, formatBytes, isPathUnderParent, resolvePathWithinParent } from '../util.js';
 import { TavernCardValidator } from '../validator/TavernCardValidator.js';
 import { loadAvatarImageBuffer } from './avatar.js';
 import {
@@ -2335,20 +2338,6 @@ export async function deleteCharacter(owner, { avatarUrl, deleteChats = false, s
     );
 }
 
-const TRANSIENT_MEDIA_DIRNAME = '_sandbox_tmp';
-
-function isPlainRecord(value) {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function cloneJsonRecord(value) {
-    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-function encodeJsonPointerSegment(segment) {
-    return String(segment).replace(/~/g, '~0').replace(/\//g, '~1');
-}
-
 function normalizeValidatedAvatars(owner, avatars) {
     if (!Array.isArray(avatars) || avatars.length === 0) {
         throw new CharacterValidationError('avatars must be a non-empty array.');
@@ -2425,7 +2414,7 @@ async function normalizeValidatedMediaPaths(owner, mediaPaths) {
     const userImagesDir = typeof owner?.directories?.userImages === 'string' && owner.directories.userImages.trim()
         ? path.resolve(owner.directories.userImages)
         : null;
-    const transientDir = userImagesDir ? path.join(userImagesDir, TRANSIENT_MEDIA_DIRNAME) : null;
+    const allowedRoots = userImagesDir ? [userImagesDir, resolvedCharsDir] : [resolvedCharsDir];
 
     const seenDisk = new Set();
     const validated = [];
@@ -2434,49 +2423,28 @@ async function normalizeValidatedMediaPaths(owner, mediaPaths) {
         if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0') || !rawPath.startsWith('/')) {
             throw new CharacterValidationError(`Invalid media path: ${String(rawPath)}`);
         }
-        const diskPath = path.resolve(resolvedRoot, `.${path.posix.normalize(rawPath)}`);
-        const underUserImages = Boolean(
-            userImagesDir
-            && diskPath !== userImagesDir
-            && isPathUnderParent(userImagesDir, diskPath)
-            && (!transientDir || !isPathUnderParent(transientDir, diskPath)),
-        );
-        const underCharacterSubdir = Boolean(
-            diskPath !== resolvedCharsDir
-            && isPathUnderParent(resolvedCharsDir, diskPath)
-            && path.dirname(diskPath) !== resolvedCharsDir,
-        );
-        if (!underUserImages && !underCharacterSubdir) {
+        const resolved = await resolveConfinedMediaPath(resolvedRoot, rawPath, {
+            allowedRoots,
+            subdirOnlyRoots: [resolvedCharsDir],
+            userImagesDir,
+            allowSandboxTmp: false,
+            rejectSymlinks: true,
+            requireFile: true,
+            mustExist: false,
+        });
+        if (!resolved) {
             throw new CharacterValidationError(`Invalid media path: ${rawPath}`);
         }
-
-        if (seenDisk.has(diskPath)) {
+        if (seenDisk.has(resolved.diskPath)) {
             continue;
         }
-        seenDisk.add(diskPath);
-
-        let stat;
-        try {
-            stat = await fsPromises.lstat(diskPath);
-        } catch (err) {
-            if (err?.code === 'ENOENT') {
-                continue;
-            }
-            throw err;
+        seenDisk.add(resolved.diskPath);
+        if (!resolved.exists) {
+            continue;
         }
-        if (stat.isSymbolicLink() || !stat.isFile()) {
-            throw new CharacterValidationError(`Media path must be a regular file: ${rawPath}`);
-        }
-
-        const realTarget = await fsPromises.realpath(diskPath);
-        const allowedBaseReal = await fsPromises.realpath(underUserImages ? userImagesDir : resolvedCharsDir);
-        if (!isPathUnderParent(allowedBaseReal, realTarget)) {
-            throw new CharacterValidationError(`Media path escapes allowed root: ${rawPath}`);
-        }
-
         validated.push({
-            clientPath: clientRelativePath(resolvedRoot, diskPath),
-            diskPath,
+            clientPath: resolved.clientPath,
+            diskPath: resolved.diskPath,
         });
     }
 
@@ -2525,14 +2493,6 @@ async function collectSettingsCleanupPlan({
     const operations = [];
     const rollbackRules = [];
 
-    const isDeletedWorldRef = async (candidate) => {
-        if (deletedWorldIdentityKeys.size === 0 || typeof candidate !== 'string' || !candidate.trim()) {
-            return false;
-        }
-        const identity = await resolveWorldIdentityKey(resolveName, candidate);
-        return identity !== null && deletedWorldIdentityKeys.has(identity);
-    };
-
     // 1. tag_map
     if (isPlainRecord(liveSettings.tag_map)) {
         for (const avatar of deletedAvatars) {
@@ -2572,113 +2532,7 @@ async function collectSettingsCleanupPlan({
         }
     }
 
-    // 3. world_info_settings.world_info & legacy top-level world_info
-    const worldContainers = [];
-    if (isPlainRecord(liveSettings.world_info_settings?.world_info)) {
-        worldContainers.push({
-            basePath: '/world_info_settings/world_info',
-            container: liveSettings.world_info_settings.world_info,
-        });
-    }
-    if (isPlainRecord(liveSettings.world_info)) {
-        worldContainers.push({
-            basePath: '/world_info',
-            container: liveSettings.world_info,
-        });
-    }
-
-    for (const { basePath, container } of worldContainers) {
-        if (Array.isArray(container.charLore)) {
-            const charLoreOps = [];
-            const charLoreRollback = [];
-            for (let idx = 0; idx < container.charLore.length; idx++) {
-                const entry = container.charLore[idx];
-                if (isPlainRecord(entry) && deletedIdentifierSet.has(entry.name)) {
-                    charLoreOps.push({ op: 'remove', path: `${basePath}/charLore/${idx}` });
-                    charLoreRollback.push({
-                        type: 'array_item',
-                        path: `${basePath}/charLore`,
-                        index: idx,
-                        matchBy: 'name',
-                        mergeArrayField: 'extraBooks',
-                        value: cloneJsonRecord(entry),
-                    });
-                    continue;
-                }
-                if (deletedWorldIdentityKeys.size > 0 && isPlainRecord(entry) && Array.isArray(entry.extraBooks)) {
-                    const kept = [];
-                    const removed = [];
-                    for (const book of entry.extraBooks) {
-                        if (await isDeletedWorldRef(book)) {
-                            removed.push(book);
-                        } else {
-                            kept.push(book);
-                        }
-                    }
-                    if (removed.length > 0) {
-                        if (kept.length === 0) {
-                            charLoreOps.push({ op: 'remove', path: `${basePath}/charLore/${idx}` });
-                            charLoreRollback.push({
-                                type: 'array_item',
-                                path: `${basePath}/charLore`,
-                                index: idx,
-                                matchBy: 'name',
-                                mergeArrayField: 'extraBooks',
-                                value: cloneJsonRecord(entry),
-                            });
-                        } else {
-                            charLoreOps.push({
-                                op: 'replace',
-                                path: `${basePath}/charLore/${idx}/extraBooks`,
-                                value: cloneJsonRecord(kept),
-                            });
-                            charLoreRollback.push({
-                                type: 'array_item',
-                                path: `${basePath}/charLore`,
-                                index: idx,
-                                matchBy: 'name',
-                                mergeArrayField: 'extraBooks',
-                                mergeValue: cloneJsonRecord(removed),
-                                value: { name: entry.name, extraBooks: cloneJsonRecord(removed) },
-                            });
-                        }
-                    }
-                }
-            }
-            for (let i = charLoreOps.length - 1; i >= 0; i--) {
-                operations.push(charLoreOps[i]);
-            }
-            rollbackRules.push(...charLoreRollback);
-        }
-
-        if (deletedWorldIdentityKeys.size > 0) {
-            for (const arrayField of ['globalSelect', 'pinnedWorlds']) {
-                const list = container[arrayField];
-                if (!Array.isArray(list)) {
-                    continue;
-                }
-                const matches = [];
-                for (let idx = 0; idx < list.length; idx++) {
-                    if (await isDeletedWorldRef(list[idx])) {
-                        matches.push({ idx, value: list[idx] });
-                    }
-                }
-                for (let i = matches.length - 1; i >= 0; i--) {
-                    operations.push({ op: 'remove', path: `${basePath}/${arrayField}/${matches[i].idx}` });
-                }
-                for (const match of matches) {
-                    rollbackRules.push({
-                        type: 'array_item',
-                        path: `${basePath}/${arrayField}`,
-                        index: match.idx,
-                        value: cloneJsonRecord(match.value),
-                    });
-                }
-            }
-        }
-    }
-
-    // 4. active_character
+    // 3. active_character
     if (typeof liveSettings.active_character === 'string' && deletedAvatarSet.has(liveSettings.active_character)) {
         operations.push({ op: 'remove', path: '/active_character' });
         rollbackRules.push({
@@ -2689,65 +2543,17 @@ async function collectSettingsCleanupPlan({
         });
     }
 
-    // 5. Persona lorebook bindings
-    if (deletedWorldIdentityKeys.size > 0 && isPlainRecord(liveSettings.power_user)) {
-        const globalPersonaLore = liveSettings.power_user.persona_description_lorebook;
-        if (typeof globalPersonaLore === 'string' && await isDeletedWorldRef(globalPersonaLore)) {
-            operations.push({ op: 'replace', path: '/power_user/persona_description_lorebook', value: '' });
-            rollbackRules.push({
-                type: 'conditional_scalar',
-                path: '/power_user/persona_description_lorebook',
-                value: globalPersonaLore,
-                whenAbsentOrEmpty: true,
-            });
-        }
-        const personaDescriptions = liveSettings.power_user.persona_descriptions;
-        if (isPlainRecord(personaDescriptions)) {
-            for (const [personaKey, descriptor] of Object.entries(personaDescriptions)) {
-                if (isPlainRecord(descriptor) && typeof descriptor.lorebook === 'string' && await isDeletedWorldRef(descriptor.lorebook)) {
-                    const pointer = `/power_user/persona_descriptions/${encodeJsonPointerSegment(personaKey)}/lorebook`;
-                    operations.push({ op: 'replace', path: pointer, value: '' });
-                    rollbackRules.push({
-                        type: 'conditional_scalar',
-                        path: pointer,
-                        value: descriptor.lorebook,
-                        whenAbsentOrEmpty: true,
-                        onlyIfParentExists: true,
-                    });
-                }
-            }
-        }
-    }
+    // 4. WorldInfo & persona lorebook references (shared canonical planner)
+    const worldPlan = await buildWorldSettingsCleanupPlan({
+        liveSettings,
+        deletedWorldIdentityKeys,
+        deletedCharIdentifierSet: deletedIdentifierSet,
+        resolveName,
+    });
+    operations.push(...worldPlan.operations);
+    rollbackRules.push(...worldPlan.rollbackRules);
 
     return { operations, rollbackRules };
-}
-
-async function rollbackStagedFsMoves(owner, staged) {
-    if (!staged?.tokenId || !staged?.manifest) {
-        return;
-    }
-    const entryDir = path.join(resolveUserTrashRoot(owner), staged.tokenId);
-    const filesDir = path.join(entryDir, 'files');
-    const moves = Array.isArray(staged.manifest.fsMoves) ? staged.manifest.fsMoves : [];
-    let allRestored = true;
-    for (let i = moves.length - 1; i >= 0; i--) {
-        const move = moves[i];
-        const stagedPath = resolvePathWithinParent(filesDir, move.trashRelPath);
-        if (!stagedPath) {
-            allRestored = false;
-            continue;
-        }
-        try {
-            await fsPromises.mkdir(path.dirname(move.from), { recursive: true });
-            await fsPromises.rename(stagedPath, move.from);
-        } catch (err) {
-            allRestored = false;
-            console.error('[characters] failed to roll back staged trash move:', move.from, err);
-        }
-    }
-    if (allRestored) {
-        await fsPromises.rm(entryDir, { recursive: true, force: true }).catch(() => {});
-    }
 }
 
 /**
@@ -3131,7 +2937,7 @@ export async function deleteCharactersBatch(
                             }
                         }
                         if (staged) {
-                            await rollbackStagedFsMoves(owner, staged);
+                            await rollbackStagedTrashEntry(owner, staged);
                         }
                         throw err;
                     }

@@ -23,7 +23,7 @@ import { dispatchLog as console } from '../../logging.js';
 //     ignored aborts (Task 7 spec: fix long-standing zero-abort gap).
 
 import mime from 'mime-types';
-import { SECRET_KEYS } from '../../../endpoints/secrets.js';
+import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { rejectUnsupportedReferences, resolveSdSecret } from './sd-auth.js';
 

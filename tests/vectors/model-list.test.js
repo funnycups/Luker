@@ -10,7 +10,7 @@ import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globa
 
 globalThis.__testSecrets = new Map();
 
-jest.unstable_mockModule('../../src/endpoints/secrets.js', () => ({
+jest.unstable_mockModule('../../src/secrets/manager.js', () => ({
     SECRET_KEYS: {
         OPENAI: 'api_key_openai',
         COHERE: 'api_key_cohere',

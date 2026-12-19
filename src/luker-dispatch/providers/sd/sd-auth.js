@@ -4,7 +4,7 @@ import { Buffer } from 'node:buffer';
 import FormData from 'form-data';
 import mime from 'mime-types';
 
-import { readSecret, SECRET_KEYS } from '../../../endpoints/secrets.js';
+import { readSecret, SECRET_KEYS } from '../../../secrets/manager.js';
 
 const CHAT_CANDIDATE_SECRET_KEYS = Object.freeze([
     SECRET_KEYS.CUSTOM,

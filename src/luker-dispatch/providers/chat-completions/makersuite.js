@@ -16,7 +16,7 @@ import {
     GEMINI_SAFETY,
     VERTEX_SAFETY,
 } from '../../../constants.js';
-import { SECRET_KEYS } from '../../../endpoints/secrets.js';
+import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { getVertexAIAuth, getProjectIdFromServiceAccount } from '../../../endpoints/google.js';
 import { getVertexApiHost } from '../../../endpoints/vertex-host.js';
 import {

@@ -9,7 +9,7 @@ import { dispatchLog as console } from '../../logging.js';
 // Both streaming and non-streaming upstream Cohere v2 responses are relayed
 // verbatim in their native wire format.
 
-import { SECRET_KEYS } from '../../../endpoints/secrets.js';
+import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { convertCohereMessages, getPromptNames } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';

@@ -10,13 +10,16 @@ import { readCharacterChatPointer, resolveCharacterCardPath, writeCharacterChatP
 import { CharacterValidationError } from '../characters/errors.js';
 import { withCharacterFileLocks } from '../characters/locks.js';
 import { getChatRepo, getGroupRepo, getSettingsRepo, getStorageEngine, getWorldInfoRepo } from '../storage/index.js';
+import { cloneJsonRecord, encodeJsonPointerSegment, isPlainRecord } from '../storage/json-utils.js';
+import { resolveConfinedMediaPath } from '../storage/media-path-guard.js';
 import { ConflictError, NotFoundError, UnreadableResourceError } from '../storage/errors.js';
 import { assertSafeRepoName, MAX_NAME_LEN, stripJsonlExt } from '../storage/name-validation.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { resolveWorldIdentityKey, withCompositeWorldMutation, withWorldReferenceOperation } from '../storage/world-reference-coordination.js';
+import { buildWorldSettingsCleanupPlan } from '../storage/world-settings-cleanup.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { rollbackStagedTrashEntry, stageTrashEntry } from '../trash/service.js';
-import { clientRelativePath, formatBytes, humanizedDateTime, isPathUnderParent } from '../util.js';
+import { formatBytes, humanizedDateTime, isPathUnderParent } from '../util.js';
 import {
     ChatIntegrityConflictError,
     ChatPatchValidationError,
@@ -1828,20 +1831,6 @@ export async function deleteChatState(owner, target, namespace, { syncGate = tru
     });
 }
 
-const TRANSIENT_MEDIA_DIRNAME = '_sandbox_tmp';
-
-function isPlainRecord(value) {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function cloneJsonRecord(value) {
-    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-function encodeJsonPointerSegment(segment) {
-    return String(segment).replace(/~/g, '~0').replace(/\//g, '~1');
-}
-
 function isGroupChatMember(liveGroup, chatId) {
     if (!liveGroup || typeof liveGroup !== 'object') {
         return false;
@@ -1906,7 +1895,6 @@ async function normalizeValidatedChatMediaPaths(owner, mediaPaths) {
 
     const resolvedRoot = path.resolve(userRoot);
     const userImagesDir = path.resolve(rawUserImagesDir);
-    const transientDir = path.join(userImagesDir, TRANSIENT_MEDIA_DIRNAME);
 
     const seenDisk = new Set();
     const validated = [];
@@ -1915,194 +1903,31 @@ async function normalizeValidatedChatMediaPaths(owner, mediaPaths) {
         if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0') || !rawPath.startsWith('/')) {
             throw new ChatValidationError('invalid_media_path', 400);
         }
-        const diskPath = path.resolve(resolvedRoot, `.${path.posix.normalize(rawPath)}`);
-        if (
-            diskPath === userImagesDir
-            || !isPathUnderParent(userImagesDir, diskPath)
-            || isPathUnderParent(transientDir, diskPath)
-        ) {
+        const resolved = await resolveConfinedMediaPath(resolvedRoot, rawPath, {
+            allowedRoots: [userImagesDir],
+            userImagesDir,
+            allowSandboxTmp: false,
+            rejectSymlinks: true,
+            requireFile: true,
+            mustExist: false,
+        });
+        if (!resolved) {
             throw new ChatValidationError('invalid_media_path', 400);
         }
-
-        if (seenDisk.has(diskPath)) {
+        if (seenDisk.has(resolved.diskPath)) {
             continue;
         }
-        seenDisk.add(diskPath);
-
-        let stat;
-        try {
-            stat = await fsPromises.lstat(diskPath);
-        } catch (err) {
-            if (err?.code === 'ENOENT') {
-                continue;
-            }
-            throw err;
+        seenDisk.add(resolved.diskPath);
+        if (!resolved.exists) {
+            continue;
         }
-        if (stat.isSymbolicLink() || !stat.isFile()) {
-            throw new ChatValidationError('invalid_media_path', 400);
-        }
-
-        const realTarget = await fsPromises.realpath(diskPath);
-        const allowedBaseReal = await fsPromises.realpath(userImagesDir);
-        if (!isPathUnderParent(allowedBaseReal, realTarget)) {
-            throw new ChatValidationError('invalid_media_path', 400);
-        }
-
         validated.push({
-            clientPath: clientRelativePath(resolvedRoot, diskPath),
-            diskPath,
+            clientPath: resolved.clientPath,
+            diskPath: resolved.diskPath,
         });
     }
 
     return validated;
-}
-
-async function collectWorldSettingsCleanupPlan({
-    liveSettings,
-    deletedWorldIdentityKey = null,
-    deletedWorldIdentityKeys = null,
-    resolveName,
-}) {
-    const keySet = deletedWorldIdentityKeys instanceof Set
-        ? deletedWorldIdentityKeys
-        : (deletedWorldIdentityKey != null ? new Set([deletedWorldIdentityKey]) : new Set());
-    if (!isPlainRecord(liveSettings) || keySet.size === 0) {
-        return { operations: [], rollbackRules: [] };
-    }
-
-    const operations = [];
-    const rollbackRules = [];
-
-    const isDeletedWorldRef = async (candidate) => {
-        if (typeof candidate !== 'string' || !candidate.trim()) {
-            return false;
-        }
-        const candidateKey = await resolveWorldIdentityKey(resolveName, candidate);
-        return candidateKey !== null && keySet.has(candidateKey);
-    };
-
-    const worldContainers = [];
-    if (isPlainRecord(liveSettings.world_info_settings?.world_info)) {
-        worldContainers.push({
-            basePath: '/world_info_settings/world_info',
-            container: liveSettings.world_info_settings.world_info,
-        });
-    }
-    if (isPlainRecord(liveSettings.world_info)) {
-        worldContainers.push({
-            basePath: '/world_info',
-            container: liveSettings.world_info,
-        });
-    }
-
-    for (const { basePath, container } of worldContainers) {
-        if (Array.isArray(container.charLore)) {
-            const charLoreOps = [];
-            const charLoreRollback = [];
-            for (let idx = 0; idx < container.charLore.length; idx++) {
-                const entry = container.charLore[idx];
-                if (!isPlainRecord(entry) || !Array.isArray(entry.extraBooks)) {
-                    continue;
-                }
-                const kept = [];
-                const removed = [];
-                for (const book of entry.extraBooks) {
-                    if (await isDeletedWorldRef(book)) {
-                        removed.push(book);
-                    } else {
-                        kept.push(book);
-                    }
-                }
-                if (removed.length > 0) {
-                    if (kept.length === 0) {
-                        charLoreOps.push({ op: 'remove', path: `${basePath}/charLore/${idx}` });
-                        charLoreRollback.push({
-                            type: 'array_item',
-                            path: `${basePath}/charLore`,
-                            index: idx,
-                            matchBy: 'name',
-                            mergeArrayField: 'extraBooks',
-                            value: cloneJsonRecord(entry),
-                        });
-                    } else {
-                        charLoreOps.push({
-                            op: 'replace',
-                            path: `${basePath}/charLore/${idx}/extraBooks`,
-                            value: cloneJsonRecord(kept),
-                        });
-                        charLoreRollback.push({
-                            type: 'array_item',
-                            path: `${basePath}/charLore`,
-                            index: idx,
-                            matchBy: 'name',
-                            mergeArrayField: 'extraBooks',
-                            mergeValue: cloneJsonRecord(removed),
-                            value: { name: entry.name, extraBooks: cloneJsonRecord(removed) },
-                        });
-                    }
-                }
-            }
-            for (let i = charLoreOps.length - 1; i >= 0; i--) {
-                operations.push(charLoreOps[i]);
-            }
-            rollbackRules.push(...charLoreRollback);
-        }
-
-        for (const arrayField of ['globalSelect', 'pinnedWorlds']) {
-            const list = container[arrayField];
-            if (!Array.isArray(list)) {
-                continue;
-            }
-            const matches = [];
-            for (let idx = 0; idx < list.length; idx++) {
-                if (await isDeletedWorldRef(list[idx])) {
-                    matches.push({ idx, value: list[idx] });
-                }
-            }
-            for (let i = matches.length - 1; i >= 0; i--) {
-                operations.push({ op: 'remove', path: `${basePath}/${arrayField}/${matches[i].idx}` });
-            }
-            for (const match of matches) {
-                rollbackRules.push({
-                    type: 'array_item',
-                    path: `${basePath}/${arrayField}`,
-                    index: match.idx,
-                    value: cloneJsonRecord(match.value),
-                });
-            }
-        }
-    }
-
-    if (isPlainRecord(liveSettings.power_user)) {
-        const globalPersonaLore = liveSettings.power_user.persona_description_lorebook;
-        if (typeof globalPersonaLore === 'string' && await isDeletedWorldRef(globalPersonaLore)) {
-            operations.push({ op: 'replace', path: '/power_user/persona_description_lorebook', value: '' });
-            rollbackRules.push({
-                type: 'conditional_scalar',
-                path: '/power_user/persona_description_lorebook',
-                value: globalPersonaLore,
-                whenAbsentOrEmpty: true,
-            });
-        }
-        const personaDescriptions = liveSettings.power_user.persona_descriptions;
-        if (isPlainRecord(personaDescriptions)) {
-            for (const [personaKey, descriptor] of Object.entries(personaDescriptions)) {
-                if (isPlainRecord(descriptor) && typeof descriptor.lorebook === 'string' && await isDeletedWorldRef(descriptor.lorebook)) {
-                    const pointer = `/power_user/persona_descriptions/${encodeJsonPointerSegment(personaKey)}/lorebook`;
-                    operations.push({ op: 'replace', path: pointer, value: '' });
-                    rollbackRules.push({
-                        type: 'conditional_scalar',
-                        path: pointer,
-                        value: descriptor.lorebook,
-                        whenAbsentOrEmpty: true,
-                        onlyIfParentExists: true,
-                    });
-                }
-            }
-        }
-    }
-
-    return { operations, rollbackRules };
 }
 
 async function captureChatAndStates(chatRepo, handle, charDir, chatName, repoOptions) {
@@ -2400,7 +2225,7 @@ export async function deleteChatAtomic(
                         resolvedLorebooks.map((lb) => lb.identityKey).filter((k) => k != null),
                     );
                     const { operations: settingsOps, rollbackRules: settingsRollback } = deletedWorldIdentityKeys.size > 0
-                        ? await collectWorldSettingsCleanupPlan({
+                        ? await buildWorldSettingsCleanupPlan({
                             liveSettings,
                             deletedWorldIdentityKeys,
                             resolveName,
