@@ -21,6 +21,8 @@ const D1_MODULES = [
 const D2A_MODULES = [
     'public/scripts/generation/recovery-client.js',
     'public/scripts/shell/native-mobile-shell.js',
+    'public/scripts/generation/streaming-processor.js',
+    'public/scripts/generation/response-extractor.js',
 ];
 
 const GUARDED_MODULES = [...D1_MODULES, ...D2A_MODULES];
