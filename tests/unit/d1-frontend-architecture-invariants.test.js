@@ -14,6 +14,7 @@ const D1_MODULES = [
     'public/scripts/chats/state-client.js',
     'public/scripts/chats/persistence.js',
     'public/scripts/presets/batch-delete-client.js',
+    'public/scripts/settings/bootstrap-hydration.js',
 ];
 
 const EXPECTED_SCRIPT_JS_EXPORTS = [
@@ -299,5 +300,11 @@ describe('frontend architecture invariants', () => {
         }
 
         expect(findCycles(edgesByFile)).toEqual([]);
+    });
+
+    test('public/script.js stays strictly below 19,800 lines', () => {
+        const content = fs.readFileSync(SCRIPT_JS_PATH, 'utf8');
+        const lineCount = (content.match(/\n/g) || []).length;
+        expect(lineCount).toBeLessThan(19800);
     });
 });

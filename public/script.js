@@ -14,10 +14,8 @@ import {
 import {
     buildObjectPatchOperations,
     buildObjectPatchOperationsAsync,
-    diffSerializedSettingsWithWorker,
-    getActiveObjectPatchWorker,
-    registerObjectPatchWorkerResetListener,
 } from './scripts/lib/object-patch-worker.js';
+import { createSettingsBootstrapController } from './scripts/settings/bootstrap-hydration.js';
 import {
     buildChatMessagePatchOperations,
     buildChatMetadataPatchOperations,
@@ -280,7 +278,6 @@ import { debounce_timeout, extension_prompt_roles, extension_prompt_types, GENER
 import { downloadFromServer } from './scripts/luker-download.js';
 
 import { bootstrapExtensions, cancelDebouncedMetadataSave, doDailyExtensionUpdatesCheck, extension_settings, initExtensions, primeExtensionSettings, runGenerationInterceptors, saveMetadataDebounced } from './scripts/extensions.js';
-import { BACKGROUND_PRELOAD_CONCURRENCY, BULK_RESOURCE_READ_CONCURRENCY } from './scripts/util/concurrent-map.js';
 import { COMMENT_NAME_DEFAULT, CONNECT_API_MAP, consumeEphemeralScriptInjectsForMainGeneration, executeSlashCommandsOnChatInput, initDefaultSlashCommands, initSlashCommandAutoComplete, isExecutingCommandsFromChatInput, pauseScriptExecution, processChatSlashCommands, stopScriptExecution, UNIQUE_APIS } from './scripts/slash-commands.js';
 import {
     tag_map,
@@ -436,8 +433,7 @@ import { initAccessibility } from './scripts/a11y.js';
 import { applyStreamFadeIn } from './scripts/util/stream-fadein.js';
 import { initDomHandlers } from './scripts/dom-handlers.js';
 import { SimpleMutex } from './scripts/util/SimpleMutex.js';
-import { applyCommittedSnapshotOperations, applyPatch as applyJsonPatch } from './scripts/util/fast-json-patch.js';
-import { shouldUseSettingsPatch } from './scripts/util/settings-patch-threshold.js';
+import { applyPatch as applyJsonPatch } from './scripts/util/fast-json-patch.js';
 import { cloneAsJsonWire } from './scripts/util/json-clone.js';
 import { AudioPlayer } from './scripts/audio-player.js';
 import { MacroEnvBuilder } from './scripts/macros/engine/MacroEnvBuilder.js';
@@ -451,17 +447,10 @@ import { canJumpToSwipeForMessage, canOpenSwipePickerForMessage, initSwipePicker
 import { bootSelfProfilerFromStorage } from './scripts/self-profiler.js';
 import { createLukerDelivery, installFetchProxy, installFetchProxyForAllIframes, installLifecycleHooks, onLukerResponseMeta } from './scripts/ws-delivery.js';
 import { createGenerationMetaTracker } from './scripts/lib/response-meta-subscription.js';
-import {
-    createFlushableDebouncedSave,
-    createLiveSettingsDeltaController,
-    createSettingsSaveCoordinator,
-    createSettingsSnapshotStore,
-    persistFirstRunCompletion,
-} from './scripts/lib/settings-save-coordinator.js';
+import { createFlushableDebouncedSave } from './scripts/lib/settings-save-coordinator.js';
 import { activePresetApiId, loadSettingsEnvelope } from './scripts/settings-resource-read.js';
 import { PRESET_API_IDS, listPresetDocuments, loadPresetResources, readPresetDocument } from './scripts/named-resource-read.js';
 import { peekPresetSlot } from './scripts/util/lazy-preset-slots.js';
-import { listHydratedIndexedPresetNames, listHydratedOrderedPresetNames } from './scripts/util/preset-hydration.js';
 
 installFrontendLogCapture();
 initAndroidDebugTrail();
@@ -1139,7 +1128,6 @@ export let displayVersion = 'Luker';
 let generation_started = new Date();
 /** @type {Character[]} */
 export let characters = [];
-let primedCharacters = null;
 /**
  * Stringified index of a currently chosen entity in the characters array.
  * @type {string|undefined} Yes, we hate it as much as you do.
@@ -1816,14 +1804,6 @@ let this_edit_mes_id = undefined;
 
 //settings
 export let settings;
-const settingsSnapshotStore = createSettingsSnapshotStore();
-registerObjectPatchWorkerResetListener(() => settingsSnapshotStore.markWorkerReset());
-let settingsSaveBlockedForImport = false;
-let forceAsyncDiffForNextSettingsSave = false;
-let forceAsyncDiffForNextSettingsSaveTimer = null;
-const loadedPresetApis = new Set();
-const presetApiPreloadPromises = new Map();
-let initialStartupReady = false;
 export let amount_gen = 80; //default max length of AI generated responses
 export let max_context = 2048;
 
@@ -2096,7 +2076,7 @@ async function firstLoadInit() {
     showLoader();
     const clientVersionPromise = getClientVersion();
     const bootstrapPromise = fetchBootstrapSnapshot();
-    const settingsBootstrapPublication = settingsReadPublication;
+    const settingsBootstrapPublication = getSettingsReadPublication();
     const settingsPayloadPromise = loadSettingsEnvelopeOnFreshSnapshot({ bootstrap: true }).then(
         value => ({ ok: true, value }),
         error => ({ ok: false, error }),
@@ -2147,7 +2127,7 @@ async function firstLoadInit() {
     await getSettings({
         bootstrap: true,
         payload: settingsPayload,
-        snapshotBaseline: settingsBootstrapPublication === settingsReadPublication && !settingsSaveCoordinator.getInFlightPromise(),
+        snapshotBaseline: settingsBootstrapPublication === getSettingsReadPublication() && !settingsSaveCoordinator.getInFlightPromise(),
     });
     userControlsReady = true;
     syncUpdateCenterControls();
@@ -2339,7 +2319,7 @@ async function firstLoadInit() {
     ], { diagnostics: startupDiagnostics, onTaskError: onStartupTaskError });
     startupDiagnostics.completeStage('app-ready');
 
-    initialStartupReady = true;
+    markInitialStartupReady();
     startupDiagnostics.complete();
     if (startupTaskFailures.length > 0) {
         const failedNames = startupTaskFailures.map((failure) => failure.name).join(', ');
@@ -2913,8 +2893,7 @@ function sanitizeDefaultChatPrefix(rawName) {
 }
 
 export async function getCharacters({ selectActiveCharacter = true } = {}) {
-    const primedCharacterPayload = primedCharacters;
-    primedCharacters = null;
+    const primedCharacterPayload = consumePrimedCharactersSnapshot();
 
     /** @type {Character[] | null} */
     let getData = Array.isArray(primedCharacterPayload) ? primedCharacterPayload : null;
@@ -13087,9 +13066,7 @@ export function changeMainAPI(api = null) {
     validateDisabledSamplers();
     setupChatCompletionPromptManager(oai_settings);
     forceCharacterEditorTokenize();
-    if (initialStartupReady) {
-        void ensureActivePresetHydratedForApi(activePresetApiId({ main_api }));
-    }
+    void ensureActivePresetHydratedForApi(activePresetApiId({ main_api }));
 }
 
 export function setUserName(value, { toastPersonaNameChange = true } = {}) {
@@ -13189,7 +13166,7 @@ function bindOnboardingImportActions(template, importState) {
             if (importsData) {
                 // Drain an existing write before extraction starts and prevent
                 // queued or boot-time saves from writing stale browser state.
-                settingsSaveBlockedForImport = true;
+                setSettingsSaveBlockedForImport(true);
                 saveSettingsDebounced.cancel();
                 await settingsSaveCoordinator.getInFlightPromise();
             }
@@ -13214,7 +13191,7 @@ function bindOnboardingImportActions(template, importState) {
             toastr.error(message, t`Import failed`);
         } finally {
             if (importsData && !importState.dataImported) {
-                settingsSaveBlockedForImport = false;
+                setSettingsSaveBlockedForImport(false);
             }
             if (input[0] instanceof HTMLInputElement) {
                 input[0].value = '';
@@ -13274,594 +13251,83 @@ function bindOnboardingImportActions(template, importState) {
     ));
 }
 
-function reloadLoop() {
-    const MAX_RELOADS = 5;
-    let reloads = Number(sessionStorage.getItem('reloads') || 0);
-    if (reloads < MAX_RELOADS) {
-        reloads++;
-        sessionStorage.setItem('reloads', String(reloads));
-        window.location.reload();
-    }
-}
-
 //MARK: getSettings()
 ///////////////////////////////////////////
-const SETTINGS_GET_ENDPOINT = '/api/settings/get';
-let settingsGetRequestInterceptorInstalled = false;
-let settingsReadPublication = 0;
-
-function isSettingsGetRequest(input, init = {}) {
-    const request = input instanceof Request ? input : null;
-    const method = String(init?.method ?? request?.method ?? 'GET').toUpperCase();
-    if (method !== 'POST') {
-        return false;
-    }
-
-    try {
-        const requestUrl = request?.url ?? String(input);
-        const url = new URL(requestUrl, window.location.origin);
-        return url.origin === window.location.origin && url.pathname === SETTINGS_GET_ENDPOINT;
-    } catch {
-        return false;
-    }
-}
-
-async function loadSettingsEnvelopeOnFreshSnapshot({ bootstrap = false, signal = undefined, isOverlapped = null } = {}) {
-    try {
-        return await loadSettingsEnvelope({ bootstrap, signal });
-    } catch (error) {
-        if (error?.code !== 'read_conflict' || isOverlapped?.()) {
-            throw error;
+const settingsBootstrapController = createSettingsBootstrapController({
+    loadSettingsEnvelope, loadPresetResources, presetApiIds: PRESET_API_IDS,
+    hydrateKoboldPresetData, hydrateNovelPresetData, hydrateTextGenPresetData, hydrateOpenAIPresetData,
+    getPresetCollections: () => ({
+        novelai_setting_names, novelai_settings, openai_setting_names, openai_settings,
+        textgenerationwebui_preset_names, textgenerationwebui_presets, koboldai_setting_names, koboldai_settings,
+    }),
+    ensureAllContextPresetsHydrated, ensureAllInstructPresetsHydrated,
+    ensureAllSystemPromptsHydrated, ensureAllReasoningTemplatesHydrated,
+    ensureOpenAIPresetHydrated, ensureKoboldPresetHydrated, ensureNovelPresetHydrated, ensureTextGenPresetHydrated,
+    getPersistedSettings: () => settings,
+    setPersistedSettings: (nextSettings) => { settings = nextSettings; },
+    isSettingsReady: () => settingsReady,
+    setSettingsReady: (value) => { settingsReady = value; },
+    setSelectedButton: (value) => { selected_button = value; },
+    setUserControlsReady: (value) => { userControlsReady = value; },
+    captureFirstRunAtBoot: (value) => {
+        if (!firstRunAtBootCaptured) {
+            firstRunAtBoot = value;
+            firstRunAtBootCaptured = true;
         }
-        return await loadSettingsEnvelope({ bootstrap, signal });
-    }
-}
+    },
+    setFirstRunOnboardingPromise: (promise) => { firstRunOnboardingPromise = promise; },
+    getMirrors: () => ({
+        tag_map, tags, world_info, extension_settings, power_user,
+        oai_settings, nai_settings, kai_settings, textgenerationwebui_settings: textgen_settings,
+        horde_settings, background: background_settings, proxies, selected_proxy,
+    }),
+    getPrefixMirrors: () => [['/world_info_settings/world_info', world_info]],
+    getScalars: () => ({
+        active_character: { get: () => active_character, set: (v) => { active_character = v; } },
+        active_group: { get: () => active_group, set: (v) => { active_group = v; } },
+        username: { get: () => name1, set: (v) => { name1 = v; } },
+        main_api: { get: () => main_api, set: (v) => { main_api = v; } },
+        amount_gen: { get: () => amount_gen, set: (v) => { amount_gen = v; } },
+        max_context: { get: () => max_context, set: (v) => { max_context = v; } },
+        swipes: { get: () => swipes, set: (v) => { swipes = v; } },
+        firstRun: { get: () => firstRun, set: (v) => { firstRun = Boolean(v); } },
+    }),
+    getExtraRawSettingsFields: () => ({
+        accountStorage: accountStorage.getState(),
+        currentVersion, user_avatar,
+        world_info_settings: getWorldInfoSettings(),
+    }),
+    getSelectedWorldInfo: () => selected_world_info,
+    getWorldInfo: () => world_info,
+    getRequestHeaders, saveSettingsDebounced,
+    isTempResponseLengthCustomized: () => TempResponseLength.isCustomized(),
+    restoreTempResponseLength: () => TempResponseLength.restore(null),
+    captureCharacterBoundSettingsSave, compressRequest, eventSource, event_types, toastr, t,
+    setFrontendConsoleDebugLoggingEnabled, accountStorage, setUserControls, syncUpdateCenterControls,
+    setRequestCompressionConfig, refreshSwipeButtons, loadKoboldSettings, loadNovelSettings,
+    loadTextGenSettings, loadOpenAISettings, loadHordeSettings, loadPowerUserSettings, applyPowerUserSettings,
+    loadTagsSettings, loadBackgroundSettings, loadProxyPresets, changeMainAPI, initUserAvatar,
+    setPersonaDescription, setWorldInfoSettings, initMacros, initVariableOpLog, initVarOpsPanelHandler,
+    primeExtensionSettings, isLoaderVisible, hideLoader, doOnboarding, validateDisabledSamplers,
+});
 
-function installSettingsGetRequestInterceptor() {
-    if (settingsGetRequestInterceptorInstalled) {
-        return;
-    }
-
-    const baseFetch = window.fetch.bind(window);
-    window.fetch = async function settingsGetRequestInterceptor(input, init) {
-        if (!isSettingsGetRequest(input, init)) {
-            return await baseFetch(input, init);
-        }
-
-        const request = input instanceof Request ? input : null;
-        const signal = init?.signal ?? request?.signal;
-        try {
-            const envelope = await loadSettingsEnvelopeOnFreshSnapshot({ bootstrap: false, signal });
-            return new Response(JSON.stringify(envelope), {
-                headers: { 'Content-Type': 'application/json; charset=utf-8' },
-                status: 200,
-                statusText: 'OK',
-            });
-        } catch (error) {
-            if (error?.name === 'AbortError' || !Number.isInteger(error?.status)) {
-                throw error;
-            }
-            return new Response(JSON.stringify({
-                code: error.code || 'http_error',
-                detail: error.detail || error.message || '',
-            }), {
-                headers: { 'Content-Type': 'application/json; charset=utf-8' },
-                status: error.status,
-            });
-        }
-    };
-    settingsGetRequestInterceptorInstalled = true;
-}
-
-async function fetchBootstrapSnapshot() {
-    try {
-        const response = await fetch('/api/bootstrap', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({ includeSettings: false }),
-            cache: 'no-cache',
-        });
-
-        if (!response.ok) {
-            throw new Error(`Error getting bootstrap snapshot: ${response.status}`);
-        }
-
-        return await response.json();
-    } catch (error) {
-        console.warn('Initial bootstrap snapshot unavailable', error);
-        return null;
-    }
-}
-
-function hydrateFullSettingsPresetData(data, options = {}) {
-    if (Object.prototype.hasOwnProperty.call(data, 'koboldai_settings')) {
-        hydrateKoboldPresetData(data, options);
-        loadedPresetApis.add('kobold');
-    }
-    if (Object.prototype.hasOwnProperty.call(data, 'novelai_settings')) {
-        hydrateNovelPresetData(data, options);
-        loadedPresetApis.add('novel');
-    }
-    if (Object.prototype.hasOwnProperty.call(data, 'textgenerationwebui_presets')) {
-        hydrateTextGenPresetData(data, options);
-        loadedPresetApis.add('textgenerationwebui');
-    }
-    if (Object.prototype.hasOwnProperty.call(data, 'openai_settings')) {
-        hydrateOpenAIPresetData(data, options);
-        loadedPresetApis.add('openai');
-    }
-}
-
-function collectHydratedPresetNamesByApi() {
-    return {
-        novel: listHydratedIndexedPresetNames(novelai_setting_names, novelai_settings),
-        openai: listHydratedIndexedPresetNames(openai_setting_names, openai_settings),
-        textgenerationwebui: listHydratedOrderedPresetNames(textgenerationwebui_preset_names, textgenerationwebui_presets),
-        kobold: listHydratedIndexedPresetNames(koboldai_setting_names, koboldai_settings),
-    };
-}
-
-const TEMPLATE_API_IDS = Object.freeze(['context', 'instruct', 'sysprompt', 'reasoning']);
-
-async function hydrateTemplateApi(apiId, { concurrency } = {}) {
-    try {
-        switch (apiId) {
-            case 'context':
-                await ensureAllContextPresetsHydrated({ concurrency });
-                return true;
-            case 'instruct':
-                await ensureAllInstructPresetsHydrated({ concurrency });
-                return true;
-            case 'sysprompt':
-                await ensureAllSystemPromptsHydrated({ concurrency });
-                return true;
-            case 'reasoning':
-                await ensureAllReasoningTemplatesHydrated({ concurrency });
-                return true;
-            default:
-                return true;
-        }
-    } catch (error) {
-        console.warn(`Deferred template preload failed for "${apiId}"`, error);
-        return false;
-    }
-}
-
-async function ensureActivePresetHydratedForApi(apiId) {
-    try {
-        switch (apiId) {
-            case 'openai':
-                if (oai_settings.preset_settings_openai) {
-                    await ensureOpenAIPresetHydrated(oai_settings.preset_settings_openai);
-                }
-                break;
-            case 'kobold':
-                if (kai_settings.preset_settings && kai_settings.preset_settings !== 'gui') {
-                    await ensureKoboldPresetHydrated(kai_settings.preset_settings);
-                }
-                break;
-            case 'novel':
-                if (nai_settings.preset_settings_novel) {
-                    await ensureNovelPresetHydrated(nai_settings.preset_settings_novel);
-                }
-                break;
-            case 'textgenerationwebui':
-                if (textgen_settings.preset) {
-                    await ensureTextGenPresetHydrated(textgen_settings.preset);
-                }
-                break;
-            default:
-                break;
-        }
-    } catch (error) {
-        console.error(`[script] Failed to hydrate active preset for "${apiId}":`, error);
-    }
-}
-
-async function warmPreloadFullSettings({
-    apiIds = PRESET_API_IDS,
-    templateApis = [],
-    concurrency = BACKGROUND_PRELOAD_CONCURRENCY,
-} = {}) {
-    const requestedApis = Array.from(new Set(
-        (Array.isArray(apiIds) ? apiIds : PRESET_API_IDS)
-            .filter(apiId => PRESET_API_IDS.includes(apiId)),
-    ));
-    const requestedTemplates = Array.from(new Set(
-        (Array.isArray(templateApis) ? templateApis : [])
-            .filter(apiId => TEMPLATE_API_IDS.includes(apiId)),
-    ));
-    if (requestedApis.length === 0 && requestedTemplates.length === 0) {
-        return true;
-    }
-
-    const templatePromises = requestedTemplates.map((apiId) => hydrateTemplateApi(apiId, { concurrency }));
-
-    const inFlightPromises = new Set();
-    const apisToLoad = [];
-    for (const apiId of requestedApis) {
-        if (loadedPresetApis.has(apiId)) {
-            continue;
-        }
-        const existingPromise = presetApiPreloadPromises.get(apiId);
-        if (existingPromise) {
-            inFlightPromises.add(existingPromise);
-            continue;
-        }
-        apisToLoad.push(apiId);
-    }
-
-    if (apisToLoad.length === 0) {
-        if (inFlightPromises.size === 0 && templatePromises.length === 0) {
-            return true;
-        }
-        const settled = await Promise.all([...inFlightPromises, ...templatePromises]);
-        return settled.every(Boolean);
-    }
-
-    const batchPromise = (async () => {
-        try {
-            const skipNames = collectHydratedPresetNamesByApi();
-            const data = await loadPresetResources({
-                apiIds: apisToLoad,
-                complete: true,
-                skipNames,
-                concurrency,
-            });
-            hydrateFullSettingsPresetData(data, { preserveExisting: true });
-            return true;
-        } catch (error) {
-            console.warn('Deferred settings preload failed', error);
-            return false;
-        } finally {
-            for (const apiId of apisToLoad) {
-                if (presetApiPreloadPromises.get(apiId) === batchPromise) {
-                    presetApiPreloadPromises.delete(apiId);
-                }
-            }
-        }
-    })();
-
-    for (const apiId of apisToLoad) {
-        presetApiPreloadPromises.set(apiId, batchPromise);
-    }
-
-    const settled = await Promise.all([...inFlightPromises, batchPromise, ...templatePromises]);
-    return settled.every(Boolean);
-}
+const {
+    installSettingsGetRequestInterceptor, loadSettingsEnvelopeOnFreshSnapshot, fetchBootstrapSnapshot,
+    ensureActivePresetHydratedForApi, primeCharactersSnapshot, consumePrimedCharactersSnapshot,
+    getSettingsReadPublication, setSettingsSaveBlockedForImport, markInitialStartupReady, settingsSaveCoordinator,
+} = settingsBootstrapController;
 
 export async function ensureFullSettingsLoaded() {
-    return warmPreloadFullSettings({
-        apiIds: PRESET_API_IDS,
-        templateApis: TEMPLATE_API_IDS,
-        concurrency: BULK_RESOURCE_READ_CONCURRENCY,
-    });
+    return settingsBootstrapController.ensureFullSettingsLoaded();
 }
 
 export async function getSettings(options = {}) {
-    let onboardingTask = null;
-    const useBootstrap = options?.bootstrap === true;
-    const suppliedPayload = options?.payload;
-    const establishSnapshotBaseline = suppliedPayload == null || options?.snapshotBaseline === true;
-    const publication = settingsReadPublication;
-    const pendingSaveAtStart = settingsSaveCoordinator.getInFlightPromise();
-    const isOverlapped = () => suppliedPayload == null && (publication !== settingsReadPublication || pendingSaveAtStart || settingsSaveCoordinator.getInFlightPromise());
-    let data = suppliedPayload;
-    if (data == null) {
-        try {
-            data = await loadSettingsEnvelopeOnFreshSnapshot({ bootstrap: useBootstrap, isOverlapped });
-        } catch (error) {
-            if (isOverlapped() && error?.code === 'read_conflict') {
-                return;
-            }
-            reloadLoop();
-            toastr.error(t`Settings could not be loaded after multiple attempts. Please try again later.`);
-            throw error;
-        }
-    }
-    // Reject overlap before publishing authority or mutating live settings.
-    if (isOverlapped()) {
-        return;
-    }
-    rememberSettingsSnapshot(null);
-    persistedSettingsSynced = false;
-
-    if (useBootstrap) {
-        loadedPresetApis.clear();
-    } else {
-        hydrateFullSettingsPresetData(data);
-    }
-
-    if (data.result != 'file not find' && data.settings) {
-        settings = JSON.parse(data.settings);
-        // `loadSettingsEnvelope({ bootstrap: true })` loads the complete
-        // `settings.json` document (only external presets/themes/quick-replies
-        // are deferred). Capture the server baseline before loaders and
-        // subscribers normalize or edit live settings.
-        if (establishSnapshotBaseline && !pendingSaveAtStart && !settingsSaveCoordinator.getInFlightPromise()) {
-            rememberSettingsSnapshot(settings, { serialized: data.settings });
-        }
-        if (settings.username !== undefined && settings.username !== '') {
-            name1 = settings.username;
-            $('#your_name').text(name1);
-        }
-
-        setFrontendConsoleDebugLoggingEnabled(Boolean(settings?.power_user?.frontend_debug_logging), { announce: false });
-        accountStorage.init(settings?.accountStorage);
-        await setUserControls(data.enable_accounts);
-        userControlsReady = true;
-        syncUpdateCenterControls();
-        setRequestCompressionConfig(data.request_compression);
-
-        // Allow subscribers to mutate settings
-        await eventSource.emit(event_types.SETTINGS_LOADED_BEFORE, settings);
-
-        //Load AI model config settings
-        amount_gen = settings.amount_gen;
-        if (settings.max_context !== undefined)
-            max_context = parseInt(settings.max_context);
-
-        swipes = settings.swipes !== undefined ? !!settings.swipes : true;  // enable swipes by default
-        $('#swipes-checkbox').prop('checked', swipes); /// swipecode
-        refreshSwipeButtons();
-
-        // Kobold
-        loadKoboldSettings(data, settings.kai_settings ?? settings, settings);
-
-        // Novel
-        loadNovelSettings(data, settings.nai_settings ?? settings);
-
-        // TextGen
-        await loadTextGenSettings(data, settings);
-
-        // OpenAI
-        loadOpenAISettings(data, settings.oai_settings ?? settings);
-
-        // Horde
-        loadHordeSettings(settings);
-
-        // Load power user settings
-        await loadPowerUserSettings(settings, data);
-
-        // Apply theme toggles from power user settings
-        applyPowerUserSettings();
-
-        // Load character tags
-        loadTagsSettings(settings);
-
-        // Load background
-        loadBackgroundSettings(settings);
-
-        // Load proxy presets
-        loadProxyPresets(settings);
-
-        // Allow subscribers to mutate settings
-        await eventSource.emit(event_types.SETTINGS_LOADED_AFTER, settings);
-
-        // Set context size after loading power user (may override the max value)
-        $('#max_context').val(max_context);
-        $('#max_context_counter').val(max_context);
-
-        $('#amount_gen').val(amount_gen);
-        $('#amount_gen_counter').val(amount_gen);
-
-        //Load which API we are using
-        if (settings.main_api == undefined) {
-            settings.main_api = 'openai';
-        }
-
-        if (settings.main_api == 'poe') {
-            settings.main_api = 'openai';
-        }
-
-        main_api = settings.main_api;
-        $('#main_api').val(main_api);
-        $(`#main_api option[value=${main_api}]`).attr('selected', 'true');
-        changeMainAPI();
-
-        //Load User's Name and Avatar
-        initUserAvatar(settings.user_avatar);
-        setPersonaDescription();
-
-        //Load the active character and group
-        active_character = settings.active_character;
-        active_group = settings.active_group;
-
-        setWorldInfoSettings(settings.world_info_settings ?? settings, data);
-
-        selected_button = settings.selected_button;
-
-        // TODO: Move me into firstLoadInit when experimental toggle is removed
-        // power_user.experimental_macro_engine
-        initMacros();
-        initVariableOpLog();
-        initVarOpsPanelHandler();
-
-        if (data.enable_extensions) {
-            const enableAutoUpdate = Boolean(data.enable_extensions_auto_update);
-            const isVersionChanged = settings.currentVersion !== currentVersion;
-            primeExtensionSettings(settings, isVersionChanged, enableAutoUpdate);
-            if (!useBootstrap) {
-                await eventSource.emit(event_types.EXTENSION_SETTINGS_LOADED);
-            }
-        } else {
-            Object.assign(extension_settings, (settings.extension_settings ?? {}));
-            $('#third_party_extension_button').addClass('disabled');
-            $('#extensions_details').addClass('disabled');
-            $('#extensions_connect').addClass('disabled');
-            $('#extensions_notify_updates').attr('disabled', 'disabled');
-            $('#extensions_autoconnect').attr('disabled', 'disabled');
-            $('#extensions_url').attr('disabled', 'disabled');
-            $('#extensions_api_key').attr('disabled', 'disabled');
-        }
-
-        firstRun = !!settings.firstRun;
-        if (!firstRunAtBootCaptured) {
-            firstRunAtBoot = firstRun;
-            firstRunAtBootCaptured = true;
-        }
-
-        if (firstRun) {
-            // Show onboarding non-blocking: it requires user input (typing
-            // their name) which would otherwise stall the entire boot
-            // sequence — including character/group hydration — behind a
-            // modal. We fire-and-forget the popup; once the user dismisses
-            // it we flip `firstRun` and persist the change. While this is
-            // pending the rest of the app remains usable.
-            if (isLoaderVisible()) {
-                await hideLoader();
-            }
-            onboardingTask = doOnboarding(user_avatar)
-                .then(async (completed) => {
-                    if (!completed) {
-                        return;
-                    }
-                    await persistFirstRunCompletion({
-                        setFirstRun: (value) => { firstRun = value; },
-                        saveSettings,
-                    });
-                })
-                .catch((error) => {
-                    console.error('Onboarding failed', error);
-                });
-            firstRunOnboardingPromise = onboardingTask;
-        } else {
-            firstRunOnboardingPromise = Promise.resolve();
-        }
-    }
-    await validateDisabledSamplers();
-    settingsReady = true;
-    await eventSource.emit(event_types.SETTINGS_LOADED);
-
-    // onboardingTask (if any) intentionally not awaited — it owns its own
-    // persistence of `firstRun = false`. Keeping a reference prevents the
-    // unhandled-rejection warning if doOnboarding throws.
-    void onboardingTask;
-}
-
-function primeCharactersSnapshot(snapshot) {
-    primedCharacters = Array.isArray(snapshot)
-        ? structuredClone(snapshot)
-        : null;
-}
-
-let persistedSettingsSynced = false;
-
-function rememberSettingsSnapshot(nextSettings = null, { serialized = null, syncWorker = true, takeOwnership = false } = {}) {
-    settingsSnapshotStore.remember(nextSettings, {
-        serialized,
-        syncWorker,
-        takeOwnership,
-        worker: getActiveObjectPatchWorker(),
-    });
-}
-
-function getSettingsSnapshot() {
-    // rememberSettingsSnapshot owns a detached copy of a stored source.
-    // It never aliases exported settings or a consumer's payload. Callers
-    // (only saveSettingsInternal) treat the result as read-only, so returning
-    // the cached reference directly is safe and avoids one full deep clone of
-    // the entire settings tree on every save.
-    return settingsSnapshotStore.get();
-}
-
-function normalizeSettingsSaveOptions(options = null) {
-    const normalized = {
-        onSaved: options?.onSaved,
-        asyncDiff: options?.asyncDiff !== false && options?.diffMode !== 'sync',
-        directSave: options?.directSave === true,
-    };
-
-    if (forceAsyncDiffForNextSettingsSave) {
-        normalized.asyncDiff = true;
-        forceAsyncDiffForNextSettingsSave = false;
-        if (forceAsyncDiffForNextSettingsSaveTimer) {
-            clearTimeout(forceAsyncDiffForNextSettingsSaveTimer);
-            forceAsyncDiffForNextSettingsSaveTimer = null;
-        }
-    }
-
-    return normalized;
+    return settingsBootstrapController.getSettings(options);
 }
 
 export function requestAsyncDiffForNextSettingsSave() {
-    forceAsyncDiffForNextSettingsSave = true;
-    if (forceAsyncDiffForNextSettingsSaveTimer) {
-        clearTimeout(forceAsyncDiffForNextSettingsSaveTimer);
-    }
-    forceAsyncDiffForNextSettingsSaveTimer = setTimeout(() => {
-        forceAsyncDiffForNextSettingsSave = false;
-        forceAsyncDiffForNextSettingsSaveTimer = null;
-    }, 5000);
+    settingsBootstrapController.requestAsyncDiffForNextSettingsSave();
 }
-
-function buildRawSettingsObject() {
-    return {
-        firstRun: firstRun,
-        accountStorage: accountStorage.getState(),
-        currentVersion: currentVersion,
-        username: name1,
-        active_character: active_character,
-        active_group: active_group,
-        user_avatar: user_avatar,
-        amount_gen: amount_gen,
-        max_context: max_context,
-        main_api: main_api,
-        world_info_settings: getWorldInfoSettings(),
-        textgenerationwebui_settings: textgen_settings,
-        swipes: swipes,
-        horde_settings: horde_settings,
-        power_user: power_user,
-        extension_settings: extension_settings,
-        tags: tags,
-        tag_map: tag_map,
-        nai_settings: nai_settings,
-        kai_settings: kai_settings,
-        oai_settings: oai_settings,
-        background: background_settings,
-        proxies: proxies,
-        selected_proxy: selected_proxy,
-    };
-}
-
-const settingsSaveCoordinator = createSettingsSaveCoordinator({
-    isBlockedForImport: () => settingsSaveBlockedForImport,
-    isSettingsReady: () => settingsReady,
-    scheduleDebouncedSave: (loopCounter, options) => saveSettingsDebounced(loopCounter, options),
-    flushDebouncedSave: () => saveSettingsDebounced.flush(),
-    isDebouncedSavePending: () => saveSettingsDebounced.pending(),
-    isTempResponseLengthCustomized: () => TempResponseLength.isCustomized(),
-    restoreTempResponseLength: () => TempResponseLength.restore(null),
-    normalizeOptions: normalizeSettingsSaveOptions,
-    buildSettingsPayload: buildRawSettingsObject,
-    captureCharacterBoundSettingsSave,
-    getSettingsSnapshot,
-    rememberSettingsSnapshot,
-    onSettingsPersisted: (nextSnapshot) => {
-        settings = nextSnapshot;
-        persistedSettingsSynced = true;
-    },
-    applyPersistedSettingsPatch: (operations, serialized) => {
-        if (persistedSettingsSynced && isPlainObject(settings)) {
-            settings = applyCommittedSnapshotOperations(settings, operations);
-        } else {
-            settings = JSON.parse(serialized);
-            persistedSettingsSynced = true;
-        }
-    },
-    diffSerializedSettingsWithWorker: (previousSnapshot, nextSerialized, options = {}) =>
-        diffSerializedSettingsWithWorker(previousSnapshot, nextSerialized, { ...options, snapshotStore: settingsSnapshotStore }),
-    buildObjectPatchOperations,
-    applyCommittedSnapshotOperations,
-    shouldUseSettingsPatch,
-    getRequestHeaders,
-    compressRequest,
-    incrementReadPublication: () => { settingsReadPublication += 1; },
-    emitSettingsUpdated: (payload) => eventSource.emit(event_types.SETTINGS_UPDATED, payload),
-    notifySaveError: () => {
-        toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Settings could not be saved`);
-    },
-});
 
 //MARK: saveSettings()
 /**
@@ -13871,7 +13337,7 @@ const settingsSaveCoordinator = createSettingsSaveCoordinator({
  * The returned payload belongs to this attempt, not subsequent queued changes.
  */
 export async function saveSettings(loopCounter = 0, options = null) {
-    return settingsSaveCoordinator.saveSettings(loopCounter, options);
+    return settingsBootstrapController.saveSettings(loopCounter, options);
 }
 
 /**
@@ -13882,46 +13348,8 @@ export async function saveSettings(loopCounter = 0, options = null) {
  * @returns {Promise<void>}
  */
 export async function flushPendingSettingsSave() {
-    return settingsSaveCoordinator.flushPendingSettingsSave();
+    return settingsBootstrapController.flushPendingSettingsSave();
 }
-
-const liveSettingsDelta = createLiveSettingsDeltaController({
-    coordinator: settingsSaveCoordinator,
-    getMirrors: () => ({
-        tag_map,
-        tags,
-        world_info,
-        extension_settings,
-        power_user,
-        oai_settings,
-        nai_settings,
-        kai_settings,
-        textgenerationwebui_settings: textgen_settings,
-        horde_settings,
-        background: background_settings,
-        proxies,
-        selected_proxy,
-    }),
-    getPrefixMirrors: () => [
-        ['/world_info_settings/world_info', world_info],
-    ],
-    getScalars: () => ({
-        active_character: { set: (value) => { active_character = value; } },
-        active_group: { set: (value) => { active_group = value; } },
-        username: { set: (value) => { name1 = value; } },
-        main_api: { set: (value) => { main_api = value; } },
-        amount_gen: { set: (value) => { amount_gen = value; } },
-        max_context: { set: (value) => { max_context = value; } },
-        swipes: { set: (value) => { swipes = value; } },
-        firstRun: { set: (value) => { firstRun = Boolean(value); } },
-    }),
-    getSelectedWorldInfo: () => selected_world_info,
-    getWorldInfo: () => world_info,
-    getPersistedSettings: () => settings,
-    setPersistedSettings: (nextSettings) => { settings = nextSettings; },
-    isPersistedSettingsSynced: () => persistedSettingsSynced,
-    applyCommittedSnapshotOperations,
-});
 
 /**
  * Applies server-returned RFC 6902 settings delta operations to live in-memory
@@ -13931,7 +13359,7 @@ const liveSettingsDelta = createLiveSettingsDeltaController({
  * @returns {boolean}
  */
 export function applyServerSettingsDeltaToMemory(operations) {
-    return liveSettingsDelta.applyToMemory(operations);
+    return settingsBootstrapController.applyServerSettingsDeltaToMemory(operations);
 }
 
 /**
@@ -13943,7 +13371,7 @@ export function applyServerSettingsDeltaToMemory(operations) {
  * @returns {void}
  */
 export function reconcileServerSettingsDelta(operations) {
-    liveSettingsDelta.reconcile(operations);
+    settingsBootstrapController.reconcileServerSettingsDelta(operations);
 }
 
 

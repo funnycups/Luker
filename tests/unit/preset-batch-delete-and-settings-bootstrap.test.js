@@ -2,7 +2,18 @@
 
 import { describe, expect, jest, test } from '@jest/globals';
 
+import {
+    buildObjectPatchOperationsWithWorker,
+    cleanupObjectPatchWorker,
+} from '../../public/scripts/lib/object-patch-worker.js';
 import { deletePresetsBatch } from '../../public/scripts/presets/batch-delete-client.js';
+import {
+    SETTINGS_GET_ENDPOINT,
+    TEMPLATE_API_IDS,
+    createSettingsBootstrapController,
+    isSettingsGetRequest,
+    normalizeSettingsSaveOptions,
+} from '../../public/scripts/settings/bootstrap-hydration.js';
 
 describe('deletePresetsBatch', () => {
     test('flushes pending settings strictly before issuing POST /api/presets/delete-batch with idempotency header', async () => {
@@ -311,5 +322,514 @@ describe('deletePresetsBatch', () => {
         })).rejects.toThrow('flush failed');
 
         expect(fetchImpl).not.toHaveBeenCalled();
+    });
+});
+
+function createMinimalJQueryStub() {
+    const chain = {
+        text: () => chain,
+        prop: () => chain,
+        val: () => chain,
+        attr: () => chain,
+        addClass: () => chain,
+    };
+    return () => chain;
+}
+
+function createControllerHarness(overrides = {}) {
+    const events = [];
+    const loadedCalls = [];
+    const mirrors = {
+        tag_map: {},
+        tags: [],
+        world_info: { globalSelect: [] },
+        extension_settings: {},
+        power_user: {},
+        oai_settings: { preset_settings_openai: 'Default' },
+        nai_settings: { preset_settings_novel: 'Default' },
+        kai_settings: { preset_settings: 'gui' },
+        textgenerationwebui_settings: { preset: 'Default' },
+        horde_settings: {},
+        background: {},
+        proxies: [],
+        selected_proxy: '',
+    };
+    let active_character = '';
+    let active_group = '';
+    let username = 'User';
+    let main_api = 'openai';
+    let amount_gen = 80;
+    let max_context = 2048;
+    let swipes = true;
+    let firstRun = false;
+    let firstRunAtBoot = false;
+    let firstRunAtBootCaptured = false;
+    let firstRunOnboardingPromise = Promise.resolve();
+    let settings = undefined;
+    let settingsReady = false;
+    let selectedButton = null;
+    let userControlsReady = false;
+    const debounced = Object.assign(jest.fn(), {
+        pending: jest.fn(() => false),
+        cancel: jest.fn(),
+        flush: jest.fn(),
+    });
+    const host = {
+        $: createMinimalJQueryStub(),
+        windowObj: {
+            location: { origin: 'http://localhost:8000', reload: jest.fn() },
+            fetch: jest.fn(async () => new Response('other', { status: 200 })),
+        },
+        sessionStorageObj: {
+            getItem: jest.fn(() => '0'),
+            setItem: jest.fn(),
+        },
+        loadSettingsEnvelope: jest.fn(async (args) => {
+            loadedCalls.push(args);
+            return {
+                enable_accounts: false,
+                enable_extensions: false,
+                request_compression: {},
+                settings: JSON.stringify({
+                    username: 'Alice',
+                    amount_gen: 120,
+                    max_context: 4096,
+                    main_api: 'openai',
+                    firstRun: false,
+                }),
+            };
+        }),
+        loadPresetResources: jest.fn(async ({ apiIds }) => {
+            const payload = {};
+            if (apiIds.includes('kobold')) payload.koboldai_settings = [];
+            if (apiIds.includes('novel')) payload.novelai_settings = [];
+            if (apiIds.includes('textgenerationwebui')) payload.textgenerationwebui_presets = [];
+            if (apiIds.includes('openai')) payload.openai_settings = [];
+            return payload;
+        }),
+        presetApiIds: Object.freeze(['novel', 'openai', 'textgenerationwebui', 'kobold']),
+        hydrateKoboldPresetData: jest.fn(),
+        hydrateNovelPresetData: jest.fn(),
+        hydrateTextGenPresetData: jest.fn(),
+        hydrateOpenAIPresetData: jest.fn(),
+        getPresetCollections: () => ({
+            novelai_setting_names: {},
+            novelai_settings: [],
+            openai_setting_names: {},
+            openai_settings: [],
+            textgenerationwebui_preset_names: [],
+            textgenerationwebui_presets: [],
+            koboldai_setting_names: {},
+            koboldai_settings: [],
+        }),
+        ensureAllContextPresetsHydrated: jest.fn(async () => {}),
+        ensureAllInstructPresetsHydrated: jest.fn(async () => {}),
+        ensureAllSystemPromptsHydrated: jest.fn(async () => {}),
+        ensureAllReasoningTemplatesHydrated: jest.fn(async () => {}),
+        ensureOpenAIPresetHydrated: jest.fn(async () => {}),
+        ensureKoboldPresetHydrated: jest.fn(async () => {}),
+        ensureNovelPresetHydrated: jest.fn(async () => {}),
+        ensureTextGenPresetHydrated: jest.fn(async () => {}),
+        getPersistedSettings: () => settings,
+        setPersistedSettings: (next) => { settings = next; },
+        isSettingsReady: () => settingsReady,
+        setSettingsReady: (value) => { settingsReady = value; },
+        setSelectedButton: (value) => { selectedButton = value; },
+        setUserControlsReady: (value) => { userControlsReady = value; },
+        captureFirstRunAtBoot: (value) => {
+            if (!firstRunAtBootCaptured) {
+                firstRunAtBoot = value;
+                firstRunAtBootCaptured = true;
+            }
+        },
+        setFirstRunOnboardingPromise: (promise) => { firstRunOnboardingPromise = promise; },
+        getMirrors: () => mirrors,
+        getPrefixMirrors: () => [['/world_info_settings/world_info', mirrors.world_info]],
+        getScalars: () => ({
+            active_character: { get: () => active_character, set: (v) => { active_character = v; } },
+            active_group: { get: () => active_group, set: (v) => { active_group = v; } },
+            username: { get: () => username, set: (v) => { username = v; } },
+            main_api: { get: () => main_api, set: (v) => { main_api = v; } },
+            amount_gen: { get: () => amount_gen, set: (v) => { amount_gen = v; } },
+            max_context: { get: () => max_context, set: (v) => { max_context = v; } },
+            swipes: { get: () => swipes, set: (v) => { swipes = v; } },
+            firstRun: { get: () => firstRun, set: (v) => { firstRun = Boolean(v); } },
+        }),
+        getExtraRawSettingsFields: () => ({
+            accountStorage: {},
+            currentVersion: '1.0.0',
+            user_avatar: 'user.png',
+            world_info_settings: { world_info: mirrors.world_info },
+        }),
+        getSelectedWorldInfo: () => mirrors.world_info.globalSelect,
+        getWorldInfo: () => mirrors.world_info,
+        getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+        saveSettingsDebounced: debounced,
+        isTempResponseLengthCustomized: () => false,
+        restoreTempResponseLength: jest.fn(),
+        captureCharacterBoundSettingsSave: () => null,
+        shouldUseSettingsPatch: () => true,
+        compressRequest: (req) => req,
+        eventSource: {
+            emit: jest.fn(async (eventName, payload) => {
+                events.push({ eventName, payload });
+            }),
+        },
+        event_types: {
+            SETTINGS_LOADED_BEFORE: 'SETTINGS_LOADED_BEFORE',
+            SETTINGS_LOADED_AFTER: 'SETTINGS_LOADED_AFTER',
+            SETTINGS_LOADED: 'SETTINGS_LOADED',
+            SETTINGS_UPDATED: 'SETTINGS_UPDATED',
+            EXTENSION_SETTINGS_LOADED: 'EXTENSION_SETTINGS_LOADED',
+        },
+        toastr: { error: jest.fn(), success: jest.fn(), warning: jest.fn() },
+        t: (strings, ...values) => strings.reduce((acc, s, i) => acc + s + (values[i] ?? ''), ''),
+        setFrontendConsoleDebugLoggingEnabled: jest.fn(),
+        accountStorage: { init: jest.fn(), getState: () => ({}) },
+        setUserControls: jest.fn(async () => {}),
+        syncUpdateCenterControls: jest.fn(),
+        setRequestCompressionConfig: jest.fn(),
+        refreshSwipeButtons: jest.fn(),
+        loadKoboldSettings: jest.fn(),
+        loadNovelSettings: jest.fn(),
+        loadTextGenSettings: jest.fn(async () => {}),
+        loadOpenAISettings: jest.fn(),
+        loadHordeSettings: jest.fn(),
+        loadPowerUserSettings: jest.fn(async () => {
+            max_context = 8192;
+        }),
+        applyPowerUserSettings: jest.fn(),
+        loadTagsSettings: jest.fn(),
+        loadBackgroundSettings: jest.fn(),
+        loadProxyPresets: jest.fn(),
+        changeMainAPI: jest.fn(),
+        initUserAvatar: jest.fn(),
+        setPersonaDescription: jest.fn(),
+        setWorldInfoSettings: jest.fn(),
+        initMacros: jest.fn(),
+        initVariableOpLog: jest.fn(),
+        initVarOpsPanelHandler: jest.fn(),
+        primeExtensionSettings: jest.fn(),
+        isLoaderVisible: () => false,
+        hideLoader: jest.fn(async () => {}),
+        doOnboarding: jest.fn(async () => true),
+        validateDisabledSamplers: jest.fn(async () => {}),
+        ...overrides,
+    };
+    const controller = createSettingsBootstrapController(host);
+    return {
+        controller,
+        host,
+        events,
+        loadedCalls,
+        mirrors,
+        debounced,
+        state: () => ({
+            active_character,
+            active_group,
+            username,
+            main_api,
+            amount_gen,
+            max_context,
+            swipes,
+            firstRun,
+            firstRunAtBoot,
+            firstRunAtBootCaptured,
+            firstRunOnboardingPromise,
+            settings,
+            settingsReady,
+            selectedButton,
+            userControlsReady,
+        }),
+    };
+}
+
+describe('settings bootstrap-hydration helpers', () => {
+    test('isSettingsGetRequest matches only same-origin POST /api/settings/get', () => {
+        expect(SETTINGS_GET_ENDPOINT).toBe('/api/settings/get');
+        expect(TEMPLATE_API_IDS).toEqual(['context', 'instruct', 'sysprompt', 'reasoning']);
+
+        const origin = 'http://localhost:8000';
+        expect(isSettingsGetRequest('/api/settings/get', { method: 'POST' }, origin)).toBe(true);
+        expect(isSettingsGetRequest('http://localhost:8000/api/settings/get?x=1', { method: 'post' }, origin)).toBe(true);
+        expect(isSettingsGetRequest(new Request('http://localhost:8000/api/settings/get', { method: 'POST' }), undefined, origin)).toBe(true);
+
+        expect(isSettingsGetRequest('/api/settings/get', { method: 'GET' }, origin)).toBe(false);
+        expect(isSettingsGetRequest('/api/settings/get', undefined, origin)).toBe(false);
+        expect(isSettingsGetRequest('/api/settings/save', { method: 'POST' }, origin)).toBe(false);
+        expect(isSettingsGetRequest('https://other.example/api/settings/get', { method: 'POST' }, origin)).toBe(false);
+        expect(isSettingsGetRequest('http://[::1', { method: 'POST' }, origin)).toBe(false);
+        expect(isSettingsGetRequest('/api/settings/get', { method: 'POST' }, '')).toBe(false);
+    });
+
+    test('normalizeSettingsSaveOptions handles defaults, sync opt-out, and forced async diff', () => {
+        const onSaved = () => {};
+        expect(normalizeSettingsSaveOptions(null)).toEqual({
+            onSaved: undefined,
+            asyncDiff: true,
+            directSave: false,
+        });
+        expect(normalizeSettingsSaveOptions({ onSaved, diffMode: 'sync', directSave: true })).toEqual({
+            onSaved,
+            asyncDiff: false,
+            directSave: true,
+        });
+        expect(normalizeSettingsSaveOptions({ asyncDiff: false })).toEqual({
+            onSaved: undefined,
+            asyncDiff: false,
+            directSave: false,
+        });
+        expect(normalizeSettingsSaveOptions({ diffMode: 'sync', asyncDiff: false }, { forceAsyncDiff: true })).toEqual({
+            onSaved: undefined,
+            asyncDiff: true,
+            directSave: false,
+        });
+    });
+});
+
+describe('createSettingsBootstrapController', () => {
+    test('loads bootstrap envelope, captures baseline snapshot, sets settingsReady, and coalesces ensureFullSettingsLoaded', async () => {
+        let resolveBatch;
+        const loadPresetResources = jest.fn(() => new Promise((resolve) => {
+            resolveBatch = resolve;
+        }));
+        const harness = createControllerHarness({ loadPresetResources });
+
+        await harness.controller.getSettings({ bootstrap: true });
+
+        expect(harness.loadedCalls).toEqual([{ bootstrap: true, signal: undefined }]);
+        expect(harness.state().settingsReady).toBe(true);
+        expect(harness.state().username).toBe('Alice');
+        expect(harness.state().max_context).toBe(8192);
+        expect(harness.controller.getSettingsSnapshot()).toMatchObject({
+            username: 'Alice',
+            max_context: 4096,
+        });
+        expect(harness.events.map((e) => e.eventName)).toEqual([
+            'SETTINGS_LOADED_BEFORE',
+            'SETTINGS_LOADED_AFTER',
+            'SETTINGS_LOADED',
+        ]);
+
+        const firstLoad = harness.controller.ensureFullSettingsLoaded();
+        const secondLoad = harness.controller.ensureFullSettingsLoaded();
+        expect(loadPresetResources).toHaveBeenCalledTimes(1);
+
+        resolveBatch({
+            koboldai_settings: [],
+            novelai_settings: [],
+            textgenerationwebui_presets: [],
+            openai_settings: [],
+        });
+
+        await expect(Promise.all([firstLoad, secondLoad])).resolves.toEqual([true, true]);
+        expect(harness.host.ensureAllContextPresetsHydrated).toHaveBeenCalledWith({ concurrency: 64 });
+        expect(harness.host.ensureAllInstructPresetsHydrated).toHaveBeenCalledWith({ concurrency: 64 });
+        expect(harness.host.ensureAllSystemPromptsHydrated).toHaveBeenCalledWith({ concurrency: 64 });
+        expect(harness.host.ensureAllReasoningTemplatesHydrated).toHaveBeenCalledWith({ concurrency: 64 });
+
+        await expect(harness.controller.ensureFullSettingsLoaded()).resolves.toBe(true);
+        expect(loadPresetResources).toHaveBeenCalledTimes(1);
+    });
+
+    test('retries read_conflict once, intercepts same-origin POST /api/settings/get, and resolves globalThis.fetch dynamically', async () => {
+        const originalFetch = globalThis.fetch;
+        try {
+            let calls = 0;
+            const loadSettingsEnvelope = jest.fn(async () => {
+                calls += 1;
+                if (calls === 1) {
+                    throw Object.assign(new Error('conflict'), { code: 'read_conflict', status: 409 });
+                }
+                return { ok: true, settings: '{}' };
+            });
+            const baseFetch = jest.fn(async () => new Response('passthrough', { status: 200 }));
+            const windowObj = {
+                location: { origin: 'http://localhost:8000', reload: jest.fn() },
+                fetch: baseFetch,
+            };
+            const harness = createControllerHarness({ loadSettingsEnvelope, windowObj });
+
+            harness.controller.installSettingsGetRequestInterceptor();
+            const patchedFetch = windowObj.fetch;
+            harness.controller.installSettingsGetRequestInterceptor();
+            expect(windowObj.fetch).toBe(patchedFetch);
+
+            const intercepted = await windowObj.fetch('/api/settings/get', { method: 'POST' });
+            expect(intercepted.status).toBe(200);
+            expect(await intercepted.json()).toEqual({ ok: true, settings: '{}' });
+            expect(loadSettingsEnvelope).toHaveBeenCalledTimes(2);
+            expect(baseFetch).not.toHaveBeenCalled();
+
+            const passthrough = await windowObj.fetch('/api/other', { method: 'POST' });
+            expect(await passthrough.text()).toBe('passthrough');
+            expect(baseFetch).toHaveBeenCalledTimes(1);
+
+            const firstBootstrapFetch = jest.fn(async () => new Response(JSON.stringify({ step: 1 }), { status: 200 }));
+            globalThis.fetch = firstBootstrapFetch;
+            await expect(harness.controller.fetchBootstrapSnapshot()).resolves.toEqual({ step: 1 });
+
+            const secondBootstrapFetch = jest.fn(async () => new Response(JSON.stringify({ step: 2 }), { status: 200 }));
+            globalThis.fetch = secondBootstrapFetch;
+            await expect(harness.controller.fetchBootstrapSnapshot()).resolves.toEqual({ step: 2 });
+            expect(firstBootstrapFetch).toHaveBeenCalledTimes(1);
+            expect(secondBootstrapFetch).toHaveBeenCalledTimes(1);
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+    });
+
+    test('primes and consumes character snapshots by cloning array payloads', () => {
+        const harness = createControllerHarness();
+        const source = [{ name: 'Iris', avatar: 'iris.png' }];
+        harness.controller.primeCharactersSnapshot(source);
+        source[0].name = 'Mutated';
+
+        expect(harness.controller.consumePrimedCharactersSnapshot()).toEqual([
+            { name: 'Iris', avatar: 'iris.png' },
+        ]);
+        expect(harness.controller.consumePrimedCharactersSnapshot()).toBeNull();
+    });
+
+    test('registers worker reset listener so cleanupObjectPatchWorker marks settingsSnapshotStore reset', async () => {
+        const originalWorker = globalThis.Worker;
+        class FakeWorker {
+            constructor() {
+                this.listeners = new Map();
+            }
+            addEventListener(type, fn) {
+                if (!this.listeners.has(type)) this.listeners.set(type, []);
+                this.listeners.get(type).push(fn);
+            }
+            postMessage(msg) {
+                if (msg && typeof msg.id === 'number') {
+                    queueMicrotask(() => {
+                        for (const fn of this.listeners.get('message') || []) {
+                            fn({ data: { id: msg.id, ok: true, operations: [] } });
+                        }
+                    });
+                }
+            }
+            terminate() {}
+        }
+
+        try {
+            globalThis.Worker = FakeWorker;
+            const harness = createControllerHarness();
+            const ops = await buildObjectPatchOperationsWithWorker({ a: 1 }, { a: 1 });
+            expect(ops).toEqual([]);
+
+            harness.controller.rememberSettingsSnapshot({ theme: 'light' }, { serialized: '{"theme":"light"}' });
+            expect(harness.controller.settingsSnapshotStore.getWorkerSeedPayload({ theme: 'light' })).toEqual({});
+
+            cleanupObjectPatchWorker();
+            expect(harness.controller.settingsSnapshotStore.getWorkerSeedPayload({ theme: 'light' })).toEqual({
+                previousSerialized: '{"theme":"light"}',
+            });
+        } finally {
+            cleanupObjectPatchWorker();
+            globalThis.Worker = originalWorker;
+        }
+    });
+
+    test('saves settings, flushes pending saves, honors import block, and reconciles server deltas', async () => {
+        const originalFetch = globalThis.fetch;
+        try {
+            const fetchSpy = jest.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+            globalThis.fetch = fetchSpy;
+            const harness = createControllerHarness();
+
+            await harness.controller.getSettings({ bootstrap: true });
+            harness.controller.setSettingsSaveBlockedForImport(true);
+            await expect(harness.controller.saveSettings()).resolves.toEqual({
+                ok: false,
+                status: 'deferred',
+                reason: 'data_import',
+            });
+            harness.controller.setSettingsSaveBlockedForImport(false);
+
+            const before = harness.controller.settingsSnapshotStore.get();
+            expect(before.username).toBe('Alice');
+
+            const patchOutcome = await harness.controller.saveSettings();
+            expect(patchOutcome.ok).toBe(true);
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+            expect(fetchSpy.mock.calls[0][0]).toBe('/api/settings/patch');
+
+            await harness.controller.flushPendingSettingsSave();
+
+            const delta = [{ op: 'replace', path: '/username', value: 'Bob' }];
+            expect(harness.controller.applyServerSettingsDeltaToMemory(delta)).toBe(true);
+            expect(harness.state().username).toBe('Bob');
+
+            harness.controller.reconcileServerSettingsDelta([
+                { op: 'replace', path: '/username', value: 'Carol' },
+                { op: 'replace', path: '/oai_settings/preset_settings_openai', value: 'Custom' },
+            ]);
+            expect(harness.state().username).toBe('Carol');
+            expect(harness.mirrors.oai_settings.preset_settings_openai).toBe('Custom');
+            expect(harness.controller.getSettingsSnapshot().username).toBe('Carol');
+            expect(harness.debounced).not.toHaveBeenCalled();
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+    });
+
+    test('captures firstRunAtBoot once and persists onboarding completion after settings become ready', async () => {
+        const originalFetch = globalThis.fetch;
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const fetchSpy = jest.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+            globalThis.fetch = fetchSpy;
+
+            let resolveOnboarding;
+            const doOnboarding = jest.fn(() => new Promise((resolve) => {
+                resolveOnboarding = resolve;
+            }));
+            const loadSettingsEnvelope = jest.fn()
+                .mockResolvedValueOnce({
+                    enable_accounts: false,
+                    enable_extensions: false,
+                    request_compression: {},
+                    settings: JSON.stringify({ firstRun: true, username: 'Newcomer' }),
+                })
+                .mockResolvedValueOnce({
+                    enable_accounts: false,
+                    enable_extensions: false,
+                    request_compression: {},
+                    settings: JSON.stringify({ firstRun: false, username: 'Newcomer' }),
+                });
+
+            const harness = createControllerHarness({ loadSettingsEnvelope, doOnboarding });
+
+            await harness.controller.getSettings({ bootstrap: true });
+            expect(harness.state().settingsReady).toBe(true);
+            expect(harness.state().firstRunAtBoot).toBe(true);
+            expect(harness.state().firstRunAtBootCaptured).toBe(true);
+            expect(harness.state().firstRun).toBe(true);
+            expect(doOnboarding).toHaveBeenCalledTimes(1);
+            expect(doOnboarding).toHaveBeenCalledWith('user.png');
+
+            resolveOnboarding(true);
+            await harness.state().firstRunOnboardingPromise;
+
+            expect(harness.state().firstRun).toBe(false);
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+            expect(fetchSpy.mock.calls[0][0]).toBe('/api/settings/save');
+            expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toMatchObject({
+                firstRun: false,
+                username: 'Newcomer',
+            });
+
+            await harness.controller.getSettings({ bootstrap: true });
+            expect(harness.state().firstRun).toBe(false);
+            expect(harness.state().firstRunAtBoot).toBe(true);
+            expect(harness.state().firstRunAtBootCaptured).toBe(true);
+            expect(doOnboarding).toHaveBeenCalledTimes(1);
+            expect(warnSpy).not.toHaveBeenCalled();
+        } finally {
+            warnSpy.mockRestore();
+            globalThis.fetch = originalFetch;
+        }
     });
 });
