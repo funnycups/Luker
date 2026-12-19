@@ -596,7 +596,7 @@ describe('gate coverage', () => {
         const stats = read('stats/service.js');
         expect(stats).toMatch(/runGatedWrite\(\{\s*handle,\s*userRoot\s*\},\s*async \(\) => \{\s*if \(!hasUnsavedStats\(handle\)\) return;\s*const stats = STATS\.get\(handle\);\s*await getStatsRepo\(\)\.save\(handle,\s*stats\);/);
         expect(stats).toMatch(/flushStatsForHandle\(\{\s*handle,\s*userRoot:\s*getUserDirectories\(handle\)\.root\s*\}\)/);
-        expect(read('server-startup.js')).toMatch(/runGatedWrite\(\s*\{\s*handle,\s*userRoot\s*\},\s*\(\)\s*=>\s*ensureFreshInstallPopulate\(/);
+        expect(read('server/private-endpoints.js')).toMatch(/runGatedWrite\(\s*\{\s*handle,\s*userRoot\s*\},\s*\(\)\s*=>\s*ensureFreshInstallPopulate\(/);
         const vectors = read('endpoints/vectors.js');
         expect(vectors).toMatch(/runGatedWrite\(\{\s*userRoot:\s*directories\.root\s*\},\s*\(\)\s*=>\s*store\.createIndex\(\),\s*\{\s*dirty:\s*false\s*\}\)/);
         expect(vectors).toMatch(/const vectors = await getBatchVector\([^;]*\);\s*await runGatedWrite\(/);

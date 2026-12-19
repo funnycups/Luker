@@ -16,7 +16,9 @@ import {
 import { storageErrorHandler } from '../src/middleware/storage-errors.js';
 import { initStorage, setReadOnly } from '../src/storage/index.js';
 import { isGatedPath, matchGatedRoute, setDirtyListener, syncWriteGateMiddleware } from '../src/sync/in-progress-gate.js';
-import { QUOTA_ENFORCED_PATH_PREFIXES, isQuotaEnforcedRequest } from '../src/users.js';
+import { getConfigFilePath, setConfigFilePath } from '../src/util/config.js';
+import { createServerApp } from '../src/server/create-app.js';
+import { QUOTA_ENFORCED_PATH_PREFIXES, enforceUserQuotaMiddleware, isQuotaEnforcedRequest, requireLoginMiddleware } from '../src/users.js';
 import { router as groupsRouter } from '../src/endpoints/groups.js';
 import { router as presetsRouter } from '../src/endpoints/presets.js';
 import { router as themesRouter } from '../src/endpoints/themes.js';
@@ -550,16 +552,43 @@ describe('idempotency middleware', () => {
         expect(attempt).toBe(2);
     });
 
-    test('cached 2xx replay succeeds under over-quota guard and triggers zero sync dirty notifications; server-main mounts idempotency first', async () => {
-        const serverMainSrc = fs.readFileSync(fileURLToPath(new URL('../src/server-main.js', import.meta.url)), 'utf8');
-        const loginPos = serverMainSrc.indexOf('app.use(requireLoginMiddleware)');
-        const idempPos = serverMainSrc.indexOf('app.use(createIdempotencyMiddleware())');
-        const quotaPos = serverMainSrc.indexOf('app.use(enforceUserQuotaMiddleware)');
-        const gatePos = serverMainSrc.indexOf('app.use(syncWriteGateMiddleware())');
-        expect(loginPos).toBeGreaterThan(-1);
-        expect(idempPos).toBeGreaterThan(loginPos);
-        expect(quotaPos).toBeGreaterThan(idempPos);
-        expect(gatePos).toBeGreaterThan(quotaPos);
+    test('cached 2xx replay succeeds under over-quota guard and triggers zero sync dirty notifications; createServerApp mounts idempotency first', async () => {
+        const defaultConfigPath = fileURLToPath(new URL('../default/config.yaml', import.meta.url));
+        if (!getConfigFilePath()) {
+            setConfigFilePath(defaultConfigPath);
+        }
+        const tempDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-idemp-app-'));
+        cleanups.push(() => fs.rmSync(tempDataRoot, { recursive: true, force: true }));
+        const prevWarn = console.warn;
+        console.warn = () => {};
+        const factory = await createServerApp({
+            cliArgs: {
+                dataRoot: tempDataRoot,
+                listen: false,
+                basicAuthMode: false,
+                whitelistMode: false,
+                disableCsrf: true,
+                enableCorsProxy: false,
+            },
+            dataRoot: tempDataRoot,
+            configureLanListener: false,
+            mountPrivateEndpoints: false,
+        }).finally(() => {
+            console.warn = prevWarn;
+        });
+        try {
+            const stack = factory.app._router.stack;
+            const loginPos = stack.findIndex(layer => layer.handle === requireLoginMiddleware);
+            const idempPos = stack.findIndex(layer => layer.handle === factory.idempotencyMiddleware);
+            const quotaPos = stack.findIndex(layer => layer.handle === enforceUserQuotaMiddleware);
+            const gatePos = stack.findIndex(layer => layer.name === 'syncWriteGate');
+            expect(loginPos).toBeGreaterThan(-1);
+            expect(idempPos).toBeGreaterThan(loginPos);
+            expect(quotaPos).toBeGreaterThan(idempPos);
+            expect(gatePos).toBeGreaterThan(quotaPos);
+        } finally {
+            factory.dispose();
+        }
 
         const mw = createIdempotencyMiddleware();
         cleanups.push(() => mw.dispose());

@@ -24,6 +24,10 @@ const DEFAULT_CONFIG_PATH = path.join(REPO_ROOT, 'default/config.yaml');
 
 /** @type {typeof import('../src/plugin-loader.js').loadPlugins} */
 let loadPlugins;
+/** @type {typeof import('../src/server/lifecycle.js').createServerLifecycle} */
+let createServerLifecycle;
+/** @type {typeof import('../src/server/private-endpoints.js').setupPrivateEndpoints} */
+let setupPrivateEndpoints;
 let prevEnableServerPlugins;
 let prevAutoUpdate;
 
@@ -64,6 +68,8 @@ beforeAll(async () => {
     process.env.LUKER_ENABLE_SERVER_PLUGINS = 'true';
     process.env.LUKER_ENABLE_SERVER_PLUGINS_AUTO_UPDATE = 'false';
     ({ loadPlugins } = await import('../src/plugin-loader.js'));
+    ({ createServerLifecycle } = await import('../src/server/lifecycle.js'));
+    ({ setupPrivateEndpoints } = await import('../src/server/private-endpoints.js'));
 });
 
 afterEach(async () => {
@@ -465,7 +471,7 @@ describe('loadPlugins host context integration', () => {
         jest.spyOn(console, 'log').mockImplementation(() => {});
 
         const app = express();
-        await trackedLoadPlugins(app, pluginsDir);
+        const firstCleanup = await trackedLoadPlugins(app, pluginsDir);
         app.use(storageErrorHandler);
         app.use((_req, res) => res.sendStatus(404));
 
@@ -480,21 +486,168 @@ describe('loadPlugins host context integration', () => {
         });
 
         await request(app).get('/api/plugins/storage-error-plugin/notfound').expect(404);
+        await firstCleanup();
 
-        const serverMainCode = fs.readFileSync(path.join(REPO_ROOT, 'src/server-main.js'), 'utf8')
-            .replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
-        const handlerMatches = [...serverMainCode.matchAll(/app\.use\(\s*storageErrorHandler\s*\)/g)];
-        expect(handlerMatches).toHaveLength(1);
-        const storageHandlerIndex = handlerMatches[0].index;
-        const setupPrivateIndex = serverMainCode.indexOf('setupPrivateEndpoints(app)');
-        const loadPluginsIndex = serverMainCode.indexOf('loadPlugins(app, SERVER_PLUGINS_DIRECTORY)');
-        const apply404ChainIndex = serverMainCode.search(/\.then\(preSetupTasks\)\s*\.then\(apply404Middleware\)/);
-        expect(setupPrivateIndex).toBeGreaterThan(-1);
-        expect(loadPluginsIndex).toBeGreaterThan(setupPrivateIndex);
-        expect(apply404ChainIndex).toBeGreaterThan(-1);
-        expect(storageHandlerIndex).toBeGreaterThan(loadPluginsIndex);
-        expect(storageHandlerIndex).toBeLessThan(apply404ChainIndex);
-        expect(serverMainCode).toMatch(/try\s*\{\s*await cleanupPlugins\(\);\s*\}\s*catch/);
+        const lifecycleApp = express();
+        const lifecycleEvents = [];
+        const origUse = lifecycleApp.use.bind(lifecycleApp);
+        let storageHandlerMountCount = 0;
+        lifecycleApp.use = (...args) => {
+            if (args[0] === storageErrorHandler) {
+                storageHandlerMountCount += 1;
+                lifecycleEvents.push('storageErrorHandler');
+            }
+            return origUse(...args);
+        };
+        lifecycleEvents.push('setupPrivateEndpoints');
+        setupPrivateEndpoints(lifecycleApp);
+
+        const errorLogs = [];
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation((...args) => errorLogs.push(args));
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const fakeProcess = {
+            title: 'plugin-lifecycle-test',
+            exitCode: 0,
+            on: jest.fn(),
+            stderr: { write: jest.fn() },
+        };
+        const lanDispose = jest.fn(async () => lifecycleEvents.push('managedLanListener.dispose'));
+        const webpackDispose = jest.fn(() => lifecycleEvents.push('webpackMiddleware.dispose'));
+        const diskCacheDispose = jest.fn(() => lifecycleEvents.push('diskCache.dispose'));
+        const exitSpy = jest.fn(() => lifecycleEvents.push('exit'));
+        const stopScheduler = jest.fn(() => lifecycleEvents.push('stopTrashCleanupScheduler'));
+
+        const lifecycle = createServerLifecycle({
+            app: lifecycleApp,
+            cliArgs: {
+                dataRoot: root,
+                listen: false,
+                dnsPreferIPv6: false,
+                enableKeepAlive: false,
+                requestProxyEnabled: false,
+                requestProxyUrl: '',
+                requestProxyBypass: [],
+                systemProxyUrl: '',
+                systemProxyBypass: [],
+                browserLaunchEnabled: false,
+                heartbeatInterval: 0,
+                getBrowserLaunchHostname: async () => '127.0.0.1',
+                getBrowserLaunchUrl: (host) => new URL(`http://${host}:8000/`),
+                getIPv4ListenUrl: () => new URL('http://127.0.0.1:8000/'),
+                getIPv6ListenUrl: () => new URL('http://[::1]:8000/'),
+            },
+            dataRoot: root,
+            webpackMiddleware: {
+                runWebpackCompiler: async () => {},
+                dispose: webpackDispose,
+            },
+            inFlightRequests: new Map(),
+            apply404Middleware: () => {
+                lifecycleEvents.push('apply404Middleware');
+                lifecycleApp.use((_req, res) => res.sendStatus(404));
+            },
+            deps: {
+                initUserStorage: async () => {},
+                setDnsResolutionOrder: () => {},
+                ensurePublicDirectoriesExist: async () => {},
+                migrateUserData: async () => {},
+                migrateSystemPrompts: async () => {},
+                migratePublicOverrides: async () => {},
+                verifySecuritySettings: async () => {},
+                initStorage: async () => {},
+                getStorageEngine: () => ({}),
+                getUserDirectories: () => ({ root }),
+                getUserDirectoriesList: async () => [{ root }],
+                maybeFailFast: async () => {},
+                recoverTransientSessions: async () => {},
+                sweepExpiredTrashEntries: async () => ({ scanned: 0, removed: 0 }),
+                startTrashCleanupScheduler: () => stopScheduler,
+                gcScratch: async () => ({ scanned: 0, removed: 0, kept: 0, errors: 0 }),
+                getVersion: async () => ({ lukerVersion: '0.0.0-test', gitManageable: false }),
+                runStartupUpdateCheck: async () => {},
+                migrateGroupChatsMetadataFormat: async () => {},
+                checkForNewContent: async () => {},
+                migrateLegacyThemesForAllUsers: async () => {},
+                migrateFlatSecrets: () => {},
+                cleanUploads: () => {},
+                migrateAccessLog: () => {},
+                diskCache: { verify: async () => {}, dispose: diskCacheDispose },
+                settingsInit: async () => {},
+                flushSettingsBackups: async () => {},
+                statsInit: async () => {},
+                statsOnExit: async () => {},
+                initializeAllUserMetadata: async () => {},
+                applyPendingSafeMode: async () => {},
+                loadPlugins: async (targetApp, targetPluginsDir) => {
+                    lifecycleEvents.push('loadPlugins');
+                    const cleanup = await trackedLoadPlugins(targetApp, targetPluginsDir);
+                    return async () => {
+                        lifecycleEvents.push('cleanupPlugins');
+                        await cleanup();
+                        throw new Error('cleanup failure');
+                    };
+                },
+                serverPluginsDirectory: pluginsDir,
+                managedLanListener: { dispose: lanDispose, ensureListening: async () => {} },
+                initPrivateRequestFilter: () => {},
+                initRequestProxy: () => {},
+                hasSystemProxyResolver: () => false,
+                getConfigValue: (_key, fallback) => fallback,
+                setWindowTitle: () => {},
+                ServerStartup: class FakeServerStartup {
+                    async start() {
+                        return { useIPv4: true, useIPv6: false, v4Failed: false, v6Failed: false, servers: [] };
+                    }
+                    async ensureListening() {}
+                },
+                startSyncService: async () => {},
+                installHostWakeupListener: () => {},
+                createDeliveryServer: () => {},
+                verifyWsTicket: () => false,
+                maybeLaunchBrowser: async () => {},
+                getAccessLogPath: () => path.join(root, 'access.log'),
+                setupLogLevel: () => {},
+                installLogCapture: () => {},
+                serverEvents: { emit: jest.fn() },
+                processRef: fakeProcess,
+                exit: exitSpy,
+            },
+        });
+
+        try {
+            await lifecycle.startServer();
+
+            expect(storageHandlerMountCount).toBe(1);
+            expect(lifecycleEvents.slice(0, 4)).toEqual([
+                'setupPrivateEndpoints',
+                'loadPlugins',
+                'storageErrorHandler',
+                'apply404Middleware',
+            ]);
+
+            const roLifecycleRes = await request(lifecycleApp).get('/api/plugins/storage-error-plugin/readonly').expect(503);
+            expect(roLifecycleRes.body.error).toBe('storage_read_only');
+            await request(lifecycleApp).get('/api/plugins/storage-error-plugin/missing-route').expect(404);
+
+            await lifecycle.exitProcess();
+            expect(errorLogs.some(args => String(args[0]).includes('Failed to clean up server plugins before shutdown:'))).toBe(true);
+            expect(lifecycleEvents.slice(lifecycleEvents.indexOf('cleanupPlugins'))).toEqual([
+                'cleanupPlugins',
+                'managedLanListener.dispose',
+                'stopTrashCleanupScheduler',
+                'webpackMiddleware.dispose',
+                'diskCache.dispose',
+                'exit',
+            ]);
+            expect(lanDispose).toHaveBeenCalledTimes(1);
+            expect(stopScheduler).toHaveBeenCalledTimes(1);
+            expect(webpackDispose).toHaveBeenCalledTimes(1);
+            expect(diskCacheDispose).toHaveBeenCalledTimes(1);
+            expect(exitSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            errorSpy.mockRestore();
+            warnSpy.mockRestore();
+        }
     });
 
     test('isolates exit() and onExit() failures, keeps cleanup() idempotent, and releases only its batch from loadedPlugins', async () => {

@@ -415,4 +415,21 @@ describe('backend architecture invariants', () => {
         }
         expect([...new Set(endpointsImporters)].sort()).toEqual(['static-router.js']);
     });
+
+    test('src/server-startup.js preserves exact 3-export surface as a thin barrel and src/server-main.js is slim', async () => {
+        const serverStartupModule = await import('../../src/server-startup.js');
+        expect(Object.keys(serverStartupModule).sort()).toEqual([
+            'ServerStartup',
+            'invalidateSkillMemoryIndex',
+            'setupPrivateEndpoints',
+        ]);
+
+        const serverStartupSource = fs.readFileSync(path.join(SRC_ROOT, 'server-startup.js'), 'utf8');
+        const serverStartupLines = serverStartupSource.trimEnd().split(/\r?\n/).length;
+        expect(serverStartupLines).toBeLessThanOrEqual(30);
+
+        const serverMainSource = fs.readFileSync(path.join(SRC_ROOT, 'server-main.js'), 'utf8');
+        const serverMainLines = serverMainSource.trimEnd().split(/\r?\n/).length;
+        expect(serverMainLines).toBeLessThanOrEqual(90);
+    });
 });

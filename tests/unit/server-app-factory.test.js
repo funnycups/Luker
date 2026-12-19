@@ -1,0 +1,364 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals';
+import request from 'supertest';
+
+import { managedLanListener } from '../../src/lan-listener.js';
+import { StorageReadOnlyError } from '../../src/storage/errors.js';
+import { enforceUserQuotaMiddleware, initUserStorage, requireLoginMiddleware } from '../../src/users.js';
+import { getConfigFilePath, setConfigFilePath } from '../../src/util/config.js';
+import { createServerApp } from '../../src/server/create-app.js';
+import {
+    backendLogBuffer,
+    configureDiagnosticReports,
+    installConsoleCapture,
+} from '../../src/server/diagnostics.js';
+import { createServerLifecycle } from '../../src/server/lifecycle.js';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const DEFAULT_CONFIG_PATH = path.join(REPO_ROOT, 'default/config.yaml');
+
+function makeMinimalCliArgs(dataRoot) {
+    return {
+        dataRoot,
+        listen: false,
+        basicAuthMode: false,
+        whitelistMode: false,
+        disableCsrf: true,
+        enableCorsProxy: false,
+        dnsPreferIPv6: false,
+        enableKeepAlive: false,
+        requestProxyEnabled: false,
+        requestProxyUrl: '',
+        requestProxyBypass: [],
+        systemProxyUrl: '',
+        systemProxyBypass: [],
+        browserLaunchEnabled: false,
+        heartbeatInterval: 0,
+        getBrowserLaunchHostname: async () => '127.0.0.1',
+        getBrowserLaunchUrl: (host) => new URL(`http://${host}:8000/`),
+        getIPv4ListenUrl: () => new URL('http://127.0.0.1:8000/'),
+        getIPv6ListenUrl: () => new URL('http://[::1]:8000/'),
+    };
+}
+
+describe('server app factory and lifecycle', () => {
+    let tempDataRoot;
+    let prevDataRoot;
+    let prevGlobalCliArgs;
+
+    beforeAll(async () => {
+        if (!getConfigFilePath()) {
+            setConfigFilePath(DEFAULT_CONFIG_PATH);
+        }
+        prevDataRoot = globalThis.DATA_ROOT;
+        prevGlobalCliArgs = globalThis.COMMAND_LINE_ARGS;
+        tempDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-server-factory-'));
+        globalThis.DATA_ROOT = tempDataRoot;
+        globalThis.COMMAND_LINE_ARGS = makeMinimalCliArgs(tempDataRoot);
+        await initUserStorage(tempDataRoot);
+    });
+
+    afterAll(() => {
+        globalThis.DATA_ROOT = prevDataRoot;
+        globalThis.COMMAND_LINE_ARGS = prevGlobalCliArgs;
+        fs.rmSync(tempDataRoot, { recursive: true, force: true });
+    });
+
+    test('createServerApp builds Express pipeline without mutating console or managedLanListener and enforces middleware order', async () => {
+        const origLog = console.log;
+        const origWarn = console.warn;
+        const origError = console.error;
+
+        const factory = await createServerApp({
+            cliArgs: makeMinimalCliArgs(tempDataRoot),
+            dataRoot: tempDataRoot,
+            configureLanListener: false,
+            mountPrivateEndpoints: false,
+        });
+
+        try {
+            expect(console.log).toBe(origLog);
+            expect(console.warn).toBe(origWarn);
+            expect(console.error).toBe(origError);
+
+            const holdCheck = await managedLanListener.selectPairingHoldAddress({ peerId: 'unused' });
+            expect(holdCheck).toMatchObject({
+                ok: false,
+                code: 'HOLD_NOT_FOUND',
+                error: 'Managed LAN listener is not configured',
+            });
+
+            const stack = factory.app._router.stack;
+            const loginIndex = stack.findIndex(layer => layer.handle === requireLoginMiddleware);
+            const idempotencyIndex = stack.findIndex(layer => layer.handle === factory.idempotencyMiddleware);
+            const quotaIndex = stack.findIndex(layer => layer.handle === enforceUserQuotaMiddleware);
+            const gateIndex = stack.findIndex(layer => layer.name === 'syncWriteGate');
+
+            expect(loginIndex).toBeGreaterThan(-1);
+            expect(idempotencyIndex).toBeGreaterThan(loginIndex);
+            expect(quotaIndex).toBeGreaterThan(idempotencyIndex);
+            expect(gateIndex).toBeGreaterThan(quotaIndex);
+
+            const bundleRes = await request(factory.app)
+                .get('/lib/tokenizers/sentencepiece-js-bundle.js')
+                .expect(200);
+            expect(bundleRes.headers['content-type']).toMatch(/javascript/);
+            expect(bundleRes.text).toContain('SentencePieceProcessor');
+            expect(bundleRes.text).toContain('__spFileCache');
+
+            await request(factory.app)
+                .post('/api/ping?extend=1')
+                .expect(204);
+
+            const debugRes = await request(factory.app)
+                .post('/api/debug/export')
+                .send({ frontendLogs: [{ level: 'info', message: 'hello' }] })
+                .expect(200);
+            expect(debugRes.headers['content-type']).toMatch(/application\/json/);
+            expect(debugRes.headers['content-disposition']).toMatch(/luker-debug-/);
+            const bundle = JSON.parse(debugRes.text);
+            expect(bundle.scope).toBe('admin');
+            expect(bundle.backendLogs).toBeDefined();
+            expect(bundle.runtime).toBeDefined();
+            expect(factory.inFlightRequests.size).toBe(0);
+        } finally {
+            factory.dispose();
+        }
+    });
+
+    test('configureDiagnosticReports creates diagnostic-reports directory under dataRoot', () => {
+        const prevDir = process.report.directory;
+        const prevFatal = process.report.reportOnFatalError;
+        const prevUncaught = process.report.reportOnUncaughtException;
+        const prevSignal = process.report.reportOnSignal;
+        const reportRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-diag-'));
+        try {
+            configureDiagnosticReports(reportRoot);
+            const expectedDir = path.join(reportRoot, 'diagnostic-reports');
+            expect(fs.existsSync(expectedDir)).toBe(true);
+            expect(process.report.directory).toBe(expectedDir);
+            expect(process.report.reportOnFatalError).toBe(true);
+            expect(process.report.reportOnUncaughtException).toBe(true);
+            expect(process.report.reportOnSignal).toBe(true);
+        } finally {
+            process.report.directory = prevDir;
+            process.report.reportOnFatalError = prevFatal;
+            process.report.reportOnUncaughtException = prevUncaught;
+            process.report.reportOnSignal = prevSignal;
+            fs.rmSync(reportRoot, { recursive: true, force: true });
+        }
+    });
+
+    test('installConsoleCapture is idempotent and does not double-prefix output or duplicate buffer entries', () => {
+        const origLog = console.log;
+        const origWarn = console.warn;
+        const origError = console.error;
+        const rawCalls = [];
+        console.log = (...args) => { rawCalls.push(args); };
+        console.warn = () => {};
+        console.error = () => {};
+        const startLen = backendLogBuffer.length;
+        const sentinel = `capture-idempotency-${Date.now()}`;
+
+        try {
+            installConsoleCapture();
+            installConsoleCapture();
+            console.log(sentinel);
+
+            expect(rawCalls).toHaveLength(1);
+            expect(rawCalls[0]).toHaveLength(2);
+            expect(rawCalls[0][0]).toMatch(/^\[\d{4}-\d{2}-\d{2}T.*Z\]$/);
+            expect(rawCalls[0][1]).toBe(sentinel);
+
+            const matching = backendLogBuffer.slice(startLen).filter(entry => entry.message.includes(sentinel));
+            expect(matching).toHaveLength(1);
+        } finally {
+            console.log = origLog;
+            console.warn = origWarn;
+            console.error = origError;
+        }
+    });
+
+    test('createServerLifecycle orders loadPlugins, storageErrorHandler, and apply404Middleware and isolates cleanupPlugins errors', async () => {
+        const order = [];
+        const errors = [];
+        const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation((...args) => errors.push(args));
+        const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+        const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+        const cliArgs = makeMinimalCliArgs(tempDataRoot);
+        const factory = await createServerApp({
+            cliArgs,
+            dataRoot: tempDataRoot,
+            configureLanListener: false,
+            mountPrivateEndpoints: false,
+        });
+
+        const fakeProcess = {
+            title: 'luker-test-title',
+            exitCode: 0,
+            on: jest.fn(),
+            stderr: { write: jest.fn() },
+        };
+        const stopScheduler = jest.fn(() => order.push('stopTrashCleanupScheduler'));
+        const lanDispose = jest.fn(async () => order.push('managedLanListener.dispose'));
+        const webpackDispose = jest.fn(() => order.push('webpackMiddleware.dispose'));
+        const diskCacheDispose = jest.fn(() => order.push('diskCache.dispose'));
+        const exitSpy = jest.fn(() => order.push('exit'));
+        const setTitleSpy = jest.fn(() => order.push('setWindowTitle'));
+
+        const deps = {
+            initUserStorage: async () => { order.push('initUserStorage'); },
+            setDnsResolutionOrder: () => { order.push('setDnsResolutionOrder'); },
+            ensurePublicDirectoriesExist: async () => { order.push('ensurePublicDirectoriesExist'); },
+            migrateUserData: async () => { order.push('migrateUserData'); },
+            migrateSystemPrompts: async () => { order.push('migrateSystemPrompts'); },
+            migratePublicOverrides: async () => { order.push('migratePublicOverrides'); },
+            verifySecuritySettings: async () => { order.push('verifySecuritySettings'); },
+            initStorage: async () => { order.push('initStorage'); },
+            getStorageEngine: () => ({}),
+            getUserDirectories: () => ({ root: tempDataRoot }),
+            getUserDirectoriesList: async () => [{ root: tempDataRoot }],
+            maybeFailFast: async () => { order.push('maybeFailFast'); },
+            recoverTransientSessions: async () => { order.push('recoverTransientSessions'); },
+            sweepExpiredTrashEntries: async () => {
+                order.push('sweepExpiredTrashEntries');
+                return { scanned: 0, removed: 0 };
+            },
+            startTrashCleanupScheduler: () => {
+                order.push('startTrashCleanupScheduler');
+                return stopScheduler;
+            },
+            gcScratch: async () => ({ scanned: 0, removed: 0, kept: 0, errors: 0 }),
+            getVersion: async () => ({ lukerVersion: '0.0.0-test', gitManageable: false }),
+            runStartupUpdateCheck: async () => {},
+            migrateGroupChatsMetadataFormat: async () => {},
+            checkForNewContent: async () => {},
+            migrateLegacyThemesForAllUsers: async () => {},
+            migrateFlatSecrets: () => {},
+            cleanUploads: () => {},
+            migrateAccessLog: () => {},
+            diskCache: { verify: async () => {}, dispose: diskCacheDispose },
+            settingsInit: async () => {},
+            flushSettingsBackups: async () => { order.push('flushSettingsBackups'); },
+            statsInit: async () => {},
+            statsOnExit: async () => { order.push('statsOnExit'); },
+            initializeAllUserMetadata: async () => {},
+            applyPendingSafeMode: async () => {},
+            loadPlugins: async (app) => {
+                order.push('loadPlugins');
+                app.get('/api/plugins/test/readonly', (_req, _res, next) => next(new StorageReadOnlyError()));
+                return async () => {
+                    order.push('cleanupPlugins');
+                    throw new Error('plugin cleanup boom');
+                };
+            },
+            managedLanListener: { dispose: lanDispose, ensureListening: async () => {} },
+            initPrivateRequestFilter: () => {},
+            initRequestProxy: () => {},
+            hasSystemProxyResolver: () => false,
+            getConfigValue: (_key, fallback) => fallback,
+            setWindowTitle: setTitleSpy,
+            ServerStartup: class FakeServerStartup {
+                async start() {
+                    order.push('ServerStartup.start');
+                    return { useIPv4: true, useIPv6: false, v4Failed: false, v6Failed: false, servers: [] };
+                }
+                async ensureListening() {}
+            },
+            startSyncService: async () => {},
+            installHostWakeupListener: () => {},
+            createDeliveryServer: () => {},
+            verifyWsTicket: () => false,
+            maybeLaunchBrowser: async () => {},
+            getAccessLogPath: () => path.join(tempDataRoot, 'access.log'),
+            setupLogLevel: () => {},
+            installLogCapture: () => {},
+            serverEvents: { emit: jest.fn() },
+            processRef: fakeProcess,
+            exit: exitSpy,
+        };
+
+        try {
+            const wrappedApply404 = () => {
+                order.push('apply404Middleware');
+                factory.apply404Middleware();
+            };
+
+            const lifecycle = createServerLifecycle({
+                app: factory.app,
+                cliArgs,
+                dataRoot: tempDataRoot,
+                webpackMiddleware: {
+                    runWebpackCompiler: async () => { order.push('runWebpackCompiler'); },
+                    dispose: webpackDispose,
+                },
+                inFlightRequests: factory.inFlightRequests,
+                apply404Middleware: wrappedApply404,
+                deps,
+            });
+
+            await lifecycle.startServer();
+
+            const loadIdx = order.indexOf('loadPlugins');
+            const apply404Idx = order.indexOf('apply404Middleware');
+            const startIdx = order.indexOf('ServerStartup.start');
+            expect(loadIdx).toBeGreaterThan(-1);
+            expect(apply404Idx).toBeGreaterThan(loadIdx);
+            expect(startIdx).toBeGreaterThan(apply404Idx);
+            expect(order.slice(0, 12)).toEqual([
+                'initUserStorage',
+                'setDnsResolutionOrder',
+                'ensurePublicDirectoriesExist',
+                'migrateUserData',
+                'migrateSystemPrompts',
+                'migratePublicOverrides',
+                'verifySecuritySettings',
+                'initStorage',
+                'maybeFailFast',
+                'recoverTransientSessions',
+                'sweepExpiredTrashEntries',
+                'startTrashCleanupScheduler',
+            ]);
+
+            const roRes = await request(factory.app)
+                .get('/api/plugins/test/readonly')
+                .expect(503);
+            expect(roRes.body.error).toBe('storage_read_only');
+
+            await request(factory.app)
+                .get('/api/does-not-exist')
+                .expect(404);
+
+            await lifecycle.exitProcess();
+
+            expect(errors.some(args => String(args[0]).includes('Failed to clean up server plugins before shutdown:'))).toBe(true);
+            const cleanupIdx = order.indexOf('cleanupPlugins');
+            expect(cleanupIdx).toBeGreaterThan(-1);
+            expect(order.slice(cleanupIdx)).toEqual([
+                'cleanupPlugins',
+                'managedLanListener.dispose',
+                'stopTrashCleanupScheduler',
+                'webpackMiddleware.dispose',
+                'diskCache.dispose',
+                'setWindowTitle',
+                'exit',
+            ]);
+            expect(lanDispose).toHaveBeenCalledTimes(1);
+            expect(stopScheduler).toHaveBeenCalledTimes(1);
+            expect(webpackDispose).toHaveBeenCalledTimes(1);
+            expect(diskCacheDispose).toHaveBeenCalledTimes(1);
+            expect(setTitleSpy).toHaveBeenCalledWith('luker-test-title');
+            expect(exitSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            factory.dispose();
+            consoleErrorSpy.mockRestore();
+            consoleLogSpy.mockRestore();
+            consoleWarnSpy.mockRestore();
+        }
+    });
+});
