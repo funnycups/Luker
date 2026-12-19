@@ -126,7 +126,7 @@ describe('loadPresetResources bounded concurrency, scoping, and abort handling',
                     text: async () => JSON.stringify({ names }),
                 };
             }
-            if (parsed.pathname === '/api/presets/get') {
+            if (parsed.pathname === '/api/presets/envelope') {
                 const name = parsed.searchParams.get('name');
                 if (onGet) {
                     const custom = await onGet({ apiId, name, signal: init.signal });
@@ -146,7 +146,7 @@ describe('loadPresetResources bounded concurrency, scoping, and abort handling',
                     ok: true,
                     status: 200,
                     headers: new Headers({ 'content-type': 'application/json' }),
-                    text: async () => JSON.stringify(doc),
+                    text: async () => JSON.stringify({ core: doc, extensionKeys: [], hasExtensions: false }),
                 };
             }
             throw new Error(`Unexpected fetch: ${urlText}`);
@@ -393,14 +393,18 @@ describe('lazy advanced formatting and movingUI bootstrap hydration', () => {
                     text: async () => JSON.stringify({ names: Object.keys(presetCatalog[apiId] || {}) }),
                 };
             }
-            if (parsed.pathname === '/api/presets/get') {
+            if (parsed.pathname === '/api/presets/envelope') {
                 const apiId = parsed.searchParams.get('apiId');
                 const name = parsed.searchParams.get('name');
                 return {
                     ok: true,
                     status: 200,
                     headers: new Headers({ 'content-type': 'application/json' }),
-                    text: async () => JSON.stringify(presetCatalog[apiId][name]),
+                    text: async () => JSON.stringify({
+                        core: presetCatalog[apiId][name],
+                        extensionKeys: [],
+                        hasExtensions: false,
+                    }),
                 };
             }
             if (parsed.pathname === '/api/themes/list') {
@@ -473,7 +477,7 @@ describe('lazy advanced formatting and movingUI bootstrap hydration', () => {
         expect(isSummaryResourceEntry(envelope.instruct[0])).toBe(false);
         expect(isSummaryResourceEntry(envelope.instruct[1])).toBe(true);
 
-        const presetGets = fetchedUrls.filter(url => url.includes('/api/presets/get'));
+        const presetGets = fetchedUrls.filter(url => url.includes('/api/presets/envelope'));
         expect(presetGets).toHaveLength(5);
         expect(presetGets.some(url => url.includes('ColdOpenAI'))).toBe(false);
         expect(presetGets.some(url => url.includes('NovelUnused'))).toBe(false);

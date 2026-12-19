@@ -13,7 +13,7 @@ import { rollbackStagedTrashEntry, stageTrashEntry } from '../trash/service.js';
 import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
 
 import { getDefaultPresetFile, getDefaultPresets } from './content-manager.js';
-import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
+import { resolveJsonResourceValidator, sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { createImportUrlHandler } from './preset-url-import.js';
 
@@ -151,6 +151,143 @@ router.get('/get', async function (request, response) {
             status: 500,
         });
     }
+});
+
+async function readPresetForSplitRoute(request, response, { apiId, name, resource }) {
+    const authenticated = String(request.user?.profile?.handle || '');
+    const requested = String(request.query?.account || '');
+    if (!authenticated || requested !== authenticated) {
+        sendResourceReadError(response, {
+            code: 'forbidden',
+            resource,
+            detail: 'Resource account does not match the authenticated account.',
+            status: 403,
+        });
+        return null;
+    }
+    try {
+        const result = await getPresetRepo().read(authenticated, apiId, name);
+        if (!result.exists) {
+            sendResourceReadError(response, {
+                code: 'not_found',
+                resource,
+                detail: 'Preset does not exist.',
+                status: 404,
+            });
+            return null;
+        }
+        if (!result.valid) {
+            sendResourceReadError(response, {
+                code: 'invalid_resource',
+                resource,
+                detail: result.detail || 'Preset document is not valid JSON.',
+                status: 422,
+            });
+            return null;
+        }
+        return result;
+    } catch (error) {
+        console.error('Error reading preset:', error);
+        sendResourceReadError(response, {
+            code: 'read_failed',
+            resource,
+            detail: 'Failed to read the preset.',
+            status: 500,
+        });
+        return null;
+    }
+}
+
+router.get('/envelope', async function (request, response) {
+    const apiId = String(request.query?.apiId || '');
+    const name = String(request.query?.name || '');
+    const resource = `preset-envelope:${apiId}:${name}`;
+    if (!isValidApiId(apiId) || !name) {
+        return sendResourceReadError(response, {
+            code: 'invalid_args',
+            resource,
+            detail: 'Expected an API id and preset name.',
+            status: 400,
+        });
+    }
+    const read = await readPresetForSplitRoute(request, response, { apiId, name, resource });
+    if (!read) {
+        return;
+    }
+    const { value, cacheEntry } = read;
+    const handle = request.user.profile.handle;
+    const hasSplitExtensions = isPlainRecord(value)
+        && isPlainRecord(value.extensions)
+        && Object.keys(value.extensions).length > 0;
+    if (!hasSplitExtensions) {
+        return sendJsonResource(request, response, {
+            resource,
+            value: {
+                core: value,
+                extensionKeys: [],
+                hasExtensions: false,
+            },
+            cacheEntry,
+            retainText: false,
+        });
+    }
+    const { extensions, ...core } = value;
+    const extensionKeys = Object.keys(extensions).map((key) => ({
+        key,
+        etag: resolveJsonResourceValidator({
+            account: handle,
+            resource: `preset-ext:${apiId}:${name}:${key}`,
+            value: extensions[key],
+            cacheEntry,
+        }),
+    }));
+    return sendJsonResource(request, response, {
+        resource,
+        value: {
+            core,
+            extensionKeys,
+            hasExtensions: true,
+        },
+        cacheEntry,
+        retainText: false,
+    });
+});
+
+router.get('/extension', async function (request, response) {
+    const apiId = String(request.query?.apiId || '');
+    const name = String(request.query?.name || '');
+    const hasKey = typeof request.query?.key === 'string';
+    const key = hasKey ? request.query.key : '';
+    const resource = `preset-ext:${apiId}:${name}:${key}`;
+    if (!isValidApiId(apiId) || !name || !hasKey) {
+        return sendResourceReadError(response, {
+            code: 'invalid_args',
+            resource,
+            detail: 'Expected an API id, preset name, and extension key.',
+            status: 400,
+        });
+    }
+    const read = await readPresetForSplitRoute(request, response, { apiId, name, resource });
+    if (!read) {
+        return;
+    }
+    const { value, cacheEntry } = read;
+    if (!isPlainRecord(value)
+        || !isPlainRecord(value.extensions)
+        || !Object.prototype.hasOwnProperty.call(value.extensions, key)) {
+        return sendResourceReadError(response, {
+            code: 'not_found',
+            resource,
+            detail: 'Preset extension does not exist.',
+            status: 404,
+        });
+    }
+    return sendJsonResource(request, response, {
+        resource,
+        value: value.extensions[key],
+        cacheEntry,
+        retainText: false,
+    });
 });
 
 router.post('/save', async function (request, response, next) {

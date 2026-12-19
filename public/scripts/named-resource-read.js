@@ -1,4 +1,4 @@
-import { invalidateResourceReadsByPrefix, readResourceJson, resourceQuery } from './resource-read.js';
+import { invalidateResourceReadsByPrefix, readResourceJson, readResourceText, resourceQuery } from './resource-read.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from './util/concurrent-map.js';
 import { findCanonicalNameInList } from './util/lookup-name.js';
 import { t } from './i18n.js';
@@ -111,10 +111,97 @@ export async function listPresetDocuments(apiId, { signal } = {}) {
     return Array.isArray(value?.names) ? value.names : [];
 }
 
+function presetReadError(code, resource, detail, extra = {}) {
+    const error = new Error(detail || code);
+    error.code = code;
+    error.resource = resource;
+    if (detail) {
+        error.detail = detail;
+    }
+    Object.assign(error, extra);
+    return error;
+}
+
+async function readPresetEnvelopeSnapshot(apiId, name, { signal } = {}) {
+    const query = await resourceQuery({ apiId, name }, { signal });
+    const envelopeUrl = `/api/presets/envelope?${query}`;
+    const { value: envelope } = await readResourceJson(envelopeUrl, { signal });
+    if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)
+        || !Object.prototype.hasOwnProperty.call(envelope, 'core')
+        || typeof envelope.hasExtensions !== 'boolean'
+        || !Array.isArray(envelope.extensionKeys)) {
+        throw presetReadError('invalid_resource', envelopeUrl, 'Preset envelope response has an invalid shape.');
+    }
+    if (!envelope.hasExtensions || envelope.extensionKeys.length === 0) {
+        return envelope.core;
+    }
+    if (!envelope.core || typeof envelope.core !== 'object' || Array.isArray(envelope.core)) {
+        throw presetReadError('invalid_resource', envelopeUrl, 'Preset envelope core must be an object when extensions are present.');
+    }
+
+    const extensionEntries = await mapWithConcurrency(
+        envelope.extensionKeys,
+        BULK_RESOURCE_READ_CONCURRENCY,
+        async (entry, _index, itemSignal) => {
+            if (typeof entry?.key !== 'string' || typeof entry?.etag !== 'string' || !entry.etag) {
+                throw presetReadError('invalid_resource', envelopeUrl, 'Preset envelope extension entry is invalid.');
+            }
+            const extQuery = await resourceQuery({ apiId, name, key: entry.key }, { signal: itemSignal });
+            const extUrl = `/api/presets/extension?${extQuery}`;
+            let result;
+            try {
+                result = await readResourceText(extUrl, { signal: itemSignal });
+            } catch (error) {
+                if (error?.status === 404) {
+                    throw presetReadError('read_conflict', extUrl, 'Preset extension disappeared after the envelope was read.', {
+                        apiId,
+                        name,
+                        key: entry.key,
+                        expected: entry.etag,
+                        actual: null,
+                    });
+                }
+                throw error;
+            }
+            if (result.etag !== entry.etag) {
+                throw presetReadError('read_conflict', extUrl, 'Preset extension validator does not match the envelope.', {
+                    apiId,
+                    name,
+                    key: entry.key,
+                    expected: entry.etag,
+                    actual: result.etag,
+                });
+            }
+            try {
+                return { key: entry.key, value: JSON.parse(result.text) };
+            } catch {
+                throw presetReadError('invalid_resource', extUrl, 'Preset extension body is not valid JSON.');
+            }
+        },
+        { signal, abortOnError: true },
+    );
+
+    const extensions = {};
+    for (const { key, value } of extensionEntries) {
+        Object.defineProperty(extensions, key, {
+            value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+        });
+    }
+    return { ...envelope.core, extensions };
+}
+
 export async function readPresetDocument(apiId, name, { signal } = {}) {
-    const query = await resourceQuery({ apiId, name });
-    const { value } = await readResourceJson(`/api/presets/get?${query}`, { signal });
-    return value;
+    try {
+        return await readPresetEnvelopeSnapshot(apiId, name, { signal });
+    } catch (error) {
+        if (error?.code !== 'read_conflict') {
+            throw error;
+        }
+        return await readPresetEnvelopeSnapshot(apiId, name, { signal });
+    }
 }
 
 export async function loadNamedDocumentEntries(bucket, { signal, concurrency = BULK_RESOURCE_READ_CONCURRENCY } = {}) {

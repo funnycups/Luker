@@ -105,12 +105,16 @@ describe('NovelAI settings', () => {
                     json: async () => ({ account: 'default-user' }),
                 };
             }
-            if (urlText.includes('/api/presets/get?') && urlText.includes('apiId=novel') && urlText.includes('name=ColdNovel')) {
+            if (urlText.includes('/api/presets/envelope?') && urlText.includes('apiId=novel') && urlText.includes('name=ColdNovel')) {
                 return {
                     ok: true,
                     status: 200,
                     headers: new Headers({ 'content-type': 'application/json' }),
-                    text: async () => JSON.stringify({ temperature: 1.15, top_p: 0.9 }),
+                    text: async () => JSON.stringify({
+                        core: { temperature: 1.15, top_p: 0.9 },
+                        extensionKeys: [],
+                        hasExtensions: false,
+                    }),
                 };
             }
             throw new Error(`Unexpected fetch: ${urlText}`);
