@@ -81,6 +81,20 @@ export class SettingsUi {
     globalSummaryHandle = null;
     setSummaryHandle = null;
     settingsUnsubscribe = null;
+    #suppressColorChangeDepth = 0;
+    #awaitingInitialPickerConnect = false;
+    #hasUserColorInteraction = false;
+
+    setColorPickerValue(value) {
+        if (!this.color) return;
+        this.#suppressColorChangeDepth += 1;
+        try {
+            // @ts-ignore
+            this.color.color = value ?? 'transparent';
+        } finally {
+            this.#suppressColorChangeDepth -= 1;
+        }
+    }
 
 
     constructor(/**@type {QuickReplySettings}*/settings) {
@@ -247,30 +261,40 @@ export class SettingsUi {
             qrs.save();
             this.refreshBehaviorSummaries();
         });
-        let initialColorChange = true;
         this.color = this.dom.querySelector('#qr--color');
-        // @ts-ignore
-        this.color.color = this.currentQrSet?.color ?? 'transparent';
+        this.#awaitingInitialPickerConnect = !this.dom.closest('body');
+        this.#hasUserColorInteraction = false;
+        const markUserColorInteraction = () => {
+            this.#hasUserColorInteraction = true;
+            this.#awaitingInitialPickerConnect = false;
+        };
+        this.color.addEventListener('pointerdown', markUserColorInteraction);
+        this.color.addEventListener('mousedown', markUserColorInteraction);
+        this.color.addEventListener('keydown', markUserColorInteraction);
+        this.color.addEventListener('click', markUserColorInteraction);
+        this.setColorPickerValue(this.currentQrSet?.color ?? 'transparent');
         this.color.addEventListener('change', (evt) => {
+            if (this.#suppressColorChangeDepth > 0) return;
             if (!this.dom.closest('body')) return;
             const qrs = this.currentQrSet;
-            if (initialColorChange) {
-                initialColorChange = false;
-                // @ts-ignore
-                this.color.color = qrs.color;
+            if (!qrs) return;
+            if (this.#awaitingInitialPickerConnect && !this.#hasUserColorInteraction) {
+                this.#awaitingInitialPickerConnect = false;
+                this.setColorPickerValue(qrs.color ?? 'transparent');
                 return;
             }
             // @ts-ignore
-            qrs.color = evt.detail.rgb;
+            const nextColor = evt?.detail?.rgb;
+            if (typeof nextColor !== 'string' || nextColor === qrs.color) return;
+            qrs.color = nextColor;
             qrs.save();
             this.currentQrSet.updateColor();
             this.refreshBehaviorSummaries();
         });
-        // @ts-ignore
-        this.dom.querySelector('#qr--colorClear').addEventListener('click', (evt) => {
+        this.dom.querySelector('#qr--colorClear').addEventListener('click', () => {
             const qrs = this.currentQrSet;
-            // @ts-ignore
-            this.color.color = 'transparent';
+            this.setColorPickerValue('transparent');
+            qrs.color = 'transparent';
             qrs.save();
             this.currentQrSet.updateColor();
             this.refreshBehaviorSummaries();
@@ -290,8 +314,7 @@ export class SettingsUi {
         this.disableSend.checked = this.currentQrSet.disableSend;
         this.placeBeforeInput.checked = this.currentQrSet.placeBeforeInput;
         this.injectInput.checked = this.currentQrSet.injectInput;
-        // @ts-ignore
-        this.color.color = this.currentQrSet.color ?? 'transparent';
+        this.setColorPickerValue(this.currentQrSet.color ?? 'transparent');
         this.onlyBorderColor.checked = this.currentQrSet.onlyBorderColor;
         this.qrList.innerHTML = '';
         const qrsDom = this.currentQrSet.renderSettings();

@@ -122,7 +122,11 @@ let runtimeCharacterPersonaFallback = {
     previousAvatar: '',
 };
 const runtimePersonaNameHints = new Map();
-let primedUserAvatars = null;
+/** @type {string[] | null} */
+let cachedUserAvatars = null;
+/** @type {Promise<string[] | null> | null} */
+let inFlightUserAvatarsPromise = null;
+let userAvatarsCacheEpoch = 0;
 
 /** @type {function(string): void} */
 let navigateToAvatar = () => { };
@@ -158,30 +162,66 @@ export function initUserAvatar(avatar) {
     updatePersonaUIStates();
 }
 
-export function primeUserAvatarsSnapshot(snapshot) {
-    primedUserAvatars = Array.isArray(snapshot)
-        ? structuredClone(snapshot)
-        : null;
+export function invalidateUserAvatarsCache() {
+    userAvatarsCacheEpoch += 1;
+    cachedUserAvatars = null;
+    inFlightUserAvatarsPromise = null;
 }
 
-async function fetchUserAvatarsPayload() {
-    const primedAvatars = primedUserAvatars;
-    primedUserAvatars = null;
+export function primeUserAvatarsSnapshot(snapshot) {
+    if (Array.isArray(snapshot)) {
+        userAvatarsCacheEpoch += 1;
+        cachedUserAvatars = structuredClone(snapshot);
+        inFlightUserAvatarsPromise = null;
+    } else {
+        invalidateUserAvatarsCache();
+    }
+}
 
-    if (Array.isArray(primedAvatars)) {
-        return primedAvatars;
+export async function fetchUserAvatarsPayload({ force = false } = {}) {
+    if (!force && Array.isArray(cachedUserAvatars)) {
+        return [...cachedUserAvatars];
     }
 
-    const response = await fetch('/api/avatars/get', {
-        method: 'POST',
-        headers: getRequestHeaders({ omitContentType: true }),
-    });
-
-    if (!response.ok) {
-        return null;
+    if (!force && inFlightUserAvatarsPromise) {
+        const inFlightResult = await inFlightUserAvatarsPromise;
+        return Array.isArray(inFlightResult) ? [...inFlightResult] : inFlightResult;
     }
 
-    return response.json();
+    const requestEpoch = force ? ++userAvatarsCacheEpoch : userAvatarsCacheEpoch;
+    if (force) {
+        inFlightUserAvatarsPromise = null;
+    }
+
+    const promise = (async () => {
+        const response = await fetch('/api/avatars/get', {
+            method: 'POST',
+            headers: getRequestHeaders({ omitContentType: true }),
+        });
+
+        if (!response.ok) {
+            return null;
+        }
+
+        const payload = await response.json();
+        if (!Array.isArray(payload)) {
+            return null;
+        }
+        if (requestEpoch === userAvatarsCacheEpoch) {
+            cachedUserAvatars = [...payload];
+        }
+        return payload;
+    })();
+
+    inFlightUserAvatarsPromise = promise;
+    try {
+        const result = await promise;
+        return Array.isArray(result) ? [...result] : result;
+    } finally {
+        if (inFlightUserAvatarsPromise === promise) {
+            inFlightUserAvatarsPromise = null;
+        }
+    }
 }
 
 function appendCurrentConnectionDedicatedAvatars(avatars) {
@@ -1300,6 +1340,7 @@ async function copyServerAvatar({ sourceFileName, sourceType = 'avatar', targetB
     }
 
     const data = await response.json();
+    invalidateUserAvatarsCache();
     await getUserAvatars(render, data?.fileName || targetBaseName);
     return data;
 }
@@ -1351,6 +1392,7 @@ async function changeUserAvatar(e) {
 
     if (response.ok) {
         const data = await response.json();
+        invalidateUserAvatarsCache();
 
         const overwriteName = formData.get('overwrite_name');
         const dataPath = data?.path;
@@ -2235,6 +2277,7 @@ async function deletePersona(avatarId, { silent = false } = {}) {
     });
 
     if (request.ok) {
+        invalidateUserAvatarsCache();
         const affectedCharacterAvatars = getCharacterAvatarsConnectedToPersona(avatarId);
 
         console.log(`Deleted avatar ${avatarId}`);
@@ -3262,6 +3305,7 @@ async function uploadPersonaAvatar(avatarId, base64Data, { resizePrompt = false 
         if (!uploadResponse.ok) {
             throw new Error(`Upload failed: ${uploadResponse.statusText}`);
         }
+        invalidateUserAvatarsCache();
 
         // Cache bust for the updated avatar
         await fetch(getUserAvatar(avatarId), { cache: 'reload' });

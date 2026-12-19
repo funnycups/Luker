@@ -2158,7 +2158,10 @@ async function firstLoadInit() {
     console.debug('[init] getSettings done');
     performance.mark('[init] getSettings done');
     await checkOpenRouterAuth();
-    primeRecentChatsSnapshotPromise(fetchRecentChatsSnapshot());
+    const shouldAutoloadCurrentChat = Boolean(power_user.auto_load_chat && (active_character || active_group));
+    if (!shouldAutoloadCurrentChat) {
+        primeRecentChatsSnapshotPromise(fetchRecentChatsSnapshot());
+    }
     initWelcomeScreen();
     initKeyboard();
     initDynamicStyles();
@@ -2203,7 +2206,6 @@ async function firstLoadInit() {
     startupDiagnostics.completeStage('batch-1');
     await yieldToBrowser();
 
-    const shouldAutoloadCurrentChat = Boolean(power_user.auto_load_chat && (active_character || active_group));
     if (!shouldAutoloadCurrentChat) {
         startupDiagnostics.enterStage('welcome-screen');
         console.debug('[init] openWelcomeScreen start');
@@ -2353,10 +2355,6 @@ async function firstLoadInit() {
             );
         } catch { /* toastr may be unavailable in non-UI environments */ }
     }
-    void warmPreloadFullSettings({
-        apiIds: [],
-        templateApis: ['reasoning'],
-    });
     console.debug('[init] firstLoadInit complete');
     performance.mark('[init] complete');
     initDebugExportButton();
@@ -16312,7 +16310,9 @@ export async function getSettings(options = {}) {
             const enableAutoUpdate = Boolean(data.enable_extensions_auto_update);
             const isVersionChanged = settings.currentVersion !== currentVersion;
             primeExtensionSettings(settings, isVersionChanged, enableAutoUpdate);
-            await eventSource.emit(event_types.EXTENSION_SETTINGS_LOADED);
+            if (!useBootstrap) {
+                await eventSource.emit(event_types.EXTENSION_SETTINGS_LOADED);
+            }
         } else {
             Object.assign(extension_settings, (settings.extension_settings ?? {}));
             $('#third_party_extension_button').addClass('disabled');

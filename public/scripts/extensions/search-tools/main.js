@@ -1159,10 +1159,12 @@ async function ensureSharedLorebook(context, allowCreate = true) {
     };
 }
 
-async function refreshSharedLorebookVisibilityAndSelection(context, selected) {
+async function refreshSharedLorebookVisibilityAndSelection(context, selected, { refreshList = false } = {}) {
     if (typeof selected === 'boolean') {
+        const worldNames = typeof context?.getWorldInfoNames === 'function' ? context.getWorldInfoNames() : null;
+        const missingFromList = Boolean(selected && Array.isArray(worldNames) && !worldNames.includes(SHARED_LOREBOOK_NAME));
         const changed = await setGlobalWorldInfoSelection(SHARED_LOREBOOK_NAME, selected, {
-            refreshList: true,
+            refreshList: Boolean(refreshList || missingFromList),
             save: false,
         });
         if (changed) {
@@ -1227,7 +1229,7 @@ function applyManagedEntriesToLorebook(data, settings, managedEntries = []) {
     }
 }
 
-async function syncSharedLorebookForCurrentChat(context = getContext()) {
+export async function syncSharedLorebookForCurrentChat(context = getContext()) {
     const settings = getSettings();
     if (!shouldActivateSharedLorebook(settings)) {
         await refreshSharedLorebookVisibilityAndSelection(context, false);
@@ -1238,7 +1240,7 @@ async function syncSharedLorebookForCurrentChat(context = getContext()) {
     const data = lorebook.data && typeof lorebook.data === 'object' ? structuredClone(lorebook.data) : { entries: {} };
     applyManagedEntriesToLorebook(data, settings, latestManagedEntries);
     await context.saveWorldInfo(SHARED_LOREBOOK_NAME, data, true, { refreshEditor: true });
-    await refreshSharedLorebookVisibilityAndSelection(context, true);
+    await refreshSharedLorebookVisibilityAndSelection(context, true, { refreshList: lorebook.created });
     return { changed: true, bookName: SHARED_LOREBOOK_NAME };
 }
 

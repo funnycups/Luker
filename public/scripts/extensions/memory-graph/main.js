@@ -334,7 +334,7 @@ function cloneDefault(value) {
  */
 function migrateLegacyProfileSettings() {
     const s = extension_settings[MODULE_NAME];
-    if (!s || typeof s !== 'object') return;
+    if (!s || typeof s !== 'object') return false;
 
     let changed = false;
 
@@ -378,11 +378,7 @@ function migrateLegacyProfileSettings() {
     if ('rerankSource' in s) { delete s.rerankSource; changed = true; }
     if ('rerankModel' in s) { delete s.rerankModel; changed = true; }
 
-    if (changed) {
-        try {
-            saveSettingsDebounced();
-        } catch { /* settings layer not yet available — caller saves later. */ }
-    }
+    return changed;
 }
 
 export function getDefaultNodeTypeSchema() {
@@ -537,8 +533,10 @@ function getExtractableLatestSeq(totalTurns, settings = null) {
     return Math.max(0, total - excludedRecentTurns);
 }
 
-function ensureSettings() {
-    if (!extension_settings[MODULE_NAME] || typeof extension_settings[MODULE_NAME] !== 'object') {
+export function ensureSettings() {
+    const existed = Boolean(extension_settings[MODULE_NAME] && typeof extension_settings[MODULE_NAME] === 'object');
+    const beforeSerialized = existed ? JSON.stringify(extension_settings[MODULE_NAME]) : null;
+    if (!existed) {
         extension_settings[MODULE_NAME] = {};
     }
     const hasRecallInjectPositionSchemaVersion = Object.prototype.hasOwnProperty.call(
@@ -547,16 +545,14 @@ function ensureSettings() {
     );
 
     migrateConfigIterationPrompt(extension_settings[MODULE_NAME]);
-    const migratedWorldInfo = migrateLegacyWorldInfoToggle(extension_settings[MODULE_NAME]);
+    migrateLegacyWorldInfoToggle(extension_settings[MODULE_NAME]);
     for (const [key, value] of Object.entries(defaultSettings)) {
         if (extension_settings[MODULE_NAME][key] === undefined) {
             extension_settings[MODULE_NAME][key] = cloneDefault(value);
         }
     }
 
-    if (migrateAdvancedPromptSettings(extension_settings[MODULE_NAME]) || migratedWorldInfo) {
-        saveSettingsDebounced();
-    }
+    migrateAdvancedPromptSettings(extension_settings[MODULE_NAME]);
 
     const normalizedAdvanced = normalizeAdvancedSettings(extension_settings[MODULE_NAME], defaultSettings);
     for (const key of Object.keys(ADVANCED_SETTING_DEFAULTS)) {
@@ -566,7 +562,7 @@ function ensureSettings() {
     // Legacy migration: convert old embeddingSource/embeddingModel + rerankSource/rerankModel
     // into Connection Manager profiles so memory-graph stops reading the vectors plugin's
     // private settings.
-    migrateLegacyProfileSettings();
+    const migratedProfile = migrateLegacyProfileSettings();
 
     if (extension_settings[MODULE_NAME].schemaIterationApiPresetName !== undefined) {
         extension_settings[MODULE_NAME].requestApiPresetName ||= String(extension_settings[MODULE_NAME].schemaIterationApiPresetName || '');
@@ -614,6 +610,8 @@ function ensureSettings() {
     extension_settings[MODULE_NAME].nodeTypeSchema = normalizeNodeTypeSchema(extension_settings[MODULE_NAME].nodeTypeSchema);
 
     normalizeLegacyRecallSettings(extension_settings[MODULE_NAME]);
+    const afterSerialized = JSON.stringify(extension_settings[MODULE_NAME]);
+    return !existed || migratedProfile || afterSerialized !== beforeSerialized;
 }
 
 /**
@@ -7565,19 +7563,23 @@ function syncMutableGenerationPayloadState(target, source) {
 async function ensureSharedLorebook(context, allowCreate = true) {
     const loaded = await context.loadWorldInfo(SHARED_LOREBOOK_NAME);
     if (loaded && typeof loaded === 'object') {
-        return SHARED_LOREBOOK_NAME;
+        return { bookName: SHARED_LOREBOOK_NAME, created: false };
     }
     if (!allowCreate) {
-        return '';
+        return { bookName: '', created: false };
     }
 
     await context.saveWorldInfo(SHARED_LOREBOOK_NAME, { entries: {} }, true, { refreshEditor: true });
-    return SHARED_LOREBOOK_NAME;
+    return { bookName: SHARED_LOREBOOK_NAME, created: true };
 }
 
-async function refreshSharedLorebookVisibilityAndSelection(context, selected) {
+async function refreshSharedLorebookVisibilityAndSelection(context, selected, { refreshList = false } = {}) {
     if (typeof selected === 'boolean') {
-        await setGlobalWorldInfoSelection(SHARED_LOREBOOK_NAME, selected, { refreshList: true });
+        const worldNames = typeof context?.getWorldInfoNames === 'function' ? context.getWorldInfoNames() : null;
+        const missingFromList = Boolean(selected && Array.isArray(worldNames) && !worldNames.includes(SHARED_LOREBOOK_NAME));
+        await setGlobalWorldInfoSelection(SHARED_LOREBOOK_NAME, selected, {
+            refreshList: Boolean(refreshList || missingFromList),
+        });
     }
 }
 
@@ -7682,6 +7684,7 @@ async function upsertManagedLorebookProjection(context, settings, {
         .filter(([name, text]) => Boolean(name) && Boolean(text));
     let bookName = SHARED_LOREBOOK_NAME;
     let data = null;
+    let createdLorebook = false;
     const loaded = await context.loadWorldInfo(bookName);
     if (loaded && typeof loaded === 'object') {
         data = loaded;
@@ -7691,7 +7694,9 @@ async function upsertManagedLorebookProjection(context, settings, {
         if (normalizedSections.length === 0 || !allowCreate) {
             return { changed: false, bookName };
         }
-        bookName = await ensureSharedLorebook(context, true);
+        const ensured = await ensureSharedLorebook(context, true);
+        bookName = ensured.bookName;
+        createdLorebook = ensured.created;
         const created = await context.loadWorldInfo(bookName);
         data = created && typeof created === 'object' ? created : { entries: {} };
     }
@@ -7725,7 +7730,9 @@ async function upsertManagedLorebookProjection(context, settings, {
 
     await context.saveWorldInfo(bookName, data, true, { refreshEditor: true });
     if (bookName === SHARED_LOREBOOK_NAME) {
-        await refreshSharedLorebookVisibilityAndSelection(context, Boolean(settings?.enabled));
+        await refreshSharedLorebookVisibilityAndSelection(context, Boolean(settings?.enabled), {
+            refreshList: createdLorebook,
+        });
     }
     return { changed: true, bookName };
 }
@@ -7805,14 +7812,14 @@ async function clearAllMemoryLorebookProjection(context, settings) {
     await clearPersistentLorebookProjection(context, settings);
 }
 
-async function syncMemoryLorebookActivation(context, settings) {
+export async function syncMemoryLorebookActivation(context, settings) {
     if (settings?.enabled) {
-        await ensureSharedLorebook(context, true);
-        await refreshSharedLorebookVisibilityAndSelection(context, true);
+        const { created } = await ensureSharedLorebook(context, true);
+        await refreshSharedLorebookVisibilityAndSelection(context, true, { refreshList: created });
         return;
     }
 
-    await setGlobalWorldInfoSelection(SHARED_LOREBOOK_NAME, false);
+    await refreshSharedLorebookVisibilityAndSelection(context, false);
 }
 
 async function syncPersistentProjectionForCurrentChat(context = getContext()) {
@@ -10947,7 +10954,7 @@ jQuery(async () => {
     import('./lens/index.js')
         .then(({ initMemoryLens }) => initMemoryLens())
         .catch(err => console.error(`[${MODULE_NAME}] Failed to start Memory Lens`, err));
-    ensureSettings();
+    const settingsChanged = ensureSettings();
     configureCharacterOverrides({
         MODULE_NAME,
         defaultSettings,
@@ -10959,7 +10966,9 @@ jQuery(async () => {
     registerMemoryGraphCardBindingSlot(getContext());
     generationVisibleHistoryRegexProvider = getContext().regex.registerManagedRegexProvider(GENERATION_VISIBLE_HISTORY_REGEX_PROVIDER_ID);
     syncGenerationVisibleHistoryRuntimeRegexScripts();
-    saveSettingsDebounced();
+    if (settingsChanged) {
+        saveSettingsDebounced();
+    }
     ensureUi();
     void ensureMemoryStoreLoaded(context).catch(() => {});
     void syncPersistentProjectionForCurrentChat();

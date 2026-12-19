@@ -228,10 +228,29 @@ export let world_info = {};
 export let selected_world_info = [];
 
 /**
- * Flag to suppress the legacy select MutationObserver sync.
- * Set to true before internal DOM updates to #world_info, reset after.
+ * Suppression depth counter for the legacy select MutationObserver sync.
+ * Incremented while internal DOM updates mutate `#world_info`.
  */
-let _suppressLegacySelectSync = false;
+let _suppressLegacySelectSyncDepth = 0;
+/** @type {MutationObserver | null} */
+let legacySelectObserver = null;
+
+/**
+ * Executes a synchronous callback while suppressing `#world_info` legacy select observer sync,
+ * draining any queued MutationRecords in `finally` before decrementing the suppression depth.
+ * @template T
+ * @param {() => T} fn Synchronous callback mutating `#world_info`
+ * @returns {T} Return value of `fn`
+ */
+export function withSuppressedLegacySelectSync(fn) {
+    _suppressLegacySelectSyncDepth += 1;
+    try {
+        return fn();
+    } finally {
+        legacySelectObserver?.takeRecords();
+        _suppressLegacySelectSyncDepth -= 1;
+    }
+}
 /** @type {string[]} */
 export let world_names;
 export let world_info_depth = 2;
@@ -1285,17 +1304,17 @@ export function setWorldInfoSettings(settings, data) {
         .filter(Boolean)
         .filter(onlyUnique);
 
-    if (world_names.length > 0) {
-        _suppressLegacySelectSync = true;
-        $('#world_info').empty();
-    }
+    withSuppressedLegacySelectSync(() => {
+        if (world_names.length > 0) {
+            $('#world_info').empty();
+        }
 
-    world_names.forEach((item, i) => {
-        const selected = selected_world_info.includes(item);
-        $('#world_info').append(new Option(item, String(i), selected, selected));
-        $('#world_editor_select').append(new Option(item, String(i)));
+        world_names.forEach((item, i) => {
+            const selected = selected_world_info.includes(item);
+            $('#world_info').append(new Option(item, String(i), selected, selected));
+            $('#world_editor_select').append(new Option(item, String(i)));
+        });
     });
-    _suppressLegacySelectSync = false;
 
     setWorldInfoManagerPageSize(getWorldInfoManagerPageSize());
     $('#world_info_manager_page_size').val(String(worldInfoManagerState.pageSize));
@@ -2410,19 +2429,19 @@ export async function updateWorldInfoList() {
             .map((name) => resolveWorldInfoName(name))
             .filter(Boolean)
             .filter(onlyUnique);
-        _suppressLegacySelectSync = true;
-        $('#world_info').find('option[value!=""]').remove();
-        $('#world_editor_select').find('option[value!=""]').remove();
+        withSuppressedLegacySelectSync(() => {
+            $('#world_info').find('option[value!=""]').remove();
+            $('#world_editor_select').find('option[value!=""]').remove();
 
-        world_names.forEach((item, i) => {
-            const globalListOption = new Option(item, i.toString());
-            globalListOption.selected = selected_world_info.includes(item);
-            const editorListOption = new Option(item, i.toString());
-            editorListOption.selected = editorSelected === item;
-            $('#world_info').append(globalListOption);
-            $('#world_editor_select').append(editorListOption);
+            world_names.forEach((item, i) => {
+                const globalListOption = new Option(item, i.toString());
+                globalListOption.selected = selected_world_info.includes(item);
+                const editorListOption = new Option(item, i.toString());
+                editorListOption.selected = editorSelected === item;
+                $('#world_info').append(globalListOption);
+                $('#world_editor_select').append(editorListOption);
+            });
         });
-        _suppressLegacySelectSync = false;
 
         const nextEditorIndex = editorSelected ? world_names.indexOf(editorSelected) : -1;
         const $editorSelect = $('#world_editor_select');
@@ -2464,22 +2483,22 @@ function syncGlobalWorldInfoSelectionUi() {
         return;
     }
 
-    _suppressLegacySelectSync = true;
-    const selectedValues = [];
-    world_names.forEach((item, index) => {
-        const option = selector.find(`option[value="${index}"]`).get(0);
-        const isSelected = selected_world_info.includes(item);
-        if (option) {
-            option.selected = isSelected;
-        }
-        if (isSelected) {
-            selectedValues.push(index.toString());
-        }
-    });
+    withSuppressedLegacySelectSync(() => {
+        const selectedValues = [];
+        world_names.forEach((item, index) => {
+            const option = selector.find(`option[value="${index}"]`).get(0);
+            const isSelected = selected_world_info.includes(item);
+            if (option) {
+                option.selected = isSelected;
+            }
+            if (isSelected) {
+                selectedValues.push(index.toString());
+            }
+        });
 
-    selector.val(selectedValues);
-    selector.trigger('change.select2');
-    _suppressLegacySelectSync = false;
+        selector.val(selectedValues);
+        selector.trigger('change.select2');
+    });
     renderWorldInfoManager();
 }
 
@@ -10513,76 +10532,76 @@ export async function importEmbeddedWorldInfo(skipPopup = false, character = cha
 }
 
 export function onWorldInfoChange(args, text) {
-    _suppressLegacySelectSync = true;
-    if (args !== '__notSlashCommand__') { // if it's a slash command
-        const silent = isTrueBoolean(args.silent);
-        if (text.trim() !== '') { // and args are provided
-            const slashInputSplitText = text.trim().toLowerCase().split(',');
+    withSuppressedLegacySelectSync(() => {
+        if (args !== '__notSlashCommand__') { // if it's a slash command
+            const silent = isTrueBoolean(args.silent);
+            if (text.trim() !== '') { // and args are provided
+                const slashInputSplitText = text.trim().toLowerCase().split(',');
 
-            slashInputSplitText.forEach((worldName) => {
-                const wiElement = getWIElement(worldName);
-                if (wiElement.length > 0) {
-                    const name = wiElement.text();
-                    switch (args.state) {
-                        case 'off': {
-                            if (selected_world_info.includes(name)) {
-                                selected_world_info.splice(selected_world_info.indexOf(name), 1);
-                                wiElement.prop('selected', false);
-                                if (!silent) toastr.success(t`Deactivated world: ${name}`);
-                            } else {
-                                if (!silent) toastr.error(t`World was not active: ${name}`);
+                slashInputSplitText.forEach((worldName) => {
+                    const wiElement = getWIElement(worldName);
+                    if (wiElement.length > 0) {
+                        const name = wiElement.text();
+                        switch (args.state) {
+                            case 'off': {
+                                if (selected_world_info.includes(name)) {
+                                    selected_world_info.splice(selected_world_info.indexOf(name), 1);
+                                    wiElement.prop('selected', false);
+                                    if (!silent) toastr.success(t`Deactivated world: ${name}`);
+                                } else {
+                                    if (!silent) toastr.error(t`World was not active: ${name}`);
+                                }
+                                break;
                             }
-                            break;
-                        }
-                        case 'toggle': {
-                            if (selected_world_info.includes(name)) {
-                                selected_world_info.splice(selected_world_info.indexOf(name), 1);
-                                wiElement.prop('selected', false);
-                                if (!silent) toastr.success(t`Deactivated world: ${name}`);
-                            } else {
+                            case 'toggle': {
+                                if (selected_world_info.includes(name)) {
+                                    selected_world_info.splice(selected_world_info.indexOf(name), 1);
+                                    wiElement.prop('selected', false);
+                                    if (!silent) toastr.success(t`Deactivated world: ${name}`);
+                                } else {
+                                    selected_world_info.push(name);
+                                    wiElement.prop('selected', true);
+                                    if (!silent) toastr.success(t`Activated world: ${name}`);
+                                }
+                                break;
+                            }
+                            case 'on':
+                            default: {
                                 selected_world_info.push(name);
                                 wiElement.prop('selected', true);
                                 if (!silent) toastr.success(t`Activated world: ${name}`);
                             }
-                            break;
                         }
-                        case 'on':
-                        default: {
-                            selected_world_info.push(name);
-                            wiElement.prop('selected', true);
-                            if (!silent) toastr.success(t`Activated world: ${name}`);
-                        }
+                    } else {
+                        if (!silent) toastr.error(t`No world found named: ${worldName}`);
                     }
-                } else {
-                    if (!silent) toastr.error(t`No world found named: ${worldName}`);
-                }
-            });
-            $('#world_info').trigger('change');
-        } else { // if no args, unset all worlds
-            if (!silent) toastr.success(t`Deactivated all worlds`);
-            selected_world_info = [];
-            $('#world_info').val(null).trigger('change');
+                });
+                $('#world_info').trigger('change');
+            } else { // if no args, unset all worlds
+                if (!silent) toastr.success(t`Deactivated all worlds`);
+                selected_world_info = [];
+                $('#world_info').val(null).trigger('change');
+            }
+        } else { //if it's a pointer selection
+            const tempWorldInfo = [];
+            const val = $('#world_info').val();
+            const selectedWorlds = (Array.isArray(val) ? val : [val]).map((e) => Number(e)).filter((e) => !isNaN(e));
+            if (selectedWorlds.length > 0) {
+                selectedWorlds.forEach((worldIndex) => {
+                    const existingWorldName = world_names[worldIndex];
+                    if (existingWorldName) {
+                        tempWorldInfo.push(existingWorldName);
+                    } else {
+                        const wiElement = getWIElement(existingWorldName);
+                        wiElement.prop('selected', false);
+                        toastr.error(t`The world with ${existingWorldName} is invalid or corrupted.`);
+                    }
+                });
+            }
+            selected_world_info = tempWorldInfo;
         }
-    } else { //if it's a pointer selection
-        const tempWorldInfo = [];
-        const val = $('#world_info').val();
-        const selectedWorlds = (Array.isArray(val) ? val : [val]).map((e) => Number(e)).filter((e) => !isNaN(e));
-        if (selectedWorlds.length > 0) {
-            selectedWorlds.forEach((worldIndex) => {
-                const existingWorldName = world_names[worldIndex];
-                if (existingWorldName) {
-                    tempWorldInfo.push(existingWorldName);
-                } else {
-                    const wiElement = getWIElement(existingWorldName);
-                    wiElement.prop('selected', false);
-                    toastr.error(t`The world with ${existingWorldName} is invalid or corrupted.`);
-                }
-            });
-        }
-        selected_world_info = tempWorldInfo;
-    }
+    });
 
-    _suppressLegacySelectSync = false;
     saveSettingsDebounced();
     eventSource.emit(event_types.WORLDINFO_SETTINGS_UPDATED);
     return '';
@@ -11071,7 +11090,7 @@ export function initWorldInfo() {
     const legacySelect = document.getElementById('world_info');
     if (legacySelect) {
         const syncFromLegacySelect = debounce(() => {
-            if (_suppressLegacySelectSync) return;
+            if (_suppressLegacySelectSyncDepth > 0) return;
 
             // Read the current selected names from the legacy select DOM
             const domSelected = [];
@@ -11106,8 +11125,9 @@ export function initWorldInfo() {
             eventSource.emit(event_types.WORLDINFO_SETTINGS_UPDATED);
         }, 100);
 
-        const legacySelectObserver = new MutationObserver(() => {
-            if (_suppressLegacySelectSync) return;
+        legacySelectObserver?.disconnect();
+        legacySelectObserver = new MutationObserver(() => {
+            if (_suppressLegacySelectSyncDepth > 0) return;
             syncFromLegacySelect();
         });
 

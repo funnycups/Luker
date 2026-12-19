@@ -308,7 +308,9 @@ let activeOrchRunAbortController = null;
 const chatChangeGuard = createChatChangeGuard();
 
 export function ensureSettings() {
-    if (!extension_settings[MODULE_NAME] || typeof extension_settings[MODULE_NAME] !== 'object') {
+    const existed = Boolean(extension_settings[MODULE_NAME] && typeof extension_settings[MODULE_NAME] === 'object');
+    const beforeSerialized = existed ? JSON.stringify(extension_settings[MODULE_NAME]) : null;
+    if (!existed) {
         extension_settings[MODULE_NAME] = {};
     }
 
@@ -411,7 +413,7 @@ export function ensureSettings() {
         }
     }
     delete extension_settings[MODULE_NAME].capsuleIncludeRawJson;
-    if (initializePromptDefaults(extension_settings[MODULE_NAME], {
+    initializePromptDefaults(extension_settings[MODULE_NAME], {
         singleAgentSystemPrompt: DEFAULT_SINGLE_AGENT_SYSTEM_PROMPT,
         singleAgentUserPromptTemplate: DEFAULT_SINGLE_AGENT_USER_PROMPT_TEMPLATE,
         capsuleCustomInstruction: defaultSettings.capsuleCustomInstruction,
@@ -420,7 +422,7 @@ export function ensureSettings() {
         iterModePromptDirector: DEFAULT_DIRECTOR_ITERATION_MODE_BLOCK,
         iterModePromptAgenda: DEFAULT_AGENDA_ITERATION_MODE_BLOCK,
         iterModePromptSpec: DEFAULT_SPEC_ITERATION_MODE_BLOCK,
-    })) saveSettingsDebounced();
+    });
     // Stored prompts shadow the code defaults: rewrite the routing lines that
     // still name the removed up-front routing dump so the AI is pointed at
     // luker_orch_list_preset_routing. Runs after the legacy
@@ -447,6 +449,7 @@ export function ensureSettings() {
     if (!extension_settings[MODULE_NAME].chatOverrides || typeof extension_settings[MODULE_NAME].chatOverrides !== 'object') {
         extension_settings[MODULE_NAME].chatOverrides = {};
     }
+    return !existed || JSON.stringify(extension_settings[MODULE_NAME]) !== beforeSerialized;
 }
 
 /**
@@ -4095,9 +4098,11 @@ jQuery(() => {
         .then(({ initOrchestraLens }) => initOrchestraLens())
         .catch(err => console.error(`[${MODULE_NAME}] Failed to start Orchestra Lens`, err));
     ensureSimulationReviewLocaleData();
-    ensureSettings();
+    const settingsChanged = ensureSettings();
     syncDrawerEnabledCheckbox();
-    saveSettingsDebounced();
+    if (settingsChanged) {
+        saveSettingsDebounced();
+    }
     chatChangeGuard.evaluateChatChange(context);
     if (context.eventTypes?.SETTINGS_UPDATED) {
         context.eventSource.on(context.eventTypes.SETTINGS_UPDATED, syncDrawerEnabledCheckbox);

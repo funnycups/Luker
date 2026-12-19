@@ -137,13 +137,21 @@ function normalizeOrderList(value) {
     return result;
 }
 
-function ensureSettings() {
+export function ensureSettings() {
+    let changed = false;
     if (!extension_settings[MODULE_NAME] || typeof extension_settings[MODULE_NAME] !== 'object') {
         extension_settings[MODULE_NAME] = structuredClone(defaultSettings);
+        changed = true;
     }
     if (!extension_settings[MODULE_NAME].orderByEvent || typeof extension_settings[MODULE_NAME].orderByEvent !== 'object') {
         extension_settings[MODULE_NAME].orderByEvent = {};
+        changed = true;
     }
+    if (extension_settings[MODULE_NAME].migratedFromAutoDiscover === undefined) {
+        extension_settings[MODULE_NAME].migratedFromAutoDiscover = defaultSettings.migratedFromAutoDiscover;
+        changed = true;
+    }
+    return changed;
 }
 
 function getSettings() {
@@ -453,13 +461,14 @@ function ensureUi() {
     bindUi();
 }
 
-function migrateAutoDiscoveredOrders() {
+export function migrateAutoDiscoveredOrders() {
     const settings = getSettings();
     if (settings.migratedFromAutoDiscover) {
-        return;
+        return false;
     }
     settings.orderByEvent = {};
     settings.migratedFromAutoDiscover = true;
+    return true;
 }
 
 /** Read-only public API: the user's per-event extension hook order (copy). */
@@ -473,10 +482,12 @@ getContext().registerExtensionApi?.('hook-order', Object.freeze({
 jQuery(() => {
     const context = getContext();
     registerLocaleData();
-    ensureSettings();
-    migrateAutoDiscoveredOrders();
+    const settingsChanged = ensureSettings();
+    const migrated = migrateAutoDiscoveredOrders();
     applyOrderConfig(context);
-    saveSettingsDebounced();
+    if (settingsChanged || migrated) {
+        saveSettingsDebounced();
+    }
     ensureUi();
 
     context.eventSource.on(context.eventTypes.CHAT_CHANGED, () => {
