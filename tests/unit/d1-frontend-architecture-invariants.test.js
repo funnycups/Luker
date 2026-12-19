@@ -10,6 +10,8 @@ const SCRIPT_JS_PATH = path.join(REPO_ROOT, 'public/script.js');
 
 const D1_MODULES = [
     'public/scripts/character/api-client.js',
+    'public/scripts/lib/object-patch-worker.js',
+    'public/scripts/chats/state-client.js',
 ];
 
 const EXPECTED_SCRIPT_JS_EXPORTS = [
