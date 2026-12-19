@@ -23,6 +23,7 @@ jest.unstable_mockModule('../../src/secrets/manager.js', () => ({
         SILICONFLOW: 'api_key_siliconflow',
         WORKERS_AI: 'api_key_workers_ai',
         MAKERSUITE: 'api_key_makersuite',
+        VERTEXAI: 'api_key_vertexai',
     },
     readSecret: (_directories, key, id) => globalThis.__testSecrets.get(id || key) || '',
     readProviderSecret: (_request, key) => globalThis.__testSecrets.get(key) || '',
@@ -31,17 +32,28 @@ jest.unstable_mockModule('../../src/secrets/manager.js', () => ({
 jest.unstable_mockModule('../../src/endpoints/google.js', () => ({
     getVertexAIAuth: async (request) => {
         if (request.body.reverse_proxy) {
-            return { authHeader: `Bearer ${request.body.proxy_password}`, authType: 'proxy' };
+            return {
+                authHeader: `Bearer ${typeof request.body.proxy_password === 'string' ? request.body.proxy_password : ''}`,
+                authType: 'proxy',
+            };
         }
         if (request.body.vertexai_auth_mode === 'full') {
-            return { authHeader: 'Bearer full-token', authType: 'full' };
+            return { authHeader: 'Bearer full-token', projectId: 'test-project', authType: 'full' };
         }
-        return { authHeader: 'Bearer express-key', authType: 'express' };
+        const key = globalThis.__testSecrets.get('api_key_vertexai') || '';
+        if (key) {
+            return { authHeader: `Bearer ${key}`, apiKey: key, authType: 'express' };
+        }
+        if (request.body.base_url) {
+            return { authHeader: '', apiKey: '', authType: 'keyless' };
+        }
+        throw new Error('API key is required for Vertex AI Express mode');
     },
 }));
 
 jest.unstable_mockModule('../../src/util.js', () => ({
     getConfigValue: (_key, defaultValue) => defaultValue,
+    trimTrailingSlash: (value) => String(value ?? '').replace(/\/$/, ''),
     trimV1: (value) => String(value ?? '').replace(/\/$/, '').replace(/\/v1$/, ''),
 }));
 
@@ -359,6 +371,7 @@ describe('listModels — Workers AI', () => {
 
 describe('listModels — Google AI Studio', () => {
     test('keeps models that support embedContent', async () => {
+        globalThis.__testSecrets.set('api_key_makersuite', 'google-key');
         const { fetchImpl, calls } = makeFetch(() => jsonResponse({
             models: [
                 { name: 'models/text-embedding-005', supportedGenerationMethods: ['embedContent', 'batchEmbedContents'] },
@@ -368,13 +381,55 @@ describe('listModels — Google AI Studio', () => {
 
         const models = await mod.listModels({
             source: 'palm',
-            request: makeRequest({ proxy_password: 'google-key' }),
+            request: makeRequest({}),
             fetchImpl,
         });
 
         expect(calls[0].url).toContain('https://generativelanguage.googleapis.com/v1beta/models');
         expect(calls[0].url).toContain('key=google-key');
         expect(models).toEqual([{ id: 'text-embedding-005', name: 'text-embedding-005' }]);
+    });
+
+    test('uses stored secret for base_url and ignores stale proxy_password', async () => {
+        globalThis.__testSecrets.set('api_key_makersuite', 'stored-ms-key');
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({
+            models: [{ name: 'models/text-embedding-005', supportedGenerationMethods: ['embedContent'] }],
+        }));
+
+        await mod.listModels({
+            source: 'palm',
+            request: makeRequest({ base_url: 'https://gw.local/v1beta', proxy_password: 'stale-password' }),
+            fetchImpl,
+        });
+
+        expect(calls[0].url).toBe('https://gw.local/v1beta/models?key=stored-ms-key&pageSize=1000');
+    });
+
+    test('reverse_proxy preserves prefix and never leaks stored secret when proxy_password is empty', async () => {
+        globalThis.__testSecrets.set('api_key_makersuite', 'stored-ms-key');
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({
+            models: [{ name: 'models/text-embedding-005', supportedGenerationMethods: ['embedContent'] }],
+        }));
+
+        await mod.listModels({
+            source: 'palm',
+            request: makeRequest({ reverse_proxy: 'https://gw.local/legacy/v1', proxy_password: '' }),
+            fetchImpl,
+        });
+
+        expect(calls[0].url).toBe('https://gw.local/legacy/v1/v1beta/models?key=&pageSize=1000');
+    });
+
+    test.each(['not-a-url', 'ftp://gw.local/v1beta'])('rejects invalid base_url (%s) with ProbeError 400 invalid_url', async (baseUrl) => {
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({ models: [] }));
+
+        await expect(mod.listModels({
+            source: 'palm',
+            request: makeRequest({ base_url: baseUrl }),
+            fetchImpl,
+        })).rejects.toMatchObject({ status: 400, code: 'invalid_url' });
+
+        expect(calls).toHaveLength(0);
     });
 });
 
@@ -396,6 +451,71 @@ describe('listModels — Vertex AI', () => {
         expect(calls[0].url).toBe('https://us-central1-aiplatform.googleapis.com/v1beta1/publishers/google/models');
         expect(calls[0].options.headers.Authorization).toBe('Bearer full-token');
         expect(models).toEqual([{ id: 'text-embedding-005' }]);
+    });
+
+    test('base_url with Express key targets normalized origin and sends x-goog-api-key', async () => {
+        globalThis.__testSecrets.set('api_key_vertexai', 'vx-express-key');
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({
+            publisherModels: [{ name: 'publishers/google/models/text-embedding-005' }],
+        }));
+
+        const models = await mod.listModels({
+            source: 'vertexai',
+            request: makeRequest({ vertexai_auth_mode: 'express', vertexai_region: 'us-central1', base_url: 'https://gw.local/v1/' }),
+            fetchImpl,
+        });
+
+        expect(calls[0].url).toBe('https://gw.local/v1beta1/publishers/google/models');
+        expect(calls[0].options.headers['x-goog-api-key']).toBe('vx-express-key');
+        expect(calls[0].options.headers.Authorization).toBeUndefined();
+        expect(models).toEqual([{ id: 'text-embedding-005' }]);
+    });
+
+    test('base_url keyless omits auth headers and key query parameter', async () => {
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({
+            publisherModels: [{ name: 'publishers/google/models/text-embedding-005' }],
+        }));
+
+        const models = await mod.listModels({
+            source: 'vertexai',
+            request: makeRequest({ vertexai_auth_mode: 'express', vertexai_region: 'us-central1', base_url: 'https://gw.local/v1/' }),
+            fetchImpl,
+        });
+
+        expect(calls[0].url).toBe('https://gw.local/v1beta1/publishers/google/models');
+        expect(calls[0].options.headers['x-goog-api-key']).toBeUndefined();
+        expect(calls[0].options.headers.Authorization).toBeUndefined();
+        expect(models).toEqual([{ id: 'text-embedding-005' }]);
+    });
+
+    test('reverse_proxy preserves path prefix and sends Authorization Bearer proxy_password', async () => {
+        globalThis.__testSecrets.set('api_key_vertexai', 'vx-express-key');
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({
+            publisherModels: [{ name: 'publishers/google/models/text-embedding-005' }],
+        }));
+
+        const models = await mod.listModels({
+            source: 'vertexai',
+            request: makeRequest({ vertexai_auth_mode: 'express', vertexai_region: 'us-central1', reverse_proxy: 'https://gw.local/legacy/v1', proxy_password: 'vp' }),
+            fetchImpl,
+        });
+
+        expect(calls[0].url).toBe('https://gw.local/legacy/v1/v1beta1/publishers/google/models');
+        expect(calls[0].options.headers.Authorization).toBe('Bearer vp');
+        expect(calls[0].options.headers['x-goog-api-key']).toBeUndefined();
+        expect(models).toEqual([{ id: 'text-embedding-005' }]);
+    });
+
+    test.each(['not-a-url', 'ftp://gw.local/v1'])('rejects invalid base_url (%s) with ProbeError 400 invalid_url', async (baseUrl) => {
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({ publisherModels: [] }));
+
+        await expect(mod.listModels({
+            source: 'vertexai',
+            request: makeRequest({ vertexai_auth_mode: 'express', vertexai_region: 'us-central1', base_url: baseUrl }),
+            fetchImpl,
+        })).rejects.toMatchObject({ status: 400, code: 'invalid_url' });
+
+        expect(calls).toHaveLength(0);
     });
 });
 
@@ -489,5 +609,23 @@ describe('listModels — error handling', () => {
             request: makeRequest({}),
             fetchImpl,
         })).rejects.toThrow('Model list request failed (401 Unauthorized): invalid api key');
+    });
+
+    test.each([
+        { source: 'palm', reverse_proxy: 'not-a-url', draft_probe: false },
+        { source: 'palm', reverse_proxy: 'ftp://127.0.0.1/gw/v1', draft_probe: false },
+        { source: 'palm', reverse_proxy: 'not-a-url', draft_probe: true },
+        { source: 'vertexai', reverse_proxy: 'not-a-url', draft_probe: false },
+        { source: 'vertexai', reverse_proxy: 'ftp://127.0.0.1/legacy/v1', draft_probe: false },
+        { source: 'vertexai', reverse_proxy: 'not-a-url', draft_probe: true },
+    ])('$source rejects invalid reverse_proxy ($reverse_proxy, draft_probe=$draft_probe) with 400 invalid_url', async ({ source, reverse_proxy, draft_probe }) => {
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({}));
+
+        await expect(mod.listModels({
+            source,
+            request: makeRequest({ reverse_proxy, ...(draft_probe ? { draft_probe: true } : {}) }),
+            fetchImpl,
+        })).rejects.toMatchObject({ status: 400, code: 'invalid_url' });
+        expect(calls).toHaveLength(0);
     });
 });

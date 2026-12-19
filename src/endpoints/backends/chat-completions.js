@@ -18,6 +18,13 @@ import {
     trimTrailingSlash,
 } from '../../util.js';
 import { normalizeProviderBaseUrl } from '../../util/base-url.js';
+import {
+    assertHttpUpstreamUrl,
+    isInvalidUrlError,
+    resolveEndpointMode,
+    resolveReverseProxyUrl,
+    resolveVertexBaseUrl,
+} from '../../util/upstream-endpoint.js';
 import { redactError, redactText, sanitizeUrl } from '../../util/redact.js';
 import { createProxyBoundFetch, createRequestProxyAgent } from '../../request-proxy.js';
 import {
@@ -286,7 +293,7 @@ async function resolveStatusApiKey(request, secretKey, {
     isDraftProbe,
     draftApiKey,
     draftNoAuth = false,
-    allowProxyPassword = false,
+    endpointMode = 'official',
     targetUrl = '',
     alternateTargetUrl = '',
     officialOrigin = '',
@@ -297,8 +304,8 @@ async function resolveStatusApiKey(request, secretKey, {
     if (isDraftProbe && draftApiKey) {
         return draftApiKey;
     }
-    if (allowProxyPassword && request.body.proxy_password) {
-        return String(request.body.proxy_password);
+    if (endpointMode === 'reverse_proxy') {
+        return typeof request.body.proxy_password === 'string' ? request.body.proxy_password : '';
     }
     if (isDraftProbe && targetUrl) {
         await assertSavedSecretAllowedForUrl(request, {
@@ -309,6 +316,73 @@ async function resolveStatusApiKey(request, secretKey, {
         });
     }
     return secretKey ? (readProviderSecret(request, secretKey) || '') : '';
+}
+
+function resolveStatusEndpoint(sourceKey, body, defaultUrl) {
+    const ep = resolveEndpointMode(body);
+    let apiUrl = defaultUrl;
+    if (ep.mode === 'reverse_proxy') {
+        try {
+            apiUrl = resolveReverseProxyUrl(sourceKey, ep.rawUrl);
+        } catch (error) {
+            if (isInvalidUrlError(error)) {
+                throw new ProbeError(400, 'invalid_url', error.message);
+            }
+            throw error;
+        }
+    } else if (ep.mode === 'base_url') {
+        try {
+            assertHttpUpstreamUrl(ep.rawUrl, 'Base URL');
+            apiUrl = normalizeProviderBaseUrl(sourceKey, ep.rawUrl);
+        } catch (error) {
+            if (isInvalidUrlError(error)) {
+                throw new ProbeError(400, 'invalid_url', error.message);
+            }
+            throw error;
+        }
+    }
+    return { ...ep, apiUrl };
+}
+
+function resolveStatusVertexBaseUrl(body, region) {
+    try {
+        const resolved = resolveVertexBaseUrl(body, region, getVertexModelsHost);
+        if (resolved.mode === 'base_url') {
+            assertHttpUpstreamUrl(resolved.rawUrl, 'Base URL');
+        }
+        return resolved;
+    } catch (error) {
+        if (isInvalidUrlError(error)) {
+            throw new ProbeError(400, 'invalid_url', error.message);
+        }
+        throw error;
+    }
+}
+
+function applyVertexModelsAuth({ mode, origin, region, auth }) {
+    /** @type {Record<string, string>} */
+    const headers = {};
+    const baseUrl = buildVertexModelsUrl({ region, origin });
+
+    if (auth.authType === 'proxy') {
+        headers['Authorization'] = auth.authHeader;
+        return { modelsUrl: baseUrl, headers };
+    }
+    if (auth.authType === 'keyless') {
+        return { modelsUrl: baseUrl, headers };
+    }
+    if (auth.authType === 'express') {
+        const keyParam = auth.apiKey || auth.authHeader.replace('Bearer ', '');
+        if (mode === 'base_url') {
+            headers['x-goog-api-key'] = keyParam;
+            return { modelsUrl: baseUrl, headers };
+        }
+        const urlObj = new URL(baseUrl);
+        urlObj.searchParams.set('key', keyParam);
+        return { modelsUrl: urlObj.toString(), headers };
+    }
+    headers['Authorization'] = auth.authHeader;
+    return { modelsUrl: baseUrl, headers };
 }
 
 function normalizeCommonModelsResponse(source, data) {
@@ -385,15 +459,17 @@ router.post('/status', async function (request, statusResponse) {
         let headers = {};
         let queryParams = {};
         let hasCustomUrl = false;
+        let endpointMode = 'official';
 
         if (source === CHAT_COMPLETION_SOURCES.OPENAI) {
-            const customUrl = String(request.body.reverse_proxy || request.body.base_url || '').trim();
-            hasCustomUrl = Boolean(customUrl);
-            apiUrl = normalizeProviderBaseUrl('openai', customUrl || API_OPENAI);
+            const ep = resolveStatusEndpoint('openai', request.body, API_OPENAI);
+            endpointMode = ep.mode;
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.OPENAI, {
-                allowProxyPassword: true,
-                targetUrl: customUrl || apiUrl,
-                alternateTargetUrl: resolveAlternateTargetUrl(customUrl, apiUrl),
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
                 officialOrigin: 'https://api.openai.com',
             });
             headers = {};
@@ -406,13 +482,14 @@ router.post('/status', async function (request, statusResponse) {
             // OpenRouter needs to pass the Referer and X-Title: https://openrouter.ai/docs#requests
             headers = { ...OPENROUTER_HEADERS };
         } else if (source === CHAT_COMPLETION_SOURCES.MISTRALAI) {
-            const customUrl = String(request.body.reverse_proxy || request.body.base_url || '').trim();
-            hasCustomUrl = Boolean(customUrl);
-            apiUrl = normalizeProviderBaseUrl('mistral', customUrl || API_MISTRAL);
+            const ep = resolveStatusEndpoint('mistral', request.body, API_MISTRAL);
+            endpointMode = ep.mode;
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.MISTRALAI, {
-                allowProxyPassword: true,
-                targetUrl: customUrl || apiUrl,
-                alternateTargetUrl: resolveAlternateTargetUrl(customUrl, apiUrl),
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
                 officialOrigin: 'https://api.mistral.ai',
             });
             headers = {};
@@ -421,7 +498,7 @@ router.post('/status', async function (request, statusResponse) {
             hasCustomUrl = Boolean(customUrl);
             apiUrl = normalizeProviderBaseUrl('openai_responses', customUrl || 'https://api.openai.com/v1');
             apiKey = await resolveProbeApiKey(SECRET_KEYS.OPENAI_RESPONSES, {
-                allowProxyPassword: true,
+                endpointMode: 'official',
                 targetUrl: customUrl || apiUrl,
                 alternateTargetUrl: resolveAlternateTargetUrl(customUrl, apiUrl),
                 officialOrigin: 'https://api.openai.com',
@@ -436,7 +513,7 @@ router.post('/status', async function (request, statusResponse) {
             hasCustomUrl = Boolean(customUrl);
             apiUrl = normalizeProviderBaseUrl('custom', customUrl);
             apiKey = await resolveProbeApiKey(SECRET_KEYS.CUSTOM, {
-                allowProxyPassword: true,
+                endpointMode: 'official',
                 targetUrl: customUrl || apiUrl,
                 alternateTargetUrl: resolveAlternateTargetUrl(customUrl, apiUrl),
                 officialOrigin: '',
@@ -473,25 +550,27 @@ router.post('/status', async function (request, statusResponse) {
             headers = {};
             queryParams = { detailed: true };
         } else if (source === CHAT_COMPLETION_SOURCES.DEEPSEEK) {
-            const customUrl = String(request.body.reverse_proxy || request.body.base_url || '').trim();
-            hasCustomUrl = Boolean(customUrl);
-            apiUrl = normalizeProviderBaseUrl('deepseek', customUrl || API_DEEPSEEK.replace('/beta', ''));
+            const ep = resolveStatusEndpoint('deepseek', request.body, API_DEEPSEEK.replace('/beta', ''));
+            endpointMode = ep.mode;
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.DEEPSEEK, {
-                allowProxyPassword: true,
-                targetUrl: customUrl || apiUrl,
-                alternateTargetUrl: resolveAlternateTargetUrl(customUrl, apiUrl),
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
                 officialOrigin: 'https://api.deepseek.com',
             });
             headers = {};
             mergeObjectWithYaml(headers, request.body.custom_include_headers);
         } else if (source === CHAT_COMPLETION_SOURCES.XAI) {
-            const customUrl = String(request.body.reverse_proxy || request.body.base_url || '').trim();
-            hasCustomUrl = Boolean(customUrl);
-            apiUrl = normalizeProviderBaseUrl('xai', customUrl || API_XAI);
+            const ep = resolveStatusEndpoint('xai', request.body, API_XAI);
+            endpointMode = ep.mode;
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.XAI, {
-                allowProxyPassword: true,
-                targetUrl: customUrl || apiUrl,
-                alternateTargetUrl: resolveAlternateTargetUrl(customUrl, apiUrl),
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
                 officialOrigin: 'https://api.x.ai',
             });
             headers = {};
@@ -527,13 +606,14 @@ router.post('/status', async function (request, statusResponse) {
             headers = {};
             throw new Error('This provider is temporarily disabled.');
         } else if (source === CHAT_COMPLETION_SOURCES.MOONSHOT) {
-            const customUrl = String(request.body.reverse_proxy || request.body.base_url || '').trim();
-            hasCustomUrl = Boolean(customUrl);
-            apiUrl = normalizeProviderBaseUrl('moonshot', customUrl || API_MOONSHOT);
+            const ep = resolveStatusEndpoint('moonshot', request.body, API_MOONSHOT);
+            endpointMode = ep.mode;
+            hasCustomUrl = ep.hasCustomUrl;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.MOONSHOT, {
-                allowProxyPassword: true,
-                targetUrl: customUrl || apiUrl,
-                alternateTargetUrl: resolveAlternateTargetUrl(customUrl, apiUrl),
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
                 officialOrigin: 'https://api.moonshot.ai',
             });
             headers = {};
@@ -620,18 +700,19 @@ router.post('/status', async function (request, statusResponse) {
                 return statusResponse.send({ error: true, data: { data: [] } });
             }
         } else if (source === CHAT_COMPLETION_SOURCES.CLAUDE) {
-            const customUrl = String(request.body.reverse_proxy || request.body.base_url || '').trim();
-            apiUrl = normalizeProviderBaseUrl('claude', customUrl || API_CLAUDE);
+            const ep = resolveStatusEndpoint('claude', request.body, API_CLAUDE);
+            endpointMode = ep.mode;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.CLAUDE, {
-                allowProxyPassword: true,
-                targetUrl: customUrl || apiUrl,
-                alternateTargetUrl: resolveAlternateTargetUrl(customUrl, apiUrl),
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(ep.rawUrl, apiUrl),
                 officialOrigin: 'https://api.anthropic.com',
             });
             headers = {};
             mergeObjectWithYaml(headers, request.body.custom_include_headers);
 
-            if (!apiKey && !customUrl) {
+            if (!apiKey && !ep.hasCustomUrl) {
                 if (isDraftProbe) {
                     throw new ProbeError(400, 'missing_api_key', 'Claude API key is missing.');
                 }
@@ -685,8 +766,6 @@ router.post('/status', async function (request, statusResponse) {
                 return statusResponse.send({ error: true, bypass: true, data: { data: [] } });
             }
         } else if (source === CHAT_COMPLETION_SOURCES.VERTEXAI) {
-            const customUrl = String(request.body.reverse_proxy || request.body.base_url || '').trim();
-
             if (isDraftProbe) {
                 let region;
                 try {
@@ -695,53 +774,43 @@ router.post('/status', async function (request, statusResponse) {
                 } catch {
                     throw new ProbeError(400, 'invalid_request', 'Invalid Vertex AI region.');
                 }
-                if (draftNoAuth) {
-                    if (!customUrl) {
-                        throw new ProbeError(400, 'missing_api_key', 'Vertex AI authentication is missing.');
-                    }
-                } else if (!draftApiKey && customUrl) {
-                    await assertSavedSecretAllowedForUrl(request, {
-                        targetUrl: customUrl,
-                        officialOrigin: getVertexModelsHost(region),
-                        mode: 'cc',
-                    });
-                }
+                const { mode, origin, rawUrl } = resolveStatusVertexBaseUrl(request.body, region);
                 let modelsUrl;
                 /** @type {Record<string, string>} */
-                const modelHeaders = {};
+                let modelHeaders = {};
                 if (draftNoAuth) {
-                    const proxyUrl = normalizeProviderBaseUrl('vertexai', customUrl);
-                    modelsUrl = buildVertexModelsUrl({ region, origin: proxyUrl });
+                    if (mode === 'official') {
+                        throw new ProbeError(400, 'missing_api_key', 'Vertex AI authentication is missing.');
+                    }
+                    modelsUrl = buildVertexModelsUrl({ region, origin });
                 } else if (draftApiKey) {
-                    if (customUrl) {
-                        const proxyUrl = normalizeProviderBaseUrl('vertexai', customUrl);
-                        modelsUrl = buildVertexModelsUrl({ region, origin: proxyUrl });
+                    const baseUrl = buildVertexModelsUrl({ region, origin });
+                    if (mode === 'reverse_proxy') {
+                        modelsUrl = baseUrl;
                         modelHeaders['Authorization'] = `Bearer ${draftApiKey}`;
+                    } else if (mode === 'base_url') {
+                        modelsUrl = baseUrl;
+                        modelHeaders['x-goog-api-key'] = draftApiKey;
                     } else {
-                        const urlObj = new URL(buildVertexModelsUrl({ region }));
+                        const urlObj = new URL(baseUrl);
                         urlObj.searchParams.set('key', draftApiKey);
                         modelsUrl = urlObj.toString();
                     }
                 } else {
+                    if (mode === 'base_url') {
+                        await assertSavedSecretAllowedForUrl(request, {
+                            targetUrl: rawUrl,
+                            officialOrigin: getVertexModelsHost(region),
+                            mode: 'cc',
+                        });
+                    }
                     let auth;
                     try {
                         auth = await getVertexAIAuth(request);
                     } catch (err) {
                         throw new ProbeError(400, 'missing_api_key', redactText(err?.message || 'Vertex AI authentication is missing.'));
                     }
-                    if (auth.authType === 'express') {
-                        const keyParam = auth.authHeader.replace('Bearer ', '');
-                        const urlObj = new URL(buildVertexModelsUrl({ region }));
-                        urlObj.searchParams.set('key', keyParam);
-                        modelsUrl = urlObj.toString();
-                    } else if (auth.authType === 'full') {
-                        modelsUrl = buildVertexModelsUrl({ region });
-                        modelHeaders['Authorization'] = auth.authHeader;
-                    } else {
-                        const proxyUrl = normalizeProviderBaseUrl('vertexai', customUrl);
-                        modelsUrl = buildVertexModelsUrl({ region, origin: proxyUrl });
-                        modelHeaders['Authorization'] = auth.authHeader;
-                    }
+                    ({ modelsUrl, headers: modelHeaders } = applyVertexModelsAuth({ mode, origin, region, auth }));
                 }
                 const models = await fetchVertexModels(modelsUrl, {
                     headers: modelHeaders,
@@ -756,29 +825,17 @@ router.post('/status', async function (request, statusResponse) {
 
             const region = String(request.body.vertexai_region || 'us-central1');
             try {
+                const { mode, origin } = resolveStatusVertexBaseUrl(request.body, region);
                 const auth = await getVertexAIAuth(request);
-                const authHeader = auth.authHeader;
-                const authType = auth.authType;
-                let modelsUrl;
-                /** @type {Record<string, string>} */
-                const modelHeaders = {};
-
-                if (authType === 'express') {
-                    const keyParam = authHeader.replace('Bearer ', '');
-                    modelsUrl = `${buildVertexModelsUrl({ region })}?key=${keyParam}`;
-                } else if (authType === 'full') {
-                    modelsUrl = buildVertexModelsUrl({ region });
-                    modelHeaders['Authorization'] = authHeader;
-                } else {
-                    const proxyUrl = normalizeProviderBaseUrl('vertexai', request.body.reverse_proxy || request.body.base_url || '');
-                    modelsUrl = buildVertexModelsUrl({ region, origin: proxyUrl });
-                    modelHeaders['Authorization'] = authHeader;
-                }
+                const { modelsUrl, headers: modelHeaders } = applyVertexModelsAuth({ mode, origin, region, auth });
 
                 const models = await fetchVertexModels(modelsUrl, { headers: modelHeaders, fetchImpl });
                 console.info('Available Vertex AI models:', models.map(m => m.id));
                 return statusResponse.send({ data: models });
             } catch (error) {
+                if (error instanceof ProbeError) {
+                    throw error;
+                }
                 if (error instanceof VertexModelsHttpError) {
                     console.warn('Vertex AI models endpoint failed:', error.status, error.statusText);
                     return statusResponse.send({ error: true, bypass: true, data: { data: [] } });
@@ -788,16 +845,17 @@ router.post('/status', async function (request, statusResponse) {
                 return statusResponse.send({ error: true, bypass: true, data: { data: [] } });
             }
         } else if (source === CHAT_COMPLETION_SOURCES.MAKERSUITE) {
-            const customUrl = String(request.body.reverse_proxy || request.body.base_url || '').trim();
-            apiUrl = normalizeProviderBaseUrl('makersuite', customUrl || API_MAKERSUITE);
+            const ep = resolveStatusEndpoint('makersuite', request.body, API_MAKERSUITE);
+            endpointMode = ep.mode;
+            apiUrl = ep.apiUrl;
             apiKey = await resolveProbeApiKey(SECRET_KEYS.MAKERSUITE, {
-                allowProxyPassword: true,
-                targetUrl: customUrl || apiUrl,
+                endpointMode: ep.mode,
+                targetUrl: ep.rawUrl || apiUrl,
                 officialOrigin: API_MAKERSUITE,
             });
             const apiVersion = getConfigValue('gemini.apiVersion', 'v1beta');
 
-            if (!apiKey && !customUrl) {
+            if (!apiKey && !ep.hasCustomUrl) {
                 if (isDraftProbe) {
                     throw new ProbeError(400, 'missing_api_key', 'Google AI Studio API key is missing.');
                 }
@@ -807,7 +865,7 @@ router.post('/status', async function (request, statusResponse) {
 
             if (isDraftProbe) {
                 const modelsUrlObj = new URL(`${apiUrl}/${apiVersion}/models`);
-                if (apiKey || !customUrl) {
+                if (apiKey || ep.mode === 'official' || (ep.mode === 'reverse_proxy' && !draftNoAuth)) {
                     modelsUrlObj.searchParams.set('key', apiKey);
                 }
                 const models = await fetchGoogleModels(modelsUrlObj.toString(), fetchImpl, {
@@ -819,7 +877,7 @@ router.post('/status', async function (request, statusResponse) {
                 return statusResponse.send({ data: models });
             }
 
-            const modelsUrl = !apiKey && (request.body.base_url || request.body.reverse_proxy)
+            const modelsUrl = ep.mode === 'base_url' && !apiKey
                 ? `${apiUrl}/${apiVersion}/models`
                 : `${apiUrl}/${apiVersion}/models?key=${apiKey}`;
 
@@ -1042,7 +1100,7 @@ router.post('/status', async function (request, statusResponse) {
             return statusResponse.status(400).send({ error: true });
         }
 
-        if (!apiKey && !hasCustomUrl && !request.body.base_url && !request.body.reverse_proxy && source !== CHAT_COMPLETION_SOURCES.CUSTOM && !(isDraftProbe && draftNoAuth && source === CHAT_COMPLETION_SOURCES.POLLINATIONS)) {
+        if (!apiKey && !hasCustomUrl && source !== CHAT_COMPLETION_SOURCES.CUSTOM && !(isDraftProbe && draftNoAuth && source === CHAT_COMPLETION_SOURCES.POLLINATIONS)) {
             if (isDraftProbe) {
                 throw new ProbeError(400, 'missing_api_key', 'Chat Completion API key is missing.');
             }
@@ -1063,7 +1121,7 @@ router.post('/status', async function (request, statusResponse) {
             modelsUrl.searchParams.append(key, queryParams[key]);
         });
 
-        const requestHeaders = isDraftProbe
+        const requestHeaders = (isDraftProbe || (endpointMode === 'base_url' && !apiKey))
             ? { ...(apiKey ? { 'Authorization': 'Bearer ' + apiKey } : {}), ...headers }
             : { 'Authorization': 'Bearer ' + apiKey, ...headers };
 

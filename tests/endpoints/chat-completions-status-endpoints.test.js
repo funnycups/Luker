@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import express from 'express';
+import request from 'supertest';
+
+const realFetchModule = await import('node-fetch');
+const realFetch = realFetchModule.default;
+
+const oauthCalls = [];
+jest.unstable_mockModule('node-fetch', () => ({
+    ...realFetchModule,
+    default: async (url, options) => {
+        if (String(url) === 'https://oauth2.googleapis.com/token') {
+            oauthCalls.push({ url: String(url), options });
+            return {
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                json: async () => ({ access_token: 'oauth-test-token' }),
+                text: async () => JSON.stringify({ access_token: 'oauth-test-token' }),
+            };
+        }
+        return realFetch(url, options);
+    },
+}));
+
+const { router: chatCompletionsRouter } = await import('../../src/endpoints/backends/chat-completions.js');
+const { SECRET_KEYS, SecretManager } = await import('../../src/endpoints/secrets.js');
+const { initStorage } = await import('../../src/storage/index.js');
+
+function listen(server) {
+    return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+            server.off('error', reject);
+            resolve(server.address().port);
+        });
+    });
+}
+
+function closeServer(server) {
+    return new Promise((resolve, reject) => {
+        if (!server) return resolve();
+        server.close(err => (err ? reject(err) : resolve()));
+        server.closeAllConnections?.();
+    });
+}
+
+describe('POST /api/backends/chat-completions/status endpoint separation', () => {
+    const handle = 'status-endpoints-test-user';
+    let tempRoot;
+    let userRoot;
+    let dirs;
+    /** @type {http.Server} */
+    let upstreamServer;
+    let upstreamBaseUrl;
+    /** @type {Array<{ method: string, url: string, headers: http.IncomingHttpHeaders }>} */
+    let upstreamHits = [];
+    let serviceAccountJson;
+
+    function makeApp() {
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+            req.user = {
+                profile: { handle },
+                directories: dirs,
+            };
+            next();
+        });
+        app.use('/api/backends/chat-completions', chatCompletionsRouter);
+        return app;
+    }
+
+    function clearSecrets() {
+        const fp = path.join(userRoot, 'secrets.json');
+        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+    }
+
+    beforeAll(async () => {
+        tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-status-endpoints-'));
+        userRoot = path.join(tempRoot, handle);
+        dirs = {
+            root: userRoot,
+            backups: path.join(userRoot, 'backups'),
+        };
+        fs.mkdirSync(dirs.root, { recursive: true });
+        fs.mkdirSync(dirs.backups, { recursive: true });
+
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: (h) => {
+                if (h === handle) return dirs;
+                throw new Error(`Unknown handle ${h}`);
+            },
+        });
+
+        const { privateKey } = crypto.generateKeyPairSync('rsa', {
+            modulusLength: 2048,
+            privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+            publicKeyEncoding: { type: 'spki', format: 'pem' },
+        });
+        serviceAccountJson = JSON.stringify({
+            project_id: 'proj-status-test',
+            client_email: 'status-test@proj-status-test.iam.gserviceaccount.com',
+            private_key: privateKey,
+        });
+
+        upstreamServer = http.createServer((req, res) => {
+            const url = String(req.url || '');
+            upstreamHits.push({
+                method: String(req.method || 'GET'),
+                url,
+                headers: req.headers,
+            });
+            res.writeHead(200, { 'content-type': 'application/json' });
+            if (url.includes('/publishers/google/models')) {
+                res.end(JSON.stringify({
+                    publisherModels: [{ name: 'publishers/google/models/gemini-2.5-pro' }],
+                }));
+                return;
+            }
+            if (url.includes('/v1beta/models')) {
+                res.end(JSON.stringify({
+                    models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }],
+                }));
+                return;
+            }
+            res.end(JSON.stringify({ data: [{ id: 'mock-model' }] }));
+        });
+        const port = await listen(upstreamServer);
+        upstreamBaseUrl = `http://127.0.0.1:${port}`;
+    });
+
+    beforeEach(() => {
+        upstreamHits = [];
+        oauthCalls.length = 0;
+        clearSecrets();
+    });
+
+    afterAll(async () => {
+        await closeServer(upstreamServer);
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+    });
+
+    test('Vertex base_url with Express key targets normalized origin and sends x-goog-api-key', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.VERTEXAI, 'vx-express-stored', 'Vertex Express');
+
+        const res = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'vertexai',
+                vertexai_auth_mode: 'express',
+                vertexai_region: 'us-central1',
+                base_url: `${upstreamBaseUrl}/gw/v1/`,
+                proxy_password: 'stale-proxy-password',
+            });
+
+        expect(res.status).toBe(200);
+        expect(res.body.data).toEqual([{ id: 'gemini-2.5-pro' }]);
+        expect(upstreamHits).toHaveLength(1);
+        expect(upstreamHits[0].url).toBe('/gw/v1beta1/publishers/google/models');
+        expect(upstreamHits[0].headers['x-goog-api-key']).toBe('vx-express-stored');
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+    });
+
+    test('Vertex base_url with Express mode and no stored key sends no auth header', async () => {
+        const res = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'vertexai',
+                vertexai_auth_mode: 'express',
+                vertexai_region: 'us-central1',
+                base_url: `${upstreamBaseUrl}/gw/v1/`,
+            });
+
+        expect(res.status).toBe(200);
+        expect(res.body.data).toEqual([{ id: 'gemini-2.5-pro' }]);
+        expect(upstreamHits).toHaveLength(1);
+        expect(upstreamHits[0].url).toBe('/gw/v1beta1/publishers/google/models');
+        expect(upstreamHits[0].headers['x-goog-api-key']).toBeUndefined();
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+    });
+
+    test('Vertex base_url with Full SA JSON targets normalized origin and sends OAuth Bearer token', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT, serviceAccountJson, 'Vertex SA');
+
+        const res = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'vertexai',
+                vertexai_auth_mode: 'full',
+                vertexai_region: 'us-central1',
+                base_url: `${upstreamBaseUrl}/gw/v1/`,
+            });
+
+        expect(res.status).toBe(200);
+        expect(res.body.data).toEqual([{ id: 'gemini-2.5-pro' }]);
+        expect(oauthCalls).toHaveLength(1);
+        expect(upstreamHits).toHaveLength(1);
+        expect(upstreamHits[0].url).toBe('/gw/v1beta1/publishers/google/models');
+        expect(upstreamHits[0].headers.authorization).toBe('Bearer oauth-test-token');
+        expect(upstreamHits[0].headers['x-goog-api-key']).toBeUndefined();
+    });
+
+    test('Vertex reverse_proxy preserves path prefix and sends proxy_password instead of stored Express key', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.VERTEXAI, 'vx-express-stored', 'Vertex Express');
+
+        const res = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'vertexai',
+                vertexai_auth_mode: 'express',
+                vertexai_region: 'us-central1',
+                reverse_proxy: `${upstreamBaseUrl}/legacy/v1`,
+                proxy_password: 'vp',
+            });
+
+        expect(res.status).toBe(200);
+        expect(res.body.data).toEqual([{ id: 'gemini-2.5-pro' }]);
+        expect(upstreamHits).toHaveLength(1);
+        expect(upstreamHits[0].url).toBe('/legacy/v1/v1beta1/publishers/google/models');
+        expect(upstreamHits[0].headers.authorization).toBe('Bearer vp');
+        expect(upstreamHits[0].headers['x-goog-api-key']).toBeUndefined();
+    });
+
+    test('MakerSuite reverse_proxy keeps empty key param without leaking stored secret while base_url uses stored secret', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.MAKERSUITE, 'ms-stored-key', 'MakerSuite');
+
+        const proxyRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'makersuite',
+                reverse_proxy: `${upstreamBaseUrl}/gw/v1`,
+                proxy_password: '',
+            });
+
+        expect(proxyRes.status).toBe(200);
+        expect(upstreamHits[0].url).toBe('/gw/v1/v1beta/models?key=&pageSize=1000');
+
+        const baseRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'makersuite',
+                base_url: `${upstreamBaseUrl}/gw/v1beta`,
+                proxy_password: 'stale-proxy-password',
+            });
+
+        expect(baseRes.status).toBe(200);
+        expect(upstreamHits[1].url).toBe('/gw/v1beta/models?key=ms-stored-key&pageSize=1000');
+    });
+
+    test('MakerSuite base_url without stored key omits key query param', async () => {
+        const res = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'makersuite',
+                base_url: `${upstreamBaseUrl}/gw/v1beta`,
+                proxy_password: 'stale-proxy-password',
+            });
+
+        expect(res.status).toBe(200);
+        expect(upstreamHits).toHaveLength(1);
+        expect(upstreamHits[0].url).toBe('/gw/v1beta/models?pageSize=1000');
+    });
+
+    test('OpenAI and Claude reverse_proxy ignore stored active keys while base_url ignores stale proxy_password', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-openai-stored', 'OpenAI');
+        manager.writeSecret(SECRET_KEYS.CLAUDE, 'sk-claude-stored', 'Claude');
+
+        const openaiProxyRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'openai',
+                reverse_proxy: `${upstreamBaseUrl}/gw`,
+                proxy_password: '',
+            });
+        expect(openaiProxyRes.status).toBe(200);
+        expect(upstreamHits[0].url).toBe('/gw/v1/models');
+        expect(upstreamHits[0].headers.authorization).not.toBe('Bearer sk-openai-stored');
+
+        const openaiBaseRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'openai',
+                base_url: `${upstreamBaseUrl}/gw/v1`,
+                proxy_password: 'stale-proxy-password',
+            });
+        expect(openaiBaseRes.status).toBe(200);
+        expect(upstreamHits[1].url).toBe('/gw/v1/models');
+        expect(upstreamHits[1].headers.authorization).toBe('Bearer sk-openai-stored');
+
+        const claudeProxyRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'claude',
+                reverse_proxy: `${upstreamBaseUrl}/legacy`,
+                proxy_password: '',
+            });
+        expect(claudeProxyRes.status).toBe(200);
+        expect(upstreamHits[2].url).toBe('/legacy/models');
+        expect(upstreamHits[2].headers['x-api-key']).toBeUndefined();
+
+        const claudeBaseRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'claude',
+                base_url: `${upstreamBaseUrl}/gw`,
+                proxy_password: 'stale-proxy-password',
+            });
+        expect(claudeBaseRes.status).toBe(200);
+        expect(upstreamHits[3].url).toBe('/gw/models');
+        expect(upstreamHits[3].headers['x-api-key']).toBe('sk-claude-stored');
+    });
+
+    test('OpenAI base_url without stored key omits Authorization header instead of sending empty Bearer', async () => {
+        const res = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'openai',
+                base_url: `${upstreamBaseUrl}/gw/v1`,
+                proxy_password: 'stale-proxy-password',
+            });
+
+        expect(res.status).toBe(200);
+        expect(upstreamHits).toHaveLength(1);
+        expect(upstreamHits[0].url).toBe('/gw/v1/models');
+        expect(upstreamHits[0].headers.authorization).toBeUndefined();
+    });
+
+    test.each([
+        { source: 'vertexai', reverse_proxy: 'not-a-url' },
+        { source: 'vertexai', reverse_proxy: 'ftp://127.0.0.1/legacy/v1' },
+        { source: 'openai', reverse_proxy: 'not-a-url' },
+        { source: 'openai', reverse_proxy: 'ftp://127.0.0.1/v1' },
+        { source: 'makersuite', reverse_proxy: 'not-a-url' },
+        { source: 'makersuite', reverse_proxy: 'ftp://127.0.0.1/gw/v1' },
+    ])('non-draft $source rejects invalid reverse_proxy ($reverse_proxy) with HTTP 400 invalid_url', async ({ source, reverse_proxy }) => {
+        const res = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: source,
+                reverse_proxy,
+                proxy_password: 'vp',
+            });
+
+        expect(res.status).toBe(400);
+        expect(res.body).toMatchObject({ error: true, code: 'invalid_url' });
+        expect(upstreamHits).toHaveLength(0);
+    });
+
+    test.each([
+        { source: 'vertexai', base_url: 'not-a-url' },
+        { source: 'vertexai', base_url: 'ftp://127.0.0.1/gw/v1' },
+        { source: 'openai', base_url: 'not-a-url' },
+        { source: 'openai', base_url: 'ftp://127.0.0.1/gw/v1' },
+        { source: 'claude', base_url: 'not-a-url' },
+        { source: 'claude', base_url: 'ftp://127.0.0.1/gw/v1' },
+        { source: 'makersuite', base_url: 'not-a-url' },
+        { source: 'makersuite', base_url: 'ftp://127.0.0.1/gw/v1beta' },
+    ])('non-draft $source rejects invalid base_url ($base_url) with HTTP 400 invalid_url', async ({ source, base_url }) => {
+        const res = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: source,
+                base_url,
+            });
+
+        expect(res.status).toBe(400);
+        expect(res.body).toMatchObject({ error: true, code: 'invalid_url' });
+        expect(upstreamHits).toHaveLength(0);
+    });
+
+    test('non-draft vertexai with invalid vertexai_region in official mode preserves bypass error shape', async () => {
+        const res = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'vertexai',
+                vertexai_region: 'invalid region!!',
+            });
+
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ error: true, bypass: true, data: { data: [] } });
+        expect(upstreamHits).toHaveLength(0);
+    });
+
+    test('draft probe for makersuite reverse_proxy with empty proxy_password preserves ?key= while draft_no_auth omits ?key=', async () => {
+        const proxyRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'makersuite',
+                draft_probe: true,
+                reverse_proxy: `${upstreamBaseUrl}/gw`,
+                proxy_password: '',
+            });
+
+        expect(proxyRes.status).toBe(200);
+        expect(upstreamHits).toHaveLength(1);
+        expect(upstreamHits[0].url).toBe('/gw/v1beta/models?key=&pageSize=1000');
+
+        const noAuthRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'makersuite',
+                draft_probe: true,
+                draft_no_auth: true,
+                reverse_proxy: `${upstreamBaseUrl}/gw`,
+            });
+
+        expect(noAuthRes.status).toBe(200);
+        expect(upstreamHits).toHaveLength(2);
+        expect(upstreamHits[1].url).toBe('/gw/v1beta/models?pageSize=1000');
+    });
+});

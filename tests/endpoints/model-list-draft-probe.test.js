@@ -301,7 +301,6 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         const cases = [
             { chat_completion_source: 'openai', base_url: `${upstreamBaseUrl}/v1`, secret_id: openaiSecId },
             { chat_completion_source: 'openai', base_url: `${upstreamBaseUrl}/v1` },
-            { chat_completion_source: 'openai', reverse_proxy: `${upstreamBaseUrl}/v1` },
             { chat_completion_source: 'custom', custom_url: `${upstreamBaseUrl}/v1`, secret_id: customSecId },
             { chat_completion_source: 'custom', custom_url: `${upstreamBaseUrl}/v1` },
             { chat_completion_source: 'openai_responses', responses_url: `${upstreamBaseUrl}/v1`, secret_id: respSecId },
@@ -397,11 +396,35 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
             .send({
                 chat_completion_source: 'custom',
                 custom_url: `${upstreamBaseUrl}/unmigrated-custom/v1`,
-                proxy_password: 'inline-proxy-password',
+                draft_api_key: 'inline-proxy-password',
                 draft_probe: true,
             });
         expect(clientProxyPwRes.status).toBe(200);
         expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer inline-proxy-password');
+
+        const legacyReverseProxyRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'openai',
+                reverse_proxy: `${upstreamBaseUrl}/unsaved-legacy`,
+                proxy_password: 'legacy-proxy-password',
+                draft_probe: true,
+            });
+        expect(legacyReverseProxyRes.status).toBe(200);
+        expect(upstreamHits.at(-1).url).toBe('/unsaved-legacy/v1/models');
+        expect(upstreamHits.at(-1).headers.authorization).toBe('Bearer legacy-proxy-password');
+
+        const legacyReverseProxyEmptyRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'openai',
+                reverse_proxy: `${upstreamBaseUrl}/unsaved-legacy`,
+                proxy_password: '',
+                draft_probe: true,
+            });
+        expect(legacyReverseProxyEmptyRes.status).toBe(200);
+        expect(upstreamHits.at(-1).url).toBe('/unsaved-legacy/v1/models');
+        expect(upstreamHits.at(-1).headers.authorization).toBeUndefined();
 
         fs.writeFileSync(path.join(userRoot, 'settings.json'), '{not-valid-json', 'utf8');
         const corruptRes = await request(makeApp())
@@ -965,6 +988,66 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         expect(redirectTargetHits).toHaveLength(0);
     });
 
+    test('draft probes reject malformed and non-http reverse_proxy URLs with 400 invalid_url', async () => {
+        for (const payload of [
+            { chat_completion_source: 'openai', reverse_proxy: 'not-a-url', draft_probe: true },
+            { chat_completion_source: 'openai', reverse_proxy: 'ftp://127.0.0.1/v1', draft_probe: true },
+            { chat_completion_source: 'vertexai', reverse_proxy: 'not-a-url', draft_probe: true },
+            { chat_completion_source: 'vertexai', reverse_proxy: 'ftp://127.0.0.1/legacy/v1', draft_probe: true },
+            { chat_completion_source: 'makersuite', reverse_proxy: 'not-a-url', draft_probe: true },
+            { chat_completion_source: 'makersuite', reverse_proxy: 'ftp://127.0.0.1/gw/v1', draft_probe: true },
+        ]) {
+            const badProxyCc = await request(makeApp()).post('/api/backends/chat-completions/status').send(payload);
+            expect(badProxyCc.status).toBe(400);
+            expect(badProxyCc.body).toMatchObject({ error: true, code: 'invalid_url' });
+        }
+
+        for (const payload of [
+            { source: 'palm', mode: 'embed', reverse_proxy: 'not-a-url', draft_probe: true },
+            { source: 'palm', mode: 'embed', reverse_proxy: 'ftp://127.0.0.1/gw/v1', draft_probe: true },
+            { source: 'vertexai', mode: 'embed', reverse_proxy: 'not-a-url', draft_probe: true },
+            { source: 'vertexai', mode: 'embed', reverse_proxy: 'ftp://127.0.0.1/legacy/v1', draft_probe: true },
+        ]) {
+            const badProxyVec = await request(makeApp()).post('/api/vector/models').send(payload);
+            expect(badProxyVec.status).toBe(400);
+            expect(badProxyVec.body).toMatchObject({ error: true, code: 'invalid_url' });
+        }
+
+        expect(upstreamHits).toHaveLength(0);
+    });
+
+    test('draft and non-draft probes reject malformed and non-http base_url values with 400 invalid_url', async () => {
+        for (const payload of [
+            { chat_completion_source: 'openai', base_url: 'not-a-url', draft_probe: true },
+            { chat_completion_source: 'openai', base_url: 'ftp://127.0.0.1/v1', draft_probe: true },
+            { chat_completion_source: 'vertexai', base_url: 'not-a-url', draft_probe: true },
+            { chat_completion_source: 'vertexai', base_url: 'ftp://127.0.0.1/gw/v1', draft_probe: true },
+            { chat_completion_source: 'makersuite', base_url: 'not-a-url', draft_probe: true },
+            { chat_completion_source: 'makersuite', base_url: 'ftp://127.0.0.1/gw/v1beta', draft_probe: true },
+        ]) {
+            const badBaseCc = await request(makeApp()).post('/api/backends/chat-completions/status').send(payload);
+            expect(badBaseCc.status).toBe(400);
+            expect(badBaseCc.body).toMatchObject({ error: true, code: 'invalid_url' });
+        }
+
+        for (const payload of [
+            { source: 'palm', mode: 'embed', base_url: 'not-a-url', draft_probe: true },
+            { source: 'palm', mode: 'embed', base_url: 'ftp://127.0.0.1/gw/v1beta', draft_probe: true },
+            { source: 'vertexai', mode: 'embed', base_url: 'not-a-url', draft_probe: true },
+            { source: 'vertexai', mode: 'embed', base_url: 'ftp://127.0.0.1/gw/v1', draft_probe: true },
+            { source: 'palm', mode: 'embed', base_url: 'not-a-url' },
+            { source: 'palm', mode: 'embed', base_url: 'ftp://127.0.0.1/gw/v1beta' },
+            { source: 'vertexai', mode: 'embed', base_url: 'not-a-url' },
+            { source: 'vertexai', mode: 'embed', base_url: 'ftp://127.0.0.1/gw/v1' },
+        ]) {
+            const badBaseVec = await request(makeApp()).post('/api/vector/models').send(payload);
+            expect(badBaseVec.status).toBe(400);
+            expect(badBaseVec.body).toMatchObject({ error: true, code: 'invalid_url' });
+        }
+
+        expect(upstreamHits).toHaveLength(0);
+    });
+
     test('unit checks on model-list-probe-utils exports', async () => {
         expect(MAX_MODEL_LIST_BYTES).toBe(10 * 1024 * 1024);
 
@@ -1144,12 +1227,40 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
             .send({
                 source: 'palm',
                 mode: 'embed',
-                reverse_proxy: `${upstreamBaseUrl}/v1beta`,
+                base_url: `${upstreamBaseUrl}/v1beta`,
                 secret_id: geminiSecId,
                 draft_probe: true,
             });
         expect(vecPalmRes.status).toBe(200);
         expect(vecPalmRes.body).toEqual([{ id: 'gemini-2.5-flash', name: 'gemini-2.5-flash' }]);
+
+        const vecPalmProxyRes = await request(makeApp())
+            .post('/api/vector/models')
+            .send({
+                source: 'palm',
+                mode: 'embed',
+                reverse_proxy: `${upstreamBaseUrl}/legacy/v1`,
+                proxy_password: 'palm-proxy-password',
+                secret_id: geminiSecId,
+                draft_probe: true,
+            });
+        expect(vecPalmProxyRes.status).toBe(200);
+        expect(vecPalmProxyRes.body).toEqual([{ id: 'gemini-2.5-flash', name: 'gemini-2.5-flash' }]);
+        expect(upstreamHits.at(-1).url).toBe('/legacy/v1/v1beta/models?key=palm-proxy-password&pageSize=1000');
+
+        const vecPalmProxyNoPwRes = await request(makeApp())
+            .post('/api/vector/models')
+            .send({
+                source: 'palm',
+                mode: 'embed',
+                reverse_proxy: `${upstreamBaseUrl}/legacy/v1`,
+                proxy_password: '',
+                secret_id: geminiSecId,
+                draft_probe: true,
+            });
+        expect(vecPalmProxyNoPwRes.status).toBe(200);
+        expect(upstreamHits.at(-1).url).toBe('/legacy/v1/v1beta/models?pageSize=1000');
+        expect(upstreamHits.at(-1).url).not.toContain('key=');
 
         const unsavedVllm = await request(makeApp())
             .post('/api/vector/models')

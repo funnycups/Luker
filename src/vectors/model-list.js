@@ -13,6 +13,13 @@ import { SECRET_KEYS, readProviderSecret, readSecret } from '../secrets/manager.
 import { getCommonCredentials } from './source-settings.js';
 import { getConfigValue, trimV1 } from '../util.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';
+import {
+    assertHttpUpstreamUrl,
+    isInvalidUrlError,
+    resolveEndpointMode,
+    resolveReverseProxyUrl,
+    resolveVertexBaseUrl,
+} from '../util/upstream-endpoint.js';
 import { setAdditionalHeadersByType } from '../additional-headers.js';
 import { OPENROUTER_HEADERS, TEXTGEN_TYPES } from '../constants.js';
 import { fetchGoogleModels } from '../endpoints/backends/google-models.js';
@@ -346,9 +353,77 @@ async function listWorkersAi(request, credentials, fetchImpl, probeContext) {
         .filter(model => model.id);
 }
 
+function applyVertexModelsAuth({ mode, origin, region, auth }) {
+    /** @type {Record<string, string>} */
+    const headers = {};
+    const baseUrl = buildVertexModelsUrl({ region, origin });
+
+    if (auth.authType === 'proxy') {
+        headers['Authorization'] = auth.authHeader;
+        return { modelsUrl: baseUrl, headers };
+    }
+    if (auth.authType === 'keyless') {
+        return { modelsUrl: baseUrl, headers };
+    }
+    if (auth.authType === 'express') {
+        const keyParam = auth.apiKey || auth.authHeader.replace('Bearer ', '');
+        if (mode === 'base_url') {
+            headers['x-goog-api-key'] = keyParam;
+            return { modelsUrl: baseUrl, headers };
+        }
+        const urlObj = new URL(baseUrl);
+        urlObj.searchParams.set('key', keyParam);
+        return { modelsUrl: urlObj.toString(), headers };
+    }
+    headers['Authorization'] = auth.authHeader;
+    return { modelsUrl: baseUrl, headers };
+}
+
+function resolveVectorReverseProxyUrl(sourceKey, rawUrl) {
+    try {
+        return resolveReverseProxyUrl(sourceKey, rawUrl);
+    } catch (error) {
+        if (isInvalidUrlError(error)) {
+            throw new ProbeError(400, 'invalid_url', error.message);
+        }
+        throw error;
+    }
+}
+
+function resolveVectorBaseUrl(sourceKey, rawUrl) {
+    try {
+        assertHttpUpstreamUrl(rawUrl, 'Base URL');
+        return normalizeProviderBaseUrl(sourceKey, rawUrl);
+    } catch (error) {
+        if (isInvalidUrlError(error)) {
+            throw new ProbeError(400, 'invalid_url', error.message);
+        }
+        throw error;
+    }
+}
+
+function resolveVectorVertexBaseUrl(body, region) {
+    try {
+        const resolved = resolveVertexBaseUrl(body, region, getVertexModelsHost);
+        if (resolved.mode === 'base_url') {
+            assertHttpUpstreamUrl(resolved.rawUrl, 'Base URL');
+        }
+        return resolved;
+    } catch (error) {
+        if (isInvalidUrlError(error)) {
+            throw new ProbeError(400, 'invalid_url', error.message);
+        }
+        throw error;
+    }
+}
+
 async function listMakerSuite(request, fetchImpl, probeContext) {
-    const customUrl = String(request.body.reverse_proxy || request.body.base_url || '').trim();
-    const apiUrl = normalizeProviderBaseUrl('makersuite', customUrl || DEFAULT_URLS.makersuite);
+    const ep = resolveEndpointMode(request.body);
+    const apiUrl = ep.mode === 'reverse_proxy'
+        ? resolveVectorReverseProxyUrl('makersuite', ep.rawUrl)
+        : (ep.mode === 'base_url'
+            ? resolveVectorBaseUrl('makersuite', ep.rawUrl)
+            : DEFAULT_URLS.makersuite);
     const apiVersion = getConfigValue('gemini.apiVersion', 'v1beta');
 
     let apiKey = '';
@@ -356,18 +431,20 @@ async function listMakerSuite(request, fetchImpl, probeContext) {
         apiKey = '';
     } else if (probeContext.isDraftProbe && probeContext.draftApiKey) {
         apiKey = probeContext.draftApiKey;
+    } else if (ep.mode === 'reverse_proxy') {
+        apiKey = typeof request.body.proxy_password === 'string' ? request.body.proxy_password : '';
     } else {
         if (probeContext.isDraftProbe) {
             await assertSavedSecretAllowedForUrl(request, {
-                targetUrl: customUrl || apiUrl,
+                targetUrl: ep.rawUrl || apiUrl,
                 officialOrigin: DEFAULT_URLS.makersuite,
                 mode: probeContext.mode,
             });
         }
-        apiKey = request.body.proxy_password || readProviderSecret(request, SECRET_KEYS.MAKERSUITE) || '';
+        apiKey = readProviderSecret(request, SECRET_KEYS.MAKERSUITE) || '';
     }
 
-    if (!apiKey && !customUrl) {
+    if (!apiKey && !ep.hasCustomUrl) {
         if (probeContext.isDraftProbe) {
             throw new ProbeError(400, 'missing_api_key', 'Google AI Studio API key is missing.');
         }
@@ -375,14 +452,14 @@ async function listMakerSuite(request, fetchImpl, probeContext) {
     }
 
     const modelsUrlObj = new URL(`${apiUrl}/${apiVersion}/models`);
-    if (apiKey || !customUrl) {
+    if (apiKey || ep.mode === 'official') {
         modelsUrlObj.searchParams.set('key', apiKey);
     }
-    const modelsUrl = !probeContext.isDraftProbe && !apiKey && customUrl
-        ? `${apiUrl}/${apiVersion}/models`
-        : (!probeContext.isDraftProbe
-            ? `${apiUrl}/${apiVersion}/models?key=${apiKey}`
-            : modelsUrlObj.toString());
+    const modelsUrl = probeContext.isDraftProbe
+        ? modelsUrlObj.toString()
+        : (ep.mode === 'base_url' && !apiKey
+            ? `${apiUrl}/${apiVersion}/models`
+            : `${apiUrl}/${apiVersion}/models?key=${apiKey}`);
 
     const models = await fetchGoogleModels(modelsUrl, fetchImpl, {
         supportedMethods: ['embedContent', 'batchEmbedContents'],
@@ -393,7 +470,6 @@ async function listMakerSuite(request, fetchImpl, probeContext) {
 }
 
 async function listVertexAi(request, fetchImpl, probeContext) {
-    const customUrl = String(request.body.reverse_proxy || request.body.base_url || '').trim();
     let region;
     if (probeContext.isDraftProbe) {
         try {
@@ -405,70 +481,49 @@ async function listVertexAi(request, fetchImpl, probeContext) {
     } else {
         region = String(request.body.vertexai_region || 'us-central1');
     }
+    const { mode, origin, rawUrl } = resolveVectorVertexBaseUrl(request.body, region);
     /** @type {Record<string, string>} */
-    const headers = {};
+    let headers = {};
     let modelsUrl;
 
     if (probeContext.isDraftProbe) {
         if (probeContext.draftNoAuth) {
-            if (!customUrl) {
+            if (mode === 'official') {
                 throw new ProbeError(400, 'missing_api_key', 'Vertex AI authentication is missing.');
             }
-            const proxyUrl = normalizeProviderBaseUrl('vertexai', customUrl);
-            modelsUrl = buildVertexModelsUrl({ region, origin: proxyUrl });
+            modelsUrl = buildVertexModelsUrl({ region, origin });
+        } else if (probeContext.draftApiKey) {
+            const baseUrl = buildVertexModelsUrl({ region, origin });
+            if (mode === 'reverse_proxy') {
+                modelsUrl = baseUrl;
+                headers['Authorization'] = `Bearer ${probeContext.draftApiKey}`;
+            } else if (mode === 'base_url') {
+                modelsUrl = baseUrl;
+                headers['x-goog-api-key'] = probeContext.draftApiKey;
+            } else {
+                const urlObj = new URL(baseUrl);
+                urlObj.searchParams.set('key', probeContext.draftApiKey);
+                modelsUrl = urlObj.toString();
+            }
         } else {
-            if (!probeContext.draftApiKey && customUrl) {
+            if (mode === 'base_url') {
                 await assertSavedSecretAllowedForUrl(request, {
-                    targetUrl: customUrl,
+                    targetUrl: rawUrl,
                     officialOrigin: getVertexModelsHost(region),
                     mode: probeContext.mode,
                 });
             }
-            if (probeContext.draftApiKey) {
-                if (customUrl) {
-                    const proxyUrl = normalizeProviderBaseUrl('vertexai', customUrl);
-                    modelsUrl = buildVertexModelsUrl({ region, origin: proxyUrl });
-                    headers['Authorization'] = `Bearer ${probeContext.draftApiKey}`;
-                } else {
-                    const urlObj = new URL(buildVertexModelsUrl({ region }));
-                    urlObj.searchParams.set('key', probeContext.draftApiKey);
-                    modelsUrl = urlObj.toString();
-                }
-            } else {
-                let auth;
-                try {
-                    auth = await getVertexAIAuth(request);
-                } catch (err) {
-                    throw new ProbeError(400, 'missing_api_key', err?.message || 'Vertex AI authentication is missing.');
-                }
-                if (auth.authType === 'express') {
-                    const keyParam = auth.authHeader.replace('Bearer ', '');
-                    const urlObj = new URL(buildVertexModelsUrl({ region }));
-                    urlObj.searchParams.set('key', keyParam);
-                    modelsUrl = urlObj.toString();
-                } else if (auth.authType === 'full') {
-                    modelsUrl = buildVertexModelsUrl({ region });
-                    headers['Authorization'] = auth.authHeader;
-                } else {
-                    const proxyUrl = normalizeProviderBaseUrl('vertexai', customUrl);
-                    modelsUrl = buildVertexModelsUrl({ region, origin: proxyUrl });
-                    headers['Authorization'] = auth.authHeader;
-                }
+            let auth;
+            try {
+                auth = await getVertexAIAuth(request);
+            } catch (err) {
+                throw new ProbeError(400, 'missing_api_key', err?.message || 'Vertex AI authentication is missing.');
             }
+            ({ modelsUrl, headers } = applyVertexModelsAuth({ mode, origin, region, auth }));
         }
     } else {
         const auth = await getVertexAIAuth(request);
-        if (auth.authType === 'express') {
-            const keyParam = auth.authHeader.replace('Bearer ', '');
-            modelsUrl = `${buildVertexModelsUrl({ region })}?key=${keyParam}`;
-        } else if (auth.authType === 'full') {
-            modelsUrl = buildVertexModelsUrl({ region });
-            headers['Authorization'] = auth.authHeader;
-        } else {
-            const proxyUrl = normalizeProviderBaseUrl('vertexai', request.body.reverse_proxy || request.body.base_url || '');
-            modelsUrl = buildVertexModelsUrl({ region, origin: proxyUrl });
-            headers['Authorization'] = auth.authHeader;
-        }
+        ({ modelsUrl, headers } = applyVertexModelsAuth({ mode, origin, region, auth }));
     }
 
     const models = await fetchVertexModels(modelsUrl, {
