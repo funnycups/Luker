@@ -369,6 +369,7 @@ if (!cliArgs.disableCsrf) {
 
 // Static files
 // Host index page
+const webpackMiddleware = getWebpackServeMiddleware();
 app.get('/', cacheBuster.middleware, (request, response) => {
     if (shouldRedirectToLogin(request)) {
         const query = request.url.split('?')[1];
@@ -376,7 +377,7 @@ app.get('/', cacheBuster.middleware, (request, response) => {
         return response.redirect(redirectUrl);
     }
 
-    return response.sendFile('index.html', { root: path.join(serverDirectory, 'public') });
+    return webpackMiddleware.renderIndexHtml(request, response);
 });
 
 // Callback endpoint for OAuth PKCE flows (e.g. OpenRouter)
@@ -394,7 +395,6 @@ app.get('/callback/:source?', (request, response) => {
 app.get('/login', loginPageMiddleware);
 
 // Host frontend assets
-const webpackMiddleware = getWebpackServeMiddleware();
 app.use(webpackMiddleware);
 app.use(userCssMiddleware);
 const publicRoot = path.resolve(serverDirectory, 'public');
@@ -760,6 +760,7 @@ async function preSetupTasks() {
             stopTrashCleanupScheduler();
             stopTrashCleanupScheduler = null;
         }
+        webpackMiddleware.dispose();
         diskCache.dispose();
         setWindowTitle(consoleTitle);
         process.exit();
