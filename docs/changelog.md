@@ -25,6 +25,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Fixed importing and saving World Info and presets whose names end with periods, normalized unsupported filename characters in embedded character card lorebooks, and surfaced server error details when saving or importing World Info fails.
 
+### Presets
+
+- Fixed dragging a prompt while filtering in Prompt Manager removing unmatched prompt entries and clearing prompt groups.
+
 ### Storage & Sync
 
 - Moved deletion and undo for characters, chats, groups, World Info, presets, and themes to server-side atomic operations with short-term trash recovery, extending undo support to group deletion and cleaned-up media files.

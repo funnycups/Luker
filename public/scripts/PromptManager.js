@@ -15,6 +15,7 @@ import { showUndoToast } from './undo-toast.js';
 import { estimateTotalTokensFromCache } from './util/prompt-token-estimate.js';
 import { INJECTION_POSITION, getPromptInjectionPosition } from './prompt-injections.js';
 import { createSingleFlightCoalescer } from './lib/prompt-dry-run-coalescer.js';
+import { applyFilteredPromptDrag } from './lib/prompt-order-drag.js';
 
 function debouncePromise(func, delay) {
     let timeoutId;
@@ -5084,6 +5085,7 @@ class PromptManager {
         // hit-test into their (previously display:none) children. Restored
         // on stop unless the user actually dropped into that group.
         let dragAutoExpandedGroupIds = null;
+        let dragStartedInSearchMode = false;
 
         $(listSelector).sortable({
             delay: this.configuration.sortableDelay,
@@ -5102,6 +5104,7 @@ class PromptManager {
             start: (_event, ui) => {
                 this._isDragging = true;
                 stylePromptManagerDragPlaceholder(ui);
+                dragStartedInSearchMode = Boolean(String(this.promptListSearchQuery || '').trim());
 
                 // Auto-expand every collapsed group so the sortable can
                 // hit-test drops into their bodies. Without this, dropping
@@ -5110,18 +5113,22 @@ class PromptManager {
                 // inside the group and lands as a sibling instead). We
                 // remember which groups we opened so `stop` can restore
                 // any that were not actually used as the drop target.
+                // In search mode the list is rendered flat without group
+                // rows, so leave group collapse states untouched.
                 dragAutoExpandedGroupIds = new Set();
-                for (const group of this.getPromptGroups()) {
-                    if (group.collapsed) {
-                        group.collapsed = false;
-                        dragAutoExpandedGroupIds.add(group.id);
+                if (!dragStartedInSearchMode) {
+                    for (const group of this.getPromptGroups()) {
+                        if (group.collapsed) {
+                            group.collapsed = false;
+                            dragAutoExpandedGroupIds.add(group.id);
+                        }
                     }
-                }
-                if (dragAutoExpandedGroupIds.size > 0) {
-                    this.updateGroupCollapseInPlace(listNode);
-                    // Collect and measure the newly visible rows before the first drag hit test.
-                    // @ts-ignore
-                    $(listNode).sortable('refresh');
+                    if (dragAutoExpandedGroupIds.size > 0) {
+                        this.updateGroupCollapseInPlace(listNode);
+                        // Collect and measure the newly visible rows before the first drag hit test.
+                        // @ts-ignore
+                        $(listNode).sortable('refresh');
+                    }
                 }
             },
             over: (_event, ui) => {
@@ -5191,21 +5198,54 @@ class PromptManager {
                 }
 
                 dragAutoExpandedGroupIds = null;
+                dragStartedInSearchMode = false;
                 this._lastDragDropGroupId = null;
                 this._dragDidMutate = false;
             },
             update: (event, ui) => {
+                const listNode = document.getElementById(`${this.configuration.prefix}prompt_manager_list`);
+                const walk = this._walkListForOrderAndGroups(listNode);
+                const promptOrder = this.getPromptOrderForCharacter(this.activeCharacter);
+                const isFilteredView = dragStartedInSearchMode || Boolean(String(this.promptListSearchQuery || '').trim());
+
+                if (isFilteredView) {
+                    const draggedId = ui?.item?.attr?.('data-pm-identifier')
+                        || ui?.item?.[0]?.getAttribute?.('data-pm-identifier')
+                        || '';
+                    const result = applyFilteredPromptDrag({
+                        promptOrder,
+                        groups: this.getPromptGroups(),
+                        visibleIdsAfterDrag: walk.promptIdentifiersInOrder,
+                        draggedId,
+                    });
+                    if (!result.changed) {
+                        return;
+                    }
+
+                    this.removePromptOrderForCharacter(this.activeCharacter);
+                    this.addPromptOrderForCharacter(this.activeCharacter, result.promptOrder);
+
+                    for (const group of this.getPromptGroups()) {
+                        const updatedIdentifiers = result.groupIdentifiersById.get(group.id);
+                        if (updatedIdentifiers) {
+                            group.identifiers = updatedIdentifiers;
+                        }
+                    }
+
+                    this.validateGroups();
+                    this.log(`Prompt order updated for ${this.activeCharacter.name}.`);
+                    this.saveServiceSettings();
+                    this._dragDidMutate = true;
+                    return;
+                }
+
                 // Walk the DOM in visual order to rebuild both the flat
                 // prompt_order AND each group's identifiers list. This is
                 // what makes "drag into a group" actually stick — dropping
                 // a prompt inside a group's visual span reassigns its
                 // membership to that group (and correspondingly removes
                 // it from any previous group).
-                const listNode = document.getElementById(`${this.configuration.prefix}prompt_manager_list`);
-                const walk = this._walkListForOrderAndGroups(listNode);
-
                 // 1. Rebuild flat prompt_order.
-                const promptOrder = this.getPromptOrderForCharacter(this.activeCharacter);
                 const idToObjectMap = new Map(promptOrder.map(prompt => [prompt.identifier, prompt]));
                 const updatedPromptOrder = walk.promptIdentifiersInOrder
                     .map(identifier => idToObjectMap.get(identifier))
