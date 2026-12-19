@@ -210,6 +210,73 @@ const EXPECTED_CHATS_SUBMODULES = [
     'transforms.js',
 ];
 
+const EXPECTED_CHARACTERS_EXPORTS = [
+    'batchDuplicateCharacters',
+    'bulkMergeCharacterAttributes',
+    'createCharacter',
+    'deleteCharacter',
+    'deleteCharacterState',
+    'deleteCharactersBatch',
+    'duplicateCharacter',
+    'editCharacter',
+    'editCharacterAttribute',
+    'editCharacterAvatar',
+    'exportCharacter',
+    'getCharacter',
+    'getCharacterResourceView',
+    'getCharacterRuntimeMeta',
+    'getCharacterSnapshot',
+    'getCharacterState',
+    'getCharacterStateBatch',
+    'getCharactersSnapshot',
+    'importCharacter',
+    'listCharacterChats',
+    'mergeCharacterAttributes',
+    'patchCharacter',
+    'patchCharacterState',
+    'renameCharacter',
+    'renameCharacterAtomic',
+    'resolveUniqueCharacterName',
+    'setCharacterState',
+    'writeCharacterCard',
+];
+
+const CHARACTERS_NEW_SUBMODULES = [
+    'common.js',
+    'delete.js',
+    'mutations.js',
+    'read.js',
+    'rename.js',
+    'state-service.js',
+];
+
+const EXPECTED_CHARACTERS_SUBMODULES = [
+    'avatar.js',
+    'cache.js',
+    'card-app-files.js',
+    'chat-pointer.js',
+    'common.js',
+    'delete.js',
+    'errors.js',
+    'importers.js',
+    'locks.js',
+    'mutations.js',
+    'read.js',
+    'rename.js',
+    'state-service.js',
+    'state.js',
+    'transforms.js',
+];
+
+const CHARACTERS_ALLOWED_NEW_MODULE_DEPS = {
+    'common.js': [],
+    'read.js': ['common.js'],
+    'state-service.js': ['common.js'],
+    'delete.js': ['common.js'],
+    'mutations.js': ['common.js', 'read.js'],
+    'rename.js': ['common.js', 'read.js'],
+};
+
 function collectJsFiles(dir) {
     const files = [];
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -523,5 +590,45 @@ describe('backend architecture invariants', () => {
             }
         }
         expect(crossEdges).toEqual([]);
+    });
+
+    test('src/characters/service.js preserves exact 28-export surface as a pure barrel with acyclic layered-DAG submodules', async () => {
+        const charactersServiceModule = await import('../../src/characters/service.js');
+        expect(Object.keys(charactersServiceModule).sort()).toEqual(EXPECTED_CHARACTERS_EXPORTS);
+
+        const serviceSource = fs.readFileSync(path.join(SRC_ROOT, 'characters', 'service.js'), 'utf8');
+        const serviceLines = serviceSource.trimEnd().split(/\r?\n/).length;
+        expect(serviceLines).toBeLessThanOrEqual(90);
+
+        const charactersDir = path.join(SRC_ROOT, 'characters');
+        const actualSubmodules = fs.readdirSync(charactersDir)
+            .filter(name => name.endsWith('.js') && name !== 'service.js')
+            .sort();
+        expect(actualSubmodules).toEqual(EXPECTED_CHARACTERS_SUBMODULES);
+
+        for (const name of CHARACTERS_NEW_SUBMODULES) {
+            const source = fs.readFileSync(path.join(charactersDir, name), 'utf8');
+            const lines = source.trimEnd().split(/\r?\n/).length;
+            expect({ file: name, overLimit: lines > 900 ? lines : false }).toEqual({
+                file: name,
+                overLimit: false,
+            });
+        }
+
+        const serviceFile = path.join(charactersDir, 'service.js');
+        const newModuleSet = new Set(CHARACTERS_NEW_SUBMODULES.map(name => path.join(charactersDir, name)));
+        const disallowedEdges = [];
+        for (const name of actualSubmodules) {
+            const fullPath = path.join(charactersDir, name);
+            const allowedDeps = new Set(CHARACTERS_ALLOWED_NEW_MODULE_DEPS[name] ?? []);
+            for (const dep of allGraph.get(fullPath) ?? []) {
+                if (dep === serviceFile) {
+                    disallowedEdges.push(`${name} -> service.js`);
+                } else if (newModuleSet.has(fullPath) && newModuleSet.has(dep) && !allowedDeps.has(path.basename(dep))) {
+                    disallowedEdges.push(`${name} -> ${path.basename(dep)}`);
+                }
+            }
+        }
+        expect(disallowedEdges).toEqual([]);
     });
 });
