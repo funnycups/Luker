@@ -6,9 +6,12 @@ import express from 'express';
 import sanitize from 'sanitize-filename';
 import _ from 'lodash';
 
+import { CHARACTER_GROUP_IDS } from '../character-resource-view.js';
 import {
     getCharacterFieldRepresentation,
     getCharacterFieldsDirectoryRepresentation,
+    getCharacterGroupRepresentation,
+    getCharacterGroupedFieldsDirectoryRepresentation,
 } from '../characters/cache.js';
 import {
     CharacterForbiddenError,
@@ -575,11 +578,43 @@ router.get('/fields', async function (request, response) {
     const target = getQueryCharacterAvatar(request, response);
     if (!target) return;
     try {
+        const grouped = String(request.query?.mode ?? '') === 'grouped';
         const entry = await getCharacterResourceView(ownerFromRequest(request), target.avatar);
-        const representation = getCharacterFieldsDirectoryRepresentation(entry, target.handle, target.avatar);
+        const representation = grouped
+            ? getCharacterGroupedFieldsDirectoryRepresentation(entry, target.handle, target.avatar)
+            : getCharacterFieldsDirectoryRepresentation(entry, target.handle, target.avatar);
         return sendPrivateRepresentation(request, response, representation);
     } catch (error) {
         return handleResourceReadError(response, target.avatar, 'Error reading character fields:', error);
+    }
+});
+
+router.get('/group', async function (request, response) {
+    const target = getQueryCharacterAvatar(request, response);
+    if (!target) return;
+    const groupId = String(request.query?.group ?? '');
+    if (!CHARACTER_GROUP_IDS.includes(groupId)) {
+        return sendResourceReadError(response, {
+            code: 'invalid_args',
+            resource: `character:${target.avatar}:group`,
+            detail: `Invalid character group: ${groupId}`,
+            status: 400,
+        });
+    }
+    try {
+        const entry = await getCharacterResourceView(ownerFromRequest(request), target.avatar);
+        const representation = getCharacterGroupRepresentation(entry, target.handle, target.avatar, groupId);
+        if (!representation) {
+            return sendResourceReadError(response, {
+                code: 'not_found',
+                resource: `character:${target.avatar}:group:${groupId}`,
+                detail: groupId,
+                status: 404,
+            });
+        }
+        return sendPrivateRepresentation(request, response, representation);
+    } catch (error) {
+        return handleResourceReadError(response, target.avatar, 'Error reading character group:', error);
     }
 });
 

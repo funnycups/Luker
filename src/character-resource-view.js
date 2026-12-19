@@ -1,4 +1,103 @@
 /**
+ * Static character card field groups for fixed-URL ETag reads.
+ *
+ * Only bounded top-level V1/V2 mirror fields, standard `data` fields, and
+ * volatile chat/flag fields belong to groups. Embedded books, assets, other
+ * `data.extensions` namespaces, and custom keys remain independent leaves.
+ */
+export const CHARACTER_STATIC_GROUPS = Object.freeze({
+    'card-volatile': Object.freeze([
+        '/chat',
+        '/fav',
+        '/data/extensions/fav',
+        '/data/extensions/talkativeness',
+    ]),
+    'card-core': Object.freeze([
+        // Root V1/V2 mirror fields.
+        '/name',
+        '/description',
+        '/personality',
+        '/scenario',
+        '/first_mes',
+        '/mes_example',
+        '/avatar',
+        '/create_date',
+        '/spec',
+        '/spec_version',
+        '/tags',
+        '/creatorcomment',
+        '/talkativeness',
+        // Standard data fields.
+        '/data/name',
+        '/data/description',
+        '/data/personality',
+        '/data/scenario',
+        '/data/first_mes',
+        '/data/mes_example',
+        '/data/creator_notes',
+        '/data/system_prompt',
+        '/data/post_history_instructions',
+        '/data/alternate_greetings',
+        '/data/group_only_greetings',
+        '/data/tags',
+        '/data/creator',
+        '/data/character_version',
+        '/data/nickname',
+        '/data/source',
+        '/data/creation_date',
+        '/data/modification_date',
+    ]),
+});
+
+export const CHARACTER_GROUP_IDS = Object.freeze([
+    'card-volatile',
+    'card-core',
+]);
+
+const STATIC_GROUP_BY_POINTER = new Map();
+for (const [groupId, pointers] of Object.entries(CHARACTER_STATIC_GROUPS)) {
+    for (const pointer of pointers) {
+        STATIC_GROUP_BY_POINTER.set(pointer, groupId);
+    }
+}
+
+/**
+ * Partitions a segmented character source view into raw-slice static groups
+ * and standalone field pointers. Empty groups are omitted from `groups`.
+ *
+ * @param {{fields: string[], values: Map<string, string>}} view
+ * @returns {{groups: Map<string, Record<string, string>>, standaloneFields: string[]}}
+ */
+export function buildGroupedCharacterStructure(view) {
+    const groupedBuckets = new Map();
+    const standaloneFields = [];
+
+    for (const fieldPath of view.fields) {
+        const groupId = STATIC_GROUP_BY_POINTER.get(fieldPath);
+        if (!groupId) {
+            standaloneFields.push(fieldPath);
+            continue;
+        }
+        let bucket = groupedBuckets.get(groupId);
+        if (!bucket) {
+            bucket = {};
+            groupedBuckets.set(groupId, bucket);
+        }
+        bucket[fieldPath] = view.values.get(fieldPath);
+    }
+
+    const groups = new Map();
+    for (const groupId of CHARACTER_GROUP_IDS) {
+        const bucket = groupedBuckets.get(groupId);
+        if (bucket) {
+            groups.set(groupId, bucket);
+        }
+    }
+
+    return { groups, standaloneFields };
+}
+
+/**
  * Segments a character card JSON string without changing any source text.
  *
  * Field boundaries follow the card's storage shape: root properties, direct

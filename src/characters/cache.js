@@ -8,6 +8,7 @@ import storage from 'node-persist';
 
 import { parse } from '../character-card-parser.js';
 import { USER_DIRECTORY_TEMPLATE } from '../constants.js';
+import { buildGroupedCharacterStructure } from '../character-resource-view.js';
 import { createPrivateRepresentation } from '../http-resource-cache.js';
 import { MemoryLimitedMap, getConfigEnvKeys, getConfigFilePath, getConfigValue } from '../util.js';
 import { getStoredCharaCardV2 } from './transforms.js';
@@ -597,12 +598,18 @@ function characterResourceViewSize(entry) {
     const fieldReprBytes = entry.fieldRepresentations instanceof Map
         ? [...entry.fieldRepresentations.values()].reduce((total, repr) => total + representationByteSize(repr), 0)
         : 0;
+    const groupReprBytes = entry.groupRepresentations instanceof Map
+        ? [...entry.groupRepresentations.values()].reduce((total, repr) => total + representationByteSize(repr), 0)
+        : 0;
     const dirReprBytes = representationByteSize(entry.fieldsDirectoryRepresentation);
+    const groupedDirReprBytes = representationByteSize(entry.groupedFieldsDirectoryRepresentation);
     return Buffer.byteLength(entry.raw ?? '', 'utf8')
         + fieldBytes
         + rawLayoutBytes
         + fieldReprBytes
-        + dirReprBytes;
+        + groupReprBytes
+        + dirReprBytes
+        + groupedDirReprBytes;
 }
 
 function rebalanceCharacterResourceView(handle, avatar, entry) {
@@ -794,6 +801,46 @@ export function getCharacterFieldRepresentation(entry, account, avatar, fieldPat
     return representation;
 }
 
+function getGroupedCharacterStructure(entry) {
+    if (!entry.groupedStructure) {
+        entry.groupedStructure = buildGroupedCharacterStructure(entry.view);
+    }
+    return entry.groupedStructure;
+}
+
+/**
+ * Returns the cached or newly built private representation for a single character group.
+ * Returns `null` when the requested group contains no fields in this card.
+ * @param {object} entry Cached resource view entry
+ * @param {string} account Authenticated user handle
+ * @param {string} avatar Character avatar filename
+ * @param {string} groupId Static character group identifier
+ * @returns {object | null}
+ */
+export function getCharacterGroupRepresentation(entry, account, avatar, groupId) {
+    if (!(entry.groupRepresentations instanceof Map)) {
+        entry.groupRepresentations = new Map();
+    }
+    const cached = entry.groupRepresentations.get(groupId);
+    if (cached) {
+        return cached;
+    }
+    const { groups } = getGroupedCharacterStructure(entry);
+    const fields = groups.get(groupId);
+    if (!fields) {
+        return null;
+    }
+    const representation = createPrivateRepresentation({
+        account,
+        resource: `character:${avatar}:group:${groupId}`,
+        text: JSON.stringify({ group: groupId, fields }),
+        contentType: 'application/json; charset=utf-8',
+    });
+    entry.groupRepresentations.set(groupId, representation);
+    rebalanceCharacterResourceView(account, avatar, entry);
+    return representation;
+}
+
 /**
  * Returns the cached or newly built private representation for the character fields directory.
  * @param {object} entry Cached resource view entry
@@ -819,4 +866,40 @@ export function getCharacterFieldsDirectoryRepresentation(entry, account, avatar
         rebalanceCharacterResourceView(account, avatar, entry);
     }
     return entry.fieldsDirectoryRepresentation;
+}
+
+/**
+ * Returns the cached or newly built private representation for the grouped character fields directory.
+ * @param {object} entry Cached resource view entry
+ * @param {string} account Authenticated user handle
+ * @param {string} avatar Character avatar filename
+ * @returns {object}
+ */
+export function getCharacterGroupedFieldsDirectoryRepresentation(entry, account, avatar) {
+    if (!entry.groupedFieldsDirectoryRepresentation) {
+        const { groups, standaloneFields } = getGroupedCharacterStructure(entry);
+        const groupEntries = [];
+        for (const groupId of groups.keys()) {
+            groupEntries.push({
+                id: groupId,
+                etag: getCharacterGroupRepresentation(entry, account, avatar, groupId).etag,
+            });
+        }
+        const fields = standaloneFields.map((fieldPath) => ({
+            path: fieldPath,
+            etag: getCharacterFieldRepresentation(entry, account, avatar, fieldPath).etag,
+        }));
+        entry.groupedFieldsDirectoryRepresentation = createPrivateRepresentation({
+            account,
+            resource: `character:${avatar}:fields:grouped`,
+            text: JSON.stringify({
+                rawLayout: entry.view.rawLayout,
+                groups: groupEntries,
+                fields,
+            }),
+            contentType: 'application/json; charset=utf-8',
+        });
+        rebalanceCharacterResourceView(account, avatar, entry);
+    }
+    return entry.groupedFieldsDirectoryRepresentation;
 }

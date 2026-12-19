@@ -22,6 +22,16 @@ function urlFor(account, avatar, suffix) {
     return `/api/characters/${suffix}?${params.toString()}`;
 }
 
+function groupedFieldsUrl(account, avatar) {
+    const params = new URLSearchParams({ account, avatar, mode: 'grouped' });
+    return `/api/characters/fields?${params.toString()}`;
+}
+
+function groupUrl(account, avatar, group) {
+    const params = new URLSearchParams({ account, avatar, group });
+    return `/api/characters/group?${params.toString()}`;
+}
+
 function fieldUrl(account, avatar, path) {
     const params = new URLSearchParams({ account, avatar, path });
     return `/api/characters/field?${params.toString()}`;
@@ -46,10 +56,10 @@ function validateCharacterMeta(value, url) {
 }
 
 /**
- * Reads a complete character object from its lossless source fields and
+ * Reads a complete character object from its lossless grouped source fields and
  * server runtime metadata in two round trips:
- * 1. Parallel `GET /api/characters/fields` + `GET /api/characters/meta`
- * 2. Bounded-concurrency `GET /api/characters/field` batch
+ * 1. Parallel `GET /api/characters/fields?mode=grouped` + `GET /api/characters/meta`
+ * 2. Bounded-concurrency `GET /api/characters/group` + standalone `GET /api/characters/field` batch
  *
  * The raw JSON string is reconstructed byte-for-byte, then shared pure V2
  * normalization and runtime projection assemble the final object locally.
@@ -60,7 +70,7 @@ function validateCharacterMeta(value, url) {
  */
 export async function loadCharacterResource(avatar, { signal } = {}) {
     const { account } = await loadResourceBootstrap({ signal });
-    const directoryUrl = urlFor(account, avatar, 'fields');
+    const directoryUrl = groupedFieldsUrl(account, avatar);
     const metaUrlValue = metaUrl(account, avatar);
 
     const round1Controller = new AbortController();
@@ -74,17 +84,19 @@ export async function loadCharacterResource(avatar, { signal } = {}) {
     }
 
     let rawLayout;
+    let groups;
     let fields;
     let meta;
     try {
         const directoryPromise = readResourceJson(directoryUrl, { signal: round1Controller.signal })
             .then((directory) => {
                 const nextRawLayout = directory.value?.rawLayout;
+                const nextGroups = directory.value?.groups;
                 const nextFields = directory.value?.fields;
-                if (!Array.isArray(nextRawLayout) || !Array.isArray(nextFields)) {
+                if (!Array.isArray(nextRawLayout) || !Array.isArray(nextGroups) || !Array.isArray(nextFields)) {
                     throw resourceError('invalid_resource', directoryUrl, 'Character field directory is incomplete.');
                 }
-                return { rawLayout: nextRawLayout, fields: nextFields };
+                return { rawLayout: nextRawLayout, groups: nextGroups, fields: nextFields };
             })
             .catch((error) => {
                 round1Controller.abort();
@@ -98,14 +110,67 @@ export async function loadCharacterResource(avatar, { signal } = {}) {
             });
         const [validatedDirectory, validatedMeta] = await Promise.all([directoryPromise, metaPromise]);
         rawLayout = validatedDirectory.rawLayout;
+        groups = validatedDirectory.groups;
         fields = validatedDirectory.fields;
         meta = validatedMeta;
     } finally {
         signal?.removeEventListener('abort', onExternalAbort);
     }
 
+    const tasks = [
+        ...groups.map((group) => ({ kind: 'group', entry: group })),
+        ...fields.map((field) => ({ kind: 'field', entry: field })),
+    ];
+
     const values = new Map();
-    await mapWithConcurrency(fields, BULK_RESOURCE_READ_CONCURRENCY, async (field, _index, itemSignal) => {
+    await mapWithConcurrency(tasks, BULK_RESOURCE_READ_CONCURRENCY, async (task, _index, itemSignal) => {
+        if (task.kind === 'group') {
+            const group = task.entry;
+            if (typeof group?.id !== 'string' || typeof group?.etag !== 'string') {
+                throw resourceError('invalid_resource', directoryUrl, 'Character group entry is invalid.');
+            }
+            const url = groupUrl(account, avatar, group.id);
+            let result;
+            try {
+                result = await readResourceText(url, { signal: itemSignal });
+            } catch (error) {
+                if (error?.status === 404) {
+                    throw resourceError('read_conflict', url, 'Character group disappeared after the directory was read.', {
+                        group: group.id,
+                        expected: group.etag,
+                        actual: null,
+                    });
+                }
+                throw error;
+            }
+            if (result.etag !== group.etag) {
+                throw resourceError('read_conflict', url, 'Character group validator does not match the directory.', {
+                    group: group.id,
+                    expected: group.etag,
+                    actual: result.etag,
+                });
+            }
+            let payload;
+            try {
+                payload = JSON.parse(result.text);
+            } catch {
+                throw resourceError('invalid_resource', url, 'Character group body is not valid JSON.');
+            }
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+                || payload.group !== group.id
+                || !payload.fields || typeof payload.fields !== 'object' || Array.isArray(payload.fields)) {
+                throw resourceError('invalid_resource', url, 'Character group payload is invalid.');
+            }
+            for (const [fieldPath, rawSlice] of Object.entries(payload.fields)) {
+                if (typeof rawSlice !== 'string') {
+                    throw resourceError('invalid_resource', url, `Character group field ${fieldPath} must be a raw JSON string.`);
+                }
+                values.set(fieldPath, rawSlice);
+            }
+            return;
+        }
+
+        const field = task.entry;
         if (typeof field?.path !== 'string' || typeof field?.etag !== 'string') {
             throw resourceError('invalid_resource', directoryUrl, 'Character field entry is invalid.');
         }
@@ -152,14 +217,15 @@ export async function loadCharacterResource(avatar, { signal } = {}) {
 }
 
 /**
- * Invalidates in-flight directory/meta/field reads for one card after a
+ * Invalidates in-flight directory/meta/group/field reads for one card after a
  * local save. The browser cache itself is revalidated by the server.
  */
 export async function invalidateCharacterResource(avatar) {
     const { account } = await loadResourceBootstrap();
     invalidateResourceReads([
-        urlFor(account, avatar, 'fields'),
+        groupedFieldsUrl(account, avatar),
         metaUrl(account, avatar),
     ]);
+    invalidateResourceReadsByPrefix(urlFor(account, avatar, 'group'));
     invalidateResourceReadsByPrefix(urlFor(account, avatar, 'field'));
 }

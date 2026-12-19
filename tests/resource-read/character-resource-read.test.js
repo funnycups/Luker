@@ -25,19 +25,15 @@ describe('loadCharacterResource 2-RTT parallel fields+meta, local projection, an
         resetResourceReads();
     });
 
-    test('fetches /fields and /meta in parallel on RTT 1, bounds /field concurrency, and projects V2 card locally', async () => {
+    test('fetches /fields?mode=grouped and /meta in parallel on RTT 1, bounds /group + /field concurrency, and projects V2 card locally', async () => {
         const extraFieldCount = BULK_RESOURCE_READ_CONCURRENCY + 20;
-        const fields = [
-            { path: '/spec', etag: 'W/"spec"' },
-            { path: '/spec_version', etag: 'W/"ver"' },
-            { path: '/data/name', etag: 'W/"name"' },
-            { path: '/data/description', etag: 'W/"desc"' },
-            { path: '/data/first_mes', etag: 'W/"first"' },
-            ...Array.from({ length: extraFieldCount }, (_, index) => ({
-                path: `/data/extensions/ext_${index}`,
-                etag: `W/"e${index}"`,
-            })),
+        const groups = [
+            { id: 'card-core', etag: 'W/"core"' },
         ];
+        const fields = Array.from({ length: extraFieldCount }, (_, index) => ({
+            path: `/data/extensions/ext_${index}`,
+            etag: `W/"e${index}"`,
+        }));
         const rawLayout = [
             '{"spec":', { path: '/spec' },
             ',"spec_version":', { path: '/spec_version' },
@@ -60,8 +56,8 @@ describe('loadCharacterResource 2-RTT parallel fields+meta, local projection, an
             releaseRound1 = resolve;
         });
 
-        let inFlightFields = 0;
-        let maxInFlightFields = 0;
+        let inFlightRound2 = 0;
+        let maxInFlightRound2 = 0;
         const requestedPaths = [];
 
         globalThis.fetch = jest.fn(async (url) => {
@@ -73,13 +69,14 @@ describe('loadCharacterResource 2-RTT parallel fields+meta, local projection, an
                 return jsonResponse({ account: 'default-user' });
             }
             if (parsedUrl.pathname === '/api/characters/fields') {
+                expect(parsedUrl.searchParams.get('mode')).toBe('grouped');
                 fieldsRequested = true;
                 if (metaRequested) {
                     bothStartedBeforeEitherResolved = true;
                     releaseRound1();
                 }
                 await round1Gate;
-                return jsonResponse({ rawLayout, fields }, { etag: 'W/"dir"' });
+                return jsonResponse({ rawLayout, groups, fields }, { etag: 'W/"dir"' });
             }
             if (parsedUrl.pathname === '/api/characters/meta') {
                 metaRequested = true;
@@ -94,18 +91,31 @@ describe('loadCharacterResource 2-RTT parallel fields+meta, local projection, an
                     chat_size: 0,
                 }, { etag: 'W/"meta"' });
             }
+            if (parsedUrl.pathname === '/api/characters/group') {
+                inFlightRound2 += 1;
+                maxInFlightRound2 = Math.max(maxInFlightRound2, inFlightRound2);
+                await new Promise((resolve) => setTimeout(resolve, 2));
+                inFlightRound2 -= 1;
+
+                expect(parsedUrl.searchParams.get('group')).toBe('card-core');
+                return jsonResponse({
+                    group: 'card-core',
+                    fields: {
+                        '/spec': JSON.stringify('chara_card_v2'),
+                        '/spec_version': JSON.stringify('2.0'),
+                        '/data/name': JSON.stringify('Sample'),
+                        '/data/description': JSON.stringify('Sample desc'),
+                        '/data/first_mes': JSON.stringify('Hello there'),
+                    },
+                }, { etag: 'W/"core"' });
+            }
             if (parsedUrl.pathname === '/api/characters/field') {
                 const fieldPath = parsedUrl.searchParams.get('path');
-                inFlightFields += 1;
-                maxInFlightFields = Math.max(maxInFlightFields, inFlightFields);
+                inFlightRound2 += 1;
+                maxInFlightRound2 = Math.max(maxInFlightRound2, inFlightRound2);
                 await new Promise((resolve) => setTimeout(resolve, 2));
-                inFlightFields -= 1;
+                inFlightRound2 -= 1;
 
-                if (fieldPath === '/spec') return jsonResponse('chara_card_v2', { etag: 'W/"spec"' });
-                if (fieldPath === '/spec_version') return jsonResponse('2.0', { etag: 'W/"ver"' });
-                if (fieldPath === '/data/name') return jsonResponse('Sample', { etag: 'W/"name"' });
-                if (fieldPath === '/data/description') return jsonResponse('Sample desc', { etag: 'W/"desc"' });
-                if (fieldPath === '/data/first_mes') return jsonResponse('Hello there', { etag: 'W/"first"' });
                 const index = Number(fieldPath.slice('/data/extensions/ext_'.length));
                 return jsonResponse(index, { etag: `W/"e${index}"` });
             }
@@ -119,6 +129,7 @@ describe('loadCharacterResource 2-RTT parallel fields+meta, local projection, an
             '/api/bootstrap/metadata',
             '/api/characters/fields',
             '/api/characters/meta',
+            '/api/characters/group',
             '/api/characters/field',
         ]));
         expect(character.avatar).toBe('sample.png');
@@ -132,17 +143,13 @@ describe('loadCharacterResource 2-RTT parallel fields+meta, local projection, an
         expect(character.chat_size).toBe(0);
         expect(character.create_date).toBe(new Date(1700000000100).toISOString());
         expect(JSON.parse(character.json_data).data.description).toBe('Sample desc');
-        expect(maxInFlightFields).toBeGreaterThan(1);
-        expect(maxInFlightFields).toBeLessThanOrEqual(BULK_RESOURCE_READ_CONCURRENCY);
+        expect(maxInFlightRound2).toBeGreaterThan(1);
+        expect(maxInFlightRound2).toBeLessThanOrEqual(BULK_RESOURCE_READ_CONCURRENCY);
     });
 
-    test('projects a V1 card locally from /fields + /field + /meta', async () => {
-        const fields = [
-            { path: '/name', etag: 'W/"n"' },
-            { path: '/description', etag: 'W/"d"' },
-            { path: '/first_mes', etag: 'W/"f"' },
-            { path: '/extensions', etag: 'W/"e"' },
-        ];
+    test('projects a V1 card locally from /fields?mode=grouped + /group + /field + /meta', async () => {
+        const groups = [{ id: 'card-core', etag: 'W/"core"' }];
+        const fields = [{ path: '/extensions', etag: 'W/"e"' }];
         const rawLayout = [
             '{"name":', { path: '/name' },
             ',"description":', { path: '/description' },
@@ -157,16 +164,24 @@ describe('loadCharacterResource 2-RTT parallel fields+meta, local projection, an
                 return jsonResponse({ account: 'default-user' });
             }
             if (parsedUrl.pathname === '/api/characters/fields') {
-                return jsonResponse({ rawLayout, fields }, { etag: 'W/"dir"' });
+                expect(parsedUrl.searchParams.get('mode')).toBe('grouped');
+                return jsonResponse({ rawLayout, groups, fields }, { etag: 'W/"dir"' });
             }
             if (parsedUrl.pathname === '/api/characters/meta') {
                 return jsonResponse({ date_added: 1700000001000, date_last_chat: 0, chat_size: 0 }, { etag: 'W/"meta"' });
             }
+            if (parsedUrl.pathname === '/api/characters/group') {
+                return jsonResponse({
+                    group: 'card-core',
+                    fields: {
+                        '/name': JSON.stringify('Legacy'),
+                        '/description': JSON.stringify('V1 body'),
+                        '/first_mes': JSON.stringify('Hi V1'),
+                    },
+                }, { etag: 'W/"core"' });
+            }
             if (parsedUrl.pathname === '/api/characters/field') {
                 const fieldPath = parsedUrl.searchParams.get('path');
-                if (fieldPath === '/name') return jsonResponse('Legacy', { etag: 'W/"n"' });
-                if (fieldPath === '/description') return jsonResponse('V1 body', { etag: 'W/"d"' });
-                if (fieldPath === '/first_mes') return jsonResponse('Hi V1', { etag: 'W/"f"' });
                 if (fieldPath === '/extensions') return jsonResponse({ keep: true }, { etag: 'W/"e"' });
             }
             throw new Error(`Unexpected fetch URL: ${url}`);
@@ -316,7 +331,7 @@ describe('loadCharacterResource 2-RTT parallel fields+meta, local projection, an
                 return jsonResponse({ account: 'default-user' });
             }
             if (parsedUrl.pathname === '/api/characters/fields') {
-                return jsonResponse({ rawLayout, fields }, { etag: 'W/"dir"' });
+                return jsonResponse({ rawLayout, groups: [], fields }, { etag: 'W/"dir"' });
             }
             if (parsedUrl.pathname === '/api/characters/meta') {
                 return jsonResponse({ date_added: 1700000000000, date_last_chat: 0, chat_size: 0 }, { etag: 'W/"meta"' });
