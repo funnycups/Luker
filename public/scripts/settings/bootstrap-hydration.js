@@ -111,7 +111,6 @@ export function createSettingsBootstrapController(host) {
         toastr,
         t,
         setFrontendConsoleDebugLoggingEnabled,
-        accountStorage,
         setUserControls,
         syncUpdateCenterControls,
         setRequestCompressionConfig,
@@ -614,7 +613,7 @@ export function createSettingsBootstrapController(host) {
             }
 
             setFrontendConsoleDebugLoggingEnabled(Boolean(currentSettings?.power_user?.frontend_debug_logging), { announce: false });
-            accountStorage.init(currentSettings?.accountStorage);
+            host.accountStorage.init(currentSettings?.accountStorage);
             await setUserControls(data.enable_accounts);
             setUserControlsReady(true);
             syncUpdateCenterControls();

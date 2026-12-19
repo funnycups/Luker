@@ -5,6 +5,17 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from '@jest/globals';
 import { parse } from 'acorn';
 
+import { createSwipeController } from '../../public/scripts/chats/swipe-controller.js';
+import { createGenerationRecoveryController } from '../../public/scripts/generation/recovery-client.js';
+import { createResponseExtractor } from '../../public/scripts/generation/response-extractor.js';
+import {
+    createStreamingProcessorClass,
+    createTempResponseLengthController,
+} from '../../public/scripts/generation/streaming-processor.js';
+import { createMessageMediaPipeline } from '../../public/scripts/messages/media-pipeline.js';
+import { createMessageRenderer } from '../../public/scripts/messages/renderer.js';
+import { createNativeMobileShellController } from '../../public/scripts/shell/native-mobile-shell.js';
+
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SCRIPT_JS_PATH = path.join(REPO_ROOT, 'public/script.js');
 const LIB_JS_PATH = path.join(REPO_ROOT, 'public/lib.js');
@@ -29,6 +40,31 @@ const D2A_MODULES = [
 ];
 
 const GUARDED_MODULES = [...D1_MODULES, ...D2A_MODULES];
+
+const GUARDED_FACTORY_NAMES = new Set([
+    'createGenerationRecoveryController',
+    'createNativeMobileShellController',
+    'createMessageMediaPipeline',
+    'createMessageRenderer',
+    'createStreamingProcessorClass',
+    'createTempResponseLengthController',
+    'createResponseExtractor',
+    'createChatStateClient',
+    'createChatPersistenceController',
+    'createSettingsBootstrapController',
+    'createSwipeController',
+]);
+
+const D2A_FACTORIES = [
+    ['createGenerationRecoveryController', createGenerationRecoveryController],
+    ['createNativeMobileShellController', createNativeMobileShellController],
+    ['createTempResponseLengthController', createTempResponseLengthController],
+    ['createStreamingProcessorClass', createStreamingProcessorClass],
+    ['createResponseExtractor', createResponseExtractor],
+    ['createMessageMediaPipeline', createMessageMediaPipeline],
+    ['createMessageRenderer', createMessageRenderer],
+    ['createSwipeController', createSwipeController],
+];
 
 const EXPECTED_SCRIPT_JS_EXPORTS = [
     'ANIMATION_DURATION_DEFAULT', 'CLIENT_VERSION', 'CONNECT_API_MAP', 'DEFAULT_PRINT_TIMEOUT',
@@ -157,7 +193,168 @@ function collectPatternNames(id, out) {
 
 function parseModule(filePath) {
     const code = fs.readFileSync(filePath, 'utf8');
-    return parse(code, { ecmaVersion: 'latest', sourceType: 'module' });
+    return parse(code, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
+}
+
+function collectModuleImports(filePath, ast) {
+    const importsByLocal = new Map();
+    for (const node of ast.body) {
+        if (node.type !== 'ImportDeclaration' || !node.source?.value) continue;
+        const resolved = resolveRelativeModule(filePath, String(node.source.value));
+        if (!resolved) continue;
+        for (const spec of node.specifiers || []) {
+            if (spec.type === 'ImportSpecifier') {
+                importsByLocal.set(spec.local.name, { sourcePath: resolved, importedName: spec.imported.name });
+            } else if (spec.type === 'ImportDefaultSpecifier') {
+                importsByLocal.set(spec.local.name, { sourcePath: resolved, importedName: 'default' });
+            } else if (spec.type === 'ImportNamespaceSpecifier') {
+                importsByLocal.set(spec.local.name, { sourcePath: resolved, importedName: '*' });
+            }
+        }
+    }
+    return importsByLocal;
+}
+
+function fileReachesTarget(entryFile, targetFile, astCache) {
+    const visited = new Set();
+    const queue = [entryFile];
+    while (queue.length > 0) {
+        const file = queue.shift();
+        if (visited.has(file)) continue;
+        visited.add(file);
+        if (!fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
+
+        let ast = astCache.get(file);
+        if (!ast) {
+            ast = parseModule(file);
+            astCache.set(file, ast);
+        }
+        for (const spec of collectStaticImportSpecifiers(ast)) {
+            const resolved = resolveRelativeModule(file, spec);
+            if (!resolved) continue;
+            if (resolved === targetFile) return true;
+            if ((resolved.endsWith('.js') || resolved.endsWith('.mjs')) && !visited.has(resolved)) {
+                queue.push(resolved);
+            }
+        }
+    }
+    return false;
+}
+
+function classifyLocalDeclaration(ast, localName) {
+    for (const node of ast.body) {
+        if (node.type === 'FunctionDeclaration' && node.id?.name === localName) {
+            return 'function';
+        }
+        if (node.type === 'ClassDeclaration' && node.id?.name === localName) {
+            return 'class';
+        }
+        if (node.type === 'VariableDeclaration') {
+            for (const decl of node.declarations) {
+                const names = [];
+                collectPatternNames(decl.id, names);
+                if (names.includes(localName)) {
+                    return node.kind;
+                }
+            }
+        }
+        if (node.type === 'ExportNamedDeclaration' && node.declaration) {
+            const decl = node.declaration;
+            if (decl.type === 'FunctionDeclaration' && decl.id?.name === localName) {
+                return 'function';
+            }
+            if (decl.type === 'ClassDeclaration' && decl.id?.name === localName) {
+                return 'class';
+            }
+            if (decl.type === 'VariableDeclaration') {
+                for (const item of decl.declarations) {
+                    const names = [];
+                    collectPatternNames(item.id, names);
+                    if (names.includes(localName)) {
+                        return decl.kind;
+                    }
+                }
+            }
+        }
+    }
+    return null;
+}
+
+function resolveExportKind(filePath, importedName, astCache, visited = new Set()) {
+    const key = `${filePath}::${importedName}`;
+    if (visited.has(key)) return 'cycle';
+    visited.add(key);
+    if (importedName === '*') return 'namespace';
+    if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return 'missing';
+
+    let ast = astCache.get(filePath);
+    if (!ast) {
+        ast = parseModule(filePath);
+        astCache.set(filePath, ast);
+    }
+
+    const importsByLocal = collectModuleImports(filePath, ast);
+
+    for (const node of ast.body) {
+        if (node.type === 'ExportDefaultDeclaration' && importedName === 'default') {
+            if (node.declaration?.type === 'FunctionDeclaration') return 'function';
+            if (node.declaration?.type === 'ClassDeclaration') return 'class';
+            if (node.declaration?.type === 'Identifier') {
+                const localKind = classifyLocalDeclaration(ast, node.declaration.name);
+                if (localKind) return localKind;
+                const imp = importsByLocal.get(node.declaration.name);
+                if (imp) return resolveExportKind(imp.sourcePath, imp.importedName, astCache, visited);
+            }
+            return node.declaration?.type ?? 'unknown';
+        }
+        if (node.type !== 'ExportNamedDeclaration') continue;
+
+        if (node.declaration) {
+            const decl = node.declaration;
+            if (decl.type === 'FunctionDeclaration' && decl.id?.name === importedName) {
+                return 'function';
+            }
+            if (decl.type === 'ClassDeclaration' && decl.id?.name === importedName) {
+                return 'class';
+            }
+            if (decl.type === 'VariableDeclaration') {
+                for (const item of decl.declarations) {
+                    const names = [];
+                    collectPatternNames(item.id, names);
+                    if (names.includes(importedName)) {
+                        return decl.kind;
+                    }
+                }
+            }
+        }
+
+        for (const spec of node.specifiers || []) {
+            if (spec.exported.name !== importedName) continue;
+            if (node.source?.value) {
+                const reexportTarget = resolveRelativeModule(filePath, String(node.source.value));
+                if (reexportTarget) {
+                    return resolveExportKind(reexportTarget, spec.local.name, astCache, visited);
+                }
+                return 'unknown';
+            }
+            const localKind = classifyLocalDeclaration(ast, spec.local.name);
+            if (localKind) return localKind;
+            const imp = importsByLocal.get(spec.local.name);
+            if (imp) return resolveExportKind(imp.sourcePath, imp.importedName, astCache, visited);
+            return 'unknown';
+        }
+    }
+
+    for (const node of ast.body) {
+        if (node.type === 'ExportAllDeclaration' && node.source?.value) {
+            const reexportTarget = resolveRelativeModule(filePath, String(node.source.value));
+            if (!reexportTarget) continue;
+            const nestedKind = resolveExportKind(reexportTarget, importedName, astCache, visited);
+            if (nestedKind !== 'unknown') return nestedKind;
+        }
+    }
+
+    return 'unknown';
 }
 
 function collectModuleExports(filePath) {
@@ -367,5 +564,64 @@ describe('frontend architecture invariants', () => {
         const content = fs.readFileSync(SCRIPT_JS_PATH, 'utf8');
         const lineCount = (content.match(/\n/g) || []).length;
         expect(lineCount).toBeLessThan(15800);
+    });
+
+    test('D1 + D2a factory calls in public/script.js do not eagerly pass non-function cyclic imports', () => {
+        const astCache = new Map();
+        const scriptAst = parseModule(SCRIPT_JS_PATH);
+        astCache.set(SCRIPT_JS_PATH, scriptAst);
+        const importsByLocal = collectModuleImports(SCRIPT_JS_PATH, scriptAst);
+        const cyclicCache = new Map();
+        const violations = [];
+
+        walkAst(scriptAst, (node) => {
+            if (node.type !== 'CallExpression'
+                || node.callee?.type !== 'Identifier'
+                || !GUARDED_FACTORY_NAMES.has(node.callee.name)) {
+                return;
+            }
+            const firstArg = node.arguments?.[0];
+            if (!firstArg || firstArg.type !== 'ObjectExpression') {
+                return;
+            }
+            for (const prop of firstArg.properties) {
+                if (prop.type !== 'Property' || prop.kind !== 'init' || prop.value?.type !== 'Identifier') {
+                    continue;
+                }
+                const localName = prop.value.name;
+                const importInfo = importsByLocal.get(localName);
+                if (!importInfo) continue;
+
+                let isCyclic = cyclicCache.get(importInfo.sourcePath);
+                if (isCyclic === undefined) {
+                    isCyclic = fileReachesTarget(importInfo.sourcePath, SCRIPT_JS_PATH, astCache);
+                    cyclicCache.set(importInfo.sourcePath, isCyclic);
+                }
+                if (!isCyclic) continue;
+
+                const exportKind = resolveExportKind(importInfo.sourcePath, importInfo.importedName, astCache);
+                if (exportKind !== 'function') {
+                    const propName = prop.key?.name ?? prop.key?.value ?? localName;
+                    violations.push(
+                        `${node.callee.name}:${prop.loc.start.line} ${propName} -> ${localName} (${exportKind} from ${path.relative(REPO_ROOT, importInfo.sourcePath)})`,
+                    );
+                }
+            }
+        });
+
+        expect(violations).toEqual([]);
+    });
+
+    test('all 8 D2a factories construct without eagerly reading any host property', () => {
+        const tdzHost = new Proxy({}, {
+            get(_target, prop) {
+                throw new ReferenceError(`Cannot access '${String(prop)}' before initialization`);
+            },
+        });
+
+        for (const [name, factory] of D2A_FACTORIES) {
+            expect(() => factory(tdzHost)).not.toThrow();
+            expect(name).toBeTruthy();
+        }
     });
 });
