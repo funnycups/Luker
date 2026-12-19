@@ -16,7 +16,10 @@ import {
     clampRpmLimit,
     normalizeNetworkProxyUrl,
     parseProfileBoolean,
+    resolveLegacyProxyEntry,
 } from './profile-normalization.js';
+
+export { resolveLegacyProxyEntry };
 
 const NONE_PROFILE_NAME = '<None>';
 
@@ -444,24 +447,6 @@ export function isHttpUrl(raw) {
     } catch {
         return false;
     }
-}
-
-export function resolveLegacyProxyEntry(profile, proxyPresets = null) {
-    const proxyUrl = String(profile?.['proxy-url'] || '').trim();
-    const proxyPassword = String(profile?.['proxy-password'] || '');
-    const proxyName = String(profile?.proxy || '').trim();
-    const presetList = Array.isArray(proxyPresets) ? proxyPresets : null;
-    const proxyPreset = proxyName && presetList
-        ? presetList.find((item) => String(item?.name || '').trim() === proxyName) || null
-        : null;
-    if (proxyPreset) {
-        const presetUrl = String(proxyPreset.url || '').trim();
-        const presetPassword = String(proxyPreset.password || '');
-        if (proxyName !== 'None' || (!proxyUrl && !proxyPassword)) {
-            return { url: presetUrl, password: presetPassword, fromPreset: true };
-        }
-    }
-    return { url: proxyUrl, password: proxyPassword, fromPreset: false };
 }
 
 function resolveExistingChatHttpUrl(profile, legacyProxyUrl = '') {
@@ -1097,7 +1082,6 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 const proxyPresets = typeof getProxyPresets === 'function' ? getProxyPresets() : null;
                 const legacyProxy = resolveLegacyProxyEntry(target, proxyPresets);
                 const legacyProxyUrl = isHttpUrl(legacyProxy.url) ? legacyProxy.url : '';
-                const legacyProxyPassword = String(legacyProxy.password || '');
                 const existingHttpUrl = resolveExistingChatHttpUrl(target, legacyProxyUrl);
                 const hasExplicitApiUrl = Object.hasOwn(spec, 'apiUrl');
                 const apiUrl = hasExplicitApiUrl
@@ -1117,29 +1101,35 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                     }
                 }
 
+                const proxyName = String(target.proxy || '').trim();
+                const isUnmigratedLegacyProxy = !String(target['base-url'] || '').trim()
+                    && Boolean(
+                        (proxyName && proxyName !== 'None')
+                        || String(target['proxy-url'] || '').trim()
+                        || String(target['proxy-password'] || '').trim(),
+                    );
                 const apiKey = typeof spec.apiKey === 'string'
                     ? spec.apiKey.trim()
                     : String(spec.apiKey ?? '').trim();
+                const isSameSource = existingSource === requestedProvider.id;
+                const keepLegacyProxy = isUnmigratedLegacyProxy && isSameSource && !apiUrlChanged && !apiKey;
                 const isMain = cm.selectedProfile === target.id;
+
                 let nextSecretId = '';
-                if (apiKey && requestedProvider.secretKey) {
-                    const secretRes = await writeProfileSecret(writeSecret, requestedProvider.secretKey, apiKey, name, isMain);
-                    if (!secretRes.ok) {
-                        return { ok: false, error: secretRes.error };
+                if (!keepLegacyProxy) {
+                    if (apiKey && requestedProvider.secretKey) {
+                        const secretRes = await writeProfileSecret(writeSecret, requestedProvider.secretKey, apiKey, name, isMain);
+                        if (!secretRes.ok) {
+                            return { ok: false, error: secretRes.error };
+                        }
+                        nextSecretId = secretRes.secretId;
+                    } else if (
+                        existingProvider?.secretKey
+                        && existingProvider.secretKey === requestedProvider.secretKey
+                        && String(target['secret-id'] || '').trim()
+                    ) {
+                        nextSecretId = String(target['secret-id']).trim();
                     }
-                    nextSecretId = secretRes.secretId;
-                } else if (
-                    existingProvider?.secretKey
-                    && existingProvider.secretKey === requestedProvider.secretKey
-                    && String(target['secret-id'] || '').trim()
-                ) {
-                    nextSecretId = String(target['secret-id']).trim();
-                } else if (!apiUrlChanged && legacyProxyPassword && requestedProvider.secretKey) {
-                    const secretRes = await writeProfileSecret(writeSecret, requestedProvider.secretKey, legacyProxyPassword, name, isMain);
-                    if (!secretRes.ok) {
-                        return { ok: false, error: secretRes.error };
-                    }
-                    nextSecretId = secretRes.secretId;
                 }
 
                 for (const [k, v] of Object.entries(CC_PROFILE_DEFAULTS)) {
@@ -1158,32 +1148,33 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                     delete target.model;
                 }
 
-                const isSameSource = existingSource === requestedProvider.id;
-                const existingRawApiUrl = String(target['api-url'] || '').trim();
-                const preservedEndpointToken = isSameSource
-                    && existingRawApiUrl
-                    && !isHttpUrl(existingRawApiUrl)
-                    && chatSpec?.urlProfileField !== 'api-url'
-                    ? existingRawApiUrl
-                    : '';
+                if (!keepLegacyProxy) {
+                    const existingRawApiUrl = String(target['api-url'] || '').trim();
+                    const preservedEndpointToken = isSameSource
+                        && existingRawApiUrl
+                        && !isHttpUrl(existingRawApiUrl)
+                        && chatSpec?.urlProfileField !== 'api-url'
+                        ? existingRawApiUrl
+                        : '';
 
-                delete target['api-url'];
-                delete target['base-url'];
-                delete target.proxy;
-                delete target['proxy-url'];
-                delete target['proxy-password'];
+                    delete target['api-url'];
+                    delete target['base-url'];
+                    delete target.proxy;
+                    delete target['proxy-url'];
+                    delete target['proxy-password'];
 
-                if (preservedEndpointToken) {
-                    target['api-url'] = preservedEndpointToken;
-                }
-                if (apiUrl && chatSpec?.urlProfileField) {
-                    target[chatSpec.urlProfileField] = apiUrl;
-                }
+                    if (preservedEndpointToken) {
+                        target['api-url'] = preservedEndpointToken;
+                    }
+                    if (apiUrl && chatSpec?.urlProfileField) {
+                        target[chatSpec.urlProfileField] = apiUrl;
+                    }
 
-                if (nextSecretId) {
-                    target['secret-id'] = nextSecretId;
-                } else {
-                    delete target['secret-id'];
+                    if (nextSecretId) {
+                        target['secret-id'] = nextSecretId;
+                    } else {
+                        delete target['secret-id'];
+                    }
                 }
                 applyChatAdvancedOptions(target, advancedCheck.value, { isChatCompletion: true });
             } else {
@@ -1434,6 +1425,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         let savedSecretId = '';
         let savedProxyPassword = '';
         let matchedSavedProfile = null;
+        let matchedLegacyProxy = { url: '', password: '' };
         if (!apiKey && profileId) {
             let cmProfiles = [];
             try {
@@ -1455,6 +1447,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                     : String(candidate['api-url'] || '').trim();
                 if (candidateSource === source && candidateUrl === apiUrl) {
                     matchedSavedProfile = candidate;
+                    matchedLegacyProxy = legacyProxy;
                     savedSecretId = String(candidate['secret-id'] || '').trim();
                     savedProxyPassword = mode === 'chat'
                         ? String(legacyProxy.password || '').trim()
@@ -1465,8 +1458,15 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
 
         if (mode === 'chat') {
             const chatSpec = CHAT_QUICK_PROVIDER_SPECS.find((entry) => entry.id === source);
-            const useSavedSecretId = !apiKey && Boolean(savedSecretId);
+            const hasLegacyProxyForProbe = Boolean(matchedSavedProfile)
+                && chatSpec?.probeUrlField === 'base_url'
+                && !String(matchedSavedProfile['base-url'] || '').trim()
+                && Boolean(apiUrl)
+                && isHttpUrl(matchedLegacyProxy.url);
+            const useLegacyProxyProbe = !apiKey && hasLegacyProxyForProbe;
+            const useSavedSecretId = !apiKey && !useLegacyProxyProbe && Boolean(savedSecretId);
             const useSavedProxyPassword = !apiKey && !useSavedSecretId && Boolean(savedProxyPassword);
+            const isLegacyProxyProbe = useLegacyProxyProbe || (useSavedProxyPassword && chatSpec?.probeUrlField === 'base_url');
             const hasSavedCredential = useSavedSecretId || useSavedProxyPassword;
             const extraChatFields = {};
             if (matchedSavedProfile) {
@@ -1481,12 +1481,18 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 draft_probe: true,
                 ...(apiKey
                     ? { draft_api_key: apiKey }
-                    : (useSavedSecretId
-                        ? { secret_id: savedSecretId }
-                        : (useSavedProxyPassword
-                            ? { proxy_password: savedProxyPassword }
-                            : (draftNoAuth && !hasSavedCredential ? { draft_no_auth: true } : {})))),
-                ...(apiUrl && chatSpec?.probeUrlField ? { [chatSpec.probeUrlField]: apiUrl } : {}),
+                    : (isLegacyProxyProbe
+                        ? { proxy_password: savedProxyPassword }
+                        : (useSavedSecretId
+                            ? { secret_id: savedSecretId }
+                            : (useSavedProxyPassword
+                                ? { draft_api_key: savedProxyPassword }
+                                : (draftNoAuth && !hasSavedCredential ? { draft_no_auth: true } : {}))))),
+                ...(apiUrl
+                    ? (isLegacyProxyProbe
+                        ? { reverse_proxy: apiUrl }
+                        : (chatSpec?.probeUrlField ? { [chatSpec.probeUrlField]: apiUrl } : {}))
+                    : {}),
                 ...extraChatFields,
             };
 
@@ -1586,8 +1592,13 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
             }
         }
 
+        const isGoogleEmbed = mode === EMBED_MODE && (source === 'palm' || source === 'vertexai');
         const useSavedProxyPassword = !apiKey && Boolean(apiUrl && savedProxyPassword);
-        const useSavedSecretId = !apiKey && Boolean(!apiUrl && savedSecretId);
+        const useSavedSecretId = !apiKey && Boolean(
+            isGoogleEmbed
+                ? (!savedProxyPassword && savedSecretId)
+                : (!apiUrl && savedSecretId),
+        );
         const hasSavedVectorCredential = useSavedProxyPassword || useSavedSecretId;
         const siliconflowEndpoint = mode === 'embed' && source === 'siliconflow' && matchedSavedProfile?.['siliconflow-endpoint']
             ? String(matchedSavedProfile['siliconflow-endpoint']).trim()

@@ -289,6 +289,62 @@ describe('buildRequestBodyFromEmbedProfile — google sources', () => {
     test('non-google sources do not get the api field', () => {
         expect(buildRequestBodyFromEmbedProfile({ source: 'openai' })).not.toHaveProperty('api');
     });
+
+    test('palm with api-url and secret-id (no proxy-password) emits base_url without reverse_proxy', () => {
+        expect(buildRequestBodyFromEmbedProfile({
+            source: 'palm',
+            'api-url': 'https://proxy.example/v1beta',
+            'secret-id': 'sec-1',
+        })).toEqual({
+            source: 'palm',
+            api: 'makersuite',
+            base_url: 'https://proxy.example/v1beta',
+            secret_id: 'sec-1',
+        });
+    });
+
+    test('vertexai with api-url and secret-id (no proxy-password) emits base_url without reverse_proxy', () => {
+        const body = buildRequestBodyFromEmbedProfile({
+            source: 'vertexai',
+            'api-url': 'https://v.example/v1',
+            'secret-id': 'sec-v',
+        });
+        expect(body).toEqual({
+            source: 'vertexai',
+            api: 'vertexai',
+            base_url: 'https://v.example/v1',
+            secret_id: 'sec-v',
+        });
+        expect(body).not.toHaveProperty('reverse_proxy');
+    });
+
+    test('palm and vertexai with api-url and proxy-password emit reverse_proxy and proxy_password without base_url', () => {
+        const palmBody = buildRequestBodyFromEmbedProfile({
+            source: 'palm',
+            'api-url': 'https://proxy.example/v1beta',
+            'proxy-password': 'pw',
+        });
+        expect(palmBody).toEqual({
+            source: 'palm',
+            api: 'makersuite',
+            reverse_proxy: 'https://proxy.example/v1beta',
+            proxy_password: 'pw',
+        });
+        expect(palmBody).not.toHaveProperty('base_url');
+
+        const vertexBody = buildRequestBodyFromEmbedProfile({
+            source: 'vertexai',
+            'api-url': 'https://v.example/v1',
+            'proxy-password': 'pw-v',
+        });
+        expect(vertexBody).toEqual({
+            source: 'vertexai',
+            api: 'vertexai',
+            reverse_proxy: 'https://v.example/v1',
+            proxy_password: 'pw-v',
+        });
+        expect(vertexBody).not.toHaveProperty('base_url');
+    });
 });
 
 describe('buildRequestBodyFromEmbedProfile — full integration', () => {

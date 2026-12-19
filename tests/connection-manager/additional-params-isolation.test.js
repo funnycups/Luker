@@ -8,6 +8,7 @@ import {
 } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
 
 const settings = { connectionManager: { profiles: [] } };
+const proxies = [];
 jest.unstable_mockModule('../../public/script.js', () => ({ CONNECT_API_MAP: {} }));
 jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({ extension_settings: settings }));
 jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
@@ -16,7 +17,7 @@ jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
         MAKERSUITE: 'makersuite',
         OPENAI: 'openai',
     },
-    proxies: [],
+    proxies,
 }));
 
 const { resolveChatCompletionRequestProfile } = await import(
@@ -277,5 +278,28 @@ describe('resolveChatProfileKnobs and profile-resolver isolation against main-AP
         expect(apiSettingsOverride.custom_include_body).toBe('');
         expect(apiSettingsOverride.custom_exclude_body).toBe('');
         expect(apiSettingsOverride.custom_include_headers).toBe('');
+    });
+
+    test('preserves inline proxy-url and proxy-password when profile.proxy is the None sentinel', () => {
+        proxies.splice(0, proxies.length, { name: 'None', url: '', password: '' });
+        settings.connectionManager.profiles = [
+            {
+                name: 'Inline Proxy With None Sentinel',
+                mode: 'cc',
+                api: 'openai',
+                proxy: 'None',
+                'proxy-url': 'https://inline-proxy.example/v1',
+                'proxy-password': 'inline-proxy-secret',
+            },
+        ];
+
+        const { apiSettingsOverride } = resolveChatCompletionRequestProfile({
+            profileName: 'Inline Proxy With None Sentinel',
+            defaultSource: 'openai',
+        });
+
+        expect(apiSettingsOverride.reverse_proxy).toBe('https://inline-proxy.example/v1');
+        expect(apiSettingsOverride.proxy_password).toBe('inline-proxy-secret');
+        proxies.splice(0, proxies.length);
     });
 });

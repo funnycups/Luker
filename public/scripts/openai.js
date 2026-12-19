@@ -131,6 +131,7 @@ import {
     resetScrollHeight,
     stringFormat,
     textValueMatcher,
+    toggleDrawer,
     uuidv4,
 } from './utils.js';
 import { countTokensOpenAIAsync, countTokensOpenAIItemsAsync, getEncodingTokenizerType, getTokenizerModel, tokenizers } from './tokenizers.js';
@@ -6598,6 +6599,12 @@ function loadOpenAISettings(data, settings) {
     $('#openai_external_category').toggle(oai_settings.show_external_models);
     $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
     updateReverseProxyConflictWarning();
+    if (String(oai_settings.reverse_proxy || '').trim() !== '') {
+        const legacyProxyDrawer = document.getElementById('legacy_proxy_presets_drawer');
+        if (legacyProxyDrawer instanceof HTMLElement) {
+            toggleDrawer(legacyProxyDrawer, true);
+        }
+    }
 
     // Don't display Service Account JSON in textarea - it's stored in backend secrets
     $('#vertexai_service_account_json').val('');
@@ -7459,18 +7466,6 @@ async function getStatusOpenInner() {
         return resultCheckStatus();
     }
 
-    let data = {
-        reverse_proxy: oai_settings.reverse_proxy,
-        proxy_password: oai_settings.proxy_password,
-        base_url: oai_settings.base_url,
-        chat_completion_source: oai_settings.chat_completion_source,
-    };
-
-    const networkProxy = getNetworkProxy();
-    if (networkProxy) {
-        data.network_proxy = networkProxy;
-    }
-
     const validateProxySources = [
         chat_completion_sources.CLAUDE,
         chat_completion_sources.OPENAI,
@@ -7482,8 +7477,25 @@ async function getStatusOpenInner() {
         chat_completion_sources.ZAI,
         chat_completion_sources.MOONSHOT,
     ];
-    if (oai_settings.reverse_proxy && validateProxySources.includes(oai_settings.chat_completion_source)) {
+    const isProxySupportedSource = validateProxySources.includes(oai_settings.chat_completion_source);
+
+    let data = {
+        chat_completion_source: oai_settings.chat_completion_source,
+    };
+
+    if (oai_settings.base_url && isProxySupportedSource) {
+        data.base_url = oai_settings.base_url;
+    }
+
+    if (oai_settings.reverse_proxy && isProxySupportedSource) {
         await validateReverseProxy();
+        data.reverse_proxy = oai_settings.reverse_proxy;
+        data.proxy_password = oai_settings.proxy_password;
+    }
+
+    const networkProxy = getNetworkProxy();
+    if (networkProxy) {
+        data.network_proxy = networkProxy;
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.CUSTOM) {
@@ -9436,9 +9448,11 @@ async function onConnectButtonClick(e) {
         apiSourceConfig[chat_completion_sources.VERTEXAI] = { key: SECRET_KEYS.VERTEXAI, selector: '#api_key_vertexai', proxy: true };
     }
 
+    const hasCustomEndpoint = Boolean(String(oai_settings.reverse_proxy || '').trim() || String(oai_settings.base_url || '').trim());
+
     // Vertex AI Full version - use service account
     if (oai_settings.chat_completion_source === chat_completion_sources.VERTEXAI && oai_settings.vertexai_auth_mode === 'full') {
-        if (!secret_state[SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT]) {
+        if (!secret_state[SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT] && !hasCustomEndpoint) {
             toastr.error(t`Service Account JSON is required for Vertex AI full version. Please validate and save your Service Account JSON.`);
             return;
         }
@@ -9452,7 +9466,7 @@ async function onConnectButtonClick(e) {
             await writeSecret(config.key, apiKey);
         }
 
-        if (!secret_state[config.key] && (!config.proxy || !oai_settings.reverse_proxy) && !config.keyless) {
+        if (!secret_state[config.key] && (!config.proxy || !hasCustomEndpoint) && !config.keyless) {
             console.log(`No secret key saved for ${oai_settings.chat_completion_source}`);
             return;
         }

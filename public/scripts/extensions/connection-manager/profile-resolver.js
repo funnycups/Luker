@@ -1,7 +1,7 @@
 import { CONNECT_API_MAP } from '../../../script.js';
 import { extension_settings } from '../../extensions.js';
 import { chat_completion_sources, proxies } from '../../openai.js';
-import { resolveChatProfileKnobs } from './profile-normalization.js';
+import { resolveChatProfileKnobs, resolveLegacyProxyEntry } from './profile-normalization.js';
 
 let _chatModelSettingBySource;
 function getChatModelSettingBySource() {
@@ -196,17 +196,9 @@ function buildApiSettingsOverrideFromProfile(profile, fallbackSource = '') {
         overrides.secret_id = secretId;
     }
 
-    const proxyName = String(profile.proxy || '').trim();
-    const proxyPreset = proxyName && Array.isArray(proxies)
-        ? proxies.find(item => String(item?.name || '') === proxyName)
-        : null;
-    if (proxyPreset) {
-        overrides.reverse_proxy = String(proxyPreset.url || '');
-        overrides.proxy_password = String(proxyPreset.password || '');
-    } else {
-        overrides.reverse_proxy = String(profile['proxy-url'] || '');
-        overrides.proxy_password = String(profile['proxy-password'] || '');
-    }
+    const legacyProxy = resolveLegacyProxyEntry(profile, proxies);
+    overrides.reverse_proxy = legacyProxy.url;
+    overrides.proxy_password = legacyProxy.password;
 
     return Object.keys(overrides).length > 0 ? overrides : null;
 }

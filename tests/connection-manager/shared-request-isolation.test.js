@@ -5,10 +5,12 @@ const settings = {
     disabledExtensions: [],
     connectionManager: { profiles: [] },
 };
+const proxies = [];
 const processRequestMock = jest.fn(async () => ({ content: 'ok' }));
 
 jest.unstable_mockModule('../../public/script.js', () => ({
     CONNECT_API_MAP: {
+        openai: { selected: 'openai', source: 'openai' },
         makersuite: { selected: 'openai', source: 'makersuite' },
         custom: { selected: 'openai', source: 'custom' },
     },
@@ -32,7 +34,7 @@ jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
         proxy_password: 'main-secret-password',
         custom_include_body: 'reasoning_effort: high',
     },
-    proxies: [],
+    proxies,
     ZAI_ENDPOINT: 'https://api.z.ai/api/paas/v4',
     POLLINATIONS_ENDPOINT: 'https://gen.pollinations.ai/text',
 }));
@@ -61,9 +63,11 @@ describe('ConnectionManagerRequestService cc profile isolation', () => {
     beforeEach(() => {
         processRequestMock.mockClear();
         settings.connectionManager.profiles = [];
+        proxies.splice(0, proxies.length);
         globalThis.Luker = {
             getContext: () => ({
                 CONNECT_API_MAP: {
+                    openai: { selected: 'openai', source: 'openai' },
                     makersuite: { selected: 'openai', source: 'makersuite' },
                     custom: { selected: 'openai', source: 'custom' },
                 },
@@ -157,5 +161,32 @@ describe('ConnectionManagerRequestService cc profile isolation', () => {
             gemini_cache_keep_recent_turns: 4,
             custom_include_body: 'top_k: 40',
         });
+    });
+
+    test('sendRequest preserves inline proxy-url and proxy-password when profile.proxy is the None sentinel', async () => {
+        proxies.push({ name: 'None', url: '', password: '' });
+        settings.connectionManager.profiles = [
+            {
+                id: 'inline-none-proxy',
+                name: 'Inline None Proxy',
+                mode: 'cc',
+                api: 'openai',
+                model: 'gpt-4o',
+                proxy: 'None',
+                'proxy-url': 'https://inline-proxy.example/v1',
+                'proxy-password': 'inline-proxy-secret',
+            },
+        ];
+
+        await ConnectionManagerRequestService.sendRequest('inline-none-proxy', 'hello', 512, {
+            stream: false,
+            includePreset: false,
+            includeInstruct: false,
+        });
+
+        expect(processRequestMock).toHaveBeenCalledTimes(1);
+        const [payload] = processRequestMock.mock.calls[0];
+        expect(payload.reverse_proxy).toBe('https://inline-proxy.example/v1');
+        expect(payload.proxy_password).toBe('inline-proxy-secret');
     });
 });

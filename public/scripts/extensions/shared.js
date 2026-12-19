@@ -9,7 +9,7 @@ import { createThumbnail, isValidUrl } from '../utils.js';
 import { acquire as acquireRequestSlot } from './connection-manager/request-throttler.js';
 import { getProfileRequestTimeoutMs } from './connection-manager/request-timeout.js';
 import { getProfileNetworkProxy } from './connection-manager/network-proxy.js';
-import { resolveChatProfileKnobs } from './connection-manager/profile-normalization.js';
+import { resolveChatProfileKnobs, resolveLegacyProxyEntry } from './connection-manager/profile-normalization.js';
 
 /**
  * Generates a caption for an image using a multimodal model.
@@ -18,13 +18,21 @@ import { resolveChatProfileKnobs } from './connection-manager/profile-normalizat
  * @returns {Promise<string>} Generated caption
  */
 export async function getMultimodalCaption(base64Img, prompt) {
-    const useReverseProxy =
-        (['openai', 'anthropic', 'google', 'mistral', 'vertexai', 'xai', 'zai', 'moonshot'].includes(extension_settings.caption.multimodal_api))
-        && extension_settings.caption.allow_reverse_proxy
-        && oai_settings.reverse_proxy
-        && isValidUrl(oai_settings.reverse_proxy);
+    const isProxyCapableApi = ['openai', 'anthropic', 'google', 'mistral', 'vertexai', 'xai', 'zai', 'moonshot']
+        .includes(extension_settings.caption.multimodal_api);
+    const allowCustomEndpoint = isProxyCapableApi && extension_settings.caption.allow_reverse_proxy;
+    const hasReverseProxy = Boolean(String(oai_settings.reverse_proxy || '').trim());
+    const hasBaseUrl = Boolean(String(oai_settings.base_url || '').trim());
+    if (allowCustomEndpoint && hasReverseProxy && !isValidUrl(oai_settings.reverse_proxy)) {
+        throw new Error('Invalid reverse proxy URL configured.');
+    }
+    if (allowCustomEndpoint && !hasReverseProxy && hasBaseUrl && !isValidUrl(oai_settings.base_url)) {
+        throw new Error('Invalid Base URL configured.');
+    }
+    const useReverseProxy = allowCustomEndpoint && hasReverseProxy;
+    const useBaseUrl = allowCustomEndpoint && !hasReverseProxy && hasBaseUrl;
 
-    throwIfInvalidModel(useReverseProxy);
+    throwIfInvalidModel(useReverseProxy || useBaseUrl);
 
     // OpenRouter has a payload limit of ~2MB. Google is 4MB, but we love democracy.
     // Ooba requires all images to be JPEGs. Koboldcpp just asked nicely.
@@ -52,12 +60,14 @@ export async function getMultimodalCaption(base64Img, prompt) {
 
     const proxyUrl = useReverseProxy ? oai_settings.reverse_proxy : '';
     const proxyPassword = useReverseProxy ? oai_settings.proxy_password : '';
+    const baseUrl = useBaseUrl ? oai_settings.base_url : '';
 
     const requestBody = {
         image: base64Img,
         prompt: prompt,
         reverse_proxy: proxyUrl,
         proxy_password: proxyPassword,
+        ...(baseUrl ? { base_url: baseUrl } : {}),
         api: extension_settings.caption.multimodal_api || 'openai',
         model: extension_settings.caption.multimodal_model || 'gpt-4-turbo',
     };
@@ -452,7 +462,7 @@ export class ConnectionManagerRequestService {
                         throw new Error(`API type ${selectedApiMap.selected} does not support chat completions`);
                     }
 
-                    const proxyPreset = proxies.find((p) => p.name === profile.proxy);
+                    const legacyProxy = resolveLegacyProxyEntry(profile, proxies);
                     const knobs = resolveChatProfileKnobs(profile);
 
                     const messages = Array.isArray(prompt) ? prompt : [{ role: 'user', content: prompt }];
@@ -471,8 +481,8 @@ export class ConnectionManagerRequestService {
                         minimax_endpoint: profile['api-url'],
                         responses_url: profile['api-url'],
                         pollinations_endpoint: profile['api-url'],
-                        reverse_proxy: proxyPreset ? String(proxyPreset.url || '') : String(profile['proxy-url'] || ''),
-                        proxy_password: proxyPreset ? String(proxyPreset.password || '') : String(profile['proxy-password'] || ''),
+                        reverse_proxy: legacyProxy.url,
+                        proxy_password: legacyProxy.password,
                         network_proxy: getProfileNetworkProxy(profile) || undefined,
                         custom_prompt_post_processing: knobs.customPromptPostProcessing,
                         function_calling_plain_text: knobs.plainTextFunctionCalling,

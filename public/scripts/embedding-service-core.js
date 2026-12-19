@@ -30,9 +30,18 @@ export function buildRequestBodyFromEmbedProfile(profile) {
         : '';
     const secretId = String(profile['secret-id'] || '').trim();
 
-    // Triplet — aligned with chat-completion endpoints.
-    if (apiUrl) body.reverse_proxy = apiUrl;
-    if (apiUrl && proxyPassword) body.proxy_password = proxyPassword;
+    // Google sources split between modern base_url (no proxy password) and
+    // legacy reverse_proxy (proxy password present); other sources keep the
+    // existing reverse_proxy triplet unchanged.
+    const isGoogleSource = source === 'palm' || source === 'vertexai';
+    if (apiUrl) {
+        if (isGoogleSource && !proxyPassword) {
+            body.base_url = apiUrl;
+        } else {
+            body.reverse_proxy = apiUrl;
+            if (proxyPassword) body.proxy_password = proxyPassword;
+        }
+    }
     if (secretId) body.secret_id = secretId;
 
     // Local-backend fallback: the legacy `apiUrl` body field is still consulted by

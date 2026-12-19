@@ -3,7 +3,7 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { jest, describe, test, expect, beforeEach } from '@jest/globals';
-import { CC_COMMANDS } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
+import { CC_COMMANDS, normalizeConnectionProfile } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
 import { readFileSync } from 'node:fs';
 
 const settingsHtml = readFileSync(
@@ -574,5 +574,24 @@ describe('connection-manager extension API surface and rollback guards', () => {
         expect(popupOpts?.customButtons).toBeUndefined();
         expect(saveSettings).not.toHaveBeenCalled();
         expect(emittedEvents).toEqual([]);
+    });
+
+    test('normalizeConnectionProfile preserves legacy cc proxy fields while stripping foreign embed fields', () => {
+        const legacyProfile = {
+            mode: 'cc',
+            api: 'openai',
+            proxy: 'Legacy',
+            'proxy-url': 'https://p.example',
+            'proxy-password': 'pw',
+            'jina-late-chunking': 'true',
+        };
+
+        const mutated = normalizeConnectionProfile(legacyProfile);
+
+        expect(mutated).toBe(true);
+        expect(legacyProfile.proxy).toBe('Legacy');
+        expect(legacyProfile['proxy-url']).toBe('https://p.example');
+        expect(legacyProfile['proxy-password']).toBe('pw');
+        expect(legacyProfile).not.toHaveProperty('jina-late-chunking');
     });
 });

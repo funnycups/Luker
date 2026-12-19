@@ -369,6 +369,11 @@ export function resolveChatProfileKnobs(profile) {
     };
 }
 
+// Legacy cc proxy snapshot fields stay outside CC_COMMANDS (never executed as
+// slash commands) while remaining protected from foreign-mode stripping because
+// EMBED_COMMANDS/RERANK_COMMANDS also declare proxy-password.
+const CC_PRESERVED_FIELDS = new Set(['proxy-url', 'proxy-password']);
+
 /**
  * Normalize a persisted connection profile in place.
  * @param {any} profile
@@ -422,7 +427,9 @@ export function normalizeConnectionProfile(profile, context = {}) {
     for (const m of allModes) {
         if (m === nextMode) continue;
         for (const f of getCommandsForMode(m)) {
-            if (!activeCommands.has(f)) foreignFields.add(f);
+            if (activeCommands.has(f)) continue;
+            if (nextMode === 'cc' && CC_PRESERVED_FIELDS.has(f)) continue;
+            foreignFields.add(f);
         }
     }
 
@@ -454,4 +461,32 @@ export function resolveProfileCommandExecution(profile, command) {
         argument,
         forceEmpty: allowEmpty,
     };
+}
+
+/**
+ * Resolve a legacy reverse-proxy URL and password from a connection profile and
+ * the top-level `proxies` preset list. Ignores the empty `'None'` sentinel
+ * preset whenever inline `'proxy-url'` or `'proxy-password'` snapshot fields
+ * are present on the profile.
+ *
+ * @param {Record<string, any> | null | undefined} profile
+ * @param {any[] | null} [proxyPresets]
+ * @returns {{ url: string, password: string, fromPreset: boolean }}
+ */
+export function resolveLegacyProxyEntry(profile, proxyPresets = null) {
+    const proxyUrl = String(profile?.['proxy-url'] || '').trim();
+    const proxyPassword = String(profile?.['proxy-password'] || '');
+    const proxyName = String(profile?.proxy || '').trim();
+    const presetList = Array.isArray(proxyPresets) ? proxyPresets : null;
+    const proxyPreset = proxyName && presetList
+        ? presetList.find((item) => String(item?.name || '').trim() === proxyName) || null
+        : null;
+    if (proxyPreset) {
+        const presetUrl = String(proxyPreset.url || '').trim();
+        const presetPassword = String(proxyPreset.password || '');
+        if (proxyName !== 'None' || (!proxyUrl && !proxyPassword)) {
+            return { url: presetUrl, password: presetPassword, fromPreset: true };
+        }
+    }
+    return { url: proxyUrl, password: proxyPassword, fromPreset: false };
 }

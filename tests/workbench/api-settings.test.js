@@ -1319,6 +1319,23 @@ describe('workbench API settings page & quick-add', () => {
                     'proxy-password': 'sk-old-proxy-secret',
                     'secret-id': 'sec-existing',
                 },
+                {
+                    id: 'leg-new-key',
+                    name: 'Legacy New Key',
+                    mode: 'cc',
+                    api: 'openai',
+                    proxy: 'OldPreset',
+                    'proxy-url': 'https://old-proxy.example/v1',
+                    'proxy-password': 'sk-old-proxy-secret',
+                },
+                {
+                    id: 'cc-proxy-none',
+                    name: 'OpenAI None Sentinel',
+                    mode: 'cc',
+                    api: 'openai',
+                    proxy: 'None',
+                    'secret-id': 'sec-none-sentinel',
+                },
             ],
         };
         let secretCounter = 0;
@@ -1350,17 +1367,23 @@ describe('workbench API settings page & quick-add', () => {
         expect(switchedRes.ok).toBe(true);
         expect(switchedRes.profile['api-url']).toBeUndefined();
 
-        // 3. Unchanged URL on legacy proxy profile normalizes to base-url + secret-id and cleans proxy fields
-        const legKeepRes = await api.updateQuickProfile({ id: 'leg-unchanged', mode: 'chat', name: 'Legacy Migrated' });
+        // 3. Renaming or changing model on an unmigrated legacy proxy profile preserves proxy fields without calling writeSecret or setting base-url
+        const legKeepRes = await api.updateQuickProfile({
+            id: 'leg-unchanged',
+            mode: 'chat',
+            name: 'Legacy Renamed',
+            model: 'gpt-4.1-mini',
+        });
         expect(legKeepRes.ok).toBe(true);
-        expect(writeSecret).toHaveBeenCalledWith('api_key_openai', 'sk-old-proxy-secret', expect.any(String), { activate: false, allowEmpty: false });
-        expect(legKeepRes.profile['base-url']).toBe('https://old-proxy.example/v1');
-        expect(legKeepRes.profile['secret-id']).toMatch(/^api_key_openai-/);
-        expect(legKeepRes.profile).not.toHaveProperty('proxy');
-        expect(legKeepRes.profile).not.toHaveProperty('proxy-url');
-        expect(legKeepRes.profile).not.toHaveProperty('proxy-password');
+        expect(writeSecret).not.toHaveBeenCalled();
+        expect(legKeepRes.profile.proxy).toBe('OldPreset');
+        expect(legKeepRes.profile['proxy-url']).toBe('https://old-proxy.example/v1');
+        expect(legKeepRes.profile['proxy-password']).toBe('sk-old-proxy-secret');
+        expect(legKeepRes.profile.model).toBe('gpt-4.1-mini');
+        expect(legKeepRes.profile).not.toHaveProperty('base-url');
+        expect(legKeepRes.profile).not.toHaveProperty('secret-id');
 
-        // 4. Changing apiUrl on profile with stale proxy/proxy-url clears conflicting proxy fields
+        // 4. Changing apiUrl on profile with stale proxy/proxy-url converts to base-url and clears conflicting proxy fields
         const legOverrideRes = await api.updateQuickProfile({
             id: 'leg-override',
             mode: 'chat',
@@ -1374,6 +1397,55 @@ describe('workbench API settings page & quick-add', () => {
         expect(legOverrideRes.profile).not.toHaveProperty('proxy');
         expect(legOverrideRes.profile).not.toHaveProperty('proxy-url');
         expect(legOverrideRes.profile).not.toHaveProperty('proxy-password');
+
+        // 5. Supplying a new apiKey on a legacy proxy profile converts to base-url + secret-id and drops legacy proxy fields
+        const legNewKeyRes = await api.updateQuickProfile({
+            id: 'leg-new-key',
+            mode: 'chat',
+            name: 'Legacy New Key',
+            source: 'openai',
+            apiKey: 'sk-brand-new-key',
+        });
+        expect(legNewKeyRes.ok).toBe(true);
+        expect(writeSecret).toHaveBeenCalledWith('api_key_openai', 'sk-brand-new-key', 'Legacy New Key', { activate: false, allowEmpty: false });
+        expect(legNewKeyRes.profile['base-url']).toBe('https://old-proxy.example/v1');
+        expect(legNewKeyRes.profile['secret-id']).toMatch(/^api_key_openai-/);
+        expect(legNewKeyRes.profile).not.toHaveProperty('proxy');
+        expect(legNewKeyRes.profile).not.toHaveProperty('proxy-url');
+        expect(legNewKeyRes.profile).not.toHaveProperty('proxy-password');
+
+        // 6. Sentinel proxy: 'None' without proxy-url/proxy-password/base-url is not an unmigrated legacy proxy
+        const noneSentinelRes = await api.updateQuickProfile({
+            id: 'cc-proxy-none',
+            mode: 'chat',
+            name: 'OpenAI None Renamed',
+            model: 'gpt-4.1',
+        });
+        expect(noneSentinelRes.ok).toBe(true);
+        expect(noneSentinelRes.profile['secret-id']).toBe('sec-none-sentinel');
+        expect(noneSentinelRes.profile).not.toHaveProperty('proxy');
+        expect(noneSentinelRes.profile).not.toHaveProperty('proxy-url');
+        expect(noneSentinelRes.profile).not.toHaveProperty('proxy-password');
+        expect(noneSentinelRes.profile).not.toHaveProperty('base-url');
+
+        // 7. Switching source on an unmigrated legacy proxy profile without a new apiKey does not copy the old proxy-password into the new provider's secret slot
+        writeSecret.mockClear();
+        const crossSourceRes = await api.updateQuickProfile({
+            id: 'leg-unchanged',
+            mode: 'chat',
+            name: 'Switched To Claude',
+            source: 'claude',
+            apiUrl: 'https://old-proxy.example/v1',
+            apiKey: '',
+        });
+        expect(crossSourceRes.ok).toBe(true);
+        expect(writeSecret).not.toHaveBeenCalled();
+        expect(crossSourceRes.profile.api).toBe('claude');
+        expect(crossSourceRes.profile['base-url']).toBe('https://old-proxy.example/v1');
+        expect(crossSourceRes.profile).not.toHaveProperty('secret-id');
+        expect(crossSourceRes.profile).not.toHaveProperty('proxy');
+        expect(crossSourceRes.profile).not.toHaveProperty('proxy-url');
+        expect(crossSourceRes.profile).not.toHaveProperty('proxy-password');
     });
 
     test('Regression #6: edit-mode custom URL probe sends profileId/saved credentials when provider & URL match, blocks on change, and preserves fractional requestTimeout', async () => {
@@ -1452,8 +1524,12 @@ describe('workbench API settings page & quick-add', () => {
             profiles: [
                 { id: 'c-sec', mode: 'cc', name: 'Chat Secret', api: 'openai', 'base-url': 'https://relay.example.com/v1', 'secret-id': 'sec-chat-1' },
                 { id: 'c-px', mode: 'cc', name: 'Chat Legacy', api: 'openai', 'proxy-url': 'https://legacy.example.com/v1', 'proxy-password': 'pw-chat-legacy' },
+                { id: 'c-px-both', mode: 'cc', name: 'Chat Legacy Both', api: 'openai', proxy: 'OldPreset', 'proxy-url': 'https://legacy-both.example.com/v1', 'proxy-password': 'pw-legacy-both', 'secret-id': 'sec-existing' },
+                { id: 'c-px-empty-pw', mode: 'cc', name: 'Chat Legacy Empty Pw', api: 'openai', 'proxy-url': 'https://legacy-empty-pw.example.com/v1', 'secret-id': 'sec-existing' },
+                { id: 'c-custom-px', mode: 'cc', name: 'Custom Legacy', api: 'custom', 'api-url': 'https://custom-legacy.example.com/v1', 'proxy-password': 'pw-custom-legacy' },
                 { id: 'e-url', mode: 'embed', name: 'Embed Custom', source: 'openai', 'api-url': 'https://embed-relay.example.com/v1', 'proxy-password': 'pw-embed-url' },
                 { id: 'e-cloud', mode: 'embed', name: 'Embed Cloud', source: 'openai', 'secret-id': 'sec-embed-cloud' },
+                { id: 'e-palm', mode: 'embed', name: 'Embed Palm BaseUrl', source: 'palm', 'api-url': 'https://palm-relay.example.com/v1beta', 'secret-id': 'sec-palm-1' },
             ],
         };
         const cmApi = createConnectionManagerWorkbenchApi({
@@ -1471,7 +1547,62 @@ describe('workbench API settings page & quick-add', () => {
         fetchMock.mockClear();
         await cmApi.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://legacy.example.com/v1', profileId: 'c-px' });
         chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
-        expect(chatBody).toMatchObject({ draft_probe: true, proxy_password: 'pw-chat-legacy', base_url: 'https://legacy.example.com/v1' });
+        expect(chatBody).toMatchObject({ draft_probe: true, proxy_password: 'pw-chat-legacy', reverse_proxy: 'https://legacy.example.com/v1' });
+        expect(chatBody).not.toHaveProperty('base_url');
+        expect(chatBody).not.toHaveProperty('draft_no_auth');
+
+        // Legacy cc profile carrying BOTH secret-id and legacy proxy fields preserves reverse_proxy + proxy_password precedence
+        fetchMock.mockClear();
+        await cmApi.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://legacy-both.example.com/v1', profileId: 'c-px-both' });
+        chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(chatBody).toMatchObject({
+            draft_probe: true,
+            reverse_proxy: 'https://legacy-both.example.com/v1',
+            proxy_password: 'pw-legacy-both',
+        });
+        expect(chatBody).not.toHaveProperty('secret_id');
+        expect(chatBody).not.toHaveProperty('base_url');
+        expect(chatBody).not.toHaveProperty('draft_no_auth');
+
+        // Legacy cc profile with proxy-url + secret-id and empty proxy-password still probes as reverse_proxy without secret_id
+        fetchMock.mockClear();
+        await cmApi.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://legacy-empty-pw.example.com/v1', profileId: 'c-px-empty-pw' });
+        chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(chatBody).toMatchObject({
+            draft_probe: true,
+            reverse_proxy: 'https://legacy-empty-pw.example.com/v1',
+            proxy_password: '',
+        });
+        expect(chatBody).not.toHaveProperty('secret_id');
+        expect(chatBody).not.toHaveProperty('base_url');
+
+        // Editing a legacy cc profile with a new apiKey or changed apiUrl probes as base_url instead of reverse_proxy
+        fetchMock.mockClear();
+        await cmApi.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://legacy-both.example.com/v1', apiKey: 'sk-new', profileId: 'c-px-both' });
+        chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(chatBody).toMatchObject({ draft_probe: true, base_url: 'https://legacy-both.example.com/v1', draft_api_key: 'sk-new' });
+        expect(chatBody).not.toHaveProperty('reverse_proxy');
+        expect(chatBody).not.toHaveProperty('proxy_password');
+        expect(chatBody).not.toHaveProperty('secret_id');
+
+        fetchMock.mockClear();
+        await cmApi.listModelsForDraft({ mode: 'chat', source: 'openai', apiUrl: 'https://new-base.example.com/v1', profileId: 'c-px-both' });
+        chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(chatBody).toMatchObject({ draft_probe: true, base_url: 'https://new-base.example.com/v1' });
+        expect(chatBody).not.toHaveProperty('reverse_proxy');
+        expect(chatBody).not.toHaveProperty('proxy_password');
+        expect(chatBody).not.toHaveProperty('secret_id');
+
+        fetchMock.mockClear();
+        await cmApi.listModelsForDraft({ mode: 'chat', source: 'custom', apiUrl: 'https://custom-legacy.example.com/v1', profileId: 'c-custom-px' });
+        chatBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(chatBody).toMatchObject({
+            chat_completion_source: 'custom',
+            draft_probe: true,
+            custom_url: 'https://custom-legacy.example.com/v1',
+            draft_api_key: 'pw-custom-legacy',
+        });
+        expect(chatBody).not.toHaveProperty('proxy_password');
         expect(chatBody).not.toHaveProperty('draft_no_auth');
 
         // Mismatched URL never leaks saved credentials
@@ -1495,6 +1626,16 @@ describe('workbench API settings page & quick-add', () => {
             draft_probe: true,
             'secret-id': 'sec-embed-cloud',
         });
+        expect(listEmbeddingModels.mock.calls[0][0].profile).not.toHaveProperty('draft_no_auth');
+
+        listEmbeddingModels.mockClear();
+        await cmApi.listModelsForDraft({ mode: 'embed', source: 'palm', apiUrl: 'https://palm-relay.example.com/v1beta', profileId: 'e-palm' });
+        expect(listEmbeddingModels.mock.calls[0][0].profile).toMatchObject({
+            draft_probe: true,
+            'api-url': 'https://palm-relay.example.com/v1beta',
+            'secret-id': 'sec-palm-1',
+        });
+        expect(listEmbeddingModels.mock.calls[0][0].profile).not.toHaveProperty('proxy-password');
         expect(listEmbeddingModels.mock.calls[0][0].profile).not.toHaveProperty('draft_no_auth');
     });
 

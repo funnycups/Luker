@@ -88,7 +88,7 @@ function mountCaptionBehaviorSummary() {
                 currentVllmModel: String(textgenerationwebui_settings?.vllm_model ?? ''),
                 currentCustomModel: String(oai_settings?.custom_model ?? ''),
                 allowReverseProxy: Boolean(rootEl.querySelector('#caption_allow_reverse_proxy')?.checked),
-                reverseProxyConfigured: Boolean(oai_settings?.reverse_proxy),
+                reverseProxyConfigured: Boolean(oai_settings?.reverse_proxy || oai_settings?.base_url),
                 altEndpointEnabled: Boolean(rootEl.querySelector('#caption_altEndpoint_enabled')?.checked),
                 altEndpointUrl: String(rootEl.querySelector('#caption_altEndpoint_url')?.value ?? ''),
                 prompt: String(rootEl.querySelector('#caption_prompt')?.value ?? ''),
