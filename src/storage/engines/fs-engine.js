@@ -60,5 +60,15 @@ export class FsEngine {
         // Intentionally empty.
     }
 
+    /**
+     * The fs engine stores every byte on disk, so callers rely on the
+     * directory walker directly.
+     * @param {string} _handle
+     * @returns {Promise<null>}
+     */
+    async getUserStorageUsage(_handle) {
+        return null;
+    }
+
     async close() { /* nothing to do */ }
 }

@@ -6,7 +6,37 @@
  * @property {(handle: string) => Promise<void>} deleteUser
  * @property {(handle: string) => Promise<import('node:stream').Readable | null>} dumpUser
  * @property {(handle: string, stream: import('node:stream').Readable) => Promise<void>} restoreUser
+ * @property {(handle: string) => Promise<UserStorageUsage | null>} getUserStorageUsage
  * @property {() => Promise<void>} close
+ */
+
+/**
+ * @typedef {Object} StorageBucketUsage
+ * @property {number} count
+ * @property {number} sizeBytes
+ * @property {number | null} mtimeMs
+ */
+
+/**
+ * @typedef {Object} UserStorageUsage
+ * @property {number} totalBytes
+ * @property {{
+ *   totalBytes: number,
+ *   soloByCharDir: ReadonlyArray<{ charDir: string, chatCount: number, sizeBytes: number, mtimeMs: number | null }>,
+ *   groupChats: { chatCount: number, sizeBytes: number, mtimeMs: number | null },
+ * }} chats
+ * @property {StorageBucketUsage} worlds
+ * @property {{
+ *   apiPresets: StorageBucketUsage & { byDirKey: Record<string, StorageBucketUsage> },
+ *   instructTemplates: StorageBucketUsage & { byDirKey: Record<string, StorageBucketUsage> },
+ *   uiElements: StorageBucketUsage & { byBucket: Record<string, StorageBucketUsage> },
+ *   mainSettings: { exists: boolean, sizeBytes: number, mtimeMs: number | null },
+ * }} presets
+ * @property {{
+ *   groups: StorageBucketUsage,
+ *   globalStates: StorageBucketUsage,
+ *   stats: { exists: boolean, sizeBytes: number, mtimeMs: number | null },
+ * }} other
  */
 
 /**

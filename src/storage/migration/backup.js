@@ -1,7 +1,19 @@
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 
 import { ENGINE_META_ENTRY, ENGINE_DUMP_ENTRY } from '../engine-backup-entries.js';
+
+async function pathExists(targetPath) {
+    try {
+        await fsPromises.access(targetPath);
+        return true;
+    } catch (err) {
+        if (err?.code === 'ENOENT') return false;
+        throw err;
+    }
+}
 
 /**
  * Snapshot a user's directory tree into <backupRoot>/<timestamp>-<handle>/.
@@ -43,13 +55,13 @@ export async function snapshotUser({ handle, userRoot, backupRoot, engine = null
     if (!handle) throw new Error('snapshotUser: handle is required');
     if (!userRoot) throw new Error('snapshotUser: userRoot is required');
     if (!backupRoot) throw new Error('snapshotUser: backupRoot is required');
-    if (!fs.existsSync(userRoot)) {
+    if (!await pathExists(userRoot)) {
         throw new Error(`snapshotUser: source userRoot does not exist: ${userRoot}`);
     }
-    fs.mkdirSync(backupRoot, { recursive: true });
+    await fsPromises.mkdir(backupRoot, { recursive: true });
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const dest = path.join(backupRoot, `${timestamp}-${handle}`);
-    fs.cpSync(userRoot, dest, { recursive: true });
+    await fsPromises.cp(userRoot, dest, { recursive: true });
 
     // In non-fs modes also capture an engine dump so the
     // engine-side state (mysql/pg rows; sqlite .sqlite file) survives a
@@ -68,14 +80,8 @@ export async function snapshotUser({ handle, userRoot, backupRoot, engine = null
                 createdAt: new Date().toISOString(),
                 handle,
             };
-            fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
-            await new Promise((resolve, reject) => {
-                const write = fs.createWriteStream(dumpPath);
-                dumpStream.on('error', reject);
-                write.on('error', reject);
-                write.on('finish', resolve);
-                dumpStream.pipe(write);
-            });
+            await fsPromises.writeFile(metaPath, JSON.stringify(meta, null, 2));
+            await pipeline(dumpStream, fs.createWriteStream(dumpPath));
         }
     }
 
@@ -120,11 +126,11 @@ export async function restoreFromSnapshot({ handle, userRoot, backupPath, engine
     if (!handle) throw new Error('restoreFromSnapshot: handle is required');
     if (!userRoot) throw new Error('restoreFromSnapshot: userRoot is required');
     if (!backupPath) throw new Error('restoreFromSnapshot: backupPath is required');
-    if (!fs.existsSync(backupPath)) {
+    if (!await pathExists(backupPath)) {
         throw new Error(`restoreFromSnapshot: backupPath does not exist: ${backupPath}`);
     }
-    if (fs.existsSync(userRoot)) {
-        fs.rmSync(userRoot, { recursive: true, force: true });
+    if (await pathExists(userRoot)) {
+        await fsPromises.rm(userRoot, { recursive: true, force: true });
     }
     // Exclude the engine-side artifacts at copy time so userRoot doesn't end up
     // with top-level `_engine_dump.bin` / `_engine_meta.json` after rollback —
@@ -132,7 +138,7 @@ export async function restoreFromSnapshot({ handle, userRoot, backupPath, engine
     // not part of the user's payload. Without this filter the next snapshot
     // taken from the restored userRoot would re-snapshot the previous dump,
     // bloating backups and confusing forensic inspection.
-    fs.cpSync(backupPath, userRoot, {
+    await fsPromises.cp(backupPath, userRoot, {
         recursive: true,
         filter: (src) => {
             const base = path.basename(src);
@@ -148,8 +154,8 @@ export async function restoreFromSnapshot({ handle, userRoot, backupPath, engine
     if (engine && engine.kind !== 'fs') {
         const dumpPath = path.join(backupPath, ENGINE_DUMP_ENTRY);
         const metaPath = path.join(backupPath, ENGINE_META_ENTRY);
-        if (fs.existsSync(dumpPath) && fs.existsSync(metaPath)) {
-            const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+        if (await pathExists(dumpPath) && await pathExists(metaPath)) {
+            const meta = JSON.parse(await fsPromises.readFile(metaPath, 'utf8'));
             if (meta.engineKind !== engine.kind) {
                 throw new Error(
                     'restoreFromSnapshot: engineKind mismatch '

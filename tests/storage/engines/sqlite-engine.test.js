@@ -194,4 +194,38 @@ describe('SqliteEngine scaffolding', () => {
         const recovered = await engine.withTransaction(handle, async (tx) => tx.getResource({ kind: 'settings', handle }));
         expect(recovered).toEqual({ marker: 'before-wedge' });
     });
+
+    test('getUserStorageUsage evicts and closes a wedged handle when ROLLBACK fails with inTransaction true', async () => {
+        const { TransactionOutcomeUnknownError } = await import('../../../src/storage/transaction-outcome.js');
+        await engine.withTransaction(handle, async (tx) => {
+            await tx.putResource({ kind: 'settings', handle }, { doc: { marker: 'usage-before-wedge' } });
+        });
+
+        const wedgedDb = engine._dbs.get(handle);
+        const origPrepare = wedgedDb.prepare.bind(wedgedDb);
+        const origExec = wedgedDb.exec.bind(wedgedDb);
+        let failedOnce = false;
+        wedgedDb.prepare = (...args) => {
+            if (!failedOnce && wedgedDb.inTransaction) {
+                failedOnce = true;
+                throw new Error('synthetic usage query failure');
+            }
+            return origPrepare(...args);
+        };
+        wedgedDb.exec = (sql) => {
+            if (sql === 'ROLLBACK') {
+                throw new Error('synthetic rollback failure');
+            }
+            return origExec(sql);
+        };
+
+        await expect(engine.getUserStorageUsage(handle))
+            .rejects.toBeInstanceOf(TransactionOutcomeUnknownError);
+
+        expect(engine._dbs.has(handle)).toBe(false);
+        expect(wedgedDb.open).toBe(false);
+
+        const usage = await engine.getUserStorageUsage(handle);
+        expect(usage.totalBytes).toBeGreaterThan(0);
+    });
 });

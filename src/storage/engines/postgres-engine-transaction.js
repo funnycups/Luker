@@ -724,7 +724,7 @@ export function registerGroupHandler(tx) {
             [filter.handle],
         );
         const chatQ = await client.query(
-            `SELECT group_id, updated_at, LENGTH(doc::text) AS doc_len
+            `SELECT group_id, updated_at, octet_length(doc::text) AS doc_len
              FROM chats WHERE handle=$1 AND is_group=1`,
             [filter.handle],
         );

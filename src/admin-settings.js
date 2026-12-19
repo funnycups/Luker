@@ -6,6 +6,15 @@ import path from 'node:path';
 
 import storage from 'node-persist';
 
+import { getStorageEngine, isStorageInitialized } from './storage/index.js';
+
+export const SQLITE_ROOT_DB_FILES = Object.freeze(new Set([
+    'luker-storage.sqlite',
+    'luker-storage.sqlite-wal',
+    'luker-storage.sqlite-shm',
+    'luker-storage.sqlite-journal',
+]));
+
 const ADMIN_SETTINGS_KEY = 'luker:admin-settings:v1';
 
 const DEFAULT_ADMIN_SETTINGS = Object.freeze({
@@ -196,14 +205,16 @@ export function getEffectiveUserQuotaBytes(user, adminSettings) {
 /**
  * Calculates total size of a directory recursively.
  * @param {string} directory Directory path
+ * @param {{ excludeSqliteDbFiles?: boolean }} [options]
  * @returns {Promise<number>} Total size in bytes
  */
-export async function getDirectorySizeBytes(directory) {
+export async function getDirectorySizeBytes(directory, { excludeSqliteDbFiles = false } = {}) {
     let totalSize = 0;
     const stack = [directory];
 
     while (stack.length > 0) {
         const current = stack.pop();
+        const isRoot = current === directory;
         /** @type {import('node:fs').Dirent[]} */
         let entries = [];
 
@@ -214,6 +225,9 @@ export async function getDirectorySizeBytes(directory) {
         }
 
         for (const entry of entries) {
+            if (excludeSqliteDbFiles && isRoot && SQLITE_ROOT_DB_FILES.has(entry.name)) {
+                continue;
+            }
             const fullPath = path.join(current, entry.name);
 
             if (entry.isDirectory()) {
@@ -235,5 +249,29 @@ export async function getDirectorySizeBytes(directory) {
     }
 
     return totalSize;
+}
+
+/**
+ * Computes total storage bytes for a user across disk files and any active
+ * non-FS storage engine without double-counting SQLite database files.
+ * @param {string} handle User handle
+ * @param {string} directory User root directory path
+ * @returns {Promise<number>} Total size in bytes
+ */
+export async function getUserTotalStorageBytes(handle, directory) {
+    if (isStorageInitialized()) {
+        const engine = getStorageEngine();
+        if (engine.kind !== 'fs') {
+            const [diskBytes, dbUsage] = await Promise.all([
+                getDirectorySizeBytes(directory, { excludeSqliteDbFiles: engine.kind === 'sqlite' }),
+                engine.getUserStorageUsage(handle),
+            ]);
+            if (!dbUsage || !Number.isFinite(dbUsage.totalBytes)) {
+                throw new Error(`getUserTotalStorageBytes: invalid storage usage returned by ${engine.kind} engine for handle "${handle}"`);
+            }
+            return diskBytes + dbUsage.totalBytes;
+        }
+    }
+    return getDirectorySizeBytes(directory);
 }
 

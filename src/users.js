@@ -19,7 +19,7 @@ import { getConfigValue, color, delay, generateTimestamp, invalidateFirefoxCache
 import { readSecret, writeSecret, SECRETS_FILE } from './secrets/manager.js';
 import { getContentOfType } from './content-seeding/index.js';
 import { serverDirectory } from './server-directory.js';
-import { getAdminSettings, getEffectiveUserQuotaBytes, getDirectorySizeBytes } from './admin-settings.js';
+import { getAdminSettings, getEffectiveUserQuotaBytes, getUserTotalStorageBytes } from './admin-settings.js';
 import { filterValidIpPatterns, getIpFromRequest } from './express-common.js';
 import { extensionsEnabledFeatureGuard } from './endpoints/extensions.js';
 import { getStorageEngine } from './storage/index.js';
@@ -1251,7 +1251,7 @@ export async function enforceUserQuotaMiddleware(request, response, next) {
         const handle = request.user.profile.handle;
         let usageBytes = STORAGE_USAGE_CACHE.get(handle);
         if (!Number.isFinite(usageBytes)) {
-            usageBytes = await getDirectorySizeBytes(request.user.directories.root);
+            usageBytes = await getUserTotalStorageBytes(handle, request.user.directories.root);
             STORAGE_USAGE_CACHE.set(handle, usageBytes);
         }
 

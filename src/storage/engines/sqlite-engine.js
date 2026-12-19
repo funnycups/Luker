@@ -27,6 +27,7 @@ const SQLITE_PAYLOAD_ERROR_PREFIXES = Object.freeze([
 
 import { USER_TABLES as SQLITE_USER_TABLES, isTableSelected, namedDocBucketCondition } from './user-tables.js';
 import { isFullEngineCategories, normalizeEngineCategories } from '../migration/selection-mapping.js';
+import { buildUserStorageUsage } from './storage-usage.js';
 export { SQLITE_USER_TABLES };
 
 function isSqlitePayloadError(err) {
@@ -602,6 +603,130 @@ export class SqliteEngine {
             }
         } finally {
             srcDb.close();
+        }
+    }
+
+    /**
+     * Computes UTF-8 byte lengths and counts across all 9 user-data tables
+     * inside a deferred read transaction serialized on the handle tail.
+     * Avoids materializing a new SQLite file for users with no DB yet.
+     * @param {string} handle
+     * @returns {Promise<import('./types.js').UserStorageUsage>}
+     */
+    async getUserStorageUsage(handle) {
+        const prev = this._txTail.get(handle) || Promise.resolve();
+        const run = prev.then(() => {
+            if (!this._dbs.has(handle)) {
+                const dbPath = path.join(this._directoriesByHandle(handle).root, 'luker-storage.sqlite');
+                if (!fs.existsSync(dbPath)) {
+                    return buildUserStorageUsage();
+                }
+            }
+            const db = this._dbFor(handle);
+            db.exec('BEGIN');
+            try {
+                const chatRows = db.prepare(
+                    `SELECT char_dir, is_group, COUNT(*) AS chat_count,
+                            COALESCE(SUM(octet_length(doc)), 0) AS doc_bytes,
+                            MAX(updated_at) AS max_updated_at
+                     FROM chats WHERE handle = ?
+                     GROUP BY char_dir, is_group`,
+                ).all(handle);
+                const chatStateRows = db.prepare(
+                    `SELECT char_dir, is_group,
+                            COALESCE(SUM(octet_length(doc)), 0) AS state_bytes
+                     FROM chat_states WHERE handle = ?
+                     GROUP BY char_dir, is_group`,
+                ).all(handle);
+                const worldRow = db.prepare(
+                    `SELECT COUNT(*) AS cnt,
+                            COALESCE(SUM(octet_length(doc)), 0) AS doc_bytes,
+                            MAX(updated_at) AS max_updated_at
+                     FROM worlds WHERE handle = ?`,
+                ).get(handle);
+                const presetRows = db.prepare(
+                    `SELECT dir_key, COUNT(*) AS cnt,
+                            COALESCE(SUM(octet_length(doc)), 0) AS doc_bytes,
+                            MAX(updated_at) AS max_updated_at
+                     FROM presets WHERE handle = ?
+                     GROUP BY dir_key`,
+                ).all(handle);
+                const presetStateRows = db.prepare(
+                    `SELECT dir_key,
+                            COALESCE(SUM(octet_length(doc)), 0) AS state_bytes
+                     FROM preset_states WHERE handle = ?
+                     GROUP BY dir_key`,
+                ).all(handle);
+                const namedDocRows = db.prepare(
+                    `SELECT bucket, COUNT(*) AS cnt,
+                            COALESCE(SUM(octet_length(doc)), 0) AS doc_bytes,
+                            MAX(updated_at) AS max_updated_at
+                     FROM named_docs WHERE handle = ?
+                     GROUP BY bucket`,
+                ).all(handle);
+                const groupRow = db.prepare(
+                    `SELECT COUNT(*) AS cnt,
+                            COALESCE(SUM(octet_length(doc)), 0) AS doc_bytes,
+                            MAX(updated_at) AS max_updated_at
+                     FROM groups_table WHERE handle = ?`,
+                ).get(handle);
+                const settingsRow = db.prepare(
+                    'SELECT octet_length(doc) AS doc_bytes, updated_at FROM settings WHERE handle = ?',
+                ).get(handle) ?? null;
+                const statsRow = db.prepare(
+                    'SELECT octet_length(doc) AS doc_bytes, updated_at FROM stats WHERE handle = ?',
+                ).get(handle) ?? null;
+                db.exec('COMMIT');
+                return buildUserStorageUsage({
+                    chatRows,
+                    chatStateRows,
+                    worldRow,
+                    presetRows,
+                    presetStateRows,
+                    namedDocRows,
+                    groupRow,
+                    settingsRow,
+                    statsRow,
+                });
+            } catch (err) {
+                if (db.inTransaction !== false) {
+                    try {
+                        db.exec('ROLLBACK');
+                    } catch (rollbackErr) {
+                        this._evictWedgedDb(handle, db, 'after ROLLBACK failure');
+                        throw new TransactionOutcomeUnknownError('ROLLBACK', err, rollbackErr);
+                    }
+                    if (db.inTransaction === true) {
+                        this._evictWedgedDb(handle, db, 'still in transaction after ROLLBACK');
+                        throw new TransactionOutcomeUnknownError(
+                            'ROLLBACK',
+                            err,
+                            new Error(`SQLite database for handle "${handle}" remained in transaction after ROLLBACK`),
+                        );
+                    }
+                }
+                throw err;
+            }
+        });
+        const tail = run.catch(() => {});
+        this._txTail.set(handle, tail);
+        tail.finally(() => {
+            if (this._txTail.get(handle) === tail) {
+                this._txTail.delete(handle);
+            }
+        });
+        return run;
+    }
+
+    _evictWedgedDb(handle, db, reason) {
+        if (this._dbs.get(handle) === db) {
+            this._dbs.delete(handle);
+        }
+        this._invalidateSettingsCache(handle);
+        try {
+            if (db.open !== false) db.close();
+        } catch (closeErr) {
+            console.error(`Failed to close SQLite database for handle "${handle}" (${reason}):`, closeErr);
         }
     }
 

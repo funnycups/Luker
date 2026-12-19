@@ -54,6 +54,7 @@ const DUMP_DIALECT = PG_DUMP_DIALECT;
 
 import { deleteUserRows, isTableSelected, namedDocBucketCondition } from './user-tables.js';
 import { normalizeEngineCategories } from '../migration/selection-mapping.js';
+import { buildUserStorageUsage } from './storage-usage.js';
 
 // pg parses JSONB into JS objects by default; mysql2 parses JSON the same way.
 // Normalize to JSON.stringify so `restoreUser` re-inserts a value the driver
@@ -151,7 +152,7 @@ export class PgEngine {
         }
     }
 
-    async _runClientTransaction(client, handle, errorOp, fn) {
+    async _runClientTransaction(client, handle, errorOp, fn, { readOnly = false } = {}) {
         let began = false;
         let failure;
         let connectionError;
@@ -162,7 +163,7 @@ export class PgEngine {
         };
         client.on('error', onConnectionError);
         try {
-            await client.query('BEGIN');
+            await client.query(readOnly ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN');
             began = true;
             return await completeTransaction(() => fn(client), () => client.query('COMMIT'), () => client.query('ROLLBACK'));
         } catch (error) {
@@ -195,6 +196,97 @@ export class PgEngine {
      * table is schema-version data, NOT user data, and is left untouched.
      * @param {string} handle
      */
+    /**
+     * Computes UTF-8 byte lengths and counts across all 9 user-data tables
+     * inside a single read-only transaction.
+     * @param {string} handle
+     * @returns {Promise<import('./types.js').UserStorageUsage>}
+     */
+    async getUserStorageUsage(handle) {
+        await this._ensureSchema();
+        try {
+            return await withRetry(async () => {
+                const client = await this._pool.connect();
+                return this._runClientTransaction(client, handle, 'usage-connection', async () => {
+                    const { rows: chatRows } = await client.query(
+                        `SELECT char_dir, is_group, COUNT(*) AS chat_count,
+                                COALESCE(SUM(octet_length(doc::text)), 0) AS doc_bytes,
+                                MAX(updated_at) AS max_updated_at
+                         FROM chats WHERE handle = $1
+                         GROUP BY char_dir, is_group`,
+                        [handle],
+                    );
+                    const { rows: chatStateRows } = await client.query(
+                        `SELECT char_dir, is_group,
+                                COALESCE(SUM(octet_length(doc::text)), 0) AS state_bytes
+                         FROM chat_states WHERE handle = $1
+                         GROUP BY char_dir, is_group`,
+                        [handle],
+                    );
+                    const { rows: [worldRow] } = await client.query(
+                        `SELECT COUNT(*) AS cnt,
+                                COALESCE(SUM(octet_length(doc::text)), 0) AS doc_bytes,
+                                MAX(updated_at) AS max_updated_at
+                         FROM worlds WHERE handle = $1`,
+                        [handle],
+                    );
+                    const { rows: presetRows } = await client.query(
+                        `SELECT dir_key, COUNT(*) AS cnt,
+                                COALESCE(SUM(octet_length(doc::text)), 0) AS doc_bytes,
+                                MAX(updated_at) AS max_updated_at
+                         FROM presets WHERE handle = $1
+                         GROUP BY dir_key`,
+                        [handle],
+                    );
+                    const { rows: presetStateRows } = await client.query(
+                        `SELECT dir_key,
+                                COALESCE(SUM(octet_length(doc::text)), 0) AS state_bytes
+                         FROM preset_states WHERE handle = $1
+                         GROUP BY dir_key`,
+                        [handle],
+                    );
+                    const { rows: namedDocRows } = await client.query(
+                        `SELECT bucket, COUNT(*) AS cnt,
+                                COALESCE(SUM(octet_length(doc::text)), 0) AS doc_bytes,
+                                MAX(updated_at) AS max_updated_at
+                         FROM named_docs WHERE handle = $1
+                         GROUP BY bucket`,
+                        [handle],
+                    );
+                    const { rows: [groupRow] } = await client.query(
+                        `SELECT COUNT(*) AS cnt,
+                                COALESCE(SUM(octet_length(doc::text)), 0) AS doc_bytes,
+                                MAX(updated_at) AS max_updated_at
+                         FROM groups_table WHERE handle = $1`,
+                        [handle],
+                    );
+                    const { rows: [settingsRow] } = await client.query(
+                        'SELECT octet_length(doc::text) AS doc_bytes, updated_at FROM settings WHERE handle = $1',
+                        [handle],
+                    );
+                    const { rows: [statsRow] } = await client.query(
+                        'SELECT octet_length(doc::text) AS doc_bytes, updated_at FROM stats WHERE handle = $1',
+                        [handle],
+                    );
+                    return buildUserStorageUsage({
+                        chatRows,
+                        chatStateRows,
+                        worldRow: worldRow ?? null,
+                        presetRows,
+                        presetStateRows,
+                        namedDocRows,
+                        groupRow: groupRow ?? null,
+                        settingsRow: settingsRow ?? null,
+                        statsRow: statsRow ?? null,
+                    });
+                }, { readOnly: true });
+            }, { retries: this._retries.transient });
+        } catch (err) {
+            logEngineError(this.kind, 'storage-usage', handle, err);
+            throw err;
+        }
+    }
+
     async deleteUser(handle) {
         await this._ensureSchema();
         try {

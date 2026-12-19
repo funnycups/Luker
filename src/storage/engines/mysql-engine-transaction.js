@@ -730,7 +730,7 @@ export function registerGroupHandler(tx) {
             [filter.handle],
         );
         const [chatRows] = await conn.execute(
-            `SELECT group_id, updated_at, LENGTH(CAST(doc AS CHAR)) AS doc_len
+            `SELECT group_id, updated_at, OCTET_LENGTH(CAST(doc AS CHAR)) AS doc_len
              FROM chats WHERE handle=? AND is_group=1`,
             [filter.handle],
         );

@@ -11,11 +11,11 @@ import {
     getAdminSettings,
     saveAdminSettings,
     getEffectiveUserQuotaBytes,
-    getDirectorySizeBytes,
+    getUserTotalStorageBytes,
 } from '../admin-settings.js';
 import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
 import { flushSettingsBackups } from './settings.js';
-import { evictStatsForHandle } from '../stats/service.js';
+import { evictStatsForHandle, flushAllStats, replaceAllStatsFromStorage } from '../stats/service.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
 import { withWriterLock } from '../sync/in-progress-gate.js';
@@ -466,7 +466,7 @@ router.post('/overview', requireAdminMiddleware, async (_request, response) => {
 
         const usersWithStats = await Promise.all(users.map(async user => {
             const directories = getUserDirectories(user.handle);
-            const storageBytes = await getDirectorySizeBytes(directories.root);
+            const storageBytes = await getUserTotalStorageBytes(user.handle, directories.root);
             const effectiveQuotaBytes = getEffectiveUserQuotaBytes(user, adminSettings);
 
             return {
@@ -1380,6 +1380,25 @@ router.post('/storage/status', requireAdminMiddleware, async (_request, response
     });
 });
 
+async function withSortedWriterLocks(handles, fn) {
+    const sortedHandles = [...new Set(handles)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const seenRoots = new Set();
+    const roots = [];
+    for (const handle of sortedHandles) {
+        const root = path.resolve(getUserDirectories(handle).root);
+        if (seenRoots.has(root)) continue;
+        seenRoots.add(root);
+        roots.push(root);
+    }
+    const acquireNext = async (index) => {
+        if (index >= roots.length) {
+            return fn(sortedHandles);
+        }
+        return withWriterLock(roots[index], () => acquireNext(index + 1));
+    };
+    return acquireNext(0);
+}
+
 router.post('/storage/migrate', requireAdminMiddleware, async (request, response) => {
     const targetMode = request.body?.targetMode;
     const SUPPORTED_MODES = ['fs', 'sqlite', 'mysql', 'postgres'];
@@ -1541,101 +1560,135 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
         const startedAt = Date.now();
         const toRun = pendingHandles(_migrationState);
 
-        setReadOnly(true);
-        readOnlyAcquired = true;
-        for (const handle of toRun) {
-            markStart(_migrationState, handle, new Date().toISOString());
+        return await withSortedWriterLocks(handles, async (sortedHandles) => {
             try {
-                const onProgress = (event) => {
-                    // Each runner-emitted progress update carries (stage, counts)
-                    // so /storage/status surfaces per-user progress while the
-                    // migration is mid-flight.
-                    markStage(_migrationState, handle, {
-                        stage: event?.stage ?? null,
-                        counts: event?.counts ?? null,
-                    }, new Date().toISOString());
-                };
-                const stats = await runner.migrateUser(handle, { onProgress });
-                markDone(_migrationState, handle, new Date().toISOString(), {
-                    settings: stats.settings,
-                    presets: stats.presets,
-                    preset_states: stats.preset_states,
-                    worlds: stats.worlds,
-                    chats: stats.chats,
-                    chat_states: stats.chat_states,
-                    named_docs: stats.named_docs,
-                    groups: stats.groups,
-                    stats: stats.stats,
+                // Drain pending settings autosaves and unsaved stats under the
+                // writer locks BEFORE entering read-only mode so every pending
+                // mutation is persisted into sourceEngine and copied to target.
+                const preFlushOutcomes = await Promise.allSettled(
+                    sortedHandles.map(handle => flushSettingsBackups(getUserDirectories(handle).root)),
+                );
+                for (let i = 0; i < preFlushOutcomes.length; i += 1) {
+                    if (preFlushOutcomes[i].status === 'rejected') {
+                        console.error(`Settings autosave flush failed for ${sortedHandles[i]} before storage migration:`, preFlushOutcomes[i].reason);
+                    }
+                }
+                await flushAllStats();
+
+                setReadOnly(true);
+                readOnlyAcquired = true;
+                for (const handle of toRun) {
+                    markStart(_migrationState, handle, new Date().toISOString());
+                    try {
+                        const onProgress = (event) => {
+                            // Each runner-emitted progress update carries (stage, counts)
+                            // so /storage/status surfaces per-user progress while the
+                            // migration is mid-flight.
+                            markStage(_migrationState, handle, {
+                                stage: event?.stage ?? null,
+                                counts: event?.counts ?? null,
+                            }, new Date().toISOString());
+                        };
+                        const stats = await runner.migrateUser(handle, { onProgress });
+                        markDone(_migrationState, handle, new Date().toISOString(), {
+                            settings: stats.settings,
+                            presets: stats.presets,
+                            preset_states: stats.preset_states,
+                            worlds: stats.worlds,
+                            chats: stats.chats,
+                            chat_states: stats.chat_states,
+                            named_docs: stats.named_docs,
+                            groups: stats.groups,
+                            stats: stats.stats,
+                        });
+                    } catch (err) {
+                        markFailed(_migrationState, handle, err?.message || String(err), new Date().toISOString());
+                        console.error(`Storage migration error for ${handle}:`, err);
+                    }
+                }
+
+                if (!isAllDone(_migrationState)) {
+                    await closeDestEngine();
+                    return response.status(500).send({
+                        ok: false,
+                        perUser: _migrationState.perUser,
+                        durationMs: Date.now() - startedAt,
+                        currentMode: sourceMode,
+                        message: 'one or more users failed to migrate; source engine retained, run POST /storage/migrate again to resume',
+                    });
+                }
+
+                await closeDestEngine();
+
+                const oldEngine = sourceEngine;
+                await initStorage({
+                    mode: targetMode,
+                    directoriesByHandle: getUserDirectories,
+                    mysql: mysqlConfig,
+                    postgres: postgresConfig,
                 });
-            } catch (err) {
-                markFailed(_migrationState, handle, err?.message || String(err), new Date().toISOString());
-                console.error(`Storage migration error for ${handle}:`, err);
+                if (oldEngine?.close) {
+                    try {
+                        await oldEngine.close();
+                    } catch (closeErr) {
+                        console.error('Failed to close previous storage engine:', closeErr);
+                    }
+                }
+
+                // Commit migration metadata and config.yaml immediately after the
+                // engine swap succeeds so a post-swap cache-refresh failure can
+                // never leave the running engine on targetMode while config.yaml
+                // and _migrationState still point at sourceMode.
+                _lastMigrationAt = new Date().toISOString();
+                const finalPerUser = _migrationState.perUser;
+                _migrationState = null;
+
+                const persistResult = await persistStorageBackendToConfig({
+                    configPath: getConfigFilePath(),
+                    safetyCheck: validateConfigSafety,
+                    targetMode,
+                    mysqlInline: mysqlResolved?.inlineFields ?? null,
+                    postgresInline: postgresResolved?.inlineFields ?? null,
+                });
+                if (persistResult.ok) {
+                    reloadConfigCache();
+                } else {
+                    console.error('Storage config persist failed:', persistResult.error);
+                }
+
+                const cacheRefreshWarnings = [];
+                try {
+                    await replaceAllStatsFromStorage();
+                } catch (statsErr) {
+                    const message = statsErr?.message || String(statsErr);
+                    console.error('Failed to reload stats after storage swap:', statsErr);
+                    cacheRefreshWarnings.push(`stats reload failed: ${message}`);
+                }
+                for (const handle of sortedHandles) {
+                    try {
+                        await invalidateRecentChatIndex({ handle, directories: getUserDirectories(handle) });
+                    } catch (indexErr) {
+                        const message = indexErr?.message || String(indexErr);
+                        console.error(`Failed to invalidate recent chat index for ${handle} after storage swap:`, indexErr);
+                        cacheRefreshWarnings.push(`recent chat index invalidation failed for ${handle}: ${message}`);
+                    }
+                }
+
+                return response.send({
+                    ok: true,
+                    perUser: finalPerUser,
+                    durationMs: Date.now() - startedAt,
+                    currentMode: targetMode,
+                    configPersisted: persistResult.ok,
+                    configPersistError: persistResult.ok ? undefined : persistResult.error,
+                    ...(cacheRefreshWarnings.length > 0 ? { cacheRefreshWarnings } : {}),
+                });
+            } finally {
+                if (readOnlyAcquired) {
+                    setReadOnly(false);
+                    readOnlyAcquired = false;
+                }
             }
-        }
-
-        if (!isAllDone(_migrationState)) {
-            await closeDestEngine();
-            return response.status(500).send({
-                ok: false,
-                perUser: _migrationState.perUser,
-                durationMs: Date.now() - startedAt,
-                currentMode: sourceMode,
-                message: 'one or more users failed to migrate; source engine retained, run POST /storage/migrate again to resume',
-            });
-        }
-
-        // All users done — drain pending settings autosaves before swapping
-        // storage and closing oldEngine so no queued backup runs against a
-        // closed engine or holds a stale autosave entry.
-        const flushOutcomes = await Promise.allSettled(
-            handles.map(handle => flushSettingsBackups(getUserDirectories(handle).root)),
-        );
-        for (let i = 0; i < flushOutcomes.length; i += 1) {
-            if (flushOutcomes[i].status === 'rejected') {
-                console.error(`Settings autosave flush failed for ${handles[i]} before storage swap:`, flushOutcomes[i].reason);
-            }
-        }
-
-        await closeDestEngine();
-
-        const oldEngine = sourceEngine;
-        await initStorage({
-            mode: targetMode,
-            directoriesByHandle: getUserDirectories,
-            mysql: mysqlConfig,
-            postgres: postgresConfig,
-        });
-        if (oldEngine?.close) {
-            try {
-                await oldEngine.close();
-            } catch (closeErr) {
-                console.error('Failed to close previous storage engine:', closeErr);
-            }
-        }
-        _lastMigrationAt = new Date().toISOString();
-        const finalPerUser = _migrationState.perUser;
-        _migrationState = null;
-
-        const persistResult = await persistStorageBackendToConfig({
-            configPath: getConfigFilePath(),
-            safetyCheck: validateConfigSafety,
-            targetMode,
-            mysqlInline: mysqlResolved?.inlineFields ?? null,
-            postgresInline: postgresResolved?.inlineFields ?? null,
-        });
-        if (persistResult.ok) {
-            reloadConfigCache();
-        } else {
-            console.error('Storage config persist failed:', persistResult.error);
-        }
-
-        return response.send({
-            ok: true,
-            perUser: finalPerUser,
-            durationMs: Date.now() - startedAt,
-            currentMode: targetMode,
-            configPersisted: persistResult.ok,
-            configPersistError: persistResult.ok ? undefined : persistResult.error,
         });
     } catch (err) {
         console.error('Storage migration failed:', err);

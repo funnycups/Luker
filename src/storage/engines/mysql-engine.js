@@ -61,6 +61,7 @@ const DUMP_DIALECT = MYSQL_DUMP_DIALECT;
 
 import { deleteUserRows, isTableSelected, namedDocBucketCondition } from './user-tables.js';
 import { normalizeEngineCategories } from '../migration/selection-mapping.js';
+import { buildUserStorageUsage } from './storage-usage.js';
 
 // mysql2 parses JSON columns into JS objects by default; Postgres returns
 // JSONB as JS objects too. Normalize to JSON.stringify so `restoreUser` re-
@@ -213,7 +214,7 @@ export class MysqlEngine {
         }
     }
 
-    async _runConnTransaction(conn, handle, errorOp, fn) {
+    async _runConnTransaction(conn, handle, errorOp, fn, { readOnly = false } = {}) {
         let began = false;
         let failure;
         let connectionErrored = false;
@@ -224,7 +225,8 @@ export class MysqlEngine {
         };
         conn.on('error', onConnectionError);
         try {
-            await conn.beginTransaction();
+            if (readOnly) await conn.query('START TRANSACTION READ ONLY');
+            else await conn.beginTransaction();
             began = true;
             return await completeTransaction(() => fn(conn), () => conn.commit(), () => conn.rollback());
         } catch (error) {
@@ -262,6 +264,97 @@ export class MysqlEngine {
      * is the canonical 9 user-data tables from migrations/mysql/0001-initial.sql.
      * @param {string} handle
      */
+    /**
+     * Computes UTF-8 byte lengths and counts across all 9 user-data tables
+     * inside a single read-only consistent-snapshot transaction.
+     * @param {string} handle
+     * @returns {Promise<import('./types.js').UserStorageUsage>}
+     */
+    async getUserStorageUsage(handle) {
+        await this._ensureSchema();
+        try {
+            return await withRetry(async () => {
+                const conn = await acquireWithTimeout(this._pool, this._acquireTimeoutMs);
+                return this._runConnTransaction(conn, handle, 'usage-connection', async () => {
+                    const [chatRows] = await conn.query(
+                        `SELECT char_dir, is_group, COUNT(*) AS chat_count,
+                                COALESCE(SUM(OCTET_LENGTH(CAST(doc AS CHAR))), 0) AS doc_bytes,
+                                MAX(updated_at) AS max_updated_at
+                         FROM chats WHERE handle = ?
+                         GROUP BY char_dir, is_group`,
+                        [handle],
+                    );
+                    const [chatStateRows] = await conn.query(
+                        `SELECT char_dir, is_group,
+                                COALESCE(SUM(OCTET_LENGTH(CAST(doc AS CHAR))), 0) AS state_bytes
+                         FROM chat_states WHERE handle = ?
+                         GROUP BY char_dir, is_group`,
+                        [handle],
+                    );
+                    const [[worldRow]] = await conn.query(
+                        `SELECT COUNT(*) AS cnt,
+                                COALESCE(SUM(OCTET_LENGTH(CAST(doc AS CHAR))), 0) AS doc_bytes,
+                                MAX(updated_at) AS max_updated_at
+                         FROM worlds WHERE handle = ?`,
+                        [handle],
+                    );
+                    const [presetRows] = await conn.query(
+                        `SELECT dir_key, COUNT(*) AS cnt,
+                                COALESCE(SUM(OCTET_LENGTH(CAST(doc AS CHAR))), 0) AS doc_bytes,
+                                MAX(updated_at) AS max_updated_at
+                         FROM presets WHERE handle = ?
+                         GROUP BY dir_key`,
+                        [handle],
+                    );
+                    const [presetStateRows] = await conn.query(
+                        `SELECT dir_key,
+                                COALESCE(SUM(OCTET_LENGTH(CAST(doc AS CHAR))), 0) AS state_bytes
+                         FROM preset_states WHERE handle = ?
+                         GROUP BY dir_key`,
+                        [handle],
+                    );
+                    const [namedDocRows] = await conn.query(
+                        `SELECT bucket, COUNT(*) AS cnt,
+                                COALESCE(SUM(OCTET_LENGTH(CAST(doc AS CHAR))), 0) AS doc_bytes,
+                                MAX(updated_at) AS max_updated_at
+                         FROM named_docs WHERE handle = ?
+                         GROUP BY bucket`,
+                        [handle],
+                    );
+                    const [[groupRow]] = await conn.query(
+                        `SELECT COUNT(*) AS cnt,
+                                COALESCE(SUM(OCTET_LENGTH(CAST(doc AS CHAR))), 0) AS doc_bytes,
+                                MAX(updated_at) AS max_updated_at
+                         FROM groups_table WHERE handle = ?`,
+                        [handle],
+                    );
+                    const [[settingsRow]] = await conn.query(
+                        'SELECT OCTET_LENGTH(CAST(doc AS CHAR)) AS doc_bytes, updated_at FROM settings WHERE handle = ?',
+                        [handle],
+                    );
+                    const [[statsRow]] = await conn.query(
+                        'SELECT OCTET_LENGTH(CAST(doc AS CHAR)) AS doc_bytes, updated_at FROM stats WHERE handle = ?',
+                        [handle],
+                    );
+                    return buildUserStorageUsage({
+                        chatRows,
+                        chatStateRows,
+                        worldRow: worldRow ?? null,
+                        presetRows,
+                        presetStateRows,
+                        namedDocRows,
+                        groupRow: groupRow ?? null,
+                        settingsRow: settingsRow ?? null,
+                        statsRow: statsRow ?? null,
+                    });
+                }, { readOnly: true });
+            }, { retries: this._retries.transient });
+        } catch (err) {
+            logEngineError(this.kind, 'storage-usage', handle, err);
+            throw err;
+        }
+    }
+
     async deleteUser(handle) {
         await this._ensureSchema();
         try {

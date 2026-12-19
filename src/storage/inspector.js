@@ -2,7 +2,35 @@ import path from 'node:path';
 import { promises as fsPromises } from 'node:fs';
 import { createReadStream } from 'node:fs';
 
-import { getDirectorySizeBytes, getEffectiveUserQuotaBytes } from '../admin-settings.js';
+import {
+    SQLITE_ROOT_DB_FILES,
+    getDirectorySizeBytes,
+    getEffectiveUserQuotaBytes,
+} from '../admin-settings.js';
+import { getStorageEngine, isStorageInitialized } from './index.js';
+import {
+    API_PRESET_DIR_KEYS,
+    INSTRUCT_PRESET_DIR_KEYS,
+} from './engines/storage-usage.js';
+
+const DB_OWNED_OTHER_RELS = new Set(['groups', 'states', 'stats.json']);
+const UI_ELEMENT_BUCKETS = Object.freeze(['themes', 'movingUI', 'quickReplies']);
+const MAIN_SETTINGS_BACKUP_GLOBS = Object.freeze(['settings.json.backup-*', 'settings.json.presel-backup-*']);
+
+function resolveActiveDbContext(opts = {}) {
+    const handle = opts?.handle ?? opts?.user?.handle ?? opts?.target?.handle ?? null;
+    const engine = opts?.engine !== undefined
+        ? opts.engine
+        : (isStorageInitialized() ? getStorageEngine() : null);
+    if (!engine || engine.kind === 'fs' || !handle) {
+        return null;
+    }
+    return { engine, handle };
+}
+
+function jsonUtf8Bytes(value) {
+    return Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
 
 /**
  * Storage Inspector — pure library.
@@ -267,7 +295,7 @@ async function statFileSize(absPath) {
  * taxonomy 只需要 `prefix*` / `prefix*suffix` / `*` 这三类形态，
  * 不引入 minimatch 或其它 glob 语法。
  */
-async function walkGlob(parentAbs, pattern) {
+async function walkGlob(parentAbs, pattern, { excludeNames = null } = {}) {
     const starIndex = pattern.indexOf('*');
     if (starIndex < 0 || starIndex !== pattern.lastIndexOf('*') || pattern.includes('/') || pattern.includes('\\')) {
         throw new StorageInspectorError('E_INVALID_PATH', `unsupported glob: ${pattern}`);
@@ -280,7 +308,10 @@ async function walkGlob(parentAbs, pattern) {
     } catch {
         return { sizeBytes: 0, matched: [] };
     }
-    const matched = entries.filter(e => e.name.startsWith(prefix) && e.name.endsWith(suffix));
+    const matched = entries.filter(e =>
+        e.name.startsWith(prefix)
+        && e.name.endsWith(suffix)
+        && !(excludeNames && excludeNames.has(e.name)));
     let sizeBytes = 0;
     const files = [];
     for (const e of matched) {
@@ -301,7 +332,68 @@ async function walkGlob(parentAbs, pattern) {
 /**
  * 计算 category 顶层总量 (遍历所有 includes 求和)。
  */
-async function computeCategorySize(userRoot, category) {
+async function computeCategorySize(userRoot, category, { dbUsage = null, excludeSqliteDbFiles = false } = {}) {
+    if (dbUsage) {
+        if (category.key === 'chats') {
+            return {
+                sizeBytes: dbUsage.chats.totalBytes,
+                childCount: dbUsage.chats.soloByCharDir.length + (dbUsage.chats.groupChats.chatCount > 0 ? 1 : 0),
+            };
+        }
+        if (category.key === 'worlds') {
+            return {
+                sizeBytes: dbUsage.worlds.sizeBytes,
+                childCount: dbUsage.worlds.count,
+            };
+        }
+        if (category.key === 'presets') {
+            let sizeBytes = dbUsage.presets.apiPresets.sizeBytes
+                + dbUsage.presets.instructTemplates.sizeBytes
+                + dbUsage.presets.uiElements.sizeBytes
+                + dbUsage.presets.mainSettings.sizeBytes;
+            let childCount = dbUsage.presets.apiPresets.count
+                + dbUsage.presets.instructTemplates.count
+                + dbUsage.presets.uiElements.count
+                + (dbUsage.presets.mainSettings.exists ? 1 : 0);
+            for (const pat of MAIN_SETTINGS_BACKUP_GLOBS) {
+                const r = await walkGlob(userRoot, pat);
+                sizeBytes += r.sizeBytes;
+                childCount += r.matched.length;
+            }
+            return { sizeBytes, childCount };
+        }
+        if (category.key === 'other') {
+            let sizeBytes = dbUsage.other.groups.sizeBytes
+                + dbUsage.other.globalStates.sizeBytes
+                + dbUsage.other.stats.sizeBytes;
+            let childCount = dbUsage.other.groups.count
+                + dbUsage.other.globalStates.count
+                + (dbUsage.other.stats.exists ? 1 : 0);
+            for (const inc of category.includes) {
+                if (DB_OWNED_OTHER_RELS.has(inc.rel)) continue;
+                const abs = path.join(userRoot, inc.rel);
+                if (inc.kind === 'dir') {
+                    const r = await walkDirSize(abs);
+                    sizeBytes += r.sizeBytes;
+                    childCount += r.childCount;
+                } else if (inc.kind === 'file') {
+                    const r = await statFileSize(abs);
+                    sizeBytes += r.sizeBytes;
+                    if (r.sizeBytes > 0) childCount += 1;
+                } else if (inc.kind === 'glob') {
+                    const parent = path.dirname(abs);
+                    const pat = path.basename(abs);
+                    const r = await walkGlob(parent, pat, {
+                        excludeNames: excludeSqliteDbFiles ? SQLITE_ROOT_DB_FILES : null,
+                    });
+                    sizeBytes += r.sizeBytes;
+                    childCount += r.matched.length;
+                }
+            }
+            return { sizeBytes, childCount };
+        }
+    }
+
     let sizeBytes = 0;
     let childCount = 0;
     for (const inc of category.includes) {
@@ -338,8 +430,8 @@ export const CATEGORY_WALK_SOFT_TIMEOUT_MS = 30_000;
  * 超时时返回 { sizeBytes: null, childCount: 0, error: 'timeout' } ·
  * walker 本身 (computeCategorySize) 继续在后台跑,不 hard-abort。
  */
-export async function computeCategorySizeWithTimeout(userRoot, category, { softTimeoutMs = CATEGORY_WALK_SOFT_TIMEOUT_MS } = {}) {
-    const walkP = computeCategorySize(userRoot, category);
+export async function computeCategorySizeWithTimeout(userRoot, category, { softTimeoutMs = CATEGORY_WALK_SOFT_TIMEOUT_MS, dbUsage = null, excludeSqliteDbFiles = false } = {}) {
+    const walkP = computeCategorySize(userRoot, category, { dbUsage, excludeSqliteDbFiles });
     let timer;
     const timerP = new Promise((resolve) => {
         timer = setTimeout(
@@ -364,9 +456,16 @@ export async function computeCategorySizeWithTimeout(userRoot, category, { softT
  * L0 (打开 Inspector 时的第一层) · 返回全 10 类 total + quota。
  * 并行 walk 每类 · 各类间独立超时不影响其它类。
  */
-export async function enumerateRoot(userRoot, user, adminSettings, { softTimeoutMs = CATEGORY_WALK_SOFT_TIMEOUT_MS } = {}) {
+export async function enumerateRoot(userRoot, user, adminSettings, { softTimeoutMs = CATEGORY_WALK_SOFT_TIMEOUT_MS, engine, handle } = {}) {
+    const dbContext = resolveActiveDbContext({ engine, handle, user });
+    const dbUsage = dbContext ? await dbContext.engine.getUserStorageUsage(dbContext.handle) : null;
+    const excludeSqliteDbFiles = dbContext?.engine?.kind === 'sqlite';
     const catResults = await Promise.all(CATEGORIES.map(async (cat) => {
-        const { sizeBytes, childCount, error } = await computeCategorySizeWithTimeout(userRoot, cat, { softTimeoutMs });
+        const { sizeBytes, childCount, error } = await computeCategorySizeWithTimeout(userRoot, cat, {
+            softTimeoutMs,
+            dbUsage,
+            excludeSqliteDbFiles,
+        });
         return {
             key: cat.key,
             label: cat.label,
@@ -405,15 +504,18 @@ export async function enumerateRoot(userRoot, user, adminSettings, { softTimeout
  * - worlds / extensions / vectors (simple) → 直接展开该 category 唯一目录
  * - images / attachments / presets / backups (grouped) → 预定义 sub-categories 列表
  */
-export async function enumerateCategory(userRoot, categoryKey) {
+export async function enumerateCategory(userRoot, categoryKey, opts = {}) {
     const cat = CATEGORY_MAP[categoryKey];
     if (!cat) {
         throw new StorageInspectorError('E_INVALID_PATH', `unknown category: ${categoryKey}`);
     }
+    const dbContext = resolveActiveDbContext(opts);
 
     // chats 分派 · L2 = 每 character 一行 + 群组聊天虚拟条目
     if (categoryKey === 'chats') {
-        return enumerateChatsCategory(userRoot);
+        return dbContext
+            ? enumerateChatsCategoryDb(dbContext)
+            : enumerateChatsCategory(userRoot);
     }
 
     // characters 分派 · L2 = 每 character 一行(卡 + sprites + sidecar 合计)
@@ -423,7 +525,17 @@ export async function enumerateCategory(userRoot, categoryKey) {
 
     // other 分派 · L2 直接是叶子 · 显式条目 + secrets.json 标 sensitive
     if (categoryKey === 'other') {
-        return enumerateOtherCategory(userRoot);
+        return dbContext
+            ? enumerateOtherCategoryDb(userRoot, dbContext)
+            : enumerateOtherCategory(userRoot);
+    }
+
+    if (categoryKey === 'worlds' && dbContext) {
+        return enumerateWorldsCategoryDb(dbContext);
+    }
+
+    if (categoryKey === 'presets' && dbContext) {
+        return enumeratePresetsCategoryDb(userRoot, dbContext);
     }
 
     // grouped → sub-categories
@@ -1255,14 +1367,22 @@ export async function resolvePath(userRoot, pathArr, opts) {
         }
     }
 
+    const dbContext = resolveActiveDbContext(opts);
+
     // Dispatch
     if (pathArr.length === 0) {
-        return enumerateRoot(userRoot, opts.user, opts.adminSettings);
+        return enumerateRoot(userRoot, opts.user, opts.adminSettings, {
+            engine: opts?.engine,
+            handle: opts?.handle ?? opts?.user?.handle ?? opts?.target?.handle ?? null,
+        });
     }
     const [categoryKey, ...deeper] = pathArr;
 
     if (deeper.length === 0) {
-        return enumerateCategory(userRoot, categoryKey);
+        return enumerateCategory(userRoot, categoryKey, {
+            engine: opts?.engine,
+            handle: opts?.handle ?? opts?.user?.handle ?? opts?.target?.handle ?? null,
+        });
     }
 
     // chats:['chats', charKey, chatFileName?] 最大深度 3
@@ -1270,6 +1390,14 @@ export async function resolvePath(userRoot, pathArr, opts) {
         const [charKey, chatFileName, ...rest] = deeper;
         if (rest.length > 0) {
             throw new StorageInspectorError('E_INVALID_PATH', 'chats path max depth = 3');
+        }
+        if (dbContext) {
+            if (charKey === GROUP_CHATS_VIRTUAL_KEY) {
+                if (!chatFileName) return enumerateGroupChatsDb(dbContext);
+                return enumerateChatFileDb(dbContext, null, chatFileName, ['chats', GROUP_CHATS_VIRTUAL_KEY, chatFileName], true);
+            }
+            if (!chatFileName) return enumerateChatsCharacterDb(dbContext, charKey);
+            return enumerateChatFileDb(dbContext, charKey, chatFileName, ['chats', charKey, chatFileName], false);
         }
         if (charKey === GROUP_CHATS_VIRTUAL_KEY) {
             if (!chatFileName) return enumerateGroupChats(userRoot);
@@ -1304,6 +1432,9 @@ export async function resolvePath(userRoot, pathArr, opts) {
             throw new StorageInspectorError('E_INVALID_PATH', `unknown sub-dir: ${subKey}`);
         }
         if (rest.length === 0) {
+            if (categoryKey === 'presets' && dbContext) {
+                return enumeratePresetSubDirDb(userRoot, subKey, dbContext);
+            }
             return enumerateSubDir(userRoot, categoryKey, subKey);
         }
         if (!sub.rel || sub.rels || sub.globs || sub.files) {
@@ -1339,16 +1470,22 @@ export async function resolvePath(userRoot, pathArr, opts) {
  * @param {object} adminSettings — 保留形参供未来扩展(如按 admin 阈值过滤);当前实现不消费
  * @returns {Promise<object>} InspectorResponse
  */
-export async function enumerateAggregateRoot(users, adminSettings) {
+export async function enumerateAggregateRoot(users, adminSettings, opts = {}) {
     // CONCURRENCY 上限 20 · 是 fd/内存开销与并行收益的折中;
     // 典型多用户 server(10-100 用户)满并行会撞 ENFILE(默认 fd 上限 1024),
     // 20 * 10 类 = 200 并发 walk 是安全的(留足给其它 fs / db 使用者)。
     const CONCURRENCY = 20;
     const tasks = [];
     for (const u of users) {
+        const dbContext = resolveActiveDbContext({ engine: opts?.engine, handle: u.handle });
+        const dbUsage = dbContext ? await dbContext.engine.getUserStorageUsage(dbContext.handle) : null;
+        const excludeSqliteDbFiles = dbContext?.engine?.kind === 'sqlite';
         for (const cat of CATEGORIES) {
             tasks.push(async () => {
-                const { sizeBytes } = await computeCategorySizeWithTimeout(u.root, cat);
+                const { sizeBytes } = await computeCategorySizeWithTimeout(u.root, cat, {
+                    dbUsage,
+                    excludeSqliteDbFiles,
+                });
                 return { handle: u.handle, catKey: cat.key, sizeBytes: sizeBytes ?? 0 };
             });
         }
@@ -1392,13 +1529,19 @@ export async function enumerateAggregateRoot(users, adminSettings) {
  * @param {string} categoryKey
  * @returns {Promise<object>} InspectorResponse
  */
-export async function enumerateAggregateCategory(users, categoryKey) {
+export async function enumerateAggregateCategory(users, categoryKey, opts = {}) {
     const cat = CATEGORY_MAP[categoryKey];
     if (!cat) {
         throw new StorageInspectorError('E_INVALID_PATH', `unknown category: ${categoryKey}`);
     }
     const userSizes = await Promise.all(users.map(async (u) => {
-        const { sizeBytes } = await computeCategorySizeWithTimeout(u.root, cat);
+        const dbContext = resolveActiveDbContext({ engine: opts?.engine, handle: u.handle });
+        const dbUsage = dbContext ? await dbContext.engine.getUserStorageUsage(dbContext.handle) : null;
+        const excludeSqliteDbFiles = dbContext?.engine?.kind === 'sqlite';
+        const { sizeBytes } = await computeCategorySizeWithTimeout(u.root, cat, {
+            dbUsage,
+            excludeSqliteDbFiles,
+        });
         return { handle: u.handle, sizeBytes: sizeBytes ?? 0 };
     }));
     const entries = userSizes
@@ -1424,6 +1567,553 @@ export async function enumerateAggregateCategory(users, categoryKey) {
             { label: cat.label, path: [categoryKey] },
         ],
         isLeaf: false,
+        entries,
+    };
+}
+
+async function enumerateChatsCategoryDb({ engine, handle }) {
+    const dbUsage = await engine.getUserStorageUsage(handle);
+    const charEntries = dbUsage.chats.soloByCharDir.map(item => ({
+        key: item.charDir,
+        label: item.charDir,
+        icon: 'user',
+        kind: 'character-chat-group',
+        sizeBytes: item.sizeBytes,
+        mtimeMs: item.mtimeMs,
+        childCount: item.chatCount,
+        canDrill: item.chatCount > 0,
+        note: null,
+    }));
+    const grpEntry = {
+        key: GROUP_CHATS_VIRTUAL_KEY,
+        label: 'Group Chats',
+        icon: 'users',
+        kind: 'group-chats-virtual',
+        sizeBytes: dbUsage.chats.groupChats.sizeBytes,
+        mtimeMs: dbUsage.chats.groupChats.mtimeMs,
+        childCount: dbUsage.chats.groupChats.chatCount,
+        canDrill: dbUsage.chats.groupChats.chatCount > 0,
+        note: null,
+    };
+    const entries = [...charEntries, grpEntry].sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0));
+    return {
+        target: { type: 'self', handle: null },
+        quota: null,
+        path: ['chats'],
+        breadcrumbs: [
+            { label: 'Storage', path: [] },
+            { label: 'Chats', path: ['chats'] },
+        ],
+        isLeaf: false,
+        entries,
+    };
+}
+
+async function computeChatEntryBytes(tx, key, full) {
+    let sizeBytes = jsonUtf8Bytes({ header: full.header ?? {}, body: full.body ?? [] });
+    const namespaces = await tx.listChatStateNamespaces(key);
+    for (const ns of namespaces) {
+        const stateDoc = await tx.getChatState(key, ns);
+        if (stateDoc !== null && stateDoc !== undefined) {
+            sizeBytes += jsonUtf8Bytes(stateDoc);
+        }
+    }
+    return { sizeBytes, stateCount: namespaces.length };
+}
+
+async function enumerateChatsCharacterDb({ engine, handle }, charKey) {
+    assertSafeSegment(charKey);
+    const entries = await engine.withTransaction(handle, async (tx) => {
+        const list = await tx.listResources({ kind: 'chat', handle, charDir: charKey, isGroup: false });
+        if (list.length === 0) {
+            throw new StorageInspectorError('E_INVALID_PATH', `character not found: ${charKey}`);
+        }
+        const out = [];
+        for (const item of list) {
+            const full = await tx.getResource(item.key);
+            if (!full) continue;
+            const { sizeBytes, stateCount } = await computeChatEntryBytes(tx, item.key, full);
+            out.push({
+                key: item.key.name,
+                label: item.key.name,
+                icon: 'comment',
+                kind: 'chat-file',
+                sizeBytes,
+                mtimeMs: full.updatedAt ?? null,
+                childCount: 1 + stateCount,
+                canDrill: true,
+                note: null,
+            });
+        }
+        return out;
+    });
+    entries.sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0));
+    return {
+        target: { type: 'self', handle: null },
+        quota: null,
+        path: ['chats', charKey],
+        breadcrumbs: [
+            { label: 'Storage', path: [] },
+            { label: 'Chats', path: ['chats'] },
+            { label: charKey, path: ['chats', charKey] },
+        ],
+        isLeaf: false,
+        entries,
+    };
+}
+
+async function enumerateGroupChatsDb({ engine, handle }) {
+    const entries = await engine.withTransaction(handle, async (tx) => {
+        const list = await tx.listResources({ kind: 'chat', handle, isGroup: true });
+        const out = [];
+        for (const item of list) {
+            const full = await tx.getResource(item.key);
+            if (!full) continue;
+            const { sizeBytes, stateCount } = await computeChatEntryBytes(tx, item.key, full);
+            out.push({
+                key: item.key.name,
+                label: item.key.name,
+                icon: 'comments',
+                kind: 'chat-file',
+                sizeBytes,
+                mtimeMs: full.updatedAt ?? null,
+                childCount: 1 + stateCount,
+                canDrill: true,
+                note: null,
+            });
+        }
+        return out;
+    });
+    entries.sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0));
+    return {
+        target: { type: 'self', handle: null },
+        quota: null,
+        path: ['chats', GROUP_CHATS_VIRTUAL_KEY],
+        breadcrumbs: [
+            { label: 'Storage', path: [] },
+            { label: 'Chats', path: ['chats'] },
+            { label: 'Group Chats', path: ['chats', GROUP_CHATS_VIRTUAL_KEY] },
+        ],
+        isLeaf: false,
+        entries,
+    };
+}
+
+async function enumerateChatFileDb({ engine, handle }, charKey, chatName, categoryPath, isGroup) {
+    const entries = await engine.withTransaction(handle, async (tx) => {
+        let chatKey;
+        if (isGroup) {
+            const groupList = await tx.listResources({ kind: 'chat', handle, isGroup: true });
+            const matched = groupList.find(item => item.key.name === chatName);
+            if (!matched) {
+                throw new StorageInspectorError('E_INVALID_PATH', `chat not found: ${chatName}`);
+            }
+            chatKey = matched.key;
+        } else {
+            chatKey = { kind: 'chat', handle, charDir: charKey, name: chatName, isGroup: false };
+        }
+        const chat = await tx.getResource(chatKey);
+        if (!chat) {
+            throw new StorageInspectorError('E_INVALID_PATH', `chat not found: ${chatName}`);
+        }
+        const out = [
+            {
+                key: '__metadata__',
+                label: 'Chat Metadata',
+                icon: 'gear',
+                kind: 'chat-metadata',
+                sizeBytes: jsonUtf8Bytes(chat.header ?? {}),
+                mtimeMs: chat.updatedAt ?? null,
+                childCount: 0,
+                canDrill: false,
+                note: null,
+            },
+            {
+                key: '__messages__',
+                label: 'Messages',
+                icon: 'comment-dots',
+                kind: 'chat-messages',
+                sizeBytes: jsonUtf8Bytes(chat.body ?? []),
+                mtimeMs: chat.updatedAt ?? null,
+                childCount: 0,
+                canDrill: false,
+                note: null,
+            },
+        ];
+        const namespaces = await tx.listChatStateNamespaces(chatKey);
+        for (const ns of namespaces) {
+            const stateDoc = await tx.getChatState(chatKey, ns);
+            if (stateDoc === null || stateDoc === undefined) continue;
+            out.push({
+                key: ns,
+                label: ns,
+                icon: 'database',
+                kind: 'chat-sidecar',
+                sizeBytes: jsonUtf8Bytes(stateDoc),
+                mtimeMs: null,
+                childCount: 0,
+                canDrill: false,
+                note: null,
+            });
+        }
+        return out;
+    });
+    entries.sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0));
+    const breadcrumbs = [
+        { label: 'Storage', path: [] },
+        { label: 'Chats', path: ['chats'] },
+        isGroup
+            ? { label: 'Group Chats', path: ['chats', GROUP_CHATS_VIRTUAL_KEY] }
+            : { label: categoryPath[1], path: ['chats', categoryPath[1]] },
+        { label: chatName, path: categoryPath },
+    ];
+    return {
+        target: { type: 'self', handle: null },
+        quota: null,
+        path: categoryPath,
+        breadcrumbs,
+        isLeaf: true,
+        entries,
+    };
+}
+
+async function enumerateWorldsCategoryDb({ engine, handle }) {
+    const entries = await engine.withTransaction(handle, async (tx) => {
+        const names = await tx.listWorldNames(handle);
+        const out = [];
+        for (const name of names) {
+            const doc = await tx.getResource({ kind: 'world', handle, name });
+            if (doc === null || doc === undefined) continue;
+            out.push({
+                key: name,
+                label: name,
+                icon: 'file',
+                kind: 'file',
+                sizeBytes: jsonUtf8Bytes(doc),
+                mtimeMs: null,
+                childCount: 0,
+                canDrill: false,
+                note: null,
+            });
+        }
+        return out;
+    });
+    entries.sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0));
+    return {
+        target: { type: 'self', handle: null },
+        quota: null,
+        path: ['worlds'],
+        breadcrumbs: [
+            { label: 'Storage', path: [] },
+            { label: 'Worldbooks', path: ['worlds'] },
+        ],
+        isLeaf: true,
+        entries,
+    };
+}
+
+async function enumeratePresetsCategoryDb(userRoot, { engine, handle }) {
+    const dbUsage = await engine.getUserStorageUsage(handle);
+    let backupSizeBytes = 0;
+    let backupCount = 0;
+    for (const pat of MAIN_SETTINGS_BACKUP_GLOBS) {
+        const r = await walkGlob(userRoot, pat);
+        backupSizeBytes += r.sizeBytes;
+        backupCount += r.matched.length;
+    }
+    const defs = [
+        {
+            key: 'api-presets',
+            label: 'API Presets',
+            sizeBytes: dbUsage.presets.apiPresets.sizeBytes,
+            mtimeMs: dbUsage.presets.apiPresets.mtimeMs,
+            childCount: dbUsage.presets.apiPresets.count,
+            canDrill: dbUsage.presets.apiPresets.count > 0 || dbUsage.presets.apiPresets.sizeBytes > 0,
+        },
+        {
+            key: 'ui-elements',
+            label: 'UI Elements',
+            sizeBytes: dbUsage.presets.uiElements.sizeBytes,
+            mtimeMs: dbUsage.presets.uiElements.mtimeMs,
+            childCount: dbUsage.presets.uiElements.count,
+            canDrill: dbUsage.presets.uiElements.count > 0,
+        },
+        {
+            key: 'instruct-templates',
+            label: 'Instruct Templates',
+            sizeBytes: dbUsage.presets.instructTemplates.sizeBytes,
+            mtimeMs: dbUsage.presets.instructTemplates.mtimeMs,
+            childCount: dbUsage.presets.instructTemplates.count,
+            canDrill: dbUsage.presets.instructTemplates.count > 0 || dbUsage.presets.instructTemplates.sizeBytes > 0,
+        },
+        {
+            key: 'main-settings',
+            label: 'Main Settings',
+            sizeBytes: dbUsage.presets.mainSettings.sizeBytes + backupSizeBytes,
+            mtimeMs: dbUsage.presets.mainSettings.mtimeMs,
+            childCount: (dbUsage.presets.mainSettings.exists ? 1 : 0) + backupCount,
+            canDrill: dbUsage.presets.mainSettings.exists || backupCount > 0,
+        },
+    ];
+    return {
+        target: { type: 'self', handle: null },
+        quota: null,
+        path: ['presets'],
+        breadcrumbs: [
+            { label: 'Storage', path: [] },
+            { label: 'Presets & Settings', path: ['presets'] },
+        ],
+        isLeaf: false,
+        entries: defs.map(d => ({
+            key: d.key,
+            label: d.label,
+            icon: 'folder',
+            kind: 'sub-dir',
+            sizeBytes: d.sizeBytes,
+            mtimeMs: d.mtimeMs,
+            childCount: d.childCount,
+            canDrill: d.canDrill,
+            note: null,
+        })),
+    };
+}
+
+async function enumeratePresetSubDirDb(userRoot, subKey, { engine, handle }) {
+    const sub = GROUPED_L2.presets.find(s => s.key === subKey);
+    if (!sub) {
+        throw new StorageInspectorError('E_INVALID_PATH', `unknown sub-dir: ${subKey}`);
+    }
+    const collected = [];
+    if (subKey === 'api-presets' || subKey === 'instruct-templates') {
+        const dirKeys = subKey === 'api-presets' ? API_PRESET_DIR_KEYS : INSTRUCT_PRESET_DIR_KEYS;
+        await engine.withTransaction(handle, async (tx) => {
+            for (const dirKey of dirKeys) {
+                const presets = await tx.listResources({ kind: 'preset', handle, dirKey });
+                for (const entry of presets) {
+                    const name = entry.key.name;
+                    const doc = await tx.getResource(entry.key);
+                    if (doc === null || doc === undefined) continue;
+                    collected.push({
+                        key: name,
+                        label: `${dirKey}/${name}`,
+                        icon: 'file',
+                        kind: 'file',
+                        sizeBytes: jsonUtf8Bytes(doc),
+                        mtimeMs: null,
+                        childCount: 0,
+                        canDrill: false,
+                        note: null,
+                    });
+                }
+                const stateRecords = await tx.listPresetStateRecords({ handle, dirKey });
+                for (const rec of stateRecords) {
+                    const stateDoc = await tx.getPresetState({ kind: 'preset', handle, dirKey, name: rec.name }, rec.namespace);
+                    if (stateDoc === null || stateDoc === undefined) continue;
+                    const sidecarName = `${rec.name}${CHAT_SIDECAR_INFIX}${rec.namespace}.json`;
+                    collected.push({
+                        key: sidecarName,
+                        label: `${dirKey}/${sidecarName}`,
+                        icon: 'file',
+                        kind: 'file',
+                        sizeBytes: jsonUtf8Bytes(stateDoc),
+                        mtimeMs: null,
+                        childCount: 0,
+                        canDrill: false,
+                        note: null,
+                    });
+                }
+            }
+        });
+    } else if (subKey === 'ui-elements') {
+        await engine.withTransaction(handle, async (tx) => {
+            for (const bucket of UI_ELEMENT_BUCKETS) {
+                const docs = await tx.listResources({ kind: 'named-doc', handle, bucket });
+                for (const entry of docs) {
+                    const name = entry.key.name;
+                    const doc = await tx.getResource(entry.key);
+                    if (doc === null || doc === undefined) continue;
+                    collected.push({
+                        key: name,
+                        label: `${bucket}/${name}`,
+                        icon: 'file',
+                        kind: 'file',
+                        sizeBytes: jsonUtf8Bytes(doc),
+                        mtimeMs: null,
+                        childCount: 0,
+                        canDrill: false,
+                        note: null,
+                    });
+                }
+            }
+        });
+    } else if (subKey === 'main-settings') {
+        const dbUsage = await engine.getUserStorageUsage(handle);
+        if (dbUsage.presets.mainSettings.exists) {
+            collected.push({
+                key: 'settings.json',
+                label: 'settings.json',
+                icon: 'file',
+                kind: 'file',
+                sizeBytes: dbUsage.presets.mainSettings.sizeBytes,
+                mtimeMs: dbUsage.presets.mainSettings.mtimeMs,
+                childCount: 0,
+                canDrill: false,
+                note: null,
+            });
+        }
+        for (const pat of MAIN_SETTINGS_BACKUP_GLOBS) {
+            const r = await walkGlob(userRoot, pat);
+            for (const m of r.matched) {
+                collected.push({
+                    key: m.name,
+                    label: m.name,
+                    icon: 'file',
+                    kind: 'file',
+                    sizeBytes: m.size,
+                    mtimeMs: m.mtimeMs,
+                    childCount: 0,
+                    canDrill: false,
+                    note: null,
+                });
+            }
+        }
+    }
+    collected.sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0));
+    return {
+        target: { type: 'self', handle: null },
+        quota: null,
+        path: ['presets', subKey],
+        breadcrumbs: [
+            { label: 'Storage', path: [] },
+            { label: 'Presets & Settings', path: ['presets'] },
+            { label: sub.label, path: ['presets', subKey] },
+        ],
+        isLeaf: true,
+        entries: collected,
+    };
+}
+
+async function enumerateOtherCategoryDb(userRoot, { engine, handle }) {
+    const dbUsage = await engine.getUserStorageUsage(handle);
+    const excludeSqliteDbFiles = engine.kind === 'sqlite';
+    const entries = [];
+    if (dbUsage.other.groups.count > 0) {
+        entries.push({
+            key: 'groups',
+            label: 'groups',
+            icon: 'folder',
+            kind: 'directory',
+            sizeBytes: dbUsage.other.groups.sizeBytes,
+            mtimeMs: dbUsage.other.groups.mtimeMs,
+            childCount: dbUsage.other.groups.count,
+            canDrill: false,
+            note: null,
+        });
+    }
+    if (dbUsage.other.globalStates.count > 0) {
+        entries.push({
+            key: 'states',
+            label: 'states',
+            icon: 'folder',
+            kind: 'directory',
+            sizeBytes: dbUsage.other.globalStates.sizeBytes,
+            mtimeMs: dbUsage.other.globalStates.mtimeMs,
+            childCount: dbUsage.other.globalStates.count,
+            canDrill: false,
+            note: null,
+        });
+    }
+    if (dbUsage.other.stats.exists) {
+        entries.push({
+            key: 'stats.json',
+            label: 'stats.json',
+            icon: 'file',
+            kind: 'file',
+            sizeBytes: dbUsage.other.stats.sizeBytes,
+            mtimeMs: dbUsage.other.stats.mtimeMs,
+            childCount: 0,
+            canDrill: false,
+            note: null,
+        });
+    }
+    for (const inc of CATEGORY_MAP.other.includes) {
+        if (DB_OWNED_OTHER_RELS.has(inc.rel)) continue;
+        if (inc.kind === 'dir') {
+            const abs = path.join(userRoot, inc.rel);
+            const { sizeBytes, childCount } = await walkDirSize(abs);
+            if (sizeBytes === 0 && childCount === 0) continue;
+            const st = await fsPromises.stat(abs).catch(() => null);
+            entries.push({
+                key: inc.rel,
+                label: inc.rel,
+                icon: 'folder',
+                kind: 'directory',
+                sizeBytes,
+                mtimeMs: st?.mtimeMs ?? null,
+                childCount,
+                canDrill: false,
+                note: null,
+            });
+        } else if (inc.kind === 'file') {
+            const abs = path.join(userRoot, inc.rel);
+            const { sizeBytes, mtimeMs } = await statFileSize(abs);
+            if (sizeBytes === 0 && !inc.sensitive) continue;
+            if (inc.sensitive) {
+                entries.push({
+                    key: inc.rel,
+                    label: inc.rel,
+                    icon: 'lock',
+                    kind: 'sensitive-blob',
+                    sizeBytes,
+                    mtimeMs,
+                    childCount: 0,
+                    canDrill: false,
+                    note: 'Contains API keys · not inspectable',
+                });
+            } else {
+                entries.push({
+                    key: inc.rel,
+                    label: inc.rel,
+                    icon: 'file',
+                    kind: 'file',
+                    sizeBytes,
+                    mtimeMs,
+                    childCount: 0,
+                    canDrill: false,
+                    note: null,
+                });
+            }
+        } else if (inc.kind === 'glob') {
+            const parent = path.dirname(path.join(userRoot, inc.rel));
+            const pat = path.basename(inc.rel);
+            const r = await walkGlob(parent, pat, {
+                excludeNames: excludeSqliteDbFiles ? SQLITE_ROOT_DB_FILES : null,
+            });
+            for (const m of r.matched) {
+                entries.push({
+                    key: m.name,
+                    label: m.name,
+                    icon: 'file',
+                    kind: 'file',
+                    sizeBytes: m.size,
+                    mtimeMs: m.mtimeMs,
+                    childCount: 0,
+                    canDrill: false,
+                    note: null,
+                });
+            }
+        }
+    }
+    entries.sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0));
+    return {
+        target: { type: 'self', handle: null },
+        quota: null,
+        path: ['other'],
+        breadcrumbs: [
+            { label: 'Storage', path: [] },
+            { label: 'Other', path: ['other'] },
+        ],
+        isLeaf: true,
         entries,
     };
 }

@@ -644,7 +644,7 @@ export function registerGroupHandler(tx) {
         // file here — best available proxy is length() of the serialized JSON doc.
         // The numbers DO NOT match FS; the frontend uses chat_size as a rough size
         // indicator only (not load-bearing).
-        listGroupChats: db.prepare(`SELECT group_id, updated_at, length(doc) AS doc_len
+        listGroupChats: db.prepare(`SELECT group_id, updated_at, octet_length(doc) AS doc_len
                                     FROM chats WHERE handle=? AND is_group=1`),
     };
 
