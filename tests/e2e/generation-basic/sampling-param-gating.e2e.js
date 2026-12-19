@@ -76,8 +76,7 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
     server = await startServer({ scope, batchKey: 'generation', scenarioId: 'sampling-param-gating' });
     markOnboarded({ dataRoot: server.dataRoot });
-    // The deterministic seed ships koboldhorde as the main API; the source
-    // selector this suite drives lives in the OpenAI block.
+    // Ensure the OpenAI block hosting the chat completion source selector is active.
     const settingsPath = resolve(server.dataRoot, 'default-user', 'settings.json');
     const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
     settings.main_api = 'openai';

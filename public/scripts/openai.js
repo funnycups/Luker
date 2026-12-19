@@ -967,7 +967,7 @@ const default_settings = {
     tool_reasoning_mode: tool_reasoning_modes.DISABLED,
     reverse_proxy: '',
     base_url: '',
-    chat_completion_source: chat_completion_sources.OPENAI,
+    chat_completion_source: chat_completion_sources.CUSTOM,
     max_context_unlocked: false,
     show_external_models: false,
     chat_completion_custom_models: [],
