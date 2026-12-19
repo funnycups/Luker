@@ -223,6 +223,29 @@ describe('readSecretState return-status contract', () => {
         }
         consoleErrorSpy.mockRestore();
     });
+
+    test('getSecretLabelById masks raw single-line keys and hides JSON credential payloads', async () => {
+        secretsMod.primeSecretStateSnapshot({
+            api_key_openai: [
+                { id: 'sec-masked', label: 'Masked Key', value: '*******xyz', active: true },
+                { id: 'sec-raw', label: 'Exposed Key', value: 'sk-live-secret-token-987', active: false },
+            ],
+            vertexai_service_account_json: [
+                {
+                    id: 'sec-sa',
+                    label: 'Vertex SA',
+                    value: '{\n  "type": "service_account",\n  "private_key": "-----BEGIN PRIVATE KEY-----"\n}',
+                    active: true,
+                },
+            ],
+        });
+        await secretsMod.readSecretState();
+
+        expect(secretsMod.getSecretLabelById('sec-masked')).toBe('Masked Key (*******xyz)');
+        expect(secretsMod.getSecretLabelById('sec-raw')).toBe('Exposed Key (*******987)');
+        expect(secretsMod.getSecretLabelById('sec-sa')).toBe('Vertex SA');
+        consoleErrorSpy.mockRestore();
+    });
 });
 
 describe('run-panel three-layer export parity', () => {

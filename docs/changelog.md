@@ -21,6 +21,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Bundled built-in frontend scripts and static assets with immutable content-hashed caching, inlined extension manifest discovery, and parallelized extension asset prefetching while preserving extension loading order and third-party extension compatibility.
 - Fixed redundant startup requests for World Info lists, user avatars, recent chats, and reasoning templates, as well as unintended Quick Reply and settings saves triggered during boot.
 
+### Connections & Models
+
+- Fixed secret labels displaying raw API keys or service account JSON payloads when key exposure is enabled.
+
 ### World Info
 
 - Fixed importing and saving World Info and presets whose names end with periods, normalized unsupported filename characters in embedded character card lorebooks, and surfaced server error details when saving or importing World Info fails.

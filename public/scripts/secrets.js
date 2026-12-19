@@ -250,9 +250,36 @@ export function resolveSecretKey() {
 }
 
 /**
- * Gets the label of a secret by its ID.
+ * Formats a secret value into a short masked suffix safe for summary UIs.
+ * Multi-line or structured JSON credentials (e.g. service account JSON) are
+ * never echoed inline, and single-line raw values are masked down to the
+ * trailing characters even when allowKeysExposure is enabled.
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function formatSecretValueForLabel(value) {
+    const raw = String(value ?? '').trim();
+    if (!raw) {
+        return '';
+    }
+    if (raw.includes('\n') || raw.includes('\r') || raw.startsWith('{') || raw.startsWith('[')) {
+        return '';
+    }
+    if (/^\*{4,}/.test(raw)) {
+        return raw;
+    }
+    const threshold = 10;
+    const exposedChars = 3;
+    if (raw.length <= threshold) {
+        return '*'.repeat(threshold);
+    }
+    return `${'*'.repeat(threshold - exposedChars)}${raw.slice(-exposedChars)}`;
+}
+
+/**
+ * Gets the display label of a secret by its ID.
  * @param {string} id The ID of the secret to find.
- * @returns {string} The label of the secret with the given ID, or an empty string if not found.
+ * @returns {string} The display label of the secret with the given ID, or an empty string if not found.
  */
 export function getSecretLabelById(id) {
     for (const key of Object.values(SECRET_KEYS)) {
@@ -262,7 +289,12 @@ export function getSecretLabelById(id) {
         }
         const secret = secrets.find(s => s.id === id);
         if (secret) {
-            return `${secret.label} (${secret.value})`;
+            const label = String(secret.label || '').trim();
+            const masked = formatSecretValueForLabel(secret.value);
+            if (label && masked) {
+                return `${label} (${masked})`;
+            }
+            return label || masked || t`[No label]`;
         }
     }
     return '';
