@@ -18,6 +18,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Reorganized the User Settings drawer into task-based category panels with responsive sidebar and tab navigation, persistent setting descriptions, collapsible more-options sections, environment-aware control filtering, and cross-category search.
 - Updated Impersonate to submit replies through tool calls and open a draft picker modal with optional labels, fill, and fill-and-send actions when multiple candidates are returned.
 - Added a "Scroll to start of new messages" option under User Settings to align new replies and swipes to the start of the message instead of the bottom.
+- Bundled built-in frontend scripts and static assets with immutable content-hashed caching, inlined extension manifest discovery, and parallelized extension asset prefetching while preserving extension loading order and third-party extension compatibility.
+- Fixed redundant startup requests for World Info lists, user avatars, recent chats, and reasoning templates, as well as unintended Quick Reply and settings saves triggered during boot.
 
 ### World Info
 
@@ -31,6 +33,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Added cancellation support for in-flight LAN pairing requests.
 - Fixed LAN sync pairing and outbound sync failing when VPN or virtual tunnel interfaces override local routing or outrank broadcast LAN interfaces, and prevented scheduled sync runs from marking unaccepted pending pairings as failed.
 - Fixed severe startup stalls and high server memory usage on Android when loading large settings files.
+- Consolidated settings, character card core fields, and startup resource listings into static ETag-cached groups while keeping heavy built-in and third-party namespaces isolated, separated preset extension payloads from core preset parameters, and added byte-bounded settings read caching for SQLite.
 
 ### Client Apps
 
