@@ -166,7 +166,7 @@ import { readRegistry } from './sync/state.js';
 import { isPrivateSyncPermitted } from './sync/net-guard.js';
 import { router as storageHealthRouter } from './endpoints/storage-health.js';
 import { createRendererCaptureRouter } from './endpoints/renderer-capture.js';
-import { init as statsInit, onExit as statsOnExit } from './endpoints/stats.js';
+import { init as statsInit, onExit as statsOnExit } from './stats/service.js';
 import { checkForNewContent } from './content-seeding/index.js';
 import { flushSettingsBackups, init as settingsInit } from './endpoints/settings.js';
 import { ServerStartup, setupPrivateEndpoints } from './server-startup.js';

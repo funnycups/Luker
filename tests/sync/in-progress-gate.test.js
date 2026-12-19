@@ -576,7 +576,7 @@ describe('gate coverage', () => {
     });
 
     test('non-request and network-bound writers wrap only their disk writes in runGatedWrite', () => {
-        const stats = read('endpoints/stats.js');
+        const stats = read('stats/service.js');
         expect(stats).toMatch(/runGatedWrite\(\{\s*handle,\s*userRoot\s*\},\s*async \(\) => \{\s*if \(!hasUnsavedStats\(handle\)\) return;\s*const stats = STATS\.get\(handle\);\s*await getStatsRepo\(\)\.save\(handle,\s*stats\);/);
         expect(stats).toMatch(/flushStatsForHandle\(\{\s*handle,\s*userRoot:\s*getUserDirectories\(handle\)\.root\s*\}\)/);
         expect(read('server-startup.js')).toMatch(/runGatedWrite\(\s*\{\s*handle,\s*userRoot\s*\},\s*\(\)\s*=>\s*ensureFreshInstallPopulate\(/);
