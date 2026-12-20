@@ -7,6 +7,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
+import { startComfyMock } from '../_lib/comfyMock.js';
 import {
     awaitMainUI,
     closeAnyOpenTopSettingsDrawer,
@@ -32,14 +33,14 @@ import {
     workbenchWindow,
 } from '../_lib/ui-workbench.js';
 
-const COMFY_URL = 'http://127.0.0.1:8188';
-
 let server;
 let llm;
+let comfy;
 
 test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
     llm = await startMockLLM();
+    comfy = await startComfyMock();
     server = await startServer({
         scope,
         batchKey: 'image-illustration',
@@ -50,6 +51,7 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
 
 test.afterAll(async () => {
     await llm.stop();
+    await comfy.stop();
 });
 
 function readSettingsJson() {
@@ -134,7 +136,7 @@ async function configureConnectionAndComfy(page) {
     await openExtensionsDrawer(page);
     await openInlineDrawer(page, 'sd_container');
     await page.locator('#sd_source').selectOption('comfy');
-    await page.locator('#sd_comfy_url').fill(COMFY_URL);
+    await page.locator('#sd_comfy_url').fill(comfy.baseURL);
     await page.locator('#sd_comfy_url').dispatchEvent('input');
     await page.locator('#sd_comfy_validate').click();
     await expect.poll(async () => page.locator('#sd_model option').count(), { timeout: 20_000 }).toBeGreaterThan(0);
