@@ -1,0 +1,1082 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+
+import {
+    characterToEntity,
+    createCharacterCatalogController,
+    groupToEntity,
+    tagToEntity,
+} from '../../public/scripts/character/catalog-controller.js';
+import {
+    CHARACTER_DATA_PATH_TO_FORM_DOM,
+    createCharacterEditorController,
+    getDotPath,
+    setDotPath,
+} from '../../public/scripts/character/editor-controller.js';
+import { event_types, eventSource } from '../../public/scripts/events.js';
+
+function createFakeJQuery(elements = {}) {
+    const getRecord = (selector) => {
+        if (!elements[selector]) {
+            elements[selector] = {
+                value: '',
+                text: '',
+                html: '',
+                attrs: {},
+                props: {},
+                classes: new Set(),
+                data: {},
+                visible: true,
+                scrollTopVal: 0,
+                scrollHeight: 0,
+                listeners: {},
+                childrenMap: {},
+                length: 1,
+            };
+        }
+        return elements[selector];
+    };
+
+    const wrap = (record, selector = '') => {
+        const api = {
+            get length() {
+                return record ? record.length : 0;
+            },
+            val(...args) {
+                if (args.length === 0) return record?.value ?? '';
+                if (record) record.value = args[0];
+                return api;
+            },
+            text(...args) {
+                if (args.length === 0) return record?.text ?? '';
+                if (record) record.text = args[0];
+                return api;
+            },
+            html(...args) {
+                if (args.length === 0) return record?.html ?? '';
+                if (record) record.html = args[0];
+                return api;
+            },
+            attr(name, value) {
+                if (typeof name === 'object' && name !== null) {
+                    if (record) Object.assign(record.attrs, name);
+                    return api;
+                }
+                if (arguments.length === 1) return record?.attrs?.[name];
+                if (record) {
+                    if (value === null || value === undefined) delete record.attrs[name];
+                    else record.attrs[name] = String(value);
+                }
+                return api;
+            },
+            removeAttr(name) {
+                if (record) delete record.attrs[name];
+                return api;
+            },
+            prop(name, value) {
+                if (arguments.length === 1) return record?.props?.[name];
+                if (record) record.props[name] = value;
+                return api;
+            },
+            data(name, value) {
+                if (arguments.length === 1) return record?.data?.[name];
+                if (record) record.data[name] = value;
+                return api;
+            },
+            addClass(cls) {
+                record?.classes?.add(cls);
+                return api;
+            },
+            removeClass(cls) {
+                record?.classes?.delete(cls);
+                return api;
+            },
+            toggleClass(cls, state) {
+                if (!record) return api;
+                const on = state === undefined ? !record.classes.has(cls) : Boolean(state);
+                if (on) record.classes.add(cls);
+                else record.classes.delete(cls);
+                return api;
+            },
+            css() {
+                return api;
+            },
+            show() {
+                if (record) record.visible = true;
+                return api;
+            },
+            hide() {
+                if (record) record.visible = false;
+                return api;
+            },
+            toggle(flag) {
+                if (record) record.visible = Boolean(flag);
+                return api;
+            },
+            empty() {
+                if (record) record.children = [];
+                return api;
+            },
+            append() {
+                return api;
+            },
+            clone() {
+                return api;
+            },
+            find(childSel) {
+                if (!record) return wrap(null);
+                const key = `${selector} ${childSel}`.trim();
+                return wrap(getRecord(key), key);
+            },
+            children(childSel) {
+                return api.find(childSel);
+            },
+            parent() {
+                return api;
+            },
+            offset() {
+                return { top: 0, left: 0 };
+            },
+            scrollTop(...args) {
+                if (args.length === 0) return record?.scrollTopVal ?? 0;
+                if (record) record.scrollTopVal = args[0];
+                return api;
+            },
+            get(index) {
+                if (index === 0) return record?.domNode ?? record;
+                return undefined;
+            },
+            on(evt, handler) {
+                if (record) {
+                    record.listeners[evt] ??= [];
+                    record.listeners[evt].push(handler);
+                }
+                return api;
+            },
+            trigger(evt) {
+                if (record?.listeners?.[evt]) {
+                    for (const fn of record.listeners[evt]) {
+                        fn.call(record);
+                    }
+                }
+                return api;
+            },
+            replaceWith() {
+                return api;
+            },
+            pagination() {
+                return api;
+            },
+        };
+        return api;
+    };
+
+    const $ = (input) => {
+        if (typeof input === 'string') {
+            if (Object.prototype.hasOwnProperty.call(elements, input) && elements[input] === null) {
+                return wrap(null, input);
+            }
+            return wrap(getRecord(input), input);
+        }
+        return wrap(input || null);
+    };
+
+    return { $, elements };
+}
+
+function createResponse({ ok = true, status = 200, statusText = 'OK', jsonBody = {}, textBody = null, contentType = 'application/json' } = {}) {
+    const rawText = textBody !== null ? textBody : JSON.stringify(jsonBody);
+    return {
+        ok,
+        status,
+        statusText,
+        headers: {
+            get(name) {
+                const lower = String(name).toLowerCase();
+                if (lower === 'content-type') return contentType;
+                return null;
+            },
+        },
+        async text() {
+            return rawText;
+        },
+        async json() {
+            return jsonBody;
+        },
+        async blob() {
+            return new Blob([rawText], { type: contentType });
+        },
+    };
+}
+
+function makeFakeToastr() {
+    return {
+        info: jest.fn(),
+        warning: jest.fn(),
+        error: jest.fn(),
+        success: jest.fn(),
+    };
+}
+
+function makeJsonData(data) {
+    return JSON.stringify({ data });
+}
+
+function makeCharacter(overrides = {}) {
+    const { data: dataOverrides, json_data: jsonDataOverride, ...rest } = overrides;
+    const data = {
+        name: 'Alice',
+        description: 'Initial desc',
+        personality: 'Kind',
+        scenario: '',
+        first_mes: 'Hello',
+        mes_example: '',
+        creator_notes: '',
+        system_prompt: '',
+        post_history_instructions: '',
+        tags: ['fantasy'],
+        creator: '',
+        character_version: '1.0',
+        alternate_greetings: [],
+        extensions: { talkativeness: 0.5, fav: false, world: '' },
+        ...(dataOverrides || {}),
+    };
+    return {
+        name: data.name,
+        avatar: 'alice.png',
+        chat: 'Alice - 2026-01-01',
+        create_date: '2026-01-01',
+        ...rest,
+        data,
+        json_data: jsonDataOverride ?? makeJsonData(data),
+    };
+}
+
+function makeBaseEditorHost(overrides = {}) {
+    const { $, elements } = createFakeJQuery(overrides.elements || {});
+    const characters = overrides.characters ?? [makeCharacter()];
+    let thisChid = overrides.this_chid !== undefined ? overrides.this_chid : '0';
+    let menuType = overrides.menu_type ?? 'character_edit';
+    let selectedButton = overrides.selected_button ?? 'character_edit';
+    let favChChecked = overrides.fav_ch_checked ?? false;
+    let isCharacterDeletionInProgress = overrides.isCharacterDeletionInProgress ?? false;
+    const createSave = overrides.create_save ?? {
+        name: '',
+        description: '',
+        creator_notes: '',
+        character_version: '',
+        post_history_instructions: '',
+        system_prompt: '',
+        tags: '',
+        creator: '',
+        personality: '',
+        first_message: '',
+        talkativeness: 0.5,
+        scenario: '',
+        depth_prompt_prompt: '',
+        depth_prompt_depth: 4,
+        depth_prompt_role: 'system',
+        mes_example: '',
+        alternate_greetings: [],
+        world: '',
+        extensions: {},
+        extra_books: [],
+        avatar: null,
+    };
+    const toastr = overrides.toastr ?? makeFakeToastr();
+    const host = {
+        $,
+        document: overrides.document ?? { querySelectorAll: () => [] },
+        FormData: overrides.FormData ?? FormData,
+        File: overrides.File ?? File,
+        CustomEvent: overrides.CustomEvent ?? CustomEvent,
+        HTMLImageElement: overrides.HTMLImageElement ?? class FakeHTMLImageElement {},
+        Option: overrides.Option ?? class FakeOption {
+            constructor(text, value, defaultSelected, selected) {
+                this.text = text;
+                this.value = value;
+                this.defaultSelected = defaultSelected;
+                this.selected = selected;
+            }
+        },
+        toastr,
+        getCharacters: () => characters,
+        getThisChid: () => thisChid,
+        setThisChid: (value) => { thisChid = value; },
+        getMenuType: () => menuType,
+        setMenuType: (value) => { menuType = value; },
+        getSelectedButton: () => selectedButton,
+        setSelectedButton: (value) => { selectedButton = value; },
+        getFavChChecked: () => favChChecked,
+        setFavChChecked: (value) => { favChChecked = value; },
+        getIsCharacterDeletionInProgress: () => isCharacterDeletionInProgress,
+        getCreateSave: () => createSave,
+        getSelectedGroup: () => overrides.selected_group ?? null,
+        getIsGroupGenerating: () => overrides.is_group_generating ?? false,
+        getIsSendPress: () => overrides.is_send_press ?? false,
+        getPowerUser: () => overrides.power_user ?? { never_resize_avatars: true },
+        getWorldInfo: () => overrides.world_info ?? { charLore: [] },
+        getWorldNames: () => overrides.world_names ?? [],
+        getDefaultSaveEditTimeout: () => overrides.defaultSaveEditTimeout ?? 20,
+        getTalkativenessDefault: () => 0.5,
+        getDepthPromptDepthDefault: () => 4,
+        getDepthPromptRoleDefault: () => 'system',
+        Popup: overrides.Popup ?? class FakePopup {
+            constructor() {
+                this.cropData = undefined;
+            }
+            async show() {
+                return null;
+            }
+        },
+        POPUP_TYPE: { CROP: 'crop', TEXT: 'text', CONFIRM: 'confirm' },
+        POPUP_RESULT: { AFFIRMATIVE: 1, CANCELLED: 0 },
+        lodash: { isEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+        debounce: overrides.debounce ?? ((fn, wait) => {
+            let timer;
+            return () => {
+                clearTimeout(timer);
+                timer = setTimeout(fn, wait);
+            };
+        }),
+        getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'test-token' }),
+        getCharacterName: (char) => char?.data?.name || char?.name || '',
+        getBase64Async: jest.fn(async () => 'data:image/png;base64,AAA'),
+        getThumbnailUrl: (type, file) => `/thumbnail?type=${type}&file=${encodeURIComponent(file)}`,
+        ensureImageFormatSupported: jest.fn(async (file) => file),
+        getCharaFilename: () => 'alice',
+        charUpdatePrimaryWorld: jest.fn(async () => true),
+        charSetAuxWorlds: jest.fn(),
+        isMobile: () => false,
+        saveSettingsDebounced: jest.fn(),
+        favsToHotswap: jest.fn(),
+        createTagMapFromList: jest.fn(),
+        callGenericPopup: jest.fn(async () => true),
+        getCharactersList: jest.fn(async () => {}),
+        getOneCharacter: jest.fn(async () => true),
+        select_rm_info: jest.fn(),
+        regenerateFirstCharacterMessageIfNeeded: jest.fn(async () => {}),
+        ...overrides.host,
+    };
+
+    return { host, elements, characters, createSave, toastr, getChid: () => thisChid };
+}
+
+function makeBaseCatalogHost(overrides = {}) {
+    const { $, elements } = createFakeJQuery(overrides.elements || {});
+    const characters = overrides.characters ?? [];
+    const groups = overrides.groups ?? [];
+    const tags = overrides.tags ?? [];
+    let thisChid = overrides.this_chid !== undefined ? overrides.this_chid : undefined;
+    let menuType = overrides.menu_type ?? 'characters';
+    let selectedButton = overrides.selected_button ?? 'characters';
+    let chatMetadata = overrides.chat_metadata ?? {};
+    let favChChecked = overrides.fav_ch_checked ?? false;
+    let isCharacterDeletionInProgress = overrides.isCharacterDeletionInProgress ?? false;
+    const chat = overrides.chat ?? [];
+    const createSave = overrides.create_save ?? { avatar: null, name: '' };
+    const toastr = overrides.toastr ?? makeFakeToastr();
+    const accountMap = new Map(overrides.accountStorageEntries || []);
+    const accountStorage = {
+        getItem: (key) => accountMap.get(key) ?? null,
+        setItem: (key, val) => accountMap.set(key, val),
+        removeItem: (key) => accountMap.delete(key),
+    };
+    const entitiesFilter = overrides.entitiesFilter ?? {
+        hasAnyFilter: () => false,
+        getFilterData: () => undefined,
+        applyFilters: (list) => list,
+        clearFuzzySearchCaches: jest.fn(),
+    };
+    const bodyClasses = new Set();
+
+    const host = {
+        $,
+        document: overrides.document ?? {
+            querySelector: () => null,
+            getElementById: () => null,
+            body: {
+                classList: {
+                    toggle: (cls, val) => {
+                        if (val) bodyClasses.add(cls);
+                        else bodyClasses.delete(cls);
+                    },
+                },
+            },
+        },
+        location: overrides.location ?? { reload: jest.fn() },
+        FormData: overrides.FormData ?? FormData,
+        File: overrides.File ?? File,
+        toastr,
+        getCharacters: () => characters,
+        getGroups: () => groups,
+        getTags: () => tags,
+        getChat: () => chat,
+        getThisChid: () => thisChid,
+        setCharacterId: (value) => { thisChid = value; },
+        setCharacterName: jest.fn(),
+        setActiveCharacter: jest.fn(),
+        resetSelectedGroup: jest.fn(),
+        getSelectedGroup: () => overrides.selected_group ?? null,
+        getName1: () => overrides.name1 ?? 'User',
+        getName2: () => overrides.name2 ?? 'Alice',
+        getNeutralCharacterName: () => 'Assistant',
+        getSystemUserName: () => 'Luker System',
+        getDefaultAvatar: () => 'img/ai4.png',
+        getSafetyChat: () => [],
+        getPerPageDefault: () => 50,
+        getDepthPromptDepthDefault: () => 4,
+        getDepthPromptRoleDefault: () => 'system',
+        getTalkativenessDefault: () => 0.5,
+        getMenuType: () => menuType,
+        setMenuType: (value) => { menuType = value; },
+        getSelectedButton: () => selectedButton,
+        setSelectedButton: (value) => { selectedButton = value; },
+        getChatMetadata: () => chatMetadata,
+        setChatMetadata: (value) => { chatMetadata = value; },
+        getCreateSave: () => createSave,
+        getFavChChecked: () => favChChecked,
+        setFavChChecked: (value) => { favChChecked = value; },
+        setIsCharacterDeletionInProgress: (value) => { isCharacterDeletionInProgress = Boolean(value); },
+        getIsGroupGenerating: () => overrides.is_group_generating ?? false,
+        getIsSendPress: () => overrides.is_send_press ?? false,
+        getThisEditMesId: () => undefined,
+        setThisEditMesId: jest.fn(),
+        getPowerUser: () => overrides.power_user ?? { bogus_folders: false, charListGrid: false, tag_import_setting: 0 },
+        getEntitiesFilter: () => entitiesFilter,
+        getAccountStorage: () => accountStorage,
+        DOMPurify: {
+            sanitize: (val) => String(val ?? '').replace(/<[^>]*>/g, ''),
+        },
+        Popup: overrides.Popup ?? {
+            show: {
+                text: jest.fn(async () => 1),
+                confirm: jest.fn(async () => 1),
+            },
+        },
+        POPUP_TYPE: { CONFIRM: 'confirm', INPUT: 'input', TEXT: 'text' },
+        POPUP_RESULT: { AFFIRMATIVE: 1, CANCELLED: 0 },
+        FILTER_TYPES: { SEARCH: 'search', FOLDER: 'folder' },
+        FILTER_STATES: { SELECTED: 'selected', UNDEFINED: 'undefined' },
+        tag_filter_type: { character: 'character', group_members_list: 'gml', group_candidates_list: 'gcl' },
+        tag_import_setting: { NONE: 0, ALL: 1 },
+        PAGINATION_TEMPLATE: '<%= currentPage %>',
+        INTERACTABLE_CONTROL_CLASS: 'interactable',
+        getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'test-token' }),
+        consumePrimedCharactersSnapshot: overrides.consumePrimedCharactersSnapshot ?? jest.fn(() => null),
+        loadGroups: overrides.loadGroups ?? jest.fn(async () => {}),
+        humanizedDateTime: () => '2026-01-01@00h00m00s',
+        getCharacterName: (char) => char?.data?.name || char?.name || '',
+        isCharacterFavorite: (char) => Boolean(char?.data?.extensions?.fav),
+        getCharacterCreatorNotes: (char) => char?.data?.creator_notes || '',
+        getCharacterDescription: (char) => char?.data?.description || '',
+        getCharacterWorld: (char) => char?.data?.extensions?.world || '',
+        getCharacterVersion: (char) => char?.data?.character_version || '',
+        getCharacterSystemPrompt: (char) => char?.data?.system_prompt || '',
+        getCharacterPostHistoryInstructions: (char) => char?.data?.post_history_instructions || '',
+        getCharacterTags: (char) => char?.data?.tags || [],
+        getCharacterCreator: (char) => char?.data?.creator || '',
+        getCharacterPersonality: (char) => char?.data?.personality || '',
+        getCharacterFirstMessage: (char) => char?.data?.first_mes || '',
+        getCharacterScenario: (char) => char?.data?.scenario || '',
+        getCharacterDepthPromptPrompt: (char) => char?.data?.extensions?.depth_prompt?.prompt || '',
+        getCharacterDepthPromptDepth: (char) => char?.data?.extensions?.depth_prompt?.depth,
+        getCharacterDepthPromptRole: (char) => char?.data?.extensions?.depth_prompt?.role,
+        getCharacterTalkativeness: (char) => char?.data?.extensions?.talkativeness,
+        getCharacterMesExample: (char) => char?.data?.mes_example || '',
+        getThumbnailUrl: (type, file) => `/thumbnail?type=${type}&file=${encodeURIComponent(file)}`,
+        getPermanentAssistantAvatar: () => '__assistant__.png',
+        filterByTagState: (list) => list,
+        isBogusFolder: () => false,
+        isBogusFolderOpen: () => false,
+        compareTagsForSort: () => 0,
+        isFilterState: (val, expected) => val === expected,
+        sortEntitiesList: jest.fn(),
+        printTagList: jest.fn(),
+        printTagFilters: jest.fn(),
+        applyTagsOnCharacterSelect: jest.fn(),
+        applyTagsOnGroupSelect: jest.fn(),
+        getGroupBlock: jest.fn(),
+        getGroupAvatar: jest.fn(),
+        getTagBlock: jest.fn(),
+        importTags: jest.fn(async () => {}),
+        renderTemplateAsync: jest.fn(async () => '<div>confirm</div>'),
+        callGenericPopup: overrides.callGenericPopup ?? jest.fn(async () => 1),
+        favsToHotswap: jest.fn(),
+        updatePersonaConnectionsAvatarList: jest.fn(),
+        localizePagination: jest.fn(),
+        renderPaginationDropdown: jest.fn(() => ''),
+        paginationDropdownChangeHandler: jest.fn(),
+        flashHighlight: jest.fn(),
+        waitUntilCondition: jest.fn(async () => {}),
+        delay: jest.fn(async () => {}),
+        escapeHtml: (s) => String(s),
+        cancelDebounce: jest.fn(),
+        getSaveCharacterDebounced: () => jest.fn(),
+        shouldBlockChatSwitchWhileSaving: () => false,
+        confirmChatSwitchGuard: jest.fn(async () => true),
+        waitForChatSwitchAvailability: jest.fn(async () => true),
+        clearChat: jest.fn(async () => {}),
+        getChatTransitionEpoch: () => 1,
+        beginChatTransition: jest.fn(),
+        cancelTtsPlay: jest.fn(),
+        loadChat: jest.fn(async () => {}),
+        selectRightMenuWithAnimation: jest.fn(),
+        formatCreatorNotes: (notes) => notes,
+        timestampToMoment: () => ({ toISOString: () => '2026-01-01T00:00:00.000Z' }),
+        setWorldInfoButtonClass: jest.fn(),
+        checkEmbeddedWorld: jest.fn(),
+        isExternalMediaAllowed: () => false,
+        saveSettingsDebounced: jest.fn(),
+        saveMetadata: jest.fn(async () => {}),
+        flushPendingSettingsSave: jest.fn(async () => {}),
+        reconcileServerSettingsDelta: jest.fn(),
+        renameGroupMember: jest.fn(async () => {}),
+        fetchMediaDeletionCandidates: jest.fn(async () => ({ candidates: [] })),
+        promptMediaDeletion: jest.fn(async () => false),
+        syncAfterBatchLorebooksMutated: jest.fn(async () => {}),
+        maybeApplyCharacterBoundPreset: jest.fn(async () => {}),
+        printMessages: jest.fn(async () => {}),
+        getCurrentChatId: () => 'chat-1',
+        read_avatar_load: jest.fn(async () => {}),
+        ...overrides.host,
+    };
+
+    return {
+        host,
+        elements,
+        characters,
+        groups,
+        tags,
+        toastr,
+        bodyClasses,
+        getChid: () => thisChid,
+        getFavChChecked: () => favChChecked,
+        getIsCharacterDeletionInProgress: () => isCharacterDeletionInProgress,
+        entitiesFilter,
+    };
+}
+
+const originalFetch = globalThis.fetch;
+const originalLocalStorage = globalThis.localStorage;
+
+beforeEach(() => {
+    const store = new Map();
+    globalThis.localStorage = {
+        getItem: (key) => (store.has(key) ? store.get(key) : null),
+        setItem: (key, value) => { store.set(key, String(value)); },
+        removeItem: (key) => { store.delete(key); },
+        clear: () => { store.clear(); },
+    };
+});
+
+afterEach(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.localStorage = originalLocalStorage;
+    jest.restoreAllMocks();
+});
+
+describe('character editor pure helpers', () => {
+    test('setDotPath creates intermediate objects and replaces non-plain values', () => {
+        const target = { a: 'primitive', arr: [1, 2] };
+        setDotPath(target, 'extensions.depth_prompt.depth', 6);
+        setDotPath(target, 'a.nested', 'ok');
+        setDotPath(target, 'arr.key', 'replaced');
+
+        expect(target.extensions.depth_prompt.depth).toBe(6);
+        expect(target.a).toEqual({ nested: 'ok' });
+        expect(target.arr).toEqual({ key: 'replaced' });
+    });
+
+    test('getDotPath returns nested values or undefined for missing/primitive segments', () => {
+        const target = { data: { extensions: { world: 'Lore' }, empty: null }, flag: true };
+        expect(getDotPath(target, 'data.extensions.world')).toBe('Lore');
+        expect(getDotPath(target, 'data.empty.child')).toBeUndefined();
+        expect(getDotPath(target, 'flag.nested')).toBeUndefined();
+        expect(getDotPath(target, 'missing.path')).toBeUndefined();
+    });
+
+    test('CHARACTER_DATA_PATH_TO_FORM_DOM is frozen and maps core form fields', () => {
+        expect(Object.isFrozen(CHARACTER_DATA_PATH_TO_FORM_DOM)).toBe(true);
+        expect(CHARACTER_DATA_PATH_TO_FORM_DOM.name).toBe('#character_name_pole');
+        expect(CHARACTER_DATA_PATH_TO_FORM_DOM.tags).toBe('#tags_textarea');
+        expect(CHARACTER_DATA_PATH_TO_FORM_DOM['extensions.depth_prompt.depth']).toBe('#depth_prompt_depth');
+    });
+});
+
+describe('character catalog pure entity converters', () => {
+    test('characterToEntity, groupToEntity, and tagToEntity convert items and clone tags', () => {
+        const char = { name: 'Alice', avatar: 'alice.png' };
+        const group = { id: 'g-1', name: 'Party' };
+        const tag = { id: 't-1', name: 'Fav', meta: { color: 'red' } };
+
+        expect(characterToEntity(char, 3)).toEqual({ item: char, id: 3, type: 'character' });
+        expect(groupToEntity(group)).toEqual({ item: group, id: 'g-1', type: 'group' });
+
+        const tagEntity = tagToEntity(tag);
+        expect(tagEntity).toEqual({ item: tag, id: 't-1', type: 'tag', entities: [] });
+        expect(tagEntity.item).not.toBe(tag);
+        expect(tagEntity.item.meta).not.toBe(tag.meta);
+    });
+});
+
+describe('createCharacterEditorController', () => {
+    test('does not touch host properties during construction', () => {
+        const tdzHost = new Proxy({}, {
+            get(_t, prop) {
+                throw new ReferenceError(`Cannot access '${String(prop)}' before initialization`);
+            },
+        });
+        expect(() => createCharacterEditorController(tdzHost)).not.toThrow();
+    });
+
+    test('persistCharacterData falls back to persistCharacterDataLegacy when extensions changed and invalidates cache', async () => {
+        const fetchCalls = [];
+        globalThis.fetch = jest.fn(async (url, init) => {
+            fetchCalls.push({ url: String(url), init });
+            if (String(url).startsWith('/api/bootstrap/metadata')) {
+                return createResponse({ jsonBody: { account: 'default-user' } });
+            }
+            return createResponse({ textBody: 'OK', contentType: 'text/plain' });
+        });
+
+        const char = makeCharacter();
+        char.data.extensions.world = 'NewWorld';
+        char.data.alternate_greetings = ['Hi there', 'Welcome'];
+        const { host } = makeBaseEditorHost({ characters: [char] });
+        const controller = createCharacterEditorController(host);
+
+        await controller.persistCharacterData(0);
+
+        const editCall = fetchCalls.find((c) => c.url.startsWith('/api/characters/edit'));
+        expect(editCall).toBeTruthy();
+        expect(editCall.init.body.get('world')).toBe('NewWorld');
+        expect(editCall.init.body.getAll('alternate_greetings')).toEqual(['Hi there', 'Welcome']);
+        expect(fetchCalls.some((c) => c.url.startsWith('/api/bootstrap/metadata'))).toBe(true);
+    });
+
+    test('updateCharacterData rejects extensions writes, syncs active form DOM, emits event, and persists immediately', async () => {
+        const fetchCalls = [];
+        globalThis.fetch = jest.fn(async (url, init) => {
+            fetchCalls.push({ url: String(url), init });
+            if (String(url).startsWith('/api/bootstrap/metadata')) {
+                return createResponse({ jsonBody: { account: 'default-user' } });
+            }
+            return createResponse({ jsonBody: { ok: true } });
+        });
+
+        const { host, elements, characters } = makeBaseEditorHost();
+        const controller = createCharacterEditorController(host);
+        const emitted = [];
+        const listener = (payload) => emitted.push(payload);
+        eventSource.on(event_types.CHARACTER_FIELDS_UPDATED, listener);
+
+        try {
+            await expect(controller.updateCharacterData(99, { description: 'x' })).rejects.toThrow(/no character at index 99/);
+            await expect(controller.updateCharacterData(0, { extensions: {} })).rejects.toThrow(/refuses to write 'extensions'/);
+            await expect(controller.updateCharacterData(0, { 'extensions.world': 'x' })).rejects.toThrow(/refuses to write 'extensions.world'/);
+
+            await controller.updateCharacterData(0, { description: 'Updated', tags: ['a', 'b'] }, { persist: true, immediate: true });
+
+            expect(characters[0].data.description).toBe('Updated');
+            expect(characters[0].data.tags).toEqual(['a', 'b']);
+            expect(elements['#description_textarea'].value).toBe('Updated');
+            expect(elements['#tags_textarea'].value).toBe('a, b');
+            expect(emitted).toEqual([{ charId: 0, keys: ['description', 'tags'] }]);
+
+            const patchCall = fetchCalls.find((c) => c.url.startsWith('/api/characters/patch'));
+            expect(patchCall).toBeTruthy();
+            expect(JSON.parse(characters[0].json_data).data.description).toBe('Updated');
+        } finally {
+            eventSource.removeListener(event_types.CHARACTER_FIELDS_UPDATED, listener);
+        }
+    });
+
+    test('persistCharacterDataDebounced isolates debounce queues per character', async () => {
+        const patchedAvatars = [];
+        globalThis.fetch = jest.fn(async (url, init) => {
+            const u = String(url);
+            if (u.startsWith('/api/bootstrap/metadata')) {
+                return createResponse({ jsonBody: { account: 'default-user' } });
+            }
+            if (u.startsWith('/api/characters/patch')) {
+                patchedAvatars.push(JSON.parse(init.body).avatar_url ?? JSON.parse(init.body).avatar);
+            }
+            return createResponse({ jsonBody: { ok: true } });
+        });
+
+        const c0 = makeCharacter({ avatar: 'alice.png' });
+        const c1 = makeCharacter({ avatar: 'bob.png', data: { name: 'Bob' } });
+        c0.data.description = 'alice-v2';
+        c1.data.description = 'bob-v2';
+        const { host } = makeBaseEditorHost({ characters: [c0, c1], defaultSaveEditTimeout: 10 });
+        const controller = createCharacterEditorController(host);
+
+        controller.persistCharacterDataDebounced(0);
+        controller.persistCharacterDataDebounced(1);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+
+        expect(patchedAvatars.sort()).toEqual(['alice.png', 'bob.png']);
+    });
+
+    test('createOrEditCharacter handles create branch and delegates catalog refresh lazily', async () => {
+        const fetchCalls = [];
+        globalThis.fetch = jest.fn(async (url, init) => {
+            fetchCalls.push({ url: String(url), init });
+            return createResponse({ textBody: 'newchar.png', contentType: 'text/plain' });
+        });
+
+        const { host, elements, createSave } = makeBaseEditorHost({
+            host: {
+                getCharactersList: jest.fn(async () => {}),
+                select_rm_info: jest.fn(),
+            },
+        });
+        elements['#form_create'] = {
+            value: '',
+            attrs: { actiontype: 'createcharacter' },
+            props: {},
+            classes: new Set(),
+            data: {},
+            domNode: { tagName: 'FORM' },
+            length: 1,
+            listeners: {},
+        };
+        elements['#character_name_pole'] = { value: 'New Hero', attrs: {}, props: {}, classes: new Set(), data: {}, length: 1, listeners: {} };
+        createSave.alternate_greetings = ['Hey!'];
+        createSave.extensions = { foo: 'bar' };
+
+        class StubFormData {
+            constructor() {
+                this.map = new Map();
+            }
+            set(k, v) { this.map.set(k, [v]); }
+            get(k) { return this.map.get(k)?.[0] ?? null; }
+            delete(k) { this.map.delete(k); }
+            append(k, v) {
+                const arr = this.map.get(k) || [];
+                arr.push(v);
+                this.map.set(k, arr);
+            }
+        }
+        host.FormData = StubFormData;
+
+        const controller = createCharacterEditorController(host);
+        await controller.createOrEditCharacter();
+
+        const createCall = fetchCalls.find((c) => c.url.startsWith('/api/characters/create'));
+        expect(createCall).toBeTruthy();
+        expect(createCall.init.body.get('fav')).toBe('false');
+        expect(host.getCharactersList).toHaveBeenCalledTimes(1);
+        expect(host.select_rm_info).toHaveBeenCalledWith('char_create', 'newchar.png', 'alice.png');
+    });
+
+    test('read_avatar_load preserves globalThis receiver when host.fetch is omitted', async () => {
+        const seenReceivers = [];
+        globalThis.fetch = function fakeFetch() {
+            seenReceivers.push(this);
+            return Promise.resolve(createResponse({ textBody: '', contentType: 'image/png' }));
+        };
+
+        const { host, elements } = makeBaseEditorHost({
+            menu_type: 'character_edit',
+            selected_button: 'character_edit',
+            document: { querySelectorAll: () => [] },
+        });
+        elements['#form_create'] = {
+            value: '',
+            attrs: { actiontype: 'editcharacter' },
+            props: {},
+            classes: new Set(),
+            data: {},
+            domNode: {},
+            length: 1,
+            listeners: {},
+        };
+        class StubFormData {
+            get(k) { return k === 'avatar_url' ? 'alice.png' : null; }
+            set() {}
+        }
+        host.FormData = StubFormData;
+        host.fetch = undefined;
+
+        const controller = createCharacterEditorController(host);
+        await controller.read_avatar_load({ files: [{ name: 'pic.png' }] });
+
+        expect(seenReceivers.length).toBeGreaterThanOrEqual(2);
+        for (const receiver of seenReceivers) {
+            expect(receiver).toBe(globalThis);
+        }
+    });
+});
+
+describe('createCharacterCatalogController', () => {
+    test('does not touch host properties during construction', () => {
+        const tdzHost = new Proxy({}, {
+            get(_t, prop) {
+                throw new ReferenceError(`Cannot access '${String(prop)}' before initialization`);
+            },
+        });
+        expect(() => createCharacterCatalogController(tdzHost)).not.toThrow();
+    });
+
+    test('sanitizeDefaultChatPrefix strips HTML tags and falls back to neutralCharacterName', () => {
+        const { host } = makeBaseCatalogHost();
+        const controller = createCharacterCatalogController(host);
+
+        expect(controller.sanitizeDefaultChatPrefix('<b>Hero</b>')).toBe('Hero');
+        expect(controller.sanitizeDefaultChatPrefix('  <script></script>  ')).toBe('Assistant');
+    });
+
+    test('getEntitiesList combines entities, applies folder fallback, sorts, and clears fuzzy cache', () => {
+        const filterCalls = [];
+        const entitiesFilter = {
+            hasAnyFilter: () => true,
+            getFilterData: (type) => (type === 'folder' ? 'selected' : undefined),
+            applyFilters: jest.fn((list, opts) => {
+                filterCalls.push(opts?.tempOverrides?.folder);
+                if (opts?.tempOverrides?.folder === 'undefined') return list;
+                return [];
+            }),
+            clearFuzzySearchCaches: jest.fn(),
+        };
+        const { host } = makeBaseCatalogHost({
+            characters: [{ name: 'Alice', avatar: 'alice.png' }],
+            groups: [{ id: 'g1', name: 'Party' }],
+            entitiesFilter,
+        });
+        const controller = createCharacterCatalogController(host);
+
+        const entities = controller.getEntitiesList({ doFilter: true, doSort: true });
+
+        expect(entities).toHaveLength(2);
+        expect(filterCalls).toContain('undefined');
+        expect(host.sortEntitiesList).toHaveBeenCalled();
+        expect(entitiesFilter.clearFuzzySearchCaches).toHaveBeenCalledTimes(1);
+    });
+
+    test('getCharacters consumes primed snapshot, preserves live chat pointers, and re-selects active character', async () => {
+        const fetchMock = jest.fn();
+        globalThis.fetch = fetchMock;
+
+        const primed = [
+            { name: 'Alice', avatar: 'alice.png', chat: '' },
+            { name: '<b>Bob</b>', avatar: 'bob.png', chat: '' },
+        ];
+        const { host, characters, getChid } = makeBaseCatalogHost({
+            characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'Alice - Live Chat' }],
+            this_chid: 0,
+            consumePrimedCharactersSnapshot: jest.fn(() => primed),
+        });
+        const controller = createCharacterCatalogController(host);
+
+        await controller.getCharacters({ selectActiveCharacter: true });
+
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(characters).toHaveLength(2);
+        expect(characters[0].chat).toBe('Alice - Live Chat');
+        expect(characters[1].name).toBe('Bob');
+        expect(characters[1].chat).toBe('Bob - 2026-01-01@00h00m00s');
+        expect(getChid()).toBe(0);
+        expect(host.loadGroups).toHaveBeenCalledTimes(1);
+    });
+
+    test('selectCharacterById calls host.loadChat when switching to another character without colliding with live chat array', async () => {
+        const liveChat = [{ mes: 'hello' }];
+        const { host, getChid } = makeBaseCatalogHost({
+            characters: [
+                { name: 'Alice', avatar: 'alice.png', chat: 'c1' },
+                { name: 'Bob', avatar: 'bob.png', chat: 'c2' },
+            ],
+            this_chid: 0,
+            chat: liveChat,
+        });
+        const controller = createCharacterCatalogController(host);
+
+        const switched = await controller.selectCharacterById(1);
+
+        expect(switched).toBe(true);
+        expect(getChid()).toBe(1);
+        expect(host.getChat()).toBe(liveChat);
+        expect(host.loadChat).toHaveBeenCalledTimes(1);
+    });
+
+    test('duplicateCharacter posts request, emits event, reloads characters, and returns new path', async () => {
+        globalThis.fetch = jest.fn(async (url) => {
+            if (String(url) === '/api/characters/duplicate') {
+                return createResponse({ jsonBody: { path: 'alice-copy.png' } });
+            }
+            if (String(url) === '/api/characters/all') {
+                return createResponse({ jsonBody: [] });
+            }
+            return createResponse({ jsonBody: {} });
+        });
+
+        const { host } = makeBaseCatalogHost({
+            characters: [{ name: 'Alice', avatar: 'alice.png' }],
+            this_chid: 0,
+        });
+        const controller = createCharacterCatalogController(host);
+        const events = [];
+        const listener = (payload) => events.push(payload);
+        eventSource.on(event_types.CHARACTER_DUPLICATED, listener);
+
+        try {
+            const newPath = await controller.duplicateCharacter({ silent: true });
+            expect(newPath).toBe('alice-copy.png');
+            expect(events).toEqual([{ oldAvatar: 'alice.png', newAvatar: 'alice-copy.png' }]);
+            expect(host.toastr.success).toHaveBeenCalled();
+        } finally {
+            eventSource.removeListener(event_types.CHARACTER_DUPLICATED, listener);
+        }
+    });
+
+    test('renameCharacter validates inputs and invokes atomic rename flow', async () => {
+        const fetchCalls = [];
+        globalThis.fetch = jest.fn(async (url, init) => {
+            fetchCalls.push({ url: String(url), init });
+            if (String(url).startsWith('/api/bootstrap/metadata')) {
+                return createResponse({ jsonBody: { account: 'default-user' } });
+            }
+            if (String(url) === '/api/characters/rename-atomic') {
+                return createResponse({
+                    jsonBody: {
+                        newAvatar: 'alicia.png',
+                        character: { name: 'Alicia', avatar: 'alicia.png', chat: 'Alice - Chat' },
+                        settingsDelta: { operations: [] },
+                        updatedGroups: [],
+                    },
+                });
+            }
+            return createResponse({ jsonBody: {} });
+        });
+
+        const { host, characters } = makeBaseCatalogHost({
+            characters: [{ name: 'Alice', avatar: 'alice.png', chat: 'Alice - Chat' }],
+            this_chid: 0,
+        });
+        const controller = createCharacterCatalogController(host);
+
+        expect(await controller.renameCharacter('', { silent: true })).toBe(false);
+        expect(await controller.renameCharacter('Alice', { silent: true })).toBe(false);
+        expect(await controller.renameCharacter('Alicia', { silent: true, renameChats: false })).toBe(true);
+        expect(fetchCalls.some((c) => c.url === '/api/characters/rename-atomic')).toBe(true);
+        expect(characters[0].avatar).toBe('alicia.png');
+    });
+
+    test('deleteCharacter executes real delete flow with non-detached globalThis.fetch receiver', async () => {
+        const seenReceivers = [];
+        globalThis.fetch = function fakeFetch(url) {
+            seenReceivers.push(this);
+            const u = String(url);
+            if (u.startsWith('/api/bootstrap/metadata')) {
+                return Promise.resolve(createResponse({ jsonBody: { account: 'default-user' } }));
+            }
+            if (u === '/api/characters/delete-batch') {
+                return Promise.resolve(createResponse({
+                    jsonBody: {
+                        deleted: ['alice.png'],
+                        failed: [],
+                        undoToken: null,
+                        updatedGroups: [],
+                        settingsDelta: { operations: [] },
+                    },
+                }));
+            }
+            return Promise.resolve(createResponse({ jsonBody: {} }));
+        };
+
+        const { host, characters } = makeBaseCatalogHost({
+            characters: [
+                { name: 'Alice', avatar: 'alice.png', chat: 'c1' },
+                { name: 'Bob', avatar: 'bob.png', chat: 'c2' },
+            ],
+            this_chid: 1,
+        });
+        const controller = createCharacterCatalogController(host);
+
+        const deleted = await controller.deleteCharacter('alice.png', { deleteChats: false, mediaPrompt: false });
+        expect(deleted).toBe(true);
+        expect(characters.map((c) => c.avatar)).toEqual(['bob.png']);
+        expect(seenReceivers.length).toBeGreaterThan(0);
+        for (const receiver of seenReceivers) {
+            expect(receiver).toBe(globalThis);
+        }
+    });
+
+    test('processDroppedFiles routes allowed files, warns unsupported ones, and emits CHARACTER_IMPORTED', async () => {
+        globalThis.fetch = jest.fn(async (url) => {
+            if (String(url) === '/api/characters/import') {
+                return createResponse({ jsonBody: { file_name: 'imported_hero' } });
+            }
+            if (String(url) === '/api/characters/all') {
+                return createResponse({ jsonBody: [{ name: 'Imported', avatar: 'imported_hero.png' }] });
+            }
+            return createResponse({ jsonBody: {} });
+        });
+
+        const { host } = makeBaseCatalogHost({ characters: [] });
+        const controller = createCharacterCatalogController(host);
+        const importedEvents = [];
+        const listener = (payload) => importedEvents.push(payload);
+        eventSource.on(event_types.CHARACTER_IMPORTED, listener);
+
+        try {
+            const validFile = { name: 'hero.charx', type: '' };
+            const badFile = { name: 'notes.txt', type: 'text/plain' };
+            const result = await controller.processDroppedFiles([validFile, badFile]);
+
+            expect(result).toEqual(['imported_hero.png']);
+            expect(host.toastr.warning).toHaveBeenCalledTimes(1);
+            expect(importedEvents).toEqual([{ avatar: 'imported_hero.png' }]);
+        } finally {
+            eventSource.removeListener(event_types.CHARACTER_IMPORTED, listener);
+        }
+    });
+
+    test('select_rm_info preserves globalThis receiver for setTimeout/clearTimeout and select_rm_create bridges read_avatar_load lazily', () => {
+        const timerReceivers = [];
+        const origSetTimeout = globalThis.setTimeout;
+        const origClearTimeout = globalThis.clearTimeout;
+        globalThis.setTimeout = function fakeSetTimeout(fn, ms) {
+            timerReceivers.push(['set', this, ms]);
+            return 42;
+        };
+        globalThis.clearTimeout = function fakeClearTimeout(id) {
+            timerReceivers.push(['clear', this, id]);
+        };
+
+        try {
+            const { host, elements } = makeBaseCatalogHost({
+                selected_button: 'create',
+                create_save: { avatar: ['file1'], name: '' },
+            });
+            const domInput = { files: null };
+            elements['#add_avatar_button'] = {
+                value: '',
+                attrs: {},
+                props: {},
+                classes: new Set(),
+                data: {},
+                domNode: domInput,
+                length: 1,
+                listeners: {},
+            };
+            const controller = createCharacterCatalogController(host);
+
+            controller.select_rm_info('char_create', 'alice.png');
+            controller.select_rm_info('char_import', 'bob.png');
+            expect(timerReceivers[0]).toEqual(['clear', globalThis, undefined]);
+            expect(timerReceivers[1]).toEqual(['set', globalThis, 250]);
+            expect(timerReceivers[2]).toEqual(['clear', globalThis, 42]);
+
+            controller.select_rm_create({ switchMenu: false });
+            expect(domInput.files).toEqual(['file1']);
+            expect(host.read_avatar_load).toHaveBeenCalledWith(domInput);
+        } finally {
+            globalThis.setTimeout = origSetTimeout;
+            globalThis.clearTimeout = origClearTimeout;
+        }
+    });
+});
