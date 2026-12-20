@@ -114,6 +114,10 @@ function convertMessageContent(content, role = 'user') {
             if (typeof url === 'string' && url.length > 0) {
                 parts.push({ type: 'input_image', image_url: url });
             }
+        } else if (part?.type === 'image'
+            && typeof part.data === 'string' && part.data.length > 0
+            && typeof part.mimeType === 'string' && part.mimeType.length > 0) {
+            parts.push({ type: 'input_image', image_url: `data:${part.mimeType};base64,${part.data}` });
         }
         // Other part types have no Responses equivalent here; drop them.
     }
@@ -251,7 +255,7 @@ export function buildResponsesRequestBody(body, { applyEncryptedInclude = true }
             input.push({
                 type: 'function_call_output',
                 call_id: String(message.tool_call_id || ''),
-                output: stringifyMessageContent(message.content),
+                output: convertMessageContent(message.content, 'tool'),
             });
             continue;
         }

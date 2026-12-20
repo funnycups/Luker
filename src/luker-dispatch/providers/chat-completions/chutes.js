@@ -12,6 +12,7 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
+import { hoistToolMediaToUserMessages } from './tool-media.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
 import { normalizeChatRequest } from '../../../../public/scripts/lib/provider-capabilities.js';
 
@@ -69,7 +70,7 @@ export async function dispatchChutes(ctx) {
         }
 
         const requestBody = {
-            'messages': serializeOutboundMessagesForSource(body.messages, 'chutes'),
+            'messages': serializeOutboundMessagesForSource(hoistToolMediaToUserMessages(body.messages), 'chutes'),
             'model': body.model,
             'temperature': body.temperature,
             'max_tokens': body.max_tokens,

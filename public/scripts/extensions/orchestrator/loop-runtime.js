@@ -47,6 +47,7 @@
 
 import { isAbortSignalLike, throwIfAborted } from './abort-utils.js';
 import { executeToolTurn } from '../../lib/iter-tool-calling.js';
+import { isToolResult } from '../../lib/tool-result.js';
 import { executeLoopTool, getEnabledToolSchemas, resolveToolSource } from './loop-tools.js';
 import { buildPerRunCustomToolRegistry } from './per-run-custom-tools.js';
 import {
@@ -1229,6 +1230,9 @@ function makeToolCallId() {
 }
 
 function normalizeToolOk(result) {
+    if (isToolResult(result)) {
+        return result;
+    }
     if (result === null || result === undefined) {
         return { ok: true };
     }

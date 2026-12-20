@@ -499,12 +499,35 @@ context.unregisterFunctionTool('my_plugin_tool');
 |------|------|
 | `context.registerFunctionTool(tool)` | 将工具注册到全局注册表 |
 | `context.unregisterFunctionTool(name)` | 从全局注册表移除工具 |
+| `context.toolResult(parts)` | 构造携带文本与图片内容块的工具结果 |
 | `context.isToolCallingSupported()` | 检查当前 API/模型是否支持工具调用 |
 | `context.canPerformToolCalls(type)` | 检查指定请求类型是否可以执行工具调用 |
 
 ::: warning 全局工具 vs 单次请求工具
 `registerFunctionTool` 将工具添加到**全局注册表**——它们在主聊天中可供模型调用。`generateTask` 的 `tools` 参数仅为**该次请求**提供工具，不影响全局注册表。
 :::
+
+### 工具结果中的图片
+
+工具的 `action` 可以通过 `context.toolResult` 返回文本与图片：
+
+```js
+action: async (args) => {
+    const dataUrl = await captureScreenshot(args);
+    const [header, data] = dataUrl.split(',');
+    const mimeType = header.slice(5, header.indexOf(';'));
+    return context.toolResult([
+        { type: 'text', text: '已截取屏幕。' },
+        { type: 'image', data, mimeType },
+    ]);
+},
+```
+
+文本块使用 `{ type: 'text', text }`，图片块使用 `{ type: 'image', data, mimeType }`。`data` 为 base64 编码，`mimeType` 为 `image/*` 类型，两者均为必需。
+
+返回字符串或其他 JSON 值时保持原有行为。仅在模型需要接收图片内容时使用 `toolResult`。
+
+供应商适配器会将内容块转换为各自的请求格式：Claude 与 Gemini 在工具结果内携带图片，OpenAI Responses 在工具输出中携带图片，OpenAI Chat Completions 兼容供应商会将图片放入紧随工具结果的用户消息，纯文本工具调用也会将图片附带在同一条用户消息中。同一工具在这些供应商上无需编写额外代码。
 
 ## 底层参考
 

@@ -12,6 +12,7 @@ import {
     normalizeImageAttachments,
 } from '../../../lib/multimodal-messages.js';
 import { executeToolTurn } from '../../../lib/iter-tool-calling.js';
+import { isToolResult } from '../../../lib/tool-result.js';
 import {
     ASK_PROPOSAL_TOOL_NAMES,
     buildAskProposalTools,
@@ -198,6 +199,7 @@ export function askUserMessage(question, overview) {
 }
 
 function serializeToolResult(value) {
+    if (isToolResult(value)) return value.parts;
     return typeof value === 'string' ? value : JSON.stringify(value, null, 1);
 }
 

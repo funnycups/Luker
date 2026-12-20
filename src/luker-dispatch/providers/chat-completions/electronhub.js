@@ -16,6 +16,7 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { passthroughReasoningEffort } from './reasoning-params.js';
+import { hoistToolMediaToUserMessages } from './tool-media.js';
 import {
     handleProviderDispatchError,
     relayUpstreamResponse,
@@ -78,19 +79,22 @@ export async function dispatchElectronHub(ctx) {
         }
 
         const isClaude = /^claude-/.test(body.model);
+        const hoistedMessages = Array.isArray(body.messages)
+            ? hoistToolMediaToUserMessages(body.messages)
+            : body.messages;
 
-        if (Array.isArray(body.messages) && isClaude) {
+        if (Array.isArray(hoistedMessages) && isClaude) {
             if (enableSystemPromptCache) {
-                cachingSystemPromptForOpenRouter(body.messages, cacheTTL);
+                cachingSystemPromptForOpenRouter(hoistedMessages, cacheTTL);
             }
 
             if (cachingAtDepth !== -1) {
-                cachingAtDepthForOpenRouterClaude(body.messages, cachingAtDepth, cacheTTL);
+                cachingAtDepthForOpenRouterClaude(hoistedMessages, cachingAtDepth, cacheTTL);
             }
         }
 
         const requestBody = {
-            'messages': serializeOutboundMessagesForSource(body.messages, 'electronhub'),
+            'messages': serializeOutboundMessagesForSource(hoistedMessages, 'electronhub'),
             'model': body.model,
             'temperature': body.temperature,
             'max_tokens': body.max_tokens,

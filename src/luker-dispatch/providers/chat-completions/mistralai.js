@@ -12,6 +12,7 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
+import { hoistToolMediaToUserMessages } from './tool-media.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
 import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 
@@ -62,7 +63,7 @@ export async function dispatchMistralAI(ctx) {
     }
 
     try {
-        const messages = convertMistralMessages(body.messages, getPromptNames({ body }));
+        const messages = convertMistralMessages(hoistToolMediaToUserMessages(body.messages), getPromptNames({ body }));
 
         const requestBody = {
             'model': body.model,

@@ -86,6 +86,32 @@ describe('buildResponsesRequestBody', () => {
         expect(requestBody.input[2]).toEqual({ type: 'function_call_output', call_id: 'call_1', output: '{"temp":20}' });
     });
 
+    test('tool results keep image parts on function_call_output output', () => {
+        const requestBody = buildResponsesRequestBody({
+            model: 'gpt-5.5',
+            messages: [
+                { role: 'user', content: 'screenshot' },
+                { role: 'assistant', content: '', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'capture', arguments: '{}' } }] },
+                {
+                    role: 'tool',
+                    tool_call_id: 'call_1',
+                    content: [
+                        { type: 'text', text: 'captured' },
+                        { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+                    ],
+                },
+            ],
+        });
+        expect(requestBody.input[2]).toEqual({
+            type: 'function_call_output',
+            call_id: 'call_1',
+            output: [
+                { type: 'input_text', text: 'captured' },
+                { type: 'input_image', image_url: 'data:image/png;base64,AAAA' },
+            ],
+        });
+    });
+
     test('OpenAI-shaped tools flatten; web search appends builtin tool', () => {
         const requestBody = buildResponsesRequestBody({
             model: 'gpt-5.5',

@@ -21,6 +21,7 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
+import { hoistToolMediaToUserMessages } from './tool-media.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
 import {
     normalizeChatRequest,
@@ -112,7 +113,11 @@ export async function dispatchDeepSeek(ctx) {
         }
 
         const processedMessages = addAssistantPrefix(
-            postProcessPrompt(stripNonChatReplayFields(body.messages), PROMPT_PROCESSING_TYPE.SEMI, getPromptNames({ body })),
+            postProcessPrompt(
+                hoistToolMediaToUserMessages(stripNonChatReplayFields(body.messages)),
+                PROMPT_PROCESSING_TYPE.SEMI,
+                getPromptNames({ body }),
+            ),
             bodyParams.tools,
             'prefix',
         );

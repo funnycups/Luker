@@ -13,6 +13,7 @@ import { slashCommandReturnHelper } from './slash-commands/SlashCommandReturnHel
 import { isTrueBoolean } from './utils.js';
 import { resolveModelCapabilities } from './lib/provider-capabilities.js';
 import { validateToolCall } from './lib/tool-call-validation.js';
+import { isToolResult } from './lib/tool-result.js';
 import { applyToolRoundReplayExtra } from './lib/tool-turn-replay.js';
 
 /**
@@ -21,7 +22,7 @@ import { applyToolRoundReplayExtra } from './lib/tool-turn-replay.js';
  * @property {string} displayName - The display name of the tool.
  * @property {string} name - The name of the tool.
  * @property {string} parameters - The parameters for the tool invocation.
- * @property {string} result - The result of the tool invocation.
+ * @property {string|object[]} result - The result of the tool invocation.
  * @property {string?} signature - The thought signature associated with the tool invocation.
  * @property {string?} reasoning - The plaintext reasoning associated with this tool call turn.
  * @property {boolean} [error] - Whether the tool invocation failed.
@@ -372,7 +373,7 @@ export class ToolManager {
      * Invokes a tool by name. Returns the result of the tool's action function.
      * @param {string} name The name of the tool to invoke.
      * @param {object} parameters Function parameters. For example, if the tool requires a "name" parameter, you would pass {name: "value"}.
-     * @returns {Promise<string|Error>} The result of the tool's action function. If an error occurs, null is returned. Non-string results are JSON-stringified.
+     * @returns {Promise<string|object[]|Error>} The result of the tool's action function. If an error occurs, null is returned. Non-string results are JSON-stringified; `toolResult()` values keep their content parts.
      */
     static async invokeFunctionTool(name, parameters) {
         try {
@@ -391,6 +392,9 @@ export class ToolManager {
                 }
             }
             const result = await tool.invoke(invokeParameters);
+            if (isToolResult(result)) {
+                return result.parts;
+            }
             return typeof result === 'string' ? result : JSON.stringify(result);
         } catch (error) {
             console.error(`[ToolManager] An error occurred while invoking the tool "${name}":`, error);
@@ -1057,6 +1061,11 @@ export class ToolManager {
         data.forEach(i => {
             i.parameters = tryParse(i.parameters);
             i.result = tryParse(i.result);
+            if (Array.isArray(i.result)) {
+                i.result = i.result.map(part => part?.type === 'image'
+                    ? `[image: ${part.mimeType}]`
+                    : part);
+            }
         });
         codeElement.textContent = JSON.stringify(data, null, 2);
         const toolNames = data.map(i => i.displayName || i.name);

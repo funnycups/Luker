@@ -1728,6 +1728,42 @@ export function normalizeToolMessagesForPlainTextFunctionCalling(messages = [], 
 
         const toolCallId = String(message.tool_call_id || '').trim();
         const toolInfo = index[toolCallId];
+        if (Array.isArray(message.content)) {
+            const textSegments = [];
+            const mediaParts = [];
+            for (const part of message.content) {
+                if (typeof part === 'string') {
+                    textSegments.push(part);
+                } else if (part?.type === 'text' && typeof part.text === 'string') {
+                    textSegments.push(part.text);
+                } else if (part?.type === 'image'
+                    && typeof part.data === 'string' && part.data.length > 0
+                    && typeof part.mimeType === 'string' && part.mimeType.length > 0) {
+                    mediaParts.push({
+                        type: 'image_url',
+                        image_url: { url: `data:${part.mimeType};base64,${part.data}` },
+                    });
+                } else if (part?.type === 'image_url') {
+                    mediaParts.push(part);
+                }
+            }
+            const joinedText = textSegments.join('\n\n');
+            const formattedText = toolInfo
+                ? formatToolResultForModel(
+                    toolInfo.name,
+                    toolInfo.arguments,
+                    joinedText,
+                    { resultTag: toolResultTag },
+                )
+                : joinedText;
+            output.push({
+                role: 'user',
+                content: mediaParts.length > 0
+                    ? [{ type: 'text', text: formattedText }, ...mediaParts]
+                    : formattedText,
+            });
+            continue;
+        }
         output.push({
             role: 'user',
             content: toolInfo

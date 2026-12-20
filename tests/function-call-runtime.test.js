@@ -6,6 +6,7 @@ import {
     extractAllFunctionCallsFromText,
     extractDisplayTextFromPlainTextFunctionResponse,
     isToolCallMandatory,
+    normalizeToolMessagesForPlainTextFunctionCalling,
     resolveFunctionCallMode,
     TOOL_PROTOCOL_STYLE,
 } from '../public/scripts/extensions/function-call-runtime.js';
@@ -208,5 +209,53 @@ describe('extractDisplayTextFromPlainTextFunctionResponse', () => {
     test('returns plain prose unchanged', () => {
         expect(extractDisplayTextFromPlainTextFunctionResponse('Just a normal reply.', { triggerSignal: TRIGGER }))
             .toBe('Just a normal reply.');
+    });
+});
+
+describe('normalizeToolMessagesForPlainTextFunctionCalling', () => {
+    test('preserves tool result text and image parts instead of stringifying arrays to [object Object]', () => {
+        const messages = [
+            {
+                role: 'assistant',
+                content: '',
+                tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'capture', arguments: '{}' } }],
+            },
+            {
+                role: 'tool',
+                tool_call_id: 'tc1',
+                content: [
+                    { type: 'text', text: 'screenshot ready' },
+                    { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+                ],
+            },
+        ];
+
+        const normalized = normalizeToolMessagesForPlainTextFunctionCalling(messages);
+        expect(normalized[1].role).toBe('user');
+        expect(Array.isArray(normalized[1].content)).toBe(true);
+        expect(normalized[1].content[0].type).toBe('text');
+        expect(normalized[1].content[0].text).toContain('screenshot ready');
+        expect(normalized[1].content[0].text).not.toContain('[object Object]');
+        expect(normalized[1].content[1]).toEqual({
+            type: 'image_url',
+            image_url: { url: 'data:image/png;base64,AAAA' },
+        });
+    });
+
+    test('flattens text-only tool content arrays to a formatted string', () => {
+        const normalized = normalizeToolMessagesForPlainTextFunctionCalling([
+            {
+                role: 'assistant',
+                content: '',
+                tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'capture', arguments: '{}' } }],
+            },
+            {
+                role: 'tool',
+                tool_call_id: 'tc1',
+                content: [{ type: 'text', text: 'ok' }],
+            },
+        ]);
+        expect(typeof normalized[1].content).toBe('string');
+        expect(normalized[1].content).toContain('<tool_result>\nok\n</tool_result>');
     });
 });

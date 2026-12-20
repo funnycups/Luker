@@ -20,6 +20,7 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
+import { hoistToolMediaToUserMessages } from './tool-media.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
 import { normalizeChatRequest } from '../../../../public/scripts/lib/provider-capabilities.js';
 
@@ -55,7 +56,11 @@ export async function dispatchMinimax(ctx) {
         // MiniMax does not allow consecutive messages with the same role.
         // Strip foreign replay envelopes first so consecutive same-role turns
         // merge cleanly instead of tripping "invalid chat setting (2013)".
-        const messages = postProcessPrompt(stripNonChatReplayFields(body.messages), PROMPT_PROCESSING_TYPE.MERGE, getPromptNames({ body }));
+        const messages = postProcessPrompt(
+            hoistToolMediaToUserMessages(stripNonChatReplayFields(body.messages)),
+            PROMPT_PROCESSING_TYPE.MERGE,
+            getPromptNames({ body }),
+        );
         renameAssistantReasoningToReasoningContent(messages);
         const outboundMessages = serializeOutboundMessagesForSource(messages, 'minimax');
 

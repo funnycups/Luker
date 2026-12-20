@@ -13,6 +13,7 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { passthroughReasoningEffort } from './reasoning-params.js';
+import { hoistToolMediaToUserMessages } from './tool-media.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
 import { normalizeChatRequest } from '../../../../public/scripts/lib/provider-capabilities.js';
 
@@ -74,7 +75,7 @@ export async function dispatchAimlapi(ctx) {
         }
 
         const requestBody = {
-            'messages': serializeOutboundMessagesForSource(body.messages, 'aimlapi'),
+            'messages': serializeOutboundMessagesForSource(hoistToolMediaToUserMessages(body.messages), 'aimlapi'),
             'model': body.model,
             'temperature': body.temperature,
             'max_tokens': body.max_tokens,

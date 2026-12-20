@@ -15,6 +15,7 @@ import {
     buildAssistantTurnMessage,
     validateToolCall,
 } from '../../../lib/iter-tool-calling.js';
+import { isToolResult } from '../../../lib/tool-result.js';
 import { buildToolSchemaMap } from '../../../lib/tool-call-validation.js';
 import { fetchFileList, fetchFileContent, saveFileContent, deleteFile, renameFile } from './file-api.js';
 import { i18n } from '../i18n.js';
@@ -1840,7 +1841,7 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
                     toolResults.push({
                         role: 'tool',
                         tool_call_id: callId,
-                        content: JSON.stringify(toolResult),
+                        content: isToolResult(toolResult) ? toolResult.parts : JSON.stringify(toolResult),
                     });
                 }
             }

@@ -1,5 +1,6 @@
 import { renderInlineTextDiffHtml } from '../text-diff.js';
 import { escapeHtml, escapeHtmlText } from '../../lib/html-escape.js';
+import { redactToolResultImagesForDisplay } from '../../lib/tool-result.js';
 
 /**
  * Render one tool call as a CardApp-Studio-style one-liner with optional
@@ -271,14 +272,15 @@ function renderResultDetails(result, i18n) {
     } else if (result === null || result === undefined) {
         bodyHtml = `<pre class="luker_lib_toolcall_result_pre">${escapeHtmlText(String(result))}</pre>`;
     } else if (typeof result === 'object') {
+        const display = redactToolResultImagesForDisplay(result);
         let json;
         try {
-            json = JSON.stringify(result, null, 2);
+            json = JSON.stringify(display, null, 2);
         } catch {
             // Cyclic refs / non-serialisable values — fall back to the
             // previous compact rendering for these so users still see
             // something.
-            json = String(result);
+            json = String(display);
         }
         bodyHtml = `<pre class="luker_lib_toolcall_result_pre">${escapeHtmlText(json)}</pre>`;
     } else {

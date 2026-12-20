@@ -17,6 +17,7 @@ import {
     executeToolTurn,
     requestToolCallsWithRetry,
     requestToolTurn,
+    toolResult,
     validateToolCall,
     waitForRpmSlot,
 } from '../../public/scripts/lib/iter-tool-calling.js';
@@ -726,5 +727,35 @@ describe('requestToolTurn, buildAssistantTurnMessage, and executeToolTurn', () =
         expect(target[0].role).toBe('assistant');
         expect(target[0].tool_calls[0].function.arguments).toBe('{}');
         expect(target[0].tool_calls[1].function.arguments).toBe('{}');
+    });
+
+    test('executeToolTurn and persistent tool history preserve toolResult() content parts', async () => {
+        const parts = [
+            { type: 'text', text: 'captured' },
+            { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+        ];
+        const { toolMessages, outcomes } = await executeToolTurn({
+            assistantText: '',
+            toolCalls: [{ id: 'c_img', name: 'wb_list_requests', args: {} }],
+        }, {
+            tools: [listTool],
+            execute: async () => toolResult(parts),
+        });
+
+        expect(outcomes[0].ok).toBe(true);
+        expect(outcomes[0].content).toEqual(parts);
+        expect(toolMessages[0]).toEqual({
+            role: 'tool',
+            tool_call_id: 'c_img',
+            content: parts,
+        });
+
+        const persistent = createPersistentToolTurnMessage({
+            toolCalls: [{ id: 'c_img', type: 'function', function: { name: 'wb_list_requests', arguments: '{}' } }],
+            toolResults: [{ tool_call_id: 'c_img', content: parts }],
+        });
+        expect(persistent.tool_results[0].content).toEqual(parts);
+        const replayed = buildPersistentToolHistoryMessages([persistent]);
+        expect(replayed.find(m => m.role === 'tool').content).toEqual(parts);
     });
 });

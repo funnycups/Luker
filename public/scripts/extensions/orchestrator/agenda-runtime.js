@@ -93,6 +93,7 @@ import {
     normalizeToolCallRetryMax,
     requestToolTurn,
 } from './tool-calling.js';
+import { isToolResult } from '../../lib/tool-result.js';
 import { buildRuntimeWorldInfoFromPayload } from './world-info.js';
 import {
     hasAnyToolEnabled,
@@ -1143,7 +1144,7 @@ export async function runAgendaTextAgent(context, payload, messages, profile, st
                     // effects already committed in this round belong to
                     // the completed round.
                     throwIfAborted(abortSignal, 'Orchestration aborted.');
-                    return { ok: true, data: raw };
+                    return isToolResult(raw) ? raw : { ok: true, data: raw };
                 },
             },
         );

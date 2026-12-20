@@ -12,6 +12,7 @@ import { serializeOutboundMessagesForSource } from '../../../prompt-converters.j
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
+import { hoistToolMediaToUserMessages } from './tool-media.js';
 import {
     emitCapabilityConflict,
     handleProviderDispatchError,
@@ -63,7 +64,10 @@ export async function dispatchAzureOpenAI(ctx) {
             }
         }
         if (Array.isArray(apiRequestBody.messages)) {
-            apiRequestBody.messages = serializeOutboundMessagesForSource(apiRequestBody.messages, 'azure_openai');
+            apiRequestBody.messages = serializeOutboundMessagesForSource(
+                hoistToolMediaToUserMessages(apiRequestBody.messages),
+                'azure_openai',
+            );
         }
 
         // Structured Output translation.

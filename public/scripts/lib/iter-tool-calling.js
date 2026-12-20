@@ -49,8 +49,10 @@ import {
     buildToolSchemaMap,
     validateToolCall,
 } from './tool-call-validation.js';
+import { isToolResult, normalizeToolResultContent } from './tool-result.js';
 
 export { validateToolCall };
+export { isToolResult, normalizeToolResultContent, toolResult } from './tool-result.js';
 
 const MODULE_NAME = 'orchestrator';
 
@@ -387,7 +389,7 @@ export async function executeToolTurn(turn, {
     execute,
     formatValidationError = null,
     formatExecutionError = null,
-    serializeResult = serializeToolResultContent,
+    serializeResult = normalizeToolResultContent,
     abortSignal = null,
     beforeCall = null,
     afterCall = null,
@@ -828,6 +830,9 @@ export function makeAiIterationMessageId(prefix = 'orch_msg') {
 }
 
 export function serializeToolResultContent(result) {
+    if (isToolResult(result)) {
+        return JSON.stringify(result.parts, null, 2);
+    }
     if (typeof result === 'string') {
         return result;
     }
@@ -922,7 +927,7 @@ function normalizePersistentToolResults(message, toolCalls = []) {
     return (Array.isArray(message?.tool_results) ? message.tool_results : [])
         .map((item) => ({
             tool_call_id: String(item?.tool_call_id || '').trim(),
-            content: String(item?.content ?? ''),
+            content: Array.isArray(item?.content) ? item.content : String(item?.content ?? ''),
         }))
         .filter(item => item.tool_call_id && toolCallIds.has(item.tool_call_id));
 }
@@ -1136,7 +1141,7 @@ export function appendStandardToolRoundMessages(targetMessages, executedCalls, a
         targetMessages.push({
             role: 'tool',
             tool_call_id: toolCall.id,
-            content: serializeToolResultContent(toolCall._result),
+            content: normalizeToolResultContent(toolCall._result),
         });
     }
 }

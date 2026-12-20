@@ -52,8 +52,8 @@ import {
 } from './abort-utils.js';
 import {
     makeRuntimeToolCallId,
-    serializeToolResultContent,
 } from './tool-calling.js';
+import { normalizeToolResultContent } from '../../lib/tool-result.js';
 import { normalizeTemplateForAiPrompt } from './template-vars.js';
 import {
     cloneDefault,
@@ -3097,7 +3097,7 @@ async function executeAgendaIterationToolCalls(context, session, toolCalls, abor
         const pushToolResult = (payload) => {
             toolResults.push({
                 tool_call_id: callId,
-                content: serializeToolResultContent(payload),
+                content: normalizeToolResultContent(payload),
             });
         };
         if (!name) {
@@ -3286,7 +3286,7 @@ async function executeLoopIterationToolCalls(context, session, toolCalls, abortS
         const pushToolResult = (payload) => {
             toolResults.push({
                 tool_call_id: callId,
-                content: serializeToolResultContent(payload),
+                content: normalizeToolResultContent(payload),
             });
         };
         if (!name) {
@@ -3443,7 +3443,7 @@ async function executeDirectorIterationToolCalls(context, session, toolCalls, ab
         const pushToolResult = (payload) => {
             toolResults.push({
                 tool_call_id: callId,
-                content: serializeToolResultContent(payload),
+                content: normalizeToolResultContent(payload),
             });
         };
         if (!name) continue;
@@ -3904,7 +3904,7 @@ export async function executeAiIterationToolCalls(context, session, toolCalls, a
         const pushToolResult = (payload) => {
             toolResults.push({
                 tool_call_id: callId,
-                content: serializeToolResultContent(payload),
+                content: normalizeToolResultContent(payload),
             });
         };
         if (!name) {

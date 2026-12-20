@@ -92,6 +92,7 @@ import {
     normalizeToolCallRetryMax,
     requestToolTurn,
 } from './tool-calling.js';
+import { isToolResult } from '../../lib/tool-result.js';
 import { buildRuntimeWorldInfoFromPayload } from './world-info.js';
 import {
     hasAnyToolEnabled,
@@ -1017,7 +1018,7 @@ export async function runWorkerNode(context, payload, nodeSpec, preset, messages
                         }
                         const raw = await executeLoopTool(call.name, call.args, toolContext);
                         throwIfAborted(abortSignal, 'Orchestration aborted.');
-                        return { ok: true, data: raw };
+                        return isToolResult(raw) ? raw : { ok: true, data: raw };
                     },
                 },
             );

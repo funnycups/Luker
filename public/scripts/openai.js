@@ -89,6 +89,7 @@ import {
     syncParsedTurnIntoStreamState,
 } from './lib/protocol-parser/index.js';
 import { resolveStreamingToolReplyTarget } from './lib/streaming-tool-reply.js';
+import { prepareContentForTokenCount } from './lib/tool-result.js';
 import { hasNativePartsInlineImage, matchesNativePartsImageRef } from './lib/native-parts-media.js';
 import {
     encodeRelativeMediaUrl,
@@ -5451,7 +5452,8 @@ class Message {
         );
 
         for (let i = 0; i < countableMessages.length; i++) {
-            countableMessages[i].tokens = tokenCounts[i];
+            const message = countableMessages[i];
+            message.tokens = tokenCounts[i] + message.countInlineImageTokens();
         }
 
         return messages;
@@ -5492,10 +5494,10 @@ class Message {
             const fallbackReasoning = invocations.find(i => typeof i.reasoning === 'string' && i.reasoning.length > 0)?.reasoning || null;
             this.reasoning = includeReasoning ? fallbackReasoning : null;
         }
-        this.tokens = await tokenHandler.countAsync({
+        this.tokens = (await tokenHandler.countAsync({
             ...this.toTokenCountPayload(),
             ...(this.reasoning ? { reasoning: this.reasoning } : {}),
-        });
+        })) + this.countInlineImageTokens();
     }
 
     /**
@@ -5505,7 +5507,16 @@ class Message {
      */
     async setName(name) {
         this.name = name;
-        this.tokens = await tokenHandler.countAsync(this.toTokenCountPayload());
+        this.tokens = (await tokenHandler.countAsync(this.toTokenCountPayload())) + this.countInlineImageTokens();
+    }
+
+    /**
+     * Estimate inline image tokens for array content already attached before
+     * `addImage()` runs (for example canonical image parts inside tool results).
+     * @returns {number}
+     */
+    countInlineImageTokens() {
+        return prepareContentForTokenCount(this.content).imageCount * Message.tokensPerImage;
     }
 
     /**
@@ -5524,10 +5535,13 @@ class Message {
      * @returns {object} Tokenizer payload.
      */
     toTokenCountPayload() {
+        const prepared = this.content !== undefined
+            ? prepareContentForTokenCount(this.content)
+            : null;
         return {
             role: this.role,
             ...(Array.isArray(this.tool_calls) ? { tool_calls: JSON.stringify(this.tool_calls) } : {}),
-            ...(this.content !== undefined ? { content: this.content } : {}),
+            ...(prepared !== null ? { content: prepared.content } : {}),
             ...(this.name ? { name: this.name } : {}),
             ...(this.signature ? { signature: this.signature } : {}),
         };

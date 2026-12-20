@@ -2627,4 +2627,106 @@ describe('multimodal content preservation in prompt converters', () => {
             { type: 'text', text: 'Second' },
         ]);
     });
+
+    test('convertClaudeMessages preserves image parts inside tool_result and expands them when tools are disabled', () => {
+        const names = makeNames('Bot', 'User');
+        const makeMessages = () => [
+            { role: 'user', content: 'screenshot' },
+            { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', function: { name: 'capture', arguments: '{}' } }] },
+            {
+                role: 'tool',
+                tool_call_id: 'tc1',
+                content: [
+                    { type: 'text', text: 'captured' },
+                    { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+                ],
+            },
+        ];
+
+        const withTools = mod.convertClaudeMessages(makeMessages(), '', false, true, names);
+        const toolResult = withTools.messages
+            .filter(m => m.role === 'user')
+            .flatMap(m => m.content)
+            .find(c => c.type === 'tool_result');
+        expect(toolResult.content).toEqual([
+            { type: 'text', text: 'captured' },
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+        ]);
+
+        const withoutTools = mod.convertClaudeMessages(makeMessages(), '', false, false, names);
+        const flatUserBlocks = withoutTools.messages
+            .filter(m => m.role === 'user')
+            .flatMap(m => m.content);
+        expect(flatUserBlocks).toContainEqual({ type: 'text', text: 'captured' });
+        expect(flatUserBlocks).toContainEqual({
+            type: 'image',
+            source: { type: 'base64', media_type: 'image/png', data: 'AAAA' },
+        });
+    });
+
+    test('convertGooglePrompt carries tool result images on FunctionResponse.parts while preserving genuine tool call ids', () => {
+        const names = makeNames('Bot', 'User');
+        const result = mod.convertGooglePrompt([
+            { role: 'user', content: 'screenshot' },
+            { role: 'assistant', content: '', tool_calls: [{ id: 'tc_genuine_1', function: { name: 'capture', arguments: '{}' } }] },
+            {
+                role: 'tool',
+                tool_call_id: 'tc_genuine_1',
+                content: [
+                    { type: 'text', text: 'captured' },
+                    { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+                ],
+            },
+        ], 'gemini-2.5-pro', false, names);
+
+        const funcResp = result.contents
+            .flatMap(c => c.parts)
+            .find(p => p.functionResponse)
+            ?.functionResponse;
+        expect(funcResp).toEqual({
+            id: 'tc_genuine_1',
+            name: 'capture',
+            response: { name: 'capture', content: 'captured' },
+            parts: [{ inlineData: { mimeType: 'image/png', data: 'AAAA' } }],
+        });
+    });
+
+    test('mergeMessages keeps typed tool content when tools stay enabled and flattens canonical image parts when tools are dropped', () => {
+        const names = makeNames('Bot', 'User');
+        const content = [
+            { type: 'text', text: 'captured' },
+            { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+        ];
+
+        const kept = mod.mergeMessages([
+            { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', function: { name: 'capture' } }] },
+            { role: 'tool', tool_call_id: 'tc1', name: 'capture', content: structuredClone(content) },
+        ], names, { tools: true });
+        const toolMessage = kept.find(m => m.role === 'tool');
+        expect(toolMessage.content).toEqual(content);
+        expect(toolMessage.name).toBeUndefined();
+
+        const dropped = mod.mergeMessages([
+            { role: 'tool', tool_call_id: 'tc1', content: structuredClone(content) },
+        ], names, { tools: false });
+        expect(dropped[0].role).toBe('user');
+        expect(dropped[0].content).toEqual([
+            { type: 'text', text: 'captured' },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+        ]);
+    });
+
+    test('convertTextCompletionPrompt extracts text parts from multimodal content arrays instead of emitting [object Object]', () => {
+        const prompt = mod.convertTextCompletionPrompt([
+            {
+                role: 'tool',
+                content: [
+                    { type: 'text', text: 'captured' },
+                    { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+                ],
+            },
+        ]);
+        expect(prompt).toContain('tool: captured');
+        expect(prompt).not.toContain('[object Object]');
+    });
 });

@@ -165,6 +165,7 @@ import {
 import { decodeCardBoundOptionValue } from './lib/preset-ref-codec.js';
 import { encodeBoundPresetStateKey } from './lib/bound-preset-state-key.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
+import { toolResult } from './lib/tool-result.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import {
     BUILTIN_PRESET_IDS,
@@ -2537,6 +2538,7 @@ export function getContext() {
         unregisterMacro: MacrosParser.unregisterMacro.bind(MacrosParser),
         registerFunctionTool: ToolManager.registerFunctionTool.bind(ToolManager),
         unregisterFunctionTool: ToolManager.unregisterFunctionTool.bind(ToolManager),
+        toolResult,
         isToolCallingSupported: ToolManager.isToolCallingSupported.bind(ToolManager),
         canPerformToolCalls: ToolManager.canPerformToolCalls.bind(ToolManager),
         ToolManager,

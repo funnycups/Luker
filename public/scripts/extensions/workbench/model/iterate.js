@@ -24,6 +24,7 @@ import { registerTarget, resolveTarget } from '../../../iteration-library/storag
 import { applyOps } from '../../../iteration-library/storage/patch-codec.js';
 import { extractTextContent } from '../../../lib/multimodal-messages.js';
 import { buildAssistantTurnMessage, executeToolTurn } from '../../../lib/iter-tool-calling.js';
+import { isToolResult } from '../../../lib/tool-result.js';
 
 const cloneValue = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 
@@ -202,7 +203,7 @@ export async function runIterateTurn({
             executedTurn = await executeToolTurn(turnInput, {
                 tools,
                 abortSignal: signal,
-                serializeResult: (val) => (typeof val === 'string' ? val : JSON.stringify(val)),
+                serializeResult: (val) => (isToolResult(val) ? val.parts : (typeof val === 'string' ? val : JSON.stringify(val))),
                 beforeCall: () => {
                     if (signal?.aborted) throw new Error(i18n('Stopped'));
                 },

@@ -11,6 +11,7 @@ import { convertXAIMessages, getPromptNames, serializeOutboundMessagesForSource 
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
+import { hoistToolMediaToUserMessages } from './tool-media.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
 import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 import {
@@ -101,7 +102,10 @@ export async function dispatchXai(ctx) {
             };
         }
 
-        const processedMessages = serializeOutboundMessagesForSource(convertXAIMessages(body.messages, getPromptNames({ body })), 'xai');
+        const processedMessages = serializeOutboundMessagesForSource(
+            convertXAIMessages(hoistToolMediaToUserMessages(body.messages), getPromptNames({ body })),
+            'xai',
+        );
 
         const requestBody = {
             'messages': processedMessages,

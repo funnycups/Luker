@@ -499,12 +499,35 @@ Utility methods:
 |--------|------------|
 | `context.registerFunctionTool(tool)` | Register a tool to the global registry |
 | `context.unregisterFunctionTool(name)` | Remove a tool from the global registry |
+| `context.toolResult(parts)` | Build a tool result that carries text and image content parts |
 | `context.isToolCallingSupported()` | Check if the current API/model supports tool calling |
 | `context.canPerformToolCalls(type)` | Check if tool calls can be performed for a given request type |
 
 ::: warning Global vs Per-Request Tools
 `registerFunctionTool` adds tools to the **global registry** — they are available in the main chat for the model to call. The `tools` parameter in `generateTask` provides tools for **that specific request only** and does not affect the global registry.
 :::
+
+### Tool Results with Images
+
+A tool `action` can return an image alongside text by passing an array of content parts to `context.toolResult`:
+
+```js
+action: async (args) => {
+    const dataUrl = await captureScreenshot(args);
+    const [header, data] = dataUrl.split(',');
+    const mimeType = header.slice(5, header.indexOf(';'));
+    return context.toolResult([
+        { type: 'text', text: 'Screenshot captured.' },
+        { type: 'image', data, mimeType },
+    ]);
+},
+```
+
+Text parts use `{ type: 'text', text }`. Image parts use `{ type: 'image', data, mimeType }`, where `data` is base64 and `mimeType` is an `image/*` media type. `data` and `mimeType` are both required.
+
+Returning a string or any other JSON value keeps the existing behavior. `toolResult` is only needed when the model should receive image content.
+
+Provider adapters translate the parts into the request format: Claude and Gemini carry them inside the tool result, OpenAI Responses carries them on the tool output, OpenAI Chat Completions-compatible providers receive the images in a user message immediately after the tool result, and plain-text tool calling attaches the images on the formatted user message. The same tool works across these providers without provider-specific code.
 
 ## Low-Level Reference
 

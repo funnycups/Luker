@@ -9,6 +9,7 @@
  */
 import { isBuiltinToolName } from './loop-tools.js';
 import { isValidCustomToolName } from './custom-tools-sanitize.js';
+import { toolResult } from '../../lib/tool-result.js';
 
 const EXTENSION_REGISTRY = new Map();
 
@@ -93,7 +94,12 @@ export async function bridgeSillyTavernTool(stToolName, opts = {}) {
         throw new Error(`bridgeSillyTavernTool: ST tool '${stToolName}' not found in ToolManager.`);
     }
     const bridgedName = `${ST_BRIDGE_PREFIX}${stToolName}`;
-    const exec = async (args, _ctx) => ToolManager.invokeFunctionTool(stToolName, args);
+    const exec = async (args, _ctx) => {
+        const result = await ToolManager.invokeFunctionTool(stToolName, args);
+        // `invokeFunctionTool` unwraps `toolResult()` into content parts;
+        // re-brand so orchestrator loops preserve them.
+        return Array.isArray(result) ? toolResult(result) : result;
+    };
     if (EXTENSION_REGISTRY.has(bridgedName)) {
         console.warn(`[orchestrator] re-bridging ST tool '${stToolName}'.`);
     }

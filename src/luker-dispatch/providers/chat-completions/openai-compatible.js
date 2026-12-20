@@ -51,6 +51,7 @@ import { GeminiHistoryCache } from '../../gemini-history-cache.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { passthroughReasoningEffort, applyReasoningExclude, normalizeReasoningToken } from './reasoning-params.js';
 import { applyAdditionalParameters } from './custom-params.js';
+import { hoistToolMediaToUserMessages } from './tool-media.js';
 import {
     emitCapabilityConflict,
     handleProviderDispatchError,
@@ -732,6 +733,9 @@ export async function dispatchOpenAICompatible(ctx) {
 
     try {
         const isTextCompletion = detectTextCompletion(body);
+        if (!isTextCompletion && Array.isArray(body.messages)) {
+            body.messages = hoistToolMediaToUserMessages(body.messages);
+        }
         const { apiUrl, apiKey, endpointMode = 'official', headers, bodyParams, geminiCacheOptions } = await resolver(ctx);
         if (ctx.signal?.aborted) {
             throw createFetchAbortError(ctx.signal.reason);
