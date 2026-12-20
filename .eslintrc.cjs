@@ -83,6 +83,19 @@ module.exports = {
             },
         },
         {
+            // Enforce plugin/platform/core import boundaries directly in ESLint
+            // so `npm run lint` and IDE diagnostics catch violations immediately.
+            // See eslint-rules/no-plugin-boundary-import.cjs.
+            files: [
+                'src/**/*.js',
+                'public/script.js',
+                'public/scripts/**/*.js',
+            ],
+            rules: {
+                'luker/no-plugin-boundary-import': 'error',
+            },
+        },
+        {
             // Request-handling layers must use strict secret resolution helpers
             // instead of raw readSecret. See eslint-rules/no-raw-secret-read.cjs.
             files: [

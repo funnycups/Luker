@@ -38,41 +38,21 @@
  */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const policy = require('../eslint-rules/plugin-boundary-policy.cjs');
 
 const REPO_ROOT = process.env.LUKER_LINT_ROOT
     ? resolve(process.env.LUKER_LINT_ROOT)
     : resolve(fileURLToPath(new URL('..', import.meta.url)));
 
-export const LUKER_PLUGIN_DIRS = new Set([
-    'card-app',
-    'character-editor-assistant',
-    'completion-preset-assistant',
-    'memory-graph',
-    'orchestrator',
-    'search-tools',
-    'workbench',
-]);
-
-export const BANNED_EXTENSION_PEERS = new Set([
-    ...LUKER_PLUGIN_DIRS,
-    'regex',
-]);
-
-export const LUKER_PLATFORM_DIRS = new Set([
-    'iteration-library',
-    'lens-shared',
-    'run-panel',
-    'skills',
-    'lib',
-    'vendor',
-]);
-
-export const PLATFORM_REVERSE_SCAN_DIRS = [
-    'lens-shared',
-    'run-panel',
-];
+export const LUKER_PLUGIN_DIRS = policy.LUKER_PLUGIN_DIRS;
+export const BANNED_EXTENSION_PEERS = policy.BANNED_EXTENSION_PEERS;
+export const LUKER_PLATFORM_DIRS = policy.LUKER_PLATFORM_DIRS;
+export const PLATFORM_REVERSE_SCAN_DIRS = policy.PLATFORM_REVERSE_SCAN_DIRS;
 
 const IMPORT_RE = /(?:^|[\s;])import(?:\s+(?:[^'"]+from\s+)?)?['"]([^'"]+)['"]/g;
 const EXPORT_FROM_RE = /(?:^|[\s;])export\s+(?:\*(?:\s+as\s+\w+)?|\{[^}]*\})\s*from\s*['"]([^'"]+)['"]/g;
@@ -149,41 +129,12 @@ function offsetToLine(source, offset) {
     return line;
 }
 
-/**
- * Resolve an import specifier to an absolute filesystem path, or null when
- * the specifier is out of scope (bare package, non-`/scripts/` absolute).
- */
 function resolveSpecifier(specifier, fromFile, repoRoot = REPO_ROOT) {
-    if (specifier.startsWith('.')) {
-        return resolve(fromFile, '..', specifier);
-    }
-    if (specifier.startsWith('/scripts/') || specifier === '/script.js') {
-        return resolve(repoRoot, 'public', specifier.slice(1));
-    }
-    return null;
+    return policy.resolveSpecifier(specifier, fromFile, repoRoot);
 }
 
 export function classifyForPlugin(specifier, fromFile, pluginDir, repoRoot = REPO_ROOT) {
-    const resolved = resolveSpecifier(specifier, fromFile, repoRoot);
-    if (!resolved) return null;
-    const extDir = resolve(repoRoot, 'public/scripts/extensions');
-    const relFromExt = relative(extDir, resolved).split(sep);
-
-    if (relFromExt[0] === '..') {
-        // Escapes extensions/. Either core or Luker platform layer.
-        const rel = relative(resolve(extDir, '..'), resolved).split(sep);
-        if (rel[0] === '..') return { kind: 'core', target: relative(repoRoot, resolved) };
-        if (LUKER_PLATFORM_DIRS.has(rel[0])) return null;
-        return { kind: 'core', target: relative(repoRoot, resolved) };
-    }
-
-    if (relFromExt[0] === pluginDir) return null;
-
-    if (BANNED_EXTENSION_PEERS.has(relFromExt[0])) {
-        return { kind: 'plugin', target: relative(repoRoot, resolved), peer: relFromExt[0] };
-    }
-
-    return null;
+    return policy.classifyForPlugin(specifier, fromFile, pluginDir, repoRoot);
 }
 
 export function findPluginViolations(repoRoot = REPO_ROOT) {
