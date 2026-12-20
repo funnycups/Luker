@@ -27,9 +27,6 @@ import { createChatPersistenceController } from './scripts/chats/persistence.js'
 import { humanizedDateTime, favsToHotswap, getMessageTimeStamp, dragElement, isMobile, initNavPanelPins, initRossMods, initSendTextareaState } from './scripts/RossAscends-mods.js';
 import {
     abortGenerationControllers,
-    computeContinuedGenerationStart,
-    resolveGenerationOwnership,
-    runTakeoverLifecycle,
 } from './scripts/message-takeover.js';
 import { userStatsHandler, statMesProcess, initStats } from './scripts/stats.js';
 import {
@@ -169,9 +166,6 @@ import { openManageBoundPresetsDialog } from './scripts/character/manage-bound-p
 import { handlePostReplaceBindings } from './scripts/character/card-binding-preservation.js';
 import { handlePostReplaceWorldBook } from './scripts/character/post-replace-actions.js';
 import { createChatIntegrityStore } from './scripts/lib/chat-integrity-recovery.js';
-import {
-    shouldSkipIntermediaryFinalizeForToolPreview,
-} from './scripts/lib/streaming-tool-reply.js';
 import { compactNativePartsWithSavedImages } from './scripts/lib/native-parts-media.js';
 
 import {
@@ -249,7 +243,7 @@ import {
     shakeElement,
     createTimeout,
 } from './scripts/utils.js';
-import { debounce_timeout, extension_prompt_roles, extension_prompt_types, GENERATION_TYPE_TRIGGERS, IGNORE_SYMBOL, inject_ids, MEDIA_DISPLAY, MEDIA_SOURCE, MEDIA_TYPE, SCROLL_BEHAVIOR, SWIPE_DIRECTION, SWIPE_SOURCE, SWIPE_STATE } from './scripts/constants.js';
+import { debounce_timeout, extension_prompt_roles, extension_prompt_types, GENERATION_TYPE_TRIGGERS, IGNORE_SYMBOL, inject_ids, MEDIA_DISPLAY, MEDIA_SOURCE, MEDIA_TYPE, SCROLL_BEHAVIOR, SWIPE_DIRECTION, SWIPE_STATE } from './scripts/constants.js';
 import { downloadFromServer } from './scripts/luker-download.js';
 
 import { bootstrapExtensions, cancelDebouncedMetadataSave, doDailyExtensionUpdatesCheck, extension_settings, initExtensions, primeExtensionSettings, runGenerationInterceptors, saveMetadataDebounced } from './scripts/extensions.js';
@@ -350,7 +344,6 @@ import { AbortReason } from './scripts/util/AbortReason.js';
 import { ensureAllSystemPromptsHydrated, initSystemPrompts } from './scripts/sysprompt.js';
 import { registerExtensionSlashCommands as initExtensionSlashCommands } from './scripts/extensions-slashcommands.js';
 import { ToolManager } from './scripts/tool-calling.js';
-import { classifyInvocationSummary, getOpenToolTaskTailStart } from './scripts/tool-invocation-hide.js';
 import { registerSkillEmbedLifecycle } from './scripts/skills/embed-lifecycle.js';
 import { confirmCharacterSkillsExport } from './scripts/skills/embed-export-hook.js';
 import { describeCharacterExportWarnings } from './scripts/character/export-warnings.js';
@@ -361,13 +354,13 @@ import { initUserSettingsUi } from './scripts/user-settings-ui.js';
 import { initSettingsSearch } from './scripts/setting-search.js';
 import { initBulkEdit } from './scripts/bulk-edit.js';
 import { getContext } from './scripts/st-context.js';
-import { openImpersonateSettingsPopup, runIsolatedImpersonate } from './scripts/impersonate.js';
+import { openImpersonateSettingsPopup } from './scripts/impersonate.js';
 // Publish `globalThis.lukerContext = getContext()` for third-party plugins
 // that consume ctx off the global.  Must import AFTER st-context.js so
 // getContext() returns a fully-populated object (character.presets et al).
 import './scripts/lukerContext.js';
 import { clearNativeReplayBlocks, ensureAllReasoningTemplatesHydrated, extractNativeTurnFromData, extractReasoningBlocksFromData, extractReasoningDetailsFromData, extractReasoningFromData, extractReasoningSignatureFromData, initReasoning, parseReasoningInSwipes, PromptReasoning, ReasoningHandler, ReasoningType, registerReasoningSlashCommands, removeReasoningFromString, updateReasoningUI } from './scripts/reasoning.js';
-import { extractCitationsFromData, mergeCitations, renderMessageCitations } from './scripts/lib/citations.js';
+import { mergeCitations, renderMessageCitations } from './scripts/lib/citations.js';
 import { accountStorage } from './scripts/util/AccountStorage.js';
 import { fetchRecentChatsSnapshot, initWelcomeScreen, openPermanentAssistantChat, openPermanentAssistantCard, getPermanentAssistantAvatar, openWelcomeScreen, primeRecentChatsSnapshotPromise } from './scripts/welcome-screen.js';
 import { initDataMaid } from './scripts/data-maid.js';
@@ -405,6 +398,7 @@ import { compressRequest, setRequestCompressionConfig } from './scripts/request-
 import { canJumpToSwipeForMessage, canOpenSwipePickerForMessage, initSwipePicker } from './scripts/swipe-picker.js';
 import { bootSelfProfilerFromStorage } from './scripts/self-profiler.js';
 import { createLukerDelivery, installFetchProxy, installFetchProxyForAllIframes, installLifecycleHooks } from './scripts/ws-delivery.js';
+import { createGenerationOrchestrator } from './scripts/generation/orchestrator.js';
 import {
     createGenerationRecoveryController,
     shouldUseLukerServerPersistenceForType,
@@ -1579,6 +1573,7 @@ const characterCatalog = createCharacterCatalogController({
     setIsCharacterDeletionInProgress: (value) => { isCharacterDeletionInProgress = Boolean(value); },
     getIsGroupGenerating: () => is_group_generating,
     getIsSendPress: () => is_send_press,
+    setThisEditMesId: (value) => { this_edit_mes_id = value; },
     getPowerUser: () => power_user,
     getEntitiesFilter: () => entitiesFilter,
     getAccountStorage: () => accountStorage,
@@ -1939,124 +1934,6 @@ export async function syncAfterBatchLorebooksMutated() {
         }
     }
     await eventSource.emit(event_types.WORLDINFO_SETTINGS_UPDATED);
-}
-
-/**
- * Whether a chat message's text is empty after trimming. Used at prompt-build
- * time to detect turns a user hid by blanking the text (regex script on the
- * prompt lane, manual edit), which must cascade to the turn's tool records.
- * @param {any} mes Message text
- * @returns {boolean}
- */
-function isBlankMessageText(mes) {
-    return typeof mes !== 'string' || mes.trim().length === 0;
-}
-
-/**
- * Whether a chat message carries a reasoning payload. Reasoning tool rounds
- * legitimately produce an empty-text assistant turn; their invocations must
- * not be dropped by the blank-owner rule.
- * @param {ChatMessage} message Chat message
- * @returns {boolean}
- */
-function hasMessageReasoning(message) {
-    if (typeof message?.extra?.reasoning === 'string' && message.extra.reasoning.trim().length > 0) {
-        return true;
-    }
-    if (Array.isArray(message?.extra?.reasoning_blocks) && message.extra.reasoning_blocks.length > 0) {
-        return true;
-    }
-    if (Array.isArray(message?.extra?.reasoning_details) && message.extra.reasoning_details.length > 0) {
-        return true;
-    }
-    return false;
-}
-
-/**
- * Whether a chat message is hidden from the prompt: /hide sets is_system
- * on a message that is otherwise a normal turn, and the ignore symbol
- * marks a message for complete exclusion.
- * @param {ChatMessage} message Chat message
- * @returns {boolean}
- */
-function isHiddenChatMessage(message) {
-    return !message || message.is_system === true || message?.extra?.[IGNORE_SYMBOL] === true;
-}
-
-/**
- * Resolve, for every tool invocation summary that survived into coreChat,
- * the assistant turn that owns it. The summary is stored right after its
- * owner's final reply; the owner is the nearest preceding assistant
- * message, skipping other invocation summaries. When no assistant turn
- * precedes the summary within the chat, the owner is the final reply that
- * follows it (a pure tool round — no text, no reasoning — deletes its
- * empty assistant message before the summary is saved, so the summary
- * sits directly after the user turn and its result feeds the reply
- * generated afterwards). An owner that cannot be resolved at all (the
- * recursive generation mid-round, where the summary is the last message)
- * is reported as missing — those summaries must survive so the tool
- * results can reach the model that has yet to produce the final reply.
- * @param {ChatMessage[]} rawChat Unfiltered chat snapshot
- * @param {ChatMessage[]} coreChat Post-filter chat snapshot
- * @returns {Map<number, {hidden: boolean, ownerCoreIndex: number, inOpenTail: boolean}>} Per-summary (keyed by coreChat index)
- * whether the owner turn is hidden, the owner's coreChat index (-1 when absent), and whether the summary sits in the open tool-task tail.
- */
-function resolveToolInvocationOwners(rawChat, coreChat) {
-    const isInvocationSummary = (message) => message?.extra?.isSmallSys === true
-        && Array.isArray(message.extra.tool_invocations)
-        && message.extra.tool_invocations.length > 0;
-
-    // coreChat is a filtered subset of rawChat with order preserved, and the
-    // regex map step (which replaces every entry with a spread copy) runs
-    // AFTER this pass — so identify entries by raw index, not by object
-    // identity, and report indexes the merge step can look up post-map.
-    const coreIndexOfRawIndex = new Map();
-    const summaryCoreIndexes = [];
-    for (let coreIndex = 0; coreIndex < coreChat.length; coreIndex++) {
-        const rawIndex = rawChat.indexOf(coreChat[coreIndex]);
-        if (rawIndex === -1) {
-            continue;
-        }
-        coreIndexOfRawIndex.set(rawIndex, coreIndex);
-        if (isInvocationSummary(coreChat[coreIndex])) {
-            summaryCoreIndexes.push([coreIndex, rawIndex]);
-        }
-    }
-
-    const openTailStart = getOpenToolTaskTailStart(rawChat);
-    const summaryOwners = new Map();
-    for (const [coreIndex, rawIndex] of summaryCoreIndexes) {
-        // Nearest preceding assistant turn, skipping other summaries.
-        let ownerRawIndex = -1;
-        for (let i = rawIndex - 1; i >= 0; i--) {
-            const candidate = rawChat[i];
-            if (isInvocationSummary(candidate)) {
-                continue;
-            }
-            if (!candidate?.is_user) {
-                ownerRawIndex = i;
-            }
-            break;
-        }
-        // Pure tool round: owner is the final reply generated after the results.
-        if (ownerRawIndex === -1) {
-            for (let i = rawIndex + 1; i < rawChat.length; i++) {
-                const candidate = rawChat[i];
-                if (isInvocationSummary(candidate) || candidate?.is_user) {
-                    continue;
-                }
-                ownerRawIndex = i;
-                break;
-            }
-        }
-
-        summaryOwners.set(coreIndex, {
-            hidden: ownerRawIndex !== -1 && isHiddenChatMessage(rawChat[ownerRawIndex]),
-            ownerCoreIndex: ownerRawIndex === -1 ? -1 : (coreIndexOfRawIndex.get(ownerRawIndex) ?? -1),
-            inOpenTail: rawIndex >= openTailStart,
-        });
-    }
-    return summaryOwners;
 }
 
 /**
@@ -3732,6 +3609,196 @@ function applyFinalizedAuthorsNoteInjections(anBefore = [], anAfter = []) {
     );
 }
 
+const generationOrchestrator = createGenerationOrchestrator({
+    get toastr() { return toastr; },
+    get power_user() { return power_user; },
+    get oai_settings() { return oai_settings; },
+    get openai_messages_count() { return openai_messages_count; },
+    get kai_settings() { return kai_settings; },
+    get kai_flags() { return kai_flags; },
+    get koboldai_settings() { return koboldai_settings; },
+    get koboldai_setting_names() { return koboldai_setting_names; },
+    get nai_settings() { return nai_settings; },
+    get novelai_settings() { return novelai_settings; },
+    get novelai_setting_names() { return novelai_setting_names; },
+    get horde_settings() { return horde_settings; },
+    get MIN_LENGTH() { return MIN_LENGTH; },
+    get groups() { return groups; },
+    get selected_group() { return selected_group; },
+    get is_group_generating() { return is_group_generating; },
+    get extension_settings() { return extension_settings; },
+    get isExecutingCommandsFromChatInput() { return isExecutingCommandsFromChatInput; },
+    get regex_placement() { return regex_placement; },
+    get persona_description_positions() { return persona_description_positions; },
+    get wi_anchor_position() { return wi_anchor_position; },
+    get force_output_sequence() { return force_output_sequence; },
+    get system_message_types() { return system_message_types; },
+    get itemizedPrompts() { return itemizedPrompts; },
+    get ToolManager() { return ToolManager; },
+    get PromptReasoning() { return PromptReasoning; },
+    get ReasoningType() { return ReasoningType; },
+    get StreamingProcessor() { return StreamingProcessor; },
+
+    getGenerationStarted: () => generation_started,
+    setGenerationStarted: (value) => { generation_started = value; },
+    getStreamingProcessor: () => streamingProcessor,
+    setStreamingProcessor: (value) => { streamingProcessor = value; },
+    getIsSendPress: () => is_send_press,
+    setIsSendPress: (value) => { is_send_press = value; },
+    getPendingUserInputText: () => pendingUserInputText,
+    setPendingUserInputText: (value) => { pendingUserInputText = value; },
+    getAbortController: () => abortController,
+    setAbortController: (value) => { abortController = value; },
+    getQuietAbortController: () => quietAbortController,
+    setQuietAbortController: (value) => { quietAbortController = value; },
+    setKoboldHordeModel: (value) => { kobold_horde_model = value; },
+
+    getThisChid: () => this_chid,
+    getMainApi: () => main_api,
+    getOnlineStatus: () => online_status,
+    getName1: () => name1,
+    getName2: () => name2,
+    getChat: () => chat,
+    getChatMetadata: () => chat_metadata,
+    getCharacters: () => characters,
+    getMenuType: () => menu_type,
+    getAmountGen: () => amount_gen,
+    getMaxContext: () => max_context,
+    getExtensionPrompts: () => extension_prompts,
+    getDepthPromptDepthDefault: () => depth_prompt_depth_default,
+    getDepthPromptRoleDefault: () => depth_prompt_role_default,
+    getChatTransitionCoordinator: () => chatTransitionCoordinator,
+    isGenerating: () => isGenerating(),
+
+    Generate: (...args) => Generate(...args),
+    getChatTransitionEpoch: (...args) => getChatTransitionEpoch(...args),
+    setGenerationProgress: (...args) => setGenerationProgress(...args),
+    setActiveWorldInfoPromptSnapshot: (...args) => setActiveWorldInfoPromptSnapshot(...args),
+    unshallowCharacter: (...args) => unshallowCharacter(...args),
+    unblockGeneration: (...args) => unblockGeneration(...args),
+    setExtensionPrompt: (...args) => setExtensionPrompt(...args),
+    processCommands: (...args) => processCommands(...args),
+    processChatSlashCommands: (...args) => processChatSlashCommands(...args),
+    getContext,
+    cleanUpMessage: (...args) => cleanUpMessage(...args),
+    getStoppingStrings: (...args) => getStoppingStrings(...args),
+    substituteParams: (...args) => substituteParams(...args),
+    hideSwipeButtons: (...args) => hideSwipeButtons(...args),
+    showSwipeButtons: (...args) => showSwipeButtons(...args),
+    deactivateSendButtons: (...args) => deactivateSendButtons(...args),
+    showStopButton: (...args) => showStopButton(...args),
+    sendTextareaMessage: (...args) => sendTextareaMessage(...args),
+    pingServer: (...args) => pingServer(...args),
+    setCharacterId: (...args) => setCharacterId(...args),
+    setCharacterName: (...args) => setCharacterName(...args),
+    getSettledSendTextareaState: (...args) => getSettledSendTextareaState(...args),
+    deleteLastMessage: (...args) => deleteLastMessage(...args),
+    removeLastMessage: (...args) => removeLastMessage(...args),
+    patchChatMessages: (...args) => patchChatMessages(...args),
+    saveChatConditional: (...args) => saveChatConditional(...args),
+    getBiasStrings: (...args) => getBiasStrings(...args),
+    sendMessageAsUser: (...args) => sendMessageAsUser(...args),
+    getCharacterCardFields: (...args) => getCharacterCardFields(...args),
+    removeDepthPrompts: (...args) => removeDepthPrompts(...args),
+    getExtensionPromptRoleByName: (...args) => getExtensionPromptRoleByName(...args),
+    getMaxPromptTokens: (...args) => getMaxPromptTokens(...args),
+    parseMesExamples: (...args) => parseMesExamples(...args),
+    buildWorldInfoChatInput: (...args) => buildWorldInfoChatInput(...args),
+    buildWorldInfoGlobalScanData: (...args) => buildWorldInfoGlobalScanData(...args),
+    simulateWorldInfoActivation: (...args) => simulateWorldInfoActivation(...args),
+    normalizeWorldInfoResolutionData: (...args) => normalizeWorldInfoResolutionData(...args),
+    applyFinalizedAuthorsNoteInjections: (...args) => applyFinalizedAuthorsNoteInjections(...args),
+    joinWorldInfoEntries: (...args) => joinWorldInfoEntries(...args),
+    baseChatReplace: (...args) => baseChatReplace(...args),
+    flushWIInjections: (...args) => flushWIInjections(...args),
+    addPersonaDescriptionExtensionPrompt: (...args) => addPersonaDescriptionExtensionPrompt(...args),
+    getExtensionPrompt: (...args) => getExtensionPrompt(...args),
+    doChatInject: (...args) => doChatInject(...args),
+    formatMessageHistoryItem: (...args) => formatMessageHistoryItem(...args),
+    addChatsPreamble: (...args) => addChatsPreamble(...args),
+    addChatsSeparator: (...args) => addChatsSeparator(...args),
+    setInContextMessages: (...args) => setInContextMessages(...args),
+    getNextMessageId: (...args) => getNextMessageId(...args),
+    getAllExtensionPrompts: (...args) => getAllExtensionPrompts(...args),
+    isStreamingEnabled: (...args) => isStreamingEnabled(...args),
+    sendStreamingRequest: (...args) => sendStreamingRequest(...args),
+    sendGenerationRequest: (...args) => sendGenerationRequest(...args),
+    drainPendingReplayPersistedRecovery: (...args) => drainPendingReplayPersistedRecovery(...args),
+    shouldAutoContinueOnTruncated: (...args) => shouldAutoContinueOnTruncated(...args),
+    triggerAutoContinue: (...args) => triggerAutoContinue(...args),
+    reconcileServerPersistedReply: (...args) => reconcileServerPersistedReply(...args),
+    isLastLukerReplyPersistedByServerForApi: (...args) => isLastLukerReplyPersistedByServerForApi(...args),
+    getLastLukerGenerationIdForApi: (...args) => getLastLukerGenerationIdForApi(...args),
+    logLukerPersistenceDebug: (...args) => logLukerPersistenceDebug(...args),
+    queueReplayPersistedRecovery: (...args) => queueReplayPersistedRecovery(...args),
+    appendChatMessages: (...args) => appendChatMessages(...args),
+    saveReply: (...args) => saveReply(...args),
+    extractJsonFromData: (...args) => extractJsonFromData(...args),
+    extractMessageFromData: (...args) => extractMessageFromData(...args),
+    extractTitleFromData: (...args) => extractTitleFromData(...args),
+    extractReasoningFromData: (...args) => extractReasoningFromData(...args),
+    extractImagesFromData: (...args) => extractImagesFromData(...args),
+    extractReasoningSignatureFromData: (...args) => extractReasoningSignatureFromData(...args),
+    extractReasoningBlocksFromData: (...args) => extractReasoningBlocksFromData(...args),
+    extractReasoningDetailsFromData: (...args) => extractReasoningDetailsFromData(...args),
+    extractNativeTurnFromData: (...args) => extractNativeTurnFromData(...args),
+    extractMultiSwipes: (...args) => extractMultiSwipes(...args),
+    parseAndSaveLogprobs: (...args) => parseAndSaveLogprobs(...args),
+    swipe: (...args) => swipe(...args),
+    acquireTakeoverPlaceholder: (...args) => acquireTakeoverPlaceholder(...args),
+    rollbackTakeoverPlaceholder: (...args) => rollbackTakeoverPlaceholder(...args),
+    applyPostGenerationText: (...args) => applyPostGenerationText(...args),
+    resolveAssistantTokenCount: (...args) => resolveAssistantTokenCount(...args),
+    redrawMessageBubble: (...args) => redrawMessageBubble(...args),
+    parseTokenCounts: (...args) => parseTokenCounts(...args),
+    getTokenCountAsync: (...args) => getTokenCountAsync(...args),
+    getTokenCountsAsync: (...args) => getTokenCountsAsync(...args),
+    getFriendlyTokenizerName: (...args) => getFriendlyTokenizerName(...args),
+    getPresetManager: (...args) => getPresetManager(...args),
+    notifyMessageFailure: (...args) => notifyMessageFailure(...args),
+    notifyMessageProgressStart: (...args) => notifyMessageProgressStart(...args),
+    notifyMessageComplete: (...args) => notifyMessageComplete(...args),
+    clearMessageProgressNotification: (...args) => clearMessageProgressNotification(...args),
+    playMessageSound: (...args) => playMessageSound(...args),
+    generatedTextFiltered: (...args) => generatedTextFiltered(...args),
+    collapseNewlines: (...args) => collapseNewlines(...args),
+    renderStoryString: (...args) => renderStoryString(...args),
+    prepareOpenAIPresetSettings: (...args) => prepareOpenAIPresetSettings(...args),
+    setOpenAIMessages: (...args) => setOpenAIMessages(...args),
+    setOpenAIMessageExamples: (...args) => setOpenAIMessageExamples(...args),
+    prepareOpenAIMessages: (...args) => prepareOpenAIMessages(...args),
+    isHordeGenerationNotAllowed: (...args) => isHordeGenerationNotAllowed(...args),
+    adjustHordeGenerationParams: (...args) => adjustHordeGenerationParams(...args),
+    generateGroupWrapper: (...args) => generateGroupWrapper(...args),
+    getGroupDepthPrompts: (...args) => getGroupDepthPrompts(...args),
+    adjustNovelInstructionPrompt: (...args) => adjustNovelInstructionPrompt(...args),
+    ensureNovelPresetHydrated: (...args) => ensureNovelPresetHydrated(...args),
+    getNovelGenerationData: (...args) => getNovelGenerationData(...args),
+    ensureKoboldPresetHydrated: (...args) => ensureKoboldPresetHydrated(...args),
+    getKoboldGenerationData: (...args) => getKoboldGenerationData(...args),
+    getTextGenGenerationData: (...args) => getTextGenGenerationData(...args),
+    deleteItemizedPromptForMessage: (...args) => deleteItemizedPromptForMessage(...args),
+    hasPendingFileAttachment: (...args) => hasPendingFileAttachment(...args),
+    appendFileContent: (...args) => appendFileContent(...args),
+    sendSystemMessage: (...args) => sendSystemMessage(...args),
+    removeMacros: (...args) => removeMacros(...args),
+    getRegexedString: (...args) => getRegexedString(...args),
+    runGenerationInterceptors: (...args) => runGenerationInterceptors(...args),
+    getGuidanceScale: (...args) => getGuidanceScale(...args),
+    getCfgPrompt: (...args) => getCfgPrompt(...args),
+    setFloatingPrompt: (...args) => setFloatingPrompt(...args),
+    formatInstructModeExamples: (...args) => formatInstructModeExamples(...args),
+    formatInstructModeStoryString: (...args) => formatInstructModeStoryString(...args),
+    formatInstructModeChat: (...args) => formatInstructModeChat(...args),
+    formatInstructModePrompt: (...args) => formatInstructModePrompt(...args),
+    getMessageTimeStamp: (...args) => getMessageTimeStamp(...args),
+    extractMessageById: (...args) => extractMessageById(...args),
+    getGeneratingApi: (...args) => getGeneratingApi(...args),
+    getGeneratingModel: (...args) => getGeneratingModel(...args),
+    shiftUpByOne: (e, i, a) => shiftUpByOne(e, i, a),
+    shiftDownByOne: (e, i, a) => shiftDownByOne(e, i, a),
+});
+
 /**
  * MARK:Generate()
  * Runs a generation using the current chat context.
@@ -3741,2290 +3808,7 @@ function applyFinalizedAuthorsNoteInjections(anBefore = [], anAfter = []) {
  * @returns {Promise<any>} Returns a promise that resolves when the text is done generating.
  */
 export async function Generate(type, options = {}, dryRun = false) {
-    return await generateInternal(type, options, dryRun);
-}
-
-async function generateInternal(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0, llmPresetName = '', llmPresetOverride = null } = {}, dryRun = false) {
-    console.log('Generate entered');
-    const genEpoch = getChatTransitionEpoch();
-    // A quiet generation started while another generation is in flight
-    // leaves the foreground generation's UI and send state alone: the
-    // progress bar, timing, Send/Stop buttons, swipes and `is_send_press`
-    // belong to the generation in flight, which unblocks them once, whether
-    // it ends before or after this quiet generation.
-    const initialOwnership = resolveGenerationOwnership({
-        type,
-        dryRun,
-        isSendPress: is_send_press,
-        abortController,
-        quietAbortController,
-        externalSignal: signal,
-        generationStarted: generation_started,
-    });
-    const sharesInFlightController = initialOwnership.sharesInFlightController;
-    if (!sharesInFlightController) {
-        setGenerationProgress(0);
-    }
-    generation_started = initialOwnership.generationStarted;
-    setActiveWorldInfoPromptSnapshot();
-    const generationEventParams = {
-        automatic_trigger,
-        force_name2,
-        quiet_prompt,
-        quietToLoud,
-        skipWIAN,
-        force_chid,
-        signal,
-        quietImage,
-        llmPresetName,
-        llmPresetOverride,
-    };
-
-    // Prevent generation from shallow characters
-    await unshallowCharacter(this_chid);
-
-    // Occurs every time, even if the generation is aborted due to slash commands execution
-    await eventSource.emit(event_types.GENERATION_STARTED, type, generationEventParams, dryRun);
-
-    // Prompt estimates and quiet background prompts must not replace the
-    // controller that owns a live foreground generation. Don't recreate the
-    // live controller if a signal is passed (group generation).
-    const postStartOwnership = resolveGenerationOwnership({
-        type,
-        dryRun,
-        isSendPress: is_send_press,
-        abortController,
-        quietAbortController,
-        externalSignal: signal,
-        generationStarted: generation_started,
-    });
-    abortController = postStartOwnership.abortController;
-    quietAbortController = postStartOwnership.quietAbortController;
-    const generationAbortController = postStartOwnership.generationAbortController;
-    const unblockThisGeneration = (generationType) => unblockGeneration(generationType, { suppress: sharesInFlightController });
-
-    const isGenerationAborted = postStartOwnership.isGenerationAborted;
-
-    const exitAbortedGenerationIfNeeded = () => {
-        if (!isGenerationAborted()) {
-            return false;
-        }
-
-        if (getChatTransitionEpoch() === genEpoch) {
-            setExtensionPrompt(inject_ids.QUIET_PROMPT, '', extension_prompt_types.IN_PROMPT, 0, true);
-
-            if (!dryRun && type !== 'quiet') {
-                unblockThisGeneration(type);
-            }
-        }
-
-        return true;
-    };
-
-    if (!(dryRun || depth || type == 'regenerate' || type == 'swipe' || type == 'quiet')) {
-        const interruptedByCommand = await processCommands(String($('#send_textarea').val()));
-
-        if (interruptedByCommand) {
-            //$("#send_textarea").val('')[0].dispatchEvent(new Event('input', { bubbles:true }));
-            if (getChatTransitionEpoch() === genEpoch) {
-                unblockThisGeneration(type);
-            }
-            return Promise.resolve();
-        }
-    }
-
-    const generationPayload = {
-        type,
-        automatic_trigger,
-        force_name2,
-        quiet_prompt,
-        quietToLoud,
-        skipWIAN,
-        force_chid,
-        signal,
-        quietImage,
-        quietName,
-        jsonSchema,
-        depth,
-        dryRun,
-        genEpoch,
-        generationEventParams,
-        generationAbortController,
-        sharesInFlightController,
-        unblockThisGeneration,
-        exitAbortedGenerationIfNeeded,
-    };
-
-    if (type === 'impersonate') {
-        const isStaleImpersonateEpoch = () => !dryRun && getChatTransitionEpoch() !== genEpoch;
-        if (isStaleImpersonateEpoch()) {
-            return Promise.resolve();
-        }
-        await eventSource.emit(event_types.GENERATION_AFTER_COMMANDS, type, generationEventParams, dryRun);
-        if (isStaleImpersonateEpoch()) {
-            return Promise.resolve();
-        }
-        processChatSlashCommands();
-        if (dryRun) {
-            return Promise.resolve();
-        }
-
-        let impersonateLeaseEntered = false;
-        try {
-            return await runIsolatedImpersonate({
-                context: getContext(),
-                quietPrompt: quiet_prompt || '',
-                signal: generationAbortController.signal,
-                genEpoch,
-                getChatTransitionEpoch,
-                mainApi: main_api,
-                oaiSettings: oai_settings,
-                powerUser: power_user,
-                cleanUpMessage,
-                getStoppingStrings,
-                getTokenCountAsync,
-                getTokenCountsAsync,
-                substituteParams,
-                notifyError: (message) => toastr.error(message),
-                setTextareaValue: (value) => {
-                    $('#send_textarea').val(value)[0]?.dispatchEvent(new Event('input', { bubbles: true }));
-                },
-                focusTextarea: () => {
-                    $('#send_textarea')[0]?.focus();
-                },
-                emitImpersonateReady: async (text) => {
-                    await eventSource.emit(event_types.IMPERSONATE_READY, text);
-                },
-                runInGenerationLease: async (fn) => {
-                    impersonateLeaseEntered = true;
-                    return await chatTransitionCoordinator.runWithGenerationLease(
-                        { type, dryRun, abortController: generationAbortController },
-                        async () => {
-                            const pingResult = await pingServer();
-                            if (isStaleImpersonateEpoch()) {
-                                return null;
-                            }
-                            if (!pingResult) {
-                                unblockThisGeneration(type);
-                                toastr.error(t`Verify that the server is running and accessible.`, t`ST Server cannot be reached`);
-                                notifyMessageFailure(t`Server cannot be reached.`, String(name2 || ''));
-                                throw new Error('Server unreachable');
-                            }
-
-                            const hasExplicitApiPreset = Boolean(String(power_user.impersonate?.api_preset || '').trim());
-                            const hasImpersonateConnection = hasExplicitApiPreset
-                                || main_api !== 'openai'
-                                || online_status !== 'no_connection';
-                            if (!hasImpersonateConnection) {
-                                unblockThisGeneration(type);
-                                return null;
-                            }
-
-                            if (!sharesInFlightController) {
-                                is_send_press = true;
-                                hideSwipeButtons();
-                                deactivateSendButtons();
-                                showStopButton('impersonate');
-                            }
-
-                            try {
-                                return await fn();
-                            } finally {
-                                if (!isStaleImpersonateEpoch() && (!abortController || abortController === generationAbortController)) {
-                                    unblockThisGeneration('impersonate');
-                                }
-                            }
-                        },
-                    );
-                },
-                canSendImmediately: () => !isExecutingCommandsFromChatInput,
-                sendMessage: sendTextareaMessage,
-                eventSource,
-                eventTypes: event_types,
-            });
-        } finally {
-            if (!impersonateLeaseEntered && !isStaleImpersonateEpoch() && (!abortController || abortController === generationAbortController)) {
-                unblockThisGeneration('impersonate');
-            }
-        }
-    }
-
-    return await chatTransitionCoordinator.runWithGenerationLease(
-        { type, dryRun, abortController: generationAbortController },
-        () => generateInternalAfterCommands(generationPayload),
-    );
-}
-
-async function generateInternalAfterCommands({ type, automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema, depth, dryRun, genEpoch, generationEventParams, generationAbortController, sharesInFlightController, unblockThisGeneration, exitAbortedGenerationIfNeeded }) {
-    const isStaleEpoch = () => !dryRun && getChatTransitionEpoch() !== genEpoch;
-    if (isStaleEpoch()) {
-        return Promise.resolve();
-    }
-
-    // OpenAI doesn't need instruct mode. Use OAI main prompt instead.
-    const isInstruct = power_user.instruct.enabled && main_api !== 'openai';
-
-    // Occurs only if the generation is not aborted due to slash commands execution
-    await eventSource.emit(event_types.GENERATION_AFTER_COMMANDS, type, generationEventParams, dryRun);
-    if (isStaleEpoch()) {
-        return Promise.resolve();
-    }
-
-    const effectiveLlmPresetName = typeof generationEventParams.llmPresetName === 'string'
-        ? generationEventParams.llmPresetName
-        : '';
-    const effectiveLlmPresetOverride = generationEventParams.llmPresetOverride
-        && typeof generationEventParams.llmPresetOverride === 'object'
-        && !Array.isArray(generationEventParams.llmPresetOverride)
-        ? generationEventParams.llmPresetOverride
-        : null;
-    const openAiPromptPreset = main_api === 'openai' && (effectiveLlmPresetOverride || effectiveLlmPresetName)
-        ? await prepareOpenAIPresetSettings({
-            llmPresetName: effectiveLlmPresetName,
-            llmPresetOverride: effectiveLlmPresetOverride,
-            signal: generationAbortController?.signal,
-        })
-        : { settings: oai_settings, hasOverride: false, presetName: '' };
-    if (isStaleEpoch()) {
-        return Promise.resolve();
-    }
-    const effectiveOaiSettings = openAiPromptPreset.settings;
-    const presetForwardOptions = {
-        ...(effectiveLlmPresetName ? { llmPresetName: effectiveLlmPresetName } : {}),
-        ...(effectiveLlmPresetOverride ? { llmPresetOverride: effectiveLlmPresetOverride } : {}),
-    };
-
-    // Compatibility bridge for scripts that rewrite #send_textarea during GENERATION_AFTER_COMMANDS.
-    // v1.4.0 snapshots textarea early to protect IME input; if a listener intentionally rewrites the
-    // textarea text in this phase, sync the one-shot pending input with the rewritten value.
-    if (!dryRun && type !== 'regenerate' && type !== 'swipe' && type !== 'quiet') {
-        const currentTextareaText = String($('#send_textarea').val());
-        const textareaChangedAfterSnapshot = typeof pendingUserInputText === 'string'
-            && currentTextareaText !== pendingUserInputText;
-
-        if (textareaChangedAfterSnapshot) {
-            pendingUserInputText = currentTextareaText;
-        }
-    }
-
-    // Script injects persist in chat metadata, but the live prompt cache is extension_prompts.
-    // Re-sync before every generation so the final request body cannot drift from /inject state.
-    processChatSlashCommands();
-
-    if (main_api == 'kobold' && kai_settings.streaming_kobold && !kai_flags.can_use_streaming) {
-        toastr.error(t`Streaming is enabled, but the version of Kobold used does not support token streaming.`, undefined, { timeOut: 10000, preventDuplicates: true });
-        unblockThisGeneration(type);
-        return Promise.resolve();
-    }
-
-    if (isHordeGenerationNotAllowed()) {
-        unblockThisGeneration(type);
-        return Promise.resolve();
-    }
-
-    if (!dryRun) {
-        // Ping server to make sure it is still alive
-        const pingResult = await pingServer();
-        if (isStaleEpoch()) {
-            return Promise.resolve();
-        }
-
-        if (!pingResult) {
-            unblockThisGeneration(type);
-            toastr.error(t`Verify that the server is running and accessible.`, t`ST Server cannot be reached`);
-            if (type !== 'quiet') {
-                notifyMessageFailure(t`Server cannot be reached.`, String(name2 || ''));
-            }
-            throw new Error('Server unreachable');
-        }
-
-        // Hide swipes if not in a dry run.
-        if (!sharesInFlightController) {
-            hideSwipeButtons();
-        }
-        // If generated any message, set the flag to indicate it can't be recreated again.
-        chat_metadata.tainted = true;
-    }
-
-    if (selected_group && !is_group_generating) {
-        if (!dryRun) {
-            // Returns the promise that generateGroupWrapper returns; resolves when generation is done
-            return await generateGroupWrapper(false, type, { quiet_prompt, force_chid, signal: generationAbortController.signal, quietImage, jsonSchema, ...presetForwardOptions });
-        }
-
-        const characterIndexMap = new Map(characters.map((char, index) => [char.avatar, index]));
-        const group = groups.find((x) => x.id === selected_group);
-
-        const enabledMembers = group.members.reduce((acc, member) => {
-            if (!group.disabled_members.includes(member) && !acc.includes(member)) {
-                acc.push(member);
-            }
-            return acc;
-        }, []);
-
-        const memberIds = enabledMembers
-            .map((member) => characterIndexMap.get(member))
-            .filter((index) => index !== undefined && index !== null);
-
-        if (memberIds.length > 0) {
-            if (menu_type != 'character_edit') setCharacterId(memberIds[0]);
-            setCharacterName('');
-        } else {
-            console.log('No enabled members found');
-            unblockThisGeneration(type);
-            return Promise.resolve();
-        }
-    }
-
-    //#########QUIET PROMPT STUFF##############
-    //this function just gives special care to novel quiet instruction prompts
-    if (quiet_prompt) {
-        quiet_prompt = substituteParams(quiet_prompt);
-        quiet_prompt = main_api == 'novel' && !quietToLoud ? adjustNovelInstructionPrompt(quiet_prompt) : quiet_prompt;
-    }
-
-    const hasBackendConnection = online_status !== 'no_connection';
-
-    // We can't do anything because we're not in a chat right now. (Unless it's a dry run, in which case we need to
-    // assemble the prompt so we can count its tokens regardless of whether a chat is active.)
-    if (!dryRun && !hasBackendConnection) {
-        if (!sharesInFlightController) {
-            is_send_press = false;
-        }
-        return Promise.resolve();
-    }
-
-    const lastMessage = chat[chat.length - 1];
-
-    let textareaText;
-    if (type !== 'regenerate' && type !== 'swipe' && type !== 'quiet' && !dryRun && !depth) {
-        is_send_press = true;
-        if (typeof pendingUserInputText === 'string') {
-            textareaText = pendingUserInputText;
-        } else {
-            const textareaState = await getSettledSendTextareaState();
-            textareaText = textareaState.text;
-        }
-        $('#send_textarea').val('')[0].dispatchEvent(new Event('input', { bubbles: true }));
-    } else {
-        textareaText = '';
-        if (chat.length && lastMessage.is_user) {
-            //do nothing? why does this check exist?
-        } else if (type !== 'quiet' && type !== 'swipe' && !dryRun && !depth && chat.length) {
-            deleteItemizedPromptForMessage(chat.length - 1);
-            const deletedMessage = chat[chat.length - 1];
-            const deletedPlayableSeq = deletedMessage && !deletedMessage.is_system
-                ? chat.reduce((count, message) => count + (message && !message.is_system ? 1 : 0), 0)
-                : null;
-            const deletedAssistantSeq = deletedMessage && !deletedMessage.is_system && !deletedMessage.is_user
-                ? chat.reduce((count, message) => count + (message && !message.is_system && !message.is_user ? 1 : 0), 0)
-                : null;
-            const removedMessageIndex = chat.length - 1;
-            chat.length = chat.length - 1;
-            await removeLastMessage();
-            const patchedRemove = await patchChatMessages([{ op: 'remove', path: `/${removedMessageIndex}` }]);
-            if (!patchedRemove) {
-                await saveChatConditional();
-            }
-            await settleMessageDeleted(chat.length);
-            await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
-                kind: 'delete',
-                deletedFromIndex: chat.length,
-                deletedPlayableSeqFrom: deletedPlayableSeq,
-                deletedPlayableSeqTo: deletedPlayableSeq,
-                deletedAssistantSeqFrom: deletedAssistantSeq,
-                deletedAssistantSeqTo: deletedAssistantSeq,
-            });
-        }
-    }
-
-    const isContinue = type == 'continue';
-
-    // Rewrite the generation timer to account for the time passed for all the continuations.
-    const continuedStart = computeContinuedGenerationStart({
-        dryRun,
-        isContinue,
-        lastMessage: chat.length ? lastMessage : null,
-    });
-    if (continuedStart) {
-        generation_started = continuedStart;
-    }
-
-    if (!dryRun && !sharesInFlightController) {
-        deactivateSendButtons();
-    }
-
-    let { messageBias, promptBias, isUserPromptBias } = getBiasStrings(textareaText, type);
-
-    //*********************************
-    //PRE FORMATING STRING
-    //*********************************
-
-    // These generation types should not attach pending files to the chat
-    const noAttachTypes = [
-        'regenerate',
-        'swipe',
-        'quiet',
-        'continue',
-    ];
-    //for normal messages sent from user..
-    if ((textareaText != '' || (hasPendingFileAttachment() && !noAttachTypes.includes(type))) && !automatic_trigger && type !== 'quiet' && !dryRun && !depth) {
-        // If user message contains no text other than bias - send as a system message
-        if (messageBias && !removeMacros(textareaText)) {
-            sendSystemMessage(system_message_types.GENERIC, ' ', { bias: messageBias });
-        } else {
-            await sendMessageAsUser(textareaText, messageBias);
-        }
-    } else if (textareaText == '' && !automatic_trigger && !dryRun && [undefined, 'normal'].includes(type) && main_api == 'openai' && effectiveOaiSettings.send_if_empty.trim().length > 0 && !depth) {
-        // Use send_if_empty if set and the user message is empty. Only when sending messages normally
-        await sendMessageAsUser(effectiveOaiSettings.send_if_empty.trim(), messageBias);
-    }
-
-    let {
-        description,
-        personality,
-        persona,
-        scenario,
-        mesExamples,
-        system,
-        jailbreak,
-        charDepthPrompt,
-        creatorNotes,
-    } = getCharacterCardFields();
-
-    // Depth prompt (character-specific A/N)
-    removeDepthPrompts();
-    const groupDepthPrompts = getGroupDepthPrompts(selected_group, Number(this_chid));
-
-    if (selected_group && Array.isArray(groupDepthPrompts) && groupDepthPrompts.length > 0) {
-        groupDepthPrompts.forEach((value, index) => {
-            const role = getExtensionPromptRoleByName(value.role);
-            setExtensionPrompt(inject_ids.DEPTH_PROMPT_INDEX(index), value.text, extension_prompt_types.IN_CHAT, value.depth, extension_settings.note.allowWIScan, role);
-        });
-    } else {
-        const depthPromptText = charDepthPrompt || '';
-        const depthPromptDepth = characters[this_chid]?.data?.extensions?.depth_prompt?.depth ?? depth_prompt_depth_default;
-        const depthPromptRole = getExtensionPromptRoleByName(characters[this_chid]?.data?.extensions?.depth_prompt?.role ?? depth_prompt_role_default);
-        setExtensionPrompt(inject_ids.DEPTH_PROMPT, depthPromptText, extension_prompt_types.IN_CHAT, depthPromptDepth, extension_settings.note.allowWIScan, depthPromptRole);
-    }
-
-    // First message in fresh 1-on-1 chat reacts to user/character settings changes
-    if (chat.length) {
-        chat[0].mes = substituteParams(chat[0].mes);
-    }
-
-    // Collect messages with usable content
-    const canUseTools = ToolManager.isToolCallingSupported();
-    const canPerformToolCalls = !dryRun && ToolManager.canPerformToolCalls(type) && depth < ToolManager.RECURSE_LIMIT;
-    let coreChat = chat.filter(x => !x.is_system || (canUseTools && Array.isArray(x.extra?.tool_invocations)));
-    if (type === 'swipe') {
-        coreChat.pop();
-    }
-
-    // Tool invocation summaries are persisted as compact system display messages
-    // that get merged back into their owning assistant turn at prompt-build time
-    // (see below). When that owner turn is hidden — via /hide (is_system), the
-    // ignore symbol, or a regex script blanking the message text — the merged
-    // tool_calls would keep flowing to the provider on top of a hidden turn.
-    // Resolve the owner of every invocation summary while the full raw chat is
-    // still available (hidden messages are filtered out of coreChat above, so
-    // the merge step below cannot see them). Closed tasks drop those summaries.
-    // The open tail (no assistant `stop` yet) must keep them: stripping tool
-    // records mid-task makes the model call the same tools again.
-    const invocationOwnerBySummary = canUseTools ? resolveToolInvocationOwners(chat, coreChat) : null;
-
-    coreChat = await Promise.all(coreChat.map(async (/** @type {ChatMessage} */ chatItem, index) => {
-        let message = chatItem.mes;
-        let regexType = chatItem.is_user ? regex_placement.USER_INPUT : regex_placement.AI_OUTPUT;
-        let options = { isPrompt: true, depth: (coreChat.length - index - (isContinue ? 2 : 1)) };
-
-        let regexedMessage = getRegexedString(message, regexType, options);
-        regexedMessage = await appendFileContent(chatItem, regexedMessage);
-
-        const titles = [];
-        if (chatItem?.extra?.append_title && chatItem?.extra?.title) {
-            titles.push(chatItem.extra.title);
-        }
-        if (Array.isArray(chatItem?.extra?.media)) {
-            for (const mediaItem of chatItem.extra.media) {
-                if (mediaItem?.title && mediaItem?.append_title) {
-                    titles.push(mediaItem.title);
-                }
-            }
-        }
-        if (titles.length > 0) {
-            regexedMessage = `${regexedMessage}\n\n${titles.join('\n\n')}`;
-        }
-
-        let nextExtra = chatItem.extra;
-        if (regexedMessage !== chatItem.mes && nextExtra && (nextExtra.native_parts || nextExtra.native_content_blocks || nextExtra.responses_output_items)) {
-            nextExtra = { ...nextExtra };
-            delete nextExtra.native_parts;
-            delete nextExtra.native_content_blocks;
-            delete nextExtra.responses_output_items;
-        }
-
-        return {
-            ...chatItem,
-            ...(nextExtra !== chatItem.extra ? { extra: nextExtra } : {}),
-            mes: regexedMessage,
-            index,
-        };
-    }));
-
-    if (canUseTools) {
-        const coreChatByIndex = new Map(coreChat.map(x => [x.index, x]));
-        // Summaries absorbed into an owner turn (merged) or dropped by a
-        // hiding gesture. Anything else survives as a standalone entry —
-        // most importantly the summary of the round currently generating:
-        // the recursive Generate() call runs before the final reply
-        // exists, so its owner is not in the chat yet and the tool results
-        // must reach the model unmerged.
-        const consumedSummaryIndexes = new Set();
-        for (const chatItem of coreChat) {
-            const invocations = chatItem?.extra?.tool_invocations;
-            const isInvocationSummary = chatItem?.extra?.isSmallSys === true && Array.isArray(invocations) && invocations.length > 0;
-
-            if (isInvocationSummary) {
-                const owner = invocationOwnerBySummary?.get(chatItem.index);
-                const targetMessage = owner && owner.ownerCoreIndex >= 0
-                    ? coreChatByIndex.get(owner.ownerCoreIndex)
-                    : null;
-                // Non-streaming histories store the summary between the user
-                // turn and the final reply, so the owning assistant turn sits
-                // AFTER the summary, not before it. Merge by resolved owner
-                // index instead of guessing from the normalized tail.
-                // A regex script on the prompt lane may blank out the owner's
-                // text. That is a hiding gesture the same way /hide is, so a
-                // closed task drops the tool records owned by a blanked turn.
-                // Reasoning rounds legitimately produce an empty-text owner —
-                // those are not blank for this check. The open tail never drops:
-                // the model still needs the calls. A hidden owner in that tail
-                // is not merged into, or the filtered turn would swallow them.
-                const action = classifyInvocationSummary({
-                    inOpenTail: owner?.inOpenTail === true,
-                    ownerHidden: owner?.hidden === true,
-                    ownerPresent: Boolean(targetMessage),
-                    ownerBlank: Boolean(targetMessage && isBlankMessageText(targetMessage.mes) && !hasMessageReasoning(targetMessage)),
-                    ownerMergeable: Boolean(targetMessage)
-                        && !targetMessage.is_user
-                        && targetMessage?.extra?.type !== system_message_types.NARRATOR,
-                });
-                if (action === 'drop') {
-                    consumedSummaryIndexes.add(chatItem.index);
-                    continue;
-                }
-                if (action === 'merge') {
-                    const mergedExtra = {
-                        ...(targetMessage.extra || {}),
-                        tool_invocations: Array.isArray(targetMessage?.extra?.tool_invocations)
-                            ? targetMessage.extra.tool_invocations.concat(invocations)
-                            : invocations.slice(),
-                    };
-                    coreChatByIndex.set(owner.ownerCoreIndex, {
-                        ...targetMessage,
-                        extra: mergedExtra,
-                    });
-                    consumedSummaryIndexes.add(chatItem.index);
-                    continue;
-                }
-            }
-        }
-
-        // Rebuild in original order: owner entries that absorbed invocations
-        // substitute in, summaries consumed above drop out.
-        coreChat = coreChat
-            .filter(x => !(x?.extra?.isSmallSys === true && Array.isArray(x.extra?.tool_invocations) && x.extra.tool_invocations.length > 0 && consumedSummaryIndexes.has(x.index)))
-            .map(x => coreChatByIndex.get(x.index) ?? x);
-    }
-
-    const promptReasoning = new PromptReasoning();
-    for (let i = coreChat.length - 1; i >= 0; i--) {
-        const depth = coreChat.length - i - (isContinue ? 2 : 1);
-        const isPrefix = isContinue && i === coreChat.length - 1;
-
-        // In group chats, only include reasoning from the currently generating character
-        const isOtherGroupMember = selected_group && coreChat[i].name !== name2;
-
-        // Skip <think> text-fallback when a native structured reasoning channel exists
-        // (Anthropic reasoning_blocks, OpenRouter reasoning_details, or provider-native
-        // reasoning field marked reasoning_type='model'). Structured channels replay
-        // reasoning verbatim; text-fallback would double it — for Claude that means
-        // signature-bearing thinking blocks plus a duplicate <think> in assistant text,
-        // which pollutes output format. On continue turns the isPrefix path used to
-        // bypass the add_to_prompts opt-out for text-completion fallback; that fallback
-        // is still needed for reasoning_type='parsed' (auto_parse from <think>-tag
-        // providers), 'manual', and 'edited', which have no verified native channel.
-        const extra = coreChat[i].extra || {};
-        const hasNativeReasoningChannel =
-            (Array.isArray(extra.reasoning_blocks) && extra.reasoning_blocks.length > 0)
-            || (Array.isArray(extra.reasoning_details) && extra.reasoning_details.length > 0)
-            || extra.reasoning_type === ReasoningType.Model;
-
-        coreChat[i] = {
-            ...coreChat[i],
-            mes: (isOtherGroupMember || hasNativeReasoningChannel)
-                ? coreChat[i].mes
-                : promptReasoning.addToMessage(
-                    coreChat[i].mes,
-                    getRegexedString(
-                        String(coreChat[i].extra?.reasoning ?? ''),
-                        regex_placement.REASONING,
-                        { isPrompt: true, depth: depth },
-                    ),
-                    isPrefix,
-                    coreChat[i].extra?.reasoning_duration,
-                ),
-        };
-        if (promptReasoning.isLimitReached()) {
-            break;
-        }
-    }
-
-    // Determine token limit
-    let this_max_context = getMaxPromptTokens();
-
-    if (!dryRun) {
-        console.debug('Running extension interceptors');
-        const aborted = await runGenerationInterceptors(coreChat, this_max_context, type);
-        if (isStaleEpoch()) {
-            return Promise.resolve();
-        }
-
-        if (aborted) {
-            console.debug('Generation aborted by extension interceptors');
-            unblockThisGeneration(type);
-            return Promise.resolve();
-        }
-    } else {
-        console.debug('Skipping extension interceptors for dry run');
-    }
-
-    // Adjust token limit for Horde
-    let adjustedParams;
-    if (main_api == 'koboldhorde' && (horde_settings.auto_adjust_context_length || horde_settings.auto_adjust_response_length)) {
-        try {
-            adjustedParams = await adjustHordeGenerationParams(max_context, amount_gen);
-        } catch {
-            unblockThisGeneration(type);
-            return Promise.resolve();
-        }
-        if (horde_settings.auto_adjust_context_length) {
-            this_max_context = (adjustedParams.maxContextLength - adjustedParams.maxLength);
-        }
-    }
-
-    // Fetches the combined prompt for both negative and positive prompts
-    const cfgGuidanceScale = getGuidanceScale();
-    const useCfgPrompt = cfgGuidanceScale && cfgGuidanceScale.value !== 1;
-
-    // Adjust max context based on CFG prompt to prevent overfitting
-    if (useCfgPrompt) {
-        const negativePrompt = getCfgPrompt(cfgGuidanceScale, true, true)?.value || '';
-        const positivePrompt = getCfgPrompt(cfgGuidanceScale, false, true)?.value || '';
-        if (negativePrompt || positivePrompt) {
-            const previousMaxContext = this_max_context;
-            const [negativePromptTokenCount, positivePromptTokenCount] = await Promise.all([getTokenCountAsync(negativePrompt), getTokenCountAsync(positivePrompt)]);
-            const decrement = Math.max(negativePromptTokenCount, positivePromptTokenCount);
-            this_max_context -= decrement;
-            console.log(`Max context reduced by ${decrement} tokens of CFG prompt (${previousMaxContext} -> ${this_max_context})`);
-        }
-    }
-
-    const generationContextPayload = {
-        type,
-        dryRun,
-        isContinue,
-        isImpersonate: false,
-        coreChat,
-        maxContext: this_max_context,
-    };
-    await eventSource.emit(event_types.GENERATION_CONTEXT_READY, generationContextPayload);
-    if (Array.isArray(generationContextPayload.coreChat)) {
-        coreChat = generationContextPayload.coreChat;
-    }
-    if (Number.isFinite(generationContextPayload.maxContext) && Number(generationContextPayload.maxContext) > 0) {
-        this_max_context = Number(generationContextPayload.maxContext);
-    }
-
-    console.log(`Core/all messages: ${coreChat.length}/${chat.length}`);
-
-    if ((promptBias && !isUserPromptBias) || power_user.always_force_name2 || main_api == 'novel') {
-        force_name2 = true;
-    }
-
-    let mesExamplesArray = parseMesExamples(mesExamples, isInstruct);
-
-    // Set non-WI AN
-    setFloatingPrompt();
-
-    // Add WI to prompt (and also inject WI to AN value via hijack)
-    // Make quiet prompt available for WIAN
-    setExtensionPrompt(inject_ids.QUIET_PROMPT, quiet_prompt || '', extension_prompt_types.IN_PROMPT, 0, true);
-    let chatForWI = buildWorldInfoChatInput(coreChat);
-    let globalScanData = buildWorldInfoGlobalScanData(type, {
-        personaDescription: persona,
-        characterDescription: description,
-        characterPersonality: personality,
-        characterDepthPrompt: charDepthPrompt,
-        scenario: scenario,
-        creatorNotes: creatorNotes,
-    });
-
-    const runWIScan = async (overrides = {}) => {
-        return await simulateWorldInfoActivation({
-            coreChat: overrides.coreChat ?? coreChat,
-            maxContext: overrides.maxContext ?? this_max_context,
-            dryRun,
-            type,
-            chatForWI: overrides.chatForWI ?? chatForWI,
-            globalScanData: overrides.globalScanData ?? globalScanData,
-        });
-    };
-
-    const wiScanPayload = {
-        type,
-        dryRun,
-        signal: generationAbortController?.signal || null,
-        maxContext: this_max_context,
-        coreChat,
-        chatForWI,
-        useCustomChatForWI: false,
-        globalScanData,
-        requestRescan: false,
-        worldInfoResolutionOverride: null,
-        simulateWorldInfo: async (overrides = {}) => await runWIScan(overrides),
-    };
-    await eventSource.emit(event_types.GENERATION_BEFORE_WORLD_INFO_SCAN, wiScanPayload);
-    if (exitAbortedGenerationIfNeeded()) {
-        return Promise.resolve();
-    }
-    if (Array.isArray(wiScanPayload.coreChat)) {
-        coreChat = wiScanPayload.coreChat;
-    }
-    if (Number.isFinite(wiScanPayload.maxContext) && Number(wiScanPayload.maxContext) > 0) {
-        this_max_context = Number(wiScanPayload.maxContext);
-    }
-    if (wiScanPayload.useCustomChatForWI === true && Array.isArray(wiScanPayload.chatForWI)) {
-        chatForWI = wiScanPayload.chatForWI;
-    } else {
-        chatForWI = buildWorldInfoChatInput(coreChat);
-    }
-    if (wiScanPayload.globalScanData && typeof wiScanPayload.globalScanData === 'object') {
-        globalScanData = wiScanPayload.globalScanData;
-    }
-
-    const initialWorldInfoResult = await runWIScan();
-    if (exitAbortedGenerationIfNeeded()) {
-        return Promise.resolve();
-    }
-    chatForWI = initialWorldInfoResult.chatForWI;
-    this_max_context = initialWorldInfoResult.maxContext;
-    globalScanData = initialWorldInfoResult.globalScanData;
-    let worldInfoResolution = initialWorldInfoResult;
-
-    const wiAfterPayload = {
-        ...wiScanPayload,
-        chatForWI,
-        maxContext: this_max_context,
-        globalScanData,
-        ...normalizeWorldInfoResolutionData(worldInfoResolution),
-        worldInfoResolution,
-        requestRescan: Boolean(wiScanPayload.requestRescan),
-        worldInfoResolutionOverride: wiScanPayload.worldInfoResolutionOverride ?? null,
-        simulateWorldInfo: async (overrides = {}) => await runWIScan(overrides),
-    };
-    // Expose latest WI prompt snapshot before AFTER_WORLD_INFO_SCAN hooks run.
-    setActiveWorldInfoPromptSnapshot({
-        worldInfoBeforeEntries: Array.isArray(wiAfterPayload.worldInfoBeforeEntries) ? wiAfterPayload.worldInfoBeforeEntries : [],
-        worldInfoAfterEntries: Array.isArray(wiAfterPayload.worldInfoAfterEntries) ? wiAfterPayload.worldInfoAfterEntries : [],
-    });
-    await eventSource.emit(event_types.GENERATION_AFTER_WORLD_INFO_SCAN, wiAfterPayload);
-    if (exitAbortedGenerationIfNeeded()) {
-        return Promise.resolve();
-    }
-
-    if (Array.isArray(wiAfterPayload.coreChat)) {
-        coreChat = wiAfterPayload.coreChat;
-    }
-    if (Number.isFinite(wiAfterPayload.maxContext) && Number(wiAfterPayload.maxContext) > 0) {
-        this_max_context = Number(wiAfterPayload.maxContext);
-    }
-    if (wiAfterPayload.useCustomChatForWI === true && Array.isArray(wiAfterPayload.chatForWI)) {
-        chatForWI = wiAfterPayload.chatForWI;
-    } else {
-        chatForWI = buildWorldInfoChatInput(coreChat);
-    }
-    if (wiAfterPayload.globalScanData && typeof wiAfterPayload.globalScanData === 'object') {
-        globalScanData = wiAfterPayload.globalScanData;
-    }
-
-    let worldInfoRescanned = false;
-    if (wiAfterPayload.worldInfoResolutionOverride && typeof wiAfterPayload.worldInfoResolutionOverride === 'object') {
-        worldInfoResolution = wiAfterPayload.worldInfoResolutionOverride;
-    } else if (wiAfterPayload.requestRescan === true) {
-        worldInfoResolution = await runWIScan();
-        if (exitAbortedGenerationIfNeeded()) {
-            return Promise.resolve();
-        }
-        chatForWI = Array.isArray(worldInfoResolution.chatForWI) ? worldInfoResolution.chatForWI : chatForWI;
-        this_max_context = Number.isFinite(worldInfoResolution.maxContext) ? Number(worldInfoResolution.maxContext) : this_max_context;
-        globalScanData = worldInfoResolution.globalScanData && typeof worldInfoResolution.globalScanData === 'object'
-            ? worldInfoResolution.globalScanData
-            : globalScanData;
-        worldInfoRescanned = true;
-    }
-
-    let {
-        worldInfoString,
-        worldInfoBeforeEntries,
-        worldInfoAfterEntries,
-        worldInfoExamples,
-        worldInfoDepth,
-        outletEntries,
-        anBefore,
-        anAfter,
-    } = normalizeWorldInfoResolutionData(worldInfoResolution);
-
-    setActiveWorldInfoPromptSnapshot({
-        worldInfoBeforeEntries,
-        worldInfoAfterEntries,
-    });
-
-    const wiFinalizedPayload = {
-        ...wiAfterPayload,
-        coreChat,
-        chatForWI,
-        maxContext: this_max_context,
-        globalScanData,
-        worldInfoString,
-        worldInfoBeforeEntries,
-        worldInfoAfterEntries,
-        worldInfoExamples,
-        worldInfoDepth,
-        anBefore,
-        anAfter,
-        outletEntries,
-        worldInfoResolution,
-        rescanned: worldInfoRescanned,
-    };
-    await eventSource.emit(event_types.GENERATION_WORLD_INFO_FINALIZED, wiFinalizedPayload);
-    if (exitAbortedGenerationIfNeeded()) {
-        return Promise.resolve();
-    }
-
-    if (Array.isArray(wiFinalizedPayload.coreChat)) {
-        coreChat = wiFinalizedPayload.coreChat;
-    }
-    if (Array.isArray(wiFinalizedPayload.chatForWI)) {
-        chatForWI = wiFinalizedPayload.chatForWI;
-    }
-    if (Number.isFinite(wiFinalizedPayload.maxContext) && Number(wiFinalizedPayload.maxContext) > 0) {
-        this_max_context = Number(wiFinalizedPayload.maxContext);
-    }
-    if (wiFinalizedPayload.globalScanData && typeof wiFinalizedPayload.globalScanData === 'object') {
-        globalScanData = wiFinalizedPayload.globalScanData;
-    }
-    if (wiFinalizedPayload.worldInfoResolution && typeof wiFinalizedPayload.worldInfoResolution === 'object') {
-        worldInfoResolution = wiFinalizedPayload.worldInfoResolution;
-    }
-
-    ({
-        worldInfoString,
-        worldInfoBeforeEntries,
-        worldInfoAfterEntries,
-        worldInfoExamples,
-        worldInfoDepth,
-        outletEntries,
-        anBefore,
-        anAfter,
-    } = normalizeWorldInfoResolutionData({
-        ...worldInfoResolution,
-        ...wiFinalizedPayload,
-    }));
-
-    setActiveWorldInfoPromptSnapshot({
-        worldInfoBeforeEntries,
-        worldInfoAfterEntries,
-    });
-
-    applyFinalizedAuthorsNoteInjections(anBefore, anAfter);
-    setExtensionPrompt(inject_ids.QUIET_PROMPT, '', extension_prompt_types.IN_PROMPT, 0, true);
-    const worldInfoBefore = joinWorldInfoEntries(worldInfoBeforeEntries);
-    const worldInfoAfter = joinWorldInfoEntries(worldInfoAfterEntries);
-
-    // Add message example WI
-    for (const example of worldInfoExamples) {
-        const exampleMessage = example.content;
-
-        if (exampleMessage.length === 0) {
-            continue;
-        }
-
-        const formattedExample = baseChatReplace(exampleMessage);
-        const cleanedExample = parseMesExamples(formattedExample, isInstruct);
-
-        // Insert depending on before or after position
-        if (example.position === wi_anchor_position.before) {
-            mesExamplesArray.unshift(...cleanedExample);
-        } else {
-            mesExamplesArray.push(...cleanedExample);
-        }
-    }
-
-    // At this point, the raw message examples can be created
-    const mesExamplesRawArray = [...mesExamplesArray];
-
-    if (mesExamplesArray && isInstruct) {
-        mesExamplesArray = formatInstructModeExamples(mesExamplesArray, name1, name2);
-    }
-
-    if (skipWIAN !== true) {
-        console.log('skipWIAN not active, adding WIAN');
-        // Add all depth WI entries to prompt
-        flushWIInjections();
-        if (Array.isArray(worldInfoDepth)) {
-            worldInfoDepth.forEach((e) => {
-                const joinedEntries = e.entries.join('\n');
-                setExtensionPrompt(inject_ids.CUSTOM_WI_DEPTH_ROLE(e.depth, e.role), joinedEntries, extension_prompt_types.IN_CHAT, e.depth, false, e.role);
-            });
-        }
-        if (outletEntries && typeof outletEntries === 'object' && Object.keys(outletEntries).length > 0) {
-            Object.entries(outletEntries).forEach(([key, value]) => {
-                setExtensionPrompt(inject_ids.CUSTOM_WI_OUTLET(key), value.join('\n'), extension_prompt_types.NONE, 0);
-            });
-        }
-    } else {
-        console.log('skipping WIAN');
-    }
-
-    // Add persona description to prompt
-    addPersonaDescriptionExtensionPrompt();
-
-    // Prepare the system prompt for Text Completion APIs
-    if (main_api !== 'openai') {
-        if (power_user.sysprompt.enabled) {
-            system = power_user.prefer_character_prompt && system
-                ? substituteParams(system, { original: power_user.sysprompt.content ?? '' })
-                : baseChatReplace(power_user.sysprompt.content);
-            system = isInstruct ? substituteParams(system, { original: power_user.sysprompt.content ?? '' }) : system;
-        } else {
-            // Nullify if it's not enabled
-            system = '';
-        }
-    }
-
-    // Collect before / after story string injections
-    const beforeScenarioAnchor = await getExtensionPrompt(extension_prompt_types.BEFORE_PROMPT);
-    const afterScenarioAnchor = await getExtensionPrompt(extension_prompt_types.IN_PROMPT);
-
-    const storyStringParams = {
-        description: description,
-        personality: personality,
-        persona: power_user.persona_description_position == persona_description_positions.IN_PROMPT ? persona : '',
-        scenario: scenario,
-        system: system,
-        char: name2,
-        user: name1,
-        wiBefore: worldInfoBefore,
-        wiAfter: worldInfoAfter,
-        loreBefore: worldInfoBefore,
-        loreAfter: worldInfoAfter,
-        anchorBefore: beforeScenarioAnchor.trim(),
-        anchorAfter: afterScenarioAnchor.trim(),
-        mesExamples: mesExamplesArray.join(''),
-        mesExamplesRaw: mesExamplesRawArray.join(''),
-    };
-
-    // Render the story string and combine with injections
-    const storyString = renderStoryString(storyStringParams);
-    let combinedStoryString = isInstruct ? formatInstructModeStoryString(storyString) : storyString;
-
-    // Inject the story string as in-chat prompt (if needed)
-    const applyStoryStringInject = main_api !== 'openai' && power_user.context.story_string_position === extension_prompt_types.IN_CHAT;
-    if (applyStoryStringInject) {
-        const depth = power_user.context.story_string_depth ?? 1;
-        const role = power_user.context.story_string_role ?? extension_prompt_roles.SYSTEM;
-        setExtensionPrompt(inject_ids.STORY_STRING, combinedStoryString, extension_prompt_types.IN_CHAT, depth, false, role);
-        // Remove to prevent duplication
-        combinedStoryString = '';
-    } else {
-        setExtensionPrompt(inject_ids.STORY_STRING, '', extension_prompt_types.IN_CHAT, 0);
-    }
-
-    // Story string rendered, safe to remove
-    if (power_user.strip_examples) {
-        mesExamplesArray = [];
-    }
-
-    // Inject all Depth prompts. Chat Completion does it separately
-    let injectedIndices = [];
-    if (main_api !== 'openai') {
-        injectedIndices = await doChatInject(coreChat, isContinue);
-    }
-
-    if (main_api !== 'openai' && power_user.sysprompt.enabled) {
-        jailbreak = power_user.prefer_character_jailbreak && jailbreak
-            ? substituteParams(jailbreak, { original: power_user.sysprompt.post_history ?? '' })
-            : baseChatReplace(power_user.sysprompt.post_history);
-
-        // Only inject the jb if there is one
-        if (jailbreak) {
-            // When continuing generation of previous output, last user message precedes the message to continue
-            if (isContinue) {
-                coreChat.splice(coreChat.length - 1, 0, { mes: jailbreak, is_user: true });
-            } else {
-                // This operation will result in the injectedIndices indexes being off by one
-                coreChat.push({ mes: jailbreak, is_user: true });
-                // Add +1 to the elements to correct for the new PHI/Jailbreak message.
-                injectedIndices.forEach(shiftUpByOne);
-            }
-        }
-    }
-
-    let chat2 = [];
-    let continue_mag = '';
-    let userMessageIndices = [];
-    const lastUserMessageIndex = coreChat.findLastIndex(x => x.is_user);
-
-    for (let i = coreChat.length - 1, j = 0; i >= 0; i--, j++) {
-        if (main_api == 'openai') {
-            chat2[i] = coreChat[j].mes;
-            if (i === 0 && isContinue) {
-                chat2[i] = chat2[i].slice(0, chat2[i].lastIndexOf(coreChat[j].mes) + coreChat[j].mes.length);
-                continue_mag = coreChat[j].mes;
-            }
-            continue;
-        }
-
-        chat2[i] = formatMessageHistoryItem(coreChat[j], isInstruct, false);
-
-        if (j === 0 && isInstruct) {
-            // Reformat with the first output sequence (if any)
-            chat2[i] = formatMessageHistoryItem(coreChat[j], isInstruct, force_output_sequence.FIRST);
-        }
-
-        if (lastUserMessageIndex >= 0 && j === lastUserMessageIndex && isInstruct) {
-            // Reformat with the last input sequence (if any)
-            chat2[i] = formatMessageHistoryItem(coreChat[j], isInstruct, force_output_sequence.LAST);
-        }
-
-        // Do not suffix the message for continuation
-        if (i === 0 && isContinue) {
-            // Pick something that's very unlikely to be in a message
-            const FORMAT_TOKEN = '\u0000\ufffc\u0000\ufffd';
-
-            if (isInstruct) {
-                const originalMessage = String(coreChat[j].mes ?? '');
-                coreChat[j].mes = originalMessage.replaceAll(FORMAT_TOKEN, '') + FORMAT_TOKEN;
-                // Reformat with the last output sequence (if any)
-                chat2[i] = formatMessageHistoryItem(coreChat[j], isInstruct, force_output_sequence.LAST);
-                coreChat[j].mes = originalMessage;
-            }
-
-            chat2[i] = chat2[i].includes(FORMAT_TOKEN)
-                ? chat2[i].slice(0, chat2[i].lastIndexOf(FORMAT_TOKEN))
-                : chat2[i].slice(0, chat2[i].lastIndexOf(coreChat[j].mes) + coreChat[j].mes.length);
-            continue_mag = coreChat[j].mes;
-        }
-
-        if (coreChat[j].is_user) {
-            userMessageIndices.push(i);
-        }
-    }
-
-    let addUserAlignment = isInstruct && power_user.instruct.user_alignment_message;
-    let userAlignmentMessage = '';
-
-    if (addUserAlignment) {
-        const alignmentMessage = {
-            name: name1,
-            mes: substituteParams(power_user.instruct.user_alignment_message),
-            is_user: true,
-        };
-        userAlignmentMessage = formatMessageHistoryItem(alignmentMessage, isInstruct, force_output_sequence.FIRST);
-    }
-
-    let oaiMessages = [];
-    let oaiMessageExamples = [];
-
-    if (main_api === 'openai') {
-        oaiMessages = setOpenAIMessages(coreChat, { settings: effectiveOaiSettings });
-        oaiMessageExamples = setOpenAIMessageExamples(mesExamplesArray);
-    }
-
-    // hack for regeneration of the first message
-    if (chat2.length == 0) {
-        chat2.push('');
-    }
-
-    let examplesString = '';
-    let chatString = addChatsPreamble(addChatsSeparator(''));
-    let cyclePrompt = '';
-
-    async function getMessagesTokenCount() {
-        const encodeString = [
-            combinedStoryString,
-            examplesString,
-            userAlignmentMessage,
-            chatString,
-            modifyLastPromptLine(''),
-            cyclePrompt,
-        ].join('').replace(/\r/gm, '');
-        return getTokenCountAsync(encodeString, power_user.token_padding);
-    }
-
-    // Force pinned examples into the context
-    let pinExmString;
-    if (power_user.pin_examples) {
-        pinExmString = examplesString = mesExamplesArray.join('');
-    }
-
-    // Only add the chat in context if past the greeting message
-    if (isContinue && (chat2.length > 1 || main_api === 'openai')) {
-        cyclePrompt = chat2.shift();
-        // Adjust indices to account for the shift
-        injectedIndices = injectedIndices.map(shiftDownByOne).filter(x => x >= 0);
-        userMessageIndices = userMessageIndices.map(shiftDownByOne).filter(x => x >= 0);
-    }
-
-    // Collect enough messages to fill the context
-    let arrMes = new Array(chat2.length);
-    let tokenCount = await getMessagesTokenCount();
-    let lastAddedIndex = 0;
-
-    // Pre-allocate all injections first.
-    // If it doesn't fit - user shot himself in the foot
-    for (const index of injectedIndices) {
-        // not needed for OAI prompting
-        if (main_api == 'openai') {
-            break;
-        }
-
-        const item = chat2[index];
-
-        if (typeof item !== 'string') {
-            continue;
-        }
-
-        tokenCount += await getTokenCountAsync(item.replace(/\r/gm, ''));
-        if (tokenCount < this_max_context) {
-            chatString = chatString + item;
-            arrMes[index] = item;
-            lastAddedIndex = Math.max(lastAddedIndex, index);
-        } else {
-            break;
-        }
-    }
-
-    for (let i = 0; i < chat2.length; i++) {
-        // not needed for OAI prompting
-        if (main_api == 'openai') {
-            break;
-        }
-
-        // Skip already injected messages
-        if (arrMes[i] !== undefined) {
-            continue;
-        }
-
-        const item = chat2[i];
-
-        if (typeof item !== 'string') {
-            continue;
-        }
-
-        tokenCount += await getTokenCountAsync(item.replace(/\r/gm, ''));
-        if (tokenCount < this_max_context) {
-            chatString = chatString + item;
-            arrMes[i] = item;
-            lastAddedIndex = Math.max(lastAddedIndex, i);
-        } else {
-            break;
-        }
-    }
-
-    // Add user alignment message if last message is not a user message
-    const stoppedAtUser = userMessageIndices.includes(lastAddedIndex);
-    if (addUserAlignment && !stoppedAtUser) {
-        tokenCount += await getTokenCountAsync(userAlignmentMessage.replace(/\r/gm, ''));
-        chatString = userAlignmentMessage + chatString;
-        arrMes.push(userAlignmentMessage);
-        injectedIndices.push(arrMes.length - 1);
-    }
-
-    // Unsparse the array. Adjust injected indices
-    const newArrMes = [];
-    const newInjectedIndices = [];
-    for (let i = 0; i < arrMes.length; i++) {
-        if (arrMes[i] !== undefined) {
-            newArrMes.push(arrMes[i]);
-            if (injectedIndices.includes(i)) {
-                newInjectedIndices.push(newArrMes.length - 1);
-            }
-        }
-    }
-
-    arrMes = newArrMes;
-    injectedIndices = newInjectedIndices;
-
-    if (main_api !== 'openai') {
-        setInContextMessages(arrMes.length - injectedIndices.length, type);
-    }
-
-    // Estimate how many unpinned example messages fit in the context
-    tokenCount = await getMessagesTokenCount();
-    let count_exm_add = 0;
-    if (!power_user.pin_examples) {
-        for (let example of mesExamplesArray) {
-            tokenCount += await getTokenCountAsync(example.replace(/\r/gm, ''));
-            examplesString += example;
-            if (tokenCount < this_max_context) {
-                count_exm_add++;
-            } else {
-                break;
-            }
-        }
-    }
-
-    let mesSend = [];
-    console.debug('calling runGenerate');
-
-    if (isContinue) {
-        const isPauseTurnContinue = chat[chat.length - 1]?.extra?.finish_reason === 'pause_turn';
-        // Coping mechanism for OAI spacing (skip on Claude pause_turn continuation
-        // so server-tool turns with empty initial text do not gain a stray prefix).
-        if (main_api === 'openai' && !isPauseTurnContinue && !cyclePrompt.endsWith(' ')) {
-            cyclePrompt += effectiveOaiSettings.continue_postfix;
-            continue_mag += effectiveOaiSettings.continue_postfix;
-        }
-    }
-
-    const originalType = type;
-
-    if (!dryRun && !sharesInFlightController) {
-        is_send_press = true;
-    }
-
-    let generatedPromptCache = cyclePrompt || '';
-    if (generatedPromptCache.length == 0 || type === 'continue') {
-        console.debug('generating prompt');
-        chatString = '';
-        arrMes = arrMes.reverse();
-        arrMes.forEach(function (item, i, arr) {
-            // OAI doesn't need all of this
-            if (main_api === 'openai') {
-                return;
-            }
-
-            // Cohee: This removes a newline from the end of the last message in the context
-            // Last prompt line will add a newline if it's not a continuation
-            // In instruct mode it only removes it if wrap is enabled and it's not a quiet generation
-            if (i === arrMes.length - 1 && type !== 'continue') {
-                if (!isInstruct || (power_user.instruct.wrap && type !== 'quiet')) {
-                    item = item.replace(/\n?$/, '');
-                }
-            }
-
-            mesSend[mesSend.length] = { message: item, extensionPrompts: [] };
-        });
-    }
-
-    let mesExmString = '';
-
-    function setPromptString() {
-        if (main_api == 'openai') {
-            return;
-        }
-
-        console.debug('--setting Prompt string');
-        mesExmString = pinExmString ?? mesExamplesArray.slice(0, count_exm_add).join('');
-
-        if (mesSend.length) {
-            mesSend[mesSend.length - 1].message = modifyLastPromptLine(mesSend[mesSend.length - 1].message);
-        }
-    }
-
-    function modifyLastPromptLine(lastMesString) {
-        //#########QUIET PROMPT STUFF PT2##############
-
-        // Add quiet generation prompt at depth 0
-        if (quiet_prompt && quiet_prompt.length) {
-            // here name1 is forced for all quiet prompts..why?
-            const name = name1;
-            //checks if we are in instruct, if so, formats the chat as such, otherwise just adds the quiet prompt
-            const quietAppend = isInstruct ? formatInstructModeChat(name, quiet_prompt, false, true, '', name1, name2, false) : `\n${quiet_prompt}`;
-
-            //This begins to fix quietPrompts (particularly /sysgen) for instruct
-            //previously instruct input sequence was being appended to the last chat message w/o '\n'
-            //and no output sequence was added after the input's content.
-            //TODO: respect output_sequence vs last_output_sequence settings
-            //TODO: decide how to prompt this to clarify who is talking 'Narrator', 'System', etc.
-            if (isInstruct) {
-                lastMesString += quietAppend; // + power_user.instruct.output_sequence + '\n';
-            } else {
-                lastMesString += quietAppend;
-            }
-
-
-            // Ross: bailing out early prevents quiet prompts from respecting other instruct prompt toggles
-            // for sysgen, SD, and summary this is desireable as it prevents the AI from responding as char..
-            // but for idle prompting, we want the flexibility of the other prompt toggles, and to respect them as per settings in the extension
-            // need a detection for what the quiet prompt is being asked for...
-
-            // Bail out early?
-            if (!isInstruct && !quietToLoud) {
-                return lastMesString;
-            }
-        }
-
-
-        // Get instruct mode line
-        if (isInstruct && !isContinue) {
-            const name = (quiet_prompt && !quietToLoud) ? (quietName ?? 'System') : name2;
-            const isQuiet = quiet_prompt && type == 'quiet';
-            lastMesString += formatInstructModePrompt(name, false, promptBias, name1, name2, isQuiet, quietToLoud);
-        }
-
-        // Add character's name
-        // Force name append on continue (if not continuing on user message or first message)
-        const isContinuingOnFirstMessage = chat.length === 1 && isContinue;
-        if (!isInstruct && force_name2 && !isContinuingOnFirstMessage) {
-            if (!lastMesString.endsWith('\n')) {
-                lastMesString += '\n';
-            }
-            if (!isContinue || !(chat[chat.length - 1]?.is_user)) {
-                lastMesString += `${name2}:`;
-            }
-        }
-
-        return lastMesString;
-    }
-
-    async function checkPromptSize() {
-        console.debug('---checking Prompt size');
-        setPromptString();
-        const jointMessages = mesSend.map((e) => `${e.extensionPrompts.join('')}${e.message}`).join('');
-        const prompt = [
-            combinedStoryString,
-            mesExmString,
-            addChatsPreamble(addChatsSeparator(jointMessages)),
-            '\n',
-            modifyLastPromptLine(''),
-            generatedPromptCache,
-        ].join('').replace(/\r/gm, '');
-        let thisPromptContextSize = await getTokenCountAsync(prompt, power_user.token_padding);
-
-        if (thisPromptContextSize > this_max_context) {        //if the prepared prompt is larger than the max context size...
-            if (count_exm_add > 0) {                            // ..and we have example messages..
-                count_exm_add--;                            // remove the example messages...
-                await checkPromptSize();                            // and try agin...
-            } else if (mesSend.length > 0) {                    // if the chat history is longer than 0
-                mesSend.shift();                            // remove the first (oldest) chat entry..
-                await checkPromptSize();                            // and check size again..
-            } else {
-                //end
-                console.debug(`---mesSend.length = ${mesSend.length}`);
-            }
-        }
-    }
-
-    if (generatedPromptCache.length > 0 && main_api !== 'openai') {
-        console.debug('---Generated Prompt Cache length: ' + generatedPromptCache.length);
-        await checkPromptSize();
-    } else {
-        console.debug('---calling setPromptString ' + generatedPromptCache.length);
-        setPromptString();
-    }
-
-    // For prompt bit itemization
-    let mesSendString = '';
-
-    async function getCombinedPrompt(isNegative) {
-        // Only return if the guidance scale doesn't exist or the value is 1
-        // Also don't return if constructing the neutral prompt
-        if (isNegative && !useCfgPrompt) {
-            return;
-        }
-
-        // OAI has its own prompt manager. No need to do anything here
-        if (main_api === 'openai') {
-            return '';
-        }
-
-        // Deep clone
-        let finalMesSend = structuredClone(mesSend);
-
-        if (useCfgPrompt) {
-            const cfgPrompt = getCfgPrompt(cfgGuidanceScale, isNegative);
-            if (cfgPrompt.value) {
-                if (cfgPrompt.depth === 0) {
-                    finalMesSend[finalMesSend.length - 1].message +=
-                        /\s/.test(finalMesSend[finalMesSend.length - 1].message.slice(-1))
-                            ? cfgPrompt.value
-                            : ` ${cfgPrompt.value}`;
-                } else {
-                    // TODO: Make all extension prompts use an array/splice method
-                    const lengthDiff = mesSend.length - cfgPrompt.depth;
-                    const cfgDepth = lengthDiff >= 0 ? lengthDiff : 0;
-                    const cfgMessage = finalMesSend[cfgDepth];
-                    if (cfgMessage) {
-                        if (!Array.isArray(finalMesSend[cfgDepth].extensionPrompts)) {
-                            finalMesSend[cfgDepth].extensionPrompts = [];
-                        }
-                        finalMesSend[cfgDepth].extensionPrompts.push(`${cfgPrompt.value}\n`);
-                    }
-                }
-            }
-        }
-
-        // Add prompt bias after everything else
-        // Always run with continue
-        if (!isInstruct) {
-            if (promptBias.trim().length !== 0) {
-                finalMesSend[finalMesSend.length - 1].message +=
-                    /\s/.test(finalMesSend[finalMesSend.length - 1].message.slice(-1))
-                        ? promptBias.trimStart()
-                        : ` ${promptBias.trimStart()}`;
-            }
-        }
-
-        // Flattens the multiple prompt objects to a string.
-        const combine = () => {
-            // Right now, everything is suffixed with a newline
-            mesSendString = finalMesSend.map((e) => `${e.extensionPrompts.join('')}${e.message}`).join('');
-
-            // add a custom dingus (if defined)
-            mesSendString = addChatsSeparator(mesSendString);
-
-            // add chat preamble
-            mesSendString = addChatsPreamble(mesSendString);
-
-            let combinedPrompt = [
-                combinedStoryString,
-                mesExmString,
-                mesSendString,
-                generatedPromptCache,
-            ].join('').replace(/\r/gm, '');
-
-            if (power_user.collapse_newlines) {
-                combinedPrompt = collapseNewlines(combinedPrompt);
-            }
-
-            return combinedPrompt;
-        };
-
-        finalMesSend.forEach((item, i) => {
-            item.injected = injectedIndices.includes(finalMesSend.length - i - 1);
-        });
-
-        let data = {
-            api: main_api,
-            combinedPrompt: null,
-            description,
-            personality,
-            persona,
-            scenario,
-            char: name2,
-            user: name1,
-            worldInfoBefore,
-            worldInfoAfter,
-            beforeScenarioAnchor,
-            afterScenarioAnchor,
-            storyString,
-            mesExmString,
-            mesSendString,
-            finalMesSend,
-            generatedPromptCache,
-            main: system,
-            jailbreak,
-            naiPreamble: nai_settings.preamble,
-        };
-
-        // Before returning the combined prompt, give available context related information to all subscribers.
-        await eventSource.emit(event_types.GENERATE_BEFORE_COMBINE_PROMPTS, data);
-
-        // If one or multiple subscribers return a value, forfeit the responsibillity of flattening the context.
-        return !data.combinedPrompt ? combine() : data.combinedPrompt;
-    }
-
-    let finalPrompt = await getCombinedPrompt(false);
-
-    const eventData = { prompt: finalPrompt, dryRun: dryRun };
-    await eventSource.emit(event_types.GENERATE_AFTER_COMBINE_PROMPTS, eventData);
-    finalPrompt = eventData.prompt;
-
-    let maxLength = Number(amount_gen); // how many tokens the AI will be requested to generate
-    let thisPromptBits = [];
-
-    let generate_data;
-    switch (main_api) {
-        case 'koboldhorde':
-        case 'kobold':
-            if (main_api == 'koboldhorde' && horde_settings.auto_adjust_response_length) {
-                maxLength = Math.min(maxLength, adjustedParams.maxLength);
-                maxLength = Math.max(maxLength, MIN_LENGTH); // prevent validation errors
-            }
-
-            generate_data = {
-                prompt: finalPrompt,
-                gui_settings: true,
-                max_length: maxLength,
-                max_context_length: max_context,
-                api_server: kai_settings.api_server,
-            };
-
-            if (kai_settings.preset_settings != 'gui') {
-                const isHorde = main_api == 'koboldhorde';
-                const presetSettings = peekPresetSlot(koboldai_settings, koboldai_setting_names[kai_settings.preset_settings])
-                    || await ensureKoboldPresetHydrated(kai_settings.preset_settings);
-                const maxContext = (adjustedParams && horde_settings.auto_adjust_context_length) ? adjustedParams.maxContextLength : max_context;
-                generate_data = getKoboldGenerationData(finalPrompt, presetSettings, maxLength, maxContext, isHorde, type);
-            }
-            break;
-        case 'textgenerationwebui': {
-            const cfgValues = useCfgPrompt ? { guidanceScale: cfgGuidanceScale, negativePrompt: await getCombinedPrompt(true) } : null;
-            generate_data = await getTextGenGenerationData(finalPrompt, maxLength, false, isContinue, cfgValues, type);
-            break;
-        }
-        case 'novel': {
-            const cfgValues = useCfgPrompt ? { guidanceScale: cfgGuidanceScale } : null;
-            const presetSettings = peekPresetSlot(novelai_settings, novelai_setting_names[nai_settings.preset_settings_novel])
-                || await ensureNovelPresetHydrated(nai_settings.preset_settings_novel);
-            generate_data = getNovelGenerationData(finalPrompt, presetSettings, maxLength, false, isContinue, cfgValues, type);
-            break;
-        }
-        case 'openai': {
-            let prompt, counts;
-            try {
-                [prompt, counts] = await prepareOpenAIMessages({
-                    name2: name2,
-                    charDescription: description,
-                    charPersonality: personality,
-                    scenario: scenario,
-                    worldInfoBeforeEntries: worldInfoBeforeEntries,
-                    worldInfoAfterEntries: worldInfoAfterEntries,
-                    extensionPrompts: extension_prompts,
-                    bias: promptBias,
-                    type: type,
-                    quietPrompt: quiet_prompt,
-                    quietImage: quietImage,
-                    cyclePrompt: cyclePrompt,
-                    systemPromptOverride: system,
-                    jailbreakPromptOverride: jailbreak,
-                    messages: oaiMessages,
-                    messageExamples: oaiMessageExamples,
-                    presetSettings: openAiPromptPreset.hasOverride ? effectiveOaiSettings : null,
-                }, dryRun);
-            } catch (error) {
-                if (!dryRun && !isStaleEpoch()) {
-                    if (type !== 'quiet') {
-                        notifyMessageFailure(String(error?.message || error || ''), String(name2 || ''));
-                    }
-                    unblockGeneration(type);
-                }
-                throw error;
-            }
-            generate_data = { prompt: prompt };
-
-            // TODO: move these side-effects somewhere else, so this switch-case solely sets generate_data
-            // counts will return false if the user has not enabled the token breakdown feature
-            if (counts) {
-                parseTokenCounts(counts, thisPromptBits);
-            }
-
-            if (!dryRun) {
-                setInContextMessages(openai_messages_count, type);
-            }
-            break;
-        }
-    }
-
-    await eventSource.emit(event_types.GENERATE_AFTER_DATA, generate_data, dryRun);
-
-    if (dryRun || isStaleEpoch()) {
-        return Promise.resolve();
-    }
-
-    /**
-     * Saves itemized prompt bits and calls streaming or non-streaming generation API.
-     * @returns {Promise<void|*|Awaited<*>|String|{fromStream}|string|undefined|Object>}
-     * @throws {Error|object} Error with message text, or Error with response JSON (OAI/Horde), or the actual response JSON (novel|textgenerationwebui|kobold)
-     */
-    async function finishGenerating() {
-        if (isStaleEpoch()) {
-            return;
-        }
-        if (power_user.console_log_prompts) {
-            console.log(generate_data.prompt);
-        }
-
-        console.debug('rungenerate calling API');
-
-        // A quiet generation sharing an in-flight one keeps that
-        // generation's Stop button and its generation type.
-        if (!sharesInFlightController) {
-            showStopButton(type);
-        }
-
-        //set array object for prompt token itemization of this message
-        let currentArrayEntry = Number(thisPromptBits.length - 1);
-        const allAnchors = await getAllExtensionPrompts();
-        if (isStaleEpoch()) {
-            return;
-        }
-        let additionalPromptStuff = {
-            ...thisPromptBits[currentArrayEntry],
-            rawPrompt: generate_data.prompt || generate_data.input,
-            mesId: getNextMessageId(type),
-            allAnchors,
-            chatInjects: injectedIndices?.map(index => arrMes[arrMes.length - index - 1])?.join('') || '',
-            authorsNoteString: (extension_prompts['2_floating_prompt']?.value || ''),
-            smartContextString: (extension_prompts.chromadb?.value || ''),
-            chatVectorsString: (extension_prompts['3_vectors']?.value || ''),
-            dataBankVectorsString: (extension_prompts['4_vectors_data_bank']?.value || ''),
-            worldInfoString: worldInfoString,
-            storyString: storyString,
-            beforeScenarioAnchor: beforeScenarioAnchor,
-            afterScenarioAnchor: afterScenarioAnchor,
-            examplesString: examplesString,
-            mesSendString: mesSendString,
-            generatedPromptCache: generatedPromptCache,
-            promptBias: promptBias,
-            finalPrompt: finalPrompt,
-            charDescription: description,
-            charPersonality: personality,
-            scenarioText: scenario,
-            this_max_context: this_max_context,
-            padding: power_user.token_padding,
-            main_api: main_api,
-            instruction: main_api !== 'openai' && power_user.sysprompt.enabled ? substituteParams(power_user.prefer_character_prompt && system ? system : power_user.sysprompt.content) : '',
-            userPersona: (power_user.persona_description_position == persona_description_positions.IN_PROMPT ? (persona || '') : ''),
-            tokenizer: getFriendlyTokenizerName(main_api).tokenizerName || '',
-            presetName: (openAiPromptPreset.hasOverride && openAiPromptPreset.presetName)
-                ? openAiPromptPreset.presetName
-                : (getPresetManager()?.getSelectedPresetName() || ''),
-            messagesCount: main_api !== 'openai' ? mesSend.length : oaiMessages.length,
-            examplesCount: main_api !== 'openai' ? (pinExmString ? mesExamplesArray.length : count_exm_add) : oaiMessageExamples.length,
-        };
-
-        //console.log(additionalPromptStuff);
-        const itemizedIndex = itemizedPrompts.findIndex((item) => item.mesId === additionalPromptStuff.mesId);
-
-        if (itemizedIndex !== -1) {
-            itemizedPrompts[itemizedIndex] = additionalPromptStuff;
-        } else {
-            itemizedPrompts.push(additionalPromptStuff);
-        }
-
-        console.debug(`pushed prompt bits to itemizedPrompts array. Length is now: ${itemizedPrompts.length}`);
-
-        // ── Plugin takeover hook ──
-        // Allow extensions to claim message production before the LLM is
-        // dispatched. The plugin returns a buffer-only `MessageEditorHandle`
-        // (see public/scripts/message-takeover.js); the kernel owns chat
-        // mutation, redraw, persistence, and rollback. The plugin only
-        // writes text/reasoning into the handle and calls commit/discard.
-        if (type !== 'quiet') {
-            const dispatchEvent = {
-                type,
-                isContinue,
-                forceName2: force_name2,
-                isStreamingEnabled: isStreamingEnabled(),
-                finalPrompt,
-                generateData: generate_data,
-                takeoverHandle: null,
-                abortSignal: generationAbortController.signal,
-            };
-            await eventSource.emit(event_types.GENERATE_TAKEOVER_DISPATCH, dispatchEvent);
-            if (isStaleEpoch()) {
-                try { dispatchEvent.takeoverHandle?.setOnUpdate?.(null); } catch { /* idempotent */ }
-                return Object.defineProperties(new String(''), {
-                    'fromTakeover': { value: true },
-                });
-            }
-
-            if (dispatchEvent.takeoverHandle) {
-                // Takeover plugins replace the sendOpenAIRequest step, which
-                // is where CHAT_COMPLETION_SETTINGS_READY normally fires for
-                // chat-completion prompt processors (e.g. template engines).
-                // On this path the plugin consumes the messages and core never
-                // reaches sendOpenAIRequest, so those hooks would otherwise
-                // silently no-op. Emit the event here as the takeover-path
-                // equivalent so the assembled messages still get a chance to
-                // be processed before the plugin reads them. The hook's
-                // expected shape is `{ messages: [...] }` (the chat-completion
-                // request body shape), so wrap generate_data — which carries
-                // the array under the legacy `prompt` field name on this path
-                // (`generate_data = { prompt: prompt }`) — and write any
-                // replacement back so the plugin sees it.
-                if (main_api === 'openai' && Array.isArray(generate_data?.prompt)) {
-                    const hookData = { messages: generate_data.prompt };
-                    await eventSource.emit(event_types.CHAT_COMPLETION_SETTINGS_READY, hookData);
-                    if (isStaleEpoch()) {
-                        try { dispatchEvent.takeoverHandle?.setOnUpdate?.(null); } catch { /* idempotent */ }
-                        return Object.defineProperties(new String(''), {
-                            'fromTakeover': { value: true },
-                        });
-                    }
-                    generate_data.prompt = hookData.messages;
-                }
-
-                return await runTakeoverLifecycle({
-                    type,
-                    handle: dispatchEvent.takeoverHandle,
-                    isContinue,
-                    isImpersonate: false,
-                    genEpoch,
-                    myAbortController: abortController,
-                    getAbortController: () => abortController,
-                    getChatTransitionEpoch,
-                    getChat: () => chat,
-                    powerUser: power_user,
-                    getMessageTimeStamp,
-                    getGeneratingApi,
-                    getGeneratingModel,
-                    acquireTakeoverPlaceholder,
-                    rollbackTakeoverPlaceholder,
-                    applyPostGenerationText,
-                    resolveAssistantTokenCount,
-                    extractMessageById,
-                    redrawMessageBubble,
-                    hideSwipeButtons,
-                    showSwipeButtons,
-                    appendChatMessages,
-                    saveChatConditional,
-                    reconcileServerPersistedReply: () => reconcileServerPersistedReply(isStaleEpoch),
-                    // Plugin takeover bypasses main /generate server persistence;
-                    // never inherit the previous turn's generation ID or persisted flag.
-                    isLastLukerReplyPersistedByServerForApi: () => false,
-                    emitEvent: (event, ...args) => eventSource.emit(event, ...args),
-                    unblockThisGeneration,
-                    triggerAutoContinue,
-                });
-            }
-        }
-
-        if (isStreamingEnabled(effectiveOaiSettings) && type !== 'quiet') {
-            continue_mag = promptReasoning.removePrefix(continue_mag);
-            const streamProcessor = new StreamingProcessor(type, force_name2, generation_started, continue_mag, promptReasoning);
-            streamingProcessor = streamProcessor;
-            const clearStreamingProcessorIfOwned = () => {
-                if (streamingProcessor === streamProcessor) {
-                    streamingProcessor = null;
-                }
-            };
-            try {
-                if (isContinue) {
-                    // Save reply does add cycle text to the prompt, so it's not needed here
-                    streamProcessor.firstMessageText = '';
-                }
-
-                streamProcessor.generator = await sendStreamingRequest(type, generate_data, { jsonSchema, ...presetForwardOptions });
-                if (isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                    return Object.defineProperties(new String(''), {
-                        'messageChunk': { value: '' },
-                        'fromStream': { value: true },
-                    });
-                }
-
-                hideSwipeButtons();
-                let getMessage = await streamProcessor.generate();
-                if (streamProcessor.recoveredByServerPersistence) {
-                    clearStreamingProcessorIfOwned();
-                    if (!isStaleEpoch() && !isGenerating()) {
-                        await drainPendingReplayPersistedRecovery();
-                    }
-                    return Object.defineProperties(new String(''), {
-                        'messageChunk': { value: '' },
-                        'fromStream': { value: true },
-                        'lukerReplayPersisted': { value: true },
-                    });
-                }
-                if (isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                    return Object.defineProperties(new String(''), {
-                        'messageChunk': { value: '' },
-                        'fromStream': { value: true },
-                    });
-                }
-                let messageChunk = cleanUpMessage({
-                    getMessage: getMessage,
-                    isImpersonate: false,
-                    isContinue: isContinue,
-                    displayIncompleteSentences: false,
-                });
-
-                if (isContinue) {
-                    getMessage = continue_mag + getMessage;
-                }
-
-                const isStreamFinished = !streamProcessor.isStopped && streamProcessor.isFinished;
-                const isStreamWithToolCalls = Array.isArray(streamProcessor.toolCalls) && streamProcessor.toolCalls.length;
-                if (canPerformToolCalls && isStreamFinished && isStreamWithToolCalls) {
-                    const lastMessage = chat[chat.length - 1];
-                    const hasToolCalls = ToolManager.hasToolCalls(streamProcessor.toolCalls);
-                    const onlyHadPreview = shouldSkipIntermediaryFinalizeForToolPreview({
-                        showingToolCallPreview: streamProcessor.showingToolCallPreview,
-                        result: streamProcessor.result,
-                    });
-                    const shouldDeleteMessage = type !== 'swipe'
-                        && (['', '...'].includes(lastMessage?.mes) || onlyHadPreview)
-                        && !lastMessage?.extra?.reasoning
-                        && (['', '...'].includes(streamProcessor.result) || onlyHadPreview);
-                    hasToolCalls && shouldDeleteMessage && await deleteLastMessage();
-                    if (isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                        return Object.defineProperties(new String(''), {
-                            'messageChunk': { value: '' },
-                            'fromStream': { value: true },
-                        });
-                    }
-                    if (hasToolCalls && !shouldDeleteMessage && !onlyHadPreview) {
-                        await streamProcessor.finalizeIntermediaryMessage(streamProcessor.messageId, getMessage, { unlockUI: false });
-                        if (isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                            return Object.defineProperties(new String(''), {
-                                'messageChunk': { value: '' },
-                                'fromStream': { value: true },
-                            });
-                        }
-                    }
-                    const invocationResult = await ToolManager.invokeFunctionTools(streamProcessor.toolCalls, {
-                        reasoningText: streamProcessor.reasoningHandler.reasoning,
-                    });
-                    if (isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                        return Object.defineProperties(new String(''), {
-                            'messageChunk': { value: '' },
-                            'fromStream': { value: true },
-                        });
-                    }
-                    const shouldStopGeneration = (!invocationResult.invocations.length && shouldDeleteMessage) || invocationResult.stealthCalls.length;
-                    if (hasToolCalls) {
-                        if (shouldStopGeneration) {
-                            if (Array.isArray(invocationResult.errors) && invocationResult.errors.length) {
-                                ToolManager.showToolCallError(invocationResult.errors);
-                            }
-                            unblockThisGeneration(type);
-                            return;
-                        }
-
-                        clearStreamingProcessorIfOwned();
-                        depth = depth + 1;
-                        await ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
-                        if (isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                            return Object.defineProperties(new String(''), {
-                                'messageChunk': { value: '' },
-                                'fromStream': { value: true },
-                            });
-                        }
-                        return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth, ...presetForwardOptions }, dryRun);
-                    }
-                }
-
-                if (isStreamFinished) {
-                    const streamFinishReason = streamProcessor.finishReason ?? null;
-                    const willContinuePausedTurn = streamFinishReason === 'pause_turn'
-                        && depth < ToolManager.RECURSE_LIMIT
-                        && Array.isArray(streamProcessor.nativeContentBlocks)
-                        && streamProcessor.nativeContentBlocks.length > 0;
-                    const willAutoContinue = willContinuePausedTurn || (!streamProcessor.showingToolCallPreview && shouldAutoContinueOnTruncated(streamFinishReason, false));
-                    if (willAutoContinue) {
-                        // Middle round of an auto-continue-on-truncated chain.
-                        // Finalize DOM / chat[i].mes state locally but do NOT
-                        // emit MESSAGE_RECEIVED / CHARACTER_MESSAGE_RENDERED,
-                        // do NOT persist to disk, do NOT release the send lock,
-                        // do NOT play the completion sound. Then recursively
-                        // invoke Generate('continue') so the next round appends
-                        // to the same chat[i] via the existing continue path.
-                        // Downstream extensions see one MESSAGE_RECEIVED for the
-                        // merged final reply after the chain terminates.
-                        await streamProcessor.onFinishStreaming(streamProcessor.messageId, getMessage, { suppress: true });
-                        clearStreamingProcessorIfOwned();
-                        if (isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                            return Object.defineProperties(new String(''), {
-                                'messageChunk': { value: '' },
-                                'fromStream': { value: true },
-                            });
-                        }
-                        // Re-check abort AFTER the suppress-finalize (which is
-                        // async and can await through several ticks: reasoning
-                        // finish, token count, DOM sync) and BEFORE the recursive
-                        // Generate() call. If the user clicked stop during that
-                        // window, entering Generate() would deactivateSendButtons
-                        // → showStopButton and flash the stop button on-screen
-                        // before the recursive Generate's own abort check kicks
-                        // in. Bail here to keep the stop click visually clean.
-                        if (abortController?.signal?.aborted) {
-                            console.debug('[auto-continue-on-truncated] aborted between middle-round finalize and recursive Generate; honoring stop');
-                            // Emit the events the suppressed path skipped so
-                            // extensions see the interrupted reply as a completed
-                            // message (matching the streaming-abort semantics of
-                            // the plain path where a stop mid-stream still fires
-                            // MESSAGE_RECEIVED for the partial).
-                            await eventSource.emit(event_types.MESSAGE_RECEIVED, chat.length - 1, type);
-                            if (isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                                return Object.defineProperties(new String(''), {
-                                    'messageChunk': { value: '' },
-                                    'fromStream': { value: true },
-                                });
-                            }
-                            await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, chat.length - 1, type);
-                            return Object.defineProperties(new String(getMessage), {
-                                'messageChunk': { value: messageChunk },
-                                'fromStream': { value: true },
-                            });
-                        }
-                        return Generate('continue', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth: depth + 1, ...presetForwardOptions }, dryRun);
-                    }
-                    await streamProcessor.onFinishStreaming(streamProcessor.messageId, getMessage);
-                    clearStreamingProcessorIfOwned();
-                    if (isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                        return Object.defineProperties(new String(''), {
-                            'messageChunk': { value: '' },
-                            'fromStream': { value: true },
-                        });
-                    }
-                    if (!streamProcessor.showingToolCallPreview) {
-                        triggerAutoContinue(messageChunk, false);
-                    }
-                    return Object.defineProperties(new String(getMessage), {
-                        'messageChunk': { value: messageChunk },
-                        'fromStream': { value: true },
-                    });
-                }
-            } finally {
-                clearStreamingProcessorIfOwned();
-            }
-        } else {
-            return await sendGenerationRequest(type, generate_data, { jsonSchema, ...presetForwardOptions }, generationAbortController.signal);
-        }
-    }
-
-    if (type !== 'quiet') {
-        notifyMessageProgressStart(String(name2 || chat?.[chat.length - 1]?.name || ''));
-    }
-
-    return await finishGenerating().then(onSuccess, onError);
-
-    /**
-     * Handles the successful response from the generation API.
-     * @param data
-     * @returns {Promise<String|{fromStream}|*|string|string|void|Awaited<*>|undefined>}
-     * @throws {Error} Throws an error if the response data contains an error message
-     */
-    async function onSuccess(data) {
-        if (!data) return;
-
-        if (data?.fromStream) {
-            return data;
-        }
-
-        // Plugin takeover path already saved the assistant message via the
-        // editor handle; the marker tells us not to re-run extraction +
-        // saveReply (which would push a second, duplicate chat entry).
-        if (data?.fromTakeover) {
-            if (!isStaleEpoch()) {
-                unblockThisGeneration(type);
-            }
-            return data;
-        }
-
-        if (isStaleEpoch()) {
-            return;
-        }
-
-        let messageChunk = '';
-
-        // if an error was returned in data (textgenwebui), show it and throw it
-        if (data.error) {
-            unblockThisGeneration(type);
-
-            if (data?.response) {
-                toastr.error(data.response, t`API Error`, { preventDuplicates: true });
-            }
-            throw new Error(data?.response);
-        }
-
-        if (jsonSchema) {
-            unblockThisGeneration(type);
-            return extractJsonFromData(data, { returnInvalidJson: jsonSchema.returnInvalid ?? false });
-        }
-
-        //const getData = await response.json();
-        let getMessage = extractMessageFromData(data);
-        let title = extractTitleFromData(data);
-        let reasoning = extractReasoningFromData(data);
-        let imageUrls = extractImagesFromData(data);
-        const reasoningSignature = extractReasoningSignatureFromData(data);
-        const reasoningBlocks = extractReasoningBlocksFromData(data);
-        const reasoningDetails = extractReasoningDetailsFromData(data);
-        const { nativeParts, nativeContentBlocks, responsesOutputItems } = extractNativeTurnFromData(data);
-        const citations = extractCitationsFromData(data);
-        kobold_horde_model = title;
-
-        const swipes = extractMultiSwipes(data, type);
-
-        messageChunk = cleanUpMessage({
-            getMessage: getMessage,
-            isImpersonate: false,
-            isContinue: isContinue,
-            displayIncompleteSentences: false,
-        });
-
-
-        reasoning = getRegexedString(reasoning, regex_placement.REASONING);
-
-        if (power_user.trim_spaces) {
-            reasoning = reasoning.trim();
-        }
-
-        if (isContinue) {
-            continue_mag = promptReasoning.removePrefix(continue_mag);
-            getMessage = continue_mag + getMessage;
-        }
-
-        //Formating
-        const displayIncomplete = type === 'quiet' && !quietToLoud;
-        getMessage = cleanUpMessage({
-            getMessage: getMessage,
-            isImpersonate: false,
-            isContinue: isContinue,
-            displayIncompleteSentences: displayIncomplete,
-        });
-
-        if (type == 'quiet') {
-            if (!isStaleEpoch()) {
-                unblockThisGeneration(type);
-            }
-            return getMessage;
-        } else {
-            // Auto-continue-on-truncated: decide BEFORE saveReply so we can
-            // pass suppressEmit and skip persistence + unblock below. Same
-            // shape as the streaming path — the goal is that extensions
-            // observe one MESSAGE_RECEIVED / CHARACTER_MESSAGE_RENDERED for
-            // the merged final message, not one per intermediate round.
-            const nonStreamFinishReason = data?.choices?.[0]?.finish_reason ?? null;
-            const willContinuePausedTurn = nonStreamFinishReason === 'pause_turn'
-                && depth < ToolManager.RECURSE_LIMIT
-                && Array.isArray(nativeContentBlocks)
-                && nativeContentBlocks.length > 0;
-            const willAutoContinue = willContinuePausedTurn || shouldAutoContinueOnTruncated(nonStreamFinishReason, false);
-            // Same contract as the streaming stamp: a tool round with no
-            // provider reason must not look like a legacy close.
-            const stampedFinishReason = nonStreamFinishReason
-                || (canPerformToolCalls && ToolManager.hasToolCalls(data) ? 'tool_calls' : null);
-
-            // Without streaming we'll be having a full message on continuation. Treat it as a last chunk.
-            if (originalType !== 'continue') {
-                ({ type, getMessage } = await saveReply({ type, getMessage, title, swipes, reasoning, imageUrls, reasoningSignature, reasoningBlocks, reasoningDetails, nativeParts, nativeContentBlocks, responsesOutputItems, citations, suppressEmit: willAutoContinue, finishReason: stampedFinishReason }));
-            } else {
-                ({ type, getMessage } = await saveReply({ type: 'appendFinal', getMessage, title, swipes, reasoning, imageUrls, reasoningSignature, reasoningBlocks, reasoningDetails, nativeParts, nativeContentBlocks, responsesOutputItems, citations, suppressEmit: willAutoContinue, finishReason: stampedFinishReason }));
-            }
-            if (isStaleEpoch()) {
-                return;
-            }
-
-            // This relies on `saveReply` having been called to add the message to the chat, so it must be last.
-            parseAndSaveLogprobs(data, continue_mag);
-
-            if (willAutoContinue) {
-                // Chain-middle round complete: chat[i].mes has the accumulated
-                // text via saveReply's mutation, but no MESSAGE_RECEIVED was
-                // emitted and nothing has been persisted. Recursively invoke
-                // Generate('continue') for the next round. The chain-final
-                // round will hit the else branch below and run persistence +
-                // events normally on the fully merged reply.
-                //
-                // Recheck abort here: saveReply above is async and awaits
-                // through several ticks (token count, DOM addOneMessage, image
-                // attach). If the user clicked stop during that window,
-                // entering Generate() would deactivateSendButtons +
-                // showStopButton and flash the stop button on-screen before
-                // the recursive Generate's own abort check kicks in. Bail to
-                // keep the stop click visually clean and honor user intent.
-                if (abortController?.signal?.aborted) {
-                    console.debug('[auto-continue-on-truncated] aborted between middle-round saveReply and recursive Generate; honoring stop');
-                    // Emit the events the suppressed saveReply skipped so
-                    // extensions see the interrupted reply as a finished
-                    // message (matching non-streaming abort semantics where
-                    // the request-inflight abort still surfaces MESSAGE_RECEIVED).
-                    await eventSource.emit(event_types.MESSAGE_RECEIVED, chat.length - 1, type);
-                    if (isStaleEpoch()) {
-                        return;
-                    }
-                    await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, chat.length - 1, type);
-                    if (!isStaleEpoch()) {
-                        unblockThisGeneration(type);
-                    }
-                    return;
-                }
-                return Generate('continue', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth: depth + 1, ...presetForwardOptions }, dryRun);
-            }
-        }
-
-        if (canPerformToolCalls) {
-            const hasToolCalls = ToolManager.hasToolCalls(data);
-            const shouldDeleteMessage = type !== 'swipe' && ['', '...'].includes(getMessage) && !reasoning;
-            hasToolCalls && shouldDeleteMessage && await deleteLastMessage();
-            if (isStaleEpoch()) {
-                return;
-            }
-            const invocationResult = await ToolManager.invokeFunctionTools(data, { reasoningText: reasoning });
-            if (isStaleEpoch()) {
-                return;
-            }
-            const shouldStopGeneration = (!invocationResult.invocations.length && shouldDeleteMessage) || invocationResult.stealthCalls.length;
-            if (hasToolCalls) {
-                if (shouldStopGeneration) {
-                    if (Array.isArray(invocationResult.errors) && invocationResult.errors.length) {
-                        ToolManager.showToolCallError(invocationResult.errors);
-                    }
-                    unblockThisGeneration(type);
-                    return;
-                }
-
-                depth = depth + 1;
-                await ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
-                if (isStaleEpoch()) {
-                    return;
-                }
-                return Generate('normal', { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, depth, ...presetForwardOptions }, dryRun);
-            }
-        }
-
-        if (isStaleEpoch()) {
-            return;
-        }
-
-        if (type !== 'quiet') {
-            playMessageSound();
-            notifyMessageComplete(getMessage, String(chat[chat.length - 1]?.name || ''));
-        }
-
-        const isAborted = abortController && abortController.signal.aborted;
-        if (!isAborted && power_user.auto_swipe && generatedTextFiltered(getMessage)) {
-            is_send_press = false;
-            return await swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.AUTO_SWIPE, repeated: true, forceMesId: chat.length - 1 });
-        }
-
-        console.debug('/api/chats/save called by /Generate');
-        // luker_generation_id is a protocol-layer ack/dedup token now — passed
-        // as a separate request body field, never glued to chat[i].extra.
-        // Only types that initiated Luker server persistence own this tracker;
-        // swipe/continue must never inherit the previous turn's state.
-        const tracksLukerPersistence = shouldUseLukerServerPersistenceForType(type);
-        const serverPersistedReply = tracksLukerPersistence && isLastLukerReplyPersistedByServerForApi();
-        const canUseIncrementalAppend = type === 'normal'
-            && chat.length > 0
-            && !chat[chat.length - 1]?.is_user
-            && !serverPersistedReply;
-        const localSaveStrategy = serverPersistedReply ? 'skip_local_save' : canUseIncrementalAppend ? 'append' : 'save';
-        const commitGenerationId = tracksLukerPersistence ? getLastLukerGenerationIdForApi() : '';
-        if (tracksLukerPersistence) {
-            logLukerPersistenceDebug(main_api, 'save_decision', {
-                type,
-                strategy: localSaveStrategy,
-                generation_id: commitGenerationId,
-                server_persisted: serverPersistedReply,
-                aborted: Boolean(isAborted),
-                message_id: chat.length - 1,
-            });
-        }
-        if (serverPersistedReply) {
-            await reconcileServerPersistedReply(isStaleEpoch);
-        } else if (canUseIncrementalAppend) {
-            const appended = await appendChatMessages([chat[chat.length - 1]], 0, { lukerGenerationId: commitGenerationId });
-            if (!appended && !isStaleEpoch()) {
-                await saveChatConditional({ lukerGenerationId: commitGenerationId });
-            }
-        } else {
-            await saveChatConditional({ lukerGenerationId: commitGenerationId });
-        }
-        if (isStaleEpoch()) {
-            return;
-        }
-        unblockThisGeneration(type);
-        streamingProcessor = null;
-
-        if (type !== 'quiet') {
-            // Truncation-driven auto-continue was already handled above in the
-            // saveReply branch (before persistence) so it can suppress emits +
-            // skip persistence for chain-middle rounds. Only the length
-            // heuristic runs here on the chain-final round.
-            triggerAutoContinue(messageChunk, false);
-        }
-
-        // Don't break the API chain that expects a single string in return
-        return Object.defineProperty(new String(getMessage), 'messageChunk', { value: messageChunk });
-    }
-
-    /**
-     * Exception handler for finishGenerating
-     * @param {Error|object} exception Error or response JSON
-     * @throws {Error|object} Re-throws the exception
-     */
-    async function onError(exception) {
-        if (exception?.lukerReplayPersisted) {
-            if (!isStaleEpoch()) {
-                if (!sharesInFlightController) {
-                    clearMessageProgressNotification();
-                }
-                queueReplayPersistedRecovery(getLastLukerGenerationIdForApi());
-                unblockThisGeneration(type);
-                if (!sharesInFlightController) {
-                    streamingProcessor = null;
-                }
-                if (!isGenerating()) {
-                    await drainPendingReplayPersistedRecovery();
-                }
-            }
-            return Object.defineProperties(new String(''), {
-                'messageChunk': { value: '' },
-                'lukerReplayPersisted': { value: true },
-            });
-        }
-        if (isStaleEpoch()) {
-            console.log(exception);
-            throw exception;
-        }
-        if (!sharesInFlightController) {
-            clearMessageProgressNotification();
-        }
-
-        const isAbortedError = generationAbortController?.signal?.aborted
-            || exception?.name === 'AbortError'
-            || /aborted/i.test(String(exception?.message || ''));
-        // A server-initiated abort (request inspector) arrives as an
-        // AbortError but the local controller was never aborted. Flip it so
-        // every downstream check (auto-continue, auto-swipe, retry helpers)
-        // sees the same state as a user stop. Quiet requests have their own
-        // controller; aborting the foreground one from a background request
-        // would cancel the visible reply.
-        if (type !== 'quiet' && exception?.name === 'AbortError' && abortController && !abortController.signal.aborted) {
-            abortController.abort('Aborted by server');
-        }
-        const errorMessage = typeof exception?.error?.message === 'string'
-            ? exception.error.message
-            : (typeof exception?.message === 'string'
-                ? exception.message
-                : (typeof exception?.response === 'string' ? exception.response : ''));
-
-        if (type !== 'quiet' && !isAbortedError) {
-            notifyMessageFailure(errorMessage, String(name2 || chat?.[chat.length - 1]?.name || ''));
-        }
-
-        // if the response JSON was thrown (novel|textgenerationwebui|kobold), show the error message
-        if (typeof exception?.error?.message === 'string') {
-            toastr.error(exception.error.message, t`Text generation error`, { timeOut: 10000, extendedTimeOut: 20000 });
-        }
-
-        unblockThisGeneration(type);
-        console.log(exception);
-        // A quiet generation never streams, so a sharing one does not own
-        // the processor of the streaming turn it shares with.
-        if (!sharesInFlightController) {
-            streamingProcessor = null;
-        }
-        throw exception;
-    }
+    return await generationOrchestrator.generateInternal(type, options, dryRun);
 }
 //MARK: Generate() ends
 
@@ -7602,7 +5386,6 @@ export function setEditedMessageId(value) {
 export function setSendButtonState(value) {
     is_send_press = value;
 }
-
 
 /**
  * Renames the character that was just overwritten by the Replace / Update
@@ -9308,7 +7091,6 @@ const chatDomBindings = createChatDomBindings({
     getIsGroupGenerating: () => is_group_generating,
     setIsSendTextareaComposing: (value) => { isSendTextareaComposing = value; },
     getThisEditMesId: () => this_edit_mes_id,
-    setThisEditMesId: (value) => { this_edit_mes_id = value; },
     setSwipes: (value) => { swipes = value; },
     getSwipeState: () => swipeState,
     getScrollLock: () => scrollLock,

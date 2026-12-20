@@ -1,0 +1,781 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+
+import { IGNORE_SYMBOL, SWIPE_DIRECTION, SWIPE_SOURCE } from '../../public/scripts/constants.js';
+import { event_types, eventSource } from '../../public/scripts/events.js';
+import { createGenerationOrchestrator, hasMessageReasoning, isBlankMessageText, isHiddenChatMessage, resolveToolInvocationOwners } from '../../public/scripts/generation/orchestrator.js';
+import { t, translate } from '../../public/scripts/i18n.js';
+import { createChatTransitionCoordinator } from '../../public/scripts/lib/chat-transition-coordinator.js';
+
+function createFakeJQuery(elements = {}) {
+    const getRecord = (selector) => {
+        if (!elements[selector]) {
+            elements[selector] = {
+                value: '',
+                events: [],
+                focused: false,
+            };
+        }
+        return elements[selector];
+    };
+
+    const $ = (selector) => {
+        const rec = getRecord(selector);
+        const domNode = {
+            dispatchEvent(evt) {
+                rec.events.push(evt);
+                return true;
+            },
+            focus() {
+                rec.focused = true;
+            },
+        };
+        const api = {
+            0: domNode,
+            length: 1,
+            val(...args) {
+                if (args.length === 0) return rec.value;
+                rec.value = args[0];
+                return api;
+            },
+        };
+        return api;
+    };
+
+    return { $, elements };
+}
+
+function createFakePromptReasoning() {
+    return class FakePromptReasoning {
+        addToMessage(mes) {
+            return mes;
+        }
+        isLimitReached() {
+            return true;
+        }
+        removePrefix(text) {
+            return text;
+        }
+    };
+}
+
+function createHarness(overrides = {}) {
+    const { $, elements } = createFakeJQuery(overrides.elements);
+    const coordinator = createChatTransitionCoordinator({
+        isGenerating: () => state.is_send_press || Boolean(state.streamingProcessor) || state.is_group_generating,
+        hasActiveMessageEdit: () => false,
+        getStreamingProcessor: () => state.streamingProcessor,
+        clearStreamingProcessorIfSame: (proc) => {
+            if (state.streamingProcessor === proc) state.streamingProcessor = null;
+        },
+        stopGeneration: () => { state.abortController?.abort('stopped'); },
+        confirmPopup: async () => 1,
+        escapeHtml: (s) => String(s),
+        t,
+        translate,
+        negativePopupResult: 0,
+    });
+
+    const state = {
+        epoch: 1,
+        main_api: 'openai',
+        online_status: 'connected',
+        name1: 'User',
+        name2: 'Alice',
+        this_chid: '0',
+        menu_type: '',
+        amount_gen: 120,
+        max_context: 4096,
+        selected_group: '',
+        is_group_generating: false,
+        groups: [],
+        characters: [{ name: 'Alice', avatar: 'alice.png', data: { extensions: {} } }],
+        chat: [
+            { name: 'User', is_user: true, mes: 'Hello there' },
+        ],
+        chat_metadata: {},
+        extension_prompts: {},
+        generation_started: new Date('2026-01-01T00:00:00Z'),
+        streamingProcessor: null,
+        is_send_press: false,
+        pendingUserInputText: null,
+        abortController: new AbortController(),
+        quietAbortController: null,
+        kobold_horde_model: '',
+        openai_messages_count: 1,
+        isExecutingCommandsFromChatInput: false,
+        power_user: {
+            instruct: { enabled: false, wrap: false, user_alignment_message: '' },
+            sysprompt: { enabled: false, content: '', post_history: '' },
+            context: { story_string_position: 0, story_string_depth: 1, story_string_role: 0 },
+            persona_description_position: 0,
+            always_force_name2: false,
+            strip_examples: false,
+            pin_examples: false,
+            token_padding: 0,
+            collapse_newlines: false,
+            console_log_prompts: false,
+            trim_spaces: false,
+            auto_swipe: false,
+        },
+        oai_settings: {
+            send_if_empty: '',
+            continue_postfix: ' ',
+        },
+        kai_settings: { streaming_kobold: false, api_server: '', preset_settings: 'gui' },
+        kai_flags: { can_use_streaming: true },
+        koboldai_settings: {},
+        koboldai_setting_names: {},
+        nai_settings: { preamble: '', preset_settings_novel: 'default' },
+        novelai_settings: {},
+        novelai_setting_names: {},
+        horde_settings: { auto_adjust_context_length: false, auto_adjust_response_length: false },
+        extension_settings: { note: { allowWIScan: false } },
+        itemizedPrompts: [],
+        ToolManager: {
+            RECURSE_LIMIT: 5,
+            isToolCallingSupported: () => false,
+            canPerformToolCalls: () => false,
+            hasToolCalls: () => false,
+            invokeFunctionTools: jest.fn(async () => ({ invocations: [], stealthCalls: [], errors: [] })),
+            saveFunctionToolInvocations: jest.fn(async () => {}),
+            showToolCallError: jest.fn(),
+        },
+        ...overrides.state,
+    };
+
+    const calls = {
+        Generate: jest.fn(async () => Object.defineProperties(new String('recursive-result'), {
+            messageChunk: { value: 'recursive-result' },
+            fromStream: { value: true },
+        })),
+        unblockGeneration: jest.fn((_type, opts) => {
+            if (!opts?.suppress) {
+                state.is_send_press = false;
+            }
+        }),
+        pingServer: jest.fn(async () => true),
+        sendGenerationRequest: jest.fn(async () => ({ choices: [{ message: { content: 'Hi!' }, finish_reason: 'stop' }] })),
+        sendStreamingRequest: jest.fn(async () => (async function* () {})()),
+        saveReply: jest.fn(async (args) => {
+            state.chat.push({ name: state.name2, is_user: false, mes: args.getMessage });
+            return { type: args.type, getMessage: args.getMessage };
+        }),
+        appendChatMessages: jest.fn(async () => true),
+        saveChatConditional: jest.fn(async () => {}),
+        queueReplayPersistedRecovery: jest.fn(),
+        drainPendingReplayPersistedRecovery: jest.fn(async () => {}),
+        reconcileServerPersistedReply: jest.fn(async () => {}),
+        notifyMessageFailure: jest.fn(),
+        notifyMessageProgressStart: jest.fn(),
+        notifyMessageComplete: jest.fn(),
+        clearMessageProgressNotification: jest.fn(),
+        playMessageSound: jest.fn(),
+        triggerAutoContinue: jest.fn(),
+        shouldAutoContinueOnTruncated: jest.fn(() => false),
+        deleteLastMessage: jest.fn(async () => {}),
+        removeLastMessage: jest.fn(async () => {}),
+        patchChatMessages: jest.fn(async () => true),
+        swipe: jest.fn(async () => 'swiped'),
+        generateGroupWrapper: jest.fn(async () => 'group-wrapper-result'),
+        isStreamingEnabled: jest.fn(() => false),
+        isHordeGenerationNotAllowed: jest.fn(() => false),
+        setExtensionPrompt: jest.fn(),
+        toastr: { error: jest.fn(), warning: jest.fn(), info: jest.fn(), success: jest.fn() },
+        ...overrides.calls,
+    };
+
+    const host = {
+        $,
+        Event: globalThis.Event,
+        toastr: calls.toastr,
+        get power_user() { return state.power_user; },
+        get oai_settings() { return state.oai_settings; },
+        get openai_messages_count() { return state.openai_messages_count; },
+        get kai_settings() { return state.kai_settings; },
+        get kai_flags() { return state.kai_flags; },
+        get koboldai_settings() { return state.koboldai_settings; },
+        get koboldai_setting_names() { return state.koboldai_setting_names; },
+        get nai_settings() { return state.nai_settings; },
+        get novelai_settings() { return state.novelai_settings; },
+        get novelai_setting_names() { return state.novelai_setting_names; },
+        get horde_settings() { return state.horde_settings; },
+        get MIN_LENGTH() { return 1; },
+        get groups() { return state.groups; },
+        get selected_group() { return state.selected_group; },
+        get is_group_generating() { return state.is_group_generating; },
+        get extension_settings() { return state.extension_settings; },
+        get isExecutingCommandsFromChatInput() { return state.isExecutingCommandsFromChatInput; },
+        get regex_placement() { return { USER_INPUT: 1, AI_OUTPUT: 2, REASONING: 5 }; },
+        get persona_description_positions() { return { IN_PROMPT: 0 }; },
+        get wi_anchor_position() { return { before: 0, after: 1 }; },
+        get force_output_sequence() { return { FIRST: 1, LAST: 2 }; },
+        get system_message_types() { return { GENERIC: 'generic', NARRATOR: 'narrator' }; },
+        get itemizedPrompts() { return state.itemizedPrompts; },
+        get ToolManager() { return state.ToolManager; },
+        get PromptReasoning() { return overrides.PromptReasoning ?? createFakePromptReasoning(); },
+        get ReasoningType() { return { Model: 'model' }; },
+        get StreamingProcessor() { return overrides.StreamingProcessor; },
+
+        getGenerationStarted: () => state.generation_started,
+        setGenerationStarted: (v) => { state.generation_started = v; },
+        getStreamingProcessor: () => state.streamingProcessor,
+        setStreamingProcessor: (v) => { state.streamingProcessor = v; },
+        getIsSendPress: () => state.is_send_press,
+        setIsSendPress: (v) => { state.is_send_press = v; },
+        getPendingUserInputText: () => state.pendingUserInputText,
+        setPendingUserInputText: (v) => { state.pendingUserInputText = v; },
+        getAbortController: () => state.abortController,
+        setAbortController: (v) => { state.abortController = v; },
+        getQuietAbortController: () => state.quietAbortController,
+        setQuietAbortController: (v) => { state.quietAbortController = v; },
+        setKoboldHordeModel: (v) => { state.kobold_horde_model = v; },
+
+        getThisChid: () => state.this_chid,
+        getMainApi: () => state.main_api,
+        getOnlineStatus: () => state.online_status,
+        getName1: () => state.name1,
+        getName2: () => state.name2,
+        getChat: () => state.chat,
+        getChatMetadata: () => state.chat_metadata,
+        getCharacters: () => state.characters,
+        getMenuType: () => state.menu_type,
+        getAmountGen: () => state.amount_gen,
+        getMaxContext: () => state.max_context,
+        getExtensionPrompts: () => state.extension_prompts,
+        getDepthPromptDepthDefault: () => 4,
+        getDepthPromptRoleDefault: () => 'system',
+        getChatTransitionCoordinator: () => coordinator,
+        isGenerating: () => state.is_send_press || state.is_group_generating,
+
+        Generate: calls.Generate,
+        getChatTransitionEpoch: () => state.epoch,
+        setGenerationProgress: jest.fn(),
+        setActiveWorldInfoPromptSnapshot: jest.fn(),
+        unshallowCharacter: jest.fn(async () => {}),
+        unblockGeneration: calls.unblockGeneration,
+        setExtensionPrompt: calls.setExtensionPrompt,
+        processCommands: jest.fn(async () => false),
+        processChatSlashCommands: jest.fn(),
+        getContext: jest.fn(() => ({ chat: state.chat, characters: state.characters, groups: state.groups, groupId: state.selected_group })),
+        cleanUpMessage: jest.fn(({ getMessage }) => getMessage),
+        getStoppingStrings: jest.fn(() => []),
+        substituteParams: jest.fn((s) => s),
+        hideSwipeButtons: jest.fn(),
+        showSwipeButtons: jest.fn(),
+        deactivateSendButtons: jest.fn(),
+        showStopButton: jest.fn(),
+        sendTextareaMessage: jest.fn(async () => {}),
+        pingServer: calls.pingServer,
+        setCharacterId: jest.fn(),
+        setCharacterName: jest.fn(),
+        getSettledSendTextareaState: jest.fn(async () => ({ text: '', composing: false })),
+        deleteLastMessage: calls.deleteLastMessage,
+        removeLastMessage: calls.removeLastMessage,
+        patchChatMessages: calls.patchChatMessages,
+        saveChatConditional: calls.saveChatConditional,
+        getBiasStrings: jest.fn(() => ({ messageBias: '', promptBias: '', isUserPromptBias: false })),
+        sendMessageAsUser: jest.fn(async () => {}),
+        getCharacterCardFields: jest.fn(() => ({
+            description: '', personality: '', persona: '', scenario: '',
+            mesExamples: '', system: '', jailbreak: '', charDepthPrompt: '', creatorNotes: '',
+        })),
+        removeDepthPrompts: jest.fn(),
+        getExtensionPromptRoleByName: jest.fn(() => 0),
+        getMaxPromptTokens: jest.fn(() => 2048),
+        parseMesExamples: jest.fn(() => []),
+        buildWorldInfoChatInput: jest.fn(() => []),
+        buildWorldInfoGlobalScanData: jest.fn(() => ({})),
+        simulateWorldInfoActivation: jest.fn(async () => ({
+            chatForWI: [],
+            maxContext: 2048,
+            globalScanData: {},
+            worldInfoString: '',
+            worldInfoBeforeEntries: [],
+            worldInfoAfterEntries: [],
+            worldInfoExamples: [],
+            worldInfoDepth: [],
+            outletEntries: {},
+            anBefore: [],
+            anAfter: [],
+        })),
+        normalizeWorldInfoResolutionData: jest.fn((r) => ({
+            worldInfoString: r.worldInfoString ?? '',
+            worldInfoBeforeEntries: r.worldInfoBeforeEntries ?? [],
+            worldInfoAfterEntries: r.worldInfoAfterEntries ?? [],
+            worldInfoExamples: r.worldInfoExamples ?? [],
+            worldInfoDepth: r.worldInfoDepth ?? [],
+            outletEntries: r.outletEntries ?? {},
+            anBefore: r.anBefore ?? [],
+            anAfter: r.anAfter ?? [],
+        })),
+        applyFinalizedAuthorsNoteInjections: jest.fn(),
+        joinWorldInfoEntries: jest.fn(() => ''),
+        baseChatReplace: jest.fn((s) => s),
+        flushWIInjections: jest.fn(),
+        addPersonaDescriptionExtensionPrompt: jest.fn(),
+        getExtensionPrompt: jest.fn(async () => ''),
+        doChatInject: jest.fn(async () => []),
+        formatMessageHistoryItem: jest.fn((m) => `${m.name}: ${m.mes}\n`),
+        addChatsPreamble: jest.fn((s) => s),
+        addChatsSeparator: jest.fn((s) => s),
+        setInContextMessages: jest.fn(),
+        getNextMessageId: jest.fn(() => state.chat.length),
+        getAllExtensionPrompts: jest.fn(async () => ({})),
+        isStreamingEnabled: calls.isStreamingEnabled,
+        sendStreamingRequest: calls.sendStreamingRequest,
+        sendGenerationRequest: calls.sendGenerationRequest,
+        drainPendingReplayPersistedRecovery: calls.drainPendingReplayPersistedRecovery,
+        shouldAutoContinueOnTruncated: calls.shouldAutoContinueOnTruncated,
+        triggerAutoContinue: calls.triggerAutoContinue,
+        reconcileServerPersistedReply: calls.reconcileServerPersistedReply,
+        isLastLukerReplyPersistedByServerForApi: jest.fn(() => false),
+        getLastLukerGenerationIdForApi: jest.fn(() => 'gen-1'),
+        logLukerPersistenceDebug: jest.fn(),
+        queueReplayPersistedRecovery: calls.queueReplayPersistedRecovery,
+        appendChatMessages: calls.appendChatMessages,
+        saveReply: calls.saveReply,
+        extractJsonFromData: jest.fn((data) => data.json),
+        extractMessageFromData: jest.fn((data) => data?.choices?.[0]?.message?.content ?? ''),
+        extractTitleFromData: jest.fn((data) => data?.model ?? ''),
+        extractReasoningFromData: jest.fn(() => ''),
+        extractImagesFromData: jest.fn(() => []),
+        extractReasoningSignatureFromData: jest.fn(() => ''),
+        extractReasoningBlocksFromData: jest.fn(() => []),
+        extractReasoningDetailsFromData: jest.fn(() => []),
+        extractNativeTurnFromData: jest.fn(() => ({ nativeParts: [], nativeContentBlocks: [], responsesOutputItems: [] })),
+        extractMultiSwipes: jest.fn(() => []),
+        parseAndSaveLogprobs: jest.fn(),
+        swipe: calls.swipe,
+        acquireTakeoverPlaceholder: jest.fn(),
+        rollbackTakeoverPlaceholder: jest.fn(),
+        applyPostGenerationText: jest.fn(),
+        resolveAssistantTokenCount: jest.fn(async () => 0),
+        redrawMessageBubble: jest.fn(),
+        parseTokenCounts: jest.fn(),
+        getTokenCountAsync: jest.fn(async () => 10),
+        getTokenCountsAsync: jest.fn(async () => []),
+        getFriendlyTokenizerName: jest.fn(() => ({ tokenizerName: 'mock' })),
+        getPresetManager: jest.fn(() => ({ getSelectedPresetName: () => 'Default' })),
+        notifyMessageFailure: calls.notifyMessageFailure,
+        notifyMessageProgressStart: calls.notifyMessageProgressStart,
+        notifyMessageComplete: calls.notifyMessageComplete,
+        clearMessageProgressNotification: calls.clearMessageProgressNotification,
+        playMessageSound: calls.playMessageSound,
+        generatedTextFiltered: jest.fn(() => false),
+        collapseNewlines: jest.fn((s) => s),
+        renderStoryString: jest.fn(() => ''),
+        prepareOpenAIPresetSettings: jest.fn(async () => ({ settings: state.oai_settings, hasOverride: false, presetName: '' })),
+        setOpenAIMessages: jest.fn(() => []),
+        setOpenAIMessageExamples: jest.fn(() => []),
+        prepareOpenAIMessages: jest.fn(async () => [[{ role: 'user', content: 'Hello' }], false]),
+        isHordeGenerationNotAllowed: calls.isHordeGenerationNotAllowed,
+        adjustHordeGenerationParams: jest.fn(async (mc, ag) => ({ maxContextLength: mc, maxLength: ag })),
+        generateGroupWrapper: calls.generateGroupWrapper,
+        getGroupDepthPrompts: jest.fn(() => []),
+        adjustNovelInstructionPrompt: jest.fn((s) => s),
+        ensureNovelPresetHydrated: jest.fn(async () => ({})),
+        getNovelGenerationData: jest.fn(() => ({})),
+        ensureKoboldPresetHydrated: jest.fn(async () => ({})),
+        getKoboldGenerationData: jest.fn(() => ({})),
+        getTextGenGenerationData: jest.fn(async () => ({})),
+        deleteItemizedPromptForMessage: jest.fn(),
+        hasPendingFileAttachment: jest.fn(() => false),
+        appendFileContent: jest.fn(async (_item, mes) => mes),
+        sendSystemMessage: jest.fn(),
+        removeMacros: jest.fn((s) => s),
+        getRegexedString: jest.fn((s) => s),
+        runGenerationInterceptors: jest.fn(async () => false),
+        getGuidanceScale: jest.fn(() => ({ value: 1 })),
+        getCfgPrompt: jest.fn(() => ({ value: '', depth: 0 })),
+        setFloatingPrompt: jest.fn(),
+        formatInstructModeExamples: jest.fn((x) => x),
+        formatInstructModeStoryString: jest.fn((x) => x),
+        formatInstructModeChat: jest.fn((_n, text) => text),
+        formatInstructModePrompt: jest.fn(() => ''),
+        getMessageTimeStamp: jest.fn(() => 'now'),
+        extractMessageById: jest.fn(() => null),
+        getGeneratingApi: jest.fn(() => state.main_api),
+        getGeneratingModel: jest.fn(() => 'mock-model'),
+        shiftUpByOne: (x) => x + 1,
+        shiftDownByOne: (x) => x - 1,
+        ...overrides.host,
+    };
+
+    const orchestrator = createGenerationOrchestrator(host);
+    return { orchestrator, host, state, calls, elements };
+}
+
+describe('generation orchestrator pure prompt filters', () => {
+    test('isBlankMessageText detects non-strings and whitespace-only strings', () => {
+        expect(isBlankMessageText('')).toBe(true);
+        expect(isBlankMessageText('   \n\t ')).toBe(true);
+        expect(isBlankMessageText(null)).toBe(true);
+        expect(isBlankMessageText(undefined)).toBe(true);
+        expect(isBlankMessageText('hello')).toBe(false);
+    });
+
+    test('hasMessageReasoning checks reasoning text, blocks, and details', () => {
+        expect(hasMessageReasoning({ extra: {} })).toBe(false);
+        expect(hasMessageReasoning({ extra: { reasoning: '   ' } })).toBe(false);
+        expect(hasMessageReasoning({ extra: { reasoning: 'step 1' } })).toBe(true);
+        expect(hasMessageReasoning({ extra: { reasoning_blocks: [{ type: 'thinking' }] } })).toBe(true);
+        expect(hasMessageReasoning({ extra: { reasoning_details: [{ id: 1 }] } })).toBe(true);
+    });
+
+    test('isHiddenChatMessage checks missing message, is_system, and IGNORE_SYMBOL', () => {
+        expect(isHiddenChatMessage(null)).toBe(true);
+        expect(isHiddenChatMessage({ mes: 'hi', is_system: true })).toBe(true);
+        expect(isHiddenChatMessage({ mes: 'hi', extra: { [IGNORE_SYMBOL]: true } })).toBe(true);
+        expect(isHiddenChatMessage({ mes: 'hi', is_system: false, extra: {} })).toBe(false);
+    });
+
+    test('resolveToolInvocationOwners maps closed, hidden, and pure-tool-round summaries', () => {
+        const userTurn = { is_user: true, mes: 'Q' };
+        const hiddenOwner = { is_user: false, is_system: true, mes: 'hidden', extra: { finish_reason: 'stop' } };
+        const closedSummary = { is_system: true, mes: '', extra: { isSmallSys: true, tool_invocations: [{ id: '1' }] } };
+        const finalOwner = { is_user: false, is_system: false, mes: 'Final', extra: { finish_reason: 'stop' } };
+        const rawChat = [userTurn, hiddenOwner, closedSummary, finalOwner];
+        const coreChat = [userTurn, closedSummary, finalOwner];
+
+        const owners = resolveToolInvocationOwners(rawChat, coreChat);
+        expect(owners.get(1)).toEqual({
+            hidden: true,
+            ownerCoreIndex: -1,
+            inOpenTail: false,
+        });
+
+        // Pure tool round: summary directly follows user turn; owner is the assistant turn after it.
+        const pureSummary = { is_system: true, mes: '', extra: { isSmallSys: true, tool_invocations: [{ id: '2' }] } };
+        const pureRaw = [userTurn, pureSummary, finalOwner];
+        const pureCore = [userTurn, pureSummary, finalOwner];
+        const pureOwners = resolveToolInvocationOwners(pureRaw, pureCore);
+        expect(pureOwners.get(1)).toEqual({
+            hidden: false,
+            ownerCoreIndex: 2,
+            inOpenTail: false,
+        });
+
+        // Mid-round open tail: no assistant reply yet.
+        const openRaw = [userTurn, pureSummary];
+        const openCore = [userTurn, pureSummary];
+        const openOwners = resolveToolInvocationOwners(openRaw, openCore);
+        expect(openOwners.get(1)).toEqual({
+            hidden: false,
+            ownerCoreIndex: -1,
+            inOpenTail: true,
+        });
+    });
+});
+
+describe('createGenerationOrchestrator', () => {
+    const activeListeners = [];
+    const originalLocalStorage = globalThis.localStorage;
+
+    beforeEach(() => {
+        const store = new Map();
+        globalThis.localStorage = {
+            getItem: (key) => (store.has(key) ? store.get(key) : null),
+            setItem: (key, value) => { store.set(key, String(value)); },
+            removeItem: (key) => { store.delete(key); },
+            clear: () => { store.clear(); },
+        };
+    });
+
+    afterEach(() => {
+        globalThis.localStorage = originalLocalStorage;
+        for (const [evt, fn] of activeListeners.splice(0)) {
+            eventSource.removeListener(evt, fn);
+        }
+    });
+
+    test('constructs without eagerly reading any host property', () => {
+        const tdzHost = new Proxy({}, {
+            get(_target, prop) {
+                throw new ReferenceError(`Cannot access '${String(prop)}' before initialization`);
+            },
+        });
+        expect(() => createGenerationOrchestrator(tdzHost)).not.toThrow();
+    });
+
+    test('dry-run skips server ping and request dispatch', async () => {
+        const { orchestrator, calls } = createHarness();
+        const result = await orchestrator.generateInternal('normal', {}, true);
+        expect(result).toBeUndefined();
+        expect(calls.pingServer).not.toHaveBeenCalled();
+        expect(calls.sendGenerationRequest).not.toHaveBeenCalled();
+        expect(calls.saveReply).not.toHaveBeenCalled();
+    });
+
+    test('stale epoch during GENERATION_AFTER_COMMANDS exits cleanly before server ping', async () => {
+        const { orchestrator, state, calls } = createHarness();
+        const onAfterCommands = () => { state.epoch += 1; };
+        eventSource.on(event_types.GENERATION_AFTER_COMMANDS, onAfterCommands);
+        activeListeners.push([event_types.GENERATION_AFTER_COMMANDS, onAfterCommands]);
+
+        const result = await orchestrator.generateInternal('normal', {}, false);
+        expect(result).toBeUndefined();
+        expect(calls.pingServer).not.toHaveBeenCalled();
+        expect(calls.sendGenerationRequest).not.toHaveBeenCalled();
+    });
+
+    test('P1 early-return guard unblocks generation when horde generation is disallowed', async () => {
+        const { orchestrator, calls } = createHarness({
+            calls: { isHordeGenerationNotAllowed: jest.fn(() => true) },
+        });
+        const result = await orchestrator.generateInternal('normal', {}, false);
+        expect(result).toBeUndefined();
+        expect(calls.unblockGeneration).toHaveBeenCalledWith('normal', { suppress: false });
+        expect(calls.pingServer).not.toHaveBeenCalled();
+    });
+
+    test('group non-dry-run preserves generateGroupWrapper return value via PHASE_STOP sentinel', async () => {
+        const { orchestrator, calls } = createHarness({
+            state: {
+                selected_group: 'group-1',
+                is_group_generating: false,
+            },
+        });
+        const result = await orchestrator.generateInternal('normal', {}, false);
+        expect(calls.generateGroupWrapper).toHaveBeenCalledTimes(1);
+        expect(result).toBe('group-wrapper-result');
+        expect(calls.sendGenerationRequest).not.toHaveBeenCalled();
+    });
+
+    test('non-streaming happy path updates kobold_horde_model, saves reply, appends chat, and returns messageChunk String', async () => {
+        const { orchestrator, state, calls } = createHarness({
+            calls: {
+                sendGenerationRequest: jest.fn(async () => ({
+                    model: 'horde-model-v1',
+                    choices: [{ message: { content: 'Hello back!' }, finish_reason: 'stop' }],
+                })),
+            },
+        });
+
+        const result = await orchestrator.generateInternal('normal', {}, false);
+        expect(String(result)).toBe('Hello back!');
+        expect(result.messageChunk).toBe('Hello back!');
+        expect(state.kobold_horde_model).toBe('horde-model-v1');
+        expect(calls.saveReply).toHaveBeenCalledTimes(1);
+        expect(calls.appendChatMessages).toHaveBeenCalledTimes(1);
+        expect(calls.saveChatConditional).not.toHaveBeenCalled();
+        expect(calls.unblockGeneration).toHaveBeenCalledWith('normal', { suppress: false });
+        expect(state.streamingProcessor).toBeNull();
+    });
+
+    test('non-streaming data.error throws without invoking onError handler', async () => {
+        const { orchestrator, calls } = createHarness({
+            calls: {
+                sendGenerationRequest: jest.fn(async () => ({ error: true, response: 'upstream failure' })),
+            },
+        });
+
+        await expect(orchestrator.generateInternal('normal', {}, false)).rejects.toThrow('upstream failure');
+        // onError would have called clearMessageProgressNotification; .then(onSuccess, onError) must bypass it.
+        expect(calls.clearMessageProgressNotification).not.toHaveBeenCalled();
+        expect(calls.toastr.error).toHaveBeenCalled();
+        expect(calls.unblockGeneration).toHaveBeenCalledWith('normal', { suppress: false });
+    });
+
+    test('non-streaming onError recovers lukerReplayPersisted without throwing', async () => {
+        const replayErr = Object.assign(new Error('stream dropped'), { lukerReplayPersisted: true });
+        const { orchestrator, state, calls } = createHarness({
+            calls: {
+                sendGenerationRequest: jest.fn(async () => { throw replayErr; }),
+            },
+        });
+        state.is_send_press = false;
+
+        const result = await orchestrator.generateInternal('normal', {}, false);
+        expect(result.lukerReplayPersisted).toBe(true);
+        expect(calls.queueReplayPersistedRecovery).toHaveBeenCalledWith('gen-1');
+        expect(calls.drainPendingReplayPersistedRecovery).toHaveBeenCalledTimes(1);
+        expect(calls.unblockGeneration).toHaveBeenCalledWith('normal', { suppress: false });
+        expect(state.streamingProcessor).toBeNull();
+    });
+
+    test('non-streaming onError aborts foreground AbortController on server AbortError only for non-quiet', async () => {
+        const serverAbort = Object.assign(new Error('server abort'), { name: 'AbortError' });
+        const fg = createHarness({
+            calls: { sendGenerationRequest: jest.fn(async () => { throw serverAbort; }) },
+        });
+        await expect(fg.orchestrator.generateInternal('normal', {}, false)).rejects.toThrow('server abort');
+        expect(fg.state.abortController.signal.aborted).toBe(true);
+
+        const quiet = createHarness({
+            calls: { sendGenerationRequest: jest.fn(async () => { throw serverAbort; }) },
+        });
+        await expect(quiet.orchestrator.generateInternal('quiet', {}, false)).rejects.toThrow('server abort');
+        expect(quiet.state.abortController.signal.aborted).toBe(false);
+    });
+
+    test('streaming clears streamingProcessor before tool-call save and delegates recursion via host.Generate', async () => {
+        let createdProcessor = null;
+        class FakeStreamingProcessor {
+            constructor() {
+                this.messageId = 1;
+                this.isStopped = false;
+                this.isFinished = true;
+                this.toolCalls = [{ id: 'tc1', function: { name: 'lookup', arguments: '{}' } }];
+                this.result = 'Calling tool';
+                this.showingToolCallPreview = false;
+                this.reasoningHandler = { reasoning: 'hmm' };
+                this.recoveredByServerPersistence = false;
+                this.finishReason = 'tool_calls';
+                this.nativeContentBlocks = [];
+                createdProcessor = this;
+            }
+            isStaleEpoch() { return false; }
+            async generate() { return 'Calling tool'; }
+            async finalizeIntermediaryMessage() {}
+            async onFinishStreaming() {}
+        }
+
+        const { orchestrator, state, calls } = createHarness({
+            StreamingProcessor: FakeStreamingProcessor,
+            state: {
+                ToolManager: {
+                    RECURSE_LIMIT: 5,
+                    isToolCallingSupported: () => true,
+                    canPerformToolCalls: () => true,
+                    hasToolCalls: () => true,
+                    invokeFunctionTools: jest.fn(async () => ({
+                        invocations: [{ id: 'tc1' }],
+                        stealthCalls: [],
+                        errors: [],
+                    })),
+                    saveFunctionToolInvocations: jest.fn(async () => {
+                        // streamingProcessor must already be cleared before saving/recursing.
+                        expect(state.streamingProcessor).toBeNull();
+                    }),
+                    showToolCallError: jest.fn(),
+                },
+            },
+            calls: { isStreamingEnabled: jest.fn(() => true) },
+        });
+
+        const result = await orchestrator.generateInternal('normal', { depth: 0 }, false);
+        expect(createdProcessor).not.toBeNull();
+        expect(state.streamingProcessor).toBeNull();
+        expect(calls.Generate).toHaveBeenCalledTimes(1);
+        expect(calls.Generate).toHaveBeenCalledWith(
+            'normal',
+            expect.objectContaining({ depth: 1 }),
+            false,
+        );
+        expect(String(result)).toBe('recursive-result');
+        expect(result.fromStream).toBe(true);
+    });
+
+    test('streaming auto-continue on truncated finish reason delegates continue round via host.Generate', async () => {
+        class FakeStreamingProcessor {
+            constructor() {
+                this.messageId = 1;
+                this.isStopped = false;
+                this.isFinished = true;
+                this.toolCalls = [];
+                this.result = 'partial text';
+                this.showingToolCallPreview = false;
+                this.reasoningHandler = { reasoning: '' };
+                this.recoveredByServerPersistence = false;
+                this.finishReason = 'length';
+                this.nativeContentBlocks = [];
+            }
+            isStaleEpoch() { return false; }
+            async generate() { return 'partial text'; }
+            async onFinishStreaming() {}
+        }
+
+        const { orchestrator, state, calls } = createHarness({
+            StreamingProcessor: FakeStreamingProcessor,
+            calls: {
+                isStreamingEnabled: jest.fn(() => true),
+                shouldAutoContinueOnTruncated: jest.fn((reason) => reason === 'length'),
+            },
+        });
+
+        const result = await orchestrator.generateInternal('normal', { depth: 0 }, false);
+        expect(state.streamingProcessor).toBeNull();
+        expect(calls.Generate).toHaveBeenCalledTimes(1);
+        expect(calls.Generate).toHaveBeenCalledWith(
+            'continue',
+            expect.objectContaining({ depth: 1 }),
+            false,
+        );
+        expect(String(result)).toBe('recursive-result');
+        expect(result.fromStream).toBe(true);
+    });
+
+    test('streaming clears streamingProcessor in finally when streamProcessor.generate throws', async () => {
+        class ThrowingStreamingProcessor {
+            constructor() {
+                this.messageId = 1;
+                this.isStopped = false;
+                this.isFinished = false;
+                this.toolCalls = [];
+                this.result = '';
+            }
+            isStaleEpoch() { return false; }
+            async generate() { throw new Error('stream aborted'); }
+            async onFinishStreaming() {}
+        }
+
+        const { orchestrator, state, calls } = createHarness({
+            StreamingProcessor: ThrowingStreamingProcessor,
+            calls: { isStreamingEnabled: jest.fn(() => true) },
+        });
+
+        await expect(orchestrator.generateInternal('normal', { depth: 0 }, false)).rejects.toThrow('stream aborted');
+        expect(state.streamingProcessor).toBeNull();
+        expect(calls.unblockGeneration).toHaveBeenCalledWith('normal', { suppress: false });
+    });
+
+    test('impersonate isolated branch short-circuits cleanly on missing openai connection and unblocks generation', async () => {
+        const { orchestrator, state, calls } = createHarness({
+            state: {
+                main_api: 'openai',
+                online_status: 'no_connection',
+            },
+        });
+
+        const result = await orchestrator.generateInternal('impersonate', {}, false);
+        expect(result).toBe('');
+        expect(calls.unblockGeneration).toHaveBeenCalledWith('impersonate', { suppress: false });
+        expect(calls.sendGenerationRequest).not.toHaveBeenCalled();
+        expect(state.is_send_press).toBe(false);
+    });
+
+    test('auto-swipe runs when not aborted and generatedTextFiltered returns true', async () => {
+        const { orchestrator, state, calls } = createHarness({
+            state: {
+                power_user: {
+                    instruct: { enabled: false, wrap: false, user_alignment_message: '' },
+                    sysprompt: { enabled: false, content: '', post_history: '' },
+                    context: { story_string_position: 0, story_string_depth: 1, story_string_role: 0 },
+                    persona_description_position: 0,
+                    always_force_name2: false,
+                    strip_examples: false,
+                    pin_examples: false,
+                    token_padding: 0,
+                    collapse_newlines: false,
+                    console_log_prompts: false,
+                    trim_spaces: false,
+                    auto_swipe: true,
+                },
+            },
+            host: {
+                generatedTextFiltered: jest.fn(() => true),
+            },
+        });
+
+        const result = await orchestrator.generateInternal('normal', {}, false);
+        expect(result).toBe('swiped');
+        expect(state.is_send_press).toBe(false);
+        expect(calls.swipe).toHaveBeenCalledWith(
+            null,
+            SWIPE_DIRECTION.RIGHT,
+            { source: SWIPE_SOURCE.AUTO_SWIPE, repeated: true, forceMesId: 1 },
+        );
+    });
+});

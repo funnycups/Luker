@@ -9,6 +9,7 @@ import { createCharacterCatalogController } from '../../public/scripts/character
 import { createCharacterEditorController } from '../../public/scripts/character/editor-controller.js';
 import { createChatSessionController } from '../../public/scripts/chats/session-controller.js';
 import { createSwipeController } from '../../public/scripts/chats/swipe-controller.js';
+import { createGenerationOrchestrator } from '../../public/scripts/generation/orchestrator.js';
 import { createGenerationRecoveryController } from '../../public/scripts/generation/recovery-client.js';
 import { createResponseExtractor } from '../../public/scripts/generation/response-extractor.js';
 import {
@@ -56,6 +57,7 @@ const D2B_MODULES = [
     'public/scripts/ui/chat-dom-bindings.js',
     'public/scripts/ui/character-dom-bindings.js',
     'public/scripts/ui/shell-dom-bindings.js',
+    'public/scripts/generation/orchestrator.js',
 ];
 
 const GUARDED_MODULES = [...D1_MODULES, ...D2A_MODULES, ...D2B_MODULES];
@@ -80,6 +82,7 @@ const GUARDED_FACTORY_NAMES = new Set([
     'createChatDomBindings',
     'createCharacterDomBindings',
     'createShellDomBindings',
+    'createGenerationOrchestrator',
 ]);
 
 const D2A_FACTORIES = [
@@ -102,6 +105,7 @@ const D2B_FACTORIES = [
     ['createChatDomBindings', createChatDomBindings],
     ['createCharacterDomBindings', createCharacterDomBindings],
     ['createShellDomBindings', createShellDomBindings],
+    ['createGenerationOrchestrator', createGenerationOrchestrator],
 ];
 
 const TDZ_GUARDED_FACTORIES = [...D2A_FACTORIES, ...D2B_FACTORIES];
@@ -600,10 +604,10 @@ describe('frontend architecture invariants', () => {
         expect(findCycles(edgesByFile)).toEqual([]);
     });
 
-    test('public/script.js stays strictly below 15,800 lines', () => {
+    test('public/script.js stays strictly below 7,800 lines', () => {
         const content = fs.readFileSync(SCRIPT_JS_PATH, 'utf8');
         const lineCount = (content.match(/\n/g) || []).length;
-        expect(lineCount).toBeLessThan(15800);
+        expect(lineCount).toBeLessThan(7800);
     });
 
     test('D1 + D2a + D2b factory calls in public/script.js do not eagerly pass non-function cyclic imports', () => {
