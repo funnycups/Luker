@@ -255,4 +255,32 @@ describe('dispatchMinimax', () => {
         expect(wireBody.messages[0]).toEqual({ role: 'user', content: 'start' });
         expect(wireBody.messages[1]).toEqual({ role: 'assistant', content: 'first part\n\nsecond part' });
     });
+
+    test('maps assistant reasoning to reasoning_content and strips non-whitelisted replay fields', async () => {
+        const ctx = fakeCtx({
+            body: {
+                model: 'MiniMax-M2.5',
+                messages: [
+                    { role: 'user', content: 'q1' },
+                    {
+                        role: 'assistant',
+                        content: 'a1',
+                        reasoning: 'minimax thought',
+                        signature: 'sig-1',
+                        reasoning_details: [{ type: 'reasoning.encrypted', data: 'enc' }],
+                        reasoning_blocks: [{ type: 'thinking', thinking: 't' }],
+                    },
+                    { role: 'user', content: 'q2' },
+                ],
+            },
+        });
+        await dispatchMinimax(ctx);
+
+        const wireBody = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+        expect(wireBody.messages[1]).toEqual({
+            role: 'assistant',
+            content: 'a1',
+            reasoning_content: 'minimax thought',
+        });
+    });
 });

@@ -599,9 +599,69 @@ export function convertTrailingClaudeAssistantToUser(messages) {
     }
 }
 
+const BASE_OPENAI_CHAT_MESSAGE_KEYS = Object.freeze([
+    'role',
+    'content',
+    'name',
+    'tool_calls',
+    'tool_call_id',
+    'refusal',
+]);
+
+const BASE_OPENAI_TOOL_CALL_KEYS = Object.freeze([
+    'id',
+    'type',
+    'function',
+]);
+
+const PROXY_TOOL_CALL_KEYS = Object.freeze([
+    'id',
+    'type',
+    'function',
+    'extra_content',
+]);
+
+const CHANNEL_OUTBOUND_MESSAGE_KEYS = Object.freeze({
+    openai: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    azure_openai: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    xai: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    groq: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    perplexity: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    fireworks: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    pollinations: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    chutes: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    electronhub: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'cache_control']),
+    nanogpt: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    aimlapi: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    siliconflow: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    workers_ai: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    ai21: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    custom: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    mistralai: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'prefix']),
+    cohere: new Set(['role', 'content', 'tool_calls', 'tool_call_id', 'tool_plan']),
+    deepseek: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content', 'prefix']),
+    moonshot: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content', 'partial']),
+    zai: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
+    minimax: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
+    openrouter: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_details', 'reasoning', 'cache_control']),
+});
+
+const PROXY_TOOL_CALL_EXTRA_CONTENT_SOURCES = new Set([
+    'openrouter',
+    'custom',
+    'electronhub',
+    'nanogpt',
+    'aimlapi',
+    'chutes',
+    'pollinations',
+    'fireworks',
+    'siliconflow',
+    'workers_ai',
+]);
+
 /**
- * Strip provider-specific internal replay envelopes that non-owning chat
- * completion endpoints reject as unknown message keys.
+ * Strip provider-specific internal replay envelopes before prompt post-processing
+ * (e.g. role merging) so foreign native blocks never block same-role collapsing.
  * @param {any} messages
  * @returns {any}
  */
@@ -619,6 +679,49 @@ export function stripNonChatReplayFields(messages) {
         delete clone.responses_output_items;
         delete clone.reasoning_blocks;
         return clone;
+    });
+}
+
+/**
+ * Serialize outbound chat completion messages through a strict per-channel field
+ * whitelist so internal replay/reasoning sidecars (`reasoning`, `signature`,
+ * `reasoning_details`, `reasoning_blocks`, `native_*`, `responses_output_items`,
+ * and `tool_calls[].signature`) never leak to upstreams that reject them.
+ *
+ * @param {any} messages
+ * @param {string} source Chat completion source key
+ * @returns {any}
+ */
+export function serializeOutboundMessagesForSource(messages, source) {
+    if (!Array.isArray(messages)) return messages;
+    const normalizedSource = typeof source === 'string' ? source.trim().toLowerCase() : '';
+    const allowedMessageKeys = CHANNEL_OUTBOUND_MESSAGE_KEYS[normalizedSource]
+        ?? CHANNEL_OUTBOUND_MESSAGE_KEYS.openai;
+    const allowedToolCallKeys = PROXY_TOOL_CALL_EXTRA_CONTENT_SOURCES.has(normalizedSource)
+        ? PROXY_TOOL_CALL_KEYS
+        : BASE_OPENAI_TOOL_CALL_KEYS;
+
+    return messages.map((msg) => {
+        if (!msg || typeof msg !== 'object') return msg;
+        const out = {};
+        for (const key of Object.keys(msg)) {
+            if (!allowedMessageKeys.has(key)) continue;
+            if (key === 'tool_calls' && Array.isArray(msg.tool_calls)) {
+                out.tool_calls = msg.tool_calls.map((tc) => {
+                    if (!tc || typeof tc !== 'object') return tc;
+                    const cleanCall = {};
+                    for (const tcKey of allowedToolCallKeys) {
+                        if (Object.hasOwn(tc, tcKey) && tc[tcKey] !== undefined) {
+                            cleanCall[tcKey] = tc[tcKey];
+                        }
+                    }
+                    return cleanCall;
+                });
+                continue;
+            }
+            out[key] = msg[key];
+        }
+        return out;
     });
 }
 
@@ -733,7 +836,7 @@ export function convertCohereMessages(messages, names) {
         }
     });
 
-    return { chatHistory: messages };
+    return { chatHistory: serializeOutboundMessagesForSource(messages, 'cohere') };
 }
 
 /**
@@ -1228,7 +1331,7 @@ export function convertAI21Messages(messages, names) {
         }
     });
 
-    return mergedMessages;
+    return serializeOutboundMessagesForSource(mergedMessages, 'ai21');
 }
 
 /**
@@ -1307,7 +1410,7 @@ export function convertMistralMessages(messages, names) {
         }
     }
 
-    return messages;
+    return serializeOutboundMessagesForSource(messages, 'mistralai');
 }
 
 /**
@@ -1335,7 +1438,7 @@ export function convertXAIMessages(messages, names) {
         delete msg.name;
     });
 
-    return messages;
+    return serializeOutboundMessagesForSource(messages, 'xai');
 }
 
 /**
@@ -1965,7 +2068,10 @@ export function renameAssistantReasoningToReasoningContent(messages) {
 
     for (const message of messages) {
         if (!message || message.role !== 'assistant') continue;
-        if ('reasoning_content' in message) continue;
+        if ('reasoning_content' in message) {
+            delete message.reasoning;
+            continue;
+        }
         if (typeof message.reasoning !== 'string' || message.reasoning.length === 0) continue;
         message.reasoning_content = message.reasoning;
         delete message.reasoning;

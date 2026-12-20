@@ -38,30 +38,57 @@ export function createResponseExtractor(host) {
      * @param {string} [options.chatCompletionSource] Chat completion source
      * @returns {string[]} Extracted images or empty array
      */
-    function extractImagesFromData(data, { mainApi = null, chatCompletionSource = null } = {}) {
-        const { chat_completion_sources, isDataURL } = host;
-        switch (mainApi ?? host.getMainApi()) {
-            case 'openai': {
-                switch (chatCompletionSource ?? host.getOaiSettings().chat_completion_source) {
-                    case chat_completion_sources.VERTEXAI:
-                    case chat_completion_sources.MAKERSUITE: {
-                        const inlineData = data?.responseContent?.parts?.filter(x => x.inlineData && !x.thought)?.map(x => x.inlineData);
-                        if (Array.isArray(inlineData) && inlineData.length > 0) {
-                            return inlineData.map(x => `data:${x.mimeType};base64,${x.data}`).filter(isDataURL);
-                        }
-                    } break;
-                    case chat_completion_sources.OPENROUTER: {
-                        const imageUrl = data?.choices[0]?.message?.images?.filter(x => x.type === 'image_url')?.map(x => x?.image_url?.url);
-                        if (Array.isArray(imageUrl) && imageUrl.length > 0) {
-                            return imageUrl.filter(isDataURL);
-                        }
-                        // TODO: Handle remote URLs
-                    }
-                }
-            } break;
+    function extractImagesFromData(data, { mainApi = null } = {}) {
+        const { isDataURL } = host;
+        if ((mainApi ?? host.getMainApi()) !== 'openai') {
+            return [];
         }
 
-        return [];
+        const candidates = [];
+        const pushImageUrl = (entry) => {
+            if (!entry || typeof entry !== 'object') return;
+            if (entry.type !== 'image_url') return;
+            const url = typeof entry.image_url === 'string'
+                ? entry.image_url
+                : entry.image_url?.url;
+            if (typeof url === 'string' && url.length > 0) {
+                candidates.push(url);
+            }
+        };
+
+        const geminiPartLists = [
+            data?.responseContent?.parts,
+            data?.candidates?.[0]?.content?.parts,
+        ];
+        for (const parts of geminiPartLists) {
+            if (!Array.isArray(parts)) continue;
+            for (const part of parts) {
+                if (part?.inlineData && !part.thought && part.inlineData.mimeType && part.inlineData.data) {
+                    candidates.push(`data:${part.inlineData.mimeType};base64,${part.inlineData.data}`);
+                }
+            }
+        }
+
+        const choiceMessage = data?.choices?.[0]?.message;
+        if (Array.isArray(choiceMessage?.images)) {
+            for (const item of choiceMessage.images) {
+                pushImageUrl(item);
+            }
+        }
+        if (Array.isArray(choiceMessage?.content)) {
+            for (const part of choiceMessage.content) {
+                pushImageUrl(part);
+            }
+        }
+
+        const uniqueSafeUrls = [];
+        const seen = new Set();
+        for (const url of candidates) {
+            if (!isDataURL(url) || seen.has(url)) continue;
+            seen.add(url);
+            uniqueSafeUrls.push(url);
+        }
+        return uniqueSafeUrls;
     }
 
     /**

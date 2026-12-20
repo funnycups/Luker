@@ -7,7 +7,7 @@ import { dispatchLog as console } from '../../logging.js';
 // head/chunk/end/error events; never touches Express request/response.
 
 import { SECRET_KEYS } from '../../../secrets/manager.js';
-import { stripNonChatReplayFields } from '../../../prompt-converters.js';
+import { serializeOutboundMessagesForSource } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
@@ -69,7 +69,7 @@ export async function dispatchChutes(ctx) {
         }
 
         const requestBody = {
-            'messages': stripNonChatReplayFields(body.messages),
+            'messages': serializeOutboundMessagesForSource(body.messages, 'chutes'),
             'model': body.model,
             'temperature': body.temperature,
             'max_tokens': body.max_tokens,

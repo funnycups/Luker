@@ -8,7 +8,7 @@ import { dispatchLog as console } from '../../logging.js';
 
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { AIMLAPI_HEADERS } from '../../../constants.js';
-import { stripNonChatReplayFields } from '../../../prompt-converters.js';
+import { serializeOutboundMessagesForSource } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
@@ -74,7 +74,7 @@ export async function dispatchAimlapi(ctx) {
         }
 
         const requestBody = {
-            'messages': stripNonChatReplayFields(body.messages),
+            'messages': serializeOutboundMessagesForSource(body.messages, 'aimlapi'),
             'model': body.model,
             'temperature': body.temperature,
             'max_tokens': body.max_tokens,

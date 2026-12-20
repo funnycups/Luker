@@ -6,39 +6,42 @@
  * so the field spread lives here once instead of in two drifting copies.
  */
 
+const GOOGLE_SOURCES = new Set(['makersuite', 'vertexai']);
+const REASONING_CONTENT_SOURCES = new Set(['deepseek', 'moonshot', 'zai', 'minimax']);
+
 /**
- * Shape a Message-like object into the wire payload sent to chat completion
- * endpoints.
- *
- * Anthropic's /v1/messages rejects any property outside its message schema
- * (role, content, name-inside-tool-blocks). Root-level `reasoning`,
- * `reasoning_details`, and `signature` are not accepted; Extended Thinking
- * signatures travel inside the `thinking` content block, which the
- * server-side Claude converter reconstructs from `reasoning_blocks` alone.
- * So for CLAUDE we emit `reasoning_blocks` only and drop the
- * OAI/OpenRouter/Gemini-shaped sidecars. All other providers still consume
- * them: DeepSeek/Doubao read root `reasoning`
- * (prompt-converters.js ensureDeepSeekReasoningContent), Gemini 2.5/3 read
- * root `signature` (convertGooglePrompt), OpenRouter reads
- * `reasoning_details` (prompt-converters.js addOpenRouterSignatures).
+ * Shape a Message-like object into the minimal wire payload needed by the
+ * target chat completion source. The backend per-channel whitelist serializer
+ * remains the final outbound boundary; shaping per source here prevents
+ * cross-protocol replay envelopes from being transmitted to unrelated routes.
  *
  * @param {object} message Message instance (or plain object with the same fields)
- * @param {boolean} isClaude Whether the target is the Claude /v1/messages schema
+ * @param {string} source Target chat_completion_source identifier
  * @returns {object} Wire-shaped message payload
  */
-export function shapeChatMessagePayload(message, isClaude) {
+export function shapeChatMessagePayload(message, source) {
+    const normalizedSource = typeof source === 'string' ? source.trim().toLowerCase() : '';
+    const isClaude = normalizedSource === 'claude';
+    const isGoogle = GOOGLE_SOURCES.has(normalizedSource);
+    const isOpenAIResponses = normalizedSource === 'openai_responses';
+    const isOpenRouter = normalizedSource === 'openrouter';
+    const usesReasoningContent = REASONING_CONTENT_SOURCES.has(normalizedSource);
+    const hasToolCalls = Array.isArray(message.tool_calls) && message.tool_calls.length > 0;
+    const includeSignature = isGoogle || isOpenRouter;
+    const includeReasoning = isOpenRouter || usesReasoningContent || (normalizedSource === 'custom' && hasToolCalls);
+
     return {
         role: message.role,
         content: message.content,
         ...(message.name && { name: message.name }),
         ...(message.tool_calls && { tool_calls: message.tool_calls }),
         ...(message.role === 'tool' ? { tool_call_id: message.identifier } : {}),
-        ...(!isClaude && message.signature && { signature: message.signature }),
-        ...(!isClaude && message.reasoning && { reasoning: message.reasoning }),
-        ...(Array.isArray(message.reasoning_blocks) && message.reasoning_blocks.length > 0 ? { reasoning_blocks: message.reasoning_blocks } : {}),
-        ...(!isClaude && Array.isArray(message.reasoning_details) && message.reasoning_details.length > 0 ? { reasoning_details: message.reasoning_details } : {}),
+        ...(includeSignature && message.signature && { signature: message.signature }),
+        ...(includeReasoning && message.reasoning && { reasoning: message.reasoning }),
+        ...(isClaude && Array.isArray(message.reasoning_blocks) && message.reasoning_blocks.length > 0 ? { reasoning_blocks: message.reasoning_blocks } : {}),
+        ...(isOpenRouter && Array.isArray(message.reasoning_details) && message.reasoning_details.length > 0 ? { reasoning_details: message.reasoning_details } : {}),
         ...(isClaude && Array.isArray(message.native_content_blocks) && message.native_content_blocks.length > 0 ? { native_content_blocks: message.native_content_blocks } : {}),
-        ...(!isClaude && Array.isArray(message.native_parts) && message.native_parts.length > 0 ? { native_parts: message.native_parts } : {}),
-        ...(!isClaude && Array.isArray(message.responses_output_items) && message.responses_output_items.length > 0 ? { responses_output_items: message.responses_output_items } : {}),
+        ...(isGoogle && Array.isArray(message.native_parts) && message.native_parts.length > 0 ? { native_parts: message.native_parts } : {}),
+        ...(isOpenAIResponses && Array.isArray(message.responses_output_items) && message.responses_output_items.length > 0 ? { responses_output_items: message.responses_output_items } : {}),
     };
 }

@@ -7,7 +7,7 @@ import { dispatchLog as console } from '../../logging.js';
 // head/chunk/end/error events; never touches Express request/response.
 
 import { SECRET_KEYS } from '../../../secrets/manager.js';
-import { convertXAIMessages, getPromptNames, stripNonChatReplayFields } from '../../../prompt-converters.js';
+import { convertXAIMessages, getPromptNames, serializeOutboundMessagesForSource } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
@@ -101,7 +101,7 @@ export async function dispatchXai(ctx) {
             };
         }
 
-        const processedMessages = stripNonChatReplayFields(convertXAIMessages(body.messages, getPromptNames({ body })));
+        const processedMessages = serializeOutboundMessagesForSource(convertXAIMessages(body.messages, getPromptNames({ body })), 'xai');
 
         const requestBody = {
             'messages': processedMessages,

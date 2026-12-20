@@ -85,9 +85,36 @@ jest.unstable_mockModule('../public/scripts/macros/macro-system.js', () => ({
     macros: { register: jest.fn() },
 }));
 jest.unstable_mockModule('../public/scripts/openai.js', () => ({
-    chat_completion_sources: {},
+    chat_completion_sources: {
+        OPENAI: 'openai',
+        CLAUDE: 'claude',
+        OPENROUTER: 'openrouter',
+        MAKERSUITE: 'makersuite',
+        VERTEXAI: 'vertexai',
+        DEEPSEEK: 'deepseek',
+        XAI: 'xai',
+        GROQ: 'groq',
+        PERPLEXITY: 'perplexity',
+        AZURE_OPENAI: 'azure_openai',
+        MISTRALAI: 'mistralai',
+        COHERE: 'cohere',
+        MINIMAX: 'minimax',
+        AIMLAPI: 'aimlapi',
+        POLLINATIONS: 'pollinations',
+        MOONSHOT: 'moonshot',
+        COMETAPI: 'cometapi',
+        CHUTES: 'chutes',
+        ELECTRONHUB: 'electronhub',
+        NANOGPT: 'nanogpt',
+        SILICONFLOW: 'siliconflow',
+        ZAI: 'zai',
+        WORKERS_AI: 'workers_ai',
+        FIREWORKS: 'fireworks',
+        CUSTOM: 'custom',
+        OPENAI_RESPONSES: 'openai_responses',
+    },
     getChatCompletionModel: jest.fn(),
-    oai_settings: {},
+    oai_settings: { show_thoughts: true, chat_completion_source: 'openai' },
 }));
 jest.unstable_mockModule('../public/scripts/popup.js', () => ({
     Popup: { show: { confirm: jest.fn(async () => true) } },
@@ -177,8 +204,8 @@ describe('clearNativeReplayBlocks on edited messages and mergeMessages compatibi
 
         // Before clearing, mergeMessages refuses to merge consecutive assistant turns carrying native replay envelopes.
         const beforeMerge = mergeMessages([
-            shapeChatMessagePayload({ role: 'assistant', content: message.mes, ...message.extra }, true),
-            shapeChatMessagePayload({ role: 'assistant', content: 'Follow-up assistant turn' }, true),
+            shapeChatMessagePayload({ role: 'assistant', content: message.mes, ...message.extra }, 'claude'),
+            shapeChatMessagePayload({ role: 'assistant', content: 'Follow-up assistant turn' }, 'claude'),
         ], { userName: 'User', charName: 'Char' });
         expect(beforeMerge).toHaveLength(2);
 
@@ -203,15 +230,15 @@ describe('clearNativeReplayBlocks on edited messages and mergeMessages compatibi
 
         // After clearing, mergeMessages merges consecutive same-role messages cleanly.
         const afterMergeClaude = mergeMessages([
-            shapeChatMessagePayload({ role: 'assistant', content: message.mes, ...message.extra }, true),
-            shapeChatMessagePayload({ role: 'assistant', content: 'Follow-up assistant turn' }, true),
+            shapeChatMessagePayload({ role: 'assistant', content: message.mes, ...message.extra }, 'claude'),
+            shapeChatMessagePayload({ role: 'assistant', content: 'Follow-up assistant turn' }, 'claude'),
         ], { userName: 'User', charName: 'Char' });
         expect(afterMergeClaude).toHaveLength(1);
         expect(afterMergeClaude[0].content).toBe('Edited reply text\n\nFollow-up assistant turn');
 
         const afterMergeNonClaude = mergeMessages([
-            shapeChatMessagePayload({ role: 'assistant', content: message.mes, ...message.extra }, false),
-            shapeChatMessagePayload({ role: 'assistant', content: 'Follow-up assistant turn' }, false),
+            shapeChatMessagePayload({ role: 'assistant', content: message.mes, ...message.extra }, 'makersuite'),
+            shapeChatMessagePayload({ role: 'assistant', content: 'Follow-up assistant turn' }, 'makersuite'),
         ], { userName: 'User', charName: 'Char' });
         expect(afterMergeNonClaude).toHaveLength(1);
         expect(afterMergeNonClaude[0].content).toBe('Edited reply text\n\nFollow-up assistant turn');
@@ -277,5 +304,29 @@ describe('clearNativeReplayBlocks on edited messages and mergeMessages compatibi
         expect(msg.extra.reasoning).toBe('');
         expect(msg.extra.native_content_blocks).toBeUndefined();
         expect(msg.swipe_info[0].extra.native_parts).toBeUndefined();
+    });
+
+    test('extractReasoningFromData extracts non-streaming reasoning for groq, perplexity, openai, azure_openai, and reasoning_details', () => {
+        for (const source of ['groq', 'perplexity', 'openai', 'azure_openai']) {
+            expect(reasoningMod.extractReasoningFromData({
+                choices: [{ message: { content: 'Answer', reasoning_content: `cot-${source}` } }],
+            }, { mainApi: 'openai', chatCompletionSource: source })).toBe(`cot-${source}`);
+
+            expect(reasoningMod.extractReasoningFromData({
+                choices: [{ message: { content: 'Answer', reasoning: `plain-${source}` } }],
+            }, { mainApi: 'openai', chatCompletionSource: source })).toBe(`plain-${source}`);
+
+            expect(reasoningMod.extractReasoningFromData({
+                choices: [{
+                    message: {
+                        content: 'Answer',
+                        reasoning_details: [
+                            { type: 'reasoning.summary', summary: `sum-${source}` },
+                            { type: 'reasoning.encrypted', data: 'opaque' },
+                        ],
+                    },
+                }],
+            }, { mainApi: 'openai', chatCompletionSource: source })).toBe(`sum-${source}`);
+        }
     });
 });

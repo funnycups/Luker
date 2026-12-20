@@ -10,55 +10,96 @@ function makeMessage(overrides = {}) {
     };
 }
 
-describe('shapeChatMessagePayload', () => {
-    test('keeps all reasoning sidecars for non-Claude sources', () => {
-        const message = makeMessage({
-            signature: 'sig',
-            reasoning: 'thought-text',
-            reasoning_blocks: [{ type: 'thinking', thinking: 't', signature: 's' }],
-            reasoning_details: [{ type: 'reasoning', text: 'd' }],
-        });
-        const shaped = shapeChatMessagePayload(message, false);
-        expect(shaped.signature).toBe('sig');
-        expect(shaped.reasoning).toBe('thought-text');
-        expect(shaped.reasoning_blocks).toEqual([{ type: 'thinking', thinking: 't', signature: 's' }]);
-        expect(shaped.reasoning_details).toEqual([{ type: 'reasoning', text: 'd' }]);
-    });
+const ALL_REPLAY_FIELDS = {
+    signature: 'sig',
+    reasoning: 'thought-text',
+    reasoning_blocks: [{ type: 'thinking', thinking: 't', signature: 's' }],
+    reasoning_details: [{ type: 'reasoning.encrypted', id: 'rd', data: 'enc' }],
+    native_content_blocks: [{ type: 'thinking', thinking: 't', signature: 's' }, { type: 'text', text: 'hello' }],
+    native_parts: [{ text: 'hello', thoughtSignature: 'g-sig' }],
+    responses_output_items: [{ type: 'reasoning', id: 'rs_1', encrypted_content: 'enc', summary: [] }],
+};
 
-    test('for Claude drops root signature/reasoning/reasoning_details but keeps reasoning_blocks', () => {
-        // Anthropic /v1/messages rejects schema-external root properties; Extended
-        // Thinking signatures travel inside `thinking` blocks, reconstructed
-        // server-side from `reasoning_blocks` alone.
-        const message = makeMessage({
-            signature: 'sig',
-            reasoning: 'thought-text',
-            reasoning_blocks: [{ type: 'thinking', thinking: 't', signature: 's' }],
-            reasoning_details: [{ type: 'reasoning', text: 'd' }],
-        });
-        const shaped = shapeChatMessagePayload(message, true);
+describe('shapeChatMessagePayload', () => {
+    test('routes only Claude native/thinking envelopes for claude', () => {
+        const shaped = shapeChatMessagePayload(makeMessage(ALL_REPLAY_FIELDS), 'claude');
+        expect(shaped.reasoning_blocks).toEqual(ALL_REPLAY_FIELDS.reasoning_blocks);
+        expect(shaped.native_content_blocks).toEqual(ALL_REPLAY_FIELDS.native_content_blocks);
         expect(shaped.signature).toBeUndefined();
         expect(shaped.reasoning).toBeUndefined();
         expect(shaped.reasoning_details).toBeUndefined();
-        expect(shaped.reasoning_blocks).toEqual([{ type: 'thinking', thinking: 't', signature: 's' }]);
+        expect(shaped.native_parts).toBeUndefined();
+        expect(shaped.responses_output_items).toBeUndefined();
     });
 
-    test('omits name and tool_calls when absent', () => {
-        const shaped = shapeChatMessagePayload(makeMessage(), false);
-        expect('name' in shaped).toBe(false);
-        expect('tool_calls' in shaped).toBe(false);
-        expect('tool_call_id' in shaped).toBe(false);
+    test('routes only signature and native_parts for makersuite and vertexai', () => {
+        for (const source of ['makersuite', 'vertexai']) {
+            const shaped = shapeChatMessagePayload(makeMessage(ALL_REPLAY_FIELDS), source);
+            expect(shaped.signature).toBe('sig');
+            expect(shaped.native_parts).toEqual(ALL_REPLAY_FIELDS.native_parts);
+            expect(shaped.reasoning).toBeUndefined();
+            expect(shaped.reasoning_blocks).toBeUndefined();
+            expect(shaped.reasoning_details).toBeUndefined();
+            expect(shaped.native_content_blocks).toBeUndefined();
+            expect(shaped.responses_output_items).toBeUndefined();
+        }
     });
 
-    test('carries name and tool_calls when present', () => {
+    test('routes only responses_output_items for openai_responses', () => {
+        const shaped = shapeChatMessagePayload(makeMessage(ALL_REPLAY_FIELDS), 'openai_responses');
+        expect(shaped.responses_output_items).toEqual(ALL_REPLAY_FIELDS.responses_output_items);
+        expect(shaped.signature).toBeUndefined();
+        expect(shaped.reasoning).toBeUndefined();
+        expect(shaped.reasoning_blocks).toBeUndefined();
+        expect(shaped.reasoning_details).toBeUndefined();
+        expect(shaped.native_parts).toBeUndefined();
+        expect(shaped.native_content_blocks).toBeUndefined();
+    });
+
+    test('routes only signature, reasoning, and reasoning_details for openrouter', () => {
+        const shaped = shapeChatMessagePayload(makeMessage(ALL_REPLAY_FIELDS), 'openrouter');
+        expect(shaped.signature).toBe('sig');
+        expect(shaped.reasoning).toBe('thought-text');
+        expect(shaped.reasoning_details).toEqual(ALL_REPLAY_FIELDS.reasoning_details);
+        expect(shaped.reasoning_blocks).toBeUndefined();
+        expect(shaped.native_parts).toBeUndefined();
+        expect(shaped.native_content_blocks).toBeUndefined();
+        expect(shaped.responses_output_items).toBeUndefined();
+    });
+
+    test('routes only reasoning for reasoning_content channels (deepseek, moonshot, zai, minimax)', () => {
+        for (const source of ['deepseek', 'moonshot', 'zai', 'minimax']) {
+            const shaped = shapeChatMessagePayload(makeMessage(ALL_REPLAY_FIELDS), source);
+            expect(shaped.reasoning).toBe('thought-text');
+            expect(shaped.signature).toBeUndefined();
+            expect(shaped.reasoning_blocks).toBeUndefined();
+            expect(shaped.reasoning_details).toBeUndefined();
+            expect(shaped.native_parts).toBeUndefined();
+            expect(shaped.native_content_blocks).toBeUndefined();
+            expect(shaped.responses_output_items).toBeUndefined();
+        }
+    });
+
+    test('drops all internal replay envelopes on standard OpenAI-compatible channels', () => {
+        for (const source of ['openai', 'azure_openai', 'groq', 'xai', 'perplexity', 'chutes', 'aimlapi']) {
+            const shaped = shapeChatMessagePayload(makeMessage(ALL_REPLAY_FIELDS), source);
+            expect(shaped).toEqual({ role: 'assistant', content: 'hello' });
+        }
+    });
+
+    test('omits name, tool_calls, and tool_call_id when absent and includes them when present', () => {
+        const plain = shapeChatMessagePayload(makeMessage(), 'openai');
+        expect('name' in plain).toBe(false);
+        expect('tool_calls' in plain).toBe(false);
+        expect('tool_call_id' in plain).toBe(false);
+
         const toolCalls = [{ id: 'tc1', function: { name: 'search', arguments: '{}' } }];
-        const shaped = shapeChatMessagePayload(makeMessage({ name: 'Narrator', tool_calls: toolCalls }), false);
-        expect(shaped.name).toBe('Narrator');
-        expect(shaped.tool_calls).toBe(toolCalls);
-    });
+        const withTools = shapeChatMessagePayload(makeMessage({ name: 'Narrator', tool_calls: toolCalls }), 'openai');
+        expect(withTools.name).toBe('Narrator');
+        expect(withTools.tool_calls).toBe(toolCalls);
 
-    test('maps identifier to tool_call_id for tool role', () => {
-        const shaped = shapeChatMessagePayload(makeMessage({ role: 'tool', content: 'result', identifier: 'tc_abc' }), false);
-        expect(shaped.tool_call_id).toBe('tc_abc');
+        const toolResult = shapeChatMessagePayload(makeMessage({ role: 'tool', content: 'result', identifier: 'tc_abc' }), 'openai');
+        expect(toolResult.tool_call_id).toBe('tc_abc');
     });
 
     test('omits empty reasoning sidecars entirely', () => {
@@ -67,34 +108,10 @@ describe('shapeChatMessagePayload', () => {
             reasoning: '',
             reasoning_blocks: [],
             reasoning_details: [],
-        }), false);
+        }), 'openrouter');
         expect('signature' in shaped).toBe(false);
         expect('reasoning' in shaped).toBe(false);
         expect('reasoning_blocks' in shaped).toBe(false);
         expect('reasoning_details' in shaped).toBe(false);
-    });
-
-    test('keeps role and content untouched', () => {
-        const shaped = shapeChatMessagePayload(makeMessage({ role: 'user', content: 'hi' }), true);
-        expect(shaped.role).toBe('user');
-        expect(shaped.content).toBe('hi');
-    });
-
-    test('routes native_content_blocks to Claude and native_parts / responses_output_items to non-Claude', () => {
-        const msg = makeMessage({
-            native_content_blocks: [{ type: 'thinking', thinking: 't', signature: 's' }, { type: 'text', text: 'hi' }],
-            native_parts: [{ text: 'hi', thoughtSignature: 'g-sig' }],
-            responses_output_items: [{ type: 'reasoning', id: 'rs_1', encrypted_content: 'enc', summary: [] }],
-        });
-
-        const claudeShaped = shapeChatMessagePayload(msg, true);
-        expect(claudeShaped.native_content_blocks).toEqual(msg.native_content_blocks);
-        expect(claudeShaped.native_parts).toBeUndefined();
-        expect(claudeShaped.responses_output_items).toBeUndefined();
-
-        const nonClaudeShaped = shapeChatMessagePayload(msg, false);
-        expect(nonClaudeShaped.native_content_blocks).toBeUndefined();
-        expect(nonClaudeShaped.native_parts).toEqual(msg.native_parts);
-        expect(nonClaudeShaped.responses_output_items).toEqual(msg.responses_output_items);
     });
 });

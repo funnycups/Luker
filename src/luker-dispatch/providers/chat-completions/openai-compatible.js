@@ -44,6 +44,7 @@ import {
     postProcessPrompt,
     PROMPT_PROCESSING_TYPE,
     renameAssistantReasoningToReasoningContent,
+    serializeOutboundMessagesForSource,
     stripNonChatReplayFields,
 } from '../../../prompt-converters.js';
 import { GeminiHistoryCache } from '../../gemini-history-cache.js';
@@ -635,6 +636,7 @@ async function resolveZai(ctx) {
     if (body.json_schema) {
         setJsonObjectFormat(bodyParams, body.messages, body.json_schema);
     }
+    renameAssistantReasoningToReasoningContent(body.messages);
     return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
@@ -801,7 +803,7 @@ export async function dispatchOpenAICompatible(ctx) {
 
         /** @type {any} */
         const requestBody = {
-            'messages': isTextCompletion === false ? stripNonChatReplayFields(body.messages) : undefined,
+            'messages': isTextCompletion === false ? serializeOutboundMessagesForSource(body.messages, source) : undefined,
             'prompt': isTextCompletion === true ? textPrompt : undefined,
             'model': body.model,
             'temperature': body.temperature,

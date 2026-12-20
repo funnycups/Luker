@@ -8,7 +8,14 @@ import { dispatchLog as console } from '../../logging.js';
 
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { MINIMAX_ENDPOINT } from '../../../constants.js';
-import { getPromptNames, postProcessPrompt, PROMPT_PROCESSING_TYPE, stripNonChatReplayFields } from '../../../prompt-converters.js';
+import {
+    getPromptNames,
+    postProcessPrompt,
+    PROMPT_PROCESSING_TYPE,
+    renameAssistantReasoningToReasoningContent,
+    serializeOutboundMessagesForSource,
+    stripNonChatReplayFields,
+} from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
@@ -49,6 +56,8 @@ export async function dispatchMinimax(ctx) {
         // Strip foreign replay envelopes first so consecutive same-role turns
         // merge cleanly instead of tripping "invalid chat setting (2013)".
         const messages = postProcessPrompt(stripNonChatReplayFields(body.messages), PROMPT_PROCESSING_TYPE.MERGE, getPromptNames({ body }));
+        renameAssistantReasoningToReasoningContent(messages);
+        const outboundMessages = serializeOutboundMessagesForSource(messages, 'minimax');
 
         const bodyParams = {};
 
@@ -58,7 +67,7 @@ export async function dispatchMinimax(ctx) {
         }
 
         const requestBody = {
-            'messages': messages,
+            'messages': outboundMessages,
             'model': body.model,
             'temperature': body.temperature,
             'max_tokens': body.max_tokens,

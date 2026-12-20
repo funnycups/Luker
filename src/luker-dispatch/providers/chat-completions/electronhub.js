@@ -10,7 +10,7 @@ import { SECRET_KEYS } from '../../../secrets/manager.js';
 import {
     cachingAtDepthForOpenRouterClaude,
     cachingSystemPromptForOpenRouter,
-    stripNonChatReplayFields,
+    serializeOutboundMessagesForSource,
 } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
@@ -90,7 +90,7 @@ export async function dispatchElectronHub(ctx) {
         }
 
         const requestBody = {
-            'messages': stripNonChatReplayFields(body.messages),
+            'messages': serializeOutboundMessagesForSource(body.messages, 'electronhub'),
             'model': body.model,
             'temperature': body.temperature,
             'max_tokens': body.max_tokens,

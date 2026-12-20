@@ -535,6 +535,74 @@ describe('createResponseExtractor', () => {
         })).toEqual([]);
     });
 
+    test('extractImagesFromData extracts normalized images and multimodal image_url across custom/aggregator sources while blocking remote URLs', () => {
+        const { extractor } = createResponseExtractorHarness();
+        const normalizedImgData = {
+            choices: [{
+                message: {
+                    images: [
+                        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } },
+                        { type: 'image_url', image_url: { url: 'https://evil.example/tracker.png' } },
+                    ],
+                },
+            }],
+        };
+
+        for (const source of [
+            CHAT_COMPLETION_SOURCES.CUSTOM,
+            'nanogpt',
+            CHAT_COMPLETION_SOURCES.ELECTRONHUB,
+            CHAT_COMPLETION_SOURCES.AIMLAPI,
+        ]) {
+            expect(extractor.extractImagesFromData(normalizedImgData, {
+                mainApi: 'openai',
+                chatCompletionSource: source,
+            })).toEqual(['data:image/png;base64,AAA']);
+        }
+
+        // OpenRouter / OAI-compat multimodal content[].image_url + deduplication
+        const contentPartImgData = {
+            choices: [{
+                message: {
+                    content: [
+                        { type: 'text', text: 'Here is your image:' },
+                        { type: 'image_url', image_url: { url: 'data:image/webp;base64,BBB' } },
+                        { type: 'image_url', image_url: 'data:image/png;base64,CCC' },
+                        { type: 'image_url', image_url: { url: 'https://remote.example/img.png' } },
+                    ],
+                    images: [
+                        { type: 'image_url', image_url: { url: 'data:image/webp;base64,BBB' } },
+                    ],
+                },
+            }],
+        };
+        expect(extractor.extractImagesFromData(contentPartImgData, {
+            mainApi: 'openai',
+            chatCompletionSource: CHAT_COMPLETION_SOURCES.OPENROUTER,
+        })).toEqual(['data:image/webp;base64,BBB', 'data:image/png;base64,CCC']);
+
+        // Native Gemini candidates[].content.parts inlineData + dedup against normalized message.images
+        const nativeGeminiData = {
+            candidates: [{
+                content: {
+                    parts: [
+                        { inlineData: { mimeType: 'image/png', data: 'DDD' }, thought: true },
+                        { inlineData: { mimeType: 'image/png', data: 'EEE' } },
+                    ],
+                },
+            }],
+            choices: [{
+                message: {
+                    images: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,EEE' } }],
+                },
+            }],
+        };
+        expect(extractor.extractImagesFromData(nativeGeminiData, {
+            mainApi: 'openai',
+            chatCompletionSource: CHAT_COMPLETION_SOURCES.MAKERSUITE,
+        })).toEqual(['data:image/png;base64,EEE']);
+    });
+
     test('parseAndSaveLogprobs preserves 2-arg signature and dispatches per API', () => {
         const { state, mocks, extractor } = createResponseExtractorHarness({ mainApi: 'novel' });
         expect(extractor.parseAndSaveLogprobs.length).toBe(2);

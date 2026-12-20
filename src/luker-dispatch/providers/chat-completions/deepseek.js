@@ -13,6 +13,7 @@ import {
     addAssistantPrefix,
     ensureDeepSeekReasoningContent,
     getPromptNames,
+    serializeOutboundMessagesForSource,
     stripNonChatReplayFields,
 } from '../../../prompt-converters.js';
 import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
@@ -116,6 +117,7 @@ export async function dispatchDeepSeek(ctx) {
             'prefix',
         );
         ensureDeepSeekReasoningContent(processedMessages);
+        const outboundMessages = serializeOutboundMessagesForSource(processedMessages, 'deepseek');
 
         if (reasoningToken !== 'auto') {
             bodyParams.thinking = { type: reasoningToken === 'off' ? 'disabled' : 'enabled' };
@@ -125,7 +127,7 @@ export async function dispatchDeepSeek(ctx) {
         }
 
         const requestBody = {
-            'messages': processedMessages,
+            'messages': outboundMessages,
             'model': body.model,
             'temperature': body.temperature,
             'max_tokens': body.max_tokens,

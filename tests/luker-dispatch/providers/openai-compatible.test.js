@@ -892,7 +892,7 @@ describe('dispatchOpenAICompatible', () => {
             const wireBody = JSON.parse(init.body);
             const assistantMsg = wireBody.messages.find(m => m.role === 'assistant');
             expect(assistantMsg.reasoning_content).toBe('authoritative');
-            expect(assistantMsg.reasoning).toBe('stray');
+            expect(assistantMsg.reasoning).toBeUndefined();
         });
 
         test('MOONSHOT does not add reasoning_content when reasoning is absent or empty', async () => {
@@ -1466,6 +1466,115 @@ describe('dispatchOpenAICompatible', () => {
             expect(assistant.native_content_blocks).toBeUndefined();
             expect(assistant.responses_output_items).toBeUndefined();
             expect(assistant.reasoning_blocks).toBeUndefined();
+        });
+
+        test('strips reasoning, signature, reasoning_details, and tool_calls[].signature on standard OpenAI-compatible channels', async () => {
+            const standardChannels = [
+                [CHAT_COMPLETION_SOURCES.OPENAI, { api_key_openai: 'k' }, { model: 'gpt-4o' }],
+                [CHAT_COMPLETION_SOURCES.GROQ, { api_key_groq: 'k' }, { model: 'llama-3.3-70b-versatile' }],
+                [CHAT_COMPLETION_SOURCES.FIREWORKS, { api_key_fireworks: 'k' }, { model: 'accounts/fireworks/models/llama-v3' }],
+                [CHAT_COMPLETION_SOURCES.POLLINATIONS, { api_key_pollinations: 'k' }, { model: 'openai' }],
+                [CHAT_COMPLETION_SOURCES.NANOGPT, { api_key_nanogpt: 'k' }, { model: 'gpt-4o' }],
+                [CHAT_COMPLETION_SOURCES.SILICONFLOW, { api_key_siliconflow: 'k' }, { model: 'Qwen/Qwen3-32B' }],
+                [CHAT_COMPLETION_SOURCES.WORKERS_AI, { api_key_workers_ai: 'k' }, { model: '@cf/meta/llama-3', workers_ai_account_id: 'acc-1' }],
+                [CHAT_COMPLETION_SOURCES.CUSTOM, { api_key_custom: 'k' }, { model: 'gpt-4o', custom_url: 'http://127.0.0.1:8317/v1' }],
+            ];
+
+            for (const [source, secretMap, extraBody] of standardChannels) {
+                const ctx = fakeCtx({
+                    body: {
+                        chat_completion_source: source,
+                        ...extraBody,
+                        messages: [
+                            { role: 'user', content: 'hi' },
+                            {
+                                role: 'assistant',
+                                content: 'hello',
+                                reasoning: 'internal thought',
+                                signature: 'sig-1',
+                                reasoning_details: [{ type: 'reasoning.encrypted', id: 'r1', data: 'enc' }],
+                                reasoning_blocks: [{ type: 'thinking', thinking: 't', signature: 's' }],
+                                native_parts: [{ text: 'hello' }],
+                                native_content_blocks: [{ type: 'text', text: 'hello' }],
+                                responses_output_items: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'hello' }] }],
+                                tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'f', arguments: '{}' }, signature: 'tc-sig' }],
+                            },
+                            { role: 'tool', tool_call_id: 'tc1', content: 'ok' },
+                        ],
+                    },
+                    secretMap,
+                });
+                await dispatchOpenAICompatible(ctx);
+                const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+                const assistant = sent.messages[1];
+                expect(assistant.reasoning).toBeUndefined();
+                expect(assistant.signature).toBeUndefined();
+                expect(assistant.reasoning_details).toBeUndefined();
+                expect(assistant.reasoning_blocks).toBeUndefined();
+                expect(assistant.native_parts).toBeUndefined();
+                expect(assistant.native_content_blocks).toBeUndefined();
+                expect(assistant.responses_output_items).toBeUndefined();
+                expect(assistant.tool_calls[0].signature).toBeUndefined();
+            }
+        });
+
+        test('ZAI maps assistant reasoning to reasoning_content and strips non-whitelisted internal fields', async () => {
+            const ctx = fakeCtx({
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.ZAI,
+                    model: 'glm-5',
+                    messages: [
+                        { role: 'user', content: 'q1' },
+                        {
+                            role: 'assistant',
+                            content: 'a1',
+                            reasoning: 'glm thought',
+                            signature: 'sig-1',
+                            reasoning_details: [{ type: 'reasoning.encrypted', data: 'enc' }],
+                            reasoning_blocks: [{ type: 'thinking', thinking: 't' }],
+                        },
+                        { role: 'user', content: 'q2' },
+                    ],
+                },
+                secretMap: { api_key_zai: 'zk' },
+            });
+            await dispatchOpenAICompatible(ctx);
+            const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+            const assistant = sent.messages[1];
+            expect(assistant.reasoning_content).toBe('glm thought');
+            expect(assistant.reasoning).toBeUndefined();
+            expect(assistant.signature).toBeUndefined();
+            expect(assistant.reasoning_details).toBeUndefined();
+            expect(assistant.reasoning_blocks).toBeUndefined();
+        });
+
+        test('MOONSHOT strips stray reasoning, signature, and reasoning_details even when reasoning_content is already present', async () => {
+            const ctx = fakeCtx({
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.MOONSHOT,
+                    model: 'kimi-k2.5',
+                    messages: [
+                        { role: 'user', content: 'q1' },
+                        {
+                            role: 'assistant',
+                            content: 'a1',
+                            reasoning: 'stray',
+                            reasoning_content: 'authoritative',
+                            signature: 'sig-1',
+                            reasoning_details: [{ type: 'reasoning.encrypted', data: 'enc' }],
+                        },
+                        { role: 'user', content: 'q2' },
+                    ],
+                },
+                secretMap: { api_key_moonshot: 'mk' },
+            });
+            await dispatchOpenAICompatible(ctx);
+            const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+            const assistant = sent.messages[1];
+            expect(assistant.reasoning_content).toBe('authoritative');
+            expect(assistant.reasoning).toBeUndefined();
+            expect(assistant.signature).toBeUndefined();
+            expect(assistant.reasoning_details).toBeUndefined();
         });
 
         test('PERPLEXITY strips foreign replay fields before strict role-alternation merging', async () => {

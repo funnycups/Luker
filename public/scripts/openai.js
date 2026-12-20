@@ -5792,13 +5792,10 @@ class MessageCollection {
      * @returns {Array} Array of objects with role, name, and content properties.
      */
     getChat() {
-        // Anthropic's /v1/messages rejects any property outside its message schema.
-        // The full field-shaping contract (including the Claude sidecar drop) lives
-        // in chat-message-shape.js — see shapeChatMessagePayload for the rationale.
-        const isClaude = oai_settings.chat_completion_source === chat_completion_sources.CLAUDE;
+        const source = oai_settings.chat_completion_source;
         return this.collection.reduce((acc, message) => {
             if (message.content || message.tool_calls || hasNativeReplayPayload(message)) {
-                acc.push(shapeChatMessagePayload(message, isClaude));
+                acc.push(shapeChatMessagePayload(message, source));
             }
             return acc;
         }, []);
@@ -6078,15 +6075,14 @@ export class ChatCompletion {
     getChat() {
         // The flattened-Message branch must shape payloads identically to
         // MessageCollection.getChat() above; shapeChatMessagePayload is the
-        // single source of truth for both paths (squashSystemMessages flattens
-        // collections into bare Messages, so this branch serves Claude too).
-        const isClaude = oai_settings.chat_completion_source === chat_completion_sources.CLAUDE;
+        // single source of truth for both paths.
+        const source = oai_settings.chat_completion_source;
         const chat = [];
         for (let item of this.messages.collection) {
             if (item instanceof MessageCollection) {
                 chat.push(...item.getChat());
             } else if (item instanceof Message && (item.content || item.tool_calls || hasNativeReplayPayload(item))) {
-                chat.push(shapeChatMessagePayload(item, isClaude));
+                chat.push(shapeChatMessagePayload(item, source));
             } else {
                 this.log(`Skipping invalid or empty message in collection: ${JSON.stringify(item)}`);
             }

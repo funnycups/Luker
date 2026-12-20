@@ -19,6 +19,7 @@ import { applyStreamFadeIn } from './util/stream-fadein.js';
 import { copyText, escapeRegex, isFalseBoolean, isTrueBoolean, setDatasetProperty, stringToRange, trimSpaces } from './utils.js';
 import { isSummaryResourceEntry, readPresetDocument } from './named-resource-read.js';
 import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
+import { joinReasoningDetailsText } from './lib/reasoning-details.js';
 
 /**
  * @typedef {object} ReasoningTemplate
@@ -159,6 +160,33 @@ function toggleReasoningAutoExpand() {
 }
 
 /**
+ * Extracts normalized reasoning text from an OpenAI-shape `choices[0].message`
+ * payload (populated either directly by an upstream provider or by the shared
+ * protocol parser).
+ * @param {object} data
+ * @param {{ preferPlainReasoning?: boolean }} [options]
+ * @returns {string}
+ */
+function extractNormalizedChoiceReasoning(data, { preferPlainReasoning = false } = {}) {
+    const message = data?.choices?.[0]?.message;
+    if (!message || typeof message !== 'object') {
+        return '';
+    }
+    const orderedKeys = preferPlainReasoning
+        ? ['reasoning', 'reasoning_content']
+        : ['reasoning_content', 'reasoning'];
+    for (const key of orderedKeys) {
+        if (typeof message[key] === 'string' && message[key].length > 0) {
+            return message[key];
+        }
+    }
+    if (Array.isArray(message.reasoning_details) && message.reasoning_details.length > 0) {
+        return joinReasoningDetailsText(message.reasoning_details);
+    }
+    return '';
+}
+
+/**
  * Extracts the reasoning from the response data.
  * @param {object} data Response data
  * @returns {string} Extracted reasoning
@@ -183,14 +211,8 @@ export function extractReasoningFromData(data, {
             if (!ignoreShowThoughts && !oai_settings.show_thoughts) break;
 
             switch (chatCompletionSource ?? oai_settings.chat_completion_source) {
-                case chat_completion_sources.DEEPSEEK:
-                    return data?.choices?.[0]?.message?.reasoning_content ?? '';
-                case chat_completion_sources.XAI:
-                    return data?.choices?.[0]?.message?.reasoning_content ?? '';
                 case chat_completion_sources.OPENROUTER:
-                    return data?.choices?.[0]?.message?.reasoning
-                        ?? data?.choices?.[0]?.message?.reasoning_content
-                        ?? '';
+                    return extractNormalizedChoiceReasoning(data, { preferPlainReasoning: true });
                 case chat_completion_sources.MAKERSUITE:
                 case chat_completion_sources.VERTEXAI: {
                     const hasChoices = Array.isArray(data?.choices)
@@ -198,9 +220,7 @@ export function extractReasoningFromData(data, {
                         && data.choices[0]?.message
                         && typeof data.choices[0].message === 'object';
                     if (hasChoices) {
-                        return data.choices[0].message.reasoning_content
-                            ?? data.choices[0].message.reasoning
-                            ?? '';
+                        return extractNormalizedChoiceReasoning(data);
                     }
                     return data?.responseContent?.parts?.filter(part => part.thought)?.map(part => part.text)?.join('\n\n')
                         ?? data?.candidates?.[0]?.content?.parts?.filter(part => part.thought)?.map(part => part.text)?.join('\n\n')
@@ -212,21 +232,20 @@ export function extractReasoningFromData(data, {
                         && data.choices[0]?.message
                         && typeof data.choices[0].message === 'object';
                     if (hasChoices) {
-                        return data.choices[0].message.reasoning_content
-                            ?? data.choices[0].message.reasoning
-                            ?? '';
+                        return extractNormalizedChoiceReasoning(data);
                     }
                     return data?.content?.filter(part => part.type === 'thinking')?.map(part => part.thinking)?.join('\n\n')
                         ?? '';
                 }
-                case chat_completion_sources.MISTRALAI:
-                    return data?.choices?.[0]?.message?.reasoning_content
-                        ?? data?.choices?.[0]?.message?.content?.[0]?.thinking?.map(part => part.text)?.filter(x => x)?.join('\n\n')
+                case chat_completion_sources.MISTRALAI: {
+                    const normalized = extractNormalizedChoiceReasoning(data);
+                    if (normalized) return normalized;
+                    return data?.choices?.[0]?.message?.content?.[0]?.thinking?.map(part => part.text)?.filter(x => x)?.join('\n\n')
                         ?? '';
+                }
                 case chat_completion_sources.COHERE: {
-                    const normalized = data?.choices?.[0]?.message?.reasoning_content
-                        ?? data?.choices?.[0]?.message?.reasoning;
-                    if (typeof normalized === 'string' && normalized) return normalized;
+                    const normalized = extractNormalizedChoiceReasoning(data);
+                    if (normalized) return normalized;
                     if (Array.isArray(data?.message?.content)) {
                         const thinking = data.message.content
                             .filter(part => part?.type === 'thinking' && typeof part.thinking === 'string')
@@ -236,6 +255,29 @@ export function extractReasoningFromData(data, {
                     }
                     return '';
                 }
+                case chat_completion_sources.OPENAI_RESPONSES: {
+                    const normalized = extractNormalizedChoiceReasoning(data);
+                    if (normalized) return normalized;
+                    if (Array.isArray(data?.output)) {
+                        const summaryText = data.output
+                            .filter(item => item?.type === 'reasoning')
+                            .flatMap(item => [
+                                ...(Array.isArray(item.summary) ? item.summary : []),
+                                ...(Array.isArray(item.content) ? item.content : []),
+                            ])
+                            .map(part => (typeof part?.text === 'string' ? part.text : ''))
+                            .filter(Boolean)
+                            .join('\n\n');
+                        if (summaryText) return summaryText;
+                    }
+                    return '';
+                }
+                case chat_completion_sources.DEEPSEEK:
+                case chat_completion_sources.XAI:
+                case chat_completion_sources.GROQ:
+                case chat_completion_sources.PERPLEXITY:
+                case chat_completion_sources.OPENAI:
+                case chat_completion_sources.AZURE_OPENAI:
                 case chat_completion_sources.MINIMAX:
                 case chat_completion_sources.AIMLAPI:
                 case chat_completion_sources.POLLINATIONS:
@@ -249,13 +291,9 @@ export function extractReasoningFromData(data, {
                 case chat_completion_sources.WORKERS_AI:
                 case chat_completion_sources.FIREWORKS:
                 case chat_completion_sources.CUSTOM:
-                case chat_completion_sources.OPENAI_RESPONSES: {
-                    return data?.choices?.[0]?.message?.reasoning_content
-                        ?? data?.choices?.[0]?.message?.reasoning
-                        ?? '';
-                }
+                default:
+                    return extractNormalizedChoiceReasoning(data);
             }
-            break;
     }
 
     return '';
