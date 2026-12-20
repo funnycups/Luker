@@ -114,13 +114,26 @@ export function listCompatibleConnectionProfiles(source, profiles = []) {
         .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 }
 
+const URL_API_URL_SOURCES = new Set(['custom', 'openai_responses']);
+const NON_URL_API_URL_SOURCES = new Set(['zai', 'siliconflow', 'minimax', 'vertexai', 'pollinations']);
+
+function isHttpUrl(value) {
+    return /^https?:\/\//i.test(String(value || '').trim());
+}
+
 function extractProfileEndpointUrl(profile) {
-    return String(
-        profile?.['api-url']
-        || profile?.['base-url']
-        || profile?.['proxy-url']
-        || '',
-    ).trim();
+    const profileApi = String(profile?.api || '').trim().toLowerCase();
+    const apiUrl = String(profile?.['api-url'] || '').trim();
+    const baseUrl = String(profile?.['base-url'] || '').trim();
+    const proxyUrl = String(profile?.['proxy-url'] || '').trim();
+
+    if (URL_API_URL_SOURCES.has(profileApi)) {
+        return apiUrl || baseUrl || proxyUrl;
+    }
+    if (NON_URL_API_URL_SOURCES.has(profileApi)) {
+        return baseUrl || proxyUrl;
+    }
+    return baseUrl || proxyUrl || (isHttpUrl(apiUrl) ? apiUrl : '');
 }
 
 /**

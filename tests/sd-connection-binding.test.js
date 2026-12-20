@@ -145,6 +145,52 @@ describe('sd connection binding and preset isolation', () => {
         ).mode).toBe('profile');
     });
 
+    test('extractProfileEndpointUrl prefers base-url over ghost api-url for non-custom sources and ignores endpoint enums', () => {
+        const profiles = [
+            {
+                id: 'openai-with-ghost',
+                name: 'OpenAI With Ghost',
+                mode: 'cc',
+                api: 'openai',
+                'api-url': 'https://ghost-custom.example/v1',
+                'base-url': 'https://real-openai-proxy.example/v1',
+                'secret-id': 'sec-oai-1',
+            },
+            {
+                id: 'zai-coding',
+                name: 'ZAI Coding',
+                mode: 'cc',
+                api: 'zai',
+                'api-url': 'coding',
+                'secret-id': 'sec-zai-1',
+            },
+            {
+                id: 'vertex-region',
+                name: 'Vertex Region',
+                mode: 'cc',
+                api: 'vertexai',
+                'api-url': 'us-central1',
+                'secret-id': 'sec-vx-1',
+            },
+        ];
+        const ctx = { connectionProfiles: { list: () => profiles } };
+
+        expect(resolveSdConnectionBinding(
+            { source: 'openai', connection_profile: 'OpenAI With Ghost' },
+            ctx,
+        ).apiUrl).toBe('https://real-openai-proxy.example/v1');
+
+        expect(resolveSdConnectionBinding(
+            { source: 'zai', connection_profile: 'ZAI Coding' },
+            ctx,
+        ).apiUrl).toBe('');
+
+        expect(resolveSdConnectionBinding(
+            { source: 'google', connection_profile: 'Vertex Region' },
+            ctx,
+        ).apiUrl).toBe('');
+    });
+
     test('GENERATION_CONFIG_KEYS includes connection/url/style_references and deep-clones style_references across presets', () => {
         expect(GENERATION_CONFIG_KEYS).toEqual(expect.arrayContaining([
             'connection_profile',

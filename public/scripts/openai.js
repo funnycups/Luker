@@ -198,6 +198,7 @@ import {
     extractConnectionSecretId,
     normalizeGenerationPresetOverrideOptions,
     resolveActiveConnectionProfileSecretId,
+    resolveRequestStoppingStrings,
 } from './lib/openai-prompt-override.js';
 
 export {
@@ -3770,12 +3771,25 @@ function getVerbosity(settings = null) {
  * @param {import('../script.js').AdditionalRequestOptions} options Additional request options
  * @returns {Promise<object>} Final generation parameters object appropriate for the chat completion source
  */
-export async function createGenerationParameters(settings, model, type, messages, { jsonSchema = null, tools = null, toolChoice = null, replaceTools = false, responseLength = null, allowStreamingForQuiet = false, promptNames = null, pauseTurnContinuation = false, plainTextFunctionCalling = null } = {}) {
+export async function createGenerationParameters(settings, model, type, messages, { jsonSchema = null, tools = null, toolChoice = null, replaceTools = false, responseLength = null, allowStreamingForQuiet = false, promptNames = null, pauseTurnContinuation = false, plainTextFunctionCalling = null, requestScope = 'chat' } = {}) {
     // HACK: Filter out null and non-object messages
     if (!Array.isArray(messages)) {
         throw new Error('messages must be an array');
     }
     messages = messages.filter(msg => msg && typeof msg === 'object');
+    const getStoppingStringsForRequest = (limit = undefined) => resolveRequestStoppingStrings({
+        type,
+        requestScope,
+        getStoppingStrings: getCustomStoppingStrings,
+        limit,
+    });
+    const assignStopStrings = (target, list) => {
+        if (Array.isArray(list) && list.length > 0) {
+            target.stop = list;
+        } else {
+            delete target.stop;
+        }
+    };
     const isPlainTextTools = plainTextFunctionCalling !== null
         ? Boolean(plainTextFunctionCalling)
         : Boolean(settings?.function_calling_plain_text);
@@ -3902,7 +3916,7 @@ export async function createGenerationParameters(settings, model, type, messages
         'max_tokens': settings.openai_max_tokens,
         'stream': stream,
         'logit_bias': logit_bias,
-        'stop': getCustomStoppingStrings(openai_max_stop_strings),
+        'stop': getStoppingStringsForRequest(openai_max_stop_strings),
         'chat_completion_source': settings.chat_completion_source,
         'n': canMultiSwipe ? settings.n : undefined,
         'user_name': promptNames ? promptNames.userName : name1,
@@ -3976,7 +3990,7 @@ export async function createGenerationParameters(settings, model, type, messages
     if (settings.chat_completion_source === chat_completion_sources.CLAUDE) {
         generate_data.top_k = Number(settings.top_k_openai);
         generate_data.use_sysprompt = settings.use_sysprompt;
-        generate_data.stop = getCustomStoppingStrings(); // Claude shouldn't have limits on stop strings.
+        assignStopStrings(generate_data, getStoppingStringsForRequest()); // Claude shouldn't have limits on stop strings.
         const lastPromptMessage = Array.isArray(messages) && messages.length > 0 ? messages[messages.length - 1] : null;
         const liveChat = getContext?.()?.chat;
         const lastLiveChatMessage = Array.isArray(liveChat) && liveChat.length > 0 ? liveChat[liveChat.length - 1] : null;
@@ -4041,7 +4055,7 @@ export async function createGenerationParameters(settings, model, type, messages
     if ([chat_completion_sources.MAKERSUITE, chat_completion_sources.VERTEXAI].includes(settings.chat_completion_source)) {
         const stopStringsLimit = 5; // Gemini API allows up to 5 stopSequences
         generate_data.top_k = Number(settings.top_k_openai);
-        generate_data.stop = getCustomStoppingStrings(stopStringsLimit).slice(0, stopStringsLimit).filter(x => x.length >= 1);
+        assignStopStrings(generate_data, getStoppingStringsForRequest(stopStringsLimit).slice(0, stopStringsLimit).filter(x => x.length >= 1));
         generate_data.use_sysprompt = settings.use_sysprompt;
         if (settings.chat_completion_source === chat_completion_sources.VERTEXAI) {
             generate_data.vertexai_auth_mode = settings.vertexai_auth_mode;
@@ -4053,7 +4067,7 @@ export async function createGenerationParameters(settings, model, type, messages
     if (settings.chat_completion_source === chat_completion_sources.MISTRALAI) {
         generate_data.top_k = Number(settings.top_k_openai);
         generate_data.safe_prompt = false; // already defaults to false, but just incase they change that in the future.
-        generate_data.stop = getCustomStoppingStrings(); // Mistral shouldn't have limits on stop strings.
+        assignStopStrings(generate_data, getStoppingStringsForRequest()); // Mistral shouldn't have limits on stop strings.
     }
 
     if (settings.chat_completion_source === chat_completion_sources.CUSTOM) {
@@ -4070,7 +4084,7 @@ export async function createGenerationParameters(settings, model, type, messages
 
     if (settings.chat_completion_source === chat_completion_sources.COHERE) {
         generate_data.top_k = Number(settings.top_k_openai);
-        generate_data.stop = getCustomStoppingStrings(5); // Cohere v2 documented maximum of 5 stop_sequences
+        assignStopStrings(generate_data, getStoppingStringsForRequest(5)); // Cohere v2 documented maximum of 5 stop_sequences
     }
 
     // https://docs.electronhub.ai/api-reference/chat/completions
@@ -4082,12 +4096,12 @@ export async function createGenerationParameters(settings, model, type, messages
         generate_data.min_p = Number(settings.min_p_openai);
         generate_data.top_k = settings.top_k_openai > 0 ? Number(settings.top_k_openai) : undefined;
         generate_data.repetition_penalty = Number(settings.repetition_penalty_openai);
-        generate_data.stop = getCustomStoppingStrings();
+        assignStopStrings(generate_data, getStoppingStringsForRequest());
     }
 
     // https://docs.z.ai/api-reference/llm/chat-completion
     if (settings.chat_completion_source === chat_completion_sources.ZAI) {
-        generate_data.stop = getCustomStoppingStrings(1); // Z.AI documented maximum of 1 stop sequence
+        assignStopStrings(generate_data, getStoppingStringsForRequest(1)); // Z.AI documented maximum of 1 stop sequence
         generate_data.zai_endpoint = settings.zai_endpoint || ZAI_ENDPOINT.COMMON;
     }
 
@@ -4585,6 +4599,7 @@ async function sendOpenAIRequest(type, messages, signal, {
         allowStreamingForQuiet,
         promptNames,
         plainTextFunctionCalling: usePromptXmlFunctionCalls,
+        requestScope,
     });
     const stickyRequestImages = Boolean(generate_data.request_images);
     const stickyWebSearch = Boolean(generate_data.enable_web_search);

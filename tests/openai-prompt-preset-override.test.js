@@ -8,6 +8,8 @@ import {
     extractConnectionSecretId,
     normalizeGenerationPresetOverrideOptions,
     resolveActiveConnectionProfileSecretId,
+    resolveRequestStoppingStrings,
+    shouldUseMainChatStoppingStrings,
 } from '../public/scripts/lib/openai-prompt-override.js';
 import { stripOpenAIConnectionFieldsFromPreset } from '../public/scripts/lib/openai-preset-fields.js';
 import { CURRENT_PRESET_SENTINEL } from '../public/scripts/lib/builtin-presets.js';
@@ -250,5 +252,36 @@ describe('openai-prompt-override', () => {
             chatCompletionSource: 'custom',
             resolveSourceFromAlias,
         })).toBe('');
+    });
+
+    test('resolveRequestStoppingStrings isolates quiet and extension_internal requests from main-chat stopping strings', () => {
+        const mainStops = () => ['User:', '\n###'];
+
+        expect(shouldUseMainChatStoppingStrings({ type: 'normal', requestScope: 'chat' })).toBe(true);
+        expect(shouldUseMainChatStoppingStrings({ type: 'continue', requestScope: 'chat' })).toBe(true);
+        expect(shouldUseMainChatStoppingStrings({ type: 'swipe', requestScope: 'chat' })).toBe(true);
+        expect(shouldUseMainChatStoppingStrings({ type: 'impersonate', requestScope: 'chat' })).toBe(true);
+
+        expect(shouldUseMainChatStoppingStrings({ type: 'quiet', requestScope: 'chat' })).toBe(false);
+        expect(shouldUseMainChatStoppingStrings({ type: 'normal', requestScope: 'extension_internal' })).toBe(false);
+        expect(shouldUseMainChatStoppingStrings({ type: 'quiet', requestScope: 'extension_internal' })).toBe(false);
+
+        expect(resolveRequestStoppingStrings({
+            type: 'normal',
+            requestScope: 'chat',
+            getStoppingStrings: mainStops,
+        })).toEqual(['User:', '\n###']);
+
+        expect(resolveRequestStoppingStrings({
+            type: 'quiet',
+            requestScope: 'extension_internal',
+            getStoppingStrings: mainStops,
+        })).toEqual([]);
+
+        expect(resolveRequestStoppingStrings({
+            type: 'quiet',
+            requestScope: 'chat',
+            getStoppingStrings: mainStops,
+        })).toEqual([]);
     });
 });

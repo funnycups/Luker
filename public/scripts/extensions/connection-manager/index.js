@@ -32,6 +32,8 @@ import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-l
 import {
     CHAT_PROVIDER_CONNECTION_FIELD_BY_PROFILE_KEY,
     CHAT_PROVIDER_CONNECTION_PROFILE_KEYS,
+    CHAT_SOURCE_API_URL_FIELDS,
+    resolveApiUrlSettingsOverrides,
     resolveProviderConnectionSettingsOverrides,
 } from '../../lib/connection-field-registry.js';
 import { resolveChatSourceFromApiAlias, getChatCompletionConnectionProfiles } from './profile-resolver.js';
@@ -327,6 +329,14 @@ async function readProfileFromCommands(mode, profile, cleanUp = false) {
                 continue;
             }
 
+            if (command === 'api-url' && mode === 'cc') {
+                const currentSource = String(oai_settings.chat_completion_source || '').trim();
+                if (!Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, currentSource)) {
+                    delete profile['api-url'];
+                    continue;
+                }
+            }
+
             const allowEmpty = ALLOW_EMPTY.includes(command);
             const args = getNamedArguments();
             const result = await SlashCommandParser.commands[command].callback(args, '');
@@ -334,6 +344,7 @@ async function readProfileFromCommands(mode, profile, cleanUp = false) {
                 profile[command] = result;
                 continue;
             }
+            delete profile[command];
         } catch (error) {
             console.error(`Failed to execute command: ${command}`, error);
         }
@@ -694,6 +705,20 @@ async function applyConnectionProfile(profile) {
                     }
                 }
                 continue;
+            }
+
+            if (command === 'api-url' && mode === 'cc') {
+                const apiUrlOverrides = resolveApiUrlSettingsOverrides(targetChatSource, profile['api-url']);
+                for (const [sourceKey, spec] of Object.entries(CHAT_SOURCE_API_URL_FIELDS)) {
+                    const resetValue = apiUrlOverrides[spec.settingKey];
+                    oai_settings[spec.settingKey] = resetValue;
+                    if (sourceKey !== targetChatSource) {
+                        $(spec.selector).val(resetValue);
+                    }
+                }
+                if (!Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, targetChatSource)) {
+                    continue;
+                }
             }
 
             const step = resolveProfileCommandExecution(profile, command);

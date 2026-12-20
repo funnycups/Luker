@@ -1135,19 +1135,34 @@ function loadReasoningSettings() {
 }
 
 function selectReasoningTemplateCallback(args, name) {
-    if (!name) {
-        return power_user.reasoning.name ?? '';
+    const force = isTrueBoolean(String(args?.force ?? false));
+    const trimmedName = String(name ?? '').trim();
+
+    if (!trimmedName) {
+        if (!force) {
+            return power_user.reasoning.name ?? '';
+        }
+        power_user.reasoning.name = '';
+        power_user.reasoning.prefix = '';
+        power_user.reasoning.suffix = '';
+        power_user.reasoning.separator = '';
+        UI.$select.val('');
+        UI.$prefix.val('');
+        UI.$suffix.val('');
+        UI.$separator.val('');
+        saveSettingsDebounced();
+        return '';
     }
 
     const quiet = isTrueBoolean(args?.quiet);
     const templateNames = reasoning_templates.map(preset => preset.name);
-    let foundName = templateNames.find(x => x.toLowerCase() === name.toLowerCase());
+    let foundName = templateNames.find(x => x.toLowerCase() === trimmedName.toLowerCase());
 
     if (!foundName) {
-        const result = performFuzzySearch('reasoning-templates', templateNames, [], name);
+        const result = performFuzzySearch('reasoning-templates', templateNames, [], trimmedName);
 
         if (result.length === 0) {
-            !quiet && toastr.warning(`Reasoning template "${name}" not found`);
+            !quiet && toastr.warning(`Reasoning template "${trimmedName}" not found`);
             return '';
         }
 
@@ -1347,6 +1362,13 @@ export function registerReasoningSlashCommands() {
             SlashCommandNamedArgument.fromProps({
                 name: 'quiet',
                 description: 'Suppress the toast message on template change',
+                typeList: [ARGUMENT_TYPE.BOOLEAN],
+                defaultValue: 'false',
+                enumList: commonEnumProviders.boolean('trueFalse')(),
+            }),
+            SlashCommandNamedArgument.fromProps({
+                name: 'force',
+                description: t`force set an empty value`,
                 typeList: [ARGUMENT_TYPE.BOOLEAN],
                 defaultValue: 'false',
                 enumList: commonEnumProviders.boolean('trueFalse')(),

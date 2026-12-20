@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { CHAT_PROVIDER_CONNECTION_PROFILE_KEYS } from '../../lib/connection-field-registry.js';
+import {
+    CHAT_PROVIDER_CONNECTION_PROFILE_KEYS,
+    CHAT_SOURCE_API_URL_FIELDS,
+    resolveChatSourceFromAlias,
+} from '../../lib/connection-field-registry.js';
 
 // Commands that can record an empty value into the profile
 export const ALLOW_EMPTY = [
+    'api-url',
+    'stop-strings',
     'start-reply-with',
+    'reasoning-template',
     'custom-include-body',
     'custom-exclude-body',
     'custom-include-headers',
@@ -134,6 +141,10 @@ export function resolveProfileMode(profile, { connectApiMap = {}, mainApi = '' }
 // creation, and isolated request resolution so switching profiles or invoking
 // background requests never inherits stale values from active oai_settings.
 export const CC_PROFILE_DEFAULTS = Object.freeze({
+    'api-url': '',
+    'stop-strings': '[]',
+    'start-reply-with': '',
+    'reasoning-template': '',
     'prompt-post-processing': 'none',
     'function-calling-plain-text': 'false',
     'function-calling-plain-text-error-retry': 'false',
@@ -406,15 +417,22 @@ export function normalizeConnectionProfile(profile, context = {}) {
     // switching profiles resets oai_settings instead of retaining stale state
     // from whichever profile was previously active.
     if (nextMode === 'cc') {
+        if (profile['stop-strings'] === '') {
+            profile['stop-strings'] = '[]';
+            mutated = true;
+        }
+        const chatSource = resolveChatSourceFromAlias(profile.api, { connectApiMap: context.connectApiMap });
+        if (chatSource && !Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, chatSource) && String(profile['api-url'] ?? '').trim()) {
+            profile['api-url'] = '';
+            mutated = true;
+        }
         for (const [field, defaultValue] of Object.entries(CC_PROFILE_DEFAULTS)) {
             if (profile[field] === undefined || profile[field] === null) {
                 profile[field] = defaultValue;
                 mutated = true;
             }
         }
-    }
-
-    if (profile['stop-strings'] === '') {
+    } else if (profile['stop-strings'] === '') {
         delete profile['stop-strings'];
         mutated = true;
     }

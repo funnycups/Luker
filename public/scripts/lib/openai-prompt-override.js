@@ -175,6 +175,54 @@ export function applyConnectionFieldsToSettingsSnapshot(targetSettings, override
 }
 
 /**
+ * Determine whether a generation request should inherit main-chat custom
+ * stopping strings from `power_user.custom_stopping_strings`.
+ * Background/quiet and extension-internal requests must never inherit
+ * roleplay stopping strings configured for the main chat.
+ *
+ * @param {object} [params]
+ * @param {string} [params.type]
+ * @param {string} [params.requestScope]
+ * @returns {boolean}
+ */
+export function shouldUseMainChatStoppingStrings({ type = '', requestScope = 'chat' } = {}) {
+    if (String(requestScope || '').trim() === 'extension_internal') {
+        return false;
+    }
+    if (String(type || '').trim().toLowerCase() === 'quiet') {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Resolve stopping strings for a chat-completion generation pass, returning an
+ * empty array for quiet or extension-internal requests.
+ *
+ * @param {object} [params]
+ * @param {string} [params.type]
+ * @param {string} [params.requestScope]
+ * @param {(limit?: number) => string[]} [params.getStoppingStrings]
+ * @param {number} [params.limit]
+ * @returns {string[]}
+ */
+export function resolveRequestStoppingStrings({
+    type = '',
+    requestScope = 'chat',
+    getStoppingStrings = null,
+    limit = undefined,
+} = {}) {
+    if (!shouldUseMainChatStoppingStrings({ type, requestScope })) {
+        return [];
+    }
+    if (typeof getStoppingStrings !== 'function') {
+        return [];
+    }
+    const strings = getStoppingStrings(limit);
+    return Array.isArray(strings) ? strings : [];
+}
+
+/**
  * Build an isolated OpenAI settings snapshot for a single prompt-assembly or
  * request pass without mutating `baseSettings` or the supplied preset bodies.
  *
