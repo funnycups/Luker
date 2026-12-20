@@ -33,6 +33,7 @@ import { writeTreeFromFiles } from '../../src/sync/pipeline/git-tree.js';
 import {
     materializeUserDataIntoWorkdir,
     dematerializeWorkdirIntoUserData,
+    writeSqlRecordValue,
     buildWorkdirDirectoriesView,
     buildSnapshotPlan,
     isSqlBackedCategory,
@@ -1125,5 +1126,66 @@ describe('buildWorkdirDirectoriesView', () => {
             .toThrow(/workdir required/i);
         expect(() => buildWorkdirDirectoriesView({ root: '/x' }, ''))
             .toThrow(/workdir required/i);
+    });
+});
+
+describe('SQL chat timestamps written by sync materializer', () => {
+    test('dematerializeWorkdirIntoUserData and writeSqlRecordValue store millisecond timestamps', async () => {
+        const harness = await makeTempSqliteEngineHarness();
+        const workdir = mkTmpWorkdir('luker-mat-ms-');
+        try {
+            const chatDir = path.join(workdir, 'chats', 'Alice');
+            const groupChatsDir = path.join(workdir, 'group chats');
+            const groupsDir = path.join(workdir, 'groups');
+            fs.mkdirSync(chatDir, { recursive: true });
+            fs.mkdirSync(groupChatsDir, { recursive: true });
+            fs.mkdirSync(groupsDir, { recursive: true });
+
+            const chatLine = `${JSON.stringify({ user_name: 'U', chat_metadata: {} })}\n${JSON.stringify({ name: 'U', is_user: true, mes: 'hi' })}\n`;
+            fs.writeFileSync(path.join(chatDir, 'solo.jsonl'), chatLine, 'utf8');
+            fs.writeFileSync(path.join(groupChatsDir, 'gc1.jsonl'), chatLine, 'utf8');
+            fs.writeFileSync(path.join(groupsDir, 'g1.json'), JSON.stringify({ id: 'g1', name: 'G', chats: ['gc1'] }), 'utf8');
+
+            const beforeDematerialize = Date.now();
+            await dematerializeWorkdirIntoUserData({
+                handle: harness.handle,
+                directories: harness.dirs,
+                categories: ['chats'],
+                workdir,
+                engine: harness.engine,
+            });
+            const afterDematerialize = Date.now();
+
+            const chatRepo = new ChatRepo({ engine: harness.engine });
+            const soloInfo = await chatRepo.getInfo(harness.handle, 'Alice', 'solo');
+            const groupInfo = await chatRepo.getInfo(harness.handle, null, 'gc1', { isGroup: true, groupId: 'gc1' });
+            expect(soloInfo.updatedAt).toBeGreaterThanOrEqual(beforeDematerialize);
+            expect(soloInfo.updatedAt).toBeLessThanOrEqual(afterDematerialize);
+            expect(groupInfo.updatedAt).toBeGreaterThanOrEqual(beforeDematerialize);
+            expect(groupInfo.updatedAt).toBeLessThanOrEqual(afterDematerialize);
+
+            const beforeWrite = Date.now();
+            await harness.engine.withTransaction(harness.handle, async (tx) => {
+                await writeSqlRecordValue(
+                    tx,
+                    harness.handle,
+                    { kind: 'chat', charDir: 'Alice', name: 'reconciled', isGroup: false },
+                    { header: { user_name: 'U', chat_metadata: {} }, body: [{ name: 'U', is_user: true, mes: 'synced' }] },
+                );
+            });
+            const afterWrite = Date.now();
+
+            const reconciledInfo = await chatRepo.getInfo(harness.handle, 'Alice', 'reconciled');
+            expect(reconciledInfo.updatedAt).toBeGreaterThanOrEqual(beforeWrite);
+            expect(reconciledInfo.updatedAt).toBeLessThanOrEqual(afterWrite);
+            const all = await chatRepo.listAll(harness.handle);
+            for (const item of all) {
+                expect(item.updatedAt).toBeGreaterThanOrEqual(beforeDematerialize);
+                expect(item.createdAt).toBeGreaterThanOrEqual(beforeDematerialize);
+            }
+        } finally {
+            await harness.cleanup();
+            fs.rmSync(workdir, { recursive: true, force: true });
+        }
     });
 });

@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { getChatRepo, getGroupRepo } from '../storage/index.js';
+import { registerSyncHooks } from '../sync/pipeline/sync-hooks.js';
 import { formatBytes } from '../util.js';
 import { normalizeRecentChatSortTime } from './transforms.js';
 
@@ -352,3 +353,65 @@ export function isPathUnderDirectory(candidatePath, directoryPath) {
     const prefix = directoryPath.endsWith(path.sep) ? directoryPath : directoryPath + path.sep;
     return candidatePath.startsWith(prefix);
 }
+
+function directoryRelativePrefix(root, targetDir, fallback) {
+    if (typeof root === 'string' && typeof targetDir === 'string') {
+        const rel = path.relative(root, targetDir).split(path.sep).join('/');
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+            return rel.endsWith('/') ? rel : `${rel}/`;
+        }
+    }
+    return fallback;
+}
+
+function isRecentChatSyncPath(relPath, owner) {
+    if (typeof relPath !== 'string' || !relPath) {
+        return false;
+    }
+    const normalized = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const root = owner?.directories?.root ?? owner?.userRoot;
+    const dirs = owner?.directories;
+    const prefixes = [
+        directoryRelativePrefix(root, dirs?.chats, 'chats/'),
+        directoryRelativePrefix(root, dirs?.groupChats, 'group chats/'),
+        directoryRelativePrefix(root, dirs?.groups, 'groups/'),
+        directoryRelativePrefix(root, dirs?.characters, 'characters/'),
+    ];
+    return prefixes.some((prefix) => normalized.startsWith(prefix));
+}
+
+/** @type {(() => void) | null} */
+let registeredRecentChatSyncHookUnregister = null;
+
+/**
+ * Registers an idempotent `afterReconcile` sync hook that invalidates the
+ * in-memory recent-chat index whenever sync modifies chats, groups, or
+ * characters for a user.
+ * @returns {() => void} Unregister function
+ */
+export function registerRecentChatIndexSyncHooks() {
+    if (registeredRecentChatSyncHookUnregister) {
+        return registeredRecentChatSyncHookUnregister;
+    }
+    const unregister = registerSyncHooks({
+        afterReconcile: (owner, report) => {
+            if (!owner?.handle || !report) {
+                return;
+            }
+            const touched = [
+                ...(Array.isArray(report.written) ? report.written : []),
+                ...(Array.isArray(report.deleted) ? report.deleted : []),
+            ];
+            if (touched.some((relPath) => isRecentChatSyncPath(relPath, owner))) {
+                return invalidateRecentChatIndex(owner);
+            }
+        },
+    });
+    registeredRecentChatSyncHookUnregister = () => {
+        unregister();
+        registeredRecentChatSyncHookUnregister = null;
+    };
+    return registeredRecentChatSyncHookUnregister;
+}
+
+registerRecentChatIndexSyncHooks();

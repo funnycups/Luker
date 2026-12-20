@@ -619,7 +619,7 @@ async function dematerializeChats({ tx, handle, directories, workdir, stats }) {
             const parsed = readChatJsonl(abs);
             if (parsed == null) continue;
             const integrity = parsed.header?.chat_metadata?.integrity ?? '';
-            const now = Math.floor(Date.now() / 1000);
+            const now = Date.now();
             const key = { kind: 'chat', handle, charDir, name, isGroup: false };
             await tx.putResource(key, {
                 header: parsed.header,
@@ -651,7 +651,7 @@ async function dematerializeChats({ tx, handle, directories, workdir, stats }) {
         const parsed = readChatJsonl(abs);
         if (parsed == null) continue;
         const integrity = parsed.header?.chat_metadata?.integrity ?? '';
-        const now = Math.floor(Date.now() / 1000);
+        const now = Date.now();
         // Group rows must already exist for putChatState to attach sidecars.
         // putResource on a chat row with isGroup=true creates the parent.
         const key = {
@@ -902,7 +902,7 @@ export async function writeSqlRecordValue(tx, handle, record, value) {
             await tx.deleteResource(key);
             return;
         }
-        const now = Math.floor(Date.now() / 1000);
+        const now = Date.now();
         await tx.putResource(key, {
             header: value.header,
             body: value.body,

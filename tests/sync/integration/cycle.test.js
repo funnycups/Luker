@@ -892,4 +892,71 @@ describe('runSyncCycle against a directory remote', () => {
         expect(result.seededConflicts.map(c => c.filepath)).toEqual(['worlds/w.json']);
         expect((await commitLocalEdit(B.ctx, async () => null)).seededConflicts).toEqual([]);
     });
+
+    test('snapshotStep invokes onLiveApplied when newly enabled category seeding modifies live files without conflicts', async () => {
+        const A = device();
+        A.write('characters/a.png', 'A');
+        A.write('worlds/remote.json', '{"from":"A"}');
+        await runSyncCycle(A.ctx);
+
+        const B = device({ categories: ['characters'] });
+        await runSyncCycle(B.ctx);
+
+        const reports = [];
+        B.ctx.categories = ['characters', 'worlds'];
+        B.ctx.onLiveApplied = async (report) => { reports.push(report); };
+
+        const outcome = await runSyncCycle(B.ctx);
+        expect(outcome.seeded.written).toEqual(['worlds/remote.json']);
+        expect(outcome.conflicts).toEqual([]);
+        expect(reports).toEqual([
+            expect.objectContaining({ written: ['worlds/remote.json'], deleted: [] }),
+        ]);
+    });
+
+    test('snapshotStep invokes onLiveApplied when seeding writes live files and conflict policy leaves tree unchanged', async () => {
+        const A = device();
+        A.write('characters/a.png', 'A');
+        A.write('worlds/conflict.json', 'A-v1');
+        A.write('worlds/clean.json', 'A-clean');
+        await runSyncCycle(A.ctx);
+
+        const B = device({ categories: ['characters'] });
+        await runSyncCycle(B.ctx);
+
+        B.write('worlds/conflict.json', 'B-local');
+        const reports = [];
+        B.ctx.categories = ['characters', 'worlds'];
+        // Default keepOursOnConflicts returns the unchanged snapshot tree.
+        B.ctx.onLiveApplied = async (report) => { reports.push(report); };
+
+        const outcome = await runSyncCycle(B.ctx);
+        expect(outcome.seeded.written).toEqual(['worlds/clean.json']);
+        expect(outcome.conflicts.map(c => c.filepath)).toEqual(['worlds/conflict.json']);
+        expect(reports).toEqual([
+            expect.objectContaining({ written: ['worlds/clean.json'], deleted: [] }),
+        ]);
+    });
+
+    test('snapshotStep merges seeded live writes into onLiveApplied when conflict records also update live', async () => {
+        const A = device();
+        A.write('characters/a.png', 'A');
+        A.write('worlds/conflict.json', 'A-v1');
+        A.write('worlds/clean.json', 'A-clean');
+        await runSyncCycle(A.ctx);
+
+        const B = device({ categories: ['characters'] });
+        await runSyncCycle(B.ctx);
+
+        B.write('worlds/conflict.json', 'B-local');
+        const reports = [];
+        B.ctx.categories = ['characters', 'worlds'];
+        B.ctx.onConflicts = createConflictPolicy({ directories: B.directories, localDevice: 'B', remoteDevice: 'remote' });
+        B.ctx.onLiveApplied = async (report) => { reports.push(report); };
+
+        await runSyncCycle(B.ctx);
+        expect(reports.length).toBeGreaterThanOrEqual(1);
+        const allWritten = reports.flatMap(r => r.written);
+        expect(allWritten).toContain('worlds/clean.json');
+    });
 });

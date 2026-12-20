@@ -180,6 +180,23 @@ async function notifyLiveApplied(onLiveApplied, report) {
     }
 }
 
+function hasLiveChanges(report) {
+    return Boolean(report && (report.written.length > 0 || report.deleted.length > 0));
+}
+
+function mergeReconcileReports(first, second) {
+    if (!first) return second;
+    if (!second) return first;
+    const union = (a, b) => [...new Set([...a, ...b])];
+    return {
+        written: union(first.written, second.written),
+        deleted: union(first.deleted, second.deleted),
+        alreadyApplied: union(first.alreadyApplied, second.alreadyApplied),
+        skipped: union(first.skipped, second.skipped),
+        ignored: union(first.ignored, second.ignored),
+    };
+}
+
 async function finishReconcile({ userRoot, backendId, gitdir, categories, target, report, advanceOnSkip = false }) {
     if (advanceOnSkip || report.skipped.length === 0) {
         await git.writeRef({ fs: atomicFs, gitdir, ref: MAIN_REF, value: target, force: true });
@@ -362,6 +379,9 @@ async function snapshotStep(ctx, shadow) {
     const found = seed ? await seedConflicts({ gitdir, directories, skippedBases: seed.skippedBases, ours: snapshot.oid, theirs: currentMain }) : [];
     if (found.length === 0) {
         await recordCategories();
+        if (hasLiveChanges(seed?.report)) {
+            await notifyLiveApplied(ctx.onLiveApplied, seed.report);
+        }
         return { localHead: snapshot.oid, seeded: seed?.report ?? null, seededConflicts: [] };
     }
     const result = await onConflicts({ gitdir, base: null, ours: snapshot.oid, theirs: currentMain, files: await readCommitFiles({ gitdir, commitOid: snapshot.oid }), conflicts: found });
@@ -370,6 +390,9 @@ async function snapshotStep(ctx, shadow) {
     const { commit } = await git.readCommit({ fs: atomicFs, gitdir, oid: snapshot.oid });
     if (tree === commit.tree) {
         await recordCategories();
+        if (hasLiveChanges(seed?.report)) {
+            await notifyLiveApplied(ctx.onLiveApplied, seed.report);
+        }
         return { localHead: snapshot.oid, seeded: seed.report, seededConflicts: conflicts };
     }
     // Until the category record is written the categories stay newly
@@ -388,7 +411,8 @@ async function snapshotStep(ctx, shadow) {
     await recordCategories();
     const report = await reconcileLiveCas({ gitdir, directories, handle, categories, engine, base: snapshot.oid, target: recorded });
     await finishReconcile({ userRoot, backendId, gitdir, categories, target: recorded, report, advanceOnSkip: true });
-    await notifyLiveApplied(ctx.onLiveApplied, report);
+    const appliedReport = hasLiveChanges(seed?.report) ? mergeReconcileReports(seed.report, report) : report;
+    await notifyLiveApplied(ctx.onLiveApplied, appliedReport);
     return { localHead: recorded, seeded: seed.report, seededConflicts: conflicts };
 }
 
