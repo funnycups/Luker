@@ -34,6 +34,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed Vertex AI and Image Captioning Base URL routing and enabled keyless Base URL connection checks.
 - Redesigned the Connection Profile creation dialog and details view with a structured summary card, collapsible provider-filtered non-default settings, full-height mobile name input, and clean default names.
 - Fixed secret labels displaying raw API keys or service account JSON payloads when key exposure is enabled.
+- Fixed renaming or deleting connection profiles and chat completion presets leaving stale references across Workbench, Impersonate, Memory Graph, Orchestrator, Image Generation, Web Search, Character Editor Assistant, and TTS.
 
 ### World Info
 

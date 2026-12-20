@@ -162,6 +162,7 @@ import { escapeHtml } from '../../lib/html-escape.js';
 import { createAbortError, isAbortError, isAbortSignalLike, linkAbortSignals, throwIfAborted } from '../../lib/abort-utils.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 import { notifyMemorySettingsChanged } from './settings-events.js';
+import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 
 const CHAT_STATE_NAMESPACE = MODULE_NAME;
 const META_NAMESPACE = floorStateAdapterConstants.META_NAMESPACE;
@@ -10970,6 +10971,56 @@ jQuery(async () => {
         saveSettingsDebounced();
     }
     ensureUi();
+    const MEMORY_CHAT_CONNECTION_KEYS = Object.freeze([
+        'extractApiPresetName',
+        'recallApiPresetName',
+        'ragRewriteApiPresetName',
+        'requestApiPresetName',
+    ]);
+    const MEMORY_PRESET_KEYS = Object.freeze([
+        'extractPresetName',
+        'recallPresetName',
+        'ragRewriteLlmPresetName',
+        'requestLlmPresetName',
+    ]);
+    const MEMORY_RECALL_AFFECTING_KEYS = new Set([
+        'recallApiPresetName',
+        'recallPresetName',
+        'ragRewriteApiPresetName',
+        'ragRewriteLlmPresetName',
+        'embeddingProfileId',
+        'rerankProfileId',
+    ]);
+    const commitMemoryBindingSync = (keys, matcher, nextValue) => {
+        const settings = extension_settings[MODULE_NAME];
+        if (!settings || typeof settings !== 'object') return;
+        let recallTouched = false;
+        let mutated = false;
+        for (const key of keys) {
+            if (syncNamedBinding(settings, key, matcher, nextValue)) {
+                mutated = true;
+                if (MEMORY_RECALL_AFFECTING_KEYS.has(key)) recallTouched = true;
+            }
+        }
+        if (!mutated) return;
+        if (recallTouched) invalidateLatestRecallSnapshot();
+        saveSettingsDebounced();
+        notifyMemorySettingsChanged();
+    };
+    subscribeBindingLifecycle(context.eventSource, context.eventTypes, {
+        onChatConnectionRenamed: ({ oldName, newName }) => commitMemoryBindingSync(MEMORY_CHAT_CONNECTION_KEYS, oldName, newName),
+        onChatConnectionDeleted: ({ needles }) => commitMemoryBindingSync(MEMORY_CHAT_CONNECTION_KEYS, needles, ''),
+        onEmbedProfileDeleted: ({ id }) => {
+            if (!id) return;
+            commitMemoryBindingSync(['embeddingProfileId'], id, '');
+        },
+        onRerankProfileDeleted: ({ id }) => {
+            if (!id) return;
+            commitMemoryBindingSync(['rerankProfileId'], id, '');
+        },
+        onPresetRenamed: ({ oldName, newName }) => commitMemoryBindingSync(MEMORY_PRESET_KEYS, oldName, newName),
+        onPresetDeleted: ({ name }) => commitMemoryBindingSync(MEMORY_PRESET_KEYS, name, ''),
+    });
     void ensureMemoryStoreLoaded(context).catch(() => {});
     void syncPersistentProjectionForCurrentChat();
     // memory-graph publishes its 15 read/write tools into the

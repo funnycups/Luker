@@ -40,6 +40,7 @@ import {
 } from './lens-shared/preset-examples.js';
 import { t, translate } from './i18n.js';
 import { getWorkbenchApi } from './lens-shared/workbench-api.js';
+import { subscribeBindingLifecycle, syncNamedBinding } from './lib/binding-lifecycle.js';
 
 function isAbortLikeError(error, signal) {
     if (signal?.aborted) return true;
@@ -718,6 +719,47 @@ export function syncImpersonateSettingsUi({ context, powerUser }) {
 }
 
 /**
+ * Subscribes impersonate settings to connection-profile and chat-completion
+ * preset rename/delete events so stored references never dangle.
+ *
+ * @param {{ getContextFn?: () => object, context?: object, powerUser: object, saveSettingsDebounced?: () => void, eventSource?: object, eventTypes?: object }} params
+ * @returns {() => void}
+ */
+export function bindImpersonateLifecycleSync({
+    getContextFn = null,
+    context = null,
+    powerUser,
+    saveSettingsDebounced = null,
+    eventSource = null,
+    eventTypes = null,
+}) {
+    const resolveContext = typeof getContextFn === 'function' ? getContextFn : () => context;
+    const commitIfChanged = (mutated) => {
+        if (!mutated) return;
+        saveSettingsDebounced?.();
+        syncAllMountedForms(resolveContext(), powerUser);
+    };
+    return subscribeBindingLifecycle(eventSource, eventTypes, {
+        onChatConnectionRenamed: ({ oldName, newName }) => {
+            const target = powerUser?.impersonate;
+            commitIfChanged(syncNamedBinding(target, 'api_preset', oldName, newName));
+        },
+        onChatConnectionDeleted: ({ needles }) => {
+            const target = powerUser?.impersonate;
+            commitIfChanged(syncNamedBinding(target, 'api_preset', needles, ''));
+        },
+        onPresetRenamed: ({ oldName, newName }) => {
+            const target = powerUser?.impersonate;
+            commitIfChanged(syncNamedBinding(target, 'llm_preset', oldName, newName));
+        },
+        onPresetDeleted: ({ name }) => {
+            const target = powerUser?.impersonate;
+            commitIfChanged(syncNamedBinding(target, 'llm_preset', name, ''));
+        },
+    });
+}
+
+/**
  * Bind the User Settings collapsible `Impersonate` drawer and subscribe to preset/profile refresh events.
  * @param {{ getContextFn?: () => object, context?: object, powerUser: object, saveSettingsDebounced: () => void, eventSource?: object, eventTypes?: object }} params
  */
@@ -750,6 +792,13 @@ export function initImpersonateSettingsUi({
         deriveButton: document.getElementById('impersonate_derive_preset'),
     };
     bindImpersonateForm(form, { getContextFn: resolveContext, powerUser, saveSettingsDebounced });
+    bindImpersonateLifecycleSync({
+        getContextFn: resolveContext,
+        powerUser,
+        saveSettingsDebounced,
+        eventSource,
+        eventTypes,
+    });
 
     const refreshEvents = [
         eventTypes?.APP_READY,

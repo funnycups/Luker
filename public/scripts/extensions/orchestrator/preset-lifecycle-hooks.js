@@ -19,6 +19,7 @@
  */
 
 import { isAnyBuiltinPresetRefSyntax, isCurrentPresetSentinel } from '../../lib/builtin-presets.js';
+import { syncNamedBinding } from '../../lib/binding-lifecycle.js';
 import { getExecutionMode } from './character-overrides.js';
 import { getDisplayedScope } from './editor-display.js';
 import { getCurrentAvatar } from './snapshot-cache.js';
@@ -197,22 +198,73 @@ export function computeActiveOrchPresetScope(context, settings) {
 }
 
 /**
+ * Walk a `presetLibraries` container (either global-scope or card-embedded —
+ * the shape is identical) and update every matching `field` (`promptPresetName`
+ * or `apiPresetName`) to `nextValue`.
+ *
+ * Fields visited per mode:
+ *   loop[id]                       .<field>
+ *   agenda[id].planner             .<field>
+ *   agenda[id].agents[*]           .<field>
+ *   director[id].mainAgent         .<field>
+ *   director[id].subAgents[*]      .<field>
+ *   spec[id].presets[*]            .<field>
+ *
+ * @param {object|undefined} presetLibraries
+ * @param {'promptPresetName'|'apiPresetName'} field
+ * @param {string | string[] | Set<string>} matcher
+ * @param {string} nextValue
+ * @returns {boolean}
+ */
+export function syncLibraryFieldReference(presetLibraries, field, matcher, nextValue) {
+    if (!presetLibraries || typeof presetLibraries !== 'object' || !field) return false;
+    let mutated = false;
+    const syncHost = (host) => {
+        if (syncNamedBinding(host, field, matcher, nextValue)) {
+            mutated = true;
+        }
+    };
+
+    const loop = presetLibraries.loop;
+    if (loop && typeof loop === 'object') {
+        for (const entry of Object.values(loop)) syncHost(entry);
+    }
+    const agenda = presetLibraries.agenda;
+    if (agenda && typeof agenda === 'object') {
+        for (const entry of Object.values(agenda)) {
+            syncHost(entry?.planner);
+            const agents = entry?.agents;
+            if (agents && typeof agents === 'object') {
+                for (const agent of Object.values(agents)) syncHost(agent);
+            }
+        }
+    }
+    const director = presetLibraries.director;
+    if (director && typeof director === 'object') {
+        for (const entry of Object.values(director)) {
+            syncHost(entry?.mainAgent);
+            const subs = entry?.subAgents;
+            if (Array.isArray(subs)) {
+                for (const sub of subs) syncHost(sub);
+            }
+        }
+    }
+    const spec = presetLibraries.spec;
+    if (spec && typeof spec === 'object') {
+        for (const entry of Object.values(spec)) {
+            const presets = entry?.presets;
+            if (presets && typeof presets === 'object') {
+                for (const preset of Object.values(presets)) syncHost(preset);
+            }
+        }
+    }
+    return mutated;
+}
+
+/**
  * Walk a `presetLibraries` container (either global-scope or
  * card-embedded — the shape is identical) and clear every
  * `promptPresetName` field that matches the just-deleted preset name.
- *
- * Fields cleared per mode (from `orchestrator/defaults.js`,
- * `director-defaults.js`, `agenda-profile.js`, `editable-spec.js`):
- *
- *   loop[id]                       .promptPresetName
- *   agenda[id].planner             .promptPresetName
- *   agenda[id].agents[*]           .promptPresetName
- *   director[id].mainAgent         .promptPresetName
- *   director[id].subAgents[*]      .promptPresetName
- *   spec[id].presets[*]            .promptPresetName
- *
- * Returns true if any field was cleared, so the caller can gate a
- * persist call.
  *
  * @param {object|undefined} presetLibraries
  * @param {string} deletedName
@@ -222,46 +274,5 @@ export function purgePromptPresetNameInLibrary(presetLibraries, deletedName) {
     const targetName = String(deletedName || '');
     if (!presetLibraries || typeof presetLibraries !== 'object' || !targetName) return false;
     if (isAnyBuiltinPresetRefSyntax(targetName) || isCurrentPresetSentinel(targetName)) return false;
-    let mutated = false;
-    const clearIfMatch = (host, field) => {
-        if (host && typeof host === 'object' && String(host[field] || '') === targetName) {
-            host[field] = '';
-            mutated = true;
-        }
-    };
-
-    const loop = presetLibraries.loop;
-    if (loop && typeof loop === 'object') {
-        for (const entry of Object.values(loop)) clearIfMatch(entry, 'promptPresetName');
-    }
-    const agenda = presetLibraries.agenda;
-    if (agenda && typeof agenda === 'object') {
-        for (const entry of Object.values(agenda)) {
-            clearIfMatch(entry?.planner, 'promptPresetName');
-            const agents = entry?.agents;
-            if (agents && typeof agents === 'object') {
-                for (const agent of Object.values(agents)) clearIfMatch(agent, 'promptPresetName');
-            }
-        }
-    }
-    const director = presetLibraries.director;
-    if (director && typeof director === 'object') {
-        for (const entry of Object.values(director)) {
-            clearIfMatch(entry?.mainAgent, 'promptPresetName');
-            const subs = entry?.subAgents;
-            if (Array.isArray(subs)) {
-                for (const sub of subs) clearIfMatch(sub, 'promptPresetName');
-            }
-        }
-    }
-    const spec = presetLibraries.spec;
-    if (spec && typeof spec === 'object') {
-        for (const entry of Object.values(spec)) {
-            const presets = entry?.presets;
-            if (presets && typeof presets === 'object') {
-                for (const preset of Object.values(presets)) clearIfMatch(preset, 'promptPresetName');
-            }
-        }
-    }
-    return mutated;
+    return syncLibraryFieldReference(presetLibraries, 'promptPresetName', targetName, '');
 }

@@ -22,7 +22,7 @@ import {
     listModelsForDraft,
     listOpenAIPresetNames,
     saveOpenAIPreset,
-    subscribe,
+    subscribeWorkbenchBindingLifecycle,
 } from '../../public/scripts/extensions/workbench/source-luker.js';
 import { createConnectionManagerWorkbenchApi } from '../../public/scripts/extensions/connection-manager/workbench-api.js';
 import { ZH_CN as WB_ZH_CN, ZH_TW as WB_ZH_TW } from '../../public/scripts/extensions/workbench/i18n.js';
@@ -534,7 +534,7 @@ describe('workbench API settings page & quick-add', () => {
         page.destroy();
     });
 
-    test('source-luker helpers normalize CM API calls and deleteApiProfile clears aiSlots and workbench.ai by ID and name', async () => {
+    test('source-luker helpers normalize CM API calls and delegate profile delete/rename sync to lifecycle events', async () => {
         const reg = createWorkbenchRegistry();
         const memoryStore = { extractApiPresetName: 'Fast Aux', embeddingProfileId: 'emb-1' };
         reg.registerSettings({
@@ -554,6 +554,10 @@ describe('workbench API settings page & quick-add', () => {
             },
         });
 
+        const listeners = new Map();
+        const emit = (evt, ...args) => {
+            for (const fn of [...(listeners.get(evt) || [])]) fn(...args);
+        };
         const savedPresets = ['Existing'];
         const cmApi = {
             getState: () => ({
@@ -568,11 +572,28 @@ describe('workbench API settings page & quick-add', () => {
             selectMainProfile: jest.fn(async () => ({ ok: true })),
             setAuxiliaryConfig: jest.fn(async () => ({ ok: true })),
             createQuickProfile: jest.fn(async (spec) => ({ ok: true, profile: { id: 'new-1', ...spec } })),
-            deleteProfile: jest.fn(async ({ id }) => ({ ok: true, deletedId: id, deletedName: id === 'chat-2' ? 'Fast Aux' : 'Embed One' })),
+            deleteProfile: jest.fn(async ({ mode, id }) => {
+                const deletedName = id === 'chat-2' ? 'Fast Aux' : 'Embed One';
+                emit('connection_profile_deleted', { id, name: deletedName, mode: mode === 'chat' ? 'cc' : mode });
+                return { ok: true, deletedId: id, deletedName };
+            }),
             listModelsForDraft: jest.fn(async () => ({ ok: true, models: [{ id: 'm1' }] })),
         };
         const savePresetMock = jest.fn(async (name) => { savedPresets.push(name); });
         const ctx = {
+            eventSource: {
+                on: (evt, fn) => {
+                    if (!listeners.has(evt)) listeners.set(evt, new Set());
+                    listeners.get(evt).add(fn);
+                },
+                off: (evt, fn) => listeners.get(evt)?.delete(fn),
+            },
+            eventTypes: {
+                CONNECTION_PROFILE_UPDATED: 'connection_profile_updated',
+                CONNECTION_PROFILE_DELETED: 'connection_profile_deleted',
+                PRESET_RENAMED: 'preset_renamed',
+                PRESET_DELETED: 'preset_deleted',
+            },
             extensionSettings: {
                 workbench: {
                     ai: {
@@ -587,6 +608,7 @@ describe('workbench API settings page & quick-add', () => {
             getPresetManager: () => ({ getAllPresets: () => [...savedPresets], savePreset: savePresetMock }),
         };
         globalThis.Luker = { getContext: () => ctx };
+        const unsubBindings = subscribeWorkbenchBindingLifecycle(ctx, reg);
 
         expect(readApiState(ctx).available).toBe(true);
         expect(getQuickProviderCatalog('chat', ctx)).toHaveLength(3);
@@ -603,16 +625,17 @@ describe('workbench API settings page & quick-add', () => {
         await saveOpenAIPreset('NewClean', { temperature: 0.7 }, { select: true }, ctx);
         expect(savePresetMock).toHaveBeenCalledWith('NewClean', { temperature: 0.7 }, { select: false });
 
-        // Delete by ID clears by name in memoryStore & workbench.ai.default, and by ID in workbench.ai.ask
+        // Workbench clears only its own workbench.ai slots via lifecycle events; extension stores manage themselves
         const delChat = await deleteApiProfile({ mode: 'chat', id: 'chat-2' }, ctx, reg);
         expect(delChat).toEqual({ ok: true, deletedId: 'chat-2', deletedName: 'Fast Aux' });
-        expect(memoryStore.extractApiPresetName).toBe('');
+        expect(memoryStore.extractApiPresetName).toBe('Fast Aux');
         expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('');
         expect(ctx.extensionSettings.workbench.ai.ask.connection).toBe('');
 
         const delEmb = await deleteApiProfile({ mode: 'embed', id: 'emb-1' }, ctx, reg);
         expect(delEmb).toEqual({ ok: true, deletedId: 'emb-1', deletedName: 'Embed One' });
-        expect(memoryStore.embeddingProfileId).toBe('');
+        expect(memoryStore.embeddingProfileId).toBe('emb-1');
+        unsubBindings();
     });
 
     test('settings.js auxiliaryCard navigates to app.go("api") when api page exists and falls back to openConnectionManager otherwise', async () => {
@@ -1020,7 +1043,7 @@ describe('workbench API settings page & quick-add', () => {
         page.destroy();
     });
 
-    test('source-luker updateQuickApiProfile propagates chat renames to aiSlots and workbench.ai and passes profileId to openPlugDrawer', async () => {
+    test('source-luker updateQuickApiProfile notifies registry, delegates rename sync to lifecycle events, and passes profileId to openPlugDrawer', async () => {
         const reg = createWorkbenchRegistry();
         const memoryStore = { extractApiPresetName: 'Fast Aux', embeddingProfileId: 'emb-1' };
         reg.registerSettings({
@@ -1040,16 +1063,38 @@ describe('workbench API settings page & quick-add', () => {
             },
         });
 
+        const listeners = new Map();
+        const emit = (evt, ...args) => {
+            for (const fn of [...(listeners.get(evt) || [])]) fn(...args);
+        };
         const cmApi = {
-            updateQuickProfile: jest.fn(async () => ({
-                ok: true,
-                profile: { id: 'chat-2', name: 'Renamed Aux', mode: 'cc' },
-                previousName: 'Fast Aux',
-                renamed: true,
-            })),
+            updateQuickProfile: jest.fn(async () => {
+                const oldProfile = { id: 'chat-2', name: 'Fast Aux', mode: 'cc' };
+                const newProfile = { id: 'chat-2', name: 'Renamed Aux', mode: 'cc' };
+                emit('connection_profile_updated', oldProfile, newProfile);
+                return {
+                    ok: true,
+                    profile: newProfile,
+                    previousName: 'Fast Aux',
+                    renamed: true,
+                };
+            }),
             openPlugDrawer: jest.fn(() => true),
         };
         const ctx = {
+            eventSource: {
+                on: (evt, fn) => {
+                    if (!listeners.has(evt)) listeners.set(evt, new Set());
+                    listeners.get(evt).add(fn);
+                },
+                off: (evt, fn) => listeners.get(evt)?.delete(fn),
+            },
+            eventTypes: {
+                CONNECTION_PROFILE_UPDATED: 'connection_profile_updated',
+                CONNECTION_PROFILE_DELETED: 'connection_profile_deleted',
+                PRESET_RENAMED: 'preset_renamed',
+                PRESET_DELETED: 'preset_deleted',
+            },
             extensionSettings: {
                 workbench: {
                     ai: {
@@ -1061,16 +1106,20 @@ describe('workbench API settings page & quick-add', () => {
             saveSettingsDebounced: jest.fn(),
             getExtensionApi: (name) => (name === 'connection-manager' ? cmApi : null),
         };
+        globalThis.Luker = { getContext: () => ctx };
+        const unsubBindings = subscribeWorkbenchBindingLifecycle(ctx, reg);
 
         const res = await updateQuickApiProfile({ id: 'chat-2', mode: 'chat', name: 'Renamed Aux' }, ctx, reg);
         expect(res.ok).toBe(true);
-        expect(memoryStore.extractApiPresetName).toBe('Renamed Aux');
+        // Extension settings are not mutated by Workbench; Workbench updates its own workbench.ai via events
+        expect(memoryStore.extractApiPresetName).toBe('Fast Aux');
         expect(memoryStore.embeddingProfileId).toBe('emb-1');
         expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('Renamed Aux');
         expect(ctx.extensionSettings.workbench.ai.targets.ask.connection).toBe('Renamed Aux');
 
         expect(openPlugDrawer('embed', 'emb-1', ctx)).toBe(true);
         expect(cmApi.openPlugDrawer).toHaveBeenCalledWith('embed', 'emb-1');
+        unsubBindings();
     });
 
     test('workbench and core i18n cover all new inline-edit and advanced-option strings in both zh-CN and zh-TW', () => {
@@ -1639,7 +1688,7 @@ describe('workbench API settings page & quick-add', () => {
         expect(listEmbeddingModels.mock.calls[0][0].profile).not.toHaveProperty('draft_no_auth');
     });
 
-    test('Regression #7: legacy Connection Manager delete and rename events sync AI slots and workbench.ai via source-luker subscribe', async () => {
+    test('subscribeWorkbenchBindingLifecycle syncs workbench.ai (default, ask, targets) on connection and preset rename/delete without touching extension stores', async () => {
         const reg = createWorkbenchRegistry();
         const memoryStore = { extractApiPresetName: 'Legacy Chat', embeddingProfileId: 'emb-legacy' };
         reg.registerSettings({
@@ -1676,13 +1725,16 @@ describe('workbench API settings page & quick-add', () => {
             eventTypes: {
                 CONNECTION_PROFILE_DELETED: 'connection_profile_deleted',
                 CONNECTION_PROFILE_UPDATED: 'connection_profile_updated',
+                PRESET_RENAMED: 'preset_renamed',
+                PRESET_DELETED: 'preset_deleted',
             },
             extensionSettings: {
                 workbench: {
                     ai: {
-                        default: { connection: 'Legacy Chat', preset: '' },
-                        ask: { connection: 'Legacy Chat', preset: '' },
-                        targets: { orch: { connection: 'Legacy Chat', preset: '' } },
+                        default: { connection: 'Legacy Chat', preset: 'CustomPreset' },
+                        ask: { connection: 'Legacy Chat', preset: 'CustomPreset' },
+                        memory: { connection: 'Legacy Chat', preset: 'CustomPreset' },
+                        targets: { orch: { connection: 'Legacy Chat', preset: 'CustomPreset' } },
                     },
                 },
             },
@@ -1692,8 +1744,7 @@ describe('workbench API settings page & quick-add', () => {
 
         const regNotifySpy = jest.fn();
         const unsubReg = reg.subscribe(regNotifySpy);
-        const onChange = jest.fn();
-        const unsub = subscribe(onChange, reg);
+        const unsubBindings = subscribeWorkbenchBindingLifecycle(ctx, reg);
 
         // Renaming embed profile with identical old name must not alter workbench.ai chat slots
         await ctx.eventSource.emit(
@@ -1701,43 +1752,63 @@ describe('workbench API settings page & quick-add', () => {
             { id: 'emb-legacy', mode: 'embed', name: 'Legacy Chat' },
             { id: 'emb-legacy', mode: 'embed', name: 'Embed Renamed' },
         );
-        await flush();
         expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('Legacy Chat');
         expect(memoryStore.embeddingProfileId).toBe('emb-legacy');
 
-        // Renaming chat profile updates chat aiSlots and workbench.ai
+        // Renaming chat profile updates workbench.ai only (not extension stores)
         await ctx.eventSource.emit(
             ctx.eventTypes.CONNECTION_PROFILE_UPDATED,
             { id: 'chat-leg', mode: 'cc', name: 'Legacy Chat' },
             { id: 'chat-leg', mode: 'cc', name: 'Legacy Chat v2' },
         );
-        await flush();
-        expect(memoryStore.extractApiPresetName).toBe('Legacy Chat v2');
+        expect(memoryStore.extractApiPresetName).toBe('Legacy Chat');
         expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('Legacy Chat v2');
         expect(ctx.extensionSettings.workbench.ai.ask.connection).toBe('Legacy Chat v2');
+        expect(ctx.extensionSettings.workbench.ai.memory.connection).toBe('Legacy Chat v2');
         expect(ctx.extensionSettings.workbench.ai.targets.orch.connection).toBe('Legacy Chat v2');
         expect(ctx.saveSettingsDebounced).toHaveBeenCalled();
         expect(regNotifySpy).toHaveBeenCalled();
 
-        // Deleting embed profile clears embedding slot by id; deleting chat profile clears chat slot + workbench.ai by name/id
+        // Renaming OpenAI preset updates workbench.ai presets
+        await ctx.eventSource.emit(
+            ctx.eventTypes.PRESET_RENAMED,
+            { apiId: 'openai', oldName: 'CustomPreset', newName: 'CustomPreset v2' },
+        );
+        expect(ctx.extensionSettings.workbench.ai.default.preset).toBe('CustomPreset v2');
+        expect(ctx.extensionSettings.workbench.ai.ask.preset).toBe('CustomPreset v2');
+        expect(ctx.extensionSettings.workbench.ai.memory.preset).toBe('CustomPreset v2');
+        expect(ctx.extensionSettings.workbench.ai.targets.orch.preset).toBe('CustomPreset v2');
+
+        // Deleting embed profile does not touch workbench.ai chat slots or extension stores
         await ctx.eventSource.emit(
             ctx.eventTypes.CONNECTION_PROFILE_DELETED,
-            { id: 'emb-legacy', mode: 'embed', name: 'Embed Renamed' },
+            { id: 'emb-legacy', mode: 'embed', name: 'Legacy Chat v2' },
         );
-        await flush();
-        expect(memoryStore.embeddingProfileId).toBe('');
+        expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('Legacy Chat v2');
+        expect(memoryStore.embeddingProfileId).toBe('emb-legacy');
 
+        // Deleting chat profile clears workbench.ai connections only
         await ctx.eventSource.emit(
             ctx.eventTypes.CONNECTION_PROFILE_DELETED,
             { id: 'chat-leg', mode: 'cc', name: 'Legacy Chat v2' },
         );
-        await flush();
-        expect(memoryStore.extractApiPresetName).toBe('');
+        expect(memoryStore.extractApiPresetName).toBe('Legacy Chat');
         expect(ctx.extensionSettings.workbench.ai.default.connection).toBe('');
         expect(ctx.extensionSettings.workbench.ai.ask.connection).toBe('');
+        expect(ctx.extensionSettings.workbench.ai.memory.connection).toBe('');
         expect(ctx.extensionSettings.workbench.ai.targets.orch.connection).toBe('');
 
-        unsub();
+        // Deleting OpenAI preset clears workbench.ai presets
+        await ctx.eventSource.emit(
+            ctx.eventTypes.PRESET_DELETED,
+            { apiId: 'openai', name: 'CustomPreset v2' },
+        );
+        expect(ctx.extensionSettings.workbench.ai.default.preset).toBe('');
+        expect(ctx.extensionSettings.workbench.ai.ask.preset).toBe('');
+        expect(ctx.extensionSettings.workbench.ai.memory.preset).toBe('');
+        expect(ctx.extensionSettings.workbench.ai.targets.orch.preset).toBe('');
+
+        unsubBindings();
         unsubReg();
     });
 

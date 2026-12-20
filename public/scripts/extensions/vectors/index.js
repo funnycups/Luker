@@ -43,6 +43,7 @@ import {
     upsertRerankProfile,
     renderProfileSelect,
 } from '../connection-manager/embed-rerank.js';
+import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 import { EmbeddingService } from '../../embedding-service.js';
 import { initializePromptDefaults, requireStoredPrompt } from '../../lib/prompt-values.js';
 import { t, translate } from '../../i18n.js';
@@ -1521,6 +1522,19 @@ export async function init() {
         settings.rerankProfileId = String($('#vectors_rerank_profile').val() || '');
         persistSettings();
         updateProfileButtonStates();
+    });
+
+    subscribeBindingLifecycle(eventSource, event_types, {
+        onEmbedProfileDeleted: ({ id }) => {
+            if (!id || !syncNamedBinding(settings, 'embeddingProfileId', id, '')) return;
+            persistSettings();
+            refreshEmbeddingProfileSelect();
+        },
+        onRerankProfileDeleted: ({ id }) => {
+            if (!id || !syncNamedBinding(settings, 'rerankProfileId', id, '')) return;
+            persistSettings();
+            refreshRerankProfileSelect();
+        },
     });
 
     // Refresh dropdowns when profiles are CRUD'd from any source.

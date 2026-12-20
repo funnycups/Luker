@@ -43,6 +43,7 @@ import { getMessageTimeStamp, humanizedDateTime } from '../../RossAscends-mods.j
 import { SECRET_KEYS, secret_state } from '../../secrets.js';
 import { getNovelAnlas, getNovelUnlimitedImageGeneration, loadNovelSubscriptionData } from '../../nai-settings.js';
 import { getMultimodalCaption } from '../shared.js';
+import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 import { SlashCommandParser } from '../../slash-commands/SlashCommandParser.js';
 import { SlashCommand } from '../../slash-commands/SlashCommand.js';
 import {
@@ -7385,6 +7386,33 @@ export async function init() {
             }
             await loadSettingOptions();
         });
+    });
+
+    const syncSdConnectionBindings = (matcher, nextValue) => {
+        const sd = extension_settings.sd;
+        if (!sd || typeof sd !== 'object') return;
+        let mutated = syncNamedBinding(sd, 'connection_profile', matcher, nextValue);
+        const buckets = [sd.generationPresets, generationPresetState.bucket].filter(
+            (b) => b && Array.isArray(b.presets),
+        );
+        const seenPresets = new Set();
+        for (const bucket of buckets) {
+            for (const preset of bucket.presets) {
+                if (!preset || seenPresets.has(preset)) continue;
+                seenPresets.add(preset);
+                if (syncNamedBinding(preset.config, 'connection_profile', matcher, nextValue)) {
+                    mutated = true;
+                }
+            }
+        }
+        if (mutated) {
+            saveSettingsDebounced();
+        }
+    };
+
+    subscribeBindingLifecycle(eventSource, event_types, {
+        onChatConnectionRenamed: ({ oldName, newName }) => syncSdConnectionBindings(oldName, newName),
+        onChatConnectionDeleted: ({ needles }) => syncSdConnectionBindings(needles, ''),
     });
 
     [event_types.CONNECTION_PROFILE_CREATED, event_types.CONNECTION_PROFILE_UPDATED, event_types.CONNECTION_PROFILE_DELETED].forEach(event => {

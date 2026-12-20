@@ -28,6 +28,7 @@ import { clampMaxRetries, formatRetryStatusWhitelist, parseRetryStatusWhitelist 
 import { clampRequestTimeout } from './request-timeout.js';
 import { normalizeNetworkProxyUrl } from './network-proxy.js';
 import { clampAutoContinueMaxAttempts } from './auto-continue-truncated.js';
+import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 import { resolveChatSourceFromApiAlias, getChatCompletionConnectionProfiles } from './profile-resolver.js';
 import {
     buildConnectionProfileViewModel,
@@ -2145,6 +2146,23 @@ export async function init() {
             if (rerankSelect) renderProfileSelect(rerankSelect, 'rerank', editingRerankId);
             notifyWorkbench();
         });
+    });
+
+    subscribeBindingLifecycle(eventSource, event_types, {
+        onPresetRenamed: ({ oldName, newName }) => {
+            const cm = extension_settings.connectionManager;
+            if (!syncNamedBinding(cm, 'auxiliaryPreset', oldName, newName)) return;
+            saveSettingsDebounced();
+            notifyWorkbench();
+            void eventSource.emit(event_types.SETTINGS_UPDATED);
+        },
+        onPresetDeleted: ({ name }) => {
+            const cm = extension_settings.connectionManager;
+            if (!syncNamedBinding(cm, 'auxiliaryPreset', name, '')) return;
+            saveSettingsDebounced();
+            notifyWorkbench();
+            void eventSource.emit(event_types.SETTINGS_UPDATED);
+        },
     });
 
     refreshEmbedSelect();

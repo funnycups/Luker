@@ -615,6 +615,7 @@ export function createSettingsPage(app) {
     return {
         el,
         show(opts = {}) {
+            liveSettings = null;
             paint();
             ensureChoices();
             if (!prompts) loadPrompts();
@@ -631,6 +632,7 @@ export function createSettingsPage(app) {
             if (isGroupedPresetSelectActive(el)) {
                 return;
             }
+            liveSettings = null;
             choicesVersion++;
             choices = null;
             if (el.isConnected) {
@@ -638,6 +640,7 @@ export function createSettingsPage(app) {
             }
         },
         onRegistryUpdate() {
+            liveSettings = null;
             promptsVersion++;
             choicesVersion++;
             prompts = null;

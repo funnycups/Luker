@@ -18,6 +18,7 @@ import { openWorkspaceInPopup } from '../../../lens-shared/workspace-popup.js';
 import { attachImageActivityDock, getImageActivityStore } from '../activity.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
+import { subscribeBindingLifecycle, syncNamedBinding } from '../../../lib/binding-lifecycle.js';
 
 let activeIllustrationErrorToast = null;
 let failedMarkupHookRegistered = false;
@@ -204,6 +205,48 @@ export async function initIllustration(bridge) {
     eventSource.on(event_types.CHAT_CHANGED, () => {
         pipeline.cancelAll();
         actions?.cancelAll();
+    });
+
+    const syncIllustrationPresetBindings = (subKey, field, matcher, nextValue) => {
+        const presets = Array.isArray(settings?.presets) ? settings.presets : [];
+        let mutated = false;
+        for (const preset of presets) {
+            if (syncNamedBinding(preset?.[subKey], field, matcher, nextValue)) {
+                mutated = true;
+            }
+        }
+        return mutated;
+    };
+
+    subscribeBindingLifecycle(eventSource, event_types, {
+        onChatConnectionRenamed: ({ oldName, newName }) => {
+            const m1 = syncIllustrationPresetBindings('llm', 'apiPresetName', oldName, newName);
+            const m2 = syncIllustrationPresetBindings('explorationLlm', 'apiPresetName', oldName, newName);
+            if (!m1 && !m2) return;
+            saveSettingsDebounced();
+            settingsUi.refreshFields();
+        },
+        onChatConnectionDeleted: ({ needles }) => {
+            const m1 = syncIllustrationPresetBindings('llm', 'apiPresetName', needles, '');
+            const m2 = syncIllustrationPresetBindings('explorationLlm', 'apiPresetName', needles, '');
+            if (!m1 && !m2) return;
+            saveSettingsDebounced();
+            settingsUi.refreshFields();
+        },
+        onPresetRenamed: ({ oldName, newName }) => {
+            const m1 = syncIllustrationPresetBindings('llm', 'llmPresetName', oldName, newName);
+            const m2 = syncIllustrationPresetBindings('explorationLlm', 'llmPresetName', oldName, newName);
+            if (!m1 && !m2) return;
+            saveSettingsDebounced();
+            settingsUi.refreshFields();
+        },
+        onPresetDeleted: ({ name }) => {
+            const m1 = syncIllustrationPresetBindings('llm', 'llmPresetName', name, '');
+            const m2 = syncIllustrationPresetBindings('explorationLlm', 'llmPresetName', name, '');
+            if (!m1 && !m2) return;
+            saveSettingsDebounced();
+            settingsUi.refreshFields();
+        },
     });
 
     for (const event of [

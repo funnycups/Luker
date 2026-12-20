@@ -478,39 +478,6 @@ export async function writeAiSlot(slotId, part, value, registry = null) {
     return false;
 }
 
-/** Clears every connection slot that points at any deleted profile id or name. */
-export async function clearAiSlotsReferencing(profileIdsOrNames, registry = null) {
-    const rawList = Array.isArray(profileIdsOrNames) ? profileIdsOrNames : [profileIdsOrNames];
-    const needles = new Set(rawList.map(v => String(v || '').trim()).filter(Boolean));
-    if (needles.size === 0) return 0;
-    let cleared = 0;
-    for (const slot of listAiSlots(registry)) {
-        const cur = String(slot.connection?.value || '').trim();
-        if (cur && needles.has(cur)) {
-            await writeAiSlot(slot.id, 'connection', '', registry);
-            cleared++;
-        }
-    }
-    return cleared;
-}
-
-export async function renameAiSlotsReferencing(oldName, newName, registry = null) {
-    const prev = String(oldName || '').trim();
-    const next = String(newName || '').trim();
-    if (!prev || !next || prev === next) return 0;
-    let updated = 0;
-    for (const slot of listAiSlots(registry)) {
-        const kind = slot.connection?.kind || 'chat';
-        if (kind !== 'chat') continue;
-        const cur = String(slot.connection?.value || '').trim();
-        if (cur === prev) {
-            await writeAiSlot(slot.id, 'connection', next, registry);
-            updated++;
-        }
-    }
-    return updated;
-}
-
 // ---------------------------------------------------------------------------
 // Core setting written by the Simple edition
 // ---------------------------------------------------------------------------

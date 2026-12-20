@@ -1120,6 +1120,7 @@ class PresetManager {
 
             this.updatePresetNameInGroups(canonicalOldName, canonicalNewName);
             this.rebuildSelectWithGroups();
+            return { oldName: canonicalOldName, newName: canonicalNewName };
         } catch (error) {
             if (!errorToasted) {
                 toastr.error(t`Check the server connection and reload the page to prevent data loss.`, t`Preset could not be renamed`);
@@ -2794,12 +2795,17 @@ export async function initPresetManager() {
         }
 
         await eventSource.emit(event_types.PRESET_RENAMED_BEFORE, { apiId: apiId, oldName: oldName, newName: newName });
+        let renamed;
         try {
-            await presetManager.renamePreset(newName);
+            renamed = await presetManager.renamePreset(newName);
         } catch {
             return;
         }
-        await eventSource.emit(event_types.PRESET_RENAMED, { apiId: apiId, oldName: oldName, newName: newName });
+        await eventSource.emit(event_types.PRESET_RENAMED, {
+            apiId: apiId,
+            oldName: renamed?.oldName || oldName,
+            newName: renamed?.newName || newName,
+        });
 
         const successToast = !presetManager.isAdvancedFormatting() ? t`Preset renamed` : t`Template renamed`;
         toastr.success(successToast);

@@ -5,6 +5,7 @@
 // SuggestRuleProvider, IterateTarget). Zero direct extension imports.
 
 import { BUILTIN_PRESET_REFS, resolvePluginPresetRef } from '../../lib/builtin-presets.js';
+import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 import { accountLocalStorage } from '../../lens-shared/current-account.js';
 import { describeToolChoice, normalizeRequestId, normalizeWireTools } from '../../lib/request-inspector-tools.js';
 import { joinReasoningDetailsText } from '../../lib/reasoning-details.js';
@@ -21,8 +22,6 @@ import { runRules } from './model/suggest.js';
 import { defaultRegistry, resolveUiMode } from './registry.js';
 import {
     applyModule,
-    clearAiSlotsReferencing,
-    renameAiSlotsReferencing,
     describeModules,
     hasRunPanelProducer,
     listAiSlots,
@@ -313,53 +312,52 @@ export async function loadSnapshot(registry = defaultRegistry) {
     };
 }
 
-const profileMutationChains = new WeakMap();
-
-function enqueueProfileMutation(registryKey, task) {
-    const key = registryKey && typeof registryKey === 'object' ? registryKey : defaultRegistry;
-    const prev = profileMutationChains.get(key) || Promise.resolve();
-    const next = prev.catch(() => {}).then(task);
-    profileMutationChains.set(key, next);
-    return next;
+function syncWorkbenchAiField(ctx, field, matcher, nextValue) {
+    const ext = ctx?.extensionSettings;
+    if (!ext || typeof ext !== 'object') return 0;
+    const roots = [ext[SETTINGS_KEY]?.ai, ext[LEGACY_SETTINGS_KEY]?.ai].filter(
+        (bag) => bag && typeof bag === 'object' && !Array.isArray(bag),
+    );
+    if (!roots.length) return 0;
+    let updated = 0;
+    const visitBag = (bag) => {
+        for (const [k, slotObj] of Object.entries(bag)) {
+            if (!slotObj || typeof slotObj !== 'object' || Array.isArray(slotObj)) continue;
+            if (syncNamedBinding(slotObj, field, matcher, nextValue)) {
+                updated++;
+            }
+            if (k === 'targets') visitBag(slotObj);
+        }
+    };
+    for (const root of roots) visitBag(root);
+    return updated;
 }
 
-/** Synchronizes extension AI slots and workbench.ai when Connection Manager emits delete or chat-rename events. */
-export function handleConnectionProfileMutation(eventName, args = [], ctx = getContext(), registry = defaultRegistry) {
-    return enqueueProfileMutation(registry, async () => {
-        if (!ctx) return false;
-        if (eventName === 'CONNECTION_PROFILE_DELETED') {
-            const profile = args[0];
-            const needles = new Set([profile?.id, profile?.name].map(v => String(v || '').trim()).filter(Boolean));
-            if (!needles.size) return false;
-            const clearedExt = await clearAiSlotsReferencing([...needles], registry);
-            const clearedWb = clearWorkbenchAiReferencing(ctx, needles);
-            if (clearedExt > 0 || clearedWb > 0) {
-                persistAndNotify(ctx, registry);
-                return true;
-            }
-            return false;
+/**
+ * Keeps Workbench's own AI bindings (`workbench.ai`, including Q&A and
+ * target overrides) in sync with Connection Manager and Preset Manager
+ * rename/delete events. Extension-owned settings are synchronized by each
+ * extension itself.
+ */
+export function subscribeWorkbenchBindingLifecycle(ctx = getContext(), registry = defaultRegistry) {
+    if (!ctx?.eventSource || !ctx?.eventTypes) return () => {};
+    const syncAndPersist = (field, matcher, nextValue) => {
+        const liveCtx = getContext() || ctx;
+        const changed = syncWorkbenchAiField(liveCtx, field, matcher, nextValue);
+        if (changed > 0) {
+            persistAndNotify(liveCtx, registry);
         }
-        if (eventName === 'CONNECTION_PROFILE_UPDATED') {
-            const [oldProfile, newProfile] = args;
-            const mode = String(oldProfile?.mode || newProfile?.mode || '').trim().toLowerCase();
-            if (mode === 'embed' || mode === 'rerank') return false;
-            const oldName = String(oldProfile?.name || '').trim();
-            const newName = String(newProfile?.name || '').trim();
-            if (!oldName || !newName || oldName === newName) return false;
-            const renamedExt = await renameAiSlotsReferencing(oldName, newName, registry);
-            const renamedWb = renameWorkbenchAiReferencing(ctx, oldName, newName);
-            if (renamedExt > 0 || renamedWb > 0) {
-                persistAndNotify(ctx, registry);
-                return true;
-            }
-            return false;
-        }
-        return false;
+    };
+    return subscribeBindingLifecycle(ctx.eventSource, ctx.eventTypes, {
+        onChatConnectionRenamed: ({ oldName, newName }) => syncAndPersist('connection', oldName, newName),
+        onChatConnectionDeleted: ({ needles }) => syncAndPersist('connection', needles, ''),
+        onPresetRenamed: ({ oldName, newName }) => syncAndPersist('preset', oldName, newName),
+        onPresetDeleted: ({ name }) => syncAndPersist('preset', name, ''),
     });
 }
 
 /** Subscribes to the Luker events that should refresh the window. */
-export function subscribe(onChange, registry = defaultRegistry) {
+export function subscribe(onChange) {
     const ctx = getContext();
     if (!ctx?.eventSource || !ctx?.eventTypes) return () => {};
     const names = [
@@ -383,15 +381,7 @@ export function subscribe(onChange, registry = defaultRegistry) {
     for (const name of names) {
         const type = ctx.eventTypes[name];
         if (!type) continue;
-        const handler = (...args) => {
-            if (name === 'CONNECTION_PROFILE_DELETED' || name === 'CONNECTION_PROFILE_UPDATED') {
-                void handleConnectionProfileMutation(name, args, getContext() || ctx, registry)
-                    .catch((err) => console.error('[workbench/source-luker] profile mutation sync failed:', err))
-                    .finally(() => onChange(name, ...args));
-                return;
-            }
-            onChange(name, ...args);
-        };
+        const handler = (...args) => onChange(name, ...args);
         ctx.eventSource.on(type, handler);
         offs.push(() => ctx.eventSource.removeListener?.(type, handler) ?? ctx.eventSource.off?.(type, handler));
     }
@@ -1918,30 +1908,7 @@ export async function createQuickApiProfile(spec, ctx = getContext(), registry =
     }
 }
 
-function renameWorkbenchAiReferencing(ctx, oldName, newName) {
-    const prev = String(oldName || '').trim();
-    const next = String(newName || '').trim();
-    if (!prev || !next || prev === next) return 0;
-    const wbAi = ctx?.extensionSettings?.workbench?.ai;
-    if (!wbAi || typeof wbAi !== 'object' || Array.isArray(wbAi)) return 0;
-    let updated = 0;
-    const renameBag = (bag) => {
-        if (!bag || typeof bag !== 'object' || Array.isArray(bag)) return;
-        for (const [k, slotObj] of Object.entries(bag)) {
-            if (!slotObj || typeof slotObj !== 'object' || Array.isArray(slotObj)) continue;
-            const conn = String(slotObj.connection || '').trim();
-            if (conn === prev) {
-                slotObj.connection = next;
-                updated++;
-            }
-            if (k === 'targets') renameBag(slotObj);
-        }
-    };
-    renameBag(wbAi);
-    return updated;
-}
-
-/** 通过 Connection Manager 原地更新连接配置，并在改名时同步引用该名称的 AI 槽位。 */
+/** 通过 Connection Manager 原地更新连接配置；引用同步由各订阅者通过生命周期事件自治处理。 */
 export async function updateQuickApiProfile(spec, ctx = getContext(), registry = defaultRegistry) {
     const api = getConnectionManagerApi(ctx);
     if (typeof api?.updateQuickProfile !== 'function') {
@@ -1951,46 +1918,14 @@ export async function updateQuickApiProfile(spec, ctx = getContext(), registry =
         const res = await api.updateQuickProfile(spec);
         const outcome = normalizeApiWriteOutcome(res, i18n('Failed to update API connection'));
         if (!outcome.ok) return outcome;
-
-        let wbRenamed = 0;
-        const nextName = String(outcome.profile?.name || spec?.name || '').trim();
-        const specMode = String(spec?.mode || '').trim().toLowerCase();
-        if (outcome.renamed && outcome.previousName && nextName && outcome.previousName !== nextName && specMode !== 'embed' && specMode !== 'rerank') {
-            await renameAiSlotsReferencing(outcome.previousName, nextName, registry);
-            wbRenamed = renameWorkbenchAiReferencing(ctx, outcome.previousName, nextName);
-        }
-        if (wbRenamed > 0) {
-            persistAndNotify(ctx, registry);
-        } else {
-            registry?.notify?.();
-        }
+        registry?.notify?.();
         return outcome;
     } catch (err) {
         return { ok: false, error: String(err?.message || err || i18n('Failed to update API connection')) };
     }
 }
 
-function clearWorkbenchAiReferencing(ctx, needles) {
-    const wbAi = ctx?.extensionSettings?.workbench?.ai;
-    if (!wbAi || typeof wbAi !== 'object' || Array.isArray(wbAi)) return 0;
-    let cleared = 0;
-    const clearBag = (bag) => {
-        if (!bag || typeof bag !== 'object' || Array.isArray(bag)) return;
-        for (const [k, slotObj] of Object.entries(bag)) {
-            if (!slotObj || typeof slotObj !== 'object' || Array.isArray(slotObj)) continue;
-            const conn = String(slotObj.connection || '').trim();
-            if (conn && needles.has(conn)) {
-                slotObj.connection = '';
-                cleared++;
-            }
-            if (k === 'targets') clearBag(slotObj);
-        }
-    };
-    clearBag(wbAi);
-    return cleared;
-}
-
-/** 删除指定连接配置并清理引用该配置的扩展 AI 槽位与工作台槽位（同时匹配 ID 与名称）。 */
+/** 删除指定连接配置；引用清理由各订阅者通过生命周期事件自治处理。 */
 export async function deleteApiProfile(target, ctx = getContext(), registry = defaultRegistry) {
     const api = getConnectionManagerApi(ctx);
     if (typeof api?.deleteProfile !== 'function') {
@@ -1998,40 +1933,11 @@ export async function deleteApiProfile(target, ctx = getContext(), registry = de
     }
     const mode = normalizeApiMode(target?.mode);
     const id = String(target?.id || '').trim();
-    const needles = new Set([id].filter(Boolean));
-    try {
-        const st = api.getState?.() || {};
-        const allProfiles = [
-            ...(Array.isArray(st.profiles) ? st.profiles : []),
-            ...(Array.isArray(st.embedProfiles) ? st.embedProfiles : []),
-            ...(Array.isArray(st.rerankProfiles) ? st.rerankProfiles : []),
-        ];
-        for (const p of allProfiles) {
-            const pid = String(p?.id || '').trim();
-            const pname = String(p?.name || '').trim();
-            if (id && (pid === id || pname === id)) {
-                if (pid) needles.add(pid);
-                if (pname) needles.add(pname);
-            }
-        }
-    } catch (err) {
-        console.warn('[workbench] failed to read state before delete:', err);
-    }
-
     try {
         const res = await api.deleteProfile({ mode, id });
         const outcome = normalizeApiWriteOutcome(res, i18n('Failed to delete API connection'));
         if (!outcome.ok) return outcome;
-        if (outcome.deletedId) needles.add(String(outcome.deletedId).trim());
-        if (outcome.deletedName) needles.add(String(outcome.deletedName).trim());
-
-        await clearAiSlotsReferencing([...needles], registry);
-        const wbCleared = clearWorkbenchAiReferencing(ctx, needles);
-        if (wbCleared > 0) {
-            persistAndNotify(ctx, registry);
-        } else {
-            registry?.notify?.();
-        }
+        registry?.notify?.();
         return outcome;
     } catch (err) {
         return { ok: false, error: String(err?.message || err || i18n('Failed to delete API connection')) };
@@ -2099,7 +2005,7 @@ export function createLukerSource(registry = defaultRegistry) {
         readSettings: () => readSettings(),
         writeSettings: (next) => writeSettings(next),
         loadSnapshot: () => loadSnapshot(registry),
-        subscribe: (onChange) => subscribe(onChange, registry),
+        subscribe: (onChange) => subscribe(onChange),
         historyStorage: () => historyStorage(),
         createSessions: () => createSessions(),
         runRules: (snap, opts) => runRules(snap, opts),

@@ -15,7 +15,6 @@ import {
     normalizeOrchestrationSnapshot,
 } from './anchors.js';
 import { i18n, i18nFormat } from './i18n.js';
-import { isAnyBuiltinPresetRefSyntax, isCurrentPresetSentinel } from '../../lib/builtin-presets.js';
 import { initializePromptDefaults, requireStoredPrompt } from '../../lib/prompt-values.js';
 import { ensureStyles } from './styles.js';
 import { STATE_ERROR_REASONS } from '../../lib/state-errors.js';
@@ -190,8 +189,9 @@ import {
 } from './preset-library.js';
 import {
     computeActiveOrchPresetScope,
-    purgePromptPresetNameInLibrary,
+    syncLibraryFieldReference,
 } from './preset-lifecycle-hooks.js';
+import { subscribeBindingLifecycle, syncNamedBindings } from '../../lib/binding-lifecycle.js';
 import {
     LOOP_ITERATION_CONTRACT_LINES,
     applyLoopProfilePatchArgs,
@@ -4136,56 +4136,72 @@ jQuery(() => {
             }
         });
     }
-    // Hook chat-completion preset deletion: an orchestrator preset entry
-    // (loop, agenda planner/agent, director main/sub, spec preset) can
-    // hold an opaque `promptPresetName` pointing at a chat-completion
-    // preset by name. When that preset is deleted upstream, the runtime
-    // silently falls back to the global orchestration prompt preset via
-    // agent-preset-resolver, so the user's intent is lost without a
-    // warning. Clear the references at delete time so the fallback is a
-    // deliberate default, not a mystery. Only openai-family presets are
-    // relevant — other apiIds don't feed the chat-completion pipeline.
-    if (context.eventTypes?.PRESET_DELETED) {
-        context.eventSource.on(context.eventTypes.PRESET_DELETED, async ({ apiId, name } = {}) => {
-            try {
-                if (apiId !== 'openai') return;
-                const deletedName = String(name || '');
-                if (!deletedName || isAnyBuiltinPresetRefSyntax(deletedName) || isCurrentPresetSentinel(deletedName)) return;
-
-                let mutatedSettings = false;
-                const settings = extension_settings[MODULE_NAME];
-                if (settings && typeof settings === 'object') {
-                    if (String(settings.llmNodePresetName || '') === deletedName) {
-                        settings.llmNodePresetName = '';
-                        mutatedSettings = true;
-                    }
-                    if (String(settings.requestLlmPresetName || '') === deletedName) {
-                        settings.requestLlmPresetName = '';
-                        mutatedSettings = true;
-                    }
-                    if (purgePromptPresetNameInLibrary(settings.presetLibraries, deletedName)) {
-                        mutatedSettings = true;
-                    }
+    // Keep orchestrator global settings, presetLibraries, and card-embedded
+    // presetLibraries synchronized when chat connection profiles or OpenAI
+    // presets are renamed or deleted.
+    const syncOrchestratorBindings = async ({ topKeys, libraryField, matcher, nextValue, label }) => {
+        try {
+            let mutatedSettings = false;
+            const settings = extension_settings[MODULE_NAME];
+            if (settings && typeof settings === 'object') {
+                if (syncNamedBindings(settings, topKeys, matcher, nextValue)) {
+                    mutatedSettings = true;
                 }
-                if (mutatedSettings) saveSettingsDebounced();
-
-                // Card-embedded libraries: symmetric shape under
-                // character.data.extensions.orchestrator.presetLibraries.
-                // Persist per-character only when a card actually mutated,
-                // so cards with no orchestrator override skip the write.
-                const characters = Array.isArray(context?.characters) ? context.characters : [];
-                for (let i = 0; i < characters.length; i++) {
-                    const ext = characters[i]?.data?.extensions?.[MODULE_NAME];
-                    if (!ext || typeof ext !== 'object') continue;
-                    if (purgePromptPresetNameInLibrary(ext.presetLibraries, deletedName)) {
-                        await persistOrchestratorCharacterExtension(context, i, { ...ext });
-                    }
+                if (syncLibraryFieldReference(settings.presetLibraries, libraryField, matcher, nextValue)) {
+                    mutatedSettings = true;
                 }
-            } catch (err) {
-                console.warn(`[${MODULE_NAME}] PRESET_DELETED purge failed:`, err?.message || err);
             }
-        });
-    }
+            if (mutatedSettings) saveSettingsDebounced();
+
+            let mutatedCard = false;
+            const liveCtx = getContext() || context;
+            const characters = Array.isArray(liveCtx?.characters) ? liveCtx.characters : [];
+            for (let i = 0; i < characters.length; i++) {
+                const ext = characters[i]?.data?.extensions?.[MODULE_NAME];
+                if (!ext || typeof ext !== 'object') continue;
+                if (syncLibraryFieldReference(ext.presetLibraries, libraryField, matcher, nextValue)) {
+                    mutatedCard = true;
+                    await persistOrchestratorCharacterExtension(liveCtx, i, { ...ext });
+                }
+            }
+            if (mutatedSettings || mutatedCard) {
+                notifyOrchSettingsChanged();
+            }
+        } catch (err) {
+            console.error(`[${MODULE_NAME}] ${label} sync failed:`, err);
+        }
+    };
+
+    subscribeBindingLifecycle(context.eventSource, context.eventTypes, {
+        onChatConnectionRenamed: ({ oldName, newName }) => syncOrchestratorBindings({
+            topKeys: ['llmNodeApiPresetName', 'requestApiPresetName'],
+            libraryField: 'apiPresetName',
+            matcher: oldName,
+            nextValue: newName,
+            label: 'CONNECTION_PROFILE_UPDATED',
+        }),
+        onChatConnectionDeleted: ({ needles }) => syncOrchestratorBindings({
+            topKeys: ['llmNodeApiPresetName', 'requestApiPresetName'],
+            libraryField: 'apiPresetName',
+            matcher: needles,
+            nextValue: '',
+            label: 'CONNECTION_PROFILE_DELETED',
+        }),
+        onPresetRenamed: ({ oldName, newName }) => syncOrchestratorBindings({
+            topKeys: ['llmNodePresetName', 'requestLlmPresetName'],
+            libraryField: 'promptPresetName',
+            matcher: oldName,
+            nextValue: newName,
+            label: 'PRESET_RENAMED',
+        }),
+        onPresetDeleted: ({ name }) => syncOrchestratorBindings({
+            topKeys: ['llmNodePresetName', 'requestLlmPresetName'],
+            libraryField: 'promptPresetName',
+            matcher: name,
+            nextValue: '',
+            label: 'PRESET_DELETED',
+        }),
+    });
     clearCapsulePrompt(context);
     syncCharacterEditorWithActiveAvatar(context);
     maybePromptCardOrchestratorToast(context);

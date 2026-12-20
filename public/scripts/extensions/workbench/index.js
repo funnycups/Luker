@@ -11,7 +11,7 @@ import { createWorkbenchApi } from './api.js';
 import { defaultRegistry, getEntryMode, markFirstRunSimpleDefault, notify, setCollapseHandler, setOpenHandler, setPresetPackModalHandler, subscribe } from './registry.js';
 import { ensureWorkbenchStyles, mountWorkbench } from './app.js';
 import { createQuickSetupPrompt } from './model/quick-setup-modal.js';
-import { historyStorage } from './source-luker.js';
+import { historyStorage, subscribeWorkbenchBindingLifecycle } from './source-luker.js';
 import { registerBuiltinTargets } from './targets/index.js';
 
 const MENU_ID = 'luker_workbench_wand_item';
@@ -27,6 +27,7 @@ let initialized = false;
 let boundAppReady = null;
 let boundSettingsUpdated = null;
 let unsubRegistry = null;
+let unsubBindings = null;
 let keydownBound = false;
 let unregisterBuiltinTargets = null;
 let unregisterQuickSetupPrompt = null;
@@ -299,6 +300,8 @@ export function activate() {
         return true;
     });
     unsubRegistry = subscribe(() => syncEntrySurfaces());
+    unsubBindings?.();
+    unsubBindings = subscribeWorkbenchBindingLifecycle(ctx, defaultRegistry);
     syncEntrySurfaces();
 
     if (eventSource && eventTypes?.APP_READY) {
@@ -328,6 +331,8 @@ export function resetWorkbenchForTest() {
     boundSettingsUpdated = null;
     unsubRegistry?.();
     unsubRegistry = null;
+    unsubBindings?.();
+    unsubBindings = null;
     if (typeof document !== 'undefined' && keydownBound) {
         document.removeEventListener('keydown', onKeydown);
         keydownBound = false;

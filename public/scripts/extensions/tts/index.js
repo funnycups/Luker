@@ -47,6 +47,7 @@ import {
     defaultSettings,
 } from './defaults.js';
 import { createTtsSettingsUi } from './settings-ui.js';
+import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 
 const UPDATE_INTERVAL = 1000;
 const wrapper = new ModuleWorkerWrapper(moduleWorker);
@@ -1704,6 +1705,46 @@ export async function init() {
         onManageVoices: onVoicemapManageClick,
     });
     settingsUi.mount('#tts_container');
+    const syncTtsBindings = ({ chatConn, preset }) => {
+        const tts = extension_settings.tts;
+        if (!tts || typeof tts !== 'object') return;
+        let mutated = false;
+        let googleMutated = false;
+        if (chatConn) {
+            if (syncNamedBinding(tts, 'npcAttributionApiPresetName', chatConn.matcher, chatConn.nextValue)) {
+                mutated = true;
+            }
+            const googleSettings = tts['Google Gemini TTS'];
+            if (syncNamedBinding(googleSettings, 'connectionProfile', chatConn.matcher, chatConn.nextValue)) {
+                mutated = true;
+                googleMutated = true;
+            }
+            if (ttsProvider instanceof GoogleNativeTtsProvider && ttsProvider.settings !== googleSettings) {
+                if (syncNamedBinding(ttsProvider.settings, 'connectionProfile', chatConn.matcher, chatConn.nextValue)) {
+                    mutated = true;
+                    googleMutated = true;
+                }
+            }
+        }
+        if (preset) {
+            if (syncNamedBinding(tts, 'npcAttributionPresetName', preset.matcher, preset.nextValue)) {
+                mutated = true;
+            }
+        }
+        if (!mutated) return;
+        saveSettingsDebounced();
+        settingsUi.refresh();
+        if (googleMutated && ttsProvider instanceof GoogleNativeTtsProvider) {
+            ttsProvider.renderConnectionProfileSelect?.();
+            ttsProvider.renderConnStatus?.();
+        }
+    };
+    subscribeBindingLifecycle(eventSource, event_types, {
+        onChatConnectionRenamed: ({ oldName, newName }) => syncTtsBindings({ chatConn: { matcher: oldName, nextValue: newName } }),
+        onChatConnectionDeleted: ({ needles }) => syncTtsBindings({ chatConn: { matcher: needles, nextValue: '' } }),
+        onPresetRenamed: ({ oldName, newName }) => syncTtsBindings({ preset: { matcher: oldName, nextValue: newName } }),
+        onPresetDeleted: ({ name }) => syncTtsBindings({ preset: { matcher: name, nextValue: '' } }),
+    });
     $(document).on('click', '.mes_narrate', onNarrateOneMessage);
     loadTtsProvider(extension_settings.tts.currentProvider);
     addAudioControl(); // Depends on Extension Controls

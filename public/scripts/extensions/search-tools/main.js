@@ -43,6 +43,7 @@ import {
 } from '../../lens-shared/preset-selectors.js';
 import { BUILTIN_PRESET_IDS, resolvePluginPresetRef } from '../../lib/builtin-presets.js';
 import { isAbortSignalLike, isStrictAbortError as isAbortError, linkAbortSignals, throwIfAborted } from '../../lib/abort-utils.js';
+import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 
 const __ctx = Luker.getContext();
 const eventSource = __ctx.eventSource;
@@ -2313,6 +2314,19 @@ jQuery(() => {
 
     registerSearchToolsChatChangedSync(context);
     registerSearchToolsStructuralSync(context);
+
+    const syncSearchBinding = (field, matcher, nextValue) => {
+        const settings = getSettings();
+        if (!syncNamedBinding(settings, field, matcher, nextValue)) return;
+        saveSettingsDebounced();
+        ensureUi();
+    };
+    subscribeBindingLifecycle(context?.eventSource, context?.eventTypes, {
+        onChatConnectionRenamed: ({ oldName, newName }) => syncSearchBinding('agentApiPresetName', oldName, newName),
+        onChatConnectionDeleted: ({ needles }) => syncSearchBinding('agentApiPresetName', needles, ''),
+        onPresetRenamed: ({ oldName, newName }) => syncSearchBinding('agentPresetName', oldName, newName),
+        onPresetDeleted: ({ name }) => syncSearchBinding('agentPresetName', name, ''),
+    });
 
     const presetEvents = [
         context?.eventTypes?.PRESET_CHANGED,
