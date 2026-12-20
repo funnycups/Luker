@@ -9,6 +9,7 @@ import { registerSyncHooks } from '../sync/pipeline/sync-hooks.js';
 import { mergeStatsDocuments } from '../sync/pipeline/stats-merge.js';
 import { getStatsRepo, getChatRepo } from '../storage/index.js';
 import { assertWritable } from '../storage/read-only-mode.js';
+import { normalizeChatTimestampMs } from '../chats/transforms.js';
 
 const readdir = fs.promises.readdir;
 
@@ -401,10 +402,12 @@ const calculateStats = async (handle, item) => {
         stats.user_msg_count += result.userMsgCount || 0;
         stats.non_user_msg_count += result.nonUserMsgCount || 0;
         stats.total_swipe_count += result.totalSwipeCount || 0;
-        // Engine-provided timestamps are always ms (Date.now() for SQL,
-        // Math.floor(mtimeMs) for FS).
-        const updatedAtMs = typeof entry.updatedAt === 'number' ? entry.updatedAt : 0;
-        const createdAtMs = typeof entry.createdAt === 'number' ? entry.createdAt : 0;
+        const updatedAtMs = typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)
+            ? normalizeChatTimestampMs(entry.updatedAt)
+            : 0;
+        const createdAtMs = typeof entry.createdAt === 'number' && Number.isFinite(entry.createdAt)
+            ? normalizeChatTimestampMs(entry.createdAt)
+            : 0;
         if (updatedAtMs > stats.date_last_chat) stats.date_last_chat = updatedAtMs;
         if (createdAtMs > 0 && createdAtMs < stats.date_first_chat) stats.date_first_chat = createdAtMs;
     }

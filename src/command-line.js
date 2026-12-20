@@ -44,7 +44,7 @@ import { captureRuntimeConfigBootSnapshot, recordCliOverrides } from './runtime-
  * @property {string[]} systemProxyBypass Host-provided OS system proxy bypass list
  * @property {function(): URL} getIPv4ListenUrl Get IPv4 listen URL
  * @property {function(): URL} getIPv6ListenUrl Get IPv6 listen URL
- * @property {function(import('./server-startup.js').ServerStartupResult): Promise<string>} getBrowserLaunchHostname Get browser launch hostname
+ * @property {function(import('./server/http-server.js').ServerStartupResult): Promise<string>} getBrowserLaunchHostname Get browser launch hostname
  * @property {function(string): URL} getBrowserLaunchUrl Get browser launch URL
  */
 

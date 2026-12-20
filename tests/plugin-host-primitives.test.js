@@ -11,9 +11,12 @@ import {
     getUserByHandle,
 } from '../src/users.js';
 import {
+    evictUserSkillResources,
     invalidateSkillMemoryIndex,
+} from '../src/skills/index-invalidation.js';
+import {
     setupPrivateEndpoints,
-} from '../src/server-startup.js';
+} from '../src/server/private-endpoints.js';
 
 function watchStorageGetItem() {
     if (typeof storage.getItem === 'function') {
@@ -178,6 +181,46 @@ describe('invalidateSkillMemoryIndex', () => {
             await new Promise(resolve => setTimeout(resolve, 30));
             expect(readdirSpy).toHaveBeenCalledWith(globalSkillsDir);
         } finally {
+            fs.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+    });
+
+    test('evictUserSkillResources clears cached resources and re-enables bundled skill population', async () => {
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-skill-evict-'));
+        const defaultRoot = path.join(tmpRoot, 'default');
+        const bundledSkillDir = path.join(defaultRoot, 'skills', 'global', 'starter-skill');
+        fs.mkdirSync(bundledSkillDir, { recursive: true });
+        fs.writeFileSync(path.join(bundledSkillDir, 'SKILL.md'), '---\nname: starter-skill\ndescription: Starter\n---\nHello\n');
+
+        const userRoot = path.join(tmpRoot, 'bob');
+        fs.mkdirSync(userRoot, { recursive: true });
+
+        try {
+            const app = express();
+            app.set('lukerDefaultRoot', defaultRoot);
+            app.use((req, _res, next) => {
+                req.user = {
+                    profile: { handle: 'bob' },
+                    directories: { root: userRoot },
+                };
+                next();
+            });
+            setupPrivateEndpoints(app);
+
+            const firstRes = await request(app).get('/api/skills?scope=all');
+            expect(firstRes.status).toBe(200);
+            expect(fs.existsSync(path.join(userRoot, 'skills', 'global', 'starter-skill', 'SKILL.md'))).toBe(true);
+
+            // Simulate account reset / delete wiping userRoot + evicting runtime caches
+            fs.rmSync(userRoot, { recursive: true, force: true });
+            fs.mkdirSync(userRoot, { recursive: true });
+            evictUserSkillResources('bob');
+
+            const secondRes = await request(app).get('/api/skills?scope=all');
+            expect(secondRes.status).toBe(200);
+            expect(fs.existsSync(path.join(userRoot, 'skills', 'global', 'starter-skill', 'SKILL.md'))).toBe(true);
+        } finally {
+            evictUserSkillResources('bob');
             fs.rmSync(tmpRoot, { recursive: true, force: true });
         }
     });

@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, jest, test } from '@jest/globals
 import request from 'supertest';
 
 import { managedLanListener } from '../../src/lan-listener.js';
+import { storageErrorHandler } from '../../src/middleware/storage-errors.js';
 import { StorageReadOnlyError } from '../../src/storage/errors.js';
 import { enforceUserQuotaMiddleware, initUserStorage, requireLoginMiddleware } from '../../src/users.js';
 import { getConfigFilePath, setConfigFilePath } from '../../src/util/config.js';
@@ -153,7 +154,7 @@ describe('server app factory and lifecycle', () => {
         }
     });
 
-    test('installConsoleCapture is idempotent and does not double-prefix output or duplicate buffer entries', () => {
+    test('installConsoleCapture is idempotent, does not double-prefix output, and retains >500 entries within byte budget', () => {
         const origLog = console.log;
         const origWarn = console.warn;
         const origError = console.error;
@@ -163,6 +164,7 @@ describe('server app factory and lifecycle', () => {
         console.error = () => {};
         const startLen = backendLogBuffer.length;
         const sentinel = `capture-idempotency-${Date.now()}`;
+        const burstPrefix = `burst-retention-${Date.now()}-`;
 
         try {
             installConsoleCapture();
@@ -176,6 +178,14 @@ describe('server app factory and lifecycle', () => {
 
             const matching = backendLogBuffer.slice(startLen).filter(entry => entry.message.includes(sentinel));
             expect(matching).toHaveLength(1);
+
+            for (let i = 0; i < 600; i++) {
+                console.log(`${burstPrefix}${i}`);
+            }
+            const burstEntries = backendLogBuffer.filter(entry => entry.message.startsWith(burstPrefix));
+            expect(burstEntries).toHaveLength(600);
+            expect(burstEntries[0].message).toBe(`${burstPrefix}0`);
+            expect(burstEntries[599].message).toBe(`${burstPrefix}599`);
         } finally {
             console.log = origLog;
             console.warn = origWarn;
@@ -330,6 +340,9 @@ describe('server app factory and lifecycle', () => {
                 .expect(503);
             expect(roRes.body.error).toBe('storage_read_only');
 
+            const errorHandlerLayers = factory.app._router.stack.filter(layer => layer.handle === storageErrorHandler);
+            expect(errorHandlerLayers).toHaveLength(1);
+
             await request(factory.app)
                 .get('/api/does-not-exist')
                 .expect(404);
@@ -359,6 +372,30 @@ describe('server app factory and lifecycle', () => {
             consoleErrorSpy.mockRestore();
             consoleLogSpy.mockRestore();
             consoleWarnSpy.mockRestore();
+        }
+    });
+
+    test('createServerApp mounts storageErrorHandler directly without requiring createServerLifecycle', async () => {
+        const factory = await createServerApp({
+            cliArgs: makeMinimalCliArgs(tempDataRoot),
+            dataRoot: tempDataRoot,
+            configureLanListener: false,
+            mountPrivateEndpoints: true,
+            setupPrivateEndpointsImpl: (app) => {
+                app.get('/api/test/storage-ro', (_req, _res, next) => next(new StorageReadOnlyError()));
+            },
+        });
+
+        try {
+            const errorHandlerLayers = factory.app._router.stack.filter(layer => layer.handle === storageErrorHandler);
+            expect(errorHandlerLayers).toHaveLength(1);
+
+            const res = await request(factory.app)
+                .get('/api/test/storage-ro')
+                .expect(503);
+            expect(res.body.error).toBe('storage_read_only');
+        } finally {
+            factory.dispose();
         }
     });
 });

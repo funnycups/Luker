@@ -87,10 +87,12 @@ export function createUserAccountReaders(userConfig) {
         if (!enableAccounts) {
             return [];
         }
+        const handles = await getAllUserHandles();
+        const records = await Promise.all(handles.map(handle => storage.getItem(toKey(handle))));
         /**
          * @type {import('../users.js').User[]}
          */
-        const users = await storage.values();
+        const users = records.filter(record => record && typeof record === 'object' && typeof record.handle === 'string');
         return users;
     }
 

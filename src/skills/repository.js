@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import writeFileAtomic from 'write-file-atomic';
 import { parseSkillFrontmatter } from './frontmatter-parser.js';
 import { encodeScopePath, isValidScope, scopeLabel } from './scope.js';
 import { isPathUnderParent } from '../util.js';
@@ -135,7 +136,8 @@ export function createSkillRepository(dataRoot) {
                 const handle = await fs.open(join(abs, entry.name), 'r');
                 let isBinary = false;
                 try {
-                    const sample = Buffer.alloc(Math.min(512, stat.size)); // binary detector sample window
+                    // downstream-limit(storage): POSIX 512-byte header probe window avoids reading full multi-megabyte binary assets during directory stat
+                    const sample = Buffer.alloc(Math.min(512, stat.size));
                     const { bytesRead } = await handle.read(sample, 0, sample.length, 0);
                     isBinary = isBinaryBuffer(sample.subarray(0, bytesRead));
                 } finally {
@@ -352,7 +354,7 @@ export function createSkillRepository(dataRoot) {
         const stagingDir = join(
             skillsRoot,
             encodeScopePath(scope),
-            `.staging-${preview.name}-${Date.now()}`,
+            `.staging-${preview.name}-${Date.now()}-${randomBytes(4).toString('hex')}`,
         );
 
         try {
@@ -417,7 +419,7 @@ export function createSkillRepository(dataRoot) {
             /^(---\n(?:.*\n)*?)name:\s*[^\n]+/,
             `$1name: ${toName}`,
         );
-        await fs.writeFile(mdPath, replaced);
+        await writeFileAtomic(mdPath, replaced, 'utf8');
     }
 
     async function moveScope({ name, fromScope, toScope }) {
@@ -452,9 +454,7 @@ export function createSkillRepository(dataRoot) {
         }
 
         await fs.mkdir(join(absFile, '..'), { recursive: true });
-        const stagingFile = `${absFile}.staging-${Date.now()}`;
-        await fs.writeFile(stagingFile, content);
-        await fs.rename(stagingFile, absFile);
+        await writeFileAtomic(absFile, content, 'utf8');
         return { sha256: sha256(Buffer.from(content)) };
     }
 
@@ -476,9 +476,7 @@ export function createSkillRepository(dataRoot) {
             ? current.split(oldString).join(newString)
             : current.replace(oldString, newString);
 
-        const stagingFile = `${absFile}.staging-${Date.now()}`;
-        await fs.writeFile(stagingFile, next);
-        await fs.rename(stagingFile, absFile);
+        await writeFileAtomic(absFile, next, 'utf8');
         return {
             sha256: sha256(Buffer.from(next)),
             changesApplied: replaceAll ? occurrences : 1,

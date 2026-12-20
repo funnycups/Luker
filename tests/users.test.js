@@ -14,8 +14,10 @@ import {
     getPasswordSalt,
     initUserStorage,
     resolveUserFromBasicAuth,
+    toAvatarKey,
     toKey,
 } from '../src/users.js';
+import { createUserAccountReaders } from '../src/users/storage.js';
 
 let testDataRoot;
 const PREV_DATA_ROOT = globalThis.DATA_ROOT;
@@ -243,5 +245,27 @@ describe('getCookieSessionName', () => {
             expect(whoamiRes.status).toBe(200);
             expect(await whoamiRes.json()).toEqual({ handle: null });
         });
+    });
+});
+
+describe('createUserAccountReaders prefix filtering', () => {
+    beforeEach(async () => {
+        await storage.clear();
+    });
+
+    test('getAllUsers and getAllEnabledUsers ignore avatar:* blobs and system settings keys', async () => {
+        const alice = await seedUser({ handle: 'alice', password: 'pw1', enabled: true, admin: true });
+        const bob = await seedUser({ handle: 'bob', password: 'pw2', enabled: false, admin: false });
+        await storage.setItem(toAvatarKey('alice'), 'data:image/png;base64,' + 'A'.repeat(4096));
+        await storage.setItem('luker:update-settings:v1', { ring: 'stable', enabled: true });
+
+        const readers = createUserAccountReaders({ enableAccounts: true });
+        const allUsers = await readers.getAllUsers();
+        const enabledUsers = await readers.getAllEnabledUsers();
+
+        expect(allUsers.map(u => u.handle).sort()).toEqual(['alice', 'bob']);
+        expect(allUsers).toEqual(expect.arrayContaining([alice, bob]));
+        expect(allUsers).toHaveLength(2);
+        expect(enabledUsers.map(u => u.handle)).toEqual(['alice']);
     });
 });

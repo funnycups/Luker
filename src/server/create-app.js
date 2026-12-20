@@ -32,6 +32,7 @@ import corsProxyMiddleware from '../middleware/corsProxy.js';
 import hostWhitelistMiddleware from '../middleware/hostWhitelist.js';
 import userCssMiddleware from '../middleware/userCss.js';
 import { createIdempotencyMiddleware } from '../middleware/idempotency.js';
+import { storageErrorHandler } from '../middleware/storage-errors.js';
 import { color, safeReadFileSync, getConfigValue, ensureDirectory, resolveExtensionFile } from '../util.js';
 import { createSystemUpdateRouter } from '../endpoints/system-update.js';
 import { getBufferForHandle as getInspectorBufferForHandle } from '../request-inspector.js';
@@ -399,11 +400,23 @@ export async function createServerApp({
         setupPrivateEndpointsImpl(app);
     }
 
+    // Mount storage error mapping inside createServerApp so direct factory
+    // consumers and production lifecycle share the exact same error pipeline.
+    app.use(storageErrorHandler);
+
     /**
      * Registers a not-found error response if a not-found error page exists.
      * Should only be called after all other middlewares have been registered.
      */
     function apply404Middleware() {
+        const stack = app?._router?.stack;
+        if (Array.isArray(stack)) {
+            const existingIndex = stack.findIndex(layer => layer?.handle === storageErrorHandler);
+            if (existingIndex !== -1 && existingIndex !== stack.length - 1) {
+                const [layer] = stack.splice(existingIndex, 1);
+                stack.push(layer);
+            }
+        }
         const notFoundWebpage = safeReadFileSync(path.join(resolvedDataRoot, '_errors', 'url-not-found.html')) ?? '';
         app.use((req, res) => {
             res.status(404).send(notFoundWebpage);

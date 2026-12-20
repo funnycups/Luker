@@ -283,8 +283,8 @@ describe.each(ENDPOINT_HARNESSES)('same-mode selective & merge DB backup/restore
             const db = new Database(dumpPath, { readonly: true });
             try {
                 expect(db.prepare('SELECT COUNT(*) AS c FROM settings').get().c).toBe(1);
-                expect(db.prepare("SELECT COUNT(*) AS c FROM named_docs WHERE bucket = 'globalStates'").get().c).toBe(1);
-                expect(db.prepare("SELECT COUNT(*) AS c FROM named_docs WHERE bucket <> 'globalStates'").get().c).toBe(0);
+                expect(db.prepare('SELECT COUNT(*) AS c FROM named_docs WHERE bucket = \'globalStates\'').get().c).toBe(1);
+                expect(db.prepare('SELECT COUNT(*) AS c FROM named_docs WHERE bucket <> \'globalStates\'').get().c).toBe(0);
                 expect(db.prepare('SELECT COUNT(*) AS c FROM chats').get().c).toBe(0);
                 expect(db.prepare('SELECT COUNT(*) AS c FROM worlds').get().c).toBe(0);
                 expect(db.prepare('SELECT COUNT(*) AS c FROM presets').get().c).toBe(0);

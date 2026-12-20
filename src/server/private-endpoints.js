@@ -63,7 +63,8 @@ import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { wsTicketRouter } from '../ws-ticket-router.js';
 import { generationControlRouter } from '../endpoints/generation-control.js';
 import { router as trashRouter } from '../endpoints/trash.js';
-import { setSkillMemoryIndexInvalidator } from '../skills/index-invalidation.js';
+import { setSkillMemoryIndexInvalidator, setSkillUserResourceEvictor } from '../skills/index-invalidation.js';
+import { isReadOnly } from '../storage/read-only-mode.js';
 
 /**
  * The skillResourcesByUser cache stores one { repository, memoryIndex }
@@ -72,6 +73,14 @@ import { setSkillMemoryIndexInvalidator } from '../skills/index-invalidation.js'
  */
 const skillResourcesByUser = new Map();
 
+/**
+ * Tracks user handles that have already run `ensureFreshInstallPopulate` in
+ * this server process so bundled skills are only seeded once per user unless
+ * their runtime resources are evicted (e.g. account delete/reset/overwrite).
+ * @type {Set<string>}
+ */
+const populatedUsers = new Set();
+
 setSkillMemoryIndexInvalidator((handle) => {
     const pending = skillResourcesByUser.get(handle)?.memoryIndex?.invalidate?.();
     if (pending && typeof pending.catch === 'function') {
@@ -79,6 +88,11 @@ setSkillMemoryIndexInvalidator((handle) => {
             console.warn(`[skills] memoryIndex invalidate failed for ${handle}:`, e?.message ?? e);
         });
     }
+});
+
+setSkillUserResourceEvictor((handle) => {
+    skillResourcesByUser.delete(handle);
+    populatedUsers.delete(handle);
 });
 
 /**
@@ -165,7 +179,6 @@ export function setupPrivateEndpoints(app) {
     // populatedUsers cache (e.g. across server restarts) does not duplicate.
     // Populate failures are logged and swallowed: a broken default/skills
     // tree should never block the user from listing their existing skills.
-    const populatedUsers = new Set();
 
     function getSkillResources(req) {
         const handle = req.user?.profile?.handle;
@@ -195,7 +208,7 @@ export function setupPrivateEndpoints(app) {
     app.use('/api/skills', async (req, res, next) => {
         try {
             const handle = req.user?.profile?.handle;
-            if (handle && !populatedUsers.has(handle)) {
+            if (!isReadOnly() && handle && !populatedUsers.has(handle)) {
                 populatedUsers.add(handle);
                 const defaultRoot = app.get('lukerDefaultRoot');
                 if (defaultRoot && req.user?.directories?.root) {

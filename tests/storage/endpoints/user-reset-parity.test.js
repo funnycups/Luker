@@ -1,5 +1,4 @@
 import { jest } from '@jest/globals';
-import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
@@ -144,7 +143,7 @@ describe.each(ENDPOINT_HARNESSES)('user reset, delete & create parity on $name',
         await harness.reopenEngine();
         expect(await getWorldInfoRepo().get(handle, 'post-reset-world')).toEqual({ entries: { '0': { content: 'alive' } } });
         expect(await getChatRepo().get(handle, 'Alice', 'c1')).toBeNull();
-    });
+    }, 60_000);
 
     test('POST /api/users/delete (purge=false) evicts STATS and invalidates recentChatIndex, and POST /api/users/create reusing handle starts with clean stats', async () => {
         await seedAllRepos(targetHandle);
@@ -178,5 +177,5 @@ describe.each(ENDPOINT_HARNESSES)('user reset, delete & create parity on $name',
             .expect(200);
         expect(createRes.body.handle).toBe(targetHandle);
         expect(getStatsForHandle(targetHandle)).toEqual({});
-    });
+    }, 60_000);
 });

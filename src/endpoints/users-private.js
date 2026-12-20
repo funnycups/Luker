@@ -18,9 +18,10 @@ import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 import { getUserAvatar, toKey, getPasswordHash, getPasswordSalt, createBackupArchive, ensurePublicDirectoriesExist, toAvatarKey, getAccountVersion, getUserDirectories, getUserBackupTargets, normalizeUserBackupSelection } from '../users.js';
 import { PUBLIC_DIRECTORIES, UPLOADS_DIRECTORY } from '../constants.js';
 import { checkForNewContent } from './content-manager.js';
+import { diskCache, invalidateAllCharacterCaches } from '../characters/cache.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
-import { invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
+import { evictUserSkillResources, invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
 import { buildLanUrlCandidateDetails, color, Cache, getConfigValue, ensureDirectory, hasGitMetadataSegment, isMainServerLoopbackOnly, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
 import {
     classifyExtensionGitPath,
@@ -36,6 +37,8 @@ import { describeFetchFailure } from '../sync/backends/lan/client.js';
 import { listForUser, mergeReadIds } from '../announcements.js';
 import { evaluateWhatsNew, getRuntimeIdentity, shouldApplyAck } from '../whats-new.js';
 import { getStorageEngine } from '../storage/index.js';
+import { assertWritable } from '../storage/read-only-mode.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { RestoreDumpInvalidError, StorageReadOnlyError } from '../storage/errors.js';
 import { ENGINE_META_ENTRY, ENGINE_DUMP_ENTRY } from '../storage/engine-backup-entries.js';
 import { crossModeRestore, resolveExportedEngineCategories } from '../storage/migration/cross-mode-restore.js';
@@ -85,6 +88,37 @@ import { purgeUserTrash } from '../trash/service.js';
  */
 function isRestoreDumpInvalid(error) {
     return error instanceof RestoreDumpInvalidError || error?.cause instanceof RestoreDumpInvalidError;
+}
+
+function listCharacterPngAvatarsSync(charactersDir) {
+    if (typeof charactersDir !== 'string' || !charactersDir || !fs.existsSync(charactersDir)) {
+        return [];
+    }
+    try {
+        return fs.readdirSync(charactersDir, { withFileTypes: true })
+            .filter(entry => entry.isFile() && path.extname(entry.name).toLowerCase() === '.png')
+            .map(entry => entry.name);
+    } catch {
+        return [];
+    }
+}
+
+async function finalizeUserRestoreInvalidations(handle, directories, mode, preRestoreAvatars = []) {
+    const postRestoreAvatars = listCharacterPngAvatarsSync(directories?.characters);
+    const avatars = [...new Set([...preRestoreAvatars, ...postRestoreAvatars])];
+    const filePaths = typeof directories?.characters === 'string' && directories.characters
+        ? avatars.map(name => path.join(directories.characters, name))
+        : [];
+    invalidateAllCharacterCaches(handle, { avatars, filePaths });
+    diskCache.syncQueue.add(handle);
+    await invalidateRecentChatIndex({ handle, directories });
+    invalidateLegacyThemeMigration(handle);
+    invalidateSkillMemoryIndex(handle);
+    if (mode === 'overwrite') {
+        evictUserSkillResources(handle);
+        await purgeUserTrash({ handle, directories }, handle);
+    }
+    clearIdempotencyStoreForHandle(handle);
 }
 
 const RESET_POINTS = getConfigValue('rateLimiting.accountsResetMaxAttempts', 5, 'number');
@@ -1108,7 +1142,8 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
         );
         const shouldRefreshStats = hasEngineDump
             ? Boolean(effectiveCategories.stats)
-            : Boolean(crossResult.crossMode?.converted && (crossResult.crossMode.converted.chats > 0 || crossResult.crossMode.converted.stats > 0));
+            : Boolean(selection.chats && (mode === 'overwrite'
+                || (crossResult.crossMode?.converted && (crossResult.crossMode.converted.chats > 0 || crossResult.crossMode.converted.stats > 0))));
         if (shouldRefreshStats) {
             await replaceStatsFromStorage(handle);
         }
@@ -1403,7 +1438,8 @@ async function restoreUserBackupArchive(uploadPath, directories, selection, mode
         }
         const shouldRefreshStats = hasEngineDump
             ? Boolean(effectiveCategories.stats)
-            : Boolean(selection.chats && (result.preflight.categoryStats?.chats?.restoredEntries || 0) > 0);
+            : Boolean(selection.chats && (mode === 'overwrite'
+                || (result.preflight.categoryStats?.chats?.restoredEntries || 0) > 0));
         if (shouldRefreshStats) {
             await replaceStatsFromStorage(handle);
         }
@@ -2004,12 +2040,13 @@ router.post('/restore-backup/probe', async (request, response) => {
     }
 });
 
-router.post('/restore-backup', async (request, response) => {
+router.post('/restore-backup', async (request, response, next) => {
     const streaming = wantsRestoreProgressStream(request);
     let stream = null;
     let session = null;
 
     try {
+        assertWritable();
         const handle = request.body.handle;
         if (!handle || typeof handle !== 'string') {
             console.warn('Restore failed: Missing required fields');
@@ -2047,6 +2084,7 @@ router.post('/restore-backup', async (request, response) => {
         }
 
         const restoreResult = await runWholesaleWrite({ handle, userRoot: directories.root }, async () => {
+            const preAvatars = listCharacterPngAvatarsSync(directories.characters);
             const restored = await restoreUserBackupArchive(
                 uploadPath,
                 directories,
@@ -2058,9 +2096,7 @@ router.post('/restore-backup', async (request, response) => {
                     scratchCreds,
                 },
             );
-            await invalidateRecentChatIndex({ handle, directories });
-            invalidateLegacyThemeMigration(handle);
-            invalidateSkillMemoryIndex(handle);
+            await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars);
             return restored;
         });
 
@@ -2071,6 +2107,9 @@ router.post('/restore-backup', async (request, response) => {
         }
         return response.json(payload);
     } catch (error) {
+        if (!stream && isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Restore failed', error);
         const message = error?.message || 'Restore failed';
         if (stream) {
@@ -2116,12 +2155,13 @@ router.post('/restore-backup', async (request, response) => {
     }
 });
 
-router.post('/lan-migration/import', async (request, response) => {
+router.post('/lan-migration/import', async (request, response, next) => {
     let downloadPath = '';
     const streaming = wantsRestoreProgressStream(request);
     let stream = null;
 
     try {
+        assertWritable();
         const rawHandle = request.body?.handle;
         const handle = typeof rawHandle === 'string' ? rawHandle.trim() : '';
         if (!handle) {
@@ -2163,6 +2203,7 @@ router.post('/lan-migration/import', async (request, response) => {
         const directories = handle === request.user.profile.handle ? request.user.directories : getUserDirectories(handle);
         const scratchCreds = parseScratchCreds(request.body);
         const restoreResult = await runWholesaleWrite({ handle, userRoot: directories.root }, async () => {
+            const preAvatars = listCharacterPngAvatarsSync(directories.characters);
             const restored = await restoreUserBackupArchive(
                 downloadPath,
                 directories,
@@ -2170,9 +2211,7 @@ router.post('/lan-migration/import', async (request, response) => {
                 mode,
                 { includeGlobalExtensions: isAdminUser, onProgress: stream?.onProgress, scratchCreds },
             );
-            await invalidateRecentChatIndex({ handle, directories });
-            invalidateLegacyThemeMigration(handle);
-            invalidateSkillMemoryIndex(handle);
+            await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars);
             return restored;
         });
 
@@ -2187,6 +2226,9 @@ router.post('/lan-migration/import', async (request, response) => {
         }
         return response.json(payload);
     } catch (error) {
+        if (!stream && isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('LAN migration import failed', error);
         const message = error?.message || 'LAN migration import failed';
         if (stream) {
@@ -2229,10 +2271,11 @@ router.post('/lan-migration/import', async (request, response) => {
     }
 });
 
-router.post('/import/data-zip', async (request, response) => {
+router.post('/import/data-zip', async (request, response, next) => {
     let uploadPath = '';
 
     try {
+        assertWritable();
         if (!request.file) {
             return response.status(400).json({ error: 'No backup file uploaded' });
         }
@@ -2248,13 +2291,12 @@ router.post('/import/data-zip', async (request, response) => {
         const handle = request.user.profile.handle;
         const directories = request.user.directories;
         const restoreResult = await runWholesaleWrite({ handle, userRoot: directories.root }, async () => {
+            const preAvatars = listCharacterPngAvatarsSync(directories.characters);
             const restored = await restoreUserBackupArchive(
                 uploadPath, directories, FULL_IMPORT_SELECTION, mode,
                 { includeGlobalExtensions: false, scratchCreds },
             );
-            await invalidateRecentChatIndex({ handle, directories });
-            invalidateLegacyThemeMigration(handle);
-            invalidateSkillMemoryIndex(handle);
+            await finalizeUserRestoreInvalidations(handle, directories, mode, preAvatars);
             return restored;
         });
 
@@ -2263,6 +2305,9 @@ router.post('/import/data-zip', async (request, response) => {
             ...restoreResult,
         });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Data ZIP import failed', error);
         const message = error?.message || 'Data ZIP import failed';
         if (error instanceof CrossModeScratchCredsRequiredError) {
@@ -2378,8 +2423,9 @@ router.post('/reset-step1', async (request, response) => {
     }
 });
 
-router.post('/reset-step2', async (request, response) => {
+router.post('/reset-step2', async (request, response, next) => {
     try {
+        assertWritable();
         if (!request.body.code) {
             console.warn('Reset step 2 failed: Missing required fields');
             return response.status(400).json({ error: 'Missing required fields' });
@@ -2408,12 +2454,17 @@ router.post('/reset-step2', async (request, response) => {
         const handle = request.user.profile.handle;
         console.info('Resetting account data:', handle);
         await runWholesaleWrite({ handle, userRoot: request.user.directories.root }, async () => {
+            const preAvatars = listCharacterPngAvatarsSync(request.user.directories.characters);
+            const prePaths = preAvatars.map(name => path.join(request.user.directories.characters, name));
             evictStatsForHandle(handle);
             await getStorageEngine().deleteUser(handle);
             await fsPromises.rm(request.user.directories.root, { recursive: true, force: true });
+            invalidateAllCharacterCaches(handle, { avatars: preAvatars, filePaths: prePaths });
+            diskCache.syncQueue.add(handle);
             await invalidateRecentChatIndex({ handle, directories: request.user.directories });
             invalidateLegacyThemeMigration(handle);
             invalidateSkillMemoryIndex(handle);
+            evictUserSkillResources(handle);
             await purgeUserTrash(request.user, handle);
             clearIdempotencyStoreForHandle(handle);
 
@@ -2426,6 +2477,9 @@ router.post('/reset-step2', async (request, response) => {
         RESET_CACHE.remove(request.user.profile.handle);
         return response.sendStatus(204);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         if (error instanceof RateLimiterRes) {
             console.error('Reset step 2 failed: Rate limited from', getIpAddress(request, PREFER_REAL_IP_HEADER));
             return retryAfter(response, error).status(429).send({ error: 'Too many attempts. Try again later or contact your admin.' });

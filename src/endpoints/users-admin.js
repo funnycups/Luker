@@ -5,6 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import storage from 'node-persist';
 import express from 'express';
 import lodash from 'lodash';
+import writeFileAtomic from 'write-file-atomic';
 import yaml from 'yaml';
 import yauzl from 'yauzl';
 import {
@@ -15,6 +16,8 @@ import {
 } from '../admin-settings.js';
 import { checkForNewContent, CONTENT_TYPES } from './content-manager.js';
 import { flushSettingsBackups } from '../settings/service.js';
+import { diskCache, invalidateAllCharacterCaches } from '../characters/cache.js';
+import { evictUserSkillResources, invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
 import { evictStatsForHandle, flushAllStats, replaceAllStatsFromStorage } from '../stats/service.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
@@ -88,6 +91,8 @@ import {
     isReadOnly,
     setReadOnly,
 } from '../storage/index.js';
+import { assertWritable } from '../storage/read-only-mode.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { FsEngine } from '../storage/engines/fs-engine.js';
 import { SqliteEngine } from '../storage/engines/sqlite-engine.js';
 import { MysqlEngine } from '../storage/engines/mysql-engine.js';
@@ -576,7 +581,7 @@ router.post('/config/save', requireAdminMiddleware, async (request, response) =>
         }
 
         const pendingRestartCount = await withConfigWriteLock(async () => {
-            await fsPromises.writeFile(configPath, content, 'utf8');
+            await writeFileAtomic(configPath, content, { encoding: 'utf8' });
             reloadConfigCache();
             return (await readStructuredConfigState(configPath)).pendingRestart.length;
         });
@@ -730,8 +735,9 @@ router.post('/backups/config/save', requireAdminMiddleware, async (request, resp
     }
 });
 
-router.post('/backups/prune', requireAdminMiddleware, async (request, response) => {
+router.post('/backups/prune', requireAdminMiddleware, async (request, response, next) => {
     try {
+        assertWritable();
         const rawDryRun = request.body?.dryRun;
         if (rawDryRun !== undefined && typeof rawDryRun !== 'boolean') {
             return response.status(400).json({ error: 'Field "dryRun" must be a boolean.' });
@@ -766,6 +772,9 @@ router.post('/backups/prune', requireAdminMiddleware, async (request, response) 
             },
         });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Admin backup prune failed:', error);
         return response.status(500).json({ error: String(error?.message || error) });
     }
@@ -793,7 +802,7 @@ router.post('/import/config', requireAdminMiddleware, async (request, response) 
         }
 
         const pendingRestartCount = await withConfigWriteLock(async () => {
-            await fsPromises.writeFile(configPath, content, 'utf8');
+            await writeFileAtomic(configPath, content, { encoding: 'utf8' });
             reloadConfigCache();
             return (await readStructuredConfigState(configPath)).pendingRestart.length;
         });
@@ -1239,11 +1248,23 @@ router.post('/delete', requireAdminMiddleware, async (request, response) => {
         await syncService.unregisterOwner(directories.root, { handle: targetHandle });
 
         const performDelete = async () => {
-            // Order: evict cached stats, sweep engine rows, run the optional
-            // fs.rm dir wipe, drop derived caches, and finally remove the keyv
-            // record. engine.deleteUser runs BEFORE fs.rm so sqlite can
-            // close+evict its cached Database handle without racing the
-            // directory rm.
+            // Order: snapshot character avatar filenames for cache invalidation,
+            // evict cached stats, sweep engine rows, run the optional fs.rm dir
+            // wipe, drop derived caches, and finally remove the keyv record.
+            // engine.deleteUser runs BEFORE fs.rm so sqlite can close+evict its
+            // cached Database handle without racing the directory rm.
+            let preAvatars = [];
+            if (typeof directories.characters === 'string' && directories.characters && fs.existsSync(directories.characters)) {
+                try {
+                    preAvatars = fs.readdirSync(directories.characters, { withFileTypes: true })
+                        .filter(entry => entry.isFile() && path.extname(entry.name).toLowerCase() === '.png')
+                        .map(entry => entry.name);
+                } catch {
+                    preAvatars = [];
+                }
+            }
+            const prePaths = preAvatars.map(name => path.join(directories.characters, name));
+
             evictStatsForHandle(targetHandle);
             await getStorageEngine().deleteUser(targetHandle);
 
@@ -1252,8 +1273,12 @@ router.post('/delete', requireAdminMiddleware, async (request, response) => {
                 await fsPromises.rm(directories.root, { recursive: true, force: true });
             }
 
+            invalidateAllCharacterCaches(targetHandle, { avatars: preAvatars, filePaths: prePaths });
+            diskCache.syncQueue.add(targetHandle);
             await invalidateRecentChatIndex({ handle: targetHandle, directories });
             invalidateLegacyThemeMigration(targetHandle);
+            invalidateSkillMemoryIndex(targetHandle);
+            evictUserSkillResources(targetHandle);
 
             const trashTarget = globalThis.DATA_ROOT || directories;
             await purgeUserTrash(trashTarget, targetHandle);

@@ -1,7 +1,7 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import dns from 'node:dns';
 import process from 'node:process';
+import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { maybeLaunchBrowser } from '../browser-launch.js';
 import { HAS_WASM } from '../runtime-capabilities.js';
@@ -253,10 +253,17 @@ export function createServerLifecycle({
         // Storage-layer typed errors (StorageReadOnlyError / ConflictError /
         // NotFoundError) thrown or forwarded by any of the routers above (both
         // built-in endpoints and server plugins) are mapped to clean HTTP
-        // responses here. Must come AFTER both `setupPrivateEndpoints(app)` and
-        // `loadPlugins(...)` and BEFORE `apply404Middleware` so unhandled
-        // errors don't fall through to a generic 500. Anything not recognized is
-        // passed through to Express's default error handler.
+        // responses here. Reposition the single handler mounted by
+        // `createServerApp` so it sits AFTER `loadPlugins(...)` and BEFORE
+        // `apply404Middleware` without double-mounting.
+        const routerStack = app?._router?.stack;
+        if (Array.isArray(routerStack)) {
+            for (let i = routerStack.length - 1; i >= 0; i--) {
+                if (routerStack[i]?.handle === storageErrorHandler || routerStack[i]?.handle === storageErrorHandlerImpl) {
+                    routerStack.splice(i, 1);
+                }
+            }
+        }
         app.use(storageErrorHandlerImpl);
 
         consoleTitle = processRef.title;
@@ -379,7 +386,7 @@ export function createServerLifecycle({
 
             const writeHeartbeat = () => {
                 try {
-                    fs.writeFileSync(heartbeatPath, JSON.stringify({ timestamp: Date.now() }));
+                    writeFileAtomicSync(heartbeatPath, JSON.stringify({ timestamp: Date.now() }), 'utf8');
                 } catch (err) {
                     console.error(`Failed to write heartbeat file at ${color.green(heartbeatPath)}:`, err.message);
                 }
