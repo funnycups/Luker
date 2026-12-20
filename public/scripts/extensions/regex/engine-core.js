@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { getPresetRegexAllowKey } from '../../lib/preset-ref-codec.js';
+
 export function createRegexEngine(deps) {
     /**
      * @readonly
@@ -82,6 +84,7 @@ export function createRegexEngine(deps) {
                     scriptType,
                     presetApiId: getCurrentPresetAPI?.() ?? null,
                     presetName: getCurrentPresetName?.() ?? null,
+                    presetOrigin: getCurrentPresetOrigin?.() ?? { kind: 'global' },
                 };
             case SCRIPT_TYPES.GLOBAL:
             default:
@@ -193,16 +196,27 @@ export function createRegexEngine(deps) {
         };
     }
 
+    function normalizePresetOrigin(origin) {
+        if (origin && typeof origin === 'object' && origin.kind === 'character' && origin.avatar) {
+            return { kind: 'character', avatar: String(origin.avatar).trim() };
+        }
+        return { kind: 'global' };
+    }
+
     function resolvePresetTarget(target = null) {
-        if (target && (Object.prototype.hasOwnProperty.call(target, 'presetApiId') || Object.prototype.hasOwnProperty.call(target, 'presetName'))) {
+        if (target && (Object.prototype.hasOwnProperty.call(target, 'presetApiId')
+            || Object.prototype.hasOwnProperty.call(target, 'presetName')
+            || Object.prototype.hasOwnProperty.call(target, 'presetOrigin'))) {
             return {
                 presetApiId: String(target.presetApiId || '').trim() || null,
                 presetName: String(target.presetName || '').trim() || null,
+                presetOrigin: normalizePresetOrigin(target.presetOrigin),
             };
         }
         return {
             presetApiId: String(getCurrentPresetAPI?.() || '').trim() || null,
             presetName: String(getCurrentPresetName?.() || '').trim() || null,
+            presetOrigin: getCurrentPresetOrigin(),
         };
     }
 
@@ -695,8 +709,12 @@ export function createRegexEngine(deps) {
             return JSON.parse(JSON.stringify(scripts));
         };
         const scripts = copyScripts(deps.getExtensionSettings().regex);
-        const presetAllowed = preset
-            && deps.getExtensionSettings().preset_allowed_regex?.[preset.apiId]?.includes(preset.name);
+        const presetAllowKey = preset ? getPresetRegexAllowKey(preset.name, preset.origin) : '';
+        const presetAllowed = Boolean(
+            preset
+            && presetAllowKey
+            && deps.getExtensionSettings().preset_allowed_regex?.[preset.apiId]?.includes(presetAllowKey),
+        );
         if (presetAllowed) {
             scripts.push(...copyScripts(preset.settings.extensions?.regex_scripts));
         }
@@ -737,12 +755,15 @@ export function createRegexEngine(deps) {
             }
             case SCRIPT_TYPES.PRESET: {
                 const preset = resolvePresetTarget(target);
-                if (allowedOnly && !deps.getExtensionSettings()?.preset_allowed_regex?.[preset.presetApiId]?.includes(preset.presetName)) {
+                const allowKey = getPresetRegexAllowKey(preset.presetName, preset.presetOrigin);
+                if (allowedOnly && (!allowKey || !deps.getExtensionSettings()?.preset_allowed_regex?.[preset.presetApiId]?.includes(allowKey))) {
                     return [];
                 }
                 const presetManager = deps.getPresetManager(preset.presetApiId || undefined);
                 const presetScripts = presetManager?.readPresetExtensionField(
-                    preset.presetName ? { name: preset.presetName, path: 'regex_scripts' } : { path: 'regex_scripts' },
+                    preset.presetName
+                        ? { name: preset.presetName, path: 'regex_scripts', origin: preset.presetOrigin }
+                        : { path: 'regex_scripts', origin: preset.presetOrigin },
                 );
                 return sanitizePersistedRegexScriptList(presetScripts, SCRIPT_TYPES.PRESET, { clone, onInvalid });
             }
@@ -895,7 +916,12 @@ export function createRegexEngine(deps) {
                     console.error('[Regex] Preset scripts target preset is unavailable', context);
                     throw new Error('Failed to save preset regex scripts: target preset is unavailable.');
                 }
-                await presetManager.writePresetExtensionField({ name: presetTarget.presetName, path: 'regex_scripts', value: normalizedScripts });
+                await presetManager.writePresetExtensionField({
+                    name: presetTarget.presetName,
+                    path: 'regex_scripts',
+                    value: normalizedScripts,
+                    origin: presetTarget.presetOrigin,
+                });
                 console.info('[Regex] Preset scripts persisted to preset extension field', context);
                 break;
             }
@@ -965,31 +991,35 @@ export function createRegexEngine(deps) {
      * Check if preset's regexes are allowed to be used
      * @param {string} apiId API ID
      * @param {string} presetName Preset name
+     * @param {{ kind?: string, avatar?: string } | null} [origin] Preset origin
      * @returns {boolean} True if allowed, false if not
      */
-    function isPresetScriptsAllowed(apiId, presetName) {
-        if (!apiId || !presetName) {
+    function isPresetScriptsAllowed(apiId, presetName, origin = null) {
+        const allowKey = getPresetRegexAllowKey(presetName, origin);
+        if (!apiId || !allowKey) {
             return false;
         }
-        return !!deps.getExtensionSettings()?.preset_allowed_regex?.[apiId]?.includes(presetName);
+        return !!deps.getExtensionSettings()?.preset_allowed_regex?.[apiId]?.includes(allowKey);
     }
 
     /**
      * Allow preset's regexes to be used
      * @param {string} apiId API ID
      * @param {string} presetName Preset name
+     * @param {{ kind?: string, avatar?: string } | null} [origin] Preset origin
      * @returns {void}
      */
-    function allowPresetScripts(apiId, presetName) {
-        if (!apiId || !presetName) {
+    function allowPresetScripts(apiId, presetName, origin = null) {
+        const allowKey = getPresetRegexAllowKey(presetName, origin);
+        if (!apiId || !allowKey) {
             return;
         }
         if (!Array.isArray(deps.getExtensionSettings()?.preset_allowed_regex?.[apiId])) {
             deps.getExtensionSettings().preset_allowed_regex ??= {};
             deps.getExtensionSettings().preset_allowed_regex[apiId] = [];
         }
-        if (!deps.getExtensionSettings().preset_allowed_regex[apiId].includes(presetName)) {
-            deps.getExtensionSettings().preset_allowed_regex[apiId].push(presetName);
+        if (!deps.getExtensionSettings().preset_allowed_regex[apiId].includes(allowKey)) {
+            deps.getExtensionSettings().preset_allowed_regex[apiId].push(allowKey);
             deps.saveSettingsDebounced();
         }
     }
@@ -998,16 +1028,18 @@ export function createRegexEngine(deps) {
      * Disallow preset's regexes to be used
      * @param {string} apiId API ID
      * @param {string} presetName Preset name
+     * @param {{ kind?: string, avatar?: string } | null} [origin] Preset origin
      * @returns {void}
      */
-    function disallowPresetScripts(apiId, presetName) {
-        if (!apiId || !presetName) {
+    function disallowPresetScripts(apiId, presetName, origin = null) {
+        const allowKey = getPresetRegexAllowKey(presetName, origin);
+        if (!apiId || !allowKey) {
             return;
         }
         if (!Array.isArray(deps.getExtensionSettings()?.preset_allowed_regex?.[apiId])) {
             return;
         }
-        const index = deps.getExtensionSettings().preset_allowed_regex[apiId].indexOf(presetName);
+        const index = deps.getExtensionSettings().preset_allowed_regex[apiId].indexOf(allowKey);
         if (index !== -1) {
             deps.getExtensionSettings().preset_allowed_regex[apiId].splice(index, 1);
             deps.saveSettingsDebounced();
@@ -1028,6 +1060,14 @@ export function createRegexEngine(deps) {
      */
     function getCurrentPresetName() {
         return deps.getPresetManager()?.getSelectedPresetName() ?? null;
+    }
+
+    /**
+     * Gets the origin descriptor of the currently selected preset.
+     * @returns {{ kind: 'global' } | { kind: 'character', avatar: string }}
+     */
+    function getCurrentPresetOrigin() {
+        return normalizePresetOrigin(deps.getPresetManager()?.getSelectedPresetOrigin?.());
     }
 
     /**
@@ -1333,6 +1373,7 @@ export function createRegexEngine(deps) {
         disallowPresetScripts,
         getCurrentPresetAPI,
         getCurrentPresetName,
+        getCurrentPresetOrigin,
         regex_placement,
         substitute_find_regex,
         getPluginLanes,

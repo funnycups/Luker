@@ -33,3 +33,41 @@ export function decodeCardBoundOptionValue(value) {
         return null;
     }
 }
+
+export const CHARACTER_PRESET_REGEX_ALLOW_PREFIX = 'character::';
+
+/**
+ * Returns the origin-qualified allowlist key stored in
+ * `extension_settings.preset_allowed_regex[apiId]` (and used to scope
+ * `AlertRegex_` prompt deduplication).
+ *
+ * Global presets use their bare name for compatibility with existing user
+ * allowlists. Character-bound presets use `character::<enc(avatar)>::<enc(name)>`
+ * which cannot collide with any valid global preset name because `:` is
+ * rejected by global preset storage validation.
+ *
+ * @param {string} presetName
+ * @param {{ kind?: string, avatar?: string } | null} [origin]
+ * @returns {string}
+ */
+export function getPresetRegexAllowKey(presetName, origin = null) {
+    const name = String(presetName ?? '').trim();
+    if (!name) return '';
+    if (origin && typeof origin === 'object' && origin.kind === 'character' && origin.avatar) {
+        return `${CHARACTER_PRESET_REGEX_ALLOW_PREFIX}${encodeURIComponent(String(origin.avatar).trim())}::${encodeURIComponent(name)}`;
+    }
+    return name;
+}
+
+/**
+ * Returns the allowlist key prefix matching every character-bound preset
+ * belonging to `avatar`.
+ *
+ * @param {string} avatar
+ * @returns {string}
+ */
+export function getCharacterPresetRegexAllowPrefix(avatar) {
+    const trimmed = String(avatar ?? '').trim();
+    if (!trimmed) return '';
+    return `${CHARACTER_PRESET_REGEX_ALLOW_PREFIX}${encodeURIComponent(trimmed)}::`;
+}

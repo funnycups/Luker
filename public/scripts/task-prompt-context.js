@@ -141,9 +141,15 @@ export async function captureTaskPromptContext({ scope, llmPresetName = '', apiP
     if (!isBuiltin && effectiveLlmPresetName && envelope.presetRefs.completion) {
         await manager?.ensurePresetHydrated?.(envelope.presetRefs.completion);
     }
+    const selectedOrigin = !effectiveLlmPresetName
+        ? (context.presets?.getSelected?.(envelope.completionApi)?.origin
+            ?? manager?.getSelectedPresetOrigin?.()
+            ?? { kind: 'global' })
+        : { kind: 'global' };
     const preset = {
         apiId: envelope.completionApi,
         name: envelope.presetRefs.completion,
+        origin: selectedOrigin,
         settings: isBuiltin
             ? getBuiltinPresetSync(effectiveLlmPresetName)
             : (effectiveLlmPresetName

@@ -8,7 +8,8 @@ import { commonEnumProviders, enumIcons } from '../../slash-commands/SlashComman
 import { SlashCommandEnumValue, enumTypes } from '../../slash-commands/SlashCommandEnumValue.js';
 import { SlashCommandParser } from '../../slash-commands/SlashCommandParser.js';
 import { download, equalsIgnoreCaseAndAccents, escapeHtml, getFileText, getSortableDelay, isFalseBoolean, isTrueBoolean, regexFromString, setInfoBlock, uuidv4 } from '../../utils.js';
-import { allowPresetScripts, allowScopedScripts, captureRegexTarget, disallowPresetScripts, disallowScopedScripts, getCurrentPresetAPI, getCurrentPresetName, getPluginLanes, getRegexScripts, getRuntimeRegexScripts, getScriptsByType, isPresetScriptsAllowed, isScopedScriptsAllowed, regex_placement, RegexProvider, REGEX_RUNTIME_SCRIPTS_CHANGED_EVENT, runRegexScript, saveScriptsByType, SCRIPT_TYPE_UNKNOWN, SCRIPT_TYPES, substitute_find_regex, updateScopedRegexScripts } from './engine.js';
+import { allowPresetScripts, allowScopedScripts, captureRegexTarget, disallowPresetScripts, disallowScopedScripts, getCurrentPresetAPI, getCurrentPresetName, getCurrentPresetOrigin, getPluginLanes, getRegexScripts, getRuntimeRegexScripts, getScriptsByType, isPresetScriptsAllowed, isScopedScriptsAllowed, regex_placement, RegexProvider, REGEX_RUNTIME_SCRIPTS_CHANGED_EVENT, runRegexScript, saveScriptsByType, SCRIPT_TYPE_UNKNOWN, SCRIPT_TYPES, substitute_find_regex, updateScopedRegexScripts } from './engine.js';
+import { getCharacterPresetRegexAllowPrefix, getPresetRegexAllowKey } from '../../lib/preset-ref-codec.js';
 import { getRegexScriptStats, REGEX_AI_FIX_SCRIPT_EVENT, REGEX_ALLOW_SLOW_SCRIPT_EVENT, REGEX_HARD_THRESHOLD_MS, REGEX_OPEN_SCRIPT_EVENT, resetAllRegexScriptState, resetRegexScriptState } from './redos-reporter.js';
 import { applyRegexScriptPatch, extractErrorMessage, locateRegexScriptById, mountRegexAiFixPanel, renderRegexAiFixErrorState } from './redos-ai-fixer.js';
 import { getCurrentLocale, t, translate } from '../../i18n.js';
@@ -1073,7 +1074,11 @@ async function saveRegexScript(regexScript, existingScriptIndex, scriptType, sav
     } else if (scriptType === SCRIPT_TYPES.PRESET) {
         const nextPresetScripts = applyRegexScriptUpsert(getScriptsByType(SCRIPT_TYPES.PRESET, { target, clone: true }), scriptToSave, existingId, existingScriptIndex);
         await saveScriptsByType(nextPresetScripts, SCRIPT_TYPES.PRESET, { target });
-        allowPresetScripts(target?.presetApiId ?? getCurrentPresetAPI(), target?.presetName ?? getCurrentPresetName());
+        allowPresetScripts(
+            target?.presetApiId ?? getCurrentPresetAPI(),
+            target?.presetName ?? getCurrentPresetName(),
+            target?.presetOrigin ?? getCurrentPresetOrigin(),
+        );
     } else if (scriptType === SCRIPT_TYPES.GLOBAL) {
         const nextGlobalScripts = applyRegexScriptUpsert(getScriptsByType(SCRIPT_TYPES.GLOBAL, { clone: true }), scriptToSave, existingId, existingScriptIndex);
         await saveScriptsByType(nextGlobalScripts, SCRIPT_TYPES.GLOBAL, {
@@ -1543,8 +1548,11 @@ async function loadRegexScripts() {
     presetScripts.forEach((script, index) => renderScript('#saved_preset_scripts', script, SCRIPT_TYPES.PRESET, index));
     runtimeScripts.forEach((script, index) => renderScript('#saved_plugin_scripts', script, SCRIPT_TYPE_UNKNOWN, index, { readOnly: true }));
 
+    const currentPresetApi = getCurrentPresetAPI();
+    const currentPresetName = getCurrentPresetName();
+    const currentPresetOrigin = getCurrentPresetOrigin();
     $('#regex_scoped_toggle').prop('checked', isScopedScriptsAllowed(characters?.[this_chid]));
-    $('#regex_preset_toggle').prop('checked', isPresetScriptsAllowed(getCurrentPresetAPI(), getCurrentPresetName()));
+    $('#regex_preset_toggle').prop('checked', isPresetScriptsAllowed(currentPresetApi, currentPresetName, currentPresetOrigin));
 
     setMoveButtonsVisibility();
 
@@ -1563,7 +1571,7 @@ async function loadRegexScripts() {
         presetCount: presetScripts.length,
         runtimeCount: runtimeScripts.length,
         scopedAllowed: isScopedScriptsAllowed(characters?.[this_chid]),
-        presetAllowed: isPresetScriptsAllowed(getCurrentPresetAPI(), getCurrentPresetName()),
+        presetAllowed: isPresetScriptsAllowed(currentPresetApi, currentPresetName, currentPresetOrigin),
     });
 }
 
@@ -2696,6 +2704,11 @@ function getSelectedScripts() {
     return getSelectedScriptRefs().map(ref => ref.script);
 }
 
+function getPresetAlertCheckKey(apiId, name, origin = null) {
+    const allowKey = getPresetRegexAllowKey(name, origin);
+    return `AlertRegex_${apiId}_${allowKey}`;
+}
+
 function purgeEmbeddedRegexScripts({ character }) {
     const avatar = character?.avatar;
     if (!avatar) {
@@ -2705,15 +2718,42 @@ function purgeEmbeddedRegexScripts({ character }) {
     if (accountStorage.getItem(checkKey)) {
         accountStorage.removeItem(checkKey);
     }
+    const charAllowPrefix = getCharacterPresetRegexAllowPrefix(avatar);
+    if (charAllowPrefix && extension_settings?.preset_allowed_regex && typeof extension_settings.preset_allowed_regex === 'object') {
+        let removedAny = false;
+        for (const [apiId, list] of Object.entries(extension_settings.preset_allowed_regex)) {
+            if (!Array.isArray(list)) {
+                continue;
+            }
+            const kept = [];
+            for (const key of list) {
+                if (typeof key === 'string' && key.startsWith(charAllowPrefix)) {
+                    const alertKey = `AlertRegex_${apiId}_${key}`;
+                    if (accountStorage.getItem(alertKey)) {
+                        accountStorage.removeItem(alertKey);
+                    }
+                    removedAny = true;
+                } else {
+                    kept.push(key);
+                }
+            }
+            if (kept.length !== list.length) {
+                extension_settings.preset_allowed_regex[apiId] = kept;
+            }
+        }
+        if (removedAny) {
+            saveSettingsDebounced();
+        }
+    }
     disallowScopedScripts(characters?.[this_chid]);
 }
 
-function purgePresetEmbeddedRegexScripts({ apiId, name }) {
-    const checkKey = `AlertRegex_${apiId}_${name}`;
+function purgePresetEmbeddedRegexScripts({ apiId, name, origin = null }) {
+    const checkKey = getPresetAlertCheckKey(apiId, name, origin);
     if (accountStorage.getItem(checkKey)) {
         accountStorage.removeItem(checkKey);
     }
-    disallowPresetScripts(apiId, name);
+    disallowPresetScripts(apiId, name, origin);
 }
 
 async function checkCharEmbeddedRegexScripts() {
@@ -2846,8 +2886,8 @@ function getUniquePresetEmbeddedRegexScripts(scripts, existingScripts) {
     });
 }
 
-async function getPresetEmbeddedRegexSourceScripts(presetManager, presetName, fallbackScripts = []) {
-    const storedSource = presetManager?.readPresetExtensionField({ name: presetName, path: PRESET_EMBEDDED_REGEX_SOURCE_PATH });
+async function getPresetEmbeddedRegexSourceScripts(presetManager, presetName, fallbackScripts = [], origin = null) {
+    const storedSource = presetManager?.readPresetExtensionField({ name: presetName, path: PRESET_EMBEDDED_REGEX_SOURCE_PATH, origin });
     if (Array.isArray(storedSource) && storedSource.length > 0) {
         return clonePresetEmbeddedRegexScripts(storedSource);
     }
@@ -2858,6 +2898,7 @@ async function getPresetEmbeddedRegexSourceScripts(presetManager, presetName, fa
             name: presetName,
             path: PRESET_EMBEDDED_REGEX_SOURCE_PATH,
             value: fallbackSource,
+            origin,
         });
     }
     return fallbackSource;
@@ -3016,13 +3057,14 @@ export async function reimportPresetEmbeddedRegexScripts(apiId = getCurrentPrese
     }
 
     const presetName = String(presetManager.getSelectedPresetName() || '').trim();
+    const presetOrigin = presetManager.getSelectedPresetOrigin?.() ?? { kind: 'global' };
     if (!presetName) {
         toastr.warning(t`No preset selected.`);
         return false;
     }
 
-    const currentScripts = clonePresetEmbeddedRegexScripts(presetManager.readPresetExtensionField({ name: presetName, path: 'regex_scripts' }));
-    const sourceScripts = await getPresetEmbeddedRegexSourceScripts(presetManager, presetName, currentScripts);
+    const currentScripts = clonePresetEmbeddedRegexScripts(presetManager.readPresetExtensionField({ name: presetName, path: 'regex_scripts', origin: presetOrigin }));
+    const sourceScripts = await getPresetEmbeddedRegexSourceScripts(presetManager, presetName, currentScripts, presetOrigin);
     if (sourceScripts.length === 0) {
         toastr.warning(t`This preset does not have embedded regex scripts to import.`);
         return false;
@@ -3045,8 +3087,9 @@ export async function reimportPresetEmbeddedRegexScripts(apiId = getCurrentPrese
         name: presetName,
         path: 'regex_scripts',
         value: [...currentScripts, ...importedScripts],
+        origin: presetOrigin,
     });
-    allowPresetScripts(apiId, presetName);
+    allowPresetScripts(apiId, presetName, presetOrigin);
     await loadRegexScripts();
     if (getCurrentChatId()) {
         await requestRegexChatReload();
@@ -3058,6 +3101,7 @@ export async function reimportPresetEmbeddedRegexScripts(apiId = getCurrentPrese
 async function checkPresetEmbeddedRegexScripts(event = {}) {
     const apiId = getCurrentPresetAPI();
     const name = getCurrentPresetName();
+    const origin = getCurrentPresetOrigin();
     const eventApiId = String(event?.apiId || '').trim();
     const eventName = String(event?.name || '').trim();
 
@@ -3076,8 +3120,8 @@ async function checkPresetEmbeddedRegexScripts(event = {}) {
     const scripts = getScriptsByType(SCRIPT_TYPES.PRESET);
 
     if (Array.isArray(scripts) && scripts.length > 0) {
-        if (!isPresetScriptsAllowed(apiId, name)) {
-            const checkKey = `AlertRegex_${apiId}_${name}`;
+        if (!isPresetScriptsAllowed(apiId, name, origin)) {
+            const checkKey = getPresetAlertCheckKey(apiId, name, origin);
 
             if (!accountStorage.getItem(checkKey)) {
                 accountStorage.setItem(checkKey, 'true');
@@ -3099,23 +3143,24 @@ async function checkPresetEmbeddedRegexScripts(event = {}) {
                 // Persist the immutable source snapshot regardless of the popup outcome
                 // (including cancel) so the reimport button can offer the original bundle
                 // later. Skip the write if a snapshot is already stored to avoid churn.
-                const storedSource = presetManager.readPresetExtensionField({ name, path: PRESET_EMBEDDED_REGEX_SOURCE_PATH });
+                const storedSource = presetManager.readPresetExtensionField({ name, path: PRESET_EMBEDDED_REGEX_SOURCE_PATH, origin });
                 if ((!Array.isArray(storedSource) || storedSource.length === 0) && sourceScripts.length > 0) {
                     await presetManager.writePresetExtensionField({
                         name,
                         path: PRESET_EMBEDDED_REGEX_SOURCE_PATH,
                         value: sourceScripts,
+                        origin,
                     });
                 }
 
                 if (selectedScripts) {
-                    await presetManager.writePresetExtensionField({ name, path: 'regex_scripts', value: selectedScripts });
-                    allowPresetScripts(apiId, name);
+                    await presetManager.writePresetExtensionField({ name, path: 'regex_scripts', value: selectedScripts, origin });
+                    allowPresetScripts(apiId, name, origin);
                     if (getCurrentChatId()) {
                         await requestRegexChatReload();
                     }
                 } else {
-                    await presetManager.writePresetExtensionField({ name, path: 'regex_scripts', value: [] });
+                    await presetManager.writePresetExtensionField({ name, path: 'regex_scripts', value: [], origin });
                 }
             }
         } else if (getCurrentChatId() && chatElement.children('.mes').length > 0 && scripts.filter(script => !script.disabled).length > 0) {
@@ -3154,19 +3199,57 @@ function onCharacterRenamed(oldAvatar, newAvatar) {
         disallowScopedScripts({ avatar: from });
         allowScopedScripts({ avatar: to });
     }
+    const oldAllowPrefix = getCharacterPresetRegexAllowPrefix(from);
+    const newAllowPrefix = getCharacterPresetRegexAllowPrefix(to);
+    if (oldAllowPrefix && newAllowPrefix && extension_settings?.preset_allowed_regex && typeof extension_settings.preset_allowed_regex === 'object') {
+        let migratedAny = false;
+        for (const [apiId, list] of Object.entries(extension_settings.preset_allowed_regex)) {
+            if (!Array.isArray(list)) {
+                continue;
+            }
+            const nextList = [];
+            const seen = new Set();
+            let listChanged = false;
+            for (const key of list) {
+                let nextKey = key;
+                if (typeof key === 'string' && key.startsWith(oldAllowPrefix)) {
+                    nextKey = newAllowPrefix + key.slice(oldAllowPrefix.length);
+                    listChanged = true;
+                    migratedAny = true;
+                    const oldAlert = `AlertRegex_${apiId}_${key}`;
+                    const newAlert = `AlertRegex_${apiId}_${nextKey}`;
+                    const alertVal = accountStorage.getItem(oldAlert);
+                    if (alertVal) {
+                        accountStorage.setItem(newAlert, alertVal);
+                        accountStorage.removeItem(oldAlert);
+                    }
+                }
+                if (!seen.has(nextKey)) {
+                    seen.add(nextKey);
+                    nextList.push(nextKey);
+                }
+            }
+            if (listChanged) {
+                extension_settings.preset_allowed_regex[apiId] = nextList;
+            }
+        }
+        if (migratedAny) {
+            saveSettingsDebounced();
+        }
+    }
 }
 
-function onPresetRenamed({ apiId, oldName, newName }) {
-    const oldCheckKey = `AlertRegex_${apiId}_${oldName}`;
-    const checkKey = `AlertRegex_${apiId}_${newName}`;
+function onPresetRenamed({ apiId, oldName, newName, origin = null }) {
+    const oldCheckKey = getPresetAlertCheckKey(apiId, oldName, origin);
+    const checkKey = getPresetAlertCheckKey(apiId, newName, origin);
     const value = accountStorage.getItem(oldCheckKey);
     if (value) {
         accountStorage.setItem(checkKey, value);
         accountStorage.removeItem(oldCheckKey);
     }
-    if (isPresetScriptsAllowed(apiId, oldName)) {
-        disallowPresetScripts(apiId, oldName);
-        allowPresetScripts(apiId, newName);
+    if (isPresetScriptsAllowed(apiId, oldName, origin)) {
+        disallowPresetScripts(apiId, oldName, origin);
+        allowPresetScripts(apiId, newName, origin);
     }
 }
 
@@ -3753,11 +3836,12 @@ export async function init() {
     $('#regex_preset_toggle').on('input', function () {
         const isEnable = !!$(this).prop('checked');
         const name = getCurrentPresetName();
+        const origin = getCurrentPresetOrigin();
 
         if (isEnable) {
-            allowPresetScripts(getCurrentPresetAPI(), name);
+            allowPresetScripts(getCurrentPresetAPI(), name, origin);
         } else {
-            disallowPresetScripts(getCurrentPresetAPI(), name);
+            disallowPresetScripts(getCurrentPresetAPI(), name, origin);
         }
 
         saveSettingsDebounced();

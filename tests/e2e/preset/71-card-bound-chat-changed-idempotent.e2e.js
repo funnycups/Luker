@@ -149,7 +149,7 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
     const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
     settings.extension_settings = settings.extension_settings || {};
     settings.extension_settings.preset_allowed_regex = {
-        openai: [CARD_ALPHA_NAME],
+        openai: [`character::${encodeURIComponent(BOUND_CHAR_AVATAR)}::${encodeURIComponent(CARD_ALPHA_NAME)}`],
     };
     writeFileSync(settingsPath, JSON.stringify(settings, null, 4));
 });

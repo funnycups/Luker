@@ -46,6 +46,7 @@ export const {
     disallowPresetScripts,
     getCurrentPresetAPI,
     getCurrentPresetName,
+    getCurrentPresetOrigin,
     regex_placement,
     substitute_find_regex,
     getPluginLanes,

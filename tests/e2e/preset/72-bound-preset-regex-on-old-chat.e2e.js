@@ -280,7 +280,11 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
     settings.oai_settings.extensions = { regex_scripts: [] };
     settings.extension_settings = settings.extension_settings || {};
     settings.extension_settings.preset_allowed_regex = {
-        openai: [CARD_REGEX_PRESET, LEGACY_REGEX_PRESET, AUTOSELECT_CHAR_NAME],
+        openai: [
+            `character::${encodeURIComponent(CARD_BOUND_CHAR_AVATAR)}::${encodeURIComponent(CARD_REGEX_PRESET)}`,
+            LEGACY_REGEX_PRESET,
+            AUTOSELECT_CHAR_NAME,
+        ],
     };
     writeFileSync(settingsPath, JSON.stringify(settings, null, 4));
 });

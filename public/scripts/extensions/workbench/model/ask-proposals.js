@@ -17,6 +17,7 @@ import {
     isBuiltinPresetRef,
     listBuiltinPresetMetas,
 } from '../../../lib/builtin-presets.js';
+import { getPresetRegexAllowKey } from '../../../lib/preset-ref-codec.js';
 import { defaultRegistry } from '../registry.js';
 import { SIMPLE_PRESET_BUNDLES } from '../simple-presets.js';
 import {
@@ -204,10 +205,11 @@ function resolvePresetRegexScopeResult(ctx, targetRef, body, live) {
 
     const apiId = String(targetRef.collection || 'openai');
     const presetName = String(targetRef.name || '');
+    const allowKey = getPresetRegexAllowKey(presetName, targetRef.origin);
     let allowed = false;
     if (ctx?.extensionSettings && Object.hasOwn(ctx.extensionSettings, 'preset_allowed_regex')) {
         const allowList = ctx.extensionSettings.preset_allowed_regex?.[apiId];
-        allowed = Boolean(presetName && Array.isArray(allowList) && allowList.includes(presetName));
+        allowed = Boolean(allowKey && Array.isArray(allowList) && allowList.includes(allowKey));
     } else if (isLiveTarget && typeof ctx?.regex?.getScriptsByType === 'function') {
         const allowedList = ctx.regex.getScriptsByType(types.PRESET, { allowedOnly: true, clone: true }) || [];
         allowed = allowedList.length > 0 && scripts.length > 0;
