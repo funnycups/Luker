@@ -6,7 +6,7 @@
  * by `getContext()`.
  *
  * Existing bug this file resolves: three consumer modules (`lib/edits/`,
- * `extensions/field-help.js`, `extensions/luker-tabs.js`) each guard their
+ * `lib/field-help.js`, `lib/luker-tabs.js`) each guard their
  * `attach` sequence with `if (typeof globalThis.lukerContext === 'object'
  * && globalThis.lukerContext) { ... }`.  A repo-wide grep for
  * `lukerContext\s*=` before this file existed found zero producers,

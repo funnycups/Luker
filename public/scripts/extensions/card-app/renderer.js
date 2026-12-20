@@ -9,7 +9,6 @@
 const __ctx = Luker.getContext();
 const eventSource = __ctx.eventSource;
 const event_types = __ctx.eventTypes;
-const chat = __ctx.chat;
 const messageFormatting = __ctx.messageFormatting;
 
 const MODULE_NAME = 'card-app/renderer';
@@ -26,7 +25,7 @@ const registeredHandlers = new Map();
  * @returns {object|null} Render data or null if message doesn't exist
  */
 function buildRenderData(messageId) {
-    const message = chat[messageId];
+    const message = __ctx.chat?.[messageId];
     if (!message) return null;
 
     const html = messageFormatting(
@@ -137,7 +136,8 @@ function onStreamToken() {
     if (!activeCtx) return;
 
     // During streaming, the last message in chat is being updated
-    const messageId = chat.length - 1;
+    const currentChat = __ctx.chat || [];
+    const messageId = currentChat.length - 1;
     if (messageId < 0) return;
 
     pushToRenderer(messageId, true);

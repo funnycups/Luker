@@ -129,7 +129,12 @@ import {
     sanitizeImportedTheme,
     stripInternalThemeFieldsClient,
 } from './theme-manager.js';
-import { createThemeLifecycle } from './theme-lifecycle.js';
+import {
+    commitThemeTrashWithErrorReport,
+    createThemeLifecycle,
+    mountThemeRenameButton,
+    syncThemeRenameButtonState,
+} from './theme-lifecycle.js';
 import { enhanceLukerSelect, refreshOpenLukerSelect, syncLukerSelect, syncLukerSelectsIn } from './lens-shared/select.js';
 import { buildBulkDeleteConfirmBody } from './lens-shared/select-actions.js';
 import { showUndoToast } from './undo-toast.js';
@@ -138,6 +143,7 @@ import { getBackgroundPath, isCustomBackgroundUrl } from './backgrounds.js';
 import { downloadCurrentSelfProfileReport, setSelfProfilerPreference, syncSelfProfilerEnabled } from './self-profiler.js';
 import { registerDebugMenuAction, setDebugMenuToggleState } from './debug-export.js';
 import { isSummaryResourceEntry, readNamedDocument, readPresetDocument } from './named-resource-read.js';
+import { invalidateResourceReadsByPrefix } from './resource-read.js';
 import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
 import { persona_description_positions as _persona_description_positions } from './personas.js';
 import { registerCustomCssVisibleCallback, revealUserSettingsControl } from './user-settings-ui.js';
@@ -819,6 +825,33 @@ export function getActiveTheme() {
  */
 export async function deleteUserTheme(name) {
     return await themeLifecycle.deleteUserTheme(name);
+}
+
+/**
+ * Atomically renames a user theme by name and synchronizes caches, overrides, and UI.
+ * @param {string} oldName Existing user theme name.
+ * @param {string} newName New user theme name.
+ */
+export async function renameUserTheme(oldName, newName) {
+    return await themeLifecycle.renameUserTheme(oldName, newName);
+}
+
+/**
+ * Deletes one or more user themes atomically via `/api/themes/delete-batch`.
+ * @param {string[]} names User theme names to delete.
+ * @param {{ undoable?: boolean }} [options]
+ */
+export async function deleteUserThemes(names, options = {}) {
+    return await themeLifecycle.deleteUserThemes(names, options);
+}
+
+/**
+ * Restores previously deleted user themes from a server trash token.
+ * @param {string} tokenId Trash token returned by `deleteUserThemes`.
+ * @param {{ deletedNames?: string[], wasActiveName?: string | null, localExtrasByName?: Record<string, { cssDraft?: object | null, palettePref?: string | null }> }} [context]
+ */
+export async function restoreDeletedThemes(tokenId, context = {}) {
+    return await themeLifecycle.restoreDeletedThemes(tokenId, context);
 }
 
 function getActiveThemeKey() {
@@ -2719,6 +2752,7 @@ function syncThemeActionControls() {
     const activeTheme = themeManager.getActiveTheme();
     const builtin = themeManager.isActiveThemeBuiltin();
     const editable = Boolean(activeTheme) && !builtin;
+    syncThemeRenameButtonState({ editable });
     $('#ui-preset-update-button')
         .toggleClass('disabled', !editable)
         .attr('aria-disabled', String(!editable));
@@ -4237,6 +4271,7 @@ function renderThemeSelectOptions(
     } else {
         $select.val('');
     }
+    syncLukerSelect($select.get(0));
     refreshOpenLukerSelect($select.get(0));
     syncThemeActionControls();
 }
@@ -4296,6 +4331,67 @@ function notifyThemeRestoreError(error) {
         toastr.error(t`Storage is currently read-only.`);
     } else {
         toastr.error(t`Failed to restore theme.`);
+    }
+}
+
+async function renameThemeInteractive(targetName = undefined) {
+    let themeName;
+    if (typeof targetName === 'string' && targetName) {
+        if (!themeManager.hasUserTheme(targetName)) {
+            if (themeManager.hasBuiltinTheme(targetName)) {
+                toastr.info(t`Built-in themes are read-only. Create an editable copy to save changes.`);
+            }
+            return false;
+        }
+        themeName = targetName;
+    } else {
+        if (themeManager.isActiveThemeBuiltin()) {
+            toastr.info(t`Built-in themes are read-only. Create an editable copy to save changes.`);
+            return false;
+        }
+        themeName = themeManager.getActiveTheme()?.name;
+        if (!themeName) {
+            toastr.info(t`No theme selected.`);
+            return false;
+        }
+    }
+
+    const entered = await callGenericPopup(t`Enter a theme preset name:`, POPUP_TYPE.INPUT, themeName);
+    if (!entered) {
+        return false;
+    }
+    const nextName = await getSanitizedFilename(String(entered));
+    if (!nextName || nextName === themeName) {
+        return false;
+    }
+    if (themeManager.hasBuiltinTheme(nextName)) {
+        toastr.warning(t`Built-in theme names are reserved. Please choose another name.`);
+        return false;
+    }
+    if (themeManager.hasUserTheme(nextName)) {
+        toastr.error(t`Theme with that name already exists`);
+        return false;
+    }
+
+    try {
+        const result = await themeLifecycle.renameUserTheme(themeName, nextName);
+        if (result.renamed) {
+            toastr.success(t`Renamed: ${themeName} -> ${result.newName}`);
+        }
+        return Boolean(result.renamed);
+    } catch (error) {
+        console.error('Failed to rename theme:', error);
+        if (error?.status === 503 || error?.code === 'storage_read_only') {
+            toastr.error(t`Storage is currently read-only.`);
+        } else if (error?.status === 409 || error?.code === 'conflict') {
+            toastr.error(t`Theme with that name already exists`);
+        } else if (error?.status === 403 || error?.code === 'builtin_theme_readonly') {
+            toastr.warning(t`Built-in theme names are reserved. Please choose another name.`);
+        } else {
+            const errMsg = String(error?.message || error);
+            toastr.error(t`Rename failed: ${errMsg}`);
+        }
+        return false;
     }
 }
 
@@ -4366,11 +4462,9 @@ async function deleteThemeInteractive(targetName = undefined) {
                 }
             },
             onCommit: async () => {
-                try {
-                    await themeLifecycle.commitDeletedThemes(batch.undoToken);
-                } catch (error) {
-                    console.warn('Failed to commit deleted theme trash token:', error);
-                }
+                await commitThemeTrashWithErrorReport(themeLifecycle, batch.undoToken, {
+                    readOnlyMessage: t`Storage is currently read-only.`,
+                });
             },
         });
     } else if (!batch.fallbackError) {
@@ -4442,11 +4536,9 @@ async function deleteThemesInteractive(names) {
                 }
             },
             onCommit: async () => {
-                try {
-                    await themeLifecycle.commitDeletedThemes(batch.undoToken);
-                } catch (error) {
-                    console.warn('Failed to commit deleted themes trash token:', error);
-                }
+                await commitThemeTrashWithErrorReport(themeLifecycle, batch.undoToken, {
+                    readOnlyMessage: t`Storage is currently read-only.`,
+                });
             },
         });
     } else if (!batch.fallbackError) {
@@ -4795,6 +4887,7 @@ async function saveMovingUI() {
     });
 
     if (response.ok) {
+        invalidateResourceReadsByPrefix('/api/moving-ui');
         const movingUIPresetIndex = movingUIPresets.findIndex(x => x.name == name);
 
         if (movingUIPresetIndex == -1) {
@@ -5889,6 +5982,17 @@ jQuery(() => {
         saveSettingsDebounced();
     });
 
+    mountThemeRenameButton({
+        title: t`Rename`,
+        onRename: () => {
+            void renameThemeInteractive().catch((err) => {
+                console.error('Failed to rename theme:', err);
+                const errMsg = String(err?.message || err);
+                toastr.error(t`Rename failed: ${errMsg}`);
+            });
+        },
+    });
+    syncThemeActionControls();
     $('#ui-preset-save-button').on('click', () => {
         void deriveTheme({ promptForName: true, suffix: 'Copy' }).catch((err) => {
             console.error('Failed to derive theme:', err);

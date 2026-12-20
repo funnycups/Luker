@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeAll, beforeEach, afterAll, jest } from '@jest/globals';
+import { updateCharacterFields } from '../public/scripts/character/update-fields.js';
 
 function createDeferred() {
     let resolve;
@@ -102,6 +103,9 @@ describe('CardApp character switch isolation (context.js + index.js)', () => {
                 getExtensionApi: () => null,
                 updateCharacterData: updateCharacterDataMock,
                 writeExtensionField: writeExtensionFieldMock,
+                character: {
+                    updateFields: updateCharacterFields,
+                },
                 getCharacterState: getCharacterStateMock,
                 setCharacterState: setCharacterStateMock,
                 updateCharacterState: updateCharacterStateMock,

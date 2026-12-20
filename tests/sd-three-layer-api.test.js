@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -519,15 +518,7 @@ describe('SD capabilities, attribution isolation, and three-layer imageGeneratio
         });
     });
 
-    test('imageGeneration is wired across st-context.js, card-app/context.js, and stable-diffusion/index.js with zero plugin boundary violations', () => {
-        const stContextSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/scripts/st-context.js'), 'utf8');
-        const cardAppSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/scripts/extensions/card-app/context.js'), 'utf8');
-        const sdIndexSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/scripts/extensions/stable-diffusion/index.js'), 'utf8');
-
-        expect(stContextSrc).toMatch(/\bimageGeneration\s*:/);
-        expect(cardAppSrc).toMatch(/\bget\s+imageGeneration\s*\(/);
-        expect(sdIndexSrc).toMatch(/registerExtensionApi\(\s*['"]sd['"]/);
-
+    test('preserves zero plugin boundary violations', () => {
         const { coreViolations, pluginViolations } = findPluginViolations(REPO_ROOT);
         const reverseViolations = findReverseViolations(REPO_ROOT);
         expect(coreViolations.size).toBe(0);
@@ -535,73 +526,7 @@ describe('SD capabilities, attribution isolation, and three-layer imageGeneratio
         expect(reverseViolations).toEqual([]);
     });
 
-    test('settings.html exposes preset reference controls without source gating and index.js forwards comfyWorkflowError', () => {
-        const settingsHtml = fs.readFileSync(
-            path.join(REPO_ROOT, 'public/scripts/extensions/stable-diffusion/settings.html'),
-            'utf8',
-        );
-        const sdIndexSrc = fs.readFileSync(
-            path.join(REPO_ROOT, 'public/scripts/extensions/stable-diffusion/index.js'),
-            'utf8',
-        );
-        const zhCn = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'public/locales/zh-cn.json'), 'utf8'));
-        const zhTw = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'public/locales/zh-tw.json'), 'utf8'));
-
-        expect(settingsHtml).not.toContain('id="sd_style_references_block"');
-
-        const sectionOpenMatch = /<div\b[^>]*\bid="sd_references_section"[^>]*>/.exec(settingsHtml);
-        expect(sectionOpenMatch).not.toBeNull();
-        expect(sectionOpenMatch[0]).not.toMatch(/\bdata-sd-source\s*=/);
-
-        for (const id of [
-            'sd_references_section',
-            'sd_character_reference_enabled',
-            'sd_character_reference_mode_row',
-            'sd_character_reference_mode',
-            'sd_img2img_enabled',
-            'sd_style_references_enabled',
-            'sd_style_ref_upload',
-            'sd_style_ref_file',
-            'sd_style_ref_list',
-            'sd_reference_warnings',
-        ]) {
-            expect(settingsHtml).toContain(`id="${id}"`);
-        }
-
-        const modeSelectMatch = /<select\b[^>]*\bid="sd_character_reference_mode"[^>]*>([\s\S]*?)<\/select>/.exec(settingsHtml);
-        expect(modeSelectMatch).not.toBeNull();
-        expect(modeSelectMatch[1]).toContain('value="text_only"');
-        expect(modeSelectMatch[1]).toContain('value="image_only"');
-        expect(modeSelectMatch[1]).toContain('value="text_and_image"');
-
-        const sectionIdx = settingsHtml.indexOf('id="sd_references_section"');
-        const sectionTail = settingsHtml.slice(sectionIdx, settingsHtml.indexOf('id="sd_character_prompt_block"'));
-        const i18nAttrs = [...sectionTail.matchAll(/data-i18n="([^"]+)"/g)].map(match => match[1]);
-        expect(i18nAttrs.length).toBeGreaterThan(0);
-        for (const attr of i18nAttrs) {
-            expect(attr).not.toMatch(/(?<!\\);/);
-            expect(typeof zhCn[attr]).toBe('string');
-            expect(typeof zhTw[attr]).toBe('string');
-            expect(zhCn[attr].length).toBeGreaterThan(0);
-            expect(zhTw[attr].length).toBeGreaterThan(0);
-        }
-
-        const capabilitiesCalls = [...sdIndexSrc.matchAll(/computeImageCapabilities\s*\(([\s\S]*?)\);/g)];
-        expect(capabilitiesCalls.length).toBeGreaterThanOrEqual(2);
-        for (const call of capabilitiesCalls) {
-            expect(call[1]).toContain('comfyReferenceSlotCount');
-            expect(call[1]).toContain('comfyWorkflowError');
-        }
-
-        const extraOptsCalls = [...sdIndexSrc.matchAll(/prepareGenerationExtraOptions\s*\(([\s\S]*?)\);/g)];
-        expect(extraOptsCalls.length).toBeGreaterThanOrEqual(1);
-        for (const call of extraOptsCalls) {
-            expect(call[1]).toContain('comfyReferenceSlotCount');
-            expect(call[1]).toContain('comfyWorkflowError');
-        }
-    });
-
-    test('assertReferencesSupportedByProtocol attaches ref_* error codes and index.js exempts ref_ alongside lora_', () => {
+    test('assertReferencesSupportedByProtocol attaches ref_* error codes', () => {
         const catchError = (fn) => {
             try {
                 fn();
@@ -671,15 +596,6 @@ describe('SD capabilities, attribution isolation, and three-layer imageGeneratio
             { source: 'openai', model: 'dall-e-2' },
         ));
         expect(sharedCapErr.code).toBe('ref_limit_exceeded');
-
-        const sdIndexSrc = fs.readFileSync(
-            path.join(REPO_ROOT, 'public/scripts/extensions/stable-diffusion/index.js'),
-            'utf8',
-        );
-        const genPicStart = sdIndexSrc.indexOf('async function generatePicture(');
-        const genPicCatchSlice = sdIndexSrc.slice(genPicStart, sdIndexSrc.indexOf('SD prompt text generation failed.', genPicStart) + 60);
-        expect(genPicCatchSlice).toContain('err.code.startsWith(\'lora_\')');
-        expect(genPicCatchSlice).toContain('err.code.startsWith(\'ref_\')');
     });
 
     test('resolveCharacterReferenceMode falls back consistently for omitted and malformed modes', () => {

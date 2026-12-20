@@ -30,7 +30,9 @@ import {
     online_status,
     openCharacterChat,
     reloadCurrentChat,
+    renameCharacter,
     renameChat,
+    deleteCharacter,
     saveChatConditional,
     saveChatDebounced,
     saveMetadata,
@@ -143,7 +145,17 @@ import {
     writeExtensionField,
     writeExtensionFieldBulk,
 } from './extensions.js';
-import { groups, openGroupChat, selected_group, unshallowGroupMembers } from './group-chats.js';
+import {
+    groups,
+    openGroupChat,
+    selected_group,
+    unshallowGroupMembers,
+    createNewGroupChat,
+    getGroupPastChats,
+    renameGroupChat,
+    deleteGroupChat,
+    deleteGroupChatByName,
+} from './group-chats.js';
 import { addLocaleData, createScopedI18n, getCurrentLocale, t, translate } from './i18n.js';
 import { hideLoader, showLoader } from './loader.js';
 import { loader } from './action-loader.js';
@@ -151,10 +163,13 @@ import { MacrosParser } from './macros.js';
 import { getChatCompletionModel, oai_settings, openai_settings, openai_setting_names, sendOpenAIRequest, proxies, ZAI_ENDPOINT, stripOpenAIConnectionFieldsFromPreset, saveOpenAIPreset, hasUnsavedOpenAIPresetChanges, promptManager, applyPresetByName, syncSavedCharacterBoundPreset } from './openai.js';
 import { callGenericPopup, Popup, POPUP_RESULT, POPUP_TYPE } from './popup.js';
 import { getFrontendLogsSnapshot } from './frontend-log-manager.js';
-import { power_user, registerDebugFunction, performFuzzySearch, listThemes, getActiveTheme, deleteUserTheme } from './power-user.js';
+import { power_user, registerDebugFunction, performFuzzySearch, listThemes, getActiveTheme, deleteUserTheme, renameUserTheme, deleteUserThemes, restoreDeletedThemes } from './power-user.js';
 import { getPresetManager } from './preset-manager.js';
 import { persistPreset } from './preset-persistence.js';
+import { deletePresetsBatch } from './presets/batch-delete-client.js';
+import { invalidateResourceReadsByPrefix } from './resource-read.js';
 import * as characterPresets from './character/presets.js';
+import { updateCharacterFields } from './character/update-fields.js';
 import { registerCardBindingSlot, listCardBindingSlots } from './character/card-binding-preservation.js';
 import {
     registerPostReplaceAction,
@@ -211,7 +226,7 @@ import { ToolManager } from './tool-calling.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { areLookupNamesEqual, findCanonicalNameInList, timestampToMoment, uuidv4, importFromExternalUrl, getCharaFilename, escapeHtml, download, getFileText, getStringHash, createThumbnail, isValidUrl } from './utils.js';
 import { addGlobalVariable, addLocalVariable, decrementGlobalVariable, decrementLocalVariable, deleteGlobalVariable, deleteLocalVariable, existsGlobalVariable, existsLocalVariable, getGlobalVariable, getLocalVariable, incrementGlobalVariable, incrementLocalVariable, popLocalVariable, pushLocalVariable, setGlobalVariable, setLocalVariable } from './variables.js';
-import { convertCharacterBook, getWorldInfoPrompt, loadWorldInfo, loadWorldInfoBatch, reloadEditor, saveWorldInfo, updateWorldInfoList, wi_anchor_position, world_info_position, world_names, getCharaAuxWorlds, createNewWorldInfo, importEmbeddedWorldInfo, charUpdatePrimaryWorld, getCharacterEmbeddedWorld, newWorldInfoEntryTemplate, createWorldInfoEntry, setWorldInfoButtonClass, setGlobalWorldInfoSelection, deleteWorldInfoEntry, deleteWorldInfo, selected_world_info, getChatWorldInfoNames, setChatWorldInfoSelection, getSortedEntries } from './world-info.js';
+import { convertCharacterBook, getWorldInfoPrompt, loadWorldInfo, loadWorldInfoBatch, reloadEditor, saveWorldInfo, updateWorldInfoList, wi_anchor_position, world_info_position, world_names, getCharaAuxWorlds, createNewWorldInfo, importEmbeddedWorldInfo, charUpdatePrimaryWorld, getCharacterEmbeddedWorld, newWorldInfoEntryTemplate, createWorldInfoEntry, setWorldInfoButtonClass, setGlobalWorldInfoSelection, deleteWorldInfoEntry, deleteWorldInfo, deleteWorldInfoWithUndo, replaceWorldBookEntries, selected_world_info, getChatWorldInfoNames, setChatWorldInfoSelection, getSortedEntries } from './world-info.js';
 import { ChatCompletionService, TextCompletionService } from './custom-request.js';
 import { ConnectionManagerRequestService } from './extensions/shared.js';
 import { getChatCompletionConnectionProfiles, resolveChatCompletionRequestProfile } from './extensions/connection-manager/profile-resolver.js';
@@ -275,8 +290,24 @@ import { applyPluginLaneRegex } from './lib/plugin-prompt-regex.js';
 import { normalizePromptMessages } from './lib/prompt-messages.js';
 import { readPluginFloors, floorRecordToTaskMessage } from './lib/plugin-floors.js';
 import * as ITERATION_LIBRARY_API_NS from './iteration-library/index.js';
-import * as LUKER_TABS_API from './extensions/luker-tabs.js';
-import * as FIELD_HELP_API from './extensions/field-help.js';
+import * as LUKER_TABS_API from './lib/luker-tabs.js';
+import * as FIELD_HELP_API from './lib/field-help.js';
+import { showUndoToast } from './undo-toast.js';
+import {
+    createLukerSelect,
+    enhanceLukerSelect,
+    syncLukerSelect,
+    destroyLukerSelect,
+    isLukerSelectActive,
+    closeLukerSelectsIn,
+    destroyLukerSelectsIn,
+} from './lens-shared/select.js';
+import {
+    enhanceLukerTagInput,
+    syncLukerTagInput,
+    destroyLukerTagInput,
+} from './lens-shared/tag-input.js';
+import { readTaskAiAssignment, writeTaskAiAssignment as writeTaskAiAssignmentImpl } from './lens-shared/model/task-ai-assignment.js';
 import * as BEHAVIOR_SUMMARY_API from './lens-shared/behavior-summary.js';
 import { skillsApi } from './skills/api.js';
 import { imageGenerationApi } from './image-generation/registry.js';
@@ -294,6 +325,22 @@ import { SECRET_KEYS, secret_state } from './secrets.js';
 import { EmbeddingService } from './embedding-service.js';
 import { accountsEnabled, currentUser } from './user.js';
 import * as LIB_BUNDLE from '../lib.js';
+
+const UI_PRIMITIVES_API = Object.freeze({
+    renderLukerTabs: LUKER_TABS_API.renderLukerTabs,
+    renderFieldHelpButton: FIELD_HELP_API.renderFieldHelpButton,
+    showUndoToast,
+    createLukerSelect,
+    enhanceLukerSelect,
+    syncLukerSelect,
+    destroyLukerSelect,
+    isLukerSelectActive,
+    closeLukerSelectsIn,
+    destroyLukerSelectsIn,
+    enhanceLukerTagInput,
+    syncLukerTagInput,
+    destroyLukerTagInput,
+});
 
 /**
  * Layer 2 / Layer 3 export of the iteration-library surface, documented in
@@ -313,7 +360,6 @@ const ITERATION_LIBRARY_API = Object.freeze({
     ui: ITERATION_LIBRARY_API_NS.ui,
     tools: ITERATION_LIBRARY_API_NS.tools,
     proposalBus: ITERATION_LIBRARY_API_NS.proposalBus,
-    bindIterWorkspaceResizer: ITERATION_LIBRARY_API_NS.bindIterWorkspaceResizer,
 });
 
 const RUN_PANEL_API = Object.freeze({
@@ -976,6 +1022,169 @@ async function writePresetExtensions(target = null, path = '', value = null) {
         origin: ref.origin,
     });
     return true;
+}
+
+async function renamePresetEntry(target, newName, options = {}) {
+    const nextName = cleanText(newName);
+    if (!nextName) {
+        throw new Error('presets.rename: newName must be a non-empty string');
+    }
+
+    const ref = normalizePresetRef(target, { collection: options?.collection });
+    if (!ref || !ref.name) {
+        throw new Error('presets.rename: target preset could not be resolved');
+    }
+
+    if (ref.origin?.kind === 'character') {
+        const character = getContext().characters.find(c => c?.avatar === ref.origin.avatar);
+        if (!character) {
+            throw new Error(`presets.rename: character not found for bound preset "${ref.name}" (${ref.origin.avatar})`);
+        }
+        await characterPresets.renameCharacterBoundPreset(character, ref.name, nextName);
+        return {
+            ok: true,
+            oldName: ref.name,
+            newName: nextName,
+            ref: { collection: ref.collection, name: nextName, origin: ref.origin },
+        };
+    }
+
+    const manager = getPresetManager(ref.collection);
+    if (!manager?.renamePreset) {
+        throw new Error(`presets.rename: preset manager unavailable for collection "${ref.collection}"`);
+    }
+
+    const renamed = await manager.renamePreset(nextName, { oldName: ref.name });
+    const canonicalOldName = cleanText(renamed?.oldName || ref.name);
+    const canonicalNewName = cleanText(renamed?.newName || nextName);
+    return {
+        ok: true,
+        oldName: canonicalOldName,
+        newName: canonicalNewName,
+        ref: { collection: ref.collection, name: canonicalNewName, origin: { kind: 'global' } },
+    };
+}
+
+async function deletePresetBatch(names, options = {}) {
+    const collection = normalizePresetApi(options?.collection);
+    const manager = getPresetManager(collection);
+    const rawItems = Array.isArray(names) ? names : [names];
+    const resolvedNames = Array.from(new Set(
+        rawItems
+            .map((item) => {
+                if (typeof item === 'string') return cleanText(item);
+                if (item && typeof item === 'object') return cleanText(item.name);
+                return '';
+            })
+            .filter(Boolean)
+            .map((name) => cleanText(manager?.resolvePresetName?.(name) || name))
+            .filter((name) => Boolean(name) && name !== 'gui'),
+    ));
+
+    if (!resolvedNames.length) {
+        return {
+            ok: true,
+            status: 200,
+            isReadOnly: false,
+            deleted: [],
+            failed: [],
+            undoToken: null,
+            expiresAt: null,
+            result: null,
+        };
+    }
+
+    const selectedName = cleanText(manager?.getSelectedPresetName?.());
+    const isCharBoundSelected = manager?.getSelectedPresetOrigin?.()?.kind === 'character';
+    const outcome = await deletePresetsBatch({
+        apiId: collection,
+        names: resolvedNames,
+        undoable: options?.undoable !== false,
+        getHeaders: getRequestHeaders,
+        flushPendingSettingsSave,
+        reconcileServerSettingsDelta,
+        invalidateResourceReadsByPrefix,
+        idempotencyKey: options?.idempotencyKey,
+    });
+
+    if (outcome.ok && outcome.deleted.length > 0) {
+        const switchPresets = !isCharBoundSelected
+            && Boolean(selectedName)
+            && outcome.deleted.some((name) => areLookupNamesEqual(name, selectedName));
+        manager?._removeDeletedPresetsFromLocalState?.(outcome.deleted, { switchPresets });
+    }
+
+    return outcome;
+}
+
+async function restoreDefaultPresetEntry(target = null, options = {}) {
+    const ref = normalizePresetRef(target, { collection: options?.collection, allowMissingName: true });
+    if (!ref || !ref.name) {
+        throw new Error('presets.restoreDefault: target preset could not be resolved');
+    }
+    if (ref.origin?.kind === 'character') {
+        throw new Error('presets.restoreDefault: character-bound presets do not have a server default');
+    }
+    if (ref.name === 'gui') {
+        throw new Error('presets.restoreDefault: cannot restore GUI preset');
+    }
+
+    const manager = getPresetManager(ref.collection);
+    const selectedRef = getSelectedPresetRef(ref.collection);
+    const shouldSelect = typeof options?.select === 'boolean'
+        ? options.select
+        : Boolean(
+            selectedRef
+            && selectedRef.origin?.kind !== 'character'
+            && areLookupNamesEqual(selectedRef.name, ref.name),
+        );
+
+    await flushPendingSettingsSave();
+    const headers = createIdempotencyHeaders(getRequestHeaders(), options?.idempotencyKey);
+    const response = await fetch('/api/presets/restore-default', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ apiId: ref.collection, name: ref.name }),
+    });
+
+    if (!response.ok) {
+        const errPayload = await response.json().catch(() => null);
+        const error = new Error(errPayload?.error || `Failed to restore default preset (${response.status})`);
+        error.status = response.status;
+        if (errPayload?.code) error.code = errPayload.code;
+        throw error;
+    }
+
+    const restored = await response.json();
+    const restoredName = cleanText(restored?.name);
+    const restoredPreset = restored?.preset;
+    if (!restoredName || !isPlainObject(restoredPreset)) {
+        throw new Error('Invalid response from /api/presets/restore-default');
+    }
+
+    invalidateResourceReadsByPrefix('/api/presets/');
+    manager?.updateList?.(restoredName, restoredPreset, { select: false });
+    if (shouldSelect) {
+        const option = manager?.findPreset?.(restoredName, { origin: 'global' });
+        if (option !== undefined) {
+            await manager?.selectPreset?.(option);
+        }
+    }
+
+    return {
+        ok: true,
+        ref: { collection: ref.collection, name: restoredName, origin: { kind: 'global' } },
+        name: restoredName,
+        preset: safeClone(restoredPreset, {}),
+    };
+}
+
+function getTaskAiAssignment(taskId, ctxOverride = null) {
+    return readTaskAiAssignment(taskId, ctxOverride ?? getContext());
+}
+
+function writeTaskAiAssignment(taskId, patch = {}, ctxOverride = null) {
+    return writeTaskAiAssignmentImpl(taskId, patch, ctxOverride ?? getContext());
 }
 
 function pickPromptLikeFields(settings) {
@@ -2300,8 +2509,8 @@ export function resolveTaskAi({
 export function getContext() {
     return {
         accountStorage,
-        chat,
-        characters: getCharacterArrayApiProxy(characters),
+        get chat() { return chat; },
+        get characters() { return getCharacterArrayApiProxy(characters); },
         get groups() { return groups; },
         get name1() { return name1; },
         get name2() { return name2; },
@@ -2361,6 +2570,20 @@ export function getContext() {
         edits: EDITS_API,
         renderLukerTabs: LUKER_TABS_API.renderLukerTabs,
         renderFieldHelpButton: FIELD_HELP_API.renderFieldHelpButton,
+        showUndoToast,
+        createLukerSelect,
+        enhanceLukerSelect,
+        syncLukerSelect,
+        destroyLukerSelect,
+        isLukerSelectActive,
+        closeLukerSelectsIn,
+        destroyLukerSelectsIn,
+        enhanceLukerTagInput,
+        syncLukerTagInput,
+        destroyLukerTagInput,
+        ui: UI_PRIMITIVES_API,
+        getTaskAiAssignment,
+        writeTaskAiAssignment,
         behaviorSummary: BEHAVIOR_SUMMARY_API,
         skills: skillsApi,
         imageGeneration: imageGenerationApi,
@@ -2449,6 +2672,9 @@ export function getContext() {
             getLive: getLivePresetBody,
             getStored: getStoredPresetBody,
             save: savePresetBody,
+            rename: renamePresetEntry,
+            deleteBatch: deletePresetBatch,
+            restoreDefault: restoreDefaultPresetEntry,
             readExtensions: readPresetExtensions,
             writeExtensions: writePresetExtensions,
             state: {
@@ -2480,6 +2706,9 @@ export function getContext() {
             },
         },
         character: {
+            rename: (name = null, options = {}) => renameCharacter(name, options),
+            delete: (characterKey, options = {}) => deleteCharacter(characterKey, options),
+            updateFields: updateCharacterFields,
             presets: {
                 list: characterPresets.listCharacterBoundPresets,
                 get: characterPresets.getCharacterBoundPreset,
@@ -2511,6 +2740,36 @@ export function getContext() {
         get generateTaskSenders() { return buildGenerateTaskSenders(); },
         openCharacterChat,
         openGroupChat,
+        chats: {
+            rename: renameChat,
+            openCharacter: openCharacterChat,
+            openGroup: openGroupChat,
+            close: closeCurrentChat,
+            createNew: doNewChat,
+            createNewGroup: createNewGroupChat,
+            getPastCharacter: getPastCharacterChats,
+            getPastGroup: getGroupPastChats,
+            deleteCharacter: deleteCharacterChatByName,
+            renameGroup: renameGroupChat,
+            deleteGroup: deleteGroupChat,
+            deleteGroupByName: deleteGroupChatByName,
+            branch: async (mesId, options = {}) => {
+                const mod = await import('./bookmarks.js');
+                return await mod.branchChat(mesId, options);
+            },
+            convertSoloToGroup: async () => {
+                const mod = await import('./bookmarks.js');
+                return await mod.convertSoloToGroupChat();
+            },
+            merge: async (params) => {
+                const mod = await import('./chat-merge-split.js');
+                return await mod.postMergeChats(params);
+            },
+            split: async (params) => {
+                const mod = await import('./chat-merge-split.js');
+                return await mod.postSplitChat(params);
+            },
+        },
         saveMetadata,
         sendSystemMessage,
         activateSendButtons,
@@ -2576,7 +2835,7 @@ export function getContext() {
         get tags() { return tags; },
         get tagMap() { return tag_map; },
         get menuType() { return menu_type; },
-        createCharacterData: create_save,
+        get createCharacterData() { return create_save; },
         /** @deprecated Legacy snake-case naming, compatibility with old extensions */
         event_types: event_types,
         Popup,
@@ -2589,6 +2848,9 @@ export function getContext() {
             list: () => listThemes(),
             getActive: () => getActiveTheme(),
             delete: (name) => deleteUserTheme(name),
+            rename: (oldName, newName) => renameUserTheme(oldName, newName),
+            deleteBatch: (names, options) => deleteUserThemes(names, options),
+            restore: (tokenId, context) => restoreDeletedThemes(tokenId, context),
         },
         getCharacters,
         getOneCharacter,
@@ -2662,6 +2924,8 @@ export function getContext() {
         // removed so the character's disk state matches the pre-replace
         // baseline. Entry-level delete stays on `worldInfoEntry.delete`.
         deleteWorldBook: deleteWorldInfo,
+        deleteWorldBookWithUndo: deleteWorldInfoWithUndo,
+        replaceWorldBookEntries,
         importEmbeddedWorldInfo,
         charUpdatePrimaryWorld,
         getCharacterEmbeddedWorld,

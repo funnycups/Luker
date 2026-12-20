@@ -151,6 +151,8 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     doNewChat: () => Promise.resolve(),
     getPastCharacterChats: () => Promise.resolve([]),
     deleteCharacterChatByName: () => Promise.resolve(),
+    renameCharacter: () => Promise.resolve(false),
+    deleteCharacter: () => Promise.resolve(false),
     updateCharacterData: () => {},
     persistCharacterData: () => Promise.resolve(),
     persistCharacterDataDebounced: () => {},
@@ -278,12 +280,20 @@ function nsStub(extra = {}) {
 // Namespace-import mocks (import * as X from ...) — Proxy is fine.
 jest.unstable_mockModule('../../public/scripts/lib/edits/index.js', () => nsStub());
 jest.unstable_mockModule('../../public/scripts/iteration-library/index.js', () => nsStub());
-jest.unstable_mockModule('../../public/scripts/extensions/luker-tabs.js', () => nsStub());
-jest.unstable_mockModule('../../public/scripts/extensions/field-help.js', () => nsStub());
+jest.unstable_mockModule('../../public/scripts/lib/luker-tabs.js', () => nsStub());
+jest.unstable_mockModule('../../public/scripts/lib/field-help.js', () => nsStub());
 
 // Named-import mocks — declare every symbol st-context.js pulls from each.
 jest.unstable_mockModule('../../public/scripts/group-chats.js', () => ({
-    groups: [], openGroupChat: () => Promise.resolve(), selected_group: null, unshallowGroupMembers: () => Promise.resolve(),
+    groups: [],
+    openGroupChat: () => Promise.resolve(),
+    selected_group: null,
+    unshallowGroupMembers: () => Promise.resolve(),
+    createNewGroupChat: () => Promise.resolve(),
+    getGroupPastChats: () => Promise.resolve([]),
+    renameGroupChat: () => Promise.resolve(),
+    deleteGroupChat: () => Promise.resolve(),
+    deleteGroupChatByName: () => Promise.resolve(),
 }));
 jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
     addLocaleData: () => {}, createScopedI18n: () => ({ t: (k) => k, translate: (k) => k, format: (k) => k, has: () => false }), getCurrentLocale: () => 'en-US', t: (k) => k, translate: (k) => k,
@@ -314,6 +324,9 @@ jest.unstable_mockModule('../../public/scripts/power-user.js', () => ({
     listThemes: () => [],
     getActiveTheme: () => null,
     deleteUserTheme: async () => ({ deleted: true, name: '', wasActive: false, activeTheme: null, fallbackError: null }),
+    renameUserTheme: async () => ({ renamed: true, oldName: '', newName: '' }),
+    deleteUserThemes: async () => ({ removed: [], failed: [], undoToken: null, expiresAt: null }),
+    restoreDeletedThemes: async () => ({ restored: true }),
 }));
 jest.unstable_mockModule('../../public/scripts/RossAscends-mods.js', () => ({
     humanizedDateTime: () => '', isMobile: () => false, shouldSendOnEnter: () => true,
@@ -399,7 +412,7 @@ jest.unstable_mockModule('../../public/scripts/variables.js', () => ({
 jest.unstable_mockModule('../../public/scripts/world-info.js', () => ({
     convertCharacterBook: () => ({}), getWorldInfoPrompt: () => Promise.resolve(''),
     loadWorldInfo: () => Promise.resolve({}), loadWorldInfoBatch: () => Promise.resolve({}),
-    reloadEditor: () => {}, saveWorldInfo: () => Promise.resolve(),
+    reloadEditor: () => {}, replaceWorldBookEntries: jest.fn(), saveWorldInfo: () => Promise.resolve(),
     updateWorldInfoList: () => Promise.resolve(),
     wi_anchor_position: {}, world_info_position: {}, world_names: [],
     getCharaAuxWorlds: () => [], createNewWorldInfo: () => Promise.resolve(),
@@ -408,7 +421,7 @@ jest.unstable_mockModule('../../public/scripts/world-info.js', () => ({
     getCharacterEmbeddedWorld: () => null,
     newWorldInfoEntryTemplate: () => ({}), createWorldInfoEntry: () => Promise.resolve(),
     setWorldInfoButtonClass: () => {}, setGlobalWorldInfoSelection: () => {},
-    deleteWorldInfoEntry: () => Promise.resolve(), deleteWorldInfo: () => Promise.resolve(),
+    deleteWorldInfoEntry: () => Promise.resolve(), deleteWorldInfo: () => Promise.resolve(), deleteWorldInfoWithUndo: () => Promise.resolve(false),
     selected_world_info: [],
     getChatWorldInfoNames: () => [], setChatWorldInfoSelection: () => {},
     getSortedEntries: () => Promise.resolve([]),

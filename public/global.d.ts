@@ -176,8 +176,10 @@ declare global {
     var ePub;
     var quickReplyApi: QuickReplyApi;
 
+    var lukerContext: ReturnType<typeof getContext>;
+
     var Luker: {
-        getContext(): typeof getContext;
+        getContext(): ReturnType<typeof getContext>;
         llm: any;
         libs: typeof libs;
     };

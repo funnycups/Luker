@@ -4,7 +4,6 @@
 
 const __ctx = Luker.getContext();
 const eventSource = __ctx.eventSource;
-const chat = __ctx.chat;
 const openCharacterChat = __ctx.openCharacterChat;
 const doNewChat = __ctx.doNewChat;
 const closeCurrentChat = __ctx.closeCurrentChat;
@@ -227,7 +226,7 @@ export function buildContext(container, charId, config) {
         /** @type {string} The character ID */
         charId,
 
-        /** @type {import('../../extensions.js').SillyTavernContext} Luker event bus (direct reference) */
+        /** @type {ReturnType<typeof getContext>['eventSource']} Luker event bus (direct reference) */
         eventSource,
 
         /**
@@ -379,7 +378,7 @@ export function buildContext(container, charId, config) {
          * @returns {Array} Chat messages
          */
         getHistory(limit, offset = 0) {
-            const messages = chat || [];
+            const messages = __ctx.chat || [];
             if (limit) {
                 const start = Math.max(0, messages.length - offset - limit);
                 const end = messages.length - offset;
@@ -396,9 +395,20 @@ export function buildContext(container, charId, config) {
          */
         async editMessage(messageId, newText) {
             const context = getContext();
-            if (messageId >= 0 && messageId < chat.length) {
-                chat[messageId].mes = newText;
-                await context.saveChat();
+            const activeChat = Array.isArray(context?.chat) ? context.chat : (__ctx.chat || []);
+            if (!Number.isInteger(messageId) || messageId < 0 || messageId >= activeChat.length || !activeChat[messageId]) {
+                return;
+            }
+            const targetMessage = activeChat[messageId];
+            const patch = { mes: newText };
+            if (Array.isArray(targetMessage.swipes) && Number.isInteger(targetMessage.swipe_id) && targetMessage.swipe_id >= 0) {
+                const nextSwipes = [...targetMessage.swipes];
+                nextSwipes[targetMessage.swipe_id] = newText;
+                patch.swipes = nextSwipes;
+            }
+            await context.updateMessages([{ index: messageId, patch }]);
+            if (context?.eventSource && context?.eventTypes?.MESSAGE_EDITED) {
+                await context.eventSource.emit(context.eventTypes.MESSAGE_EDITED, messageId);
             }
         },
 
@@ -408,7 +418,8 @@ export function buildContext(container, charId, config) {
          * @returns {Promise<void>}
          */
         async deleteMessage(messageId) {
-            if (messageId >= 0 && messageId < chat.length) {
+            const activeChat = __ctx.chat || [];
+            if (messageId >= 0 && messageId < activeChat.length) {
                 await lukerDeleteMessage(messageId);
             }
         },
@@ -441,10 +452,7 @@ export function buildContext(container, charId, config) {
          * Stop the current generation.
          */
         stopGeneration() {
-            const context = getContext();
-            if (typeof context.abortController?.abort === 'function') {
-                context.abortController.abort();
-            }
+            return getContext().stopGeneration();
         },
 
         /**
@@ -478,102 +486,12 @@ export function buildContext(container, charId, config) {
          * @throws {Error} If disposed or bound character is unavailable
          */
         async updateCharacterFields(fields) {
-            const { lukerCtx, characterId, character } = requireActiveWriteTarget('update character fields');
-
-            // Form-level fields go through updateCharacterData (which feeds
-            // /api/characters/edit and respects the form's deep-merge).
-            const FORM_FIELD_TO_PATH = {
-                name: 'name',
-                description: 'description',
-                personality: 'personality',
-                scenario: 'scenario',
-                first_mes: 'first_mes',
-                mes_example: 'mes_example',
-                system_prompt: 'system_prompt',
-                post_history_instructions: 'post_history_instructions',
-                creator_notes: 'creator_notes',
-                creator: 'creator',
-                character_version: 'character_version',
-            };
-
-            // Extension-level fields live under data.extensions.<topKey>.<rest...>.
-            // We group by topKey, read the previous blob, overlay the new
-            // values, and writeExtensionField the merged blob — preserving
-            // the per-extension replace contract.
-            const EXT_FIELD_TO_PATH = {
-                talkativeness: ['talkativeness'],
-                depth_prompt_prompt: ['depth_prompt', 'prompt'],
-                depth_prompt_depth: ['depth_prompt', 'depth'],
-                depth_prompt_role: ['depth_prompt', 'role'],
-            };
-
-            const prevExt = (character?.data?.extensions && typeof character.data.extensions === 'object')
-                ? character.data.extensions
-                : {};
-
-            const formPatch = {};
-            /** @type {Record<string, any>} */
-            const extPatchesByTopKey = {};
-
-            for (const [key, value] of Object.entries(fields)) {
-                if (key === 'tags') {
-                    formPatch.tags = typeof value === 'string'
-                        ? value.split(',').map(x => x.trim()).filter(Boolean)
-                        : (Array.isArray(value) ? value : []);
-                    continue;
-                }
-                if (FORM_FIELD_TO_PATH[key]) {
-                    formPatch[FORM_FIELD_TO_PATH[key]] = value;
-                    continue;
-                }
-                const extPath = EXT_FIELD_TO_PATH[key];
-                if (extPath) {
-                    const [topKey, ...rest] = extPath;
-                    if (!Object.prototype.hasOwnProperty.call(extPatchesByTopKey, topKey)) {
-                        // Clone the previous top-level extension value so we
-                        // can mutate without touching live state. writeExtensionField
-                        // will replace this whole key wholesale, so we MUST
-                        // carry over previous sibling subkeys.
-                        const prev = prevExt[topKey];
-                        if (rest.length === 0) {
-                            // scalar/leaf at the top — initialize with prev (may be replaced)
-                            extPatchesByTopKey[topKey] = prev;
-                        } else {
-                            extPatchesByTopKey[topKey] = (prev && typeof prev === 'object' && !Array.isArray(prev))
-                                ? { ...prev }
-                                : {};
-                        }
-                    }
-                    if (rest.length === 0) {
-                        // Top-level scalar (e.g. extensions.talkativeness).
-                        extPatchesByTopKey[topKey] = value;
-                    } else {
-                        let cursor = extPatchesByTopKey[topKey];
-                        for (let i = 0; i < rest.length - 1; i++) {
-                            const seg = rest[i];
-                            if (!cursor[seg] || typeof cursor[seg] !== 'object' || Array.isArray(cursor[seg])) {
-                                cursor[seg] = {};
-                            }
-                            cursor = cursor[seg];
-                        }
-                        cursor[rest[rest.length - 1]] = value;
-                    }
-                    continue;
-                }
-                console.warn(`[CardApp] updateCharacterFields: unknown field "${key}", skipping`);
-            }
-
-            // Apply form-level changes (deep-merge path) first so they're
-            // in memory before the extension writes flush.
-            if (Object.keys(formPatch).length > 0) {
-                await lukerCtx.updateCharacterData(characterId, formPatch);
-            }
-            // Apply each extension blob via writeExtensionField (replace semantics).
-            for (const [topKey, value] of Object.entries(extPatchesByTopKey)) {
-                if (await lukerCtx.writeExtensionField(characterId, topKey, value) === false) {
-                    throw new Error(`Failed to save character extension: ${topKey}`);
-                }
-            }
+            const { lukerCtx, characterId } = requireActiveWriteTarget('update character fields');
+            await lukerCtx.character.updateFields(characterId, fields, {
+                characters: lukerCtx.characters,
+                updateCharacterData: lukerCtx.updateCharacterData,
+                writeExtensionField: lukerCtx.writeExtensionField,
+            });
         },
 
         /**
@@ -1156,22 +1074,7 @@ export function buildContext(container, charId, config) {
          *   their newly-assigned uids
          */
         async replaceWorldBookEntries(bookName, entries) {
-            const data = await loadWorldInfo(bookName);
-            if (!data) throw new Error(`[CardApp] World book "${bookName}" not found`);
-            const list = Array.isArray(entries) ? entries : [];
-            data.entries = {};
-            const created = [];
-            for (const partial of list) {
-                const newEntry = createWorldInfoEntry(bookName, data);
-                if (!newEntry) continue;
-                if (partial && typeof partial === 'object') {
-                    const { uid: _ignoredUid, ...fields } = partial;
-                    Object.assign(newEntry, fields);
-                }
-                created.push(newEntry);
-            }
-            await saveWorldInfo(bookName, data, true, { refreshEditor: true });
-            return created;
+            return await getContext().replaceWorldBookEntries(bookName, entries, { refreshEditor: true });
         },
 
         // ==================== Regex Scripts ====================

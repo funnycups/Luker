@@ -5760,7 +5760,8 @@ function ensureWorldEntriesListDelegation(worldEntriesList) {
         const value = Number($(this).val());
         data.entries[uid].probability = !isNaN(value) ? value : null;
         if (data.entries[uid].probability !== null) {
-            data.entries[uid].probability = Math.min(100, Math.max(0, data.entries[uid].probability)); // trigger probability is a percentage in [0, 100]
+            // downstream-limit(protocol): World Info trigger probability is a percentage in [0, 100] evaluated against 0..100 random roll
+            data.entries[uid].probability = Math.min(100, Math.max(0, data.entries[uid].probability));
             if (data.entries[uid].probability !== value) {
                 $(this).val(data.entries[uid].probability);
             }
@@ -7155,7 +7156,8 @@ function handleProbabilityInputHelper({ probabilityInput, data, entry, name }) {
         const value = Number($(this).val());
         data.entries[uid].probability = !isNaN(value) ? value : null;
         if (data.entries[uid].probability !== null) {
-            data.entries[uid].probability = Math.min(100, Math.max(0, data.entries[uid].probability)); // trigger probability is a percentage in [0, 100]
+            // downstream-limit(protocol): World Info trigger probability is a percentage in [0, 100] evaluated against 0..100 random roll
+            data.entries[uid].probability = Math.min(100, Math.max(0, data.entries[uid].probability));
             if (data.entries[uid].probability !== value) {
                 $(this).val(data.entries[uid].probability);
             }
@@ -8564,7 +8566,10 @@ export async function deleteWorldInfoWithUndo(worldInfoName) {
             try {
                 await commitTrashToken(undoToken, { getRequestHeaders });
             } catch (error) {
-                console.warn('Failed to commit world info trash token', error);
+                if (error?.status !== 404 && error?.code !== 'trash_not_found') {
+                    const statusDetail = error?.status ? ` (HTTP ${error.status})` : '';
+                    console.error(`Failed to commit world info trash token${statusDetail}: ${error?.message || error}`, error);
+                }
             }
         },
     });
@@ -10683,6 +10688,7 @@ export async function importWorldInfo(file) {
         const data = await result.json();
 
         if (data.name) {
+            invalidateResourceReadsByPrefix('/api/worldinfo/');
             await updateWorldInfoList();
 
             const newIndex = world_names.indexOf(data.name);
@@ -11583,4 +11589,37 @@ export function initWorldInfo() {
             });
         });
     });
+}
+
+/**
+ * Replace all entries in a world book with a fresh set, reassigning UIDs and
+ * saving immediately while preserving top-level book metadata.
+ *
+ * @param {string} bookName
+ * @param {Array<object>} entries
+ * @param {object} [options]
+ * @returns {Promise<Array<object>>}
+ */
+export async function replaceWorldBookEntries(bookName, entries, options = {}) {
+    const data = await loadWorldInfo(bookName);
+    if (!data) {
+        throw new Error(`World book "${bookName}" not found`);
+    }
+    const list = Array.isArray(entries) ? entries : [];
+    data.entries = {};
+    const created = [];
+    for (const partial of list) {
+        const newEntry = createWorldInfoEntry(bookName, data);
+        if (!newEntry) continue;
+        if (partial && typeof partial === 'object') {
+            const { uid: _ignoredUid, ...fields } = partial;
+            Object.assign(newEntry, fields);
+        }
+        created.push(newEntry);
+    }
+    await saveWorldInfo(bookName, data, true, {
+        refreshEditor: options?.refreshEditor !== false,
+        ...options,
+    });
+    return created;
 }

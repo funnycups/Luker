@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { test, expect } from '../harness/frontend.js';
@@ -6,21 +6,21 @@ import { testSetup } from './frontent-test-utils.js';
 import { serverDirectory } from '../../src/server-directory.js';
 
 test.describe('MacroStoryString', () => {
-    test.beforeEach(testSetup.awaitST);
-
     /** @type {any[]} */
     const defaultContextPresets = [];
 
-    test.beforeAll(() => {
+    test.beforeAll(async () => {
         const contextPresetsPath = path.join(serverDirectory, 'default', 'content', 'presets', 'context');
-        const files = fs.readdirSync(contextPresetsPath).filter(f => path.extname(f).toLowerCase() === '.json');
+        const files = (await readdir(contextPresetsPath)).filter(f => path.extname(f).toLowerCase() === '.json');
         for (const file of files) {
             const fullPath = path.join(contextPresetsPath, file);
-            const fileContent = fs.readFileSync(fullPath, 'utf-8');
+            const fileContent = await readFile(fullPath, 'utf-8');
             const preset = JSON.parse(fileContent);
             defaultContextPresets.push(preset);
         }
     });
+
+    test.beforeEach(testSetup.awaitST);
 
     test('should produce equivalent story strings with new macro engine', async ({ page }) => {
         const output = await page.evaluate(async ([defaultContextPresets]) => {
