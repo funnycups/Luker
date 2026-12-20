@@ -346,6 +346,28 @@ describe('isImageInliningAllowed', () => {
             modelList: [],
         })).toBe(false);
     });
+
+    test('supports minimax vision-capable models and blocks text-only M2-her', () => {
+        for (const model of ['MiniMax-M2.7', 'MiniMax-M2.5', 'MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-VL-01']) {
+            expect(isImageInliningAllowed({
+                mainApi: 'openai',
+                settings: makeSettings({
+                    chat_completion_source: chat_completion_sources.MINIMAX,
+                    minimax_model: model,
+                }),
+                modelList: [],
+            })).toBe(true);
+        }
+
+        expect(isImageInliningAllowed({
+            mainApi: 'openai',
+            settings: makeSettings({
+                chat_completion_source: chat_completion_sources.MINIMAX,
+                minimax_model: 'M2-her',
+            }),
+            modelList: [],
+        })).toBe(false);
+    });
 });
 
 describe('isVideoInliningAllowed and isAudioInliningAllowed', () => {

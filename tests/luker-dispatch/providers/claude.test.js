@@ -544,6 +544,50 @@ describe('dispatchClaude', () => {
             expect(sent.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
         });
 
+        test('haiku-5 and opus-4-7/4-8 consistently request summarized display across explicit effort and auto paths', async () => {
+            for (const model of ['claude-haiku-5', 'claude-opus-4-7', 'claude-opus-4-8']) {
+                const { sent: explicitSent } = await send({ model, reasoning_effort: 'high', include_reasoning: true });
+                expect(explicitSent.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+                expect(explicitSent.output_config?.effort).toBe('high');
+
+                const { sent: autoSent } = await send({ model, reasoning_effort: 'auto', include_reasoning: true });
+                expect(autoSent.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+            }
+
+            // opus-4-7 with off still omits thinking even if include_reasoning is true
+            const { sent: offSent } = await send({ model: 'claude-opus-4-7', reasoning_effort: 'off', include_reasoning: true });
+            expect(offSent).not.toHaveProperty('thinking');
+
+            // opus-4-6 does not attach display: summarized on either path (even with adaptive thinking enabled)
+            const prevAdaptive = process.env.SILLYTAVERN_CLAUDE_ENABLEADAPTIVETHINKING;
+            process.env.SILLYTAVERN_CLAUDE_ENABLEADAPTIVETHINKING = 'true';
+            try {
+                const { sent: opus46High } = await send({ model: 'claude-opus-4-6', reasoning_effort: 'high', include_reasoning: true });
+                expect(opus46High.thinking).toEqual({ type: 'adaptive' });
+                const { sent: opus46Auto } = await send({ model: 'claude-opus-4-6', reasoning_effort: 'auto', include_reasoning: true });
+                expect(opus46Auto).not.toHaveProperty('thinking');
+            } finally {
+                if (prevAdaptive === undefined) delete process.env.SILLYTAVERN_CLAUDE_ENABLEADAPTIVETHINKING;
+                else process.env.SILLYTAVERN_CLAUDE_ENABLEADAPTIVETHINKING = prevAdaptive;
+            }
+        });
+
+        test('future unknown Claude model passes through web search, native json_schema, and explicit reasoning without closed-default blocking', async () => {
+            const { sent } = await send({
+                model: 'claude-opus-6',
+                max_tokens: 8192,
+                reasoning_effort: 'high',
+                enable_web_search: true,
+                json_schema: { name: 'reply', value: { type: 'object', properties: { ok: { type: 'boolean' } } } },
+            });
+            expect(sent.tools?.some(t => t.name === 'web_search')).toBe(true);
+            expect(sent.output_config?.format).toEqual({
+                type: 'json_schema',
+                schema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+            });
+            expect(sent.thinking).toBeDefined();
+        });
+
         test('haiku-5-5 high uses adaptive thinking with output_config effort', async () => {
             const { sent } = await send({ model: 'claude-haiku-5-5', reasoning_effort: 'high' });
             expect(sent.thinking).toEqual({ type: 'adaptive' });

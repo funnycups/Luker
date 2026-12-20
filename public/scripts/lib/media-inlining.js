@@ -136,6 +136,12 @@ const VISION_SUPPORTED_SUBSTRINGS = [
     'llama-3.2-90b-vision',
     // Perplexity
     'sonar',
+    // MiniMax
+    'minimax-vl',
+    'minimax-01',
+    'minimax-m1',
+    'minimax-m2',
+    'minimax-m3',
 ];
 
 const VIDEO_SUPPORTED_SUBSTRINGS = [
@@ -395,6 +401,7 @@ function getSelectedModelForSource(source, settings) {
         case chat_completion_sources.FIREWORKS: return String(settings?.fireworks_model || '');
         case chat_completion_sources.GROQ: return String(settings?.groq_model || '');
         case chat_completion_sources.PERPLEXITY: return String(settings?.perplexity_model || '');
+        case chat_completion_sources.MINIMAX: return String(settings?.minimax_model || '');
         default: return '';
     }
 }
@@ -474,6 +481,7 @@ export function isImageInliningAllowed({ mainApi, settings, modelList = [] }) {
         case chat_completion_sources.DEEPSEEK:
         case chat_completion_sources.GROQ:
         case chat_completion_sources.PERPLEXITY:
+        case chat_completion_sources.MINIMAX:
             if (hasCustomProxyEndpoint(source, settings)) {
                 return true;
             }

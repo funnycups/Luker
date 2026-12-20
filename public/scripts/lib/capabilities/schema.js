@@ -39,14 +39,18 @@ export function normalizeCanonicalReasoningToken(token) {
         : 'auto';
 }
 
+const DOT_VENDOR_PREFIX_RE = /^(?:(?:us|eu|ap|apac|global|ca|sa|me|af|gov|us-gov)\.)?(?:anthropic|amazon|meta|cohere|mistral|ai21|deepseek|google|openai|xai|x-ai|moonshot|moonshotai|zhipu|zai|minimax|qwen)\./i;
+
 /**
- * Extract the canonical trailing model identifier from bare or vendor/path-prefixed
- * IDs (e.g. `publishers/google/models/gemini-3-pro-image` -> `gemini-3-pro-image`).
+ * Extract the canonical trailing model identifier from bare, path-prefixed
+ * (`publishers/google/models/gemini-3-pro-image`), or dot-prefixed Bedrock/regional
+ * IDs (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`).
  * @param {unknown} model
  * @returns {string}
  */
 export function normalizeModelBaseId(model) {
-    return String(model ?? '').trim().split('/').pop() ?? '';
+    const tail = String(model ?? '').trim().split('/').pop() ?? '';
+    return tail.replace(DOT_VENDOR_PREFIX_RE, '');
 }
 
 /**
@@ -133,7 +137,6 @@ export const DEFAULT_CAPABILITIES = Object.freeze({
         defaultRequiresDisplay: false,
         requiresEffortBetaHeader: false,
         supportsVerbosity: false,
-        stripOnProxy: false,
         rejectsToolChoiceWhenActive: false,
         rejectsForcedToolWithAdaptive: false,
         azureToolsDisableReasoning: false,
@@ -144,7 +147,7 @@ export const DEFAULT_CAPABILITIES = Object.freeze({
         responsesApiOnly: false,
         streamArguments: /** @type {'supported'|'unsupported'|'unknown'} */ ('unknown'),
         eagerInputStreaming: false,
-        nativeStructuredOutput: false,
+        nativeStructuredOutput: /** @type {boolean|'unknown'} */ ('unknown'),
         webSearch: /** @type {'supported'|'unsupported'|'unknown'} */ ('unknown'),
         combineBuiltinAndFunction: /** @type {'supported'|'unsupported'|'unknown'} */ ('unknown'),
     }),

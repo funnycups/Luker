@@ -1757,7 +1757,7 @@ describe('dispatchOpenAICompatible', () => {
             expect('presence_penalty' in claudeSent).toBe(false);
             expect('frequency_penalty' in claudeSent).toBe(false);
             expect('verbosity' in claudeSent).toBe(false);
-            expect('reasoning_effort' in claudeSent).toBe(false);
+            expect(claudeSent.reasoning_effort).toBe('high');
         });
 
         test('OPENAI strips penalties, stop, logit_bias, logprobs, sampling, and max_tokens on gpt-6 and reasoning gpt-5', async () => {

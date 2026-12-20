@@ -20,9 +20,13 @@ describe('provider-capabilities (unified declarative schema & normalizer)', () =
         expect(normalizeModelBaseId('publishers/google/models/gemini-3-pro-image')).toBe('gemini-3-pro-image');
         expect(normalizeModelBaseId('anthropic/claude-opus-5-5')).toBe('claude-opus-5-5');
         expect(normalizeModelBaseId('gpt-6.1-sol')).toBe('gpt-6.1-sol');
+        expect(normalizeModelBaseId('us.anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('claude-sonnet-4-5-20250929-v1:0');
+        expect(normalizeModelBaseId('eu.anthropic.claude-opus-4-7-v1:0')).toBe('claude-opus-4-7-v1:0');
+        expect(normalizeModelBaseId('global.anthropic.claude-opus-5-5-v1:0')).toBe('claude-opus-5-5-v1:0');
 
         expect(inferModelVendor('x-ai/grok-4.7:free')).toBe('xai');
         expect(inferModelVendor('anthropic/claude-opus-5-5:beta')).toBe('claude');
+        expect(inferModelVendor('us.anthropic.claude-sonnet-4-5-20250929-v1:0')).toBe('claude');
         expect(inferModelVendor('openai/gpt-6-astra:nitro')).toBe('openai');
         expect(inferModelVendor('google/gemini-4-neon:online')).toBe('gemini');
         expect(inferModelVendor('deepseek/deepseek-reasoner')).toBe('deepseek');
@@ -243,8 +247,33 @@ describe('provider-capabilities (unified declarative schema & normalizer)', () =
             expect(resolveModelCapabilities('claude-opus-4-6', { source: 'claude' }).reasoning.effortLevels).toEqual(['low', 'medium', 'high', 'max']);
             expect(resolveModelCapabilities('claude-opus-4-7', { source: 'claude' }).reasoning.effortLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
             expect(resolveModelCapabilities('claude-haiku-5-5', { source: 'claude' }).reasoning.defaultRequiresDisplay).toBe(true);
+            expect(resolveModelCapabilities('claude-haiku-5', { source: 'claude' }).reasoning.defaultRequiresDisplay).toBe(true);
+            expect(resolveModelCapabilities('claude-opus-4-7', { source: 'claude' }).reasoning.defaultRequiresDisplay).toBe(true);
+            expect(resolveModelCapabilities('claude-opus-4-8', { source: 'claude' }).reasoning.defaultRequiresDisplay).toBe(true);
+            expect(resolveModelCapabilities('claude-opus-4-6', { source: 'claude' }).reasoning.defaultRequiresDisplay).toBe(false);
             expect(resolveModelCapabilities('claude-opus-5-5', { source: 'claude' }).reasoning.alwaysOn).toBe(true);
             expect(resolveModelCapabilities('claude-opus-5-5', { source: 'claude' }).reasoning.canDisable).toBe(false);
+
+            // Bedrock dot-prefixed IDs match their canonical Claude family
+            const bedrockSonnet45 = resolveModelCapabilities('us.anthropic.claude-sonnet-4-5-20250929-v1:0', { source: 'claude' });
+            expect(bedrockSonnet45.family).toBe('claude-4.5');
+            expect(bedrockSonnet45.reasoning.mode).toBe('thinking_budget');
+            expect(bedrockSonnet45.tools.webSearch).toBe('supported');
+            expect(bedrockSonnet45.tools.nativeStructuredOutput).toBe(true);
+
+            // Unknown/future Claude models inherit open 'unknown' defaults instead of closed rejections
+            const futureClaude = resolveModelCapabilities('claude-opus-6', { source: 'claude' });
+            expect(futureClaude.family).toBe('unknown');
+            expect(futureClaude.reasoning.mode).toBe('unknown');
+            expect(futureClaude.tools.webSearch).toBe('unknown');
+            expect(futureClaude.tools.nativeStructuredOutput).toBe('unknown');
+            expect(futureClaude.prefill).toBe('unknown');
+
+            // Legacy Claude 3.0 models remain explicitly closed
+            const claude3Opus = resolveModelCapabilities('claude-3-opus-20240229', { source: 'claude' });
+            expect(claude3Opus.reasoning.mode).toBe('none');
+            expect(claude3Opus.tools.webSearch).toBe('unsupported');
+            expect(claude3Opus.tools.nativeStructuredOutput).toBe(false);
         });
 
         test('validateChatRequest rejects manual thinking or incompatible adaptive thinking with forced tool_choice', () => {
@@ -466,21 +495,23 @@ describe('provider-capabilities (unified declarative schema & normalizer)', () =
             expect(workersKimi.temperature).toBe(0.7);
             expect(workersKimi.presence_penalty).toBe(0.2);
 
-            // Dot-separated Claude IDs (OpenRouter) strip sampling + proxy reasoning fields
-            const claudeDot = {
-                model: 'anthropic/claude-opus-4.7',
-                temperature: 0.7,
-                top_p: 0.9,
-                reasoning: { effort: 'high', exclude: true },
-                reasoning_effort: 'high',
-                enable_thinking: true,
-            };
-            normalizeChatRequest(claudeDot, { source: 'openrouter', model: claudeDot.model });
-            expect('temperature' in claudeDot).toBe(false);
-            expect('top_p' in claudeDot).toBe(false);
-            expect('reasoning_effort' in claudeDot).toBe(false);
-            expect('enable_thinking' in claudeDot).toBe(false);
-            expect(claudeDot.reasoning).toEqual({ exclude: true });
+            // Dot-separated Claude IDs across proxy sources strip sampling params while preserving user reasoning params
+            for (const proxySource of ['openrouter', 'custom', 'nanogpt', 'electronhub', 'aimlapi', 'chutes']) {
+                const claudeDot = {
+                    model: 'anthropic/claude-opus-4.7',
+                    temperature: 0.7,
+                    top_p: 0.9,
+                    reasoning: { effort: 'high', exclude: true },
+                    reasoning_effort: 'high',
+                    enable_thinking: true,
+                };
+                normalizeChatRequest(claudeDot, { source: proxySource, model: claudeDot.model });
+                expect('temperature' in claudeDot).toBe(false);
+                expect('top_p' in claudeDot).toBe(false);
+                expect(claudeDot.reasoning).toEqual({ effort: 'high', exclude: true });
+                expect(claudeDot.reasoning_effort).toBe('high');
+                expect(claudeDot.enable_thinking).toBe(true);
+            }
 
             // GPT-6 Astra/Sol rewrites reasoning effort 'none' -> 'low' across proxies too
             const gpt6OpenRouter = { model: 'openai/gpt-6-astra', reasoning: { effort: 'none' }, reasoning_effort: 'none' };

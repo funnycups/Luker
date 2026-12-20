@@ -209,24 +209,15 @@ export function applyCapabilitiesToChatRequest(requestBody, caps, {
     // 2. Proxy-safe reasoning adjustments for model-intrinsic restrictions:
     //    - Models rejecting `reasoning_effort: "none"` (e.g. GPT-6 Astra/Sol) rewrite
     //      `'none'` to `'low'` across proxies as well as direct endpoints.
-    //    - Models whose proxies may translate effort/thinking flags into rejected
-    //      manual thinking budgets (e.g. Claude 4.7+/5+) strip proxy reasoning fields.
+    //    - Explicit user reasoning parameters (`reasoning.effort`, `reasoning_effort`,
+    //      `enable_thinking`) are preserved on proxy routes so proxies translate them
+    //      according to their own protocol.
     if (caps.reasoning?.offBehavior === 'low') {
         if (requestBody.reasoning_effort === 'none') {
             requestBody.reasoning_effort = 'low';
         }
         if (requestBody.reasoning && typeof requestBody.reasoning === 'object' && requestBody.reasoning.effort === 'none') {
             requestBody.reasoning.effort = 'low';
-        }
-    }
-    if (isProxy && caps.reasoning?.stripOnProxy) {
-        delete requestBody.reasoning_effort;
-        delete requestBody.enable_thinking;
-        if (requestBody.reasoning && typeof requestBody.reasoning === 'object') {
-            delete requestBody.reasoning.effort;
-            if (Object.keys(requestBody.reasoning).length === 0) {
-                delete requestBody.reasoning;
-            }
         }
     }
 

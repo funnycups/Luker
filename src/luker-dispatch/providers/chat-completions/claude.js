@@ -124,8 +124,8 @@ export async function dispatchClaude(ctx) {
         );
         const enableAdaptiveThinking = getConfigValue('claude.enableAdaptiveThinking', true, 'boolean');
         const caps = resolveModelCapabilities(body.model, { source: 'claude', enableAdaptiveThinking });
-        const useThinking = caps.reasoning.mode === 'adaptive' || caps.reasoning.mode === 'thinking_budget';
-        const useWebSearch = caps.tools.webSearch === 'supported' && Boolean(body.enable_web_search);
+        const useThinking = caps.reasoning.mode !== 'none';
+        const useWebSearch = caps.tools.webSearch !== 'unsupported' && Boolean(body.enable_web_search);
         const isLimitedSampling = caps.limitedSampling;
         const useVerbosity = caps.reasoning.supportsVerbosity;
         const noPrefillModel = caps.prefill === 'unsupported';
@@ -206,7 +206,7 @@ export async function dispatchClaude(ctx) {
 
         let forcedLegacyJsonTool = false;
         if (body.json_schema) {
-            if (caps.tools.nativeStructuredOutput) {
+            if (caps.tools.nativeStructuredOutput !== false) {
                 // Claude 4.1+/4.5+/4.6+/4.7+/5+ support native structured outputs via output_config.format.
                 requestBody.output_config ??= {};
                 requestBody.output_config.format = {
@@ -269,7 +269,7 @@ export async function dispatchClaude(ctx) {
         } else if (effectiveUseThinking && typeof budgetTokens === 'string') {
             fixThinkingPrefill = true;
             requestBody.thinking = { type: 'adaptive' };
-            if (noSamplingModel && includeReasoning) {
+            if (caps.reasoning.defaultRequiresDisplay && includeReasoning) {
                 requestBody.thinking.display = 'summarized';
             }
             requestBody.output_config ??= {};
