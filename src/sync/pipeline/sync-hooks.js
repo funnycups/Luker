@@ -1,5 +1,5 @@
 /**
- * @typedef {{ handle: string, displayName: string, userRoot: string, directories: Record<string, string>, engine?: object, selfCallback?: () => ({ scheme: string, port: number, baseUrls: string[] }) | null, getCurrentProfile: () => Promise<{enabled?: boolean, admin?: boolean}|null> }} SyncOwner
+ * @typedef {{ handle: string, displayName: string, userRoot: string, directories: Record<string, string>, getEngine?: () => object, selfCallback?: () => ({ scheme: string, port: number, baseUrls: string[] }) | null, getCurrentProfile: () => Promise<{enabled?: boolean, admin?: boolean}|null> }} SyncOwner
  * @typedef {{ beforeSnapshot?: (owner: SyncOwner) => unknown, afterReconcile?: (owner: SyncOwner, report: object) => unknown }} SyncHooks
  */
 

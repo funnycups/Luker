@@ -19,6 +19,7 @@ import { evictStatsForHandle, flushAllStats, replaceAllStatsFromStorage } from '
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
 import { withWriterLock } from '../sync/in-progress-gate.js';
+import { syncService } from '../sync/sync-service.js';
 import {
     KEY_PREFIX,
     toKey,
@@ -1226,20 +1227,23 @@ router.post('/delete', requireAdminMiddleware, async (request, response) => {
 
         const targetHandle = request.body.handle;
         const directories = getUserDirectories(targetHandle);
-        const performDelete = async () => {
-            // Order: disable the user in keyv first (locks out every auth path
-            // immediately even if a later step throws, while keeping the keyv
-            // record present so an admin can re-POST /delete after a transient
-            // failure without hitting the 404 existence check), evict cached
-            // stats, sweep engine rows, run the optional fs.rm dir wipe, drop
-            // derived caches, and finally remove the keyv record.
-            // engine.deleteUser runs BEFORE fs.rm so sqlite can close+evict its
-            // cached Database handle without racing the directory rm.
-            if (user.enabled) {
-                user.enabled = false;
-                await storage.setItem(userKey, user);
-            }
 
+        // Disable the user in keyv and unregister them from the sync scheduler
+        // BEFORE acquiring the per-user writer lock so any in-flight sync cycle
+        // waiting on the writer lock can finish and drain without deadlocking,
+        // and no poll/idle timer can re-enter or recreate the user directory.
+        if (user.enabled) {
+            user.enabled = false;
+            await storage.setItem(userKey, user);
+        }
+        await syncService.unregisterOwner(directories.root, { handle: targetHandle });
+
+        const performDelete = async () => {
+            // Order: evict cached stats, sweep engine rows, run the optional
+            // fs.rm dir wipe, drop derived caches, and finally remove the keyv
+            // record. engine.deleteUser runs BEFORE fs.rm so sqlite can
+            // close+evict its cached Database handle without racing the
+            // directory rm.
             evictStatsForHandle(targetHandle);
             await getStorageEngine().deleteUser(targetHandle);
 
@@ -1689,6 +1693,13 @@ router.post('/storage/migrate', requireAdminMiddleware, async (request, response
                 }
 
                 const cacheRefreshWarnings = [];
+                try {
+                    await syncService.refreshAfterStorageSwap();
+                } catch (syncErr) {
+                    const message = syncErr?.message || String(syncErr);
+                    console.error('Failed to refresh sync scheduler after storage swap:', syncErr);
+                    cacheRefreshWarnings.push(`sync scheduler refresh failed: ${message}`);
+                }
                 try {
                     await replaceAllStatsFromStorage();
                 } catch (statsErr) {

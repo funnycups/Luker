@@ -38,8 +38,9 @@ async function acceptance() {
         const userRoot = path.join(root, name);
         fs.mkdirSync(userRoot);
         const directories = makeUserDirs(userRoot);
+        const fsEngine = new FsEngine({ directoriesByHandle: () => directories });
         const owner = { userRoot, directories, handle: name, displayName: name,
-            engine: new FsEngine({ directoriesByHandle: () => directories }), getCurrentProfile: async () => ({ enabled: true, admin: true }) };
+            getEngine: () => fsEngine, getCurrentProfile: async () => ({ enabled: true, admin: true }) };
         const id = `s3-${randomBytes(16).toString('hex')}`;
         const value = { owner, id, paths: getShadowPaths({ userRoot, peerId: id }) };
         devices.push(value);

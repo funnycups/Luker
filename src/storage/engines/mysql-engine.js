@@ -174,9 +174,17 @@ export class MysqlEngine {
         // initSchema once and caches the promise so concurrent first calls
         // share the work. Mirrors SqliteEngine's _dbFor(handle) bootstrap.
         this._schemaReady = null;
+        this._closed = false;
+    }
+
+    _assertOpen() {
+        if (this._closed) {
+            throw new Error('MysqlEngine is closed');
+        }
     }
 
     async _ensureSchema() {
+        this._assertOpen();
         if (!this._schemaReady) {
             this._schemaReady = initSchema(this._pool).catch((err) => {
                 // Reset so a transient failure doesn't permanently block
@@ -369,6 +377,8 @@ export class MysqlEngine {
     }
 
     async close() {
+        if (this._closed) return;
+        this._closed = true;
         await this._pool.end();
     }
 

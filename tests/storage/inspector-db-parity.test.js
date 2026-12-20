@@ -236,6 +236,8 @@ async function exerciseQuotaInChild({ repoRoot, dataRoot, configPath, scenario }
             db.pragma('journal_mode = DELETE');
             db.close();
             fs.writeFileSync(path.join(dirs.root, 'luker-storage.sqlite-wal'), Buffer.alloc(walSize, 0x57));
+            await initStorage({ mode: 'sqlite', directoriesByHandle: getUserDirectories });
+            engine = getStorageEngine();
         }
         totalBytes = await getUserTotalStorageBytes(handle, dirs.root);
         // Swap quota relative to exact measured totalBytes when requested.

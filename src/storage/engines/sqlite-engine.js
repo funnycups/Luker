@@ -300,6 +300,13 @@ export class SqliteEngine {
         // `get` still parses fresh so mutating callers cannot corrupt cached objects.
         this._settingsReadCache = createSettingsReadCache(settingsCacheBudgetBytes);
         this._settingsWriteEpoch = new Map();
+        this._closed = false;
+    }
+
+    _assertOpen() {
+        if (this._closed) {
+            throw new Error('SqliteEngine is closed');
+        }
     }
 
     _invalidateSettingsCache(handle) {
@@ -308,6 +315,7 @@ export class SqliteEngine {
     }
 
     _dbFor(handle) {
+        this._assertOpen();
         if (this._dbs.has(handle)) return this._dbs.get(handle);
         const root = this._directoriesByHandle(handle).root;
         fs.mkdirSync(root, { recursive: true });
@@ -322,6 +330,7 @@ export class SqliteEngine {
     }
 
     async ping(handle) {
+        this._assertOpen();
         // Sqlite is per-handle: each user has their own DB file, opened lazily.
         // A transport-level ping with no handle (e.g. the public
         // /api/storage/health probe) has no global DB to query, so treat
@@ -347,6 +356,7 @@ export class SqliteEngine {
      * @param {string} handle
      */
     async deleteUser(handle) {
+        this._assertOpen();
         this._invalidateSettingsCache(handle);
         const existing = this._dbs.get(handle);
         if (existing) {
@@ -432,6 +442,7 @@ export class SqliteEngine {
      * @param {import('node:stream').Readable} stream
      */
     async restoreUser(handle, stream, { categories = null, mode = 'overwrite' } = {}) {
+        this._assertOpen();
         if (mode !== 'overwrite' && mode !== 'merge') {
             throw new Error(`Unsupported SQLite restore mode: "${mode}"`);
         }
@@ -445,6 +456,7 @@ export class SqliteEngine {
         // cannot sneak in ahead of the swap and lose committed writes.
         const prev = this._txTail.get(handle) || Promise.resolve();
         const run = prev.then(async () => {
+            this._assertOpen();
             try {
                 // Ensure the parent dir exists — restore can run before any other
                 // write has materialized the per-user directory.
@@ -614,8 +626,10 @@ export class SqliteEngine {
      * @returns {Promise<import('./types.js').UserStorageUsage>}
      */
     async getUserStorageUsage(handle) {
+        this._assertOpen();
         const prev = this._txTail.get(handle) || Promise.resolve();
         const run = prev.then(() => {
+            this._assertOpen();
             if (!this._dbs.has(handle)) {
                 const dbPath = path.join(this._directoriesByHandle(handle).root, 'luker-storage.sqlite');
                 if (!fs.existsSync(dbPath)) {
@@ -731,6 +745,7 @@ export class SqliteEngine {
     }
 
     async withTransaction(handle, fn) {
+        this._assertOpen();
         // Serialize transactions per-handle: chain onto the previous tail
         // and replace it with our own. Open the DB handle INSIDE the chained
         // continuation so a transaction queued behind `restoreUser` or a
@@ -804,6 +819,7 @@ export class SqliteEngine {
     }
 
     close() {
+        this._closed = true;
         for (const db of this._dbs.values()) {
             db.close();
         }

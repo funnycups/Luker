@@ -124,7 +124,7 @@ describe('backend routes', () => {
     test.each([false, true])('counted undo preserves a local result when propagation is offline, skipped: %s', async skipped => {
         const remote = await makeRemote();
         const source = makeDevice({ remoteDir: remote.remoteDir, categories: ['worlds'] });
-        const ctx = { ...A.owner, backendId: PEER, categories: ['worlds'], backend: new DirectoryBackend({ id: PEER, remoteDir: remote.remoteDir, userRoot: A.userRoot }) };
+        const ctx = { ...A.owner, engine: A.engine, backendId: PEER, categories: ['worlds'], backend: new DirectoryBackend({ id: PEER, remoteDir: remote.remoteDir, userRoot: A.userRoot }) };
         try {
             source.write('worlds/d/x.json', 'before');
             await runSyncCycle(source.ctx); await runSyncCycle(ctx);

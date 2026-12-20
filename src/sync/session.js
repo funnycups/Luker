@@ -129,16 +129,18 @@ export function closeSyncSession(token) {
 }
 
 /**
- * Invalidate every session issued for one backend, identified by the
- * user data root and the peer id it syncs with. Roots compare in resolved
- * form, as `createSyncSession` stores them.
+ * Invalidate every session issued for a user data root, optionally scoped to
+ * a single peer id. Roots compare in resolved form, as `createSyncSession`
+ * stores them.
  *
- * @param {{ userRoot: string, peerId: string }} args
+ * @param {{ userRoot: string, peerId?: string | null }} args
  */
-export function closeSyncSessionsFor({ userRoot, peerId }) {
+export function closeSyncSessionsFor({ userRoot, peerId = null }) {
     const root = path.resolve(userRoot);
     for (const [token, entry] of SESSIONS.cache) {
-        if (entry.value?.userRoot === root && entry.value?.peerId === peerId) SESSIONS.remove(token);
+        if (entry.value?.userRoot !== root) continue;
+        if (peerId != null && entry.value?.peerId !== peerId) continue;
+        SESSIONS.remove(token);
     }
 }
 
@@ -359,25 +361,26 @@ export function isShortTokenLocked(shortToken) {
 }
 
 /**
- * Invalidate every unconsumed pairing code and short token bound to (handle, peerId).
+ * Invalidate every unconsumed pairing code and short token bound to `handle`,
+ * optionally scoped to a single `peerId`.
  *
- * @param {{ handle: string, peerId: string }} args
+ * @param {{ handle: string, peerId?: string | null }} args
  * @returns {number}
  */
-export function revokePairingCodesFor({ handle, peerId } = {}) {
-    if (!handle || !peerId) return 0;
+export function revokePairingCodesFor({ handle, peerId = null } = {}) {
+    if (!handle) return 0;
     let removed = 0;
     for (const [code, entry] of PAIRING_CODES.cache) {
-        if (entry.value?.handle === handle && entry.value?.peerId === peerId) {
-            PAIRING_CODES.remove(code);
-            if (entry.value.shortToken) SHORT_PAIRING_TOKENS.remove(entry.value.shortToken);
-            removed++;
-        }
+        if (entry.value?.handle !== handle) continue;
+        if (peerId != null && entry.value?.peerId !== peerId) continue;
+        PAIRING_CODES.remove(code);
+        if (entry.value.shortToken) SHORT_PAIRING_TOKENS.remove(entry.value.shortToken);
+        removed++;
     }
     for (const [token, entry] of SHORT_PAIRING_TOKENS.cache) {
-        if (entry.value?.handle === handle && entry.value?.peerId === peerId) {
-            SHORT_PAIRING_TOKENS.remove(token);
-        }
+        if (entry.value?.handle !== handle) continue;
+        if (peerId != null && entry.value?.peerId !== peerId) continue;
+        SHORT_PAIRING_TOKENS.remove(token);
     }
     return removed;
 }

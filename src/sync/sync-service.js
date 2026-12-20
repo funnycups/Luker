@@ -36,7 +36,7 @@ export function ownerFromUser(user, userStore = defaultUserStore) {
         displayName: user.profile.name || user.profile.handle,
         userRoot: user.directories.root,
         directories: user.directories,
-        engine: userStore.getEngine(),
+        getEngine: () => userStore.getEngine(),
         selfCallback: () => userStore.selfCallback(),
         getCurrentProfile: async () => (await userStore.getProfile(user.profile.handle)) ?? null,
     };
@@ -97,6 +97,12 @@ export const syncService = createScheduler({
     canAutoTrigger: (_id, entry) => entry.kind !== 'lan' || Boolean(entry.lan?.peerBaseUrl && entry.lan?.syncSecret),
     onBackendRemoved: async (_owner, backendId) => {
         await managedLanListener.releasePairingHold(backendId);
+        await managedLanListener.reconcile();
+    },
+    onOwnerUnregistered: async ({ backendIds }) => {
+        for (const backendId of backendIds) {
+            await managedLanListener.releasePairingHold(backendId);
+        }
         await managedLanListener.reconcile();
     },
 });

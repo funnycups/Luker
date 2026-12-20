@@ -45,7 +45,8 @@ afterAll(async () => {
 });
 async function device(s3) {
     const d = makeDevice({ categories: ['worlds'] }); devices.push(d);
-    d.owner = { ...d.ctx, getCurrentProfile: async () => ({ enabled: true, admin: true }) };
+    const { engine, ...ctxFields } = d.ctx;
+    d.owner = { ...ctxFields, getEngine: () => engine, getCurrentProfile: async () => ({ enabled: true, admin: true }) };
     d.id = `s3-${randomBytes(16).toString('hex')}`;
     s3 ??= (await prepareS3Backend({ owner: d.owner, input: { ...base, prefix: randomBytes(16).toString('hex'), passphrase: 'backend private phrase' } })).s3;
     d.entry = await createS3BackendEntry({ userRoot: d.userRoot, backendId: d.id, label: 'S3', categories: ['worlds'], s3 });

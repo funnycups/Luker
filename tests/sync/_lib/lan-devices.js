@@ -55,7 +55,7 @@ export async function startLanDevice({ handle = 'u', name = handle, makeEngine, 
         try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
         return { status: res.status, body: parsed };
     };
-    const owner = { handle, displayName: name, userRoot, directories, engine, selfCallback: () => userStore.selfCallback(), getCurrentProfile: async () => profile };
+    const owner = { handle, displayName: name, userRoot, directories, getEngine: () => engine, selfCallback: () => userStore.selfCallback(), getCurrentProfile: async () => profile };
     return {
         handle, userRoot, directories, engine, baseUrl, userStore, profile, requests, owner,
         write(rel, content) { fs.mkdirSync(path.dirname(abs(rel)), { recursive: true }); fs.writeFileSync(abs(rel), content); },

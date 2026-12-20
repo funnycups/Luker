@@ -52,7 +52,7 @@ describe('sync scheduler', () => {
     let probes;
     let backendHooks;
 
-    const ownerOf = d => ({ handle: 'u', displayName: 'u', userRoot: d.userRoot, directories: d.directories, engine: d.ctx.engine });
+    const ownerOf = d => ({ handle: 'u', displayName: 'u', userRoot: d.userRoot, directories: d.directories, getEngine: () => d.ctx.engine });
     const scheduler = (extra = {}) => createScheduler({
         makeBackend: (owner, id) => {
             const backend = new DirectoryBackend({ id, remoteDir: remotes[id], userRoot: owner.userRoot });
@@ -159,7 +159,7 @@ describe('sync scheduler', () => {
         const orphan = await commitFiles(remotes.r1, { 'chats/Seraphina/c1.luker-state.mg.json': '{"v":1}' });
         await git.writeRef({ fs: atomicFs, gitdir: remotes.r1, ref: 'refs/heads/main', value: orphan, force: true });
         await upsertLanBackend({ userRoot: h.dirs.root, backendId: 'r1', label: 'r1', categories: ['chats'] });
-        const owner = { handle: h.handle, displayName: h.handle, userRoot: h.dirs.root, directories: h.dirs, engine: h.engine };
+        const owner = { handle: h.handle, displayName: h.handle, userRoot: h.dirs.root, directories: h.dirs, getEngine: () => h.engine };
         const result = await scheduler().trigger(owner, 'r1', 'manual');
         expect(result).toMatchObject({ ok: true, stalled: ['chats/Seraphina/c1.luker-state.mg.json'] });
         expect(readHeads.r1).toBe(2);
@@ -559,6 +559,82 @@ describe('sync scheduler', () => {
         const manual = await s.trigger(owner, 'r2', 'manual');
         expect(manual.ok).toBe(true);
         expect(readHeads.r2).toBe(1);
+        s.stop();
+    });
+
+    test('loadContext resolves the live engine dynamically across runtime engine swaps', async () => {
+        const d = await device();
+        const { ownerFromUser } = await import('../../../src/sync/sync-service.js');
+        const { SqliteEngine } = await import('../../../src/storage/engines/sqlite-engine.js');
+        const { FsEngine } = await import('../../../src/storage/engines/fs-engine.js');
+        const sqliteEngine = new SqliteEngine({ directoriesByHandle: () => d.directories });
+        const fsEngine = new FsEngine({ directoriesByHandle: () => d.directories });
+        let activeEngine = sqliteEngine;
+        cleanups.push(() => {
+            try { sqliteEngine.close(); } catch { /* already closed */ }
+            return fsEngine.close();
+        });
+        const owner = ownerFromUser(
+            { profile: { handle: 'u', name: 'u', enabled: true }, directories: d.directories },
+            {
+                listHandles: async () => ['u'],
+                getDirectories: () => d.directories,
+                getProfile: async () => ({ handle: 'u', name: 'u', enabled: true }),
+                getEngine: () => activeEngine,
+                selfCallback: () => null,
+            },
+        );
+        expect('engine' in owner).toBe(false);
+        const s = scheduler({
+            listOwners: async () => [owner],
+            getEngine: () => activeEngine,
+        });
+        s.rememberOwner(owner);
+        expect((await s.contextFor(owner, 'r1')).engine).toBe(sqliteEngine);
+
+        activeEngine = fsEngine;
+        sqliteEngine.close();
+        await s.refreshAfterStorageSwap();
+        expect((await s.contextFor(owner, 'r1')).engine).toBe(fsEngine);
+        const result = await s.trigger(s.ownerFor(d.userRoot), 'r1', 'manual');
+        expect(result.ok).toBe(true);
+    });
+
+    test('unregisterOwner cancels timers, revokes sessions and pairing codes, and drains active sync', async () => {
+        const d = await device(['r1']);
+        await setSchedule({ userRoot: d.userRoot, idleSeconds: 10, pollSeconds: 30 });
+        const owner = ownerOf(d);
+        const s = scheduler({ listOwners: async () => [owner] });
+        await s.start();
+        const { createSyncSession, consumeSyncSession } = await import('../../../src/sync/session.js');
+        const session = createSyncSession({ handle: owner.handle, peerId: 'r1', userRoot: d.userRoot });
+        const pairCode = createPairingCode({ handle: owner.handle, peerId: 'r1' });
+
+        s.markDirty({ handle: owner.handle, userRoot: d.userRoot });
+        expect([...timers.pending].map(t => t.ms).sort((a, b) => a - b)).toEqual([10_000, 30_000]);
+
+        const held = gate();
+        gates.r1 = held;
+        const inFlight = s.trigger(owner, 'r1', 'manual');
+        await held.reached;
+
+        let unregistered = false;
+        const unregistering = s.unregisterOwner(d.userRoot, { handle: owner.handle }).then(() => { unregistered = true; });
+        await new Promise(resolve => setImmediate(resolve));
+        expect(unregistered).toBe(false);
+        expect(timers.pending.size).toBe(0);
+        expect(s.ownerFor(d.userRoot)).toBeNull();
+        expect(consumeSyncSession(session.token)).toBeNull();
+        expect(consumePairingCode(pairCode, { handle: owner.handle, peerId: 'r1' })).toBeNull();
+
+        held.release();
+        await Promise.all([inFlight, unregistering]);
+        expect(unregistered).toBe(true);
+        expect(s.getRunning(d.userRoot)).toEqual({});
+
+        // Subsequent dirty notifications for the deleted user must not re-arm timers.
+        s.markDirty({ handle: owner.handle, userRoot: d.userRoot });
+        expect(timers.pending.size).toBe(0);
         s.stop();
     });
 });

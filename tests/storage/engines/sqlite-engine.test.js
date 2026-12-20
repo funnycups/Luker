@@ -47,6 +47,24 @@ describe('SqliteEngine scaffolding', () => {
         engine2.close();
     });
 
+    test('closed engine rejects all operations instead of silently reopening the sqlite file', async () => {
+        const { Readable } = await import('node:stream');
+        engine._dbFor(handle);
+        engine.close();
+        expect(() => engine.close()).not.toThrow();
+        fs.rmSync(dbPath, { force: true });
+
+        expect(() => engine._dbFor(handle)).toThrow(/SqliteEngine is closed/);
+        await expect(engine.ping()).rejects.toThrow(/SqliteEngine is closed/);
+        await expect(engine.ping(handle)).rejects.toThrow(/SqliteEngine is closed/);
+        await expect(engine.withTransaction(handle, async () => 'nope')).rejects.toThrow(/SqliteEngine is closed/);
+        await expect(engine.getUserStorageUsage(handle)).rejects.toThrow(/SqliteEngine is closed/);
+        await expect(engine.dumpUser(handle)).rejects.toThrow(/SqliteEngine is closed/);
+        await expect(engine.restoreUser(handle, Readable.from([]))).rejects.toThrow(/SqliteEngine is closed/);
+        await expect(engine.deleteUser(handle)).rejects.toThrow(/SqliteEngine is closed/);
+        expect(fs.existsSync(dbPath)).toBe(false);
+    });
+
     test('schema is initialized on first open', () => {
         engine._dbFor(handle);
         expect(engine._dbs.get(handle).pragma('user_version', { simple: true })).toBe(2);
