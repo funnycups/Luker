@@ -1207,4 +1207,45 @@ describe('illustration agent and studio store native replay preservation', () =>
         expect(out.acceptedPrompts).toHaveLength(1);
         expect(out.results).toHaveLength(1);
     });
+
+    test('resolves empty preset.llm through context.resolveTaskAi without reading connection-manager', async () => {
+        const resolveTaskAi = jest.fn(() => ({
+            apiPresetName: 'AuxFast',
+            llmPresetName: 'AuxPreset',
+            connectionSource: 'global',
+            presetSource: 'global',
+        }));
+        const getExtensionApi = jest.fn(() => ({
+            getState: () => ({ auxiliaryProfile: 'ShouldNotRead', auxiliaryPreset: 'ShouldNotRead' }),
+        }));
+        const seen = [];
+        const context = {
+            resolveTaskAi,
+            getExtensionApi,
+            async generateTask(opts) {
+                seen.push({ apiPresetName: opts.apiPresetName, llmPresetName: opts.llmPresetName });
+                return { toolCalls: [], assistantText: '', finishReason: 'stop' };
+            },
+        };
+
+        await runIllustrationAgent({
+            context,
+            preset: { illustrationPrompt: 'Illustrate scene', llm: { apiPresetName: '', llmPresetName: '' } },
+            input: {
+                current: 'She laid the spyglass.',
+                snapshotText: 'She laid the spyglass.',
+                capabilities: { supportsCharacterTextReference: false, supportsCharacterReference: false },
+            },
+            profileStore: null,
+            media: { generate: async () => '/user/images/out.png' },
+        });
+
+        expect(resolveTaskAi).toHaveBeenCalledWith({
+            role: 'auxiliary',
+            ownConnection: '',
+            ownPreset: '',
+        });
+        expect(getExtensionApi).not.toHaveBeenCalled();
+        expect(seen).toEqual([{ apiPresetName: 'AuxFast', llmPresetName: 'AuxPreset' }]);
+    });
 });

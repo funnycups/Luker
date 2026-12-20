@@ -239,6 +239,29 @@ function resolveTtsPresetRef(context, rawValue) {
     return resolvePluginPresetRef(rawValue, { defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly });
 }
 
+function resolveTtsTaskAi(context, ownConnection = '', ownPreset = '') {
+    const conn = String(ownConnection || '').trim();
+    const pre = String(ownPreset || '').trim();
+    if (typeof context?.resolveTaskAi === 'function') {
+        const resolved = context.resolveTaskAi({
+            role: 'auxiliary',
+            ownConnection: conn,
+            ownPreset: pre,
+        });
+        return {
+            apiPresetName: String(resolved?.apiPresetName || '').trim(),
+            llmPresetName: String(resolved?.llmPresetName ?? '').trim(),
+        };
+    }
+    const cmState = context?.getExtensionApi?.('connection-manager')?.getState?.() || {};
+    const auxProfile = String(cmState.auxiliaryProfile || '').trim();
+    const auxPreset = String(cmState.auxiliaryPreset || '').trim();
+    return {
+        apiPresetName: conn || auxProfile || '',
+        llmPresetName: resolveTtsPresetRef(context, pre || auxPreset),
+    };
+}
+
 export async function parseAndCacheAttribution(context, messageId, { force = false } = {}) {
     const settings = extension_settings.tts;
     if (!settings.npcAttributionEnabled) return null;
@@ -269,6 +292,11 @@ export async function parseAndCacheAttribution(context, messageId, { force = fal
                 parameters: ATTRIBUTION_TOOL_PARAMETERS,
             },
         }];
+        const { apiPresetName, llmPresetName } = resolveTtsTaskAi(
+            context,
+            settings.npcAttributionApiPresetName,
+            settings.npcAttributionPresetName,
+        );
         const maxRetries = normalizeToolCallRetryMax(settings.npcAttributionRetryMax, 0);
         const activeMessages = [...taskMessages];
         const usedToolCallIds = new Set();
@@ -282,8 +310,8 @@ export async function parseAndCacheAttribution(context, messageId, { force = fal
                     rpmLimit: 0,
                 }, {
                     taskMessages: activeMessages,
-                    apiPresetName: settings.npcAttributionApiPresetName || '',
-                    llmPresetName: resolveTtsPresetRef(context, settings.npcAttributionPresetName),
+                    apiPresetName,
+                    llmPresetName,
                     tools: attributionTools,
                     toolChoice: { type: 'function', function: { name: ATTRIBUTION_TOOL_NAME } },
                     requiredFunctionName: ATTRIBUTION_TOOL_NAME,
@@ -366,7 +394,7 @@ export function getTtsPresetOptions(context, selectedName = '') {
 
 export function getTtsConnectionOptions(selectedName = '') {
     return renderSharedConnectionProfileOptions(getChatCompletionConnectionProfiles(), selectedName, {
-        emptyLabel: translate('(Current API config)'),
+        emptyLabel: translate('Follow Background Helper API'),
         missingLabel: translate('(missing)'),
     });
 }

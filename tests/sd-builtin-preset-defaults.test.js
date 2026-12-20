@@ -244,6 +244,7 @@ describe('SD built-in plugin-only preset defaults', () => {
             llmPresetName: '',
             presets: ['ExistingPreset'],
         });
+        expect(emptyModel.rows[0].tokens.apiPresetName.text).toBe('Follow Background Helper API');
         expect(emptyModel.rows[0].tokens.llmPresetName.text).toBe('Default (Built-in plugin-only)');
         expect(emptyModel.rows[0].tokens.llmPresetName.text).not.toContain('(Current preset)');
         expect(emptyModel.rows[0].tokens.llmPresetName.tone).toBe('active');
@@ -294,6 +295,7 @@ describe('SD built-in plugin-only preset defaults', () => {
             illustrationLlmPreset: '',
             presets: ['ExistingPreset'],
         });
+        expect(inheritedEmpty.rows[1].tokens.explorationApiPreset.text).toBe('Follow Background Helper API');
         expect(inheritedEmpty.rows[1].tokens.explorationLlmPreset.text).toBe('Default (Built-in plugin-only)');
         expect(inheritedEmpty.rows[1].tokens.explorationLlmPreset.text).not.toContain('(Current preset)');
         expect(inheritedEmpty.rows[1].tokens.explorationLlmPreset.tone).toBe('active');
@@ -320,8 +322,10 @@ describe('SD built-in plugin-only preset defaults', () => {
             illustrationLlmPreset: 'IllPreset',
             presets: ['ExistingPreset'],
         });
+        expect(llmOnlyCurrent.rows[1].tokens.explorationApiPreset.text).toBe('Follow Background Helper API');
         expect(llmOnlyCurrent.rows[1].tokens.explorationLlmPreset.text).toBe('Follow active main preset');
         expect(llmOnlyCurrent.rows[1].tokens.explorationLlmPreset.tone).toBe('active');
+        expect(llmOnlyCurrent.warnings[0].template).toContain('Background Helper API');
 
         const missingExp = buildIllustrationProfileAgentSummary({
             characterReferenceEnabled: true,
@@ -518,11 +522,14 @@ describe('SD built-in plugin-only preset defaults', () => {
         const block = document.querySelector('#sd_container [data-settings-id]');
         expect(block).toBeTruthy();
         const llmSelect = block.querySelector('[data-field-key="preset.llm.llmPresetName"] select');
+        const apiSelect = block.querySelector('[data-field-key="preset.llm.apiPresetName"] select');
         const expLlmSelect = block.querySelector('[data-field-key="preset.explorationLlm.llmPresetName"] select');
         const button = (text) => [...block.querySelectorAll('.lns-button')].find(b => b.textContent.includes(text)) || null;
         const viewBtn = button('View built-in plugin-only');
         const deriveBtn = button('Derive from an existing preset');
         expect(llmSelect).toBeTruthy();
+        expect(apiSelect).toBeTruthy();
+        expect(apiSelect.options[0].textContent).toBe('Follow Background Helper API');
         expect(expLlmSelect).toBeTruthy();
         expect(viewBtn).toBeTruthy();
         expect(deriveBtn).toBeTruthy();

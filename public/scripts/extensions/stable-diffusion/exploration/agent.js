@@ -8,7 +8,7 @@ import {
 } from '../../../lib/iter-tool-calling.js';
 import { BACKGROUND_EXPLORATION_TOOL_INSTRUCTIONS } from './prompts.js';
 import { i18n } from '../lens/i18n.js';
-import { resolveSdPluginPresetRef } from '../preset-ref.js';
+import { resolveSdTaskAi } from '../preset-ref.js';
 import { createSourcePolicy } from './source-policy.js';
 import {
     EXPLORATION_TOOL_NAMES,
@@ -22,21 +22,19 @@ const VISUAL_PREVIEW_MAX_EDGE_PX = 512; // downscales local reference preview se
  * Resolves paired `{ apiPresetName, llmPresetName }` for the exploration agent.
  * Inherits `preset.llm` as a pair ONLY when `preset.explorationLlm` sets neither field,
  * preventing cross-provider completion preset mismatches (such as assistant prefill 400s).
- * Empty effective completion preset slots resolve to `luker:builtin:plugin-only`.
+ * Unset effective slots delegate to `resolveSdTaskAi` (`context.resolveTaskAi({ role: 'auxiliary' })`).
  */
 export function resolveExplorationLlm(preset = {}, context = null) {
     const expApi = String(preset?.explorationLlm?.apiPresetName || '').trim();
     const expLlm = String(preset?.explorationLlm?.llmPresetName || '').trim();
     if (expApi || expLlm) {
-        return {
-            apiPresetName: expApi,
-            llmPresetName: resolveSdPluginPresetRef(expLlm, context),
-        };
+        return resolveSdTaskAi(context, expApi, expLlm);
     }
-    return {
-        apiPresetName: String(preset?.llm?.apiPresetName || '').trim(),
-        llmPresetName: resolveSdPluginPresetRef(preset?.llm?.llmPresetName, context),
-    };
+    return resolveSdTaskAi(
+        context,
+        preset?.llm?.apiPresetName,
+        preset?.llm?.llmPresetName,
+    );
 }
 
 export async function defaultLoadVisualPreviewDataUrl(imagePath, context) {

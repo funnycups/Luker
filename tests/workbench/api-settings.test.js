@@ -1875,4 +1875,67 @@ describe('workbench API settings page & quick-add', () => {
 
         page.destroy();
     });
+
+    test('renders custom emptyLabel on AI slot connection and preset selectors instead of generic global fallback', async () => {
+        const { listAiSlots } = await import('../../public/scripts/extensions/workbench/model/modules.js');
+        const registry = createWorkbenchRegistry();
+        registry.registerSettings({
+            apiVersion: 1,
+            id: 'stable-diffusion',
+            title: 'Image Generation',
+            groups: [],
+            store: {
+                get: () => '',
+                set: () => {},
+            },
+            hooks: {
+                aiSlots: [
+                    {
+                        id: 'sdProfileAgent',
+                        label: 'Image Generation · Character profile agent',
+                        note: 'Researches character looks and reference images — empty follows the prompt writer',
+                        connection: {
+                            key: 'preset.explorationLlm.apiPresetName',
+                            kind: 'chat',
+                            emptyLabel: () => '(Inherit illustration connection)',
+                        },
+                        preset: {
+                            key: 'preset.explorationLlm.llmPresetName',
+                            emptyLabel: () => '(Inherit illustration preset)',
+                        },
+                    },
+                    {
+                        id: 'ttsAttribution',
+                        label: 'Text-to-speech · Dialogue attribution',
+                        note: 'Works out who speaks each quoted line',
+                        connection: { key: 'npcAttributionApiPresetName', kind: 'chat' },
+                        preset: { key: 'npcAttributionPresetName' },
+                    },
+                ],
+            },
+        });
+
+        const declaredSlots = listAiSlots(registry);
+        expect(declaredSlots[0].connection.emptyLabel).toBe('(Inherit illustration connection)');
+        expect(declaredSlots[0].preset.emptyLabel).toBe('(Inherit illustration preset)');
+        expect(declaredSlots[1].connection.emptyLabel).toBe('');
+        expect(declaredSlots[1].preset.emptyLabel).toBe('');
+
+        const { app } = makeHarness({ aiSlots: declaredSlots });
+        const page = createApiSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+
+        const sdSlot = page.el.querySelector('[data-override-slot="sdProfileAgent"]');
+        expect(sdSlot).not.toBeNull();
+        expect(sdSlot.querySelector('select[data-slot-part="connection"]').options[0].textContent).toBe('(Inherit illustration connection)');
+        expect(sdSlot.querySelector('select[data-slot-part="preset"]').options[0].textContent).toBe('(Inherit illustration preset)');
+
+        const ttsSlot = page.el.querySelector('[data-override-slot="ttsAttribution"]');
+        expect(ttsSlot).not.toBeNull();
+        expect(ttsSlot.querySelector('select[data-slot-part="connection"]').options[0].textContent).toBe('Follow global auxiliary model');
+        expect(ttsSlot.querySelector('select[data-slot-part="preset"]').options[0].textContent).toBe('Follow global / built-in plugin-only');
+
+        page.destroy();
+    });
 });

@@ -329,7 +329,7 @@ describe('buildTtsNpcAttributionSummary', () => {
         expect(model.warnings).toEqual([]);
         expect(model.dormantFields).toEqual([]);
         const rendered = renderModel(model);
-        expect(model.rows[0].tokens.apiPreset.text.length).toBeGreaterThan(0);
+        expect(model.rows[0].tokens.apiPreset.text).toBe('Follow Background Helper API');
         expect(model.rows[0].tokens.preset.text).toBe('Default (Built-in plugin-only)');
         expect(model.rows[0].tokens.preset.text).not.toContain('(Current preset)');
         expect(rendered.fullText).toContain('3');

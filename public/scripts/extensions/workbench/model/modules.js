@@ -438,7 +438,7 @@ export function hasRunPanelProducer(registry = null) {
 
 /**
  * Every AI slot declared by extensions, with current values.
- * @returns {{ id: string, moduleId: string, label: string, tone: string, connection: null | { kind: string, value: string }, preset: null | { value: string } }[]}
+ * @returns {{ id: string, moduleId: string, label: string, tone: string, connection: null | { kind: string, value: string, emptyLabel: string }, preset: null | { value: string, emptyLabel: string } }[]}
  */
 export function listAiSlots(registry = null) {
     const out = [];
@@ -459,8 +459,15 @@ export function listAiSlots(registry = null) {
                 note: resolveText(slot.note),
                 presetDefault: slot.preset?.builtinDefault === 'agent-director' ? 'agent-director' : 'plugin-only',
                 tone: def.tone || 'other',
-                connection: slot.connection ? { kind: slot.connection.kind || 'chat', value: read(slot.connection.key) } : null,
-                preset: slot.preset ? { value: read(slot.preset.key) } : null,
+                connection: slot.connection ? {
+                    kind: slot.connection.kind || 'chat',
+                    value: read(slot.connection.key),
+                    emptyLabel: slot.connection.emptyLabel ? resolveText(slot.connection.emptyLabel) : '',
+                } : null,
+                preset: slot.preset ? {
+                    value: read(slot.preset.key),
+                    emptyLabel: slot.preset.emptyLabel ? resolveText(slot.preset.emptyLabel) : '',
+                } : null,
             });
         }
     }

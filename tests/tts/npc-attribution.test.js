@@ -63,6 +63,7 @@ const {
     alignAttribution,
     buildRoster,
     ensureNpcVoiceMapEntries,
+    getTtsConnectionOptions,
     getTtsPresetOptions,
     parseAndCacheAttribution,
     resetFloorStateInstanceForTesting,
@@ -329,5 +330,50 @@ describe('npc-attribution', () => {
         const currentSelected = getTtsPresetOptions(ctx, 'luker:current-preset');
         expect(currentSelected).toContain('<option value="luker:current-preset" selected>Follow active main preset</option>');
         expect(currentSelected).not.toContain('(missing)');
+    });
+
+    test('parseAndCacheAttribution resolves empty connection and preset through context.resolveTaskAi without reading connection-manager', async () => {
+        extension_settings.tts.npcAttributionApiPresetName = '';
+        extension_settings.tts.npcAttributionPresetName = '';
+        const resolveTaskAi = jest.fn(() => ({
+            apiPresetName: 'AuxFast',
+            llmPresetName: 'AuxPreset',
+            connectionSource: 'global',
+            presetSource: 'global',
+        }));
+        const getExtensionApi = jest.fn(() => ({
+            getState: () => ({ auxiliaryProfile: 'ShouldNotRead', auxiliaryPreset: 'ShouldNotRead' }),
+        }));
+        const generateTask = jest.fn(async () => ({
+            assistantText: '',
+            toolCalls: [{ id: 'attr_aux', name: 'report_dialogue_attribution', args: { segments: [{ quote_text: 'line one', speaker: 'Marta' }] } }],
+        }));
+        const context = {
+            ...makeContext({
+                chat: [{ name: 'Seraphina', mes: '"line one"', swipe_id: 0 }],
+                generateTask,
+            }),
+            resolveTaskAi,
+            getExtensionApi,
+        };
+
+        await parseAndCacheAttribution(context, 0, { force: true });
+
+        expect(resolveTaskAi).toHaveBeenCalledWith({
+            role: 'auxiliary',
+            ownConnection: '',
+            ownPreset: '',
+        });
+        expect(getExtensionApi).not.toHaveBeenCalled();
+        expect(generateTask.mock.calls.at(-1)[0]).toMatchObject({
+            apiPresetName: 'AuxFast',
+            llmPresetName: 'AuxPreset',
+        });
+    });
+
+    test('getTtsConnectionOptions uses Follow Background Helper API for empty value', () => {
+        const html = getTtsConnectionOptions('');
+        expect(html).toContain('Follow Background Helper API');
+        expect(html).not.toContain('(Current API config)');
     });
 });

@@ -314,7 +314,7 @@ export function createApiSettingsPage(app) {
                     }
                 } else {
                     connOpts = [
-                        { value: '', label: i18n('Follow global auxiliary model') },
+                        { value: '', label: slot.connection.emptyLabel || i18n('Follow global auxiliary model') },
                         ...state.profiles.map(p => ({ value: p.name, label: profileOptionLabel(p) })),
                     ];
                     if (curConn && !state.profiles.some(p => p.name === curConn)) {
@@ -346,9 +346,9 @@ export function createApiSettingsPage(app) {
             if (slot.preset) {
                 const curPreset = String(slot.preset.value || '').trim();
                 const isDirectorDefault = slot.presetDefault === 'agent-director';
-                const defaultLabel = isDirectorDefault
+                const defaultLabel = slot.preset.emptyLabel || (isDirectorDefault
                     ? i18n('Follow global / built-in agent-director')
-                    : i18n('Follow global / built-in plugin-only');
+                    : i18n('Follow global / built-in plugin-only'));
                 const pSel = createFeaturePresetSelect({
                     value: curPreset,
                     defaultBuiltin: isDirectorDefault ? BUILTIN_PRESET_IDS.agentDirector : BUILTIN_PRESET_IDS.pluginOnly,

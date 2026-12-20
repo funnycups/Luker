@@ -30,7 +30,7 @@ import {
     formatCharacterProfileForAgent,
 } from '../../character-archive/store.js';
 import { filterReplayReferences, resolveCharacterReferenceMode } from '../../capabilities.js';
-import { resolveIllustrationLlmPreset } from '../../preset-ref.js';
+import { resolveSdTaskAi } from '../../preset-ref.js';
 import { defaultLoadVisualPreviewDataUrl } from '../../exploration/agent.js';
 import { makeIllustrationId } from '../../illustration/presets.js';
 import { getPresetById, selectPreset } from '../../illustration/settings.js';
@@ -680,11 +680,12 @@ export function createStudioView(app) {
                     signal: abortController.signal,
                 });
 
+                const resolvedAi = resolveSdTaskAi(ctx, preset.llm?.apiPresetName, preset.llm?.llmPresetName);
                 while (true) {
                     const response = await requestToolTurn(ctx, { toolCallRetryMax: 1 }, {
                         taskMessages,
-                        apiPresetName: preset.llm?.apiPresetName || '',
-                        llmPresetName: resolveIllustrationLlmPreset(preset, ctx),
+                        apiPresetName: resolvedAi.apiPresetName,
+                        llmPresetName: resolvedAi.llmPresetName,
                         tools,
                         substituteMacros: true,
                         abortSignal: abortController.signal,

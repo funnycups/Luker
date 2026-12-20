@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, test, expect } from '@jest/globals';
+import { describe, test, expect, jest } from '@jest/globals';
 
 describe('character visual exploration agent', () => {
     test('exposes selected card readers alongside archive tools without image generation', async () => {
@@ -82,6 +82,75 @@ describe('character visual exploration agent', () => {
             apiPresetName: '',
             llmPresetName: '',
         });
+    });
+
+    test('resolveExplorationLlm delegates empty and partial pairs to context.resolveTaskAi without reading connection-manager', async () => {
+        const { resolveExplorationLlm } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
+
+        const resolveTaskAi = jest.fn(({ ownConnection, ownPreset }) => ({
+            apiPresetName: ownConnection || 'AuxFast',
+            llmPresetName: ownPreset || 'AuxPreset',
+            connectionSource: ownConnection ? 'own' : 'global',
+            presetSource: ownPreset ? 'own' : 'global',
+        }));
+        const getExtensionApi = jest.fn(() => ({
+            getState: () => ({ auxiliaryProfile: 'ShouldNotRead', auxiliaryPreset: 'ShouldNotRead' }),
+        }));
+        const context = { resolveTaskAi, getExtensionApi };
+
+        expect(resolveExplorationLlm({
+            llm: { apiPresetName: '', llmPresetName: '' },
+            explorationLlm: { apiPresetName: '', llmPresetName: '' },
+        }, context)).toEqual({
+            apiPresetName: 'AuxFast',
+            llmPresetName: 'AuxPreset',
+        });
+        expect(resolveTaskAi).toHaveBeenLastCalledWith({
+            role: 'auxiliary',
+            ownConnection: '',
+            ownPreset: '',
+        });
+
+        expect(resolveExplorationLlm({
+            llm: { apiPresetName: 'IllConn', llmPresetName: 'IllPreset' },
+            explorationLlm: { apiPresetName: '', llmPresetName: '' },
+        }, context)).toEqual({
+            apiPresetName: 'IllConn',
+            llmPresetName: 'IllPreset',
+        });
+        expect(resolveTaskAi).toHaveBeenLastCalledWith({
+            role: 'auxiliary',
+            ownConnection: 'IllConn',
+            ownPreset: 'IllPreset',
+        });
+
+        expect(resolveExplorationLlm({
+            llm: { apiPresetName: 'IllConn', llmPresetName: 'IllPreset' },
+            explorationLlm: { apiPresetName: 'ExpConn', llmPresetName: '' },
+        }, context)).toEqual({
+            apiPresetName: 'ExpConn',
+            llmPresetName: 'AuxPreset',
+        });
+        expect(resolveTaskAi).toHaveBeenLastCalledWith({
+            role: 'auxiliary',
+            ownConnection: 'ExpConn',
+            ownPreset: '',
+        });
+
+        expect(resolveExplorationLlm({
+            llm: { apiPresetName: 'IllConn', llmPresetName: 'IllPreset' },
+            explorationLlm: { apiPresetName: '', llmPresetName: 'ExpPreset' },
+        }, context)).toEqual({
+            apiPresetName: 'AuxFast',
+            llmPresetName: 'ExpPreset',
+        });
+        expect(resolveTaskAi).toHaveBeenLastCalledWith({
+            role: 'auxiliary',
+            ownConnection: '',
+            ownPreset: 'ExpPreset',
+        });
+
+        expect(getExtensionApi).not.toHaveBeenCalled();
     });
 
     test('propagates AbortSignal cancellation before accessing dependencies', async () => {

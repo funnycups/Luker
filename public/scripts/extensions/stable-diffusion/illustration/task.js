@@ -1,5 +1,5 @@
 import { resolveCharacterReferenceMode } from '../capabilities.js';
-import { resolveIllustrationLlmPreset } from '../preset-ref.js';
+import { resolveSdTaskAi } from '../preset-ref.js';
 import { buildAddImagePromptTool, buildIllustrationAgentTools } from './tools.js';
 import { stripUnlockedIllustrationMarkup } from './message.js';
 
@@ -228,12 +228,13 @@ export async function requestIllustrationPrompts({
         ))
         : taskMessages;
 
+    const resolvedAi = resolveSdTaskAi(context, preset?.llm?.apiPresetName, preset?.llm?.llmPresetName);
     const result = await context.generateTask({
         taskMessages: preparedTaskMessages,
         includeCharacterCard: true,
         worldInfoSource: 'chat',
-        apiPresetName: preset?.llm?.apiPresetName || '',
-        llmPresetName: resolveIllustrationLlmPreset(preset, context),
+        apiPresetName: resolvedAi.apiPresetName,
+        llmPresetName: resolvedAi.llmPresetName,
         tools: resolvedTools,
         toolChoice: 'auto',
         functionCallMode: 'auto',

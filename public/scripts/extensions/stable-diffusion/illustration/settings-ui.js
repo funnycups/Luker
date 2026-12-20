@@ -572,7 +572,7 @@ export async function initSettingsUi({
                 title: T('Model'),
                 collapsed: true,
                 fields: [
-                    { key: 'preset.llm.apiPresetName', type: 'connection-profile', label: () => translate('Connection profile', 'sd_illustration_api_preset'), emptyLabel: T('(Current API config)'), disabledWhen: noPreset },
+                    { key: 'preset.llm.apiPresetName', type: 'connection-profile', label: () => translate('Connection profile', 'sd_illustration_api_preset'), emptyLabel: T('Follow Background Helper API'), disabledWhen: noPreset },
                     { key: 'preset.llm.llmPresetName', type: 'preset-ref', label: () => translate('Completion preset', 'sd_illustration_llm_preset'), builtin: 'plugin-only', disabledWhen: noPreset },
                     {
                         type: 'button',
@@ -696,8 +696,15 @@ export async function initSettingsUi({
                         id: 'sdProfileAgent',
                         label: () => translate('Image Generation · Character profile agent'),
                         note: () => translate('Researches character looks and reference images — empty follows the prompt writer'),
-                        connection: { key: 'preset.explorationLlm.apiPresetName', kind: 'chat' },
-                        preset: { key: 'preset.explorationLlm.llmPresetName' },
+                        connection: {
+                            key: 'preset.explorationLlm.apiPresetName',
+                            kind: 'chat',
+                            emptyLabel: T('(Inherit illustration connection)'),
+                        },
+                        preset: {
+                            key: 'preset.explorationLlm.llmPresetName',
+                            emptyLabel: T('(Inherit illustration preset)'),
+                        },
                     },
                 ],
                 askSnapshot: () => {

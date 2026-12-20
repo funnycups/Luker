@@ -418,7 +418,7 @@ export function createTtsSettingsUi(deps) {
                             buildModel: buildNpcSummaryModel,
                         }),
                         { key: 'npcAttributionEnabled', type: 'toggle', label: T('NPC dialogue attribution'), help: T('Attribute quoted dialogue to specific speakers with an AI pass, so each line plays with its own voice') },
-                        { key: 'npcAttributionApiPresetName', type: 'connection-profile', label: T('Attribution API connection'), emptyLabel: T('(Current API config)') },
+                        { key: 'npcAttributionApiPresetName', type: 'connection-profile', label: T('Attribution API connection'), emptyLabel: T('Follow Background Helper API') },
                         { key: 'npcAttributionPresetName', type: 'preset-ref', label: T('Attribution completion preset'), builtin: 'plugin-only' },
                         {
                             type: 'button',

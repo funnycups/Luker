@@ -86,7 +86,7 @@ export function buildIllustrationMainSummary(state = {}) {
         : { field: 'preset', text: translate('no preset selected'), tone: 'danger' };
     const apiToken = {
         field: 'apiPresetName',
-        text: apiPresetName || translate('(Current API config)'),
+        text: apiPresetName || translate('Follow Background Helper API'),
         tone: 'active',
     };
     const llmToken = {
@@ -313,7 +313,7 @@ export function buildIllustrationProfileAgentSummary(state = {}) {
             tokens: {
                 explorationApiPreset: {
                     field: 'explorationApiPreset',
-                    text: illApi || translate('(Current API config)'),
+                    text: illApi || translate('Follow Background Helper API'),
                     tone: 'active',
                 },
                 explorationLlmPreset: {
@@ -356,11 +356,11 @@ export function buildIllustrationProfileAgentSummary(state = {}) {
     } else if (llmOnlySet) {
         modelRow = {
             role: translate('Model & vision'),
-            template: translate('Uses ${explorationApiPreset} + ${explorationLlmPreset} — only completion preset is set, so connection falls back to Luker current global API config instead of inheriting illustration preset. ${visualInspection}.'),
+            template: translate('Uses ${explorationApiPreset} + ${explorationLlmPreset} — only completion preset is set, so connection falls back to Background Helper API instead of inheriting illustration preset. ${visualInspection}.'),
             tokens: {
                 explorationApiPreset: {
                     field: 'explorationApiPreset',
-                    text: translate('(Current API config)'),
+                    text: translate('Follow Background Helper API'),
                     tone: 'warn',
                 },
                 explorationLlmPreset: {
@@ -373,7 +373,7 @@ export function buildIllustrationProfileAgentSummary(state = {}) {
         };
         warnings.push({
             severity: 'warn',
-            template: translate('Pair inheritance only triggers when both exploration dropdowns are empty — ${explorationApiPreset} falls back to Luker current global API config rather than the illustration preset.'),
+            template: translate('Pair inheritance only triggers when both exploration dropdowns are empty — ${explorationApiPreset} falls back to Background Helper API rather than the illustration preset.'),
             tokens: {
                 explorationApiPreset: {
                     field: 'explorationApiPreset',

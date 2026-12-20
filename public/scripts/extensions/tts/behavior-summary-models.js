@@ -394,7 +394,7 @@ export function buildTtsNpcAttributionSummary(state = {}) {
 
     const apiToken = {
         field: 'apiPreset',
-        text: apiPreset || translate('(Current API config)'),
+        text: apiPreset || translate('Follow Background Helper API'),
         tone: 'active',
     };
     const presetToken = {
