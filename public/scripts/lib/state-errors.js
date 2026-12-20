@@ -30,7 +30,7 @@ export const CONFLICT_CODES = Object.freeze({
     NOT_RESTORABLE: 'not_restorable',
 });
 
-export const STATE_HINT_MAX_LENGTH = 120;
+export const STATE_HINT_MAX_LENGTH = Number.POSITIVE_INFINITY;
 
 export function isValidReason(reason) {
     return typeof reason === 'string'
@@ -41,7 +41,7 @@ export function makeStateError(reason, hint) {
     if (!isValidReason(reason)) {
         throw new Error(`makeStateError: unknown reason "${reason}"`);
     }
-    const safeHint = String(hint == null ? '' : hint).slice(0, STATE_HINT_MAX_LENGTH);
+    const safeHint = String(hint == null ? '' : hint);
     return { ok: false, reason, hint: safeHint };
 }
 

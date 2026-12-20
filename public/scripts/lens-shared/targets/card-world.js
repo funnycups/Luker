@@ -8,7 +8,7 @@
  * world-info, simulation-review) are loaded lazily when invoked.
  */
 
-import { resolveLodash } from './lodash-fallback.js';
+import { lodash } from '../../lib/lodash.js';
 import { createEngine } from '../../lib/edits/engine.js';
 import { createSetOp } from '../../lib/edits/ops/set.js';
 import { createUnsetOp } from '../../lib/edits/ops/unset.js';
@@ -209,8 +209,7 @@ export function createLorebookEntryRemoveOp() {
     };
 }
 
-export function getLocalCardApplyEdits(ctx = null) {
-    const lodash = resolveLodash(ctx);
+export function getLocalCardApplyEdits(_ctx = null) {
     const engine = createEngine({
         get: lodash.get,
         set: lodash.set,
@@ -455,7 +454,6 @@ export async function commitCharacterOperations(context, avatar, edits, opts = {
         );
     }
 
-    const lodash = resolveLodash(context);
     const applyFn = getLocalCardApplyEdits(context);
     const before = opts?.liveCharacter ? projectCardV2Fields(opts.liveCharacter) : {};
     const result = applyFn(edits, before) || {};

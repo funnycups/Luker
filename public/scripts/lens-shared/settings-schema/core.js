@@ -518,6 +518,22 @@ export function validateSettingsDef(def, { maxApiVersion = SETTINGS_API_VERSION 
     }
     if (def.order !== undefined && !Number.isFinite(def.order)) errors.push('order must be a finite number');
     if (def.advanced !== undefined && typeof def.advanced !== 'boolean') errors.push('advanced must be a boolean');
+    if (def.aiTargets !== undefined && def.aiTargets !== false) {
+        if (!Array.isArray(def.aiTargets)) {
+            errors.push('aiTargets must be false or an array');
+        } else {
+            def.aiTargets.forEach((entry, i) => {
+                if (typeof entry === 'string') {
+                    if (!ID_RE.test(entry)) errors.push(`aiTargets[${i}] is invalid`);
+                } else if (isObj(entry)) {
+                    if (typeof entry.id !== 'string' || !ID_RE.test(entry.id)) errors.push(`aiTargets[${i}].id is invalid`);
+                    checkText(errors, `aiTargets[${i}].label`, entry.label);
+                } else {
+                    errors.push(`aiTargets[${i}] must be a string or an object`);
+                }
+            });
+        }
+    }
     if (!isObj(def.store) || !isFn(def.store.get) || !isFn(def.store.set)) {
         errors.push('store must provide get(path) and set(path, value)');
     } else {

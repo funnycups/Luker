@@ -44,32 +44,19 @@
  *   globalThis. Placement values still come from ctx.regex.placement.
  */
 
-let __regexApiCache = undefined;
-
 function getRegexApi() {
-    if (__regexApiCache !== undefined) return __regexApiCache;
     try {
         const ctx = globalThis.Luker?.getContext?.();
         const api = ctx?.regex;
         if (api && typeof api.applyRegex === 'function' && api.placement
             && typeof api.placement.USER_INPUT === 'number'
             && typeof api.placement.AI_OUTPUT === 'number') {
-            __regexApiCache = api;
-        } else {
-            __regexApiCache = null;
+            return api;
         }
     } catch {
-        __regexApiCache = null;
+        // Fall through when global context is not initialized yet.
     }
-    return __regexApiCache;
-}
-
-/**
- * Test-only: reset the cached ctx.regex reference. Not part of the
- * runtime contract; production code path only ever memoizes once.
- */
-export function __resetRegexApiCacheForTests() {
-    __regexApiCache = undefined;
+    return null;
 }
 
 /**

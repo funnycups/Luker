@@ -18,36 +18,29 @@ function resolveBuiltinId(rawBuiltin, state) {
     return val === 'agent-director' ? 'agent-director' : (val ? 'plugin-only' : '');
 }
 
-function presetNames(ctx) {
-    let names = null;
-    try {
-        const all = ctx?.getPresetManager?.('openai')?.getAllPresets?.();
-        if (Array.isArray(all)) names = all;
-    } catch { /* ignore */ }
-    if (!names && typeof ctx?.presets?.list === 'function') {
-        try {
-            names = (ctx.presets.list('openai') || []).map(ref => ref?.name);
-        } catch { /* ignore */ }
+export function listChatPresetNames(ctx = getCtx()) {
+    const manager = typeof ctx?.getPresetManager === 'function' ? ctx.getPresetManager('openai') : null;
+    let names = typeof manager?.getAllPresets === 'function' ? manager.getAllPresets() : null;
+    if (!Array.isArray(names) && typeof ctx?.presets?.list === 'function') {
+        names = (ctx.presets.list('openai') || []).map(ref => ref?.name);
     }
-    return [...new Set((names || []).map(n => String(n || '').trim()).filter(Boolean))];
+    return [...new Set((Array.isArray(names) ? names : []).map(n => String(n || '').trim()).filter(Boolean))];
 }
 
-function profileChoices(ctx, kind) {
+export function listConnectionProfileChoices(ctx = getCtx(), kind = 'chat') {
     const api = ctx?.connectionProfiles;
-    try {
-        if (kind === 'embedding' || kind === 'rerank') {
-            return (api?.[kind]?.list?.() || [])
-                .map(p => ({ value: String(p?.id || ''), label: String(p?.name || p?.id || '') }))
-                .filter(o => o.value);
-        }
-        return (api?.list?.() || [])
-            .map(p => String(p?.name || '').trim())
-            .filter(Boolean)
-            .map(name => ({ value: name, label: name }));
-    } catch (err) {
-        console.warn('[settings-schema] could not list connection profiles', err);
-        return [];
+    if (kind === 'embedding' || kind === 'rerank') {
+        const subApi = api?.[kind];
+        const raw = typeof subApi?.list === 'function' ? subApi.list() : [];
+        return (Array.isArray(raw) ? raw : [])
+            .map(p => ({ value: String(p?.id || ''), label: String(p?.name || p?.id || '') }))
+            .filter(o => o.value);
     }
+    const raw = typeof api?.list === 'function' ? api.list() : [];
+    return (Array.isArray(raw) ? raw : [])
+        .map(p => String(p?.name || '').trim())
+        .filter(Boolean)
+        .map(name => ({ value: name, label: name }));
 }
 
 /**
@@ -58,7 +51,7 @@ function profileChoices(ctx, kind) {
  */
 export function fieldGroupedPresetModel(field, state, selectedOverride = undefined) {
     const ctx = getCtx();
-    const names = presetNames(ctx);
+    const names = listChatPresetNames(ctx);
     const selectedName = selectedOverride !== undefined
         ? String(selectedOverride ?? '')
         : String(state?.[field.key] ?? '');
@@ -70,6 +63,7 @@ export function fieldGroupedPresetModel(field, state, selectedOverride = undefin
             mode: inheritLabel ? 'inherit' : 'root',
             defaultBuiltin: builtinId,
             inheritLabel,
+            ...(inheritLabel ? { includeBuiltinOverrides: [builtinId] } : {}),
             missingLabel: resolveText('(missing)'),
             translate: (text) => resolveText(text),
         });
@@ -105,18 +99,19 @@ export function fieldChoices(field, state) {
     } else if (field.type === 'preset-ref' && field.builtin) {
         const inheritLabel = resolveText(field.inheritLabel, state);
         const builtinId = resolveBuiltinId(field.builtin, state);
-        list = buildPluginPresetSelectOptions(presetNames(ctx), {
+        list = buildPluginPresetSelectOptions(listChatPresetNames(ctx), {
             selectedName: String(state?.[field.key] ?? ''),
             mode: inheritLabel ? 'inherit' : 'root',
             defaultBuiltin: builtinId,
             inheritLabel,
+            ...(inheritLabel ? { includeBuiltinOverrides: [builtinId] } : {}),
             missingLabel: resolveText('(missing)'),
             translate: (text) => resolveText(text),
         });
     } else if (field.type === 'preset-ref') {
-        list = presetNames(ctx).map(name => ({ value: name, label: name }));
+        list = listChatPresetNames(ctx).map(name => ({ value: name, label: name }));
     } else if (field.type === 'connection-profile') {
-        list = profileChoices(ctx, field.profileKind || 'chat');
+        list = listConnectionProfileChoices(ctx, field.profileKind || 'chat');
     } else {
         list = [];
     }

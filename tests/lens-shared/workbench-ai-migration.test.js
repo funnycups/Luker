@@ -91,7 +91,7 @@ describe('migrateLegacyPluginIterationAi', () => {
             memory_graph: { connection: 'MgConn', preset: 'MgPreset' },
             orch: { connection: 'OrchConn', preset: 'OrchPreset' },
             card: { connection: 'CeaConn', preset: 'CeaPreset' },
-            world: { connection: 'CeaConn', preset: 'CeaPreset' },
+            world: { connection: 'OldCeaConn', preset: 'OldCeaPreset' },
         });
 
         // Legacy keys are physically deleted while unrelated plugin fields remain
@@ -132,17 +132,37 @@ describe('migrateLegacyPluginIterationAi', () => {
         const result = migrateLegacyPluginIterationAi(ext);
         expect(result).toEqual({
             mutated: true,
-            migratedTargets: ['memory', 'memory_graph', 'orch', 'card', 'world'],
+            migratedTargets: ['memory', 'memory_graph', 'orch', 'world'],
         });
         expect(ext.workbench.ai).toEqual({
             memory: { connection: 'OldMgConn', preset: 'OldMgPreset' },
             memory_graph: { connection: 'OldMgConn', preset: 'OldMgPreset' },
             orch: { connection: 'OldOrchConn', preset: 'VeryOldOrchPreset' },
-            card: { connection: 'OldCeaConn', preset: 'OldCeaPreset' },
             world: { connection: 'OldCeaConn', preset: 'OldCeaPreset' },
         });
         expect(ext.memory_graph).toEqual({});
         expect(ext.orchestrator).toEqual({});
+        expect(ext.character_editor_assistant).toEqual({});
+    });
+
+    test('falls back world target to request* keys when lorebookSync* keys are empty in character_editor_assistant', () => {
+        const ext = {
+            character_editor_assistant: {
+                requestApiPresetName: 'SharedCeaConn',
+                requestLlmPresetName: 'SharedCeaPreset',
+                lorebookSyncApiPresetName: '  ',
+                lorebookSyncLlmPresetName: '',
+            },
+        };
+        const result = migrateLegacyPluginIterationAi(ext);
+        expect(result).toEqual({
+            mutated: true,
+            migratedTargets: ['card', 'world'],
+        });
+        expect(ext.workbench.ai).toEqual({
+            card: { connection: 'SharedCeaConn', preset: 'SharedCeaPreset' },
+            world: { connection: 'SharedCeaConn', preset: 'SharedCeaPreset' },
+        });
         expect(ext.character_editor_assistant).toEqual({});
     });
 
@@ -247,5 +267,58 @@ describe('migrateLegacyPluginIterationAi', () => {
         expect(ext.workbench).toBeUndefined();
         expect(ext.luker_workbench).toEqual({ uiMode: 'simple' });
         expect(ext.memory_graph).toEqual({});
+    });
+
+    test('migrates legacy completion_preset_assistant keys into workbench.ai.preset idempotently without overwriting new config', () => {
+        const ext = {
+            completion_preset_assistant: {
+                requestApiProfileName: 'CpaConnProfile',
+                requestApiPresetName: 'CpaConnLegacy',
+                requestLlmPresetName: 'CpaPreset',
+                iterBaseSystemPrompt: 'Keep prompt',
+            },
+        };
+
+        const first = migrateLegacyPluginIterationAi(ext);
+        expect(first).toEqual({
+            mutated: true,
+            migratedTargets: ['preset'],
+        });
+        expect(ext.workbench.ai.preset).toEqual({
+            connection: 'CpaConnProfile',
+            preset: 'CpaPreset',
+        });
+        expect(ext.completion_preset_assistant).toEqual({
+            iterBaseSystemPrompt: 'Keep prompt',
+        });
+
+        // Idempotent second run
+        expect(migrateLegacyPluginIterationAi(ext)).toEqual({
+            mutated: false,
+            migratedTargets: [],
+        });
+
+        // Falls back to requestApiPresetName when requestApiProfileName is empty, and never overwrites non-empty target fields
+        const extWithExisting = {
+            workbench: {
+                ai: {
+                    preset: { connection: '', preset: 'UserNewPreset' },
+                },
+            },
+            completion_preset_assistant: {
+                requestApiPresetName: 'OldCpaConn',
+                requestLlmPresetName: 'OldCpaPreset',
+            },
+        };
+        const second = migrateLegacyPluginIterationAi(extWithExisting);
+        expect(second).toEqual({
+            mutated: true,
+            migratedTargets: ['preset'],
+        });
+        expect(extWithExisting.workbench.ai.preset).toEqual({
+            connection: 'OldCpaConn',
+            preset: 'UserNewPreset',
+        });
+        expect(extWithExisting.completion_preset_assistant).toEqual({});
     });
 });

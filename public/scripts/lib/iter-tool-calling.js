@@ -39,7 +39,7 @@
 import {
     TOOL_PROTOCOL_STYLE,
     validateParsedToolCalls,
-} from '../extensions/function-call-runtime.js';
+} from './function-call-runtime.js';
 import {
     isAbortError,
     isAbortSignalLike,
@@ -54,7 +54,7 @@ import { isToolResult, normalizeToolResultContent } from './tool-result.js';
 export { validateToolCall };
 export { isToolResult, normalizeToolResultContent, toolResult } from './tool-result.js';
 
-const MODULE_NAME = 'orchestrator';
+const MODULE_NAME = 'iter-tool-calling';
 
 const DEFAULT_RPM_BUCKET = 'default';
 const _rpmTimestamps = new Map();

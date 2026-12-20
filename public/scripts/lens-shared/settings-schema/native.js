@@ -13,6 +13,15 @@
 //   5. complex-view entries are buttons at the bottom.
 
 import { resolvePublicAssetUrl } from '../../lib/asset-url.js';
+import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
+import {
+    EXTENSION_TASK_AI_TARGETS,
+    TASK_AI_TARGET_LABELS,
+    readTaskAiAssignment,
+    writeTaskAiAssignment,
+} from '../model/task-ai-assignment.js';
+import { getWorkbenchApi } from '../workbench-api.js';
+import { buildPluginGroupedPresetModel } from '../preset-selectors.js';
 import {
     bindTextCommitControl,
     isDisabled,
@@ -27,7 +36,12 @@ import {
     writeField,
     writeMaster,
 } from './core.js';
-import { fieldChoices, fieldGroupedPresetModel } from './sources.js';
+import {
+    fieldChoices,
+    fieldGroupedPresetModel,
+    listChatPresetNames,
+    listConnectionProfileChoices,
+} from './sources.js';
 import {
     destroyGroupedPresetSelect,
     enhanceGroupedPresetSelect,
@@ -140,6 +154,208 @@ function helpButton(title, getLines) {
 function reportError(err) {
     console.error('[settings-schema/native] write failed', err);
     globalThis.toastr?.error?.(String(err?.message || err));
+}
+
+const WORKBENCH_ONLY_AI_TARGETS = new Set(['preset', 'sd', 'orch', 'world']);
+
+function resolveNativeAiTargets(def) {
+    if (!def || def.aiTargets === false) return [];
+    let rawTargets = null;
+    if (Array.isArray(def.aiTargets)) {
+        rawTargets = def.aiTargets;
+    } else {
+        const extKey = String(def.extension || def.id || '').trim();
+        rawTargets = EXTENSION_TASK_AI_TARGETS[extKey] || null;
+    }
+    if (!Array.isArray(rawTargets) || rawTargets.length === 0) return [];
+    const hasWorkbench = Boolean(getWorkbenchApi(getCtx())?.open);
+    const seen = new Set();
+    const out = [];
+    for (const item of rawTargets) {
+        const id = typeof item === 'string'
+            ? item.trim()
+            : (item && typeof item === 'object' && typeof item.id === 'string' ? item.id.trim() : '');
+        if (!id || seen.has(id)) continue;
+        if (!hasWorkbench && WORKBENCH_ONLY_AI_TARGETS.has(id)) continue;
+        seen.add(id);
+        const label = item && typeof item === 'object' && item.label !== undefined
+            ? item.label
+            : (TASK_AI_TARGET_LABELS[id] || id);
+        out.push({ id, label });
+    }
+    return out;
+}
+
+function buildNativeTaskAiGroup(targets, { isDestroyed, onCommitted }) {
+    const rows = [];
+    const controls = [];
+
+    for (const target of targets) {
+        const slotName = resolveText(target.label);
+        const prefix = targets.length > 1 && slotName ? `${slotName} · ` : '';
+        const connLabel = `${prefix}${t('Connection profile')}`;
+        const presetLabel = `${prefix}${t('Generation preset')}`;
+
+        const connRow = el('div', {
+            class: 'lns-field lns-type-connection-profile',
+            dataset: { fieldKey: `taskAi.${target.id}.connection` },
+        });
+        const connSelect = el('select', {
+            class: 'text_pole lns-select',
+            'aria-label': connLabel,
+            dataset: { taskAiTarget: target.id, taskAiField: 'connection' },
+        });
+        connSelect.addEventListener('change', () => {
+            if (isDestroyed()) return;
+            try {
+                writeTaskAiAssignment(target.id, { connection: connSelect.value }, getCtx());
+            } catch (err) {
+                reportError(err);
+            } finally {
+                if (!isDestroyed()) onCommitted?.();
+            }
+        });
+        connRow.append(
+            el('div', { class: 'lns-head' }, el('span', { class: 'lns-label', text: connLabel })),
+            connSelect,
+        );
+        enhanceLukerSelect(connSelect, {
+            ariaLabel: connLabel,
+            wrapperClassName: 'lns-select',
+            translate: (text) => resolveText(text),
+        });
+
+        const presetRow = el('div', {
+            class: 'lns-field lns-type-preset-ref',
+            dataset: { fieldKey: `taskAi.${target.id}.preset` },
+        });
+        const presetSelect = el('select', {
+            class: 'text_pole lns-select',
+            'aria-label': presetLabel,
+            dataset: { taskAiTarget: target.id, taskAiField: 'preset' },
+        });
+        presetSelect.addEventListener('change', () => {
+            if (isDestroyed()) return;
+            try {
+                writeTaskAiAssignment(target.id, { preset: presetSelect.value }, getCtx());
+            } catch (err) {
+                reportError(err);
+            } finally {
+                if (!isDestroyed()) onCommitted?.();
+            }
+        });
+        presetRow.append(
+            el('div', { class: 'lns-head' }, el('span', { class: 'lns-label', text: presetLabel })),
+            presetSelect,
+        );
+        enhanceGroupedPresetSelect(presetSelect, {
+            resolveModel: (val) => {
+                const ctx = getCtx();
+                const assign = readTaskAiAssignment(target.id, ctx);
+                const inheritLabel = assign.defaultPreset ? t('Follow shared settings') : '';
+                return buildPluginGroupedPresetModel(ctx, listChatPresetNames(ctx), {
+                    selectedName: String(val ?? ''),
+                    mode: inheritLabel ? 'inherit' : 'root',
+                    defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                    inheritLabel,
+                    ...(inheritLabel ? { includeBuiltinOverrides: [BUILTIN_PRESET_IDS.pluginOnly] } : {}),
+                    missingLabel: t('(missing)'),
+                    translate: (text) => resolveText(text),
+                });
+            },
+            syncBackingOptions: true,
+            follow: true,
+            ariaLabel: presetLabel,
+            translate: (text) => resolveText(text),
+        });
+
+        rows.push(connRow, presetRow);
+        controls.push({
+            refresh() {
+                const ctx = getCtx();
+                const assign = readTaskAiAssignment(target.id, ctx);
+                if (!isLukerSelectActive(connSelect)) {
+                    const emptyLabel = assign.defaultConnection ? t('Follow shared settings') : t('Use default');
+                    let choices = [{ value: '', label: emptyLabel }, ...listConnectionProfileChoices(ctx, 'chat')];
+                    if (assign.connection && !choices.some(o => String(o.value) === assign.connection)) {
+                        choices = [...choices, { value: assign.connection, label: `${assign.connection} ${t('(missing)')}` }];
+                    }
+                    const sig = JSON.stringify(choices);
+                    if (connSelect.dataset.sig !== sig) {
+                        connSelect.replaceChildren(...choices.map(o => el('option', { value: String(o.value), text: o.label })));
+                        connSelect.dataset.sig = sig;
+                    }
+                    syncLukerSelect(connSelect, assign.connection);
+                }
+                if (!isLukerSelectActive(presetSelect)) {
+                    syncGroupedPresetSelect(presetSelect, assign.preset);
+                }
+            },
+            destroy() {
+                destroyLukerSelect(connSelect);
+                destroyGroupedPresetSelect(presetSelect);
+            },
+        });
+    }
+
+    const sharedDefaultLabel = el('span', { class: 'lns-label' });
+    const sharedDefaultDesc = el('span', { class: 'lns-desc' });
+    const resetSharedBtn = el('div', {
+        class: 'menu_button lns-button',
+        role: 'button',
+        tabindex: '0',
+        dataset: { taskAiResetSharedDefault: 'true' },
+        text: t('Reset shared default'),
+    });
+    onActivate(resetSharedBtn, () => {
+        if (isDestroyed()) return;
+        try {
+            writeTaskAiAssignment('default', { connection: '', preset: '' }, getCtx());
+        } catch (err) {
+            reportError(err);
+        } finally {
+            if (!isDestroyed()) onCommitted?.();
+        }
+    });
+    const sharedDefaultRow = el('div', {
+        class: 'lns-field lns-type-button',
+        dataset: { fieldKey: 'taskAi.default.reset' },
+        hidden: true,
+    },
+    el('div', { class: 'lns-head' }, sharedDefaultLabel, sharedDefaultDesc),
+    el('div', { class: 'lns-head lns-button-row' }, resetSharedBtn));
+    rows.push(sharedDefaultRow);
+
+    const refreshSharedDefaultRow = () => {
+        const ctx = getCtx();
+        const hasWorkbench = Boolean(getWorkbenchApi(ctx)?.open);
+        const shared = readTaskAiAssignment('default', ctx);
+        const parts = [];
+        if (shared.connection) parts.push(`${t('Connection profile')}: ${shared.connection}`);
+        if (shared.preset) parts.push(`${t('Generation preset')}: ${shared.preset}`);
+        const show = !hasWorkbench && parts.length > 0;
+        sharedDefaultRow.hidden = !show;
+        if (show) {
+            sharedDefaultLabel.textContent = t('Shared default override');
+            sharedDefaultDesc.textContent = parts.join(' · ');
+        }
+    };
+
+    const node = el('div', { class: 'lns-group', dataset: { groupId: 'task_ai_assignment' } },
+        el('div', { class: 'lns-group-head' },
+            el('span', { class: 'lns-group-title', text: t('AI iteration') })),
+        el('div', { class: 'lns-group-body' }, rows));
+
+    return {
+        node,
+        refresh() {
+            for (const ctrl of controls) ctrl.refresh();
+            refreshSharedDefaultRow();
+        },
+        destroy() {
+            for (const ctrl of controls) ctrl.destroy();
+        },
+    };
 }
 
 function buildField(def, field, group, getState, { isDestroyed, onCommitted, registerLifecycle }) {
@@ -498,6 +714,8 @@ export function renderNativeSettings(def, host, { id = '', open = false } = {}) 
         content.append(el('label', { class: 'checkbox_label lns-master' }, masterInput, el('span', { text: resolveText(def.master.label, state) })));
     }
 
+    const aiTargets = resolveNativeAiTargets(def);
+    const showGroupHeaders = def.groups.length + (aiTargets.length > 0 ? 1 : 0) > 1;
     const groupViews = [];
     for (const group of def.groups) {
         const fields = group.fields.map(field => buildField(def, field, group, getState, {
@@ -519,11 +737,22 @@ export function renderNativeSettings(def, host, { id = '', open = false } = {}) 
                 el('div', { class: 'inline-drawer-content lns-group-body' }, fields.map(f => f.row)));
         } else {
             node = el('div', { class: 'lns-group', dataset: { groupId: group.id } },
-                def.groups.length > 1 ? el('div', { class: 'lns-group-head' }, el('span', { class: 'lns-group-title', text: groupTitle }), groupDesc, help) : null,
+                showGroupHeaders ? el('div', { class: 'lns-group-head' }, el('span', { class: 'lns-group-title', text: groupTitle }), groupDesc, help) : null,
                 el('div', { class: 'lns-group-body' }, fields.map(f => f.row)));
         }
         content.append(node);
         groupViews.push({ group, node, groupDesc, fields });
+    }
+
+    const taskAiGroup = aiTargets.length > 0
+        ? buildNativeTaskAiGroup(aiTargets, {
+            isDestroyed: () => destroyed,
+            onCommitted: () => refresh(),
+        })
+        : null;
+    if (taskAiGroup) {
+        content.append(taskAiGroup.node);
+        parts.push(taskAiGroup);
     }
 
     const usableLinks = (def.links || []).filter(link => typeof link.run === 'function');
@@ -580,6 +809,7 @@ export function renderNativeSettings(def, host, { id = '', open = false } = {}) 
             view.groupDesc.textContent = typeof view.group.describe === 'function' ? resolveText(view.group.describe, state) : '';
             for (const f of view.fields) f.refresh(state);
         }
+        taskAiGroup?.refresh();
     }
 
     const unsubscribe = subscribeDef(def, () => {

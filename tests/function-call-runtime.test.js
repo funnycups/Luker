@@ -9,7 +9,7 @@ import {
     normalizeToolMessagesForPlainTextFunctionCalling,
     resolveFunctionCallMode,
     TOOL_PROTOCOL_STYLE,
-} from '../public/scripts/extensions/function-call-runtime.js';
+} from '../public/scripts/lib/function-call-runtime.js';
 
 describe('buildPlainTextToolProtocolMessage', () => {
     test('renders JSON_SCHEMA mode as human-readable parameter guidance', () => {

@@ -21,7 +21,7 @@ import {
     validateToolCall,
     waitForRpmSlot,
 } from '../../public/scripts/lib/iter-tool-calling.js';
-import { TOOL_PROTOCOL_STYLE } from '../../public/scripts/extensions/function-call-runtime.js';
+import { TOOL_PROTOCOL_STYLE } from '../../public/scripts/lib/function-call-runtime.js';
 
 const tools = [{
     type: 'function',
@@ -297,13 +297,13 @@ describe('requestToolCallsWithRetry — logLabel', () => {
         expect(warnSpy.mock.calls[0][0]).toBe('[memory_graph:extract] Multi tool call request failed. Retrying (1/1)...');
     });
 
-    test('the default prefix stays orchestrator', async () => {
+    test('defaults logLabel to iter-tool-calling', async () => {
         const context = makeQueuedContext([
             { assistantText: '', toolCalls: [] },
             { assistantText: '', toolCalls: [{ name: 'noop', args: {} }] },
         ]);
         await requestToolCallsWithRetry(context, { rpmLimit: 0, toolCallRetryMax: 1 }, { tools });
-        expect(warnSpy.mock.calls[0][0]).toBe('[orchestrator] Multi tool call request failed. Retrying (1/1)...');
+        expect(warnSpy.mock.calls[0][0]).toBe('[iter-tool-calling] Multi tool call request failed. Retrying (1/1)...');
     });
 });
 

@@ -34,15 +34,33 @@ const LEGACY_MIGRATION_RULES = [
     },
     {
         pluginKey: 'character_editor_assistant',
-        connectionKeys: ['requestApiPresetName', 'lorebookSyncApiPresetName'],
-        presetKeys: ['requestLlmPresetName', 'lorebookSyncLlmPresetName'],
+        connectionKeys: ['requestApiPresetName'],
+        presetKeys: ['requestLlmPresetName'],
+        deleteKeys: [],
+        targets: ['card'],
+    },
+    {
+        pluginKey: 'character_editor_assistant',
+        connectionKeys: ['lorebookSyncApiPresetName', 'requestApiPresetName'],
+        presetKeys: ['lorebookSyncLlmPresetName', 'requestLlmPresetName'],
         deleteKeys: [
             'requestApiPresetName',
             'requestLlmPresetName',
             'lorebookSyncApiPresetName',
             'lorebookSyncLlmPresetName',
         ],
-        targets: ['card', 'world'],
+        targets: ['world'],
+    },
+    {
+        pluginKey: 'completion_preset_assistant',
+        connectionKeys: ['requestApiProfileName', 'requestApiPresetName'],
+        presetKeys: ['requestLlmPresetName'],
+        deleteKeys: [
+            'requestApiProfileName',
+            'requestApiPresetName',
+            'requestLlmPresetName',
+        ],
+        targets: ['preset'],
     },
 ];
 
