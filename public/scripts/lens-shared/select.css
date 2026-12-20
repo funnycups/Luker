@@ -1,0 +1,767 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Unified zero-jQuery select component — dual-themed for Classic ST & Workbench/Lens. */
+
+.luker-select {
+    position: relative;
+    display: inline-flex;
+    align-items: stretch;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.luker-select.flex1 {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.luker-select[hidden],
+.luker-select.hidden {
+    display: none !important;
+}
+
+.luker-select-native {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 1px !important;
+    height: 1px !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+    overflow: hidden !important;
+    clip-path: inset(50%) !important;
+}
+
+/* ---- Trigger (Classic ST default theme) ---- */
+.luker-select-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    min-height: 30px;
+    padding: 4px 8px;
+    margin: 0;
+    box-sizing: border-box;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.25));
+    border-radius: 5px;
+    background-color: var(--black30a, rgba(0, 0, 0, 0.3));
+    color: var(--SmartThemeBodyColor, inherit);
+    font: inherit;
+    font-size: inherit;
+    line-height: 1.3;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.luker-select.has-clear .luker-select-trigger {
+    padding-inline-end: 28px;
+}
+
+.luker-select-trigger.is-multiple {
+    align-items: center;
+    min-height: 32px;
+    padding: 3px 8px;
+}
+
+.luker-select-trigger:hover:not(:disabled):not([aria-disabled="true"]) {
+    border-color: var(--SmartThemeQuoteColor, var(--SmartThemeBorderColor));
+}
+
+.luker-select-trigger:focus-visible,
+.luker-select.is-open .luker-select-trigger {
+    outline: none;
+    border-color: var(--SmartThemeQuoteColor, #3fd0b4);
+}
+
+.luker-select-trigger:disabled,
+.luker-select-trigger[aria-disabled="true"] {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.luker-select-trigger__label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.luker-select-trigger__label.is-placeholder,
+.luker-select-trigger__placeholder {
+    opacity: 0.62;
+}
+
+.luker-select-trigger__caret {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    opacity: 0.7;
+    transition: transform 140ms ease;
+}
+
+.luker-select.is-open .luker-select-trigger__caret {
+    transform: rotate(180deg);
+}
+
+.luker-select-clear {
+    position: absolute;
+    top: 50%;
+    inset-inline-end: 24px;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--SmartThemeBodyColor, inherit);
+    opacity: 0.65;
+    cursor: pointer;
+}
+
+.luker-select-clear[hidden] {
+    display: none;
+}
+
+.luker-select-clear:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.12);
+}
+
+/* ---- Multi-select chips ---- */
+.luker-select-chips {
+    flex: 1 1 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.luker-select-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 2px 6px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    border-radius: 4px;
+    background-color: rgba(255, 255, 255, 0.08);
+    font-size: 0.9em;
+    line-height: 1.25;
+}
+
+.luker-select-chip__label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.luker-select-chip__remove {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.7;
+    cursor: pointer;
+}
+
+.luker-select-chip__remove:hover:not(:disabled) {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.16);
+}
+
+/* ---- Behavior-summary visual mirroring from hidden native <select> ---- */
+.luker-select:has(> .luker-select-native.luker-bsum-field-dormant) .luker-select-trigger {
+    opacity: 0.6;
+    transition: opacity var(--lw-dur, 160ms) var(--lw-ease, ease);
+}
+
+.luker-select:has(> .luker-select-native.luker-bsum-field-linked) .luker-select-trigger {
+    outline: 1.5px solid var(--lw-accent, var(--SmartThemeQuoteColor, #3fd0b4));
+    outline-offset: 2px;
+    border-radius: var(--lw-r-xs, 4px);
+    background-color: var(--lw-accent-soft, rgba(63, 208, 180, 0.08));
+}
+
+.luker-select:has(> .luker-select-native.luker-bsum-field-pulse) .luker-select-trigger {
+    animation: luker-bsum-pulse 1200ms var(--lw-ease, ease-out);
+    border-radius: var(--lw-r-xs, 4px);
+}
+
+/* ---- Floating panel (Classic ST default theme) ---- */
+.luker-select-panel {
+    inset: auto;
+    margin: 0;
+    padding: 0;
+    position: fixed;
+    z-index: 2147483000;
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.25));
+    border-radius: 6px;
+    background-color: var(--SmartThemeBlurTintColor, #1c1d22);
+    color: var(--SmartThemeBodyColor, #e8e8ec);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+    overflow: hidden;
+    font-size: 13px;
+}
+
+.luker-select-search {
+    flex: none;
+    position: relative;
+    display: flex;
+    align-items: center;
+    padding: 6px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+}
+
+.luker-select-search__input {
+    width: 100%;
+    min-width: 0;
+    height: 30px;
+    padding: 0 26px 0 8px;
+    margin: 0;
+    box-sizing: border-box;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    border-radius: 4px;
+    background-color: var(--black30a, rgba(0, 0, 0, 0.28));
+    color: inherit;
+    font: inherit;
+    font-size: 12.5px;
+    outline: none;
+}
+
+.luker-select-search__input:focus {
+    border-color: var(--SmartThemeQuoteColor, #3fd0b4);
+}
+
+.luker-select-search__input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.luker-select-search__clear {
+    position: absolute;
+    right: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.7;
+    cursor: pointer;
+}
+
+.luker-select-search__clear[hidden] {
+    display: none;
+}
+
+.luker-select-search__clear:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.luker-select-group-toolbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+}
+
+.luker-select-group-toolbar__new {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 4px 8px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    opacity: 0.85;
+    cursor: pointer;
+}
+
+.luker-select-group-toolbar__new:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.luker-select-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: 4px 0;
+}
+
+.luker-select-divider {
+    height: 1px;
+    margin: 4px 8px;
+    background: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+    opacity: 0.65;
+}
+
+.luker-select-group,
+.luker-select-option {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 30px;
+    padding: 5px 10px;
+    margin: 0;
+    box-sizing: border-box;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.luker-select-group {
+    padding-inline-start: calc(10px + var(--select-depth, var(--gp-depth, 0)) * 16px);
+    font-weight: 600;
+    opacity: 0.9;
+}
+
+.luker-select-group:hover,
+.luker-select-group[data-active="true"] {
+    background-color: rgba(255, 255, 255, 0.08);
+    opacity: 1;
+}
+
+.luker-select-group__chevron {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    opacity: 0.72;
+    transition: transform 140ms ease;
+}
+
+.luker-select-group.is-expanded .luker-select-group__chevron {
+    transform: rotate(90deg);
+}
+
+.luker-select-group__name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.luker-select-group__count {
+    flex: none;
+    font-size: 0.85em;
+    font-weight: 400;
+    opacity: 0.65;
+}
+
+.luker-select-group__actions,
+.luker-select-option__actions {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-inline-start: auto;
+}
+
+.luker-select-group__action,
+.luker-select-option__group,
+.luker-select-option__delete {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.65;
+    cursor: pointer;
+}
+
+.luker-select-group__action:hover,
+.luker-select-option__group:hover,
+.luker-select-option__group.is-menu-selected {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.14);
+}
+
+.luker-select-group__action.is-danger:hover,
+.luker-select-option__delete:hover {
+    opacity: 1;
+    color: var(--warning, #f07178);
+    background: rgba(240, 113, 120, 0.14);
+}
+
+.luker-select-option__checkbox {
+    flex: none;
+    margin: 0;
+    cursor: pointer;
+}
+
+.luker-select-option.is-grouped {
+    padding-inline-start: calc(14px + var(--select-depth, var(--gp-depth, 0)) * 16px);
+}
+
+.luker-select-option:hover:not(:disabled):not(.is-disabled),
+.luker-select-option[data-active="true"] {
+    background-color: rgba(255, 255, 255, 0.1);
+}
+
+.luker-select-option.is-selected {
+    background-color: rgba(63, 208, 180, 0.14);
+    font-weight: 500;
+}
+
+.luker-select-option.is-missing .luker-select-option__label {
+    font-style: italic;
+    opacity: 0.85;
+}
+
+.luker-select-option:disabled,
+.luker-select-option.is-disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.luker-select-option__label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.luker-select-option__check {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    color: var(--SmartThemeQuoteColor, #3fd0b4);
+}
+
+.luker-select-empty {
+    padding: 12px 10px;
+    text-align: center;
+    font-size: 12.5px;
+    opacity: 0.65;
+}
+
+/* ---- Bulk toolbar footer ---- */
+.luker-select-bulk-toolbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    background-color: var(--black30a, rgba(0, 0, 0, 0.25));
+    font-size: 12px;
+}
+
+.luker-select-bulk-toolbar__select-all {
+    flex: none;
+    margin: 0;
+    cursor: pointer;
+}
+
+.luker-select-bulk-toolbar__count {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.85;
+}
+
+.luker-select-bulk-toolbar__export,
+.luker-select-bulk-toolbar__delete,
+.luker-select-bulk-toolbar__clear {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 24px;
+    padding: 2px 8px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.luker-select-bulk-toolbar__clear {
+    width: 24px;
+    padding: 0;
+    border-color: transparent;
+    opacity: 0.7;
+}
+
+.luker-select-bulk-toolbar__export:hover,
+.luker-select-bulk-toolbar__clear:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.luker-select-bulk-toolbar__delete:hover {
+    border-color: var(--warning, #f07178);
+    color: var(--warning, #f07178);
+    background: rgba(240, 113, 120, 0.14);
+}
+
+/* ---- Group context menu popover ---- */
+.luker-select-ctx-menu {
+    inset: auto;
+    margin: 0;
+    position: fixed;
+    z-index: 2147483100;
+    min-width: 180px;
+    max-width: min(280px, calc(100vw - 16px));
+    padding: 4px;
+    box-sizing: border-box;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.25));
+    border-radius: 6px;
+    background-color: var(--SmartThemeBlurTintColor, #1c1d22);
+    color: var(--SmartThemeBodyColor, #e8e8ec);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
+    font-size: 12.5px;
+}
+
+.luker-select-ctx-menu__divider {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+}
+
+.luker-select-ctx-menu__item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 6px 8px;
+    box-sizing: border-box;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.luker-select-ctx-menu__item.is-label {
+    opacity: 0.65;
+    cursor: default;
+    font-size: 11.5px;
+}
+
+.luker-select-ctx-menu__item:not(.is-label):hover {
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.luker-select-ctx-menu__item.is-active {
+    background: rgba(63, 208, 180, 0.14);
+    font-weight: 500;
+}
+
+.luker-select-ctx-menu__item.is-remove:hover {
+    color: var(--warning, #f07178);
+    background: rgba(240, 113, 120, 0.14);
+}
+
+/* ---- Workbench & Lens surface theme (--lw-* tokens) ---- */
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-trigger {
+    min-height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--lw-border-strong);
+    border-radius: var(--lw-r-sm);
+    background-color: var(--lw-surface);
+    color: var(--lw-text);
+    font-size: 12.5px;
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-trigger:not(.is-multiple) {
+    height: 30px;
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-trigger.is-multiple {
+    padding: 3px 8px;
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-trigger.is-follow {
+    color: var(--lw-faint);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-trigger:hover:not(:disabled):not([aria-disabled="true"]) {
+    border-color: var(--lw-accent);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-trigger:focus-visible,
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select.is-open .luker-select-trigger {
+    border-color: var(--lw-accent);
+    outline: none;
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock).is-compact .luker-select-trigger:not(.is-multiple) {
+    height: 38px;
+    min-height: 38px;
+    padding: 0 10px;
+    font-size: 13px;
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-chip {
+    border-color: var(--lw-border-strong);
+    border-radius: var(--lw-r-xs, 4px);
+    background-color: var(--lw-bg);
+    color: var(--lw-text);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-panel,
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-ctx-menu {
+    border: 1px solid var(--lw-border-strong);
+    border-radius: var(--lw-r, 8px);
+    background-color: var(--lw-surface);
+    color: var(--lw-text);
+    box-shadow: var(--lw-shadow-pop, 0 12px 28px rgba(0, 0, 0, 0.35));
+    font-size: 12.5px;
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-search,
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-group-toolbar {
+    border-bottom-color: var(--lw-border);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-bulk-toolbar {
+    border-top-color: var(--lw-border);
+    background-color: var(--lw-bg);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-search__input {
+    border-color: var(--lw-border-strong);
+    border-radius: var(--lw-r-sm);
+    background-color: var(--lw-bg);
+    color: var(--lw-text);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-search__input:focus {
+    border-color: var(--lw-accent);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-divider,
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-ctx-menu__divider {
+    background-color: var(--lw-border);
+    opacity: 1;
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-group {
+    color: var(--lw-muted);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-group:hover,
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-group[data-active="true"],
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-option:hover:not(:disabled):not(.is-disabled),
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-option[data-active="true"],
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-ctx-menu__item:not(.is-label):hover {
+    background-color: var(--lw-hover);
+    color: var(--lw-text);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-option.is-selected,
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-ctx-menu__item.is-active {
+    background-color: var(--lw-accent-soft, rgba(63, 208, 180, 0.14));
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-option__check {
+    color: var(--lw-accent);
+}
+
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-group__count,
+:is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .luker-select-empty {
+    color: var(--lw-faint);
+    opacity: 1;
+}
+
+/* ---- Touch target sizing & narrow viewport ---- */
+@media (hover: none) and (pointer: coarse), (max-width: 720px) {
+    .luker-select-group,
+    .luker-select-option {
+        min-height: 38px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+    }
+
+    .luker-select-group__action,
+    .luker-select-option__group,
+    .luker-select-option__delete {
+        width: 32px;
+        height: 32px;
+    }
+
+    .luker-select-search__input {
+        height: 36px;
+        font-size: 14px;
+    }
+
+    .luker-select-bulk-toolbar__export,
+    .luker-select-bulk-toolbar__delete {
+        min-height: 32px;
+        padding: 4px 10px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .luker-select-trigger,
+    .luker-select-trigger__caret,
+    .luker-select-group__chevron,
+    .luker-select:has(> .luker-select-native.luker-bsum-field-dormant) .luker-select-trigger {
+        transition: none;
+    }
+
+    .luker-select:has(> .luker-select-native.luker-bsum-field-pulse) .luker-select-trigger {
+        animation: none;
+        outline: 2px solid var(--lw-accent, var(--SmartThemeQuoteColor, #3fd0b4));
+        outline-offset: 2px;
+    }
+}

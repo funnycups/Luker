@@ -1,0 +1,355 @@
+/**
+ * @jest-environment jsdom
+ */
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import {
+    createLukerSelect,
+    destroyLukerSelect,
+    enhanceLukerSelect,
+    ensureLukerSelectStyles,
+    isLukerSelectActive,
+    refreshOpenLukerSelect,
+    syncLukerSelect,
+} from '../../public/scripts/lens-shared/select.js';
+
+function populateOptions(select, items) {
+    select.textContent = '';
+    for (const item of items) {
+        const opt = document.createElement('option');
+        if (typeof item === 'string') {
+            opt.value = item;
+            opt.textContent = item;
+        } else {
+            opt.value = item.value;
+            opt.textContent = item.label;
+            if (item.disabled) opt.disabled = true;
+            if (item.selected) opt.selected = true;
+        }
+        select.appendChild(opt);
+    }
+}
+
+describe('lens-shared select engine', () => {
+    const origMatchMedia = window.matchMedia;
+
+    beforeEach(() => {
+        document.head.innerHTML = '';
+        document.body.innerHTML = '';
+        window.matchMedia = jest.fn(() => ({ matches: false }));
+    });
+
+    afterEach(() => {
+        for (const sel of document.querySelectorAll('select.luker-select-native')) {
+            destroyLukerSelect(sel);
+        }
+        document.body.innerHTML = '';
+        window.matchMedia = origMatchMedia;
+    });
+
+    test('ensureLukerSelectStyles injects stylesheet idempotently using scripts/lens-shared/select.css', () => {
+        const link1 = ensureLukerSelectStyles(document);
+        const link2 = ensureLukerSelectStyles(document);
+        expect(link1).not.toBeNull();
+        expect(link2).toBe(link1);
+        expect(document.querySelectorAll('link[href*="lens-shared/select.css"]')).toHaveLength(1);
+    });
+
+    test('single select hides search when flat options < 8 and shows search when >= 8 with filtering', () => {
+        const small = document.createElement('select');
+        populateOptions(small, ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven']);
+        document.body.appendChild(small);
+
+        const smallHandle = enhanceLukerSelect(small);
+        smallHandle.open();
+        expect(document.querySelector('.luker-select-search__input')).toBeNull();
+        expect(document.querySelectorAll('.luker-select-option')).toHaveLength(7);
+        smallHandle.close();
+
+        const large = document.createElement('select');
+        populateOptions(large, ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta', 'Eta', 'Theta']);
+        document.body.appendChild(large);
+
+        const largeHandle = enhanceLukerSelect(large);
+        largeHandle.open();
+        const search = document.querySelector('.luker-select-search__input');
+        expect(search).not.toBeNull();
+        search.value = 'gam';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+        const visible = document.querySelectorAll('.luker-select-option');
+        expect(visible).toHaveLength(1);
+        expect(visible[0].dataset.value).toBe('Gamma');
+        largeHandle.close();
+    });
+
+    test('searchable option explicitly forces search bar on or off', () => {
+        const forceOn = createLukerSelect({
+            options: ['A', 'B'],
+            searchable: true,
+        });
+        document.body.appendChild(forceOn);
+        forceOn.trigger.click();
+        expect(document.querySelector('.luker-select-search__input')).not.toBeNull();
+        forceOn.destroy();
+
+        const forceOff = createLukerSelect({
+            options: ['1', '2', '3', '4', '5', '6', '7', '8', '9'],
+            searchable: false,
+        });
+        document.body.appendChild(forceOff);
+        forceOff.trigger.click();
+        expect(document.querySelector('.luker-select-search__input')).toBeNull();
+    });
+
+    test('multi-select renders chips with remove buttons, stays open on toggle, supports allowClear, and preserves selection order', () => {
+        const select = document.createElement('select');
+        select.multiple = true;
+        populateOptions(select, ['A', 'B', 'C', 'D']);
+        document.body.appendChild(select);
+
+        const changeSpy = jest.fn();
+        select.addEventListener('change', changeSpy);
+
+        const handle = enhanceLukerSelect(select, {
+            allowClear: true,
+            preserveSelectionOrder: true,
+            placeholder: 'Pick providers',
+        });
+
+        // Empty state shows placeholder and hides clear button
+        expect(handle.trigger.textContent).toContain('Pick providers');
+        expect(handle.el.querySelector('.luker-select-clear').hidden).toBe(true);
+
+        // Open panel and pick B then A — panel remains open
+        handle.trigger.click();
+        expect(handle.isOpen()).toBe(true);
+        document.querySelector('.luker-select-option[data-value="B"]').click();
+        expect(handle.isOpen()).toBe(true);
+        document.querySelector('.luker-select-option[data-value="A"]').click();
+        expect(handle.isOpen()).toBe(true);
+
+        const chipValuesAfterBA = () => Array.from(handle.el.querySelectorAll('.luker-select-chip')).map((c) => c.dataset.value);
+        const selectedOptionValues = () => Array.from(select.selectedOptions).map((o) => o.value);
+        expect(chipValuesAfterBA()).toEqual(['B', 'A']);
+        expect(selectedOptionValues()).toEqual(['B', 'A']);
+        expect(changeSpy).toHaveBeenCalledTimes(2);
+
+        // Remove B via chip remove button without opening/closing unexpectedly
+        handle.el.querySelector('.luker-select-chip[data-value="B"] .luker-select-chip__remove').click();
+        expect(chipValuesAfterBA()).toEqual(['A']);
+        expect(selectedOptionValues()).toEqual(['A']);
+
+        // Add C -> order is ['A', 'C']
+        document.querySelector('.luker-select-option[data-value="C"]').click();
+        expect(chipValuesAfterBA()).toEqual(['A', 'C']);
+        expect(selectedOptionValues()).toEqual(['A', 'C']);
+        expect(Array.from(select.options).slice(-2).map((o) => o.value)).toEqual(['A', 'C']);
+
+        // Clear yields []
+        const clearBtn = handle.el.querySelector('.luker-select-clear');
+        expect(clearBtn.hidden).toBe(false);
+        clearBtn.click();
+        expect(chipValuesAfterBA()).toEqual([]);
+        expect(selectedOptionValues()).toEqual([]);
+        expect(handle.trigger.textContent).toContain('Pick providers');
+    });
+
+    test('createLukerSelect exposes value, disabled, options, select, trigger, sync, refresh, destroy for single and multiple modes', () => {
+        const onChange = jest.fn();
+        const widget = createLukerSelect({
+            multiple: true,
+            options: [
+                { value: 'p1', label: 'Provider One' },
+                { value: 'p2', label: 'Provider Two' },
+                { value: 'p3', label: 'Provider Three' },
+            ],
+            value: ['p2', 'p1'],
+            preserveSelectionOrder: true,
+            onChange,
+        });
+        document.body.appendChild(widget);
+
+        expect(widget.value).toEqual(['p2', 'p1']);
+        expect(widget.options).toHaveLength(3);
+        expect(widget.select).toBeInstanceOf(HTMLSelectElement);
+        expect(widget.trigger).toBeInstanceOf(HTMLElement);
+
+        widget.value = ['p3'];
+        expect(widget.value).toEqual(['p3']);
+        expect(Array.from(widget.select.selectedOptions).map((o) => o.value)).toEqual(['p3']);
+
+        widget.disabled = true;
+        expect(widget.select.disabled).toBe(true);
+        expect(widget.el ?? widget.classList.contains('is-disabled')).toBe(true);
+
+        widget.trigger.click();
+        expect(document.querySelector('.luker-select-panel')).toBeNull();
+
+        widget.disabled = false;
+        widget.trigger.click();
+        document.querySelector('.luker-select-option[data-value="p1"]').click();
+        expect(onChange).toHaveBeenCalledWith(['p3', 'p1']);
+    });
+
+    test('syncs external option mutations, selectedIndex = -1, disabled, hidden, and displayNone class', async () => {
+        const select = document.createElement('select');
+        populateOptions(select, [
+            { value: '', label: 'None' },
+            { value: 'a', label: 'Alpha' },
+        ]);
+        document.body.appendChild(select);
+
+        const handle = enhanceLukerSelect(select, {
+            placeholder: 'Select one...',
+        });
+        expect(handle.trigger.textContent.trim()).toBe('None');
+
+        // External selectedIndex = -1 clears displayed label to placeholder
+        select.selectedIndex = -1;
+        syncLukerSelect(select);
+        expect(handle.trigger.textContent.trim()).toBe('Select one...');
+
+        // External option addition reflected on pre-open refresh
+        const added = document.createElement('option');
+        added.value = 'b';
+        added.textContent = 'Beta';
+        select.appendChild(added);
+        handle.open();
+        expect(document.querySelector('.luker-select-option[data-value="b"]')).not.toBeNull();
+
+        // refreshOpenLukerSelect picks up new option while staying open
+        const added2 = document.createElement('option');
+        added2.value = 'c';
+        added2.textContent = 'Gamma';
+        select.appendChild(added2);
+        refreshOpenLukerSelect(select);
+        expect(handle.isOpen()).toBe(true);
+        expect(document.querySelector('.luker-select-option[data-value="c"]')).not.toBeNull();
+
+        // Attribute mirroring via MutationObserver
+        select.disabled = true;
+        await Promise.resolve();
+        expect(handle.trigger.disabled).toBe(true);
+        expect(handle.el.classList.contains('is-disabled')).toBe(true);
+        expect(handle.isOpen()).toBe(false);
+
+        select.hidden = true;
+        await Promise.resolve();
+        expect(handle.el.hidden).toBe(true);
+
+        select.hidden = false;
+        select.classList.add('displayNone');
+        await Promise.resolve();
+        expect(handle.el.classList.contains('displayNone')).toBe(true);
+
+        select.classList.remove('displayNone');
+        select.disabled = false;
+        await Promise.resolve();
+        expect(handle.el.classList.contains('displayNone')).toBe(false);
+        expect(handle.trigger.disabled).toBe(false);
+    });
+
+    test('supports custom renderOption, renderSelection, matchOption, and sortOptions', () => {
+        const select = document.createElement('select');
+        populateOptions(select, [
+            { value: 'org/zeta', label: 'Zeta Model' },
+            { value: 'org/alpha', label: 'Alpha Model' },
+            { value: 'org/mid', label: 'Middle Model' },
+        ]);
+        select.value = 'org/alpha';
+        document.body.appendChild(select);
+
+        const handle = enhanceLukerSelect(select, {
+            searchable: true,
+            sortOptions: (items) => [...items].sort((a, b) => a.label.localeCompare(b.label)),
+            matchOption: (query, item) => {
+                const q = query.toLowerCase();
+                return item.label.toLowerCase().includes(q) || item.value.toLowerCase().includes(q);
+            },
+            renderOption: (item, ctx) => {
+                const el = document.createElement('div');
+                el.className = 'custom-opt';
+                el.textContent = `${item.label} [${item.value}]${ctx.selected ? ' *' : ''}`;
+                return el;
+            },
+            renderSelection: (item) => {
+                const el = document.createElement('span');
+                el.className = 'custom-sel';
+                el.textContent = item ? `Chosen: ${item.label}` : 'Empty';
+                return el;
+            },
+        });
+
+        // renderSelection renders in trigger
+        expect(handle.trigger.querySelector('.custom-sel')?.textContent).toBe('Chosen: Alpha Model');
+
+        // sortOptions orders rows alphabetically and renderOption renders custom DOM
+        handle.open();
+        const opts = Array.from(document.querySelectorAll('.luker-select-option'));
+        expect(opts.map((o) => o.dataset.value)).toEqual(['org/alpha', 'org/mid', 'org/zeta']);
+        expect(opts[0].querySelector('.custom-opt')?.textContent).toBe('Alpha Model [org/alpha] *');
+        expect(opts[1].querySelector('.custom-opt')?.textContent).toBe('Middle Model [org/mid]');
+
+        // matchOption matches by value as well as label
+        const search = document.querySelector('.luker-select-search__input');
+        search.value = 'org/zeta';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+        const filtered = document.querySelectorAll('.luker-select-option');
+        expect(filtered).toHaveLength(1);
+        expect(filtered[0].dataset.value).toBe('org/zeta');
+    });
+
+    test('reads native optgroups into collapsible groups and tracks isLukerSelectActive', () => {
+        const select = document.createElement('select');
+        const g1 = document.createElement('optgroup');
+        g1.label = 'OpenAI';
+        const o1 = document.createElement('option');
+        o1.value = 'gpt-a';
+        o1.textContent = 'GPT A';
+        g1.appendChild(o1);
+        select.appendChild(g1);
+        const o2 = document.createElement('option');
+        o2.value = 'local';
+        o2.textContent = 'Local';
+        select.appendChild(o2);
+        select.value = 'local';
+        document.body.appendChild(select);
+
+        const handle = enhanceLukerSelect(select);
+        handle.open();
+        expect(isLukerSelectActive(select)).toBe(true);
+        // Grouped select enables search automatically even with < 8 options
+        expect(document.querySelector('.luker-select-search__input')).not.toBeNull();
+        expect(document.querySelector('.luker-select-option[data-value="gpt-a"]')).toBeNull();
+
+        document.querySelector('.luker-select-group').click();
+        expect(document.querySelector('.luker-select-option[data-value="gpt-a"]')).not.toBeNull();
+
+        handle.close();
+        expect(isLukerSelectActive(select)).toBe(false);
+        handle.trigger.focus();
+        expect(isLukerSelectActive(select, { includeFocus: true })).toBe(true);
+    });
+
+    test('single select allowClear button resets value to empty and dispatches change', () => {
+        const select = document.createElement('select');
+        populateOptions(select, [
+            { value: '', label: 'None' },
+            { value: 'one', label: 'One' },
+        ]);
+        select.value = 'one';
+        document.body.appendChild(select);
+
+        const changeSpy = jest.fn();
+        select.addEventListener('change', changeSpy);
+        const handle = enhanceLukerSelect(select, { allowClear: true });
+
+        const clearBtn = handle.el.querySelector('.luker-select-clear');
+        expect(clearBtn.hidden).toBe(false);
+        clearBtn.click();
+        expect(select.value).toBe('');
+        expect(changeSpy).toHaveBeenCalledTimes(1);
+        expect(clearBtn.hidden).toBe(true);
+    });
+});
