@@ -8,8 +8,47 @@
 
 #include "node.h"
 
+extern "C" {
+void ares_library_init_jvm(JavaVM *jvm);
+int ares_library_init_android(jobject connectivity_manager);
+int ares_library_android_initialized(void);
+}
+
 static std::atomic<bool> g_node_running(false);
 static constexpr const char* LOG_TAG = "LukerNative";
+static constexpr int kAresSuccess = 0;
+
+extern "C"
+JNIEXPORT jint JNICALL
+JNI_OnLoad(JavaVM *vm, void * /* reserved */) {
+    ares_library_init_jvm(vm);
+    return JNI_VERSION_1_6;
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_luker_app_LukerRuntimeManager_initNativeDns(JNIEnv *env, jobject /* this */, jobject connectivity_manager) {
+    if (connectivity_manager == nullptr) {
+        __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "Skipping c-ares Android DNS init: ConnectivityManager is null.");
+        return -1;
+    }
+    if (ares_library_android_initialized() == kAresSuccess) {
+        return kAresSuccess;
+    }
+    JavaVM *vm = nullptr;
+    if (env->GetJavaVM(&vm) == JNI_OK && vm != nullptr) {
+        ares_library_init_jvm(vm);
+    }
+    int rc = ares_library_init_android(connectivity_manager);
+    __android_log_print(
+        rc == kAresSuccess ? ANDROID_LOG_INFO : ANDROID_LOG_WARN,
+        LOG_TAG,
+        "ares_library_init_android rc=%d initialized=%s",
+        rc,
+        ares_library_android_initialized() == kAresSuccess ? "true" : "false"
+    );
+    return rc;
+}
 
 extern "C"
 JNIEXPORT jint JNICALL

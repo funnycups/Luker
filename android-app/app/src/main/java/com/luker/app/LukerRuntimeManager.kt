@@ -2,6 +2,7 @@ package com.luker.app
 
 import android.content.Context
 import android.content.res.AssetManager
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.util.Log
 import androidx.annotation.VisibleForTesting
@@ -94,6 +95,8 @@ object LukerRuntimeManager {
     )
 
     @JvmStatic
+    external fun initNativeDns(connectivityManager: ConnectivityManager): Int
+    @JvmStatic
     external fun startNodeWithArguments(arguments: Array<String>): Int
     @JvmStatic
     external fun isNodeProcessRunning(): Boolean
@@ -122,6 +125,7 @@ object LukerRuntimeManager {
             return try {
                 System.loadLibrary("node")
                 System.loadLibrary("native-lib")
+                initializeNativeDns(context)
                 librariesLoaded.set(true)
                 StartResult(ok = true)
             } catch (t: Throwable) {
@@ -132,6 +136,19 @@ object LukerRuntimeManager {
                     error = context.getString(R.string.runtime_start_error_native_load_failed, detail),
                 )
             }
+        }
+    }
+
+    private fun initializeNativeDns(context: Context) {
+        val appContext = context.applicationContext ?: context
+        val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (connectivityManager == null) {
+            Log.w(TAG, "ConnectivityManager unavailable; c-ares Android DNS was not initialized")
+            return
+        }
+        val rc = initNativeDns(connectivityManager)
+        if (rc != 0) {
+            Log.w(TAG, "initNativeDns returned non-zero: $rc")
         }
     }
 
