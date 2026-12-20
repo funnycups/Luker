@@ -1,5 +1,8 @@
 import { promises as fsPromises } from 'node:fs';
+import path from 'node:path';
 import yaml from 'yaml';
+import { withConfigWriteLock } from '../config-write-queue.js';
+import { getConfigFilePath, reloadConfigCache } from '../util/config.js';
 
 /**
  * Resolve a mysql/postgres backend's connection settings from two sources:
@@ -81,25 +84,32 @@ export async function persistStorageBackendToConfig(opts) {
     if (typeof safetyCheck !== 'function') {
         return { ok: false, error: 'safety_check_missing' };
     }
-    try {
-        const content = await fsPromises.readFile(configPath, 'utf8');
-        const newContent = rewriteStorageBlock(content, {
-            targetMode,
-            mysqlInline,
-            postgresInline,
-        });
+    const resolvedPath = path.resolve(configPath);
+    return withConfigWriteLock(async () => {
+        try {
+            const content = await fsPromises.readFile(resolvedPath, 'utf8');
+            const newContent = rewriteStorageBlock(content, {
+                targetMode,
+                mysqlInline,
+                postgresInline,
+            });
 
-        const parsedAfter = yaml.parse(newContent);
-        const { codes, errors } = safetyCheck(parsedAfter);
-        if (codes.length > 0) {
-            return { ok: false, error: `config_safety: ${errors.join(' ')}` };
+            const parsedAfter = yaml.parse(newContent);
+            const { codes, errors } = safetyCheck(parsedAfter);
+            if (codes.length > 0) {
+                return { ok: false, error: `config_safety: ${errors.join(' ')}` };
+            }
+
+            await fsPromises.writeFile(resolvedPath, newContent, 'utf8');
+            const activeConfigPath = getConfigFilePath();
+            if (activeConfigPath && path.resolve(activeConfigPath) === resolvedPath) {
+                reloadConfigCache();
+            }
+            return { ok: true };
+        } catch (err) {
+            return { ok: false, error: err?.message || String(err) };
         }
-
-        await fsPromises.writeFile(configPath, newContent, 'utf8');
-        return { ok: true };
-    } catch (err) {
-        return { ok: false, error: err?.message || String(err) };
-    }
+    });
 }
 
 /**

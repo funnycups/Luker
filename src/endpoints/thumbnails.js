@@ -20,9 +20,17 @@ export const apiRouter = express.Router();
 export const SKIPPED_EXTENSIONS = new Set(['.apng', '.mp4', '.webm', '.avi', '.mkv', '.flv', '.gif']);
 export const ALLOWED_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.tif', '.tiff', '.apng']);
 
-const thumbnailsEnabled = !!getConfigValue('thumbnails.enabled', true, 'boolean');
-const quality = Math.min(100, Math.max(1, parseInt(getConfigValue('thumbnails.quality', 95, 'number'))));
-const pngFormat = String(getConfigValue('thumbnails.format', 'jpg')).toLowerCase().trim() === 'png';
+function isThumbnailsEnabled() {
+    return !!getConfigValue('thumbnails.enabled', true, 'boolean');
+}
+
+function getThumbnailQuality() {
+    return Math.min(100, Math.max(1, parseInt(getConfigValue('thumbnails.quality', 95, 'number')))); // cap-ok: JPEG encoder quality scale is defined as 1..100
+}
+
+function isPngThumbnailFormat() {
+    return String(getConfigValue('thumbnails.format', 'jpg')).toLowerCase().trim() === 'png';
+}
 
 /**
  * @typedef {'bg' | 'avatar' | 'persona'} ThumbnailType
@@ -190,9 +198,9 @@ async function processSingleImage(file, originalFolder, thumbnailFolder, type) {
             thumbImage.cover({ w: configWidth, h: configHeight });
         }
 
-        const buffer = pngFormat
+        const buffer = isPngThumbnailFormat()
             ? await thumbImage.getBuffer(JimpMime.png)
-            : await thumbImage.getBuffer(JimpMime.jpeg, { quality: quality, jpegColorSpace: 'ycbcr' });
+            : await thumbImage.getBuffer(JimpMime.jpeg, { quality: getThumbnailQuality(), jpegColorSpace: 'ycbcr' });
 
         fs.mkdirSync(path.dirname(pathToCachedFile), { recursive: true });
         writeFileAtomicSync(pathToCachedFile, buffer);
@@ -234,7 +242,7 @@ publicRouter.get('/', async function (request, response) {
             return response.sendFile(pathToOriginalFile);
         };
 
-        if (!thumbnailsEnabled) {
+        if (!isThumbnailsEnabled()) {
             return serveOriginal();
         }
 

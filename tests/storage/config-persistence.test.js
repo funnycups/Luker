@@ -6,6 +6,7 @@ import {
     rewriteStorageBlock,
     resolveStorageDbConfig,
 } from '../../src/storage/config-persistence.js';
+import { getConfigFilePath, getConfigValue, reloadConfigCache, setConfigFilePath } from '../../src/util/config.js';
 
 const PASS_SAFETY = () => ({ codes: [], errors: [] });
 
@@ -183,6 +184,41 @@ describe('persistStorageBackendToConfig — file IO', () => {
         });
         expect(result.ok).toBe(false);
         expect(result.error).toBeTruthy();
+    });
+
+    test('reloads active config cache only when persisting to the active configPath', async () => {
+        const previousPath = getConfigFilePath();
+        const secondaryPath = path.join(tmpDir, 'secondary.yaml');
+        await fsPromises.writeFile(secondaryPath, SAMPLE, 'utf8');
+
+        try {
+            setConfigFilePath(configPath);
+            reloadConfigCache();
+            expect(getConfigValue('storage.mode', 'fs')).toBe('fs');
+
+            const activeRes = await persistStorageBackendToConfig({
+                configPath,
+                safetyCheck: PASS_SAFETY,
+                targetMode: 'sqlite',
+            });
+            expect(activeRes).toEqual({ ok: true });
+            expect(getConfigValue('storage.mode', 'fs')).toBe('sqlite');
+
+            // Mutate active config on disk without reloading; writing secondaryPath must not reload active cache.
+            await fsPromises.writeFile(configPath, SAMPLE, 'utf8');
+            const secondaryRes = await persistStorageBackendToConfig({
+                configPath: secondaryPath,
+                safetyCheck: PASS_SAFETY,
+                targetMode: 'sqlite',
+            });
+            expect(secondaryRes).toEqual({ ok: true });
+            expect(getConfigValue('storage.mode', 'fs')).toBe('sqlite');
+        } finally {
+            if (previousPath) {
+                setConfigFilePath(previousPath);
+                reloadConfigCache();
+            }
+        }
     });
 });
 

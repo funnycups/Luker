@@ -16,6 +16,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Platform
 
+- Replaced the raw YAML config page under Account → User management → Server → Config with a categorized visual server config center featuring cross-section search, URL-extracting import domain whitelist management, live reload for common runtime settings, pending-restart tracking, external override indicators, and a Raw YAML editor view.
 - Added interactive import domain approval for administrators with one-time or permanent persistence, per-hop redirect whitelist validation, live import whitelist reloading, and clear rejection errors for non-whitelisted URL imports.
 - Reorganized the User Settings drawer into task-based category panels with responsive sidebar and tab navigation, persistent setting descriptions, collapsible more-options sections, environment-aware control filtering, and cross-category search.
 - Updated Impersonate to submit replies through tool calls and open a draft picker modal with optional labels, fill, and fill-and-send actions when multiple candidates are returned.

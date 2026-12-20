@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/
 import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
 import { ensureRun, trackScope } from './harness/jest-run.js';
-import { reloadConfigCache, setConfigFilePath } from '../src/util.js';
+import { getConfigValue, reloadConfigCache, setConfigFilePath } from '../src/util.js';
 import {
     BACKUP_CONFIG_DEFAULTS,
     persistBackupConfig,
@@ -230,7 +230,7 @@ describe('readBackupConfigState & persistBackupConfig — file IO', () => {
         });
     });
 
-    test('persistBackupConfig writes updated block and preserves comments', async () => {
+    test('persistBackupConfig writes updated block, reloads active cache, and preserves comments', async () => {
         const result = await persistBackupConfig({
             configPath,
             safetyCheck: PASS_SAFETY,
@@ -246,12 +246,34 @@ describe('readBackupConfigState & persistBackupConfig — file IO', () => {
             },
         });
         expect(result).toEqual({ ok: true });
+        expect(getConfigValue('backups.common.numberOfBackups', 50, 'number')).toBe(20);
+        expect(getConfigValue('backups.allowFullDataBackup', true, 'boolean')).toBe(false);
 
         const onDisk = await fsPromises.readFile(configPath, 'utf8');
         expect(onDisk).toContain('# Luker config');
         expect(onDisk).toMatch(/numberOfBackups: 20[^\n]*# keep fifty/);
         expect(onDisk).toContain('maxTotalBackups: 100');
         expect(onDisk).toContain('allowFullDataBackup: false');
+    });
+
+    test('persistBackupConfig does not reload active config cache when writing to a different configPath', async () => {
+        const secondaryPath = path.join(tmpDir, 'secondary-backup-config.yaml');
+        await fsPromises.writeFile(secondaryPath, SAMPLE, 'utf8');
+        expect(getConfigValue('backups.common.numberOfBackups', 50, 'number')).toBe(50);
+
+        // Mutate active config on disk without reloading cache.
+        await fsPromises.writeFile(configPath, SAMPLE.replace('numberOfBackups: 50', 'numberOfBackups: 11'), 'utf8');
+
+        const result = await persistBackupConfig({
+            configPath: secondaryPath,
+            safetyCheck: PASS_SAFETY,
+            config: {
+                ...BACKUP_CONFIG_DEFAULTS,
+                common: { numberOfBackups: 9 },
+            },
+        });
+        expect(result).toEqual({ ok: true });
+        expect(getConfigValue('backups.common.numberOfBackups', 50, 'number')).toBe(50);
     });
 
     test('persistBackupConfig refuses to write when safetyCheck fails', async () => {

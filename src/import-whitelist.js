@@ -1,6 +1,7 @@
 import { promises as fsPromises } from 'node:fs';
 import fetch from 'node-fetch';
 import yaml from 'yaml';
+import { withConfigWriteLock } from './config-write-queue.js';
 import { getConfigEnvKeys, getConfigValue, reloadConfigCache } from './util.js';
 
 export const IMPORT_WHITELIST_CONFIG_KEY = 'whitelistImportDomains';
@@ -9,9 +10,6 @@ export const HOST_NOT_WHITELISTED_ERROR = 'host_not_whitelisted';
 export const MAX_REDIRECT_HOPS = 20; // cap-ok: WHATWG Fetch Standard (and node-fetch default) 20-hop redirect limit prevents infinite HTTP 30x loops.
 
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
-
-/** @type {Promise<void>} */
-let persistQueue = Promise.resolve();
 
 /**
  * Error thrown when an outbound import URL (initial or redirect target)
@@ -355,31 +353,31 @@ export function rewriteImportWhitelistBlock(yamlContent, rawHost) {
  * >}
  */
 export function persistApprovedImportHost(opts) {
-    const run = async () => {
-        const { configPath, safetyCheck, host } = opts;
-        if (typeof configPath !== 'string' || !configPath) {
-            return { ok: false, status: 500, error: 'Config path not initialized.' };
-        }
-        if (typeof safetyCheck !== 'function') {
-            return { ok: false, status: 500, error: 'Config safety check is required.' };
-        }
+    const { configPath, safetyCheck, host } = opts;
+    if (typeof configPath !== 'string' || !configPath) {
+        return Promise.resolve({ ok: false, status: 500, error: 'Config path not initialized.' });
+    }
+    if (typeof safetyCheck !== 'function') {
+        return Promise.resolve({ ok: false, status: 500, error: 'Config safety check is required.' });
+    }
 
-        const normalizedHost = normalizeWhitelistHost(host);
-        if (!normalizedHost) {
-            return { ok: false, status: 400, error: 'Invalid host name.' };
-        }
+    const normalizedHost = normalizeWhitelistHost(host);
+    if (!normalizedHost) {
+        return Promise.resolve({ ok: false, status: 400, error: 'Invalid host name.' });
+    }
 
-        const envOverride = getActiveWhitelistEnvOverride();
-        if (envOverride) {
-            return {
-                ok: false,
-                status: 409,
-                code: 'ENV_OVERRIDE_ACTIVE',
-                envKey: envOverride.envKey,
-                error: `${IMPORT_WHITELIST_CONFIG_KEY} is controlled by environment variable ${envOverride.envKey} and cannot be modified from the UI.`,
-            };
-        }
+    const envOverride = getActiveWhitelistEnvOverride();
+    if (envOverride) {
+        return Promise.resolve({
+            ok: false,
+            status: 409,
+            code: 'ENV_OVERRIDE_ACTIVE',
+            envKey: envOverride.envKey,
+            error: `${IMPORT_WHITELIST_CONFIG_KEY} is controlled by environment variable ${envOverride.envKey} and cannot be modified from the UI.`,
+        });
+    }
 
+    return withConfigWriteLock(async () => {
         try {
             const content = await fsPromises.readFile(configPath, 'utf8');
             const updatedContent = rewriteImportWhitelistBlock(content, normalizedHost);
@@ -401,9 +399,5 @@ export function persistApprovedImportHost(opts) {
         } catch (error) {
             return { ok: false, status: 500, error: String(error?.message || error) };
         }
-    };
-
-    const resultPromise = persistQueue.then(run, run);
-    persistQueue = resultPromise.then(() => undefined, () => undefined);
-    return resultPromise;
+    });
 }

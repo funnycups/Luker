@@ -38,12 +38,18 @@ export function hasSystemProxyResolver() {
 }
 
 /**
+ * Supported proxy URL protocols derived directly from `proxy-agent`.
+ * @type {readonly string[]}
+ */
+export const SUPPORTED_PROXY_PROTOCOLS = Object.freeze(Object.keys(proxies));
+
+/**
  * Validates that a string is a supported proxy URL and returns the trimmed URL,
  * or `''` if invalid or unsupported.
  * @param {unknown} rawUrl
  * @returns {string}
  */
-function validateSupportedProxyUrl(rawUrl) {
+export function validateSupportedProxyUrl(rawUrl) {
     const trimmed = String(rawUrl ?? '').trim();
     if (!trimmed) {
         return '';

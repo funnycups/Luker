@@ -9,6 +9,7 @@ import { mountStorageInspector } from './storage-inspector.js';
 import { formatAnnouncementBody } from './announcements.js';
 import { buildStorageBackendCreds } from './admin-storage-backend.js';
 import { openDataWindow } from './data-window.js';
+import { AdminConfigCenter } from './admin-config-center.js';
 import {
     currentUser,
     fetchAdminOverview,
@@ -18,6 +19,7 @@ import {
     fetchRuntimeConfig,
     fetchServerPlugins,
     fetchStorageBackendStatus,
+    fetchStructuredConfig,
     fetchUsers,
     getCurrentUser,
     requestAnnouncement,
@@ -32,7 +34,6 @@ import {
     requestRemoveServerPlugin,
     requestSaveAdminSettings,
     requestSaveBackupConfig,
-    requestSaveRuntimeConfig,
     requestSetUserAdmin,
     requestSetUserEnabled,
     requestSetUserQuota,
@@ -58,7 +59,6 @@ const adminTitles = () => ({
     adminNotices: t`Announcements`,
     adminPlugins: t`Server Plugins`,
     adminBackups: t`Backup Settings`,
-    adminConfig: t`Runtime Config (config.yaml)`,
     adminBackend: t`Storage Backend`,
     adminStorage: t`Storage Management`,
 });
@@ -84,7 +84,6 @@ const adminHelp = () => ({
         t`Changes are saved to config.yaml and take effect immediately for subsequent backups.`,
         t`Lowering retention limits applies to subsequent backups. Use Clean up old backups to prune existing files on disk immediately.`,
     ],
-    adminConfig: [t`Changes are validated as YAML before save. Some settings may require backend restart.`],
     adminBackend: [
         translate('This will copy ALL user data to the target backend and switch the live server to it. A backup is preserved at <dataRoot>/_storage-migrations/ and is NEVER auto-deleted.', 'storageBackendMigrationWarning'),
         translate('MySQL and PostgreSQL share a single schema across users (rows are keyed by handle). When switching to or from a shared backend, the other backend\'s data is left on disk untouched but becomes invisible until you switch back.', 'storageBackendSharedDbWarning'),
@@ -93,7 +92,15 @@ const adminHelp = () => ({
     adminStorage: [t`Choose a user to see what takes up their storage on the server.`],
 });
 
-const ADMIN_VIEWS = new Set([...Object.keys(adminTitles()), 'adminUser', 'adminNotice', 'adminStorageUser']);
+const ADMIN_VIEWS = new Set([
+    ...Object.keys(adminTitles()),
+    'adminUser',
+    'adminNotice',
+    'adminStorageUser',
+    'adminConfig',
+    'adminConfigSection',
+    'adminConfigRaw',
+]);
 
 const levelLabel = level => ({ critical: t`Critical`, warning: t`Warning` })[level] || t`Info`;
 const levelTone = level => ({ critical: 'is-bad', warning: 'is-warn' })[level] || '';
@@ -267,6 +274,7 @@ export class AdminPages {
         this.slugTimer = null;
         /** @type {Map<object, Map<string, { host: HTMLElement, controller: AbortController, handle: any, ready: Promise<any>, error: Error | null }>>} */
         this.codeEditors = new Map();
+        this.configCenter = new AdminConfigCenter(this);
     }
 
     /** Whether a page belongs to user management. */
@@ -373,6 +381,7 @@ export class AdminPages {
             plugins: fetchServerPlugins,
             backups: fetchBackupConfig,
             config: fetchRuntimeConfig,
+            structuredConfig: fetchStructuredConfig,
             backend: fetchStorageBackendStatus,
             notices: fetchAnnouncementsAdmin,
         };
@@ -446,6 +455,7 @@ export class AdminPages {
 
     title() {
         const tp = this.top;
+        if (this.configCenter.owns(tp.view)) return this.configCenter.title();
         if (tp.view === 'adminUser') return this.user(tp.handle)?.name || tp.handle;
         if (tp.view === 'adminNotice') return tp.id ? t`Edit announcement` : t`New announcement`;
         if (tp.view === 'adminStorageUser') return tp.target === '__all__' ? t`All Users` : tp.target;
@@ -453,10 +463,12 @@ export class AdminPages {
     }
 
     help() {
+        if (this.configCenter.owns(this.top.view)) return this.configCenter.help();
         return adminHelp()[this.top.view === 'adminStorageUser' ? 'adminStorage' : this.top.view] || [];
     }
 
     headExtra() {
+        if (this.configCenter.owns(this.top.view)) return this.configCenter.headExtra();
         const reload = key => `<button class="dw-ibtn" data-act="adm-reload" data-key="${key}" title="${t`Refresh`}">${ic('sync', this.res[key]?.loading ? 'dw-spin' : '')}</button>`;
         switch (this.top.view) {
             case 'users':
@@ -470,13 +482,13 @@ export class AdminPages {
             case 'adminPlugins': return reload('plugins');
             case 'adminBackups': return reload('backups');
             case 'adminBackend': return this.migrating ? '' : reload('backend');
-            case 'adminConfig': return `<button class="dw-btn sm" data-act="adm-config-reload">${ic('sync')}${t`Reload`}</button>`;
             case 'adminNotices': return `<button class="dw-btn primary sm" data-act="adm-push" data-view="adminNotice">${ic('plus')}${t`New announcement`}</button>`;
         }
         return '';
     }
 
     render() {
+        if (this.configCenter.owns(this.top.view)) return this.configCenter.render();
         switch (this.top.view) {
             case 'users': return this.viewRoot();
             case 'adminUser': return this.viewUser();
@@ -492,7 +504,6 @@ export class AdminPages {
             case 'adminNotice': return this.viewNotice();
             case 'adminPlugins': return this.viewPlugins();
             case 'adminBackups': return this.viewBackups();
-            case 'adminConfig': return this.viewConfig();
             case 'adminBackend': return this.viewBackend();
             case 'adminStorage': return this.viewStorage();
             case 'adminStorageUser': return this.viewStorageUser();
@@ -502,25 +513,12 @@ export class AdminPages {
 
     afterRender() {
         this.pruneDetachedCodeEditors();
+        if (this.configCenter.owns(this.top.view)) {
+            this.configCenter.afterRender();
+            return;
+        }
         const slot = this.w.root.querySelector('[data-region="adm-inspector"]');
         if (slot) this.mountInspector(slot);
-        const configSlot = this.w.root.querySelector('[data-region="adm-config-editor"]');
-        if (configSlot) {
-            const tp = this.top;
-            this.mountCodeEditor(configSlot, 'config', {
-                value: String(tp.content ?? ''),
-                language: 'yaml',
-                tabSize: 2,
-                placeholder: t`config.yaml content`,
-                ariaLabel: t`Runtime Config (config.yaml)`,
-                onChange: (value) => {
-                    tp.content = value;
-                },
-                onSave: () => {
-                    void this.configSave();
-                },
-            });
-        }
         const noticeSlot = this.w.root.querySelector('[data-region="adm-notice-editor"]');
         if (noticeSlot && this.top.form) {
             const tp = this.top;
@@ -550,9 +548,10 @@ export class AdminPages {
      * @param {string} [tone] Colour: blue, amber or red
      * @returns {string} Markup
      */
-    option(view, icon, title, tone = '') {
+    option(view, icon, title, tone = '', extra = '') {
+        const tail = extra ? `<span class="dw-option-end">${extra}${ic('chev')}</span>` : ic('chev');
         return `<button class="dw-option ${tone}" data-act="adm-push" data-view="${view}">
-            <span class="dw-card-icon">${ic(icon)}</span><b>${esc(title)}</b>${ic('chev')}</button>`;
+            <span class="dw-card-icon">${ic(icon)}</span><b>${esc(title)}</b>${tail}</button>`;
     }
 
     toggle(path, on, label) {
@@ -613,6 +612,11 @@ export class AdminPages {
         const seg = (key, icon, label) => `<button class="${this.seg === key ? 'on' : ''}" data-act="adm-seg" data-seg="${key}" role="tab" aria-selected="${this.seg === key}">${ic(icon)}${label}</button>`;
         const head = `<div class="dw-seg" role="tablist">${seg('users', 'users', t`Users`)}${seg('server', 'server', t`Server`)}</div>`;
         if (this.seg === 'server') {
+            this.need('structuredConfig');
+            const pendingCount = this.configCenter.pendingRestartCount();
+            const pendingBadge = pendingCount > 0
+                ? `<span class="dw-pilltag is-warn" data-role="cfg-pending-pill">${esc(pendingCount)}</span>`
+                : '';
             return `${head}
                 <div class="dw-options">
                     ${this.option('adminOverview', 'pie', t`System Overview`)}
@@ -624,7 +628,7 @@ export class AdminPages {
                 </div>
                 <div class="dw-options">
                     ${this.option('adminPlugins', 'branch', t`Server Plugins`, 'blue')}
-                    ${this.option('adminConfig', 'edit', t`Config`, 'blue')}
+                    ${this.option('adminConfig', 'edit', t`Config`, 'blue', pendingBadge)}
                     ${this.option('adminBackend', 'server', t`Storage Backend`, 'amber')}
                 </div>`;
         }
@@ -1176,7 +1180,7 @@ export class AdminPages {
         tp.repo ??= '';
         const plugins = Array.isArray(p.plugins) ? p.plugins : [];
         return `
-            ${p.enabled ? '' : `<div class="dw-banner warning">${ic('warn')}<span>${t`Server plugins are currently disabled in config.`} ${t`Installed plugins will load after you enable them and restart the backend.`}</span></div>`}
+            ${p.enabled ? '' : `<div class="dw-banner warning">${ic('warn')}<span>${t`Server plugins are currently disabled in config.`} ${t`Installed plugins will load after you enable them and restart the backend.`}</span><button class="dw-btn sm" type="button" data-act="adm-cfg-jump" data-section="extensions" data-focus="enableServerPlugins">${t`Configure`}</button></div>`}
             <div class="dw-list">
                 <div class="dw-setrow"><span>${t`Install path`}</span><span class="dw-setrow-val mono">${esc(p.pluginsPath || '-')}</span></div>
                 <div class="dw-setrow"><span>${t`Installed directories`}</span><span class="dw-setrow-val">${plugins.length}</span></div>
@@ -1385,7 +1389,7 @@ export class AdminPages {
             const saved = await requestSaveBackupConfig(payload);
             this.res.backups = { data: saved };
             tp.form = backupConfigToForm(saved);
-            this.stale('config');
+            this.stale('config', 'structuredConfig');
             this.syncBackupCaps(saved);
             this.w.toast(t`Backup settings saved.`);
         });
@@ -1429,61 +1433,6 @@ export class AdminPages {
             tp.pruning = false;
             this.w.rerender();
         }
-    }
-
-    // ---------- config.yaml ----------
-
-    viewConfig() {
-        const wait = this.state('config');
-        if (wait) return wait;
-        const tp = this.top;
-        const c = this.res.config.data;
-        tp.content ??= String(c.content || '');
-        return `
-            <div class="dw-list"><div class="dw-setrow"><span>${t`Path`}</span><span class="dw-setrow-val mono">${esc(c.path || '-')}</span></div></div>
-            <div class="dw-adm-code-host" data-region="adm-config-editor" data-adm-code="config"></div>
-            ${this.w.errorLine()}
-            ${this.w.foot(`<button class="dw-btn primary big${tp.busy ? ' busy' : ''}" data-act="adm-config-save">${this.w.busyIcon('check')}${t`Save`}</button>`)}`;
-    }
-
-    async reloadConfigFromServer() {
-        const tp = this.top;
-        delete tp.content;
-        tp.error = null;
-        await this.load('config');
-        if (this.res.config?.error || !this.res.config?.data) return;
-        const fresh = String(this.res.config.data.content || '');
-        tp.content = fresh;
-        const reloadedRec = this.getCodeEditorRecord(tp, 'config');
-        if (reloadedRec) {
-            await reloadedRec.ready;
-            reloadedRec.handle?.setValue(fresh, { resetHistory: true });
-        }
-    }
-
-    async configReload() {
-        const tp = this.top;
-        const rec = this.getCodeEditorRecord(tp, 'config');
-        if (rec?.handle) tp.content = rec.handle.getValue();
-        const dirty = this.res.config?.data && tp.content !== undefined && tp.content !== String(this.res.config.data.content || '');
-        if (dirty && !await this.w.confirm({ title: t`Discard your changes?`, text: t`The editor is reloaded from config.yaml on the server.`, ok: t`Reload`, danger: true })) return;
-        await this.reloadConfigFromServer();
-    }
-
-    async configSave() {
-        const tp = this.top;
-        const rec = this.getCodeEditorRecord(tp, 'config');
-        if (rec) {
-            await rec.ready;
-            if (rec.handle) tp.content = rec.handle.getValue();
-        }
-        await this.w.runForm(async () => {
-            const result = await requestSaveRuntimeConfig(String(tp.content || ''));
-            this.res.config.data = { ...this.res.config.data, content: tp.content };
-            this.stale('backups');
-            await this.load('backups');
-            this.w.toast(result?.restartRecommended ? t`Config file saved. Some settings may require a backend restart to fully apply.` : t`Config file saved.`);
-        });
     }
 
     // ---------- storage backend ----------
@@ -1636,6 +1585,9 @@ export class AdminPages {
         try {
             const response = await triggerStorageBackendMigration(target, buildStorageBackendCreds(target, tp.db));
             this.migrateResult = { ok: response.ok && response.data?.ok, data: response.data || { message: t`Migration failed.` } };
+            if (this.migrateResult.ok) {
+                this.stale('config', 'structuredConfig');
+            }
             this.w.toast(this.migrateResult.ok ? t`Migration complete.` : (response.data?.message || t`Migration failed for one or more users. Source backend retained.`), !this.migrateResult.ok);
         } catch (err) {
             this.migrateResult = { ok: false, data: { message: errText(err) } };
@@ -1720,6 +1672,7 @@ export class AdminPages {
      * @param {InputEvent} e Input event (the field's data-model is already stored)
      */
     onInput(e) {
+        if (this.configCenter.owns(this.top.view) && this.configCenter.onInput(e)) return;
         const kind = e.target.dataset.admInput;
         const region = name => this.w.root.querySelector(`[data-region="${name}"]`);
         if (kind === 'users' && region('adm-users')) region('adm-users').innerHTML = this.userCards();
@@ -1729,11 +1682,31 @@ export class AdminPages {
     }
 
     /**
+     * Handles a keydown event for config center chip-list inputs.
+     * @param {KeyboardEvent} e Keydown event
+     * @returns {boolean} Handled
+     */
+    onKeyDown(e) {
+        if (this.configCenter.owns(this.top.view)) return this.configCenter.onKeyDown(e);
+        return false;
+    }
+
+    /**
+     * Guards navigation away from pages with unsaved config edits.
+     * @returns {Promise<boolean>} True to proceed
+     */
+    async beforeLeavePage() {
+        if (this.configCenter.owns(this.top.view)) return this.configCenter.confirmLeaveIfDirty();
+        return true;
+    }
+
+    /**
      * Handles a change event; returns true when it was a user-management control.
      * @param {Event} e Change event
      * @returns {boolean} Handled
      */
     onChange(e) {
+        if (this.configCenter.owns(this.top.view) && this.configCenter.onChange(e)) return true;
         const el = e.target;
         if (el.dataset.role !== 'adm-avatar') return false;
         const file = el.files?.[0];
@@ -1749,6 +1722,9 @@ export class AdminPages {
      * @returns {Promise<void>|void}
      */
     onAction(act, el) {
+        if (act.startsWith('adm-cfg-') || act === 'adm-config-reload' || act === 'adm-config-save') {
+            return this.configCenter.onAction(act, el);
+        }
         switch (act) {
             case 'adm-seg': {
                 if (this.seg === el.dataset.seg) return;
@@ -1766,8 +1742,11 @@ export class AdminPages {
                     delete this.top.form;
                     this.top.error = null;
                 }
-                if (key === 'config' && this.top.view === 'adminConfig') {
-                    return this.reloadConfigFromServer();
+                if (key === 'config' && this.top.view === 'adminConfigRaw') {
+                    return this.configCenter.reloadRawFromServer();
+                }
+                if (key === 'structuredConfig') {
+                    return this.configCenter.refreshFromServer();
                 }
                 return this.load(key);
             }
@@ -1804,8 +1783,6 @@ export class AdminPages {
             case 'adm-plugin-deps': return this.pluginDeps(el.dataset.dir);
             case 'adm-backups-save': return this.backupsSave();
             case 'adm-backups-prune': return this.backupsPrune();
-            case 'adm-config-reload': return this.configReload();
-            case 'adm-config-save': return this.configSave();
             case 'adm-backend-target':
                 this.top.target = el.dataset.mode;
                 return this.w.rerender();

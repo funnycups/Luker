@@ -1,6 +1,8 @@
 import { promises as fsPromises } from 'node:fs';
+import path from 'node:path';
 import yaml from 'yaml';
-import { getConfigEnvKeys, getConfigValue } from './util.js';
+import { withConfigWriteLock } from './config-write-queue.js';
+import { getConfigEnvKeys, getConfigFilePath, getConfigValue, reloadConfigCache } from './util/config.js';
 
 export const BACKUP_CONFIG_DEFAULTS = Object.freeze({
     allowFullDataBackup: true,
@@ -237,19 +239,26 @@ export async function persistBackupConfig(opts) {
         return { ok: false, error: 'Config safety check is required.' };
     }
 
-    try {
-        const content = await fsPromises.readFile(configPath, 'utf8');
-        const updatedContent = rewriteBackupConfigBlock(content, config);
+    const resolvedPath = path.resolve(configPath);
+    return withConfigWriteLock(async () => {
+        try {
+            const content = await fsPromises.readFile(resolvedPath, 'utf8');
+            const updatedContent = rewriteBackupConfigBlock(content, config);
 
-        const parsedAfter = yaml.parse(updatedContent);
-        const { codes, errors } = safetyCheck(parsedAfter);
-        if (codes.length > 0) {
-            return { ok: false, error: errors.join(' '), codes };
+            const parsedAfter = yaml.parse(updatedContent);
+            const { codes, errors } = safetyCheck(parsedAfter);
+            if (codes.length > 0) {
+                return { ok: false, error: errors.join(' '), codes };
+            }
+
+            await fsPromises.writeFile(resolvedPath, updatedContent, 'utf8');
+            const activeConfigPath = getConfigFilePath();
+            if (activeConfigPath && path.resolve(activeConfigPath) === resolvedPath) {
+                reloadConfigCache();
+            }
+            return { ok: true };
+        } catch (error) {
+            return { ok: false, error: String(error?.message || error) };
         }
-
-        await fsPromises.writeFile(configPath, updatedContent, 'utf8');
-        return { ok: true };
-    } catch (error) {
-        return { ok: false, error: String(error?.message || error) };
-    }
+    });
 }

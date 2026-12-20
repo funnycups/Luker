@@ -37,6 +37,7 @@ import {
     pickPort,
     readCliPort,
     resolveStartupListenPlan,
+    shouldPassBackendPortFlag,
     updateConfigPort,
 } from './startup-config.js';
 import {
@@ -440,13 +441,13 @@ function ensureConfigFile() {
     return configPath;
 }
 
-async function startBackend(win, locale, port, configPath) {
+async function startBackend(win, locale, port, configPath, { passPortFlag = false } = {}) {
     const serverJs = path.resolve(backendRoot, 'server.js');
 
     process.argv = [
         process.execPath,
         serverJs,
-        `--port=${port}`,
+        ...(passPortFlag ? [`--port=${port}`] : []),
         `--dataRoot=${path.join(userData, 'data')}`,
         `--configPath=${configPath}`,
         `--serverPluginsPath=${path.join(userData, 'plugins')}`,
@@ -1786,7 +1787,12 @@ if (hasSingleInstanceLock) {
             const port = await pickPort(listenPlan.preferredPort, {
                 probeTargets: listenPlan.probeTargets,
             });
-            await startBackend(win, locale, port, configPath);
+            const passPortFlag = shouldPassBackendPortFlag({
+                cliPort,
+                resolvedPort: port,
+                preferredPort: listenPlan.preferredPort,
+            });
+            await startBackend(win, locale, port, configPath, { passPortFlag });
         } catch (err) {
             if (bootFailure === null) {
                 const message = String(err?.message || err);

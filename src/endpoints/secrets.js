@@ -9,6 +9,7 @@ import {
     deleteSecret,
     getAllSecrets,
     getRequestedSecretId,
+    isKeysExposureAllowed,
     migrateFlatSecrets,
     readProviderSecret,
     readSecret,
@@ -26,6 +27,7 @@ export {
     deleteSecret,
     getAllSecrets,
     getRequestedSecretId,
+    isKeysExposureAllowed,
     migrateFlatSecrets,
     readProviderSecret,
     readSecret,
@@ -69,7 +71,7 @@ router.post('/read', (request, response) => {
 
 router.post('/view', (request, response) => {
     try {
-        if (!allowKeysExposure) {
+        if (!isKeysExposureAllowed()) {
             console.error('secrets.json could not be viewed unless allowKeysExposure in config.yaml is set to true');
             return response.sendStatus(403);
         }
@@ -95,7 +97,7 @@ router.post('/find', (request, response) => {
             return response.status(400).send('Key is required');
         }
 
-        if (!allowKeysExposure && !EXPORTABLE_KEYS.includes(key)) {
+        if (!isKeysExposureAllowed() && !EXPORTABLE_KEYS.includes(key)) {
             console.error('Cannot fetch secrets unless allowKeysExposure in config.yaml is set to true');
             return response.sendStatus(403);
         }
@@ -179,5 +181,5 @@ router.post('/rename', (request, response) => {
 });
 
 router.post('/settings', async (_request, response) => {
-    return response.send({ allowKeysExposure });
+    return response.send({ allowKeysExposure: isKeysExposureAllowed() });
 });

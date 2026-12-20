@@ -5,7 +5,9 @@ import {
     resolveReasoningEffort,
 } from '../public/scripts/lib/provider-capabilities.js';
 
-const PROMPT_PLACEHOLDER = getConfigValue('promptPlaceholder', 'Let\'s get started.');
+function getPromptPlaceholder() {
+    return getConfigValue('promptPlaceholder', 'Let\'s get started.');
+}
 
 const REASONING_EFFORT = {
     auto: 'auto',
@@ -32,7 +34,9 @@ const GEMINI_MEDIA_RESOLUTION = {
     high: 'media_resolution_high',
 };
 
-const enableThoughtSignatures = !!getConfigValue('gemini.thoughtSignatures', true, 'boolean');
+function isThoughtSignaturesEnabled() {
+    return !!getConfigValue('gemini.thoughtSignatures', true, 'boolean');
+}
 
 /**
  * @typedef {object} PromptNames
@@ -239,7 +243,7 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
         if (messages.length === 0) {
             messages.unshift({
                 role: 'user',
-                content: PROMPT_PLACEHOLDER,
+                content: getPromptPlaceholder(),
             });
         }
     }
@@ -527,7 +531,7 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
     if (compactedMessages.length === 0) {
         compactedMessages.push({
             role: 'user',
-            content: [{ type: 'text', text: PROMPT_PLACEHOLDER }],
+            content: [{ type: 'text', text: getPromptPlaceholder() }],
         });
     }
 
@@ -585,7 +589,7 @@ export function convertTrailingClaudeAssistantToUser(messages) {
                 continue;
             }
             last.role = 'user';
-            last.content = [{ type: 'text', text: PROMPT_PLACEHOLDER }];
+            last.content = [{ type: 'text', text: getPromptPlaceholder() }];
             return;
         }
 
@@ -700,7 +704,7 @@ export function convertCohereMessages(messages, names) {
     if (messages.length === 0) {
         messages.unshift({
             role: 'user',
-            content: PROMPT_PLACEHOLDER,
+            content: getPromptPlaceholder(),
         });
     }
 
@@ -1097,7 +1101,7 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
                 if (part.thoughtSignature) {
                     return;
                 }
-                if (enableThoughtSignatures && textSignature && typeof part.text === 'string') {
+                if (isThoughtSignaturesEnabled() && textSignature && typeof part.text === 'string') {
                     part.thoughtSignature = textSignature;
                 } else if (geminiCaps.media.requiresToolThoughtSignature) {
                     // Gemini 3/4: Fall back to bypass magic for function calls (mandatory) and images
@@ -1193,7 +1197,7 @@ export function convertAI21Messages(messages, names) {
     if (messages.length === 0) {
         messages.unshift({
             role: 'user',
-            content: PROMPT_PLACEHOLDER,
+            content: getPromptPlaceholder(),
         });
     }
 
@@ -1458,7 +1462,7 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
     if (mergedMessages.length === 0) {
         mergedMessages.unshift({
             role: 'user',
-            content: PROMPT_PLACEHOLDER,
+            content: getPromptPlaceholder(),
         });
     }
 
@@ -1497,9 +1501,9 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
         }
         if (mergedMessages.length && placeholders) {
             if (mergedMessages[0].role === 'system' && (mergedMessages.length === 1 || mergedMessages[1].role !== 'user')) {
-                mergedMessages.splice(1, 0, { role: 'user', content: PROMPT_PLACEHOLDER });
+                mergedMessages.splice(1, 0, { role: 'user', content: getPromptPlaceholder() });
             } else if (mergedMessages[0].role !== 'system' && mergedMessages[0].role !== 'user') {
-                mergedMessages.unshift({ role: 'user', content: PROMPT_PLACEHOLDER });
+                mergedMessages.unshift({ role: 'user', content: getPromptPlaceholder() });
             }
         }
         return mergeMessages(mergedMessages, names, { strict: false, placeholders, single: false, tools });
@@ -2030,7 +2034,7 @@ export function addOpenRouterSignatures(messages, model) {
             details.push(detail);
         };
         if (typeof message.signature === 'string') {
-            if (enableThoughtSignatures) {
+            if (isThoughtSignaturesEnabled()) {
                 addDetail(message.signature);
             }
             delete message.signature;

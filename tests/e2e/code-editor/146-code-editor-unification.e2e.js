@@ -93,9 +93,11 @@ test.describe('#146 — unified CodeMirror 6 platform editor across Luker surfac
         await awaitMainUI(page, server.baseURL);
         expect(cmRequests).toEqual([]);
 
-        // Open Admin Runtime Config (config.yaml)
+        // Open Admin Runtime Config (config.yaml) via Visual Server Config Center → Raw YAML
         await openAdminPage(page, 'adminConfig');
         const win = accountWindow(page);
+        await win.locator('[data-act="adm-cfg-raw"]').click();
+        await expect(win.locator('.dw-pagehead')).toHaveAttribute('data-view', 'adminConfigRaw', { timeout: 10_000 });
         const editorRoot = win.locator('[data-adm-code="config"]');
         const cmContent = await waitForCodeEditor(editorRoot);
         expect(cmRequests.length).toBeGreaterThanOrEqual(1);

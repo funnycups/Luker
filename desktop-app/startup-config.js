@@ -27,6 +27,18 @@ export function readCliPort(argv) {
     return null;
 }
 
+/**
+ * Determines whether the desktop shell should explicitly pass `--port=<n>` to
+ * the backend. Omit the flag when no CLI port was requested and probing kept
+ * the preferred port so the backend reads config.yaml directly and can honor
+ * environment variables or track pending-restart port changes.
+ * @param {{ cliPort: number | null, resolvedPort: number, preferredPort: number }} options
+ * @returns {boolean}
+ */
+export function shouldPassBackendPortFlag({ cliPort, resolvedPort, preferredPort }) {
+    return cliPort !== null || resolvedPort !== preferredPort;
+}
+
 function parseProtocolFlag(raw, fallback) {
     if (raw === undefined || raw === null) {
         return fallback;

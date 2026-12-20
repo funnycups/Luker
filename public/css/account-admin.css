@@ -281,7 +281,439 @@ svg.dw-ic.dw-adm-chev {
     overflow-wrap: anywhere;
 }
 
+/* ---------- visual server config center ---------- */
+
+.dw-option-end {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.dw-option-end > svg.dw-ic:last-child {
+    color: var(--dw-faint);
+}
+
+.dw-cfg-hub-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.dw-cfg-pending-banner {
+    border: 1px solid var(--dw-border);
+    border-radius: var(--dw-r);
+    background: var(--dw-amber-soft);
+    overflow: hidden;
+}
+
+.dw-layer .dw-cfg-pending-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 10px 12px;
+    border: 0;
+    background: none;
+    color: var(--dw-text);
+    font-size: 12.5px;
+    font-weight: 550;
+    text-align: left;
+    cursor: pointer;
+}
+
+.dw-cfg-pending-head:hover {
+    background: var(--dw-hover);
+}
+
+.dw-cfg-pending-head > svg.dw-ic:first-child {
+    color: var(--dw-amber);
+}
+
+.dw-cfg-pending-head > span {
+    flex: 1;
+    min-width: 0;
+}
+
+.dw-cfg-chev-open {
+    transform: rotate(90deg);
+}
+
+.dw-cfg-pending-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 0 12px 12px;
+    border-top: 1px solid var(--dw-border);
+}
+
+.dw-cfg-pending-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.dw-cfg-pending-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+}
+
+.dw-cfg-pending-item-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.dw-cfg-pending-item-main > code {
+    font-family: var(--dw-mono);
+    font-size: 11px;
+    color: var(--dw-muted);
+}
+
+.dw-cfg-pending-item-diff {
+    flex: none;
+    font-family: var(--dw-mono);
+    font-size: 11.5px;
+    color: var(--dw-amber);
+    overflow-wrap: anywhere;
+}
+
+.dw-cfg-pending-guide {
+    font-size: 12px;
+    color: var(--dw-muted);
+    line-height: 1.5;
+}
+
+.dw-cfg-pending-actions:empty {
+    display: none;
+}
+
+.dw-cfg-search-bar {
+    display: flex;
+}
+
+.dw-cfg-search-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.dw-layer .dw-cfg-search-hit {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--dw-border);
+    border-radius: var(--dw-r);
+    background: var(--dw-surface);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color var(--dw-dur), background var(--dw-dur);
+}
+
+.dw-cfg-search-hit:hover {
+    border-color: var(--dw-border-strong);
+    background: var(--dw-hover);
+}
+
+.dw-cfg-search-hit-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+}
+
+.dw-cfg-search-hit-head b {
+    font-size: 13px;
+    font-weight: 620;
+}
+
+.dw-cfg-search-hit-desc {
+    font-size: 12px;
+    color: var(--dw-muted);
+    line-height: 1.5;
+}
+
+.dw-cfg-search-hit-key {
+    font-family: var(--dw-mono);
+    font-size: 11px;
+    color: var(--dw-faint);
+}
+
+.dw-cfg-search-hidden {
+    font-size: 11.5px;
+    color: var(--dw-amber);
+}
+
+.dw-cfg-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.dw-layer .dw-cfg-card {
+    --tone: var(--dw-accent);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 14px;
+    border: 1px solid var(--dw-border);
+    border-radius: var(--dw-r);
+    background: var(--dw-surface);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color var(--dw-dur), background var(--dw-dur);
+}
+
+.dw-cfg-card:hover {
+    border-color: var(--dw-border-strong);
+    background: var(--dw-hover);
+}
+
+.dw-cfg-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    gap: 8px;
+}
+
+.dw-cfg-card-title {
+    font-size: 13.5px;
+    font-weight: 650;
+}
+
+.dw-cfg-card-desc {
+    font-size: 12px;
+    color: var(--dw-muted);
+    line-height: 1.5;
+}
+
+.dw-cfg-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    margin: -4px -10px;
+    border: 1px solid transparent;
+    border-radius: var(--dw-r);
+    transition: border-color var(--dw-dur), background var(--dw-dur);
+}
+
+.dw-cfg-field + .dw-cfg-field {
+    padding-top: 12px;
+    border-top-color: var(--dw-border);
+    border-radius: 0;
+}
+
+.dw-cfg-field.is-highlight {
+    border-color: var(--dw-accent);
+    border-radius: var(--dw-r);
+    background: var(--dw-accent-soft);
+}
+
+.dw-cfg-field-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.dw-cfg-label {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--dw-text);
+}
+
+.dw-cfg-control {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.dw-cfg-mode {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.dw-cfg-mode > select.dw-inp {
+    flex: 1 1 180px;
+    width: auto;
+}
+
+.dw-cfg-desc {
+    font-size: 12px;
+    color: var(--dw-muted);
+    line-height: 1.5;
+}
+
+.dw-cfg-hint {
+    font-size: 11.5px;
+    color: var(--dw-faint);
+}
+
+.dw-cfg-warning {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--dw-amber);
+}
+
+.dw-cfg-warning svg.dw-ic {
+    flex: none;
+    width: 13px;
+    height: 13px;
+}
+
+.dw-cfg-pending-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--dw-mono);
+    font-size: 11.5px;
+    color: var(--dw-amber);
+    overflow-wrap: anywhere;
+}
+
+.dw-cfg-pending-note svg.dw-ic {
+    flex: none;
+    width: 12px;
+    height: 12px;
+}
+
+.dw-cfg-hidden-note {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 4px;
+    padding-left: 10px;
+    border-left: 2px solid var(--dw-amber);
+}
+
+.dw-cfg-inline-err {
+    font-size: 12px;
+    color: var(--dw-danger);
+    line-height: 1.5;
+}
+
+.dw-cfg-chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+}
+
+.dw-cfg-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 6px 3px 9px;
+    font-family: var(--dw-mono);
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
+}
+
+.dw-layer .dw-cfg-chip-x {
+    display: inline-grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+    opacity: 0.75;
+}
+
+.dw-cfg-chip-x:hover {
+    opacity: 1;
+    background: var(--dw-hover);
+}
+
+.dw-cfg-chip-x svg.dw-ic {
+    width: 11px;
+    height: 11px;
+}
+
+.dw-cfg-chip-add {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.dw-cfg-chip-add > .dw-inp {
+    flex: 1 1 auto;
+}
+
+.dw-layer textarea.dw-inp.dw-cfg-chip-input {
+    min-height: 32px;
+    height: 32px;
+    padding: 6px 10px;
+    line-height: 1.4;
+    resize: vertical;
+}
+
+.dw-cfg-foot-meta {
+    display: inline-flex;
+    align-items: center;
+    font-size: 12px;
+    color: var(--dw-muted);
+    white-space: nowrap;
+}
+
 @container (max-width: 600px) {
+    .dw-cfg-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .dw-cfg-pending-item {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+    }
+
+    .dw-cfg-chip-add {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .dw-layer textarea.dw-inp.dw-cfg-chip-input {
+        min-height: 40px;
+        height: 40px;
+        padding: 8px 10px;
+    }
+
+    .dw-foot[data-region="adm-cfg-foot"] {
+        flex-wrap: wrap;
+    }
+
+    .dw-foot[data-region="adm-cfg-foot"] > .dw-sp {
+        display: none;
+    }
+
+    .dw-cfg-foot-meta {
+        width: 100%;
+        white-space: normal;
+    }
+
     .dw-adm-tiles {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }

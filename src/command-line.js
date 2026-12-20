@@ -7,6 +7,7 @@ import envPaths from 'env-paths';
 import { color, getConfigValue, stringToBool } from './util.js';
 import { initConfig } from './config-init.js';
 import { parseProxyBypassList } from './request-proxy.js';
+import { captureRuntimeConfigBootSnapshot, recordCliOverrides } from './runtime-config-service.js';
 
 /**
  * @typedef {object} CommandLineArguments Parsed command line arguments
@@ -459,6 +460,55 @@ export class CommandLineParser {
             console.warn(color.red('`protocol: ipv4` option invalid'), '\n use:', this.booleanAutoOptions, '\n setting to:', defaultConfig.enableIPv4);
             result.enableIPv4 = defaultConfig.enableIPv4;
         }
+
+        const cliOverrides = {};
+        const recordIfProvided = (key, flag, value) => {
+            if (value !== null && value !== undefined) {
+                cliOverrides[key] = { flag, value };
+            }
+        };
+        recordIfProvided('port', '--port', cliArguments.port);
+        recordIfProvided('listen', '--listen', cliArguments.listen);
+        recordIfProvided('listenAddress.ipv4', '--listenAddressIPv4', cliArguments.listenAddressIPv4);
+        recordIfProvided('listenAddress.ipv6', '--listenAddressIPv6', cliArguments.listenAddressIPv6);
+        recordIfProvided(
+            'protocol.ipv4',
+            '--enableIPv4',
+            cliArguments.enableIPv4 !== null && cliArguments.enableIPv4 !== undefined ? result.enableIPv4 : null,
+        );
+        recordIfProvided(
+            'protocol.ipv6',
+            '--enableIPv6',
+            cliArguments.enableIPv6 !== null && cliArguments.enableIPv6 !== undefined ? result.enableIPv6 : null,
+        );
+        if (cliArguments.browserLaunchEnabled !== null && cliArguments.browserLaunchEnabled !== undefined) {
+            recordIfProvided('browserLaunch.enabled', '--browserLaunchEnabled', cliArguments.browserLaunchEnabled);
+        } else {
+            recordIfProvided('browserLaunch.enabled', '--autorun', cliArguments.autorun);
+        }
+        if (cliArguments.browserLaunchHostname !== null && cliArguments.browserLaunchHostname !== undefined) {
+            recordIfProvided('browserLaunch.hostname', '--browserLaunchHostname', cliArguments.browserLaunchHostname);
+        } else {
+            recordIfProvided('browserLaunch.hostname', '--autorunHostname', cliArguments.autorunHostname);
+        }
+        if (cliArguments.browserLaunchPort !== null && cliArguments.browserLaunchPort !== undefined) {
+            recordIfProvided('browserLaunch.port', '--browserLaunchPort', cliArguments.browserLaunchPort);
+        } else {
+            recordIfProvided('browserLaunch.port', '--autorunPortOverride', cliArguments.autorunPortOverride);
+        }
+        if (cliArguments.browserLaunchAvoidLocalhost !== null && cliArguments.browserLaunchAvoidLocalhost !== undefined) {
+            recordIfProvided('browserLaunch.avoidLocalhost', '--browserLaunchAvoidLocalhost', cliArguments.browserLaunchAvoidLocalhost);
+        } else {
+            recordIfProvided('browserLaunch.avoidLocalhost', '--avoidLocalhost', cliArguments.avoidLocalhost);
+        }
+        recordIfProvided('whitelistMode', '--whitelist', cliArguments.whitelist);
+        recordIfProvided('basicAuthMode', '--basicAuthMode', cliArguments.basicAuthMode);
+        recordIfProvided('requestProxy.enabled', '--requestProxyEnabled', cliArguments.requestProxyEnabled);
+        recordIfProvided('requestProxy.url', '--requestProxyUrl', cliArguments.requestProxyUrl);
+        recordIfProvided('requestProxy.bypass', '--requestProxyBypass', cliArguments.requestProxyBypass);
+
+        recordCliOverrides(cliOverrides);
+        captureRuntimeConfigBootSnapshot(configPath);
 
         return result;
     }

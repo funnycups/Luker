@@ -135,6 +135,8 @@ test.describe.serial('admin backup settings UI', () => {
             // 6. Opening raw Config page shows the newly saved YAML (cache invalidated),
             // and re-enabling allowFullDataBackup there immediately unblocks Account → Backup.
             await openAdminPage(page, 'adminConfig');
+            await win.locator('[data-act="adm-cfg-raw"]').click();
+            await expect(pageHead(page)).toHaveAttribute('data-view', 'adminConfigRaw', { timeout: 10_000 });
             const rawConfigEditor = win.locator('[data-adm-code="config"]');
             const rawConfigText = await readCodeEditorText(rawConfigEditor);
             expect(rawConfigText).toMatch(/numberOfBackups:\s*2/);
@@ -255,6 +257,10 @@ test.describe.serial('admin backup settings UI', () => {
             }
 
             await loginAs(page, server.baseURL, { handle: 'alice', password: 'pw-alice' });
+            const quickSetup = page.locator('dialog.popup.lw-onb-dialog').first();
+            await expect(quickSetup).toBeVisible({ timeout: 10_000 });
+            await quickSetup.locator('.lw-onb-foot button.popup-btn.is-ghost').click();
+            await expect(page.locator('dialog.popup.lw-onb-dialog')).toHaveCount(0, { timeout: 10_000 });
             await openAccountTab(page, 'backup');
             const win = accountWindow(page);
 

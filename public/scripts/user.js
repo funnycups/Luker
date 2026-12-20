@@ -1061,6 +1061,46 @@ export async function requestSaveAdminSettings(payload) {
 }
 
 /**
+ * Reads structured runtime config state from config.yaml with override and restart metadata.
+ * @returns {Promise<{
+ *   path: string,
+ *   values: Record<string, unknown>,
+ *   effectiveValues: Record<string, unknown>,
+ *   envOverrides: Record<string, { envKey: string, value?: unknown, redacted?: true }>,
+ *   cliOverrides: Record<string, { flag: string, value?: unknown, redacted?: true }>,
+ *   pendingRestart: Array<{ key: string, runningValue?: unknown, pendingValue?: unknown, redacted?: true }>,
+ *   safetyContext: { securityOverride: boolean },
+ * }>} Structured config state
+ */
+export async function fetchStructuredConfig() {
+    const response = await postUserApi('/api/users/config/structured/get', {});
+    return response.json();
+}
+
+/**
+ * Saves structured runtime config changes. Preserves `error.data.fieldErrors` and localizes safety codes.
+ * @param {Record<string, unknown>} changes Map of managed dot-keys to updated values
+ * @returns {Promise<{
+ *   ok: boolean,
+ *   appliedKeys: string[],
+ *   restartRequired: boolean,
+ *   restartKeys: string[],
+ *   overriddenKeys: string[],
+ *   state: any,
+ * }>} Save result
+ */
+export async function requestSaveStructuredConfig(changes) {
+    try {
+        const response = await postUserApi('/api/users/config/structured/save', { changes });
+        return response.json();
+    } catch (error) {
+        const localized = localizeConfigValidationCodes(error.data?.codes);
+        if (localized) error.message = localized;
+        throw error;
+    }
+}
+
+/**
  * Reads config.yaml.
  * @returns {Promise<{path: string, content: string}>} Config file
  */

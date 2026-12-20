@@ -57,7 +57,9 @@ export const TEXT_COMPLETION_MODELS = [
 ];
 
 const BYTES_PER_TOKEN = 3.35;
-const IS_DOWNLOAD_ALLOWED = getConfigValue('enableDownloadableTokenizers', true, 'boolean');
+function isTokenizerDownloadAllowed() {
+    return getConfigValue('enableDownloadableTokenizers', true, 'boolean');
+}
 const gunzip = promisify(zlib.gunzip);
 
 /**
@@ -76,7 +78,7 @@ function guesstimate(str) {
  * @param {string|undefined} fallbackModel Fallback model path
  * @returns {Promise<string>} Path to the tokenizer model
  */
-async function getPathToTokenizer(model, fallbackModel) {
+export async function getPathToTokenizer(model, fallbackModel) {
     if (!isValidUrl(model)) {
         return model;
     }
@@ -120,7 +122,7 @@ async function getPathToTokenizer(model, fallbackModel) {
             return cachedFile;
         }
 
-        if (!IS_DOWNLOAD_ALLOWED) {
+        if (!isTokenizerDownloadAllowed()) {
             throw new Error('Downloading tokenizers is disabled, the model is not cached');
         }
 

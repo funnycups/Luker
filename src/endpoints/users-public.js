@@ -13,7 +13,9 @@ import { consumeLanMigrationOffer } from '../lan-migration.js';
 import { managedLanListener } from '../lan-listener.js';
 import { getInitialSeenVersionFields } from '../whats-new.js';
 
-const DISCREET_LOGIN = getConfigValue('enableDiscreetLogin', false, 'boolean');
+function isDiscreetLoginEnabled() {
+    return getConfigValue('enableDiscreetLogin', false, 'boolean');
+}
 const PREFER_REAL_IP_HEADER = getConfigValue('rateLimiting.preferRealIpHeader', false, 'boolean');
 const LOGIN_POINTS = getConfigValue('rateLimiting.accountsLoginMaxAttempts', 5, 'number');
 const RECOVER_POINTS = getConfigValue('rateLimiting.accountsRecoverMaxAttempts', 5, 'number');
@@ -664,7 +666,7 @@ router.get('/oauth/callback/:provider', async (request, response) => {
 
 router.post('/list', parseAccountBody, async (_request, response) => {
     try {
-        if (DISCREET_LOGIN) {
+        if (isDiscreetLoginEnabled()) {
             return response.sendStatus(204);
         }
 

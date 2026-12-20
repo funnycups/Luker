@@ -17,8 +17,6 @@ import { getAllUserHandles, getUserDirectories } from '../users.js';
 import { createDrainingThrottle, generateTimestamp, getConfigValue, removeOldBackups } from '../util.js';
 import { SettingsNotFoundError, SettingsValidationError } from './errors.js';
 
-const ENABLE_EXTENSIONS = !!getConfigValue('extensions.enabled', true, 'boolean');
-const ENABLE_EXTENSIONS_AUTO_UPDATE = !!getConfigValue('extensions.autoUpdate', true, 'boolean');
 const ENABLE_ACCOUNTS = !!getConfigValue('enableUserAccounts', false, 'boolean');
 
 // 10 minutes
@@ -526,8 +524,8 @@ export async function buildSettingsResponse(owner, {
         context: contextEntries.map(stampedName),
         sysprompt: syspromptEntries.map(stampedName),
         reasoning: reasoningEntries.map(stampedName),
-        enable_extensions: ENABLE_EXTENSIONS,
-        enable_extensions_auto_update: ENABLE_EXTENSIONS_AUTO_UPDATE,
+        enable_extensions: !!getConfigValue('extensions.enabled', true, 'boolean'),
+        enable_extensions_auto_update: !!getConfigValue('extensions.autoUpdate', true, 'boolean'),
         enable_accounts: ENABLE_ACCOUNTS,
         request_compression: getRequestCompressionConfig(),
     };

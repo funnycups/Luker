@@ -2,6 +2,8 @@ import util from 'node:util';
 import { ByteBudgetLedger } from './util/byte-budget.js';
 
 const WRAPPED_ORIGINAL = Symbol('luker.log.capture.original');
+const LOG_LEVEL_GUARD = Symbol.for('luker.logLevel.guard');
+const LOG_LEVEL_INNER = Symbol.for('luker.logLevel.inner');
 const LOG_LEVELS = ['log', 'info', 'warn', 'error', 'debug'];
 // Aligned with users-admin.js /logs/get per-request clamp and public/scripts/user.js MAX_LOG_VIEW_LIMIT; in-memory ring buffer.
 const DEFAULT_CAPACITY = 5000;
@@ -84,10 +86,25 @@ function getBaseMethod(method) {
 /**
  * Installs console method wrappers so logs can be queried from the frontend.
  * Calling this more than once is safe and will not double-capture logs.
+ * Preserves an outer log-level guard installed by `setupLogLevel()`.
  */
 export function installLogCapture() {
     for (const level of LOG_LEVELS) {
         const current = globalThis.console[level];
+        if (current && current[LOG_LEVEL_GUARD] === true) {
+            const base = getBaseMethod(current[LOG_LEVEL_INNER]);
+
+            /** @type {(...args: any[]) => void} */
+            const wrapped = (...args) => {
+                appendEntry(level, args);
+                base(...args);
+            };
+
+            wrapped[WRAPPED_ORIGINAL] = base;
+            current[LOG_LEVEL_INNER] = wrapped;
+            continue;
+        }
+
         const base = getBaseMethod(current);
 
         /** @type {(...args: any[]) => void} */

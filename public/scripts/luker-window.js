@@ -109,6 +109,7 @@ export class LukerWindow {
         this.theme = loadTheme();
         this.modal = null;
         this.shownPw = new Set();
+        this._leaveGuardPending = false;
         this.root.addEventListener('click', e => this.onClick(e));
     }
 
@@ -171,6 +172,30 @@ export class LukerWindow {
     /** Name of a long job in progress; closing the window asks first. */
     get busyJob() {
         return null;
+    }
+
+    /**
+     * Guard invoked before navigating back, switching tabs, or closing the window.
+     * @param {'back' | 'tab' | 'close'} _reason Navigation trigger
+     * @returns {Promise<boolean>} True to proceed, false to stay on the current page
+     */
+    async beforeLeavePage(_reason) {
+        return true;
+    }
+
+    /**
+     * Runs `beforeLeavePage(reason)` while preventing overlapping confirm dialogs.
+     * @param {'back' | 'tab' | 'close'} reason Navigation trigger
+     * @returns {Promise<boolean>} True if navigation is permitted
+     */
+    async canLeavePage(reason) {
+        if (this.modal || this._leaveGuardPending) return false;
+        this._leaveGuardPending = true;
+        try {
+            return Boolean(await this.beforeLeavePage(reason));
+        } finally {
+            this._leaveGuardPending = false;
+        }
     }
 
     /** Handles a data-act the shell does not know. */
@@ -396,12 +421,21 @@ export class LukerWindow {
         if (!el) return;
         switch (act) {
             case 'close': return this.close?.();
-            case 'tab':
-                this.tab = el.dataset.tab;
+            case 'tab': {
+                if (this.modal || this._leaveGuardPending) return;
+                const nextTab = el.dataset.tab;
+                if (nextTab === this.tab) return;
+                if (!await this.canLeavePage('tab')) return;
+                this.tab = nextTab;
                 this.help = false;
                 this.shownPw.clear();
                 return this.render();
-            case 'back': return this.pop();
+            }
+            case 'back': {
+                if (this.stack[this.tab].length <= 1) return;
+                if (!await this.canLeavePage('back')) return;
+                return this.pop();
+            }
             case 'push': return this.push(el.dataset.view);
             case 'help':
                 this.help = !this.help;
@@ -496,9 +530,19 @@ export function mountLukerWindow({ label, create, onClosed }) {
         requestClose();
     };
     // Long jobs keep running on the server; closing only hides their progress.
+    let closeGuardPending = false;
     async function requestClose() {
-        const job = ui.busyJob;
-        if (job && !await ui.confirm({ title: t`${job}. Close the window anyway?`, text: t`The task keeps running on the server. Reopen the window to see its progress.`, ok: t`Close` })) return;
+        if (closedOnce || ui.modal || closeGuardPending || ui._leaveGuardPending) return;
+        closeGuardPending = true;
+        try {
+            if (typeof ui.canLeavePage === 'function') {
+                if (!await ui.canLeavePage('close')) return;
+            }
+            const job = ui.busyJob;
+            if (job && !await ui.confirm({ title: t`${job}. Close the window anyway?`, text: t`The task keeps running on the server. Reopen the window to see its progress.`, ok: t`Close` })) return;
+        } finally {
+            closeGuardPending = false;
+        }
         close();
     }
     let closedOnce = false;

@@ -16,6 +16,24 @@ import { toBoolean, tryParse } from './primitives.js';
 let CACHED_CONFIG = null;
 let CONFIG_PATH = null;
 
+const LOG_LEVEL_GUARD = Symbol.for('luker.logLevel.guard');
+const LOG_LEVEL_INNER = Symbol.for('luker.logLevel.inner');
+let activeMinLogLevel = LOG_LEVELS.DEBUG;
+let logLevelInstalled = false;
+
+function hasLogLevelGuard(fn) {
+    const seen = new Set();
+    let current = fn;
+    while (typeof current === 'function' && !seen.has(current)) {
+        seen.add(current);
+        if (current[LOG_LEVEL_GUARD] === true) {
+            return true;
+        }
+        current = current[LOG_LEVEL_INNER];
+    }
+    return false;
+}
+
 /**
  * Converts a configuration key to an environment variable key.
  * @param {string} key Configuration key
@@ -159,21 +177,47 @@ export function isUpdateCheckDisabled() {
 
 /**
  * Clears the config cache and reloads it from disk.
+ * Re-applies the active minimum log level when already initialized.
  * @returns {object} Config object
  */
 export function reloadConfigCache() {
     CACHED_CONFIG = null;
-    return getConfig();
+    const config = getConfig();
+    if (logLevelInstalled) {
+        setupLogLevel();
+    }
+    return config;
 }
 
 /**
- * Setup the minimum log level
+ * Sets up or updates the minimum log level idempotently.
  */
 export function setupLogLevel() {
-    const logLevel = getConfigValue('logging.minLogLevel', LOG_LEVELS.DEBUG, 'number');
+    activeMinLogLevel = getConfigValue('logging.minLogLevel', LOG_LEVELS.DEBUG, 'number');
+    logLevelInstalled = true;
 
-    globalThis.console.debug = logLevel <= LOG_LEVELS.DEBUG ? console.debug : () => { };
-    globalThis.console.info = logLevel <= LOG_LEVELS.INFO ? console.info : () => { };
-    globalThis.console.warn = logLevel <= LOG_LEVELS.WARN ? console.warn : () => { };
-    globalThis.console.error = logLevel <= LOG_LEVELS.ERROR ? console.error : () => { };
+    const levels = [
+        ['debug', LOG_LEVELS.DEBUG],
+        ['info', LOG_LEVELS.INFO],
+        ['warn', LOG_LEVELS.WARN],
+        ['error', LOG_LEVELS.ERROR],
+    ];
+
+    for (const [method, threshold] of levels) {
+        const current = globalThis.console[method];
+        if (hasLogLevelGuard(current)) {
+            continue;
+        }
+        // Keep the original function reference on LOG_LEVEL_INNER so downstream
+        // wrapper markers (e.g. log-capture's WRAPPED_ORIGINAL) survive intact.
+        const base = typeof current === 'function' ? current : () => { };
+        const wrapped = (...args) => {
+            if (activeMinLogLevel <= threshold) {
+                Reflect.apply(wrapped[LOG_LEVEL_INNER], globalThis.console, args);
+            }
+        };
+        wrapped[LOG_LEVEL_GUARD] = true;
+        wrapped[LOG_LEVEL_INNER] = base;
+        globalThis.console[method] = wrapped;
+    }
 }

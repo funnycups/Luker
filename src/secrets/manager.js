@@ -116,6 +116,15 @@ export const EXPORTABLE_KEYS = [
 
 export const allowKeysExposure = !!getConfigValue('allowKeysExposure', false, 'boolean');
 
+/**
+ * Returns whether non-exportable secret values may be exposed via API responses.
+ * Read dynamically so config reloads take effect without restarting.
+ * @returns {boolean}
+ */
+export function isKeysExposureAllowed() {
+    return !!getConfigValue('allowKeysExposure', false, 'boolean');
+}
+
 function assertSecretsWritable() {
     if (isStorageInitialized()) {
         assertWritable();
@@ -194,7 +203,7 @@ export class SecretManager {
      * @returns {string} A masked version of the value for peeking
      */
     getMaskedValue(value, key) {
-        if (allowKeysExposure || EXPORTABLE_KEYS.includes(key)) {
+        if (isKeysExposureAllowed() || EXPORTABLE_KEYS.includes(key)) {
             return value;
         }
         const threshold = 10;

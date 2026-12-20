@@ -89,6 +89,7 @@ export class AccountWindow extends DataPages {
         this.dataDirectory = null;
         this.dataDirectoryLoading = false;
         this.dataDirectoryBusy = false;
+        this.root.addEventListener('keydown', e => this.onKeyDown(e));
         const keys = this.navKeys();
         if (!keys.includes(this.tab)) this.tab = keys[0];
         if (view && this.top.view !== view) this.stack[this.tab].push({ view });
@@ -379,6 +380,17 @@ export class AccountWindow extends DataPages {
     onInput(e) {
         super.onInput(e);
         if (this.isAdminView) this.admin.onInput(e);
+    }
+
+    onKeyDown(e) {
+        if (this.isAdminView) this.admin.onKeyDown?.(e);
+    }
+
+    async beforeLeavePage(reason) {
+        if (this.isAdminView && typeof this.admin.beforeLeavePage === 'function') {
+            return this.admin.beforeLeavePage(reason);
+        }
+        return true;
     }
 
     onChange(e) {

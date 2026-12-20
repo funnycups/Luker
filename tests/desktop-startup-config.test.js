@@ -9,6 +9,7 @@ import {
     probePort,
     readCliPort,
     resolveStartupListenPlan,
+    shouldPassBackendPortFlag,
     updateConfigPort,
 } from '../desktop-app/startup-config.js';
 
@@ -180,5 +181,31 @@ describe('desktop startup port and listen configuration', () => {
             '/opt/Luker/resources/app.asar/loading.html',
             'linux',
         )).toBe(false);
+    });
+
+    test('shouldPassBackendPortFlag omits --port only when cliPort is absent and resolved port matches preferred port', () => {
+        expect(shouldPassBackendPortFlag({
+            cliPort: null,
+            resolvedPort: 8000,
+            preferredPort: 8000,
+        })).toBe(false);
+
+        expect(shouldPassBackendPortFlag({
+            cliPort: 9123,
+            resolvedPort: 9123,
+            preferredPort: 9123,
+        })).toBe(true);
+
+        expect(shouldPassBackendPortFlag({
+            cliPort: null,
+            resolvedPort: 8001,
+            preferredPort: 8000,
+        })).toBe(true);
+
+        expect(shouldPassBackendPortFlag({
+            cliPort: 8000,
+            resolvedPort: 8002,
+            preferredPort: 8000,
+        })).toBe(true);
     });
 });

@@ -175,7 +175,16 @@ function resolvePrebuiltBundleState(rawDir) {
  */
 export default function getWebpackServeMiddleware(options = {}) {
     const resolvedPublicDir = path.resolve(options.publicDir ?? path.join(serverDirectory, 'public'));
-    const isBundlingEnabled = options.isBundlingEnabled ?? (() => Boolean(getConfigValue('performance.bundleFrontend', true, 'boolean')));
+    // Latch config-backed bundling mode at middleware creation so toggling
+    // performance.bundleFrontend at runtime cannot flip GET / into an
+    // uninitialized bundled branch (HTTP 503) before a restart.
+    let isBundlingEnabled;
+    if (typeof options.isBundlingEnabled === 'function') {
+        isBundlingEnabled = options.isBundlingEnabled;
+    } else {
+        const latchedBundlingEnabled = Boolean(getConfigValue('performance.bundleFrontend', true, 'boolean'));
+        isBundlingEnabled = () => latchedBundlingEnabled;
+    }
     const buildFrontend = options.buildFrontend ?? runFrontendBuild;
     const enableWatcher = options.enableWatcher ?? true;
 
