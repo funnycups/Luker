@@ -12,6 +12,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { convertCohereMessages, getPromptNames } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
 import {
@@ -41,7 +42,7 @@ export async function dispatchCohere(ctx) {
 
     if (!apiKey) {
         console.warn('Cohere API key is missing.');
-        const err = new Error('Cohere API key is missing');
+        const err = createDispatchHttpError('Cohere API key is missing', 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;

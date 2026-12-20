@@ -22,6 +22,7 @@ import { dispatchLog as console } from '../../logging.js';
 //   • signal:ctx.signal threaded through the upstream POST — the legacy
 //     handler ignored aborts.
 
+import { attachDispatchHttpStatus } from '../../context.js';
 import mime from 'mime-types';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
@@ -53,8 +54,9 @@ export async function dispatchSdXai(ctx) {
         key = resolveSdSecret(ctx, [SECRET_KEYS.XAI]);
     } catch (err) {
         console.warn('xAI key not found.');
-        ctx.inspection.failImage(err, 400);
-        ctx.emit.error(err);
+        const tagged = attachDispatchHttpStatus(err, 400);
+        ctx.inspection.failImage(tagged, tagged.status);
+        ctx.emit.error(tagged);
         return;
     }
 

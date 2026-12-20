@@ -9,6 +9,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { convertAI21Messages, getPromptNames } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
 
@@ -29,7 +30,7 @@ export async function dispatchAI21(ctx) {
 
     if (!apiKey) {
         console.warn('AI21 API key is missing.');
-        const err = new Error('AI21 API key is missing');
+        const err = createDispatchHttpError('AI21 API key is missing', 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;

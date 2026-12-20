@@ -52,7 +52,7 @@ export async function getVertexAIAuth(request, { signal } = {}) {
                 authType: 'keyless',
             };
         }
-        throw new Error('API key is required for Vertex AI Express mode');
+        throw Object.assign(new Error('API key is required for Vertex AI Express mode'), { status: 400 });
     } else if (authMode === 'full') {
         // Get service account JSON from backend storage
         const serviceAccountJson = resolveRequestSecret(request, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
@@ -83,10 +83,10 @@ export async function getVertexAIAuth(request, { signal } = {}) {
                 authType: 'keyless',
             };
         }
-        throw new Error('Service Account JSON is required for Vertex AI Full mode');
+        throw Object.assign(new Error('Service Account JSON is required for Vertex AI Full mode'), { status: 400 });
     }
 
-    throw new Error(`Unsupported Vertex AI authentication mode: ${authMode}`);
+    throw Object.assign(new Error(`Unsupported Vertex AI authentication mode: ${authMode}`), { status: 400 });
 }
 
 /**
@@ -152,12 +152,12 @@ export async function getAccessToken(jwtToken, { signal } = {}) {
  */
 export function getProjectIdFromServiceAccount(serviceAccount) {
     if (!serviceAccount || typeof serviceAccount !== 'object') {
-        throw new Error('Invalid service account object');
+        throw Object.assign(new Error('Invalid service account object'), { status: 400 });
     }
 
     const projectId = serviceAccount.project_id;
     if (!projectId || typeof projectId !== 'string') {
-        throw new Error('Project ID not found in service account JSON');
+        throw Object.assign(new Error('Project ID not found in service account JSON'), { status: 400 });
     }
 
     return projectId;
@@ -212,14 +212,14 @@ export async function getGoogleApiConfig(request, model, endpoint = 'generateCon
                 // Fallback when getVertexAIAuth is stubbed without projectId
                 const serviceAccountJson = resolveRequestSecret(request, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
                 if (!serviceAccountJson) {
-                    throw new Error('Vertex AI Service Account JSON is missing.');
+                    throw Object.assign(new Error('Vertex AI Service Account JSON is missing.'), { status: 400 });
                 }
 
                 try {
                     const serviceAccount = JSON.parse(serviceAccountJson);
                     projectId = getProjectIdFromServiceAccount(serviceAccount);
                 } catch {
-                    throw new Error('Failed to extract project ID from Service Account JSON.');
+                    throw Object.assign(new Error('Failed to extract project ID from Service Account JSON.'), { status: 400 });
                 }
             }
             url = `${baseUrl}/projects/${projectId}/locations/${region}/publishers/google/models/${model}:${endpoint}`;

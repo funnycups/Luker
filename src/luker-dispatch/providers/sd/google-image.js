@@ -2,6 +2,7 @@
 
 import mime from 'mime-types';
 
+import { createDispatchHttpError } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { getGoogleApiConfig } from '../../../google/api-config.js';
 import { getVertexApiHost } from '../../../google/vertex-host.js';
@@ -81,7 +82,7 @@ export async function dispatchSdGoogleImage(ctx) {
         const isGeminiNative = isGeminiNativeImageModel(model);
 
         if (!isGeminiNative && loadedRefs.length > 0) {
-            throw new Error(`Google model "${model}" (:predict) does not support reference images. Switch to a Gemini native image model such as gemini-2.5-flash-image or gemini-3-pro-image.`);
+            throw createDispatchHttpError(`Google model "${model}" (:predict) does not support reference images. Switch to a Gemini native image model such as gemini-2.5-flash-image or gemini-3-pro-image.`, 400);
         }
 
         if (isGeminiNative) {
@@ -196,7 +197,8 @@ export async function dispatchSdGoogleImage(ctx) {
         if (error?.name === 'AbortError' || error?.code === 'ABORT_ERR' || ctx.signal?.aborted) {
             ctx.inspection.abort?.();
         } else {
-            ctx.inspection.failImage(error, 400);
+            const status = Number.isInteger(error?.status) ? error.status : 500;
+            ctx.inspection.failImage(error, status);
         }
         ctx.emit.error(error);
     }

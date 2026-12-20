@@ -15,6 +15,7 @@ import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { excludeKeysByYaml } from '../../../util.js';
 import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { resolveOpenAIEffort } from './reasoning-params.js';
 import {
@@ -323,7 +324,7 @@ export async function dispatchOpenAIResponses(ctx) {
 
         if (!apiKey && !body.responses_url) {
             console.warn('OpenAI Responses API key is missing.');
-            const err = new Error('OpenAI Responses API key is missing.');
+            const err = createDispatchHttpError('OpenAI Responses API key is missing.', 400);
             ctx.inspection.fail(err, 400);
             ctx.emit.error(err);
             return;

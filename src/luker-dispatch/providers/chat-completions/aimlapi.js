@@ -10,6 +10,7 @@ import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { AIMLAPI_HEADERS } from '../../../constants.js';
 import { stripNonChatReplayFields } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { passthroughReasoningEffort } from './reasoning-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
@@ -32,7 +33,7 @@ export async function dispatchAimlapi(ctx) {
 
     if (!apiKey) {
         console.warn('AI/ML API key is missing.');
-        const err = new Error('AI/ML API key is missing');
+        const err = createDispatchHttpError('AI/ML API key is missing', 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;

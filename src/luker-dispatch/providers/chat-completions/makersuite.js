@@ -40,6 +40,7 @@ import {
     resolveSchemaPropertyAtPath,
 } from '../../../../public/scripts/lib/streaming-tool-reply.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
 import {
@@ -98,13 +99,14 @@ export async function dispatchMakerSuite(ctx) {
             new URL(vertexEndpoint.origin);
         } catch (parseErr) {
             if (isInvalidUrlError(parseErr)) {
-                const err = new Error(`${apiName} upstream URL invalid: ${parseErr?.message || parseErr}`);
+                const err = createDispatchHttpError(`${apiName} upstream URL invalid: ${parseErr?.message || parseErr}`, 400);
                 ctx.inspection.fail(err, 400);
                 ctx.emit.error(err);
                 return;
             }
-            ctx.inspection.fail(parseErr, Number.isInteger(parseErr?.status) ? parseErr.status : 400);
-            ctx.emit.error(parseErr);
+            const taggedErr = attachDispatchHttpStatus(parseErr, 400);
+            ctx.inspection.fail(taggedErr, taggedErr.status);
+            ctx.emit.error(taggedErr);
             return;
         }
         apiUrl = vertexEndpoint.origin.replace(/\/$/, '');
@@ -122,8 +124,9 @@ export async function dispatchMakerSuite(ctx) {
                 return;
             }
             console.warn(`${apiName} authentication failed: ${authErr.message}`);
-            ctx.inspection.fail(authErr, Number.isInteger(authErr?.status) ? authErr.status : 400);
-            ctx.emit.error(authErr);
+            const taggedAuthErr = attachDispatchHttpStatus(authErr, 400);
+            ctx.inspection.fail(taggedAuthErr, taggedAuthErr.status);
+            ctx.emit.error(taggedAuthErr);
             return;
         }
         if (ctx.signal?.aborted) {
@@ -142,13 +145,14 @@ export async function dispatchMakerSuite(ctx) {
             new URL(endpoint.url);
         } catch (parseErr) {
             if (isInvalidUrlError(parseErr)) {
-                const err = new Error(`${apiName} upstream URL invalid: ${parseErr?.message || parseErr}`);
+                const err = createDispatchHttpError(`${apiName} upstream URL invalid: ${parseErr?.message || parseErr}`, 400);
                 ctx.inspection.fail(err, 400);
                 ctx.emit.error(err);
                 return;
             }
-            ctx.inspection.fail(parseErr, Number.isInteger(parseErr?.status) ? parseErr.status : 400);
-            ctx.emit.error(parseErr);
+            const taggedErr = attachDispatchHttpStatus(parseErr, 400);
+            ctx.inspection.fail(taggedErr, taggedErr.status);
+            ctx.emit.error(taggedErr);
             return;
         }
         apiUrl = endpoint.url.replace(/\/$/, '');
@@ -157,7 +161,7 @@ export async function dispatchMakerSuite(ctx) {
 
         if (endpointMode === 'official' && !apiKey) {
             console.warn(`${apiName} API key is missing.`);
-            const err = new Error(`${apiName} API key is missing`);
+            const err = createDispatchHttpError(`${apiName} API key is missing`, 400);
             ctx.inspection.fail(err, 400);
             ctx.emit.error(err);
             return;
@@ -412,7 +416,7 @@ export async function dispatchMakerSuite(ctx) {
                     const serviceAccountJson = ctx.secrets.read(SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
                     if (!serviceAccountJson) {
                         console.warn('Vertex AI Service Account JSON is missing.');
-                        const err = new Error('Vertex AI Service Account JSON is missing');
+                        const err = createDispatchHttpError('Vertex AI Service Account JSON is missing', 400);
                         ctx.inspection.fail(err, 400);
                         ctx.emit.error(err);
                         return;
@@ -423,7 +427,7 @@ export async function dispatchMakerSuite(ctx) {
                         projectId = getProjectIdFromServiceAccount(serviceAccount);
                     } catch (error) {
                         console.error('Failed to extract project ID from Service Account JSON:', error);
-                        const err = new Error('Failed to extract project ID from Service Account JSON');
+                        const err = createDispatchHttpError('Failed to extract project ID from Service Account JSON', 400);
                         ctx.inspection.fail(err, 400);
                         ctx.emit.error(err);
                         return;

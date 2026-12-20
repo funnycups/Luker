@@ -31,6 +31,7 @@ import { dispatchLog as console } from '../../logging.js';
 //     the retry loop; retained the retry-loop-only fetch for the same
 //     wire behaviour without the redundant call.
 
+import { attachDispatchHttpStatus } from '../../context.js';
 import path from 'node:path';
 import { delay, isValidUrl } from '../../../util.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
@@ -60,8 +61,9 @@ export async function dispatchSdZai(ctx) {
     try {
         rejectUnsupportedReferences('Z.AI', body.references);
     } catch (err) {
-        ctx.inspection.failImage(err, 400);
-        ctx.emit.error(err);
+        const tagged = attachDispatchHttpStatus(err, 400);
+        ctx.inspection.failImage(tagged, tagged.status);
+        ctx.emit.error(tagged);
         return;
     }
 
@@ -70,8 +72,9 @@ export async function dispatchSdZai(ctx) {
         key = resolveSdSecret(ctx, [SECRET_KEYS.ZAI]);
     } catch (err) {
         console.warn('Z.AI key not found.');
-        ctx.inspection.failImage(err, 400);
-        ctx.emit.error(err);
+        const tagged = attachDispatchHttpStatus(err, 400);
+        ctx.inspection.failImage(tagged, tagged.status);
+        ctx.emit.error(tagged);
         return;
     }
 

@@ -32,6 +32,7 @@ import { dispatchLog as console } from '../logging.js';
 //     the outgoing HTTP status. Runner-level status coding is out of
 //     scope here.
 
+import { createDispatchHttpError } from '../context.js';
 import { SECRET_KEYS } from '../../secrets/manager.js';
 import { pipeResponseBodyToEmit } from '../response-stream.js';
 import util from 'node:util';
@@ -138,7 +139,7 @@ export async function dispatchNovelAI(ctx) {
     const apiKey = ctx.secrets.read(SECRET_KEYS.NOVEL) || '';
     if (!apiKey) {
         console.warn('NovelAI Access Token is missing.');
-        const err = new Error('NovelAI Access Token is missing');
+        const err = createDispatchHttpError('NovelAI Access Token is missing', 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;

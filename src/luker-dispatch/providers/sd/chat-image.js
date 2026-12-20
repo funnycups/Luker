@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { createDispatchHttpError } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
@@ -19,7 +20,7 @@ export async function dispatchSdChatImage(ctx) {
         const key = resolveSdSecret(ctx, [SECRET_KEYS.CUSTOM], { includeAllChatKeys: true });
         const model = String(body.model || '').trim();
         if (!model) {
-            throw new Error('Chat image model is empty.');
+            throw createDispatchHttpError('Chat image model is empty.', 400);
         }
 
         const loadedRefs = await loadReferenceInputs(ctx.user?.directories, body.references);
@@ -77,7 +78,8 @@ export async function dispatchSdChatImage(ctx) {
         ctx.emit.chunk(new TextEncoder().encode(JSON.stringify(extracted)));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 400);
+        const status = Number.isInteger(error?.status) ? error.status : 500;
+        ctx.inspection.failImage(error, status);
         ctx.emit.error(error);
     }
 }

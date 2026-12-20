@@ -24,6 +24,7 @@ import { dispatchLog as console } from '../../logging.js';
 //     the follow-up image fetch — the legacy handler ignored aborts on
 //     both (Task 7 spec: fix long-standing zero-abort gap).
 
+import { createDispatchHttpError } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 
@@ -40,7 +41,7 @@ export async function dispatchSdTogether(ctx) {
     const key = ctx.secrets.read(SECRET_KEYS.TOGETHERAI);
     if (!key) {
         console.warn('TogetherAI key not found.');
-        const err = new Error('TogetherAI key not found');
+        const err = createDispatchHttpError('TogetherAI key not found', 400);
         ctx.inspection.failImage(err, 400);
         ctx.emit.error(err);
         return;

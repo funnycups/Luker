@@ -10,6 +10,12 @@ import { isPathUnderParent } from './util.js';
 
 export const ALLOWED_REFERENCE_ROLES = Object.freeze(new Set(['character', 'style', 'outfit', 'source']));
 
+function badRequestError(message) {
+    const err = new Error(message);
+    err.status = 400;
+    return err;
+}
+
 function detectImageMimeFromBuffer(buffer) {
     if (!Buffer.isBuffer(buffer) || buffer.length < 4) {
         return null;
@@ -49,11 +55,11 @@ function detectImageMimeFromBuffer(buffer) {
  */
 export function loadInlineMediaInput(rawInput) {
     if (typeof rawInput !== 'string') {
-        throw new Error('Inline media input must be a base64 string or image data URL.');
+        throw badRequestError('Inline media input must be a base64 string or image data URL.');
     }
     const trimmed = rawInput.trim();
     if (!trimmed) {
-        throw new Error('Inline media input cannot be empty.');
+        throw badRequestError('Inline media input cannot be empty.');
     }
 
     let payload = trimmed;
@@ -61,7 +67,7 @@ export function loadInlineMediaInput(rawInput) {
     if (dataUrlMatch) {
         payload = dataUrlMatch[2];
     } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || trimmed.startsWith('//')) {
-        throw new Error(`External URL is not allowed as an inline media input: ${trimmed}`);
+        throw badRequestError(`External URL is not allowed as an inline media input: ${trimmed}`);
     }
 
     const normalizedBase64 = payload.replace(/\s+/g, '');
@@ -70,13 +76,13 @@ export function loadInlineMediaInput(rawInput) {
         || normalizedBase64.length % 4 !== 0
         || !/^[A-Za-z0-9+/]+={0,2}$/.test(normalizedBase64)
     ) {
-        throw new Error('Inline media input is not valid base64 data.');
+        throw badRequestError('Inline media input is not valid base64 data.');
     }
 
     const buffer = Buffer.from(normalizedBase64, 'base64');
     const detectedMime = detectImageMimeFromBuffer(buffer);
     if (!detectedMime) {
-        throw new Error('Inline media input is not a supported image format.');
+        throw badRequestError('Inline media input is not a supported image format.');
     }
 
     const base64 = buffer.toString('base64');
@@ -97,31 +103,31 @@ function stripQueryAndHash(rawPath) {
 
 function normalizeRelativeClientPath(clientPath) {
     if (typeof clientPath !== 'string') {
-        throw new Error('Media input path must be a non-empty relative path string.');
+        throw badRequestError('Media input path must be a non-empty relative path string.');
     }
     const trimmed = clientPath.trim();
     if (!trimmed) {
-        throw new Error('Media input path cannot be empty.');
+        throw badRequestError('Media input path cannot be empty.');
     }
     if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) || trimmed.startsWith('//')) {
-        throw new Error(`External URL is not allowed as a managed media input; pass a local relative path instead: ${trimmed}`);
+        throw badRequestError(`External URL is not allowed as a managed media input; pass a local relative path instead: ${trimmed}`);
     }
     if (trimmed.includes('\0') || trimmed.includes('\\')) {
-        throw new Error(`Media input path is not allowed: ${trimmed}`);
+        throw badRequestError(`Media input path is not allowed: ${trimmed}`);
     }
     const stripped = stripQueryAndHash(trimmed);
     let decoded = stripped;
     try {
         decoded = decodeURIComponent(stripped);
     } catch {
-        throw new Error(`Invalid percent-encoding in media input path: ${trimmed}`);
+        throw badRequestError(`Invalid percent-encoding in media input path: ${trimmed}`);
     }
     return decoded.replace(/^\/+/, '');
 }
 
 function getAllowedRoots(directories) {
     if (!directories || typeof directories !== 'object' || typeof directories.root !== 'string') {
-        throw new Error('User directories are required to load managed media inputs.');
+        throw badRequestError('User directories are required to load managed media inputs.');
     }
     return [
         directories.userImages,
@@ -143,7 +149,7 @@ export async function loadManagedMediaInput(directories, clientPath) {
 
     const withinAllowed = allowedRoots.some(allowedDir => isPathUnderParent(allowedDir, candidatePath));
     if (!withinAllowed) {
-        throw new Error(`Path "${clientPath}" is outside any managed media directory (allowed: /user/images, /characters, /User Avatars).`);
+        throw badRequestError(`Path "${clientPath}" is outside any managed media directory (allowed: /user/images, /characters, /User Avatars).`);
     }
 
     let stat;
@@ -151,12 +157,12 @@ export async function loadManagedMediaInput(directories, clientPath) {
         stat = await fs.promises.stat(candidatePath);
     } catch (error) {
         if (error?.code === 'ENOENT') {
-            throw new Error(`Managed media file not found: ${clientPath}`);
+            throw badRequestError(`Managed media file not found: ${clientPath}`);
         }
         throw error;
     }
     if (!stat.isFile()) {
-        throw new Error(`Managed media path is not a regular file: ${clientPath}`);
+        throw badRequestError(`Managed media path is not a regular file: ${clientPath}`);
     }
 
     const realCandidate = await fs.promises.realpath(candidatePath);
@@ -170,13 +176,13 @@ export async function loadManagedMediaInput(directories, clientPath) {
         }),
     );
     if (!realAllowedRoots.some(realRoot => isPathUnderParent(realRoot, realCandidate))) {
-        throw new Error(`Symlink target for "${clientPath}" escapes managed media directories.`);
+        throw badRequestError(`Symlink target for "${clientPath}" escapes managed media directories.`);
     }
 
     const buffer = await fs.promises.readFile(realCandidate);
     const detectedMime = mime.lookup(realCandidate) || 'application/octet-stream';
     if (!String(detectedMime).startsWith('image/')) {
-        throw new Error(`Managed media input "${clientPath}" is not a supported image type (${detectedMime}).`);
+        throw badRequestError(`Managed media input "${clientPath}" is not a supported image type (${detectedMime}).`);
     }
     const base64 = buffer.toString('base64');
     const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
@@ -200,38 +206,38 @@ export async function loadReferenceInputs(directories, references = []) {
         return [];
     }
     if (!Array.isArray(references)) {
-        throw new Error('references must be an array.');
+        throw badRequestError('references must be an array.');
     }
     const loaded = [];
     for (const [index, entry] of references.entries()) {
         if (!entry || typeof entry !== 'object') {
-            throw new Error(`references[${index}] must be an object.`);
+            throw badRequestError(`references[${index}] must be an object.`);
         }
         const role = String(entry.role || 'character').trim();
         if (!ALLOWED_REFERENCE_ROLES.has(role)) {
-            throw new Error(`Invalid reference role "${role}" at references[${index}]; expected character, style, outfit, or source.`);
+            throw badRequestError(`Invalid reference role "${role}" at references[${index}]; expected character, style, outfit, or source.`);
         }
         const imagePath = String(entry.imagePath || '').trim();
         const inlineRaw = entry.image ?? entry.imageBase64 ?? entry.dataUrl;
         const hasInline = typeof inlineRaw === 'string' && inlineRaw.trim().length > 0;
         if (imagePath && hasInline) {
-            throw new Error(`references[${index}] cannot specify both imagePath and inline image data.`);
+            throw badRequestError(`references[${index}] cannot specify both imagePath and inline image data.`);
         }
         const media = hasInline
             ? loadInlineMediaInput(inlineRaw)
             : await loadManagedMediaInput(directories, imagePath);
         const strength = entry.strength === undefined || entry.strength === null ? undefined : Number(entry.strength);
         if (strength !== undefined && !Number.isFinite(strength)) {
-            throw new Error(`Invalid reference strength at references[${index}]: ${entry.strength}`);
+            throw badRequestError(`Invalid reference strength at references[${index}]: ${entry.strength}`);
         }
         const fidelity = entry.fidelity === undefined || entry.fidelity === null ? undefined : Number(entry.fidelity);
         if (fidelity !== undefined && (!Number.isFinite(fidelity) || fidelity < 0 || fidelity > 1)) {
-            throw new Error(`Invalid reference fidelity at references[${index}]: ${entry.fidelity}`);
+            throw badRequestError(`Invalid reference fidelity at references[${index}]: ${entry.fidelity}`);
         }
         const rawInfoExtracted = entry.informationExtracted ?? entry.information_extracted;
         const informationExtracted = rawInfoExtracted === undefined || rawInfoExtracted === null ? undefined : Number(rawInfoExtracted);
         if (informationExtracted !== undefined && (!Number.isFinite(informationExtracted) || informationExtracted < 0 || informationExtracted > 1)) {
-            throw new Error(`Invalid reference informationExtracted at references[${index}]: ${rawInfoExtracted}`);
+            throw badRequestError(`Invalid reference informationExtracted at references[${index}]: ${rawInfoExtracted}`);
         }
         loaded.push({
             imagePath,

@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer';
 import FormData from 'form-data';
 import mime from 'mime-types';
 
+import { createDispatchHttpError } from '../../context.js';
 import {
     parseRequestedSecretId,
     resolveRequestSecret,
@@ -80,7 +81,7 @@ export function formatReferenceCaption(ref) {
 export function normalizeChatCompletionsUrl(rawBaseUrl) {
     const trimmed = String(rawBaseUrl || '').trim().replace(/\/+$/, '');
     if (!trimmed) {
-        throw new Error('Chat image endpoint URL is empty.');
+        throw createDispatchHttpError('Chat image endpoint URL is empty.', 400);
     }
     if (trimmed.endsWith('/chat/completions')) {
         return trimmed;
@@ -112,7 +113,7 @@ export function normalizeImagesBaseUrl(rawBaseUrl, defaultBaseUrl) {
 
 export function rejectUnsupportedReferences(providerLabel, references) {
     if (Array.isArray(references) && references.length > 0) {
-        throw new Error(`${providerLabel} image generation does not support reference images.`);
+        throw createDispatchHttpError(`${providerLabel} image generation does not support reference images.`, 400);
     }
 }
 

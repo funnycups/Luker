@@ -27,6 +27,7 @@ import { dispatchLog as console } from '../../logging.js';
 //   • signal:ctx.signal threaded through all fetch calls — the legacy
 //     handler ignored aborts.
 
+import { createDispatchHttpError } from '../../context.js';
 import { delay } from '../../../util.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
@@ -67,7 +68,7 @@ export async function dispatchSdBfl(ctx) {
     const key = ctx.secrets.read(SECRET_KEYS.BFL);
     if (!key) {
         console.warn('BFL key not found.');
-        const err = new Error('BFL key not found');
+        const err = createDispatchHttpError('BFL key not found', 400);
         ctx.inspection.failImage(err, 400);
         ctx.emit.error(err);
         return;

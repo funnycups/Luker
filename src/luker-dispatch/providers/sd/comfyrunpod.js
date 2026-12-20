@@ -25,6 +25,7 @@ import { dispatchLog as console } from '../../logging.js';
 //     legacy handler only wired abort to a custom cancel POST, not the
 //     upstream fetches themselves.
 
+import { createDispatchHttpError } from '../../context.js';
 import path from 'node:path';
 import urlJoin from 'url-join';
 import { delay, tryParse } from '../../../util.js';
@@ -42,7 +43,7 @@ export async function dispatchSdComfyRunPod(ctx) {
     const key = ctx.secrets.read(SECRET_KEYS.COMFY_RUNPOD);
     if (!key) {
         console.warn('RunPod key not found.');
-        const err = new Error('RunPod key not found');
+        const err = createDispatchHttpError('RunPod key not found', 400);
         ctx.inspection.failImage(err, 400);
         ctx.emit.error(err);
         return;

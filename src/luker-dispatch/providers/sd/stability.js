@@ -28,6 +28,7 @@ import { dispatchLog as console } from '../../logging.js';
 //   • signal:ctx.signal threaded through the upstream POST — the legacy
 //     handler ignored aborts (Task 7 spec: fix long-standing zero-abort gap).
 
+import { createDispatchHttpError } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 
@@ -40,7 +41,7 @@ function resolveStabilityUrl(model) {
         case 'stable-diffusion-3':
             return 'https://api.stability.ai/v2beta/stable-image/generate/sd3';
         default:
-            throw new Error('Invalid Stability AI model selected');
+            throw createDispatchHttpError('Invalid Stability AI model selected', 400);
     }
 }
 
@@ -55,7 +56,7 @@ export async function dispatchSdStability(ctx) {
     const key = ctx.secrets.read(SECRET_KEYS.STABILITY);
     if (!key) {
         console.warn('Stability AI key not found.');
-        const err = new Error('Stability AI key not found');
+        const err = createDispatchHttpError('Stability AI key not found', 400);
         ctx.inspection.failImage(err, 400);
         ctx.emit.error(err);
         return;

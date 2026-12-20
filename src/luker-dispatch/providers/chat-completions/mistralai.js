@@ -9,6 +9,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { convertMistralMessages, getPromptNames } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
@@ -39,13 +40,14 @@ export async function dispatchMistralAI(ctx) {
         new URL(endpoint.url);
     } catch (parseErr) {
         if (isInvalidUrlError(parseErr)) {
-            const err = new Error(`MistralAI upstream URL invalid: ${parseErr?.message || parseErr}`);
+            const err = createDispatchHttpError(`MistralAI upstream URL invalid: ${parseErr?.message || parseErr}`, 400);
             ctx.inspection.fail(err, 400);
             ctx.emit.error(err);
             return;
         }
-        ctx.inspection.fail(parseErr, Number.isInteger(parseErr?.status) ? parseErr.status : 400);
-        ctx.emit.error(parseErr);
+        const taggedErr = attachDispatchHttpStatus(parseErr, 400);
+        ctx.inspection.fail(taggedErr, taggedErr.status);
+        ctx.emit.error(taggedErr);
         return;
     }
 
@@ -53,7 +55,7 @@ export async function dispatchMistralAI(ctx) {
 
     if (endpointMode === 'official' && !apiKey) {
         console.warn('MistralAI API key is missing.');
-        const err = new Error('MistralAI API key is missing');
+        const err = createDispatchHttpError('MistralAI API key is missing', 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;

@@ -2,6 +2,7 @@
 
 import { Buffer } from 'node:buffer';
 
+import { createDispatchHttpError } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
@@ -29,12 +30,12 @@ export async function dispatchSdOpenaiImage(ctx) {
 
         if (loadedRefs.length > 0) {
             if (/dall-e-3/i.test(model)) {
-                throw new Error(`OpenAI model "${model}" does not support reference image edits. Select gpt-image-1 or gpt-image-2.`);
+                throw createDispatchHttpError(`OpenAI model "${model}" does not support reference image edits. Select gpt-image-1 or gpt-image-2.`, 400);
             }
             targetUrl = `${baseUrl}/images/edits`;
             const isDalle2 = /dall-e-2/i.test(model);
             if (isDalle2 && loadedRefs.length > 1) {
-                throw new Error(`OpenAI model "${model}" supports at most 1 reference image.`);
+                throw createDispatchHttpError(`OpenAI model "${model}" supports at most 1 reference image.`, 400);
             }
             const multipart = buildMultipartImageEditsPayload({
                 fields: {
@@ -105,7 +106,8 @@ export async function dispatchSdOpenaiImage(ctx) {
         ctx.emit.chunk(new TextEncoder().encode(JSON.stringify(data)));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 400);
+        const status = Number.isInteger(error?.status) ? error.status : 500;
+        ctx.inspection.failImage(error, status);
         ctx.emit.error(error);
     }
 }

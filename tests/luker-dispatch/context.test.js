@@ -353,4 +353,37 @@ describe('createDispatchContext', () => {
         expect(parsed.uncaught).toBeNull();
         expect(parsed.rejected?.name).toBe('AbortError');
     });
+
+    test('createDispatchHttpError, attachDispatchHttpStatus, and emit.error options propagate HTTP status', async () => {
+        const {
+            createDispatchContext,
+            createDispatchHttpError,
+            attachDispatchHttpStatus,
+        } = await import('../../src/luker-dispatch/context.js');
+
+        const created = createDispatchHttpError('missing key', 400, 'missing_key');
+        expect(created).toBeInstanceOf(Error);
+        expect(created.status).toBe(400);
+        expect(created.code).toBe('missing_key');
+
+        const raw = new Error('bad url');
+        const tagged = attachDispatchHttpStatus(raw, 400);
+        expect(tagged).toBe(raw);
+        expect(tagged.status).toBe(400);
+
+        const existing403 = Object.assign(new Error('forbidden'), { status: 403 });
+        expect(attachDispatchHttpStatus(existing403, 400).status).toBe(403);
+
+        const emitted = [];
+        const ctx = createDispatchContext({
+            request: { body: {}, user: { profile: { handle: 'u' }, directories: {} }, headers: {} },
+            abortController: new AbortController(),
+            onEmit: (ev) => emitted.push(ev),
+        });
+        ctx.emit.error(new Error('preflight invalid'), { status: 400, code: 'invalid_config' });
+        expect(emitted).toEqual([{
+            kind: 'error',
+            data: { message: 'preflight invalid', status: 400, code: 'invalid_config' },
+        }]);
+    });
 });

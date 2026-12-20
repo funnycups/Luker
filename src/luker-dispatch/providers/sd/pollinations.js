@@ -22,6 +22,7 @@ import { dispatchLog as console } from '../../logging.js';
 //   • signal:ctx.signal threaded through the fetch — the legacy handler
 //     ignored aborts (Task 7 spec: fix long-standing zero-abort gap).
 
+import { attachDispatchHttpStatus } from '../../context.js';
 import mime from 'mime-types';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
@@ -48,8 +49,9 @@ export async function dispatchSdPollinations(ctx) {
     try {
         rejectUnsupportedReferences('Pollinations', body.references);
     } catch (err) {
-        ctx.inspection.failImage(err, 400);
-        ctx.emit.error(err);
+        const tagged = attachDispatchHttpStatus(err, 400);
+        ctx.inspection.failImage(tagged, tagged.status);
+        ctx.emit.error(tagged);
         return;
     }
 
@@ -58,8 +60,9 @@ export async function dispatchSdPollinations(ctx) {
         key = resolveSdSecret(ctx, [SECRET_KEYS.POLLINATIONS]);
     } catch (err) {
         console.warn('Pollinations API key not found.');
-        ctx.inspection.failImage(err, 400);
-        ctx.emit.error(err);
+        const tagged = attachDispatchHttpStatus(err, 400);
+        ctx.inspection.failImage(tagged, tagged.status);
+        ctx.emit.error(tagged);
         return;
     }
 

@@ -9,6 +9,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { convertXAIMessages, getPromptNames, stripNonChatReplayFields } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
 import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
@@ -43,13 +44,14 @@ export async function dispatchXai(ctx) {
         new URL(endpoint.url);
     } catch (parseErr) {
         if (isInvalidUrlError(parseErr)) {
-            const err = new Error(`xAI upstream URL invalid: ${parseErr?.message || parseErr}`);
+            const err = createDispatchHttpError(`xAI upstream URL invalid: ${parseErr?.message || parseErr}`, 400);
             ctx.inspection.fail(err, 400);
             ctx.emit.error(err);
             return;
         }
-        ctx.inspection.fail(parseErr, Number.isInteger(parseErr?.status) ? parseErr.status : 400);
-        ctx.emit.error(parseErr);
+        const taggedErr = attachDispatchHttpStatus(parseErr, 400);
+        ctx.inspection.fail(taggedErr, taggedErr.status);
+        ctx.emit.error(taggedErr);
         return;
     }
 
@@ -57,7 +59,7 @@ export async function dispatchXai(ctx) {
 
     if (endpointMode === 'official' && !apiKey) {
         console.warn('xAI API key is missing.');
-        const err = new Error('xAI API key is missing');
+        const err = createDispatchHttpError('xAI API key is missing', 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;

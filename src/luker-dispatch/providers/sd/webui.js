@@ -18,6 +18,7 @@ import { dispatchLog as console } from '../../logging.js';
 //     (replaces the legacy `request.socket.removeAllListeners('close')`
 //     socket poking — dispatch layer uses ctx.signal instead).
 
+import { createDispatchHttpError } from '../../context.js';
 import _ from 'lodash';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { getBasicAuthHeader } from '../../../util.js';
@@ -66,7 +67,7 @@ export async function dispatchSdWebui(ctx) {
         const loadedRefs = await loadReferenceInputs(ctx.user?.directories, body.references);
         const unsupportedRef = loadedRefs.find(ref => ref.role !== 'source');
         if (unsupportedRef) {
-            const err = new Error(`SD WebUI only supports 'source' (img2img) reference images; does not support role "${unsupportedRef.role}".`);
+            const err = createDispatchHttpError(`SD WebUI only supports 'source' (img2img) reference images; does not support role "${unsupportedRef.role}".`, 400);
             ctx.inspection.failImage(err, 400);
             ctx.emit.error(err);
             return;

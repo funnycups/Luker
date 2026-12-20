@@ -33,6 +33,7 @@ import { dispatchLog as console } from '../../logging.js';
 //   • timeout: 0 on fetch (never add timeouts to LLM requests — see AGENTS.md)
 
 import _ from 'lodash';
+import { createDispatchHttpError } from '../../context.js';
 import {
     TEXTGEN_TYPES,
     TOGETHERAI_KEYS,
@@ -362,13 +363,13 @@ export async function dispatchTextCompletions(ctx) {
     const apiType = body.api_type;
     const suffix = URL_SUFFIX[apiType];
     if (!suffix) {
-        const err = new Error(`text-completions dispatch: unsupported api_type: ${apiType}`);
+        const err = createDispatchHttpError(`text-completions dispatch: unsupported api_type: ${apiType}`, 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;
     }
     if (!body.api_server) {
-        const err = new Error('text-completions dispatch: api_server missing');
+        const err = createDispatchHttpError('text-completions dispatch: api_server missing', 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;

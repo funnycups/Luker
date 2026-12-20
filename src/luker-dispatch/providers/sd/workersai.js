@@ -27,6 +27,7 @@ import { dispatchLog as console } from '../../logging.js';
 //   • Inspection lifecycle added (legacy handler didn't call inspection
 //     helpers).
 
+import { createDispatchHttpError } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 
@@ -41,7 +42,7 @@ export async function dispatchSdWorkersai(ctx) {
     const key = ctx.secrets.read(SECRET_KEYS.WORKERS_AI);
     if (!key) {
         console.warn('Cloudflare Workers AI API key not found.');
-        const err = new Error('Cloudflare Workers AI API key not found');
+        const err = createDispatchHttpError('Cloudflare Workers AI API key not found', 400);
         ctx.inspection.failImage(err, 400);
         ctx.emit.error(err);
         return;
@@ -50,7 +51,7 @@ export async function dispatchSdWorkersai(ctx) {
     const accountId = String(body.account_id || '').trim();
     if (!accountId) {
         console.warn('Cloudflare Workers AI Account ID not found.');
-        const err = new Error('Cloudflare Workers AI Account ID not found');
+        const err = createDispatchHttpError('Cloudflare Workers AI Account ID not found', 400);
         ctx.inspection.failImage(err, 400);
         ctx.emit.error(err);
         return;
@@ -59,7 +60,7 @@ export async function dispatchSdWorkersai(ctx) {
     const model = String(body.model || '').trim();
     if (!model) {
         console.warn('Cloudflare Workers AI model not specified.');
-        const err = new Error('Cloudflare Workers AI model not specified');
+        const err = createDispatchHttpError('Cloudflare Workers AI model not specified', 400);
         ctx.inspection.failImage(err, 400);
         ctx.emit.error(err);
         return;

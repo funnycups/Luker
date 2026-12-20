@@ -1131,4 +1131,105 @@ describe('runLukerDispatch', () => {
             unsub();
         }
     });
+
+    test('provider preflight 400 errors translate to non-retryable HTTP 400 responses instead of 502', async () => {
+        const os = await import('node:os');
+        const fs = await import('node:fs');
+        const path = await import('node:path');
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-runner-preflight-'));
+        const { dispatchAI21 } = await import('../../src/luker-dispatch/providers/chat-completions/ai21.js');
+        const { dispatchClaude } = await import('../../src/luker-dispatch/providers/chat-completions/claude.js');
+        const { dispatchOpenAICompatible } = await import('../../src/luker-dispatch/providers/chat-completions/openai-compatible.js');
+        const { dispatchTextCompletions } = await import('../../src/luker-dispatch/providers/text-completions/dispatch.js');
+        const { dispatchKobold } = await import('../../src/luker-dispatch/providers/kobold.js');
+        const { dispatchNovelAI } = await import('../../src/luker-dispatch/providers/novelai.js');
+        const { dispatchSdWorkersai } = await import('../../src/luker-dispatch/providers/sd/workersai.js');
+        const { dispatchSdChatImage } = await import('../../src/luker-dispatch/providers/sd/chat-image.js');
+        const { dispatchSdOpenrouterImage } = await import('../../src/luker-dispatch/providers/sd/openrouter-image.js');
+
+        const cases = [
+            { id: 'preflight-ai21', endpoint: 'chat-completions', body: { model: 'jamba', messages: [] }, fn: dispatchAI21 },
+            { id: 'preflight-claude-url', endpoint: 'chat-completions', body: { model: 'claude-3', reverse_proxy: 'not a valid url', messages: [] }, fn: dispatchClaude },
+            { id: 'preflight-oai-source', endpoint: 'chat-completions', body: { chat_completion_source: 'nonexistent_source', messages: [] }, fn: dispatchOpenAICompatible },
+            { id: 'preflight-textgen', endpoint: 'text-completions', body: { api_type: 'koboldcpp', prompt: 'hi' }, fn: dispatchTextCompletions },
+            { id: 'preflight-kobold', endpoint: 'kobold', body: { prompt: 'hi' }, fn: dispatchKobold },
+            { id: 'preflight-novelai', endpoint: 'novelai', body: { prompt: 'hi' }, fn: dispatchNovelAI },
+            { id: 'preflight-sd-workersai', endpoint: 'sd/workersai', body: { prompt: 'cat' }, fn: dispatchSdWorkersai },
+            { id: 'preflight-sd-chat-image', endpoint: 'sd/chat-image', body: { api_url: 'https://example.com', prompt: 'cat' }, fn: dispatchSdChatImage },
+            { id: 'preflight-sd-openrouter', endpoint: 'sd/openrouter', body: { model: '', prompt: '' }, fn: dispatchSdOpenrouterImage },
+        ];
+
+        try {
+            for (const item of cases) {
+                const req = fakeRequest({ requestId: item.id, body: item.body });
+                req.user.directories = { root: tmpRoot };
+                const res = fakeResponse();
+                await runLukerDispatch(req, res, {
+                    endpoint: item.endpoint,
+                    select: () => item.fn,
+                });
+                await new Promise(r => setTimeout(r, 30));
+
+                const task = getTaskByRequestId(item.id, 'alice');
+                expect(task).not.toBeNull();
+                const head = task.events.find(e => e.data?.kind === 'head');
+                const chunk = task.events.find(e => e.data?.kind === 'chunk');
+                const errorEv = task.events.find(e => e.data?.kind === 'error');
+                expect(errorEv).toBeUndefined();
+                expect(head?.data?.data?.status).toBe(400);
+                const parsedBody = JSON.parse(Buffer.from(chunk.data.data).toString('utf8'));
+                expect(parsedBody?.error?.non_retryable).toBe(true);
+            }
+        } finally {
+            fs.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+    });
+
+    test('SD broad-catch image providers preserve retriable non-400 error semantics on ctx.fetch network failures', async () => {
+        const { dispatchSdChatImage } = await import('../../src/luker-dispatch/providers/sd/chat-image.js');
+        const { dispatchSdOpenaiImage } = await import('../../src/luker-dispatch/providers/sd/openai-image.js');
+        const { dispatchSdOpenrouterImage } = await import('../../src/luker-dispatch/providers/sd/openrouter-image.js');
+        const { dispatchSdGoogleImage } = await import('../../src/luker-dispatch/providers/sd/google-image.js');
+        const { dispatchSdNovelImage } = await import('../../src/luker-dispatch/providers/sd/novel-image.js');
+
+        const providers = [
+            { name: 'chat-image', fn: dispatchSdChatImage, body: { api_url: 'https://example.com/v1', model: 'gpt-image-1', prompt: 'cat' } },
+            { name: 'openai-image', fn: dispatchSdOpenaiImage, body: { model: 'gpt-image-1', prompt: 'cat' } },
+            { name: 'openrouter-image', fn: dispatchSdOpenrouterImage, body: { model: 'google/gemini', prompt: 'cat' } },
+            { name: 'google-image', fn: dispatchSdGoogleImage, body: { api: 'makersuite', model: 'gemini-2.5-flash-image', prompt: 'cat' } },
+            { name: 'novel-image', fn: dispatchSdNovelImage, body: { model: 'nai-diffusion-3', prompt: 'cat', width: 512, height: 512 } },
+        ];
+
+        for (const p of providers) {
+            const emitted = [];
+            const failCalls = [];
+            const netErr = new Error('ECONNRESET');
+            await p.fn({
+                body: p.body,
+                user: { handle: 'alice', directories: {}, profile: { handle: 'alice' } },
+                signal: new AbortController().signal,
+                secrets: { read: () => 'fake-secret' },
+                fetch: async () => { throw netErr; },
+                inspection: {
+                    startImage: () => {},
+                    attach: () => {},
+                    completeImage: () => {},
+                    failImage: (err, status) => failCalls.push({ err, status }),
+                    abort: () => {},
+                },
+                emit: {
+                    head: (h) => emitted.push({ kind: 'head', data: h }),
+                    chunk: (b) => emitted.push({ kind: 'chunk', data: b }),
+                    end: () => emitted.push({ kind: 'end' }),
+                    error: (e) => emitted.push({ kind: 'error', error: e }),
+                },
+            });
+
+            const errEvent = emitted.find(e => e.kind === 'error');
+            expect(errEvent).toBeDefined();
+            expect(errEvent.error.status).toBeUndefined();
+            expect(failCalls).toHaveLength(1);
+            expect(failCalls[0].status).toBe(500);
+        }
+    });
 });

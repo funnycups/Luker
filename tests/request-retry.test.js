@@ -526,4 +526,29 @@ describe('withRetry', () => {
         expect(result.status).toBe(200);
         expect(fetcher).toHaveBeenCalledTimes(2);
     });
+
+    test('never retries thrown errors marked nonRetryable=true or 400 responses marked non_retryable=true even when 400 is whitelisted', async () => {
+        const notFoundErr = Object.assign(new Error('task not found'), { code: 'not_found', nonRetryable: true });
+        const errFetcher = jest.fn().mockRejectedValue(notFoundErr);
+        await expect(withRetry(errFetcher, { maxRetries: 3 })).rejects.toBe(notFoundErr);
+        expect(errFetcher).toHaveBeenCalledTimes(1);
+
+        const respNested = new Response(JSON.stringify({ error: { message: 'missing key', non_retryable: true } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+        });
+        const nestedFetcher = jest.fn().mockResolvedValue(respNested);
+        const r1 = await withRetry(nestedFetcher, { maxRetries: 3, retryWhitelist: [400] });
+        expect(r1).toBe(respNested);
+        expect(nestedFetcher).toHaveBeenCalledTimes(1);
+
+        const respFlat = new Response(JSON.stringify({ error: true, message: 'Claude API key is missing.', non_retryable: true }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+        });
+        const flatFetcher = jest.fn().mockResolvedValue(respFlat);
+        const r2 = await withRetry(flatFetcher, { maxRetries: 3, retryWhitelist: [400] });
+        expect(r2).toBe(respFlat);
+        expect(flatFetcher).toHaveBeenCalledTimes(1);
+    });
 });

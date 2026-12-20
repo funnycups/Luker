@@ -10,6 +10,7 @@ import { AZURE_OPENAI_KEYS } from '../../../constants.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { stripNonChatReplayFields } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import {
     emitCapabilityConflict,
@@ -38,7 +39,7 @@ export async function dispatchAzureOpenAI(ctx) {
 
     const { azure_base_url, azure_deployment_name, azure_api_version } = body;
     if (!azure_base_url || !azure_deployment_name || !azure_api_version || !apiKey) {
-        const err = new Error('Azure OpenAI configuration is incomplete. Please provide Base URL, Deployment Name, API Version, and API Key in the connection settings.');
+        const err = createDispatchHttpError('Azure OpenAI configuration is incomplete. Please provide Base URL, Deployment Name, API Version, and API Key in the connection settings.', 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;

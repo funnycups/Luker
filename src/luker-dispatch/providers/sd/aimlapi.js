@@ -30,6 +30,7 @@ import { dispatchLog as console } from '../../logging.js';
 //     absent in the legacy handler and is added here for consistency
 //     with the other 11 orphan dispatches.
 
+import { attachDispatchHttpStatus } from '../../context.js';
 import { AIMLAPI_HEADERS } from '../../../constants.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
@@ -53,8 +54,9 @@ export async function dispatchSdAimlapi(ctx) {
     try {
         rejectUnsupportedReferences('AI/ML API', body.references);
     } catch (err) {
-        ctx.inspection.failImage(err, 400);
-        ctx.emit.error(err);
+        const tagged = attachDispatchHttpStatus(err, 400);
+        ctx.inspection.failImage(tagged, tagged.status);
+        ctx.emit.error(tagged);
         return;
     }
 
@@ -63,8 +65,9 @@ export async function dispatchSdAimlapi(ctx) {
         key = resolveSdSecret(ctx, [SECRET_KEYS.AIMLAPI]);
     } catch (err) {
         console.warn('AI/ML API key not found.');
-        ctx.inspection.failImage(err, 400);
-        ctx.emit.error(err);
+        const tagged = attachDispatchHttpStatus(err, 400);
+        ctx.inspection.failImage(tagged, tagged.status);
+        ctx.emit.error(tagged);
         return;
     }
 

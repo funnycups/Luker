@@ -85,6 +85,47 @@ function pickWhitelistedHeaders(headers) {
     return out;
 }
 
+/**
+ * Construct an Error tagged with an explicit HTTP status (default 400) so
+ * preflight validation errors translate to non-retryable 4xx responses in
+ * `runner.js` instead of collapsing into HTTP 502.
+ *
+ * @param {string} message
+ * @param {number} [status=400]
+ * @param {string} [code='']
+ * @returns {Error & { status: number, code?: string }}
+ */
+export function createDispatchHttpError(message, status = 400, code = '') {
+    const err = new Error(message);
+    err.status = status;
+    if (code) {
+        err.code = code;
+    }
+    return err;
+}
+
+/**
+ * Ensure an existing error value carries an HTTP status code when none is set.
+ * Preserves any explicit integer `err.status` already attached by lower layers.
+ *
+ * @param {unknown} err
+ * @param {number} [status=400]
+ * @param {string} [code='']
+ * @returns {Error & { status: number, code?: string }}
+ */
+export function attachDispatchHttpStatus(err, status = 400, code = '') {
+    if (err && typeof err === 'object') {
+        if (!Number.isInteger(err.status)) {
+            err.status = status;
+        }
+        if (code && !err.code) {
+            err.code = code;
+        }
+        return err;
+    }
+    return createDispatchHttpError(String(err || 'Dispatch error'), status, code);
+}
+
 export function createDispatchContext({ request, abortController, onEmit, onStreamMode, streamingToolReply = null }) {
     let terminal = false;
 
@@ -199,7 +240,7 @@ export function createDispatchContext({ request, abortController, onEmit, onStre
             // users see a useless generic error and lose the actionable
             // validation detail. Cause is appended after `: ` so the same
             // channel keeps working — no new frame shape required.
-            error(err) {
+            error(err, options = null) {
                 const message = String(err?.message || err);
                 const cause = err?.cause;
                 let full = message;
@@ -211,12 +252,18 @@ export function createDispatchContext({ request, abortController, onEmit, onStre
                         })());
                     if (causeStr) full = `${message}: ${causeStr}`;
                 }
+                const resolvedStatus = Number.isInteger(options?.status)
+                    ? options.status
+                    : (Number.isInteger(err?.status) ? err.status : undefined);
+                const resolvedCode = typeof options?.code === 'string' && options.code
+                    ? options.code
+                    : (typeof err?.code === 'string' && err.code ? err.code : undefined);
                 safeEmit({
                     kind: 'error',
                     data: {
                         message: redactText(full),
-                        ...(Number.isInteger(err?.status) ? { status: err.status } : {}),
-                        ...(typeof err?.code === 'string' && err.code ? { code: err.code } : {}),
+                        ...(resolvedStatus !== undefined ? { status: resolvedStatus } : {}),
+                        ...(resolvedCode ? { code: resolvedCode } : {}),
                     },
                 });
             },

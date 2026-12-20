@@ -39,6 +39,7 @@ import {
     normalizeStreamingToolReplyConfig,
     resolveSchemaPropertyAtPath,
 } from '../../../../public/scripts/lib/streaming-tool-reply.js';
+import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 
 const API_CLAUDE = 'https://api.anthropic.com/v1';
@@ -67,13 +68,14 @@ export async function dispatchClaude(ctx) {
         parsedApiUrl = new URL(endpoint.url);
     } catch (parseErr) {
         if (isInvalidUrlError(parseErr)) {
-            const err = new Error(`Claude upstream URL invalid: ${parseErr?.message || parseErr}`);
+            const err = createDispatchHttpError(`Claude upstream URL invalid: ${parseErr?.message || parseErr}`, 400);
             ctx.inspection.fail(err, 400);
             ctx.emit.error(err);
             return;
         }
-        ctx.inspection.fail(parseErr, Number.isInteger(parseErr?.status) ? parseErr.status : 400);
-        ctx.emit.error(parseErr);
+        const taggedErr = attachDispatchHttpStatus(parseErr, 400);
+        ctx.inspection.fail(taggedErr, taggedErr.status);
+        ctx.emit.error(taggedErr);
         return;
     }
 
@@ -90,7 +92,7 @@ export async function dispatchClaude(ctx) {
         //     constructs `new Response(stream, { status: 400 })`.
         //   • openai.js sees `!response.ok`, reads `.text()`, throws with
         //     the envelope substring (matches pre-refactor error surface).
-        const errBody = JSON.stringify({ error: true, message: 'Claude API key is missing.' });
+        const errBody = JSON.stringify({ error: true, message: 'Claude API key is missing.', non_retryable: true });
         ctx.emit.head({ status: 400, headers: { 'content-type': 'application/json' } });
         ctx.emit.chunk(new TextEncoder().encode(errBody));
         ctx.emit.end();

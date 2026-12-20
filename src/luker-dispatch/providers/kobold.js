@@ -25,6 +25,7 @@ import { dispatchLog as console } from '../logging.js';
 //     is evaluated on the Response (not on rejected errors); a rejected
 //     fetch terminates the dispatch immediately.
 
+import { createDispatchHttpError } from '../context.js';
 import { getOverrideHeaders } from '../../additional-headers.js';
 import { pipeResponseBodyToEmit } from '../response-stream.js';
 
@@ -129,7 +130,7 @@ export async function dispatchKobold(ctx) {
     ctx.inspection.start();
 
     if (!body.api_server) {
-        const err = new Error('kobold dispatch: api_server missing');
+        const err = createDispatchHttpError('kobold dispatch: api_server missing', 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;

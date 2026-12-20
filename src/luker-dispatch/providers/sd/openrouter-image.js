@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { createDispatchHttpError } from '../../context.js';
 import { OPENROUTER_HEADERS } from '../../../constants.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
@@ -22,7 +23,7 @@ export async function dispatchSdOpenrouterImage(ctx) {
         const model = String(body.model || '').trim();
         const prompt = String(body.prompt || '').trim();
         if (!model || !prompt) {
-            throw new Error('OpenRouter image generation requires both model and prompt.');
+            throw createDispatchHttpError('OpenRouter image generation requires both model and prompt.', 400);
         }
 
         const loadedRefs = await loadReferenceInputs(ctx.user?.directories, body.references);
@@ -84,7 +85,8 @@ export async function dispatchSdOpenrouterImage(ctx) {
         ctx.emit.chunk(new TextEncoder().encode(JSON.stringify(extracted)));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 400);
+        const status = Number.isInteger(error?.status) ? error.status : 500;
+        ctx.inspection.failImage(error, status);
         ctx.emit.error(error);
     }
 }

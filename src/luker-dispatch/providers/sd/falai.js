@@ -26,6 +26,7 @@ import { dispatchLog as console } from '../../logging.js';
 //   • signal:ctx.signal threaded through all fetch calls — the legacy
 //     handler ignored aborts.
 
+import { createDispatchHttpError } from '../../context.js';
 import { delay } from '../../../util.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
@@ -44,7 +45,7 @@ export async function dispatchSdFalai(ctx) {
     const key = ctx.secrets.read(SECRET_KEYS.FALAI);
     if (!key) {
         console.warn('FAL.AI key not found.');
-        const err = new Error('FAL.AI key not found');
+        const err = createDispatchHttpError('FAL.AI key not found', 400);
         ctx.inspection.failImage(err, 400);
         ctx.emit.error(err);
         return;

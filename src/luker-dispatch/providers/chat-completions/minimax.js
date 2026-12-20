@@ -10,6 +10,7 @@ import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { MINIMAX_ENDPOINT } from '../../../constants.js';
 import { getPromptNames, postProcessPrompt, PROMPT_PROCESSING_TYPE, stripNonChatReplayFields } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
@@ -37,7 +38,7 @@ export async function dispatchMinimax(ctx) {
 
     if (!apiKey) {
         console.warn('MiniMax key is missing.');
-        const err = new Error('MiniMax key is missing');
+        const err = createDispatchHttpError('MiniMax key is missing', 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;

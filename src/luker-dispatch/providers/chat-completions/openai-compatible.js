@@ -29,6 +29,7 @@ import {
     getConfigValue,
     uuidv4,
 } from '../../../util.js';
+import { createDispatchHttpError } from '../../context.js';
 import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
 import { createFetchAbortError } from '../../../util/node-fetch.js';
 import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
@@ -322,7 +323,7 @@ async function resolveOpenRouter(ctx) {
     // reached, fall back to sending the request without markers instead of
     // failing the whole generation; the provider ignores stray cache markers.
     if (isGemini && enableGeminiHistoryCache && modelCacheSupport === false) {
-        throw new Error('OpenRouter Gemini history cache: this model does not support explicit caching.');
+        throw createDispatchHttpError('OpenRouter Gemini history cache: this model does not support explicit caching.', 400);
     }
     if (isGemini && enableGeminiHistoryCache && modelCacheSupport === null) {
         console.warn('OpenRouter Gemini history cache: model cache support could not be verified, skipping markers for this request.');
@@ -605,7 +606,7 @@ async function resolveMoonshot(ctx) {
 
 /** COMETAPI (temporarily disabled upstream) */
 async function resolveCometapi() {
-    throw new Error('This provider is temporarily disabled.');
+    throw createDispatchHttpError('This provider is temporarily disabled.', 400);
 }
 
 /** ZAI */
@@ -666,7 +667,7 @@ async function resolveWorkersai(ctx) {
     const apiKey = ctx.secrets.read(SECRET_KEYS.WORKERS_AI);
     const accountId = String(body.workers_ai_account_id || '').trim();
     if (!accountId) {
-        throw new Error('Cloudflare Workers AI Account ID is missing.');
+        throw createDispatchHttpError('Cloudflare Workers AI Account ID is missing.', 400);
     }
     const apiUrl = `${API_WORKERS_AI}/${encodeURIComponent(accountId)}/ai/v1`;
     const headers = {};
@@ -721,7 +722,7 @@ export async function dispatchOpenAICompatible(ctx) {
     const resolver = RESOLVERS[source];
     if (!resolver) {
         console.warn('This chat completion source is not supported yet.');
-        const err = new Error(`OpenAI-compatible dispatch: unsupported source: ${source}`);
+        const err = createDispatchHttpError(`OpenAI-compatible dispatch: unsupported source: ${source}`, 400);
         ctx.inspection.fail(err, 400);
         ctx.emit.error(err);
         return;
@@ -755,7 +756,7 @@ export async function dispatchOpenAICompatible(ctx) {
         // Missing API key check (CUSTOM is exempt because it may be a local server).
         if (endpointMode === 'official' && !apiKey && source !== CHAT_COMPLETION_SOURCES.CUSTOM) {
             console.warn('OpenAI API key is missing.');
-            const err = new Error('OpenAI API key is missing.');
+            const err = createDispatchHttpError('OpenAI API key is missing.', 400);
             ctx.inspection.fail(err, 400);
             ctx.emit.error(err);
             return;

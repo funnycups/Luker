@@ -19,6 +19,7 @@ import { dispatchLog as console } from '../../logging.js';
 //   • signal:ctx.signal threaded through the upstream POST — the legacy
 //     handler ignored aborts.
 
+import { attachDispatchHttpStatus } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import {
@@ -40,8 +41,9 @@ export async function dispatchSdElectronHub(ctx) {
     try {
         rejectUnsupportedReferences('Electron Hub', body.references);
     } catch (err) {
-        ctx.inspection.failImage(err, 400);
-        ctx.emit.error(err);
+        const tagged = attachDispatchHttpStatus(err, 400);
+        ctx.inspection.failImage(tagged, tagged.status);
+        ctx.emit.error(tagged);
         return;
     }
 
@@ -50,8 +52,9 @@ export async function dispatchSdElectronHub(ctx) {
         key = resolveSdSecret(ctx, [SECRET_KEYS.ELECTRONHUB]);
     } catch (err) {
         console.warn('Electron Hub key not found.');
-        ctx.inspection.failImage(err, 400);
-        ctx.emit.error(err);
+        const tagged = attachDispatchHttpStatus(err, 400);
+        ctx.inspection.failImage(tagged, tagged.status);
+        ctx.emit.error(tagged);
         return;
     }
 

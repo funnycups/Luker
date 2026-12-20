@@ -162,14 +162,16 @@ export async function withRetry(fetcher, options = {}) {
         if (!thrownError) {
             if (result instanceof Response && !result.ok && isRetriableStatus(result.status, whitelist)) {
                 if (signal?.aborted) throw makeAbortError();
-                if (result.status === 400) {
+                if (result.status >= 400 && result.status < 500) {
                     try {
                         const peeked = await result.clone().json();
-                        if (peeked?.error?.non_retryable === true || peeked?.error?.type === 'capability_conflict') {
+                        if (peeked?.non_retryable === true
+                            || peeked?.error?.non_retryable === true
+                            || peeked?.error?.type === 'capability_conflict') {
                             return result;
                         }
                     } catch {
-                        // Non-JSON or unreadable 400 body; fall through to normal status handling.
+                        // Non-JSON or unreadable 4xx body; fall through to normal status handling.
                     }
                 }
                 if (attempt >= maxRetries) {
