@@ -6,11 +6,177 @@
  * not shown yet. Also holds the helpers that page uses to preview, resolve
  * and dismiss those items.
  */
-import { characters, confirmChatSwitchGuard, getCharacters, getRequestHeaders, openCharacterChat, selectCharacterById } from '../script.js';
+import * as scriptModule from '../script.js';
+import { invalidateAllCharacterResources } from './character/resource-read.js';
 import { eventSource, event_types } from './events.js';
 import { getGroups, groups, openGroupById, openGroupChat, selected_group } from './group-chats.js';
 import { t } from './i18n.js';
+import { invalidateResourceReadsByPrefix } from './resource-read.js';
+import { isGenerationInFlight } from './state/generation-runtime-store.js';
 import { initializeSyncActivity } from './sync-activity.js';
+
+/**
+ * Category of a synced path, by the user-directory layout of
+ * `USER_DIRECTORY_TEMPLATE` in `src/constants.js` and the paths of
+ * `src/sync/categories.js`. Longer prefixes come first.
+ */
+const PATH_CATEGORIES = [
+    ['user/files/', 'user-files'],
+    ['user/workflows/', 'comfy-workflows'],
+    ['user/images/', 'user-images'],
+    ['characters/', 'characters'],
+    ['chats/', 'chats'],
+    ['groups/', 'chats'],
+    ['group chats/', 'chats'],
+    ['worlds/', 'worlds'],
+    ['card-apps/', 'card-apps'],
+    ['skills/', 'skills'],
+    ['OpenAI Settings/', 'openai-presets'],
+    ['NovelAI Settings/', 'novelai-presets'],
+    ['KoboldAI Settings/', 'koboldai-presets'],
+    ['TextGen Settings/', 'textgen-presets'],
+    ['instruct/', 'instruct'],
+    ['context/', 'context'],
+    ['sysprompt/', 'sysprompt'],
+    ['reasoning/', 'reasoning'],
+    ['themes/', 'themes'],
+    ['movingUI/', 'movingUI'],
+    ['QuickReplies/', 'quickreplies'],
+    ['assets/', 'assets'],
+    ['backgrounds/', 'backgrounds'],
+    ['User Avatars/', 'avatars'],
+    ['vectors/', 'vectors'],
+    ['extensions/', 'extensions'],
+    ['states/', 'global-states'],
+    ['image-metadata.json', 'image-metadata'],
+    ['stats.json', 'stats'],
+    ['settings.json', 'settings'],
+    ['secrets.json', 'secrets'],
+];
+
+const SETTINGS_REHYDRATE_CATEGORIES = new Set([
+    'settings',
+    'openai-presets',
+    'novelai-presets',
+    'koboldai-presets',
+    'textgen-presets',
+    'instruct',
+    'context',
+    'sysprompt',
+    'reasoning',
+    'themes',
+    'movingUI',
+    'quickreplies',
+    'backgrounds',
+    'global-states',
+    'extensions',
+]);
+const CHARACTER_REHYDRATE_CATEGORIES = new Set(['characters', 'avatars', 'card-apps', 'worlds']);
+const GROUPS_REHYDRATE_CATEGORIES = new Set(['groups', 'chats']);
+const CHAT_REHYDRATE_CATEGORIES = new Set(['chats']);
+const ALL_REHYDRATE_CATEGORIES = ['settings', 'characters', 'groups', 'chats'];
+
+/** Merge cases in `src/sync/pipeline/cycle.js` that reconcile changes into live files. */
+export const LIVE_APPLY_MERGE_CASES = new Set([
+    'pairing-pull',
+    'fast-forward',
+    'merged',
+    'merged-unrelated',
+]);
+
+/** @param {string} path Synced path */
+export function categoryOfPath(path) {
+    const normalized = String(path || '');
+    return PATH_CATEGORIES.find(([prefix]) => (prefix.endsWith('/') ? normalized.startsWith(prefix) : normalized === prefix))?.[1] ?? null;
+}
+
+/**
+ * Returns whether a sync or pairing response indicates the server reconciled
+ * changes into local workspace files.
+ *
+ * @param {any} body
+ * @returns {boolean}
+ */
+export function syncResponseAppliedLocalChanges(body) {
+    if (!body || body.ok !== true) return false;
+    if (LIVE_APPLY_MERGE_CASES.has(body.lastSync?.mergeCase)) return true;
+    if (Number(body.conflicts) > 0) return true;
+    return false;
+}
+
+/**
+ * Invalidates frontend ETag resource reads immediately after a sync operation
+ * writes to the local workspace, then safely rehydrates affected settings,
+ * character catalog, and current chat state when no generation is in flight so
+ * stale client snapshots cannot overwrite freshly synced files.
+ *
+ * @param {{ categories?: string[] | null, paths?: string[] | null }} [options]
+ * @returns {Promise<void>}
+ */
+export async function invalidateAndRehydrateAfterSyncWrite({ categories = null, paths = null } = {}) {
+    invalidateResourceReadsByPrefix('/api/');
+    invalidateAllCharacterResources();
+
+    if (isGenerationInFlight()) {
+        return;
+    }
+
+    let effectiveCategories = null;
+    if (Array.isArray(paths) && paths.length > 0) {
+        const mapped = new Set();
+        let hasUnknownPath = false;
+        for (const p of paths) {
+            const cat = categoryOfPath(p);
+            if (cat) mapped.add(cat);
+            else hasUnknownPath = true;
+        }
+        if (!hasUnknownPath && mapped.size > 0) {
+            effectiveCategories = mapped;
+        }
+    } else if (Array.isArray(categories) && categories.length > 0 && !categories.includes('all')) {
+        effectiveCategories = new Set(categories);
+    }
+
+    const needsSettings = !effectiveCategories || [...effectiveCategories].some(cat => SETTINGS_REHYDRATE_CATEGORIES.has(cat));
+    const needsCharacters = !effectiveCategories || [...effectiveCategories].some(cat => CHARACTER_REHYDRATE_CATEGORIES.has(cat));
+    const needsGroups = !effectiveCategories || [...effectiveCategories].some(cat => GROUPS_REHYDRATE_CATEGORIES.has(cat));
+    const needsChats = !effectiveCategories || [...effectiveCategories].some(cat => CHAT_REHYDRATE_CATEGORIES.has(cat));
+
+    if (needsSettings && typeof scriptModule.getSettings === 'function') {
+        try {
+            await scriptModule.getSettings();
+        } catch (error) {
+            console.error('[sync] failed to rehydrate settings after sync write', error);
+        }
+    }
+
+    if (needsCharacters && typeof scriptModule.getCharacters === 'function') {
+        try {
+            await scriptModule.getCharacters();
+        } catch (error) {
+            console.error('[sync] failed to rehydrate characters after sync write', error);
+        }
+    }
+
+    if (needsGroups && typeof getGroups === 'function') {
+        try {
+            await getGroups();
+        } catch (error) {
+            console.error('[sync] failed to rehydrate groups after sync write', error);
+        }
+    }
+
+    if (needsChats) {
+        const hasActiveChat = Boolean(selected_group) || scriptModule.this_chid !== undefined;
+        if (hasActiveChat && typeof scriptModule.reloadCurrentChat === 'function') {
+            try {
+                await scriptModule.reloadCurrentChat();
+            } catch (error) {
+                console.error('[sync] failed to reload current chat after sync write', error);
+            }
+        }
+    }
+}
 
 const ENDPOINTS = {
     status: '/api/sync/v1/status',
@@ -40,6 +206,50 @@ const shownKeys = new Set();
 let statusReadFailed = false;
 let checks = 0;
 let statusVersion = 0;
+/** @type {number | null} */
+let lastSeenLiveReconcileSeq = null;
+
+/**
+ * Advances the local live-reconcile watermark when this tab has already
+ * handled cache invalidation and rehydration for an explicit sync write.
+ *
+ * @param {number | null | undefined} seq
+ */
+export function acknowledgeLiveReconcileSeq(seq) {
+    if (typeof seq !== 'number' || !Number.isFinite(seq) || seq < 0) return;
+    if (lastSeenLiveReconcileSeq === null || seq > lastSeenLiveReconcileSeq) {
+        lastSeenLiveReconcileSeq = seq;
+    }
+}
+
+/** Resets the local live-reconcile baseline (intended for unit tests). */
+export function resetLiveReconcileSeqTracking() {
+    lastSeenLiveReconcileSeq = null;
+}
+
+async function reconcileLiveSeqFromStatus(status) {
+    const seq = status?.liveReconcileSeq;
+    if (typeof seq !== 'number' || !Number.isFinite(seq) || seq < 0) return;
+    if (lastSeenLiveReconcileSeq === null) {
+        lastSeenLiveReconcileSeq = seq;
+        return;
+    }
+    if (seq < lastSeenLiveReconcileSeq) {
+        lastSeenLiveReconcileSeq = seq;
+        return;
+    }
+    if (seq === lastSeenLiveReconcileSeq) return;
+
+    const delta = seq - lastSeenLiveReconcileSeq;
+    lastSeenLiveReconcileSeq = seq;
+    const reported = Array.isArray(status.lastReconcileCategories)
+        ? status.lastReconcileCategories.filter(cat => typeof cat === 'string' && cat.length > 0)
+        : [];
+    const categories = (delta > 1 || reported.length === 0 || reported.includes('all'))
+        ? ALL_REHYDRATE_CATEGORIES
+        : reported;
+    await invalidateAndRehydrateAfterSyncWrite({ categories });
+}
 
 /** Key of a pending conflict; a conflict recorded again gets a new key. */
 export const conflictKey = entry => `c:${entry.path}:${entry.createdAt}`;
@@ -66,7 +276,7 @@ export function createPreviewCache() {
         blob(backendId, oid) {
             const key = `${backendId}:${oid}`;
             if (!blobs.has(key)) {
-                blobs.set(key, fetch(ENDPOINTS.blob(backendId, oid), { headers: getRequestHeaders() }).then(response => {
+                blobs.set(key, fetch(ENDPOINTS.blob(backendId, oid), { headers: scriptModule.getRequestHeaders() }).then(response => {
                     if (!response.ok) throw new Error(`HTTP ${response.status}`);
                     return response.blob();
                 }));
@@ -121,11 +331,11 @@ export function recordUnknown(entry, status) {
 }
 
 async function findCharacterIndex(avatar) {
-    const index = characters.findIndex(c => c.avatar === avatar);
+    const index = scriptModule.characters.findIndex(c => c.avatar === avatar);
     if (index >= 0) return index;
     // A character a sync brought in is not in the list loaded at page start.
-    await getCharacters();
-    return characters.findIndex(c => c.avatar === avatar);
+    await scriptModule.getCharacters();
+    return scriptModule.characters.findIndex(c => c.avatar === avatar);
 }
 
 /**
@@ -146,7 +356,7 @@ export async function openSyncNoticeTarget(notice) {
         await getGroups();
         const group = groups.find(g => g.id === target.groupId);
         if (!group || !group.chats.includes(target.name)) throw missing();
-        if (!await confirmChatSwitchGuard()) {
+        if (!await scriptModule.confirmChatSwitchGuard()) {
             return false;
         }
         // `openGroupChat` switches chats within the selected group only.
@@ -157,13 +367,13 @@ export async function openSyncNoticeTarget(notice) {
     }
     const index = await findCharacterIndex(target.avatar);
     if (index < 0) throw missing();
-    if (!await confirmChatSwitchGuard()) {
+    if (!await scriptModule.confirmChatSwitchGuard()) {
         return false;
     }
-    if (!await selectCharacterById(index, { skipSwitchGuard: true })) {
+    if (!await scriptModule.selectCharacterById(index, { skipSwitchGuard: true })) {
         return false;
     }
-    return await openCharacterChat(target.name, { skipSwitchGuard: true });
+    return await scriptModule.openCharacterChat(target.name, { skipSwitchGuard: true });
 }
 
 /** @returns {Promise<boolean>} true when the chat was opened */
@@ -181,7 +391,7 @@ export async function dismissSyncNotice(notice) {
     try {
         const response = await fetch(ENDPOINTS.dismiss, {
             method: 'POST',
-            headers: { ...getRequestHeaders(), 'Content-Type': 'application/json' },
+            headers: { ...scriptModule.getRequestHeaders(), 'Content-Type': 'application/json' },
             body: JSON.stringify({ paths: [notice.path] }),
         });
         const body = await response.json();
@@ -209,12 +419,17 @@ export async function dismissSyncNotice(notice) {
 export async function submitConflictChoices(choices) {
     const response = await fetch(ENDPOINTS.resolve, {
         method: 'POST',
-        headers: { ...getRequestHeaders(), 'Content-Type': 'application/json' },
+        headers: { ...scriptModule.getRequestHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify(choices),
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error(body.error || `HTTP ${response.status}`), { code: body.code });
     const results = Array.isArray(body.results) ? body.results : [];
+    const appliedPaths = results.filter(result => result.applied).map(result => result.path);
+    if (appliedPaths.length > 0) {
+        acknowledgeLiveReconcileSeq(body.liveReconcileSeq);
+        await invalidateAndRehydrateAfterSyncWrite({ paths: appliedPaths });
+    }
     const resultErrors = Object.assign({}, body.errors, ...results.map(result => result.errors));
     return {
         results,
@@ -238,7 +453,7 @@ function statusFailure() {
 }
 
 async function fetchStatus() {
-    const response = await fetch(ENDPOINTS.status, { headers: getRequestHeaders() });
+    const response = await fetch(ENDPOINTS.status, { headers: scriptModule.getRequestHeaders() });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const status = await response.json();
     if (!Array.isArray(status?.conflicts) || !Array.isArray(status?.notices) || ![status.backends, status.errors].every(value => value !== null && typeof value === 'object' && !Array.isArray(value))) throw new Error('Invalid sync status response');
@@ -276,6 +491,7 @@ export async function readStatus() {
         const status = await requestStatus(version);
         if (!status || version !== statusVersion) return null;
         statusReadFailed = false;
+        await reconcileLiveSeqFromStatus(status);
         document.dispatchEvent(new CustomEvent('sync-status-updated', { detail: status }));
         return status;
     } catch (error) {
@@ -295,6 +511,7 @@ async function check({ showSeen = false } = {}) {
         const status = await requestStatus(version);
         if (!status || version !== statusVersion) return;
         statusReadFailed = false;
+        await reconcileLiveSeqFromStatus(status);
         document.dispatchEvent(new CustomEvent('sync-status-updated', { detail: status }));
         for (const backendId of Object.keys(status.errors ?? {})) {
             toastr.error(t`Could not read pending sync records for ${backendId}.`, t`Sync`);

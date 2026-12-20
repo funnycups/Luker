@@ -358,7 +358,10 @@ export async function undoLastBackendSync(backendId, kind) {
         const diagnostic = body.reconcile ? ` ${JSON.stringify(body.reconcile)}` : '';
         throw Object.assign(new Error((reason || `HTTP ${res.status}`) + diagnostic), { code });
     }
-    return { keptEdited: Array.isArray(body.keptEdited) ? body.keptEdited : [] };
+    return {
+        keptEdited: Array.isArray(body.keptEdited) ? body.keptEdited : [],
+        liveReconcileSeq: typeof body.liveReconcileSeq === 'number' ? body.liveReconcileSeq : undefined,
+    };
 }
 
 /**

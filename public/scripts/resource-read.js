@@ -13,6 +13,7 @@ const generations = new Map();
 const FIELD_READ_CONCURRENCY = BULK_RESOURCE_READ_CONCURRENCY;
 let bootstrapPromise = null;
 let cachedResourceAccount = null;
+let resetEpoch = 0;
 
 function resourceError(code, resource, detail, extra = {}) {
     const error = new Error(detail || code);
@@ -119,10 +120,11 @@ function subscribe(entry, signal) {
  */
 export async function readResourceText(url, { signal } = {}) {
     const key = String(url);
+    const epoch = resetEpoch;
     const entry = entryFor(key);
     const generation = generations.get(key) || 0;
     const result = await subscribe(entry, signal);
-    if ((generations.get(key) || 0) !== generation) {
+    if (resetEpoch !== epoch || (generations.get(key) || 0) !== generation) {
         throw abortError();
     }
     return { ...result };
@@ -347,11 +349,31 @@ export function invalidateResourceReadsByPrefix(prefix = '') {
     }
 }
 
+export function invalidateResourceReadsWhere(predicate) {
+    if (typeof predicate !== 'function') {
+        return;
+    }
+    const urls = new Set([
+        ...inFlight.keys(),
+        ...generations.keys(),
+    ]);
+    for (const url of urls) {
+        if (predicate(url)) {
+            invalidateResourceReads([url]);
+        }
+    }
+}
+
 export function getCachedResourceAccount() {
     return cachedResourceAccount;
 }
 
+export function getResourceResetEpoch() {
+    return resetEpoch;
+}
+
 export function resetResourceReads() {
+    resetEpoch += 1;
     for (const entry of inFlight.values()) {
         entry.controller.abort();
     }

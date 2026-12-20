@@ -17,6 +17,34 @@ import { event_types, eventSource } from '../events.js';
 import { settleChatChanged } from '../floor-state.js';
 import { t } from '../i18n.js';
 import { showUndoToast } from '../undo-toast.js';
+import {
+    characters,
+    create_save,
+    default_avatar,
+    depth_prompt_depth_default,
+    depth_prompt_role_default,
+    per_page_default,
+    setFavChChecked,
+    setIsCharacterDeletionInProgress,
+    talkativeness_default,
+    this_chid,
+} from '../state/character-catalog-store.js';
+import {
+    chat,
+    chat_metadata,
+    name1,
+    name2,
+    neutralCharacterName,
+    setChatMetadata,
+    setThisEditMesId,
+    systemUserName,
+} from '../state/chat-session-store.js';
+import { isGenerationInFlight } from '../state/generation-runtime-store.js';
+import {
+    menu_type,
+    selected_button,
+    setSelectedButton,
+} from '../state/ui-shell-store.js';
 
 /**
  * Converts a character object to its display entity representation.
@@ -53,16 +81,6 @@ export function createCharacterCatalogController(host) {
     let importFlashTimeout;
     let saveCharactersPage = 0;
 
-    const getJQuery = () => host.$ ?? globalThis.$;
-    const getDocument = () => host.document ?? globalThis.document;
-    const getLocation = () => host.location ?? globalThis.location;
-    const getToastr = () => host.toastr ?? globalThis.toastr;
-    const getFormData = () => host.FormData ?? globalThis.FormData;
-    const getFile = () => host.File ?? globalThis.File;
-    const doFetch = (...args) => (host.fetch ? host.fetch(...args) : globalThis.fetch(...args));
-    const doSetTimeout = (fn, ms) => (host.setTimeout ? host.setTimeout(fn, ms) : globalThis.setTimeout(fn, ms));
-    const doClearTimeout = (id) => (host.clearTimeout ? host.clearTimeout(id) : globalThis.clearTimeout(id));
-
     /**
      * Switches the currently selected character to the one with the given ID.
      * @param {number|string} id Character array index
@@ -72,21 +90,18 @@ export function createCharacterCatalogController(host) {
      * @returns {Promise<boolean>}
      */
     async function selectCharacterById(id, { switchMenu = true, skipSwitchGuard = false } = {}) {
-        const $ = getJQuery();
-        const toastr = getToastr();
-
-        if (host.getCharacters()[id] === undefined) {
+        if (characters[id] === undefined) {
             return false;
         }
 
         if (host.shouldBlockChatSwitchWhileSaving()) {
-            toastr.info(t`Please wait until the chat is saved before switching characters.`, t`Your chat is still saving...`);
+            globalThis.toastr.info(t`Please wait until the chat is saved before switching characters.`, t`Your chat is still saving...`);
             return false;
         }
 
-        const thisChid = host.getThisChid();
+        const thisChid = this_chid;
         const selectedGroup = host.getSelectedGroup();
-        const inTempChat = !selectedGroup && thisChid === undefined && host.getName2() === host.getNeutralCharacterName();
+        const inTempChat = !selectedGroup && thisChid === undefined && name2 === neutralCharacterName;
         const isLeavingActiveChat = Boolean(selectedGroup)
             || (thisChid !== undefined && String(thisChid) !== String(id))
             || inTempChat;
@@ -97,11 +112,11 @@ export function createCharacterCatalogController(host) {
             }
         }
 
-        if (host.getSelectedGroup() || String(host.getThisChid()) !== String(id)) {
+        if (host.getSelectedGroup() || String(this_chid) !== String(id)) {
             if (typeof host.flushPendingSettingsSave === 'function') {
                 const flushEpoch = host.getChatTransitionEpoch();
                 await host.flushPendingSettingsSave();
-                if (host.getChatTransitionEpoch() !== flushEpoch || host.getCharacters()[id] === undefined) {
+                if (host.getChatTransitionEpoch() !== flushEpoch || characters[id] === undefined) {
                     return false;
                 }
             }
@@ -117,36 +132,34 @@ export function createCharacterCatalogController(host) {
                 return false;
             }
             host.cancelTtsPlay();
-            host.setThisEditMesId(undefined);
-            host.setSelectedButton('character_edit');
+            setThisEditMesId(undefined);
+            setSelectedButton('character_edit');
             host.setCharacterId(id);
             host.beginChatTransition();
-            host.setChatMetadata({});
+            setChatMetadata({});
             await host.loadChat();
             return true;
         } else {
-            switchMenu && host.setSelectedButton('character_edit');
-            const targetAvatar = String(host.getCharacters()[id]?.avatar || '');
+            const targetAvatar = String(characters[id]?.avatar || '');
             const clickEpoch = host.getChatTransitionEpoch();
-            await unshallowCharacter(host.getThisChid());
-            const currentChid = host.getThisChid();
+            await unshallowCharacter(this_chid);
+            const currentChid = this_chid;
             if (host.getChatTransitionEpoch() !== clickEpoch
                 || String(currentChid) !== String(id)
-                || String(host.getCharacters()[currentChid]?.avatar || '') !== targetAvatar) {
+                || String(characters[currentChid]?.avatar || '') !== targetAvatar) {
                 return false;
             }
+            switchMenu && setSelectedButton('character_edit');
             select_selected_character(currentChid, { switchMenu });
             return true;
         }
     }
 
     function getBackBlock() {
-        const $ = getJQuery();
         return $('#bogus_folder_back_template .bogus_folder_select').clone();
     }
 
     async function getEmptyBlock() {
-        const $ = getJQuery();
         const icons = ['fa-dragon', 'fa-otter', 'fa-kiwi-bird', 'fa-crow', 'fa-frog'];
         const texts = [t`Here be dragons`, t`Otterly empty`, t`Kiwibunga`, t`Pump-a-Rum`, t`Croak it`];
         const roll = new Date().getMinutes() % icons.length;
@@ -159,7 +172,6 @@ export function createCharacterCatalogController(host) {
     }
 
     async function getHiddenBlock(hidden) {
-        const $ = getJQuery();
         const params = {
             text: (hidden > 1 ? t`${hidden} characters hidden.` : t`${hidden} character hidden.`),
         };
@@ -168,11 +180,10 @@ export function createCharacterCatalogController(host) {
     }
 
     function getCharacterBlock(item, id) {
-        const $ = getJQuery();
         const powerUser = host.getPowerUser();
         const itemName = host.getCharacterName(item);
         const isFavorite = host.isCharacterFavorite(item);
-        let thisAvatar = host.getDefaultAvatar();
+        let thisAvatar = default_avatar;
         if (item.avatar != 'none') {
             thisAvatar = host.getThumbnailUrl('avatar', item.avatar);
         }
@@ -219,7 +230,6 @@ export function createCharacterCatalogController(host) {
      * @param {boolean} [fullRefresh=false]
      */
     async function printCharacters(fullRefresh = false) {
-        const $ = getJQuery();
         const accountStorage = host.getAccountStorage();
         const storageKey = 'Characters_PerPage';
         const listId = '#rm_print_characters_block';
@@ -243,7 +253,7 @@ export function createCharacterCatalogController(host) {
 
         const entities = getEntitiesList({ doFilter: true });
 
-        const pageSize = Number(accountStorage.getItem(storageKey)) || host.getPerPageDefault();
+        const pageSize = Number(accountStorage.getItem(storageKey)) || per_page_default;
         const sizeChangerOptions = [10, 25, 50, 100, 250, 500, 1000];
         $('#rm_print_characters_pagination').pagination({
             dataSource: entities,
@@ -284,7 +294,7 @@ export function createCharacterCatalogController(host) {
                     }
                 }
 
-                const hidden = (host.getCharacters().length + host.getGroups().length) - displayCount;
+                const hidden = (characters.length + host.getGroups().length) - displayCount;
                 if (hidden > 0 && host.getEntitiesFilter().hasAnyFilter()) {
                     const hiddenBlock = await getHiddenBlock(hidden);
                     $(listId).append(hiddenBlock);
@@ -310,7 +320,6 @@ export function createCharacterCatalogController(host) {
     }
 
     function verifyCharactersSearchSortRule() {
-        const $ = getJQuery();
         const powerUser = host.getPowerUser();
         const searchTerm = host.getEntitiesFilter().getFilterData(host.FILTER_TYPES.SEARCH);
         const searchOption = $('#character_sort_order option[data-field="search"]');
@@ -342,7 +351,7 @@ export function createCharacterCatalogController(host) {
         const FILTER_STATES = host.FILTER_STATES;
 
         let entities = [
-            ...host.getCharacters().map((item, index) => characterToEntity(item, index)),
+            ...characters.map((item, index) => characterToEntity(item, index)),
             ...host.getGroups().map(item => groupToEntity(item)),
             ...(powerUser.bogus_folders ? host.getTags().filter(host.isBogusFolder).sort(host.compareTagsForSort).map(item => tagToEntity(item)) : []),
         ];
@@ -398,19 +407,22 @@ export function createCharacterCatalogController(host) {
         return entities;
     }
 
-    async function getOneCharacter(avatarUrl, { preserveChat = false } = {}) {
+    async function refreshCharacterEntry(avatarUrl, { preserveChat = false } = {}) {
         let getData;
         try {
             getData = await loadCharacterResource(avatarUrl);
         } catch (error) {
-            console.warn(`Failed to refresh character ${avatarUrl}; keeping current data`, error);
-            return false;
+            console.error(`Failed to refresh character ${avatarUrl}:`, error);
+            return {
+                ok: false,
+                detail: String(error?.detail || error?.message || error || 'resource read failed'),
+                error,
+            };
         }
 
         getData.name = host.DOMPurify.sanitize(host.getCharacterName(getData));
         getData.chat = String(getData.chat ?? '');
 
-        const characters = host.getCharacters();
         const indexOf = characters.findIndex(x => x.avatar === avatarUrl);
 
         if (indexOf !== -1) {
@@ -422,15 +434,19 @@ export function createCharacterCatalogController(host) {
                 getData.chat = existingChat;
             }
             characters[indexOf] = getData;
-            return true;
+            return { ok: true, character: getData };
         } else {
-            console.warn(`Character ${avatarUrl} not found in the list; skip in-place refresh.`);
-            return false;
+            console.error(`Character ${avatarUrl} not found in the list during in-place refresh.`);
+            return { ok: false, detail: `character "${avatarUrl}" is no longer in the catalog` };
         }
     }
 
-    function getCharacterSource(chId = host.getThisChid()) {
-        const characters = host.getCharacters();
+    async function getOneCharacter(avatarUrl, { preserveChat = false } = {}) {
+        const result = await refreshCharacterEntry(avatarUrl, { preserveChat });
+        return result.ok;
+    }
+
+    function getCharacterSource(chId = this_chid) {
         const character = characters[chId];
 
         if (!character) {
@@ -473,7 +489,7 @@ export function createCharacterCatalogController(host) {
 
     function sanitizeDefaultChatPrefix(rawName) {
         const cleaned = host.DOMPurify.sanitize(String(rawName ?? ''), { ALLOWED_TAGS: [] }).trim();
-        return cleaned || host.getNeutralCharacterName();
+        return cleaned || neutralCharacterName;
     }
 
     async function getCharacters({ selectActiveCharacter = true } = {}) {
@@ -482,7 +498,7 @@ export function createCharacterCatalogController(host) {
         let getData = Array.isArray(primedCharacterPayload) ? primedCharacterPayload : null;
 
         if (!getData) {
-            const response = await doFetch('/api/characters/all', {
+            const response = await globalThis.fetch('/api/characters/all', {
                 method: 'POST',
                 headers: host.getRequestHeaders(),
                 body: JSON.stringify({}),
@@ -504,8 +520,7 @@ export function createCharacterCatalogController(host) {
         }
 
         if (Array.isArray(getData)) {
-            const characters = host.getCharacters();
-            const currentChid = host.getThisChid();
+            const currentChid = this_chid;
             const previousAvatar = currentChid !== undefined ? characters[currentChid]?.avatar : null;
             const liveChats = new Map();
             for (const character of characters) {
@@ -531,7 +546,7 @@ export function createCharacterCatalogController(host) {
             }
 
             if (previousAvatar) {
-                const newCharacterId = host.getCharacters().findIndex(x => x.avatar === previousAvatar);
+                const newCharacterId = characters.findIndex(x => x.avatar === previousAvatar);
                 if (newCharacterId >= 0) {
                     host.setCharacterId(newCharacterId);
                     if (selectActiveCharacter) {
@@ -542,7 +557,7 @@ export function createCharacterCatalogController(host) {
                         t`ERROR: The active character is no longer available.`,
                         t`The page will be refreshed to prevent data loss. Press "OK" to continue.`,
                     );
-                    return getLocation().reload();
+                    return window.location.reload();
                 }
             }
 
@@ -559,22 +574,19 @@ export function createCharacterCatalogController(host) {
      * @returns {Promise<string>}
      */
     async function duplicateCharacter({ avatar = null, silent = false } = {}) {
-        const $ = getJQuery();
-        const toastr = getToastr();
-        const characters = host.getCharacters();
-        const thisChid = host.getThisChid();
+        const thisChid = this_chid;
 
         let targetAvatar;
         if (avatar) {
             const character = characters.find(c => c.avatar === avatar);
             if (!character) {
-                toastr.warning(t`Character not found: ${avatar}`);
+                globalThis.toastr.warning(t`Character not found: ${avatar}`);
                 return '';
             }
             targetAvatar = avatar;
         } else {
             if (thisChid === undefined || !characters[thisChid]) {
-                toastr.warning(t`You must first select a character to duplicate!`);
+                globalThis.toastr.warning(t`You must first select a character to duplicate!`);
                 return '';
             }
             targetAvatar = characters[thisChid].avatar;
@@ -598,15 +610,15 @@ export function createCharacterCatalogController(host) {
             }));
         } catch (error) {
             if (error instanceof CharacterWriteError && error.isReadOnly) {
-                toastr.error(t`Storage is currently read-only.`);
+                globalThis.toastr.error(t`Storage is currently read-only.`);
             } else {
-                toastr.error(t`Failed to duplicate character`);
+                globalThis.toastr.error(t`Failed to duplicate character`);
             }
             console.error('Failed to duplicate character:', error);
             return '';
         }
 
-        toastr.success(t`Character Duplicated`);
+        globalThis.toastr.success(t`Character Duplicated`);
         await eventSource.emit(event_types.CHARACTER_DUPLICATED, { oldAvatar: targetAvatar, newAvatar: data.path });
         await getCharacters();
 
@@ -622,28 +634,27 @@ export function createCharacterCatalogController(host) {
      * @returns {Promise<boolean>}
      */
     async function renameCharacter(name = null, { silent = false, renameChats = null } = {}) {
-        const toastr = getToastr();
-        const thisChid = host.getThisChid();
+        const thisChid = this_chid;
 
         if (!name && silent) {
-            toastr.warning(t`No character name provided.`, t`Rename Character`);
+            globalThis.toastr.warning(t`No character name provided.`, t`Rename Character`);
             return false;
         }
         if (thisChid === undefined) {
-            toastr.warning(t`No character selected.`, t`Rename Character`);
+            globalThis.toastr.warning(t`No character selected.`, t`Rename Character`);
             return false;
         }
 
         const characterId = thisChid;
-        const currentCharacterName = host.getCharacterName(host.getCharacters()[characterId]);
+        const currentCharacterName = host.getCharacterName(characters[characterId]);
         const newValue = name || await host.callGenericPopup('<h3>' + t`New name:` + '</h3>', host.POPUP_TYPE.INPUT, currentCharacterName);
 
         if (!newValue) {
-            toastr.warning(t`No character name provided.`, t`Rename Character`);
+            globalThis.toastr.warning(t`No character name provided.`, t`Rename Character`);
             return false;
         }
         if (newValue === currentCharacterName) {
-            toastr.info(t`Same character name provided, so name did not change.`, t`Rename Character`);
+            globalThis.toastr.info(t`Same character name provided, so name did not change.`, t`Rename Character`);
             return false;
         }
 
@@ -662,9 +673,9 @@ export function createCharacterCatalogController(host) {
                     + (detail ? `<pre style="white-space:pre-wrap;text-align:left;font-size:0.85em;opacity:0.85;max-height:40vh;overflow:auto">${host.escapeHtml(detail)}</pre>` : ''),
                 );
             } else {
-                toastr.error(detail || t`Something went wrong. The page will be reloaded.`, t`Rename Character`);
+                globalThis.toastr.error(detail || t`Something went wrong. The page will be reloaded.`, t`Rename Character`);
             }
-            getLocation().reload();
+            window.location.reload();
             return false;
         }
 
@@ -677,7 +688,7 @@ export function createCharacterCatalogController(host) {
             newValue,
             { silent, renameChats, previousDisplayName, renameChatFiles, deferSelection },
             {
-                get characters() { return host.getCharacters(); },
+                get characters() { return characters; },
                 getCharacterName: host.getCharacterName,
                 sanitizeDisplayName: (value) => host.DOMPurify.sanitize(value),
                 getRequestHeaders: host.getRequestHeaders,
@@ -688,22 +699,21 @@ export function createCharacterCatalogController(host) {
                 invalidateCharacterResource,
                 eventSource,
                 event_types,
-                toastr: getToastr(),
+                toastr: globalThis.toastr,
                 Popup: host.Popup,
                 POPUP_RESULT: host.POPUP_RESULT,
                 t,
                 setCharacterId: host.setCharacterId,
                 printCharacters,
                 selectCharacterById,
-                updateSelectedChatPole: (chatName) => getJQuery()('#selected_chat_pole').val(chatName),
+                updateSelectedChatPole: (chatName) => $('#selected_chat_pole').val(chatName),
                 delay: host.delay,
-                getThisChid: host.getThisChid,
+                getThisChid: () => this_chid,
             },
         );
     }
 
     function buildAvatarList(block, entities, { templateId = 'inline_avatar_template', empty = true, interactable = false, highlightFavs = true } = {}) {
-        const $ = getJQuery();
         if (empty) {
             block.empty();
         }
@@ -712,7 +722,7 @@ export function createCharacterCatalogController(host) {
             const id = entity.id;
             const avatarTemplate = $(`#${templateId} .avatar`).clone();
 
-            let thisAvatar = host.getDefaultAvatar();
+            let thisAvatar = default_avatar;
             if (entity.item.avatar !== undefined && entity.item.avatar != 'none') {
                 thisAvatar = host.getThumbnailUrl('avatar', entity.item.avatar);
             }
@@ -753,12 +763,12 @@ export function createCharacterCatalogController(host) {
     }
 
     async function unshallowCharacter(characterId) {
-        if (characterId === undefined) {
+        if (characterId === undefined || characterId === null) {
             console.debug('Undefined character cannot be unshallowed');
             return;
         }
 
-        const character = host.getCharacters()[characterId];
+        const character = characters[characterId];
         if (!character) {
             console.debug('Character not found:', characterId);
             return;
@@ -770,20 +780,31 @@ export function createCharacterCatalogController(host) {
 
         const avatar = character.avatar;
         if (!avatar) {
-            console.debug('Character has no avatar field:', characterId);
-            return;
+            const message = `Cannot hydrate character at index ${characterId}: missing avatar filename.`;
+            globalThis.toastr?.error?.(message);
+            const error = new Error(message);
+            error.hydrationToastShown = true;
+            throw error;
         }
 
-        await getOneCharacter(avatar, { preserveChat: true });
+        const refreshed = await refreshCharacterEntry(avatar, { preserveChat: true });
+        const latest = characters.find(item => item?.avatar === avatar) ?? characters[characterId];
+        if (!refreshed.ok || !latest || latest.shallow === true) {
+            const detail = refreshed.detail || 'character card remained unhydrated';
+            const message = `Failed to load character "${avatar}": ${detail}`;
+            globalThis.toastr?.error?.(message);
+            const error = new Error(message);
+            error.hydrationToastShown = true;
+            if (refreshed.error) {
+                error.cause = refreshed.error;
+            }
+            throw error;
+        }
     }
 
     function select_rm_info(type, charId, previousCharId = null) {
-        const $ = getJQuery();
-        const doc = getDocument();
-        const toastr = getToastr();
-
         if (!type) {
-            toastr.error(t`Invalid process (no 'type')`);
+            globalThis.toastr.error(t`Invalid process (no 'type')`);
             return;
         }
         let displayName;
@@ -792,25 +813,25 @@ export function createCharacterCatalogController(host) {
         }
 
         if (type === 'char_delete') {
-            toastr.warning(t`Character Deleted: ${displayName}`, '', { escapeHtml: true });
+            globalThis.toastr.warning(t`Character Deleted: ${displayName}`, '', { escapeHtml: true });
         }
         if (type === 'char_create') {
-            toastr.success(t`Character Created: ${displayName}`, '', { escapeHtml: true });
+            globalThis.toastr.success(t`Character Created: ${displayName}`, '', { escapeHtml: true });
         }
         if (type === 'group_create') {
-            toastr.success(t`Group Created`);
+            globalThis.toastr.success(t`Group Created`);
         }
         if (type === 'group_delete') {
-            toastr.warning(t`Group Deleted`);
+            globalThis.toastr.warning(t`Group Deleted`);
         }
         if (type === 'char_import') {
-            toastr.success(t`Character Imported: ${displayName}`, '', { escapeHtml: true });
+            globalThis.toastr.success(t`Character Imported: ${displayName}`, '', { escapeHtml: true });
         }
 
         host.selectRightMenuWithAnimation('rm_characters_block');
 
-        doClearTimeout(importFlashTimeout);
-        importFlashTimeout = doSetTimeout(function () {
+        clearTimeout(importFlashTimeout);
+        importFlashTimeout = setTimeout(function () {
             const accountStorage = host.getAccountStorage();
             if (type === 'char_import' || type === 'char_create' || type === 'char_import_no_toast') {
                 const avatarFileName = charId;
@@ -823,12 +844,12 @@ export function createCharacterCatalogController(host) {
                 }
 
                 try {
-                    const perPage = Number(accountStorage.getItem('Characters_PerPage')) || host.getPerPageDefault();
+                    const perPage = Number(accountStorage.getItem('Characters_PerPage')) || per_page_default;
                     const page = Math.floor(charIndex / perPage) + 1;
                     const selector = `#rm_print_characters_block [title*="${avatarFileName}"]`;
                     $('#rm_print_characters_pagination').pagination('go', page);
 
-                    host.waitUntilCondition(() => doc.querySelector(selector) !== null).then(() => {
+                    host.waitUntilCondition(() => document.querySelector(selector) !== null).then(() => {
                         const element = $(selector).parent();
 
                         if (element.length === 0) {
@@ -854,12 +875,12 @@ export function createCharacterCatalogController(host) {
                     return;
                 }
 
-                const perPage = Number(accountStorage.getItem('Characters_PerPage')) || host.getPerPageDefault();
+                const perPage = Number(accountStorage.getItem('Characters_PerPage')) || per_page_default;
                 const page = Math.floor(charIndex / perPage) + 1;
                 $('#rm_print_characters_pagination').pagination('go', page);
                 const selector = `#rm_print_characters_block [grid="${charId}"]`;
                 try {
-                    host.waitUntilCondition(() => doc.querySelector(selector) !== null).then(() => {
+                    host.waitUntilCondition(() => document.querySelector(selector) !== null).then(() => {
                         const element = $(selector);
                         const scrollOffset = element.offset().top - element.parent().offset().top;
                         element.parent().scrollTop(scrollOffset);
@@ -872,7 +893,7 @@ export function createCharacterCatalogController(host) {
         }, 250);
 
         if (previousCharId) {
-            const newId = host.getCharacters().findIndex((x) => x.avatar == previousCharId);
+            const newId = characters.findIndex((x) => x.avatar == previousCharId);
             if (newId >= 0) {
                 host.setCharacterId(newId);
             }
@@ -880,8 +901,7 @@ export function createCharacterCatalogController(host) {
     }
 
     function select_selected_character(chid, { switchMenu = true } = {}) {
-        const $ = getJQuery();
-        const character = host.getCharacters()[chid];
+        const character = characters[chid];
         const selectedGroup = host.getSelectedGroup();
 
         select_rm_create({ switchMenu });
@@ -919,9 +939,9 @@ export function createCharacterCatalogController(host) {
         $('#firstmessage_textarea').val(host.getCharacterFirstMessage(character));
         $('#scenario_pole').val(host.getCharacterScenario(character));
         $('#depth_prompt_prompt').val(host.getCharacterDepthPromptPrompt(character));
-        $('#depth_prompt_depth').val(host.getCharacterDepthPromptDepth(character) ?? host.getDepthPromptDepthDefault());
-        $('#depth_prompt_role').val(host.getCharacterDepthPromptRole(character) ?? host.getDepthPromptRoleDefault());
-        $('#talkativeness_slider').val(host.getCharacterTalkativeness(character) ?? host.getTalkativenessDefault());
+        $('#depth_prompt_depth').val(host.getCharacterDepthPromptDepth(character) ?? depth_prompt_depth_default);
+        $('#depth_prompt_role').val(host.getCharacterDepthPromptRole(character) ?? depth_prompt_role_default);
+        $('#talkativeness_slider').val(host.getCharacterTalkativeness(character) ?? talkativeness_default);
         $('#mes_example_textarea').val(host.getCharacterMesExample(character));
 
         const cardAppConfig = character.data?.extensions?.card_app;
@@ -937,7 +957,7 @@ export function createCharacterCatalogController(host) {
 
         updateFavButtonState(host.isCharacterFavorite(character));
 
-        const avatarUrl = character.avatar != 'none' ? host.getThumbnailUrl('avatar', character.avatar) : host.getDefaultAvatar();
+        const avatarUrl = character.avatar != 'none' ? host.getThumbnailUrl('avatar', character.avatar) : default_avatar;
         $('#avatar_load_preview').attr('src', avatarUrl);
         $('.open_alternate_greetings').data('chid', chid);
         $('#set_character_world').data('chid', chid);
@@ -964,12 +984,11 @@ export function createCharacterCatalogController(host) {
     }
 
     function select_rm_create({ switchMenu = true } = {}) {
-        const $ = getJQuery();
-        const createSave = host.getCreateSave();
+        const createSave = create_save;
 
         switchMenu && host.setMenuType('create');
 
-        if (host.getSelectedButton() == 'create' && createSave.avatar) {
+        if (selected_button == 'create' && createSave.avatar) {
             const addAvatarInput = $('#add_avatar_button').get(0);
             addAvatarInput.files = createSave.avatar;
             host.read_avatar_load(addAvatarInput);
@@ -1010,7 +1029,7 @@ export function createCharacterCatalogController(host) {
         $('#avatar_url_pole').val('');
         $('#character_json_data').val('');
         $('#avatar_div').css('display', 'flex');
-        $('#avatar_load_preview').attr('src', host.getDefaultAvatar());
+        $('#avatar_load_preview').attr('src', default_avatar);
         $('#renameCharButton').css('display', 'none');
         $('#name_div').removeClass('displayNone');
         $('#name_div').addClass('displayBlock');
@@ -1026,32 +1045,29 @@ export function createCharacterCatalogController(host) {
     }
 
     function select_rm_characters() {
-        const doFullRefresh = host.getMenuType() === 'characters';
+        const doFullRefresh = menu_type === 'characters';
         host.setMenuType('characters');
         host.selectRightMenuWithAnimation('rm_characters_block');
         printCharacters(doFullRefresh);
     }
 
     function updateFavButtonState(state) {
-        const $ = getJQuery();
-        host.setFavChChecked(state);
+        setFavChChecked(state);
         $('#fav_checkbox').prop('checked', state);
         $('#favorite_button').toggleClass('fav_on', state);
         $('#favorite_button').toggleClass('fav_off', !state);
     }
 
     async function setCharacterSettingsOverrides() {
-        const $ = getJQuery();
         const selectedGroup = host.getSelectedGroup();
-        const thisChid = host.getThisChid();
-        const characters = host.getCharacters();
+        const thisChid = this_chid;
 
         if (!selectedGroup && (thisChid === undefined || !characters[thisChid])) {
             console.warn('setCharacterSettingsOverrides() -- no selected group or character');
             return;
         }
 
-        const chatMetadata = host.getChatMetadata();
+        const chatMetadata = chat_metadata;
         const scenarioOverrideValue = chatMetadata.scenario || '';
         const exampleMessagesValue = chatMetadata.mes_example || '';
         const systemPromptValue = chatMetadata.system_prompt || '';
@@ -1102,7 +1118,7 @@ export function createCharacterCatalogController(host) {
             allowVerticalScrolling: true,
         });
 
-        const liveChatMetadata = host.getChatMetadata();
+        const liveChatMetadata = chat_metadata;
         liveChatMetadata.scenario = pendingChanges.scenario;
         liveChatMetadata.mes_example = pendingChanges.examples;
         liveChatMetadata.system_prompt = pendingChanges.system_prompt;
@@ -1119,7 +1135,6 @@ export function createCharacterCatalogController(host) {
      * @returns {Promise<string[]>}
      */
     async function processDroppedFiles(files, data = new Map(), { preserveChat = '', replaceMode = false } = {}) {
-        const toastr = getToastr();
         const allowedMimeTypes = [
             'application/json',
             'image/png',
@@ -1144,7 +1159,7 @@ export function createCharacterCatalogController(host) {
                     avatarFileNames.push(avatarFileName);
                 }
             } else {
-                toastr.warning(t`Unsupported file type: ` + file.name);
+                globalThis.toastr.warning(t`Unsupported file type: ` + file.name);
             }
         }
 
@@ -1163,28 +1178,24 @@ export function createCharacterCatalogController(host) {
         await getCharacters();
         for (let i = 0; i < avatarFileNames.length; i++) {
             if (host.getPowerUser().tag_import_setting !== host.tag_import_setting.NONE) {
-                const importedCharacter = host.getCharacters().find(character => character.avatar === avatarFileNames[i]);
+                const importedCharacter = characters.find(character => character.avatar === avatarFileNames[i]);
                 await host.importTags(importedCharacter);
             }
         }
     }
 
     function selectImportedChar(charId) {
-        const thisChid = host.getThisChid();
+        const thisChid = this_chid;
         let oldSelectedChar = null;
         if (thisChid !== undefined) {
-            oldSelectedChar = host.getCharacters()[thisChid].avatar;
+            oldSelectedChar = characters[thisChid].avatar;
         }
         select_rm_info('char_import_no_toast', charId, oldSelectedChar);
     }
 
     async function importCharacter(file, { preserveFileName = '', importTags = false, suppressToast = false, preserveChat = '' } = {}) {
-        const $ = getJQuery();
-        const toastr = getToastr();
-        const FormDataCtor = getFormData();
-
-        if (host.getIsGroupGenerating() || host.getIsSendPress()) {
-            toastr.error(t`Cannot import characters while generating. Stop the request and try again.`, t`Import aborted`);
+        if (isGenerationInFlight()) {
+            globalThis.toastr.error(t`Cannot import characters while generating. Stop the request and try again.`, t`Import aborted`);
             throw new Error('Cannot import character while generating');
         }
 
@@ -1193,19 +1204,19 @@ export function createCharacterCatalogController(host) {
             return;
         }
 
-        const exists = preserveFileName ? host.getCharacters().find(character => character.avatar === preserveFileName) : undefined;
+        const exists = preserveFileName ? characters.find(character => character.avatar === preserveFileName) : undefined;
 
         const format = ext[1].toLowerCase();
         $('#character_import_file_type').val(format);
-        const formData = new FormDataCtor();
+        const formData = new FormData();
         formData.append('avatar', file);
         formData.append('file_type', format);
-        formData.append('user_name', host.getName1());
+        formData.append('user_name', name1);
         if (preserveFileName) formData.append('preserved_name', preserveFileName);
         if (preserveFileName && preserveChat) formData.append('preserved_chat', String(preserveChat));
 
         try {
-            const result = await doFetch('/api/characters/import', {
+            const result = await globalThis.fetch('/api/characters/import', {
                 method: 'POST',
                 body: formData,
                 headers: host.getRequestHeaders({ omitContentType: true }),
@@ -1224,20 +1235,21 @@ export function createCharacterCatalogController(host) {
 
             if (data.file_name !== undefined) {
                 const avatarFileName = `${data.file_name}.png`;
+                await invalidateCharacterResource(avatarFileName);
 
-                if (exists && host.getThisChid() !== undefined) {
-                    await doFetch(host.getThumbnailUrl('avatar', avatarFileName), { cache: 'reload' });
+                if (exists && this_chid !== undefined) {
+                    await globalThis.fetch(host.getThumbnailUrl('avatar', avatarFileName), { cache: 'reload' });
                 }
 
                 $('#character_search_bar').val('').trigger('input');
 
                 if (exists) {
                     if (!suppressToast) {
-                        toastr.success(t`Character Replaced: ${String(data.file_name).replace('.png', '')}`);
+                        globalThis.toastr.success(t`Character Replaced: ${String(data.file_name).replace('.png', '')}`);
                     }
                 } else {
                     if (!suppressToast) {
-                        toastr.success(t`Character Created: ${String(data.file_name).replace('.png', '')}`);
+                        globalThis.toastr.success(t`Character Created: ${String(data.file_name).replace('.png', '')}`);
                     }
                 }
                 if (importTags) {
@@ -1249,12 +1261,11 @@ export function createCharacterCatalogController(host) {
             }
         } catch (error) {
             console.error('Error importing character', error);
-            toastr.error(t`The file is likely invalid or corrupted.`, t`Could not import character`);
+            globalThis.toastr.error(t`The file is likely invalid or corrupted.`, t`Could not import character`);
         }
     }
 
     async function importFromURL(items, files) {
-        const FileCtor = getFile();
         for (const item of items) {
             if (item.type === 'text/uri-list') {
                 const uriList = await new Promise((resolve) => {
@@ -1263,14 +1274,21 @@ export function createCharacterCatalogController(host) {
                 const uris = uriList.split('\n').filter(uri => uri.trim() !== '');
                 try {
                     for (const uri of uris) {
-                        const request = await doFetch(uri);
+                        const request = await globalThis.fetch(uri);
+                        if (!request.ok) {
+                            throw new Error(`HTTP ${request.status}${request.statusText ? ` ${request.statusText}` : ''}`);
+                        }
                         const data = await request.blob();
                         const fileName = request.headers.get('Content-Disposition')?.split('filename=')[1]?.replace(/"/g, '') || uri.split('/').pop() || 'file.png';
-                        const file = new FileCtor([data], fileName, { type: data.type });
+                        const file = new File([data], fileName, { type: data.type });
                         files.push(file);
                     }
                 } catch (error) {
                     console.error('Failed to import from URL', error);
+                    globalThis.toastr?.error?.(
+                        t`URL import failed: ${String(error?.message || error)}`,
+                        t`Could not import character`,
+                    );
                 }
             }
         }
@@ -1279,12 +1297,11 @@ export function createCharacterCatalogController(host) {
     function doCharListDisplaySwitch() {
         const powerUser = host.getPowerUser();
         powerUser.charListGrid = !powerUser.charListGrid;
-        getDocument().body.classList.toggle('charListGrid', powerUser.charListGrid);
+        document.body.classList.toggle('charListGrid', powerUser.charListGrid);
         host.saveSettingsDebounced();
     }
 
     async function handleDeleteCharacter(thisChid, deleteChats) {
-        const characters = host.getCharacters();
         if (!characters[thisChid]) {
             return;
         }
@@ -1293,21 +1310,17 @@ export function createCharacterCatalogController(host) {
     }
 
     async function deleteCharacter(characterKey, { deleteChats = true, mediaPrompt = true } = {}) {
-        const $ = getJQuery();
-        const doc = getDocument();
-        const toastr = getToastr();
-
         return await executeDeleteCharactersFlow({
-            get characters() { return host.getCharacters(); },
+            get characters() { return characters; },
             get groups() { return host.getGroups(); },
-            getThisChid: host.getThisChid,
+            getThisChid: () => this_chid,
             setCharacterId: host.setCharacterId,
             setCharacterName: host.setCharacterName,
             setActiveCharacter: host.setActiveCharacter,
             resetSelectedGroup: host.resetSelectedGroup,
             getSelectedGroup: host.getSelectedGroup,
-            getName2: host.getName2,
-            getNeutralCharacterName: host.getNeutralCharacterName,
+            getName2: () => name2,
+            getNeutralCharacterName: () => neutralCharacterName,
             confirmChatSwitchGuard: host.confirmChatSwitchGuard,
             waitForChatSwitchAvailability: host.waitForChatSwitchAvailability,
             confirmTempChatClose: async () => Boolean(await host.Popup.show.confirm(
@@ -1315,7 +1328,7 @@ export function createCharacterCatalogController(host) {
                 t`Deleting this character will close the chat and you will lose any unsaved messages. Do you want to proceed?`,
             )),
             cancelSaveCharacterDebounced: () => host.cancelDebounce(host.getSaveCharacterDebounced()),
-            setDeletionInProgress: (flag) => { host.setIsCharacterDeletionInProgress(Boolean(flag)); },
+            setDeletionInProgress: (flag) => { setIsCharacterDeletionInProgress(Boolean(flag)); },
             fetchMediaDeletionCandidates: host.fetchMediaDeletionCandidates,
             promptMediaDeletion: host.promptMediaDeletion,
             promptBoundLorebooksDeletion: async (entries) => {
@@ -1328,7 +1341,7 @@ export function createCharacterCatalogController(host) {
             },
             flushPendingSettingsSave: host.flushPendingSettingsSave,
             getRequestHeaders: host.getRequestHeaders,
-            fetch: (...args) => doFetch(...args),
+            fetch: (...args) => globalThis.fetch(...args),
             reconcileServerSettingsDelta: host.reconcileServerSettingsDelta,
             syncAfterLorebooksMutated: host.syncAfterBatchLorebooksMutated,
             invalidateCharacterResource,
@@ -1342,16 +1355,16 @@ export function createCharacterCatalogController(host) {
                 $('#character_cross').trigger('click');
                 $('#avatar_url_pole').val('');
                 host.setCharacterId(undefined);
-                host.setCharacterName(host.getSystemUserName());
+                host.setCharacterName(systemUserName);
                 host.setActiveCharacter(null);
                 host.resetSelectedGroup();
-                host.setThisEditMesId(undefined);
-                const liveChat = host.getChat();
+                setThisEditMesId(undefined);
+                const liveChat = chat;
                 liveChat.splice(0, liveChat.length, ...host.getSafetyChat());
                 host.beginChatTransition();
-                host.setChatMetadata({});
-                $(doc.getElementById('rm_button_selected_ch')).children('h2').text('');
-                host.setSelectedButton('characters');
+                setChatMetadata({});
+                $(document.getElementById('rm_button_selected_ch')).children('h2').text('');
+                setSelectedButton('characters');
                 host.setMenuType('characters');
                 host.selectRightMenuWithAnimation('rm_characters_block');
                 await host.maybeApplyCharacterBoundPreset();
@@ -1365,7 +1378,7 @@ export function createCharacterCatalogController(host) {
             showUndoToast,
             emitEvent: (type, payload) => eventSource.emit(type, payload),
             eventTypes: event_types,
-            toastr,
+            toastr: globalThis.toastr,
             t,
         }, characterKey, { deleteChats, mediaPrompt });
     }

@@ -13,6 +13,7 @@
  *     when a newer single write queues behind them.
  */
 
+import { invalidateCharacterResource } from '../character/resource-read.js';
 import { fingerprintJsonValue } from './json-fingerprint.js';
 
 export const UNSET_VALUE = '__@@UNSET@@__';
@@ -50,11 +51,83 @@ export function createExtensionFieldWriter({
     setValueByPath,
     deleteValueByPath,
     syncActiveCharacterJsonData = () => {},
+    unshallowCharacter: explicitUnshallowCharacter,
 }) {
     const extensionFieldWrites = new WeakMap();
     const extensionFieldMutations = new WeakMap();
     const extensionFieldPersists = new WeakMap();
     const extensionFieldPersistTokens = new WeakMap();
+    const inFlightHydrations = new Map();
+
+    function resolveUnshallowFn(context) {
+        if (typeof explicitUnshallowCharacter === 'function') {
+            return explicitUnshallowCharacter;
+        }
+        if (typeof context?.unshallowCharacter === 'function') {
+            return context.unshallowCharacter.bind(context);
+        }
+        return null;
+    }
+
+    function findCharacterLocation(context, avatar, hintIndex) {
+        const list = Array.isArray(context?.characters) ? context.characters : [];
+        if (hintIndex !== undefined && hintIndex !== null && list[hintIndex]?.avatar === avatar) {
+            return { character: list[hintIndex], index: hintIndex };
+        }
+        const foundIndex = list.findIndex((item) => item?.avatar === avatar);
+        if (foundIndex !== -1) {
+            return { character: list[foundIndex], index: foundIndex };
+        }
+        return { character: null, index: -1 };
+    }
+
+    async function ensureCharacterHydratedForExtensionWrite(character, hintIndex, key) {
+        if (!character || character.shallow !== true) {
+            return { character, characterId: hintIndex };
+        }
+        const avatar = String(character.avatar || '');
+        if (!avatar) {
+            throw new Error(
+                `Cannot write extension field "${key}" on unhydrated shallow character at index ${hintIndex}: missing avatar filename.`,
+            );
+        }
+
+        let hydrationPromise = inFlightHydrations.get(avatar);
+        if (!hydrationPromise) {
+            hydrationPromise = (async () => {
+                const live = getContext();
+                const { character: current, index } = findCharacterLocation(live, avatar, hintIndex);
+                if (!current || index === -1) {
+                    throw new Error(`Cannot hydrate character "${avatar}" for extension field "${key}": character is not loaded.`);
+                }
+                if (current.shallow === true) {
+                    const unshallow = resolveUnshallowFn(live);
+                    if (typeof unshallow !== 'function') {
+                        throw new Error(
+                            `Cannot write extension field "${key}" on unhydrated shallow character "${avatar}": unshallowCharacter is unavailable.`,
+                        );
+                    }
+                    await unshallow(index);
+                }
+            })().finally(() => {
+                if (inFlightHydrations.get(avatar) === hydrationPromise) {
+                    inFlightHydrations.delete(avatar);
+                }
+            });
+            inFlightHydrations.set(avatar, hydrationPromise);
+        }
+
+        await hydrationPromise;
+
+        const refreshed = getContext();
+        const { character: hydratedChar, index: hydratedIndex } = findCharacterLocation(refreshed, avatar, hintIndex);
+        if (!hydratedChar || hydratedChar.shallow === true) {
+            throw new Error(
+                `Refusing to overwrite extension field "${key}" on character "${avatar}": character remained shallow after hydration.`,
+            );
+        }
+        return { character: hydratedChar, characterId: hydratedIndex };
+    }
 
     async function enqueueExtensionFieldPersist(persists, persistTokens, key, run) {
         const previous = persists.get(key) || Promise.resolve();
@@ -127,6 +200,9 @@ export function createExtensionFieldWriter({
             console.error('Failed to save extension field', mergeResponse.statusText);
             return false;
         }
+        if (character.avatar) {
+            await invalidateCharacterResource(character.avatar);
+        }
         if (!isCurrent()) return false;
 
         const live = getContext();
@@ -153,11 +229,14 @@ export function createExtensionFieldWriter({
 
     async function writeExtensionField(characterId, key, value, { isCurrent = () => true, ifMatch, onAcknowledged, requireSaved = false } = {}) {
         const context = getContext();
-        const character = context.characters[characterId];
+        let character = context.characters[characterId];
         if (!character) {
             if (requireSaved) throw new Error('Character not found');
-            console.warn('Character not found', characterId);
+            console.error('Character not found', characterId);
             return false;
+        }
+        if (character.shallow === true) {
+            ({ character, characterId } = await ensureCharacterHydratedForExtensionWrite(character, characterId, key));
         }
         const writes = extensionFieldWrites.get(character) || new Map();
         extensionFieldWrites.set(character, writes);
@@ -175,6 +254,9 @@ export function createExtensionFieldWriter({
                     await persists.get(key).catch(() => {});
                 }
                 if (!isCharacterPresent(getContext(), character) || !isCurrent()) return false;
+                if (character.shallow === true) {
+                    throw new Error(`Refusing to run extension updater "${key}" on shallow character "${character.avatar || characterId}".`);
+                }
                 const current = character.data?.extensions?.[key];
                 const sourceFingerprint = fingerprintJsonValue(current);
                 const token = {};
@@ -200,6 +282,9 @@ export function createExtensionFieldWriter({
         writes.set(key, token);
         return enqueueExtensionFieldPersist(persists, persistTokens, key, persistToken => {
             if (!isCharacterPresent(getContext(), character) || !isCurrent()) return false;
+            if (character.shallow === true) {
+                throw new Error(`Refusing to overwrite extension field "${key}" on shallow character "${character.avatar || characterId}".`);
+            }
             return persistExtensionField(characterId, character, key, value, writes, token, fingerprintJsonValue(character.data?.extensions?.[key]), {
                 isCurrent,
                 ifMatch,
@@ -237,10 +322,18 @@ export function createExtensionFieldWriter({
 
         while (true) {
             const currentContext = getContext();
-            const currentChars = (Array.isArray(currentContext.characters) ? currentContext.characters : [])
-                .filter(character => character && (!avatarFilter || avatarFilter.has(character.avatar)));
+            const currentEntries = (Array.isArray(currentContext.characters) ? currentContext.characters : [])
+                .map((character, index) => ({ character, index }))
+                .filter(({ character }) => character && (!avatarFilter || avatarFilter.has(character.avatar)));
+            const shallowEntries = currentEntries.filter(({ character }) => character.shallow === true);
+            if (shallowEntries.length > 0) {
+                await Promise.all(
+                    shallowEntries.map(({ character, index }) => ensureCharacterHydratedForExtensionWrite(character, index, key)),
+                );
+                continue;
+            }
             const priorPersists = [];
-            for (const character of currentChars) {
+            for (const { character } of currentEntries) {
                 const persists = extensionFieldPersists.get(character);
                 if (persists?.has(key)) priorPersists.push(persists.get(key));
             }
@@ -256,6 +349,11 @@ export function createExtensionFieldWriter({
         const preFetchContext = getContext();
         for (const character of (Array.isArray(preFetchContext.characters) ? preFetchContext.characters : [])) {
             if (!character || (avatarFilter && !avatarFilter.has(character.avatar))) continue;
+            if (character.shallow === true) {
+                throw new Error(
+                    `Refusing to bulk-overwrite extension field "${key}" on unhydrated shallow character "${character.avatar}".`,
+                );
+            }
             let writes = extensionFieldWrites.get(character);
             if (!writes) extensionFieldWrites.set(character, writes = new Map());
             let persists = extensionFieldPersists.get(character);
@@ -286,6 +384,7 @@ export function createExtensionFieldWriter({
             if (updatedSet.size === 0) {
                 return result;
             }
+            await Promise.all([...updatedSet].map((avatar) => invalidateCharacterResource(avatar)));
             const parsedWrittenValue = JSON.parse(body).data.data.extensions[key];
             const writtenValue = !isUnset && parsedWrittenValue && typeof parsedWrittenValue === 'object'
                 ? stripUnsetSentinels(parsedWrittenValue)

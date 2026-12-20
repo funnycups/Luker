@@ -1,4 +1,12 @@
+/**
+ * @jest-environment jsdom
+ */
 // SPDX-License-Identifier: AGPL-3.0-or-later
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import v8 from 'node:v8';
 
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
@@ -14,188 +22,178 @@ import {
     getDotPath,
     setDotPath,
 } from '../../public/scripts/character/editor-controller.js';
+import { loadCharacterResource } from '../../public/scripts/character/resource-read.js';
 import { event_types, eventSource } from '../../public/scripts/events.js';
+import { resetResourceReads } from '../../public/scripts/resource-read.js';
+import {
+    appRuntimeState,
+    resetAllRuntimeStores,
+    setCharacters,
+    setChat,
+    setChatMetadata,
+    setCreateSave,
+    setFavChChecked,
+    setIsCharacterDeletionInProgress,
+    setIsGroupGenerating,
+    setIsSendPress,
+    setMenuTypeValue,
+    setName1,
+    setName2,
+    setSelectedButton,
+    setThisChid,
+} from '../../public/scripts/state/index.js';
 
-function createFakeJQuery(elements = {}) {
-    const getRecord = (selector) => {
-        if (!elements[selector]) {
-            elements[selector] = {
-                value: '',
-                text: '',
-                html: '',
-                attrs: {},
-                props: {},
-                classes: new Set(),
-                data: {},
-                visible: true,
-                scrollTopVal: 0,
-                scrollHeight: 0,
-                listeners: {},
-                childrenMap: {},
-                length: 1,
-            };
-        }
-        return elements[selector];
-    };
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-    const wrap = (record, selector = '') => {
-        const api = {
-            get length() {
-                return record ? record.length : 0;
-            },
-            val(...args) {
-                if (args.length === 0) return record?.value ?? '';
-                if (record) record.value = args[0];
-                return api;
-            },
-            text(...args) {
-                if (args.length === 0) return record?.text ?? '';
-                if (record) record.text = args[0];
-                return api;
-            },
-            html(...args) {
-                if (args.length === 0) return record?.html ?? '';
-                if (record) record.html = args[0];
-                return api;
-            },
-            attr(name, value) {
-                if (typeof name === 'object' && name !== null) {
-                    if (record) Object.assign(record.attrs, name);
-                    return api;
-                }
-                if (arguments.length === 1) return record?.attrs?.[name];
-                if (record) {
-                    if (value === null || value === undefined) delete record.attrs[name];
-                    else record.attrs[name] = String(value);
-                }
-                return api;
-            },
-            removeAttr(name) {
-                if (record) delete record.attrs[name];
-                return api;
-            },
-            prop(name, value) {
-                if (arguments.length === 1) return record?.props?.[name];
-                if (record) record.props[name] = value;
-                return api;
-            },
-            data(name, value) {
-                if (arguments.length === 1) return record?.data?.[name];
-                if (record) record.data[name] = value;
-                return api;
-            },
-            addClass(cls) {
-                record?.classes?.add(cls);
-                return api;
-            },
-            removeClass(cls) {
-                record?.classes?.delete(cls);
-                return api;
-            },
-            toggleClass(cls, state) {
-                if (!record) return api;
-                const on = state === undefined ? !record.classes.has(cls) : Boolean(state);
-                if (on) record.classes.add(cls);
-                else record.classes.delete(cls);
-                return api;
-            },
-            css() {
-                return api;
-            },
-            show() {
-                if (record) record.visible = true;
-                return api;
-            },
-            hide() {
-                if (record) record.visible = false;
-                return api;
-            },
-            toggle(flag) {
-                if (record) record.visible = Boolean(flag);
-                return api;
-            },
-            empty() {
-                if (record) record.children = [];
-                return api;
-            },
-            append() {
-                return api;
-            },
-            clone() {
-                return api;
-            },
-            find(childSel) {
-                if (!record) return wrap(null);
-                const key = `${selector} ${childSel}`.trim();
-                return wrap(getRecord(key), key);
-            },
-            children(childSel) {
-                return api.find(childSel);
-            },
-            parent() {
-                return api;
-            },
-            offset() {
-                return { top: 0, left: 0 };
-            },
-            scrollTop(...args) {
-                if (args.length === 0) return record?.scrollTopVal ?? 0;
-                if (record) record.scrollTopVal = args[0];
-                return api;
-            },
-            get(index) {
-                if (index === 0) return record?.domNode ?? record;
-                return undefined;
-            },
-            on(evt, handler) {
-                if (record) {
-                    record.listeners[evt] ??= [];
-                    record.listeners[evt].push(handler);
-                }
-                return api;
-            },
-            trigger(evt) {
-                if (record?.listeners?.[evt]) {
-                    for (const fn of record.listeners[evt]) {
-                        fn.call(record);
-                    }
-                }
-                return api;
-            },
-            replaceWith() {
-                return api;
-            },
-            pagination() {
-                return api;
-            },
-        };
-        return api;
-    };
+globalThis.structuredClone ??= (value) => v8.deserialize(v8.serialize(value));
 
-    const $ = (input) => {
-        if (typeof input === 'string') {
-            if (Object.prototype.hasOwnProperty.call(elements, input) && elements[input] === null) {
-                return wrap(null, input);
-            }
-            return wrap(getRecord(input), input);
-        }
-        return wrap(input || null);
-    };
-
-    return { $, elements };
+function loadRealJQuery() {
+    const jqSource = fs.readFileSync(
+        path.resolve(__dirname, '../../public/lib/jquery-3.5.1.min.js'),
+        'utf8',
+    );
+    const factory = new Function('window', 'document', jqSource);
+    factory.call(window, window, document);
+    globalThis.jQuery = window.jQuery;
+    globalThis.$ = window.$;
 }
 
-function createResponse({ ok = true, status = 200, statusText = 'OK', jsonBody = {}, textBody = null, contentType = 'application/json' } = {}) {
+loadRealJQuery();
+
+$.fn.pagination = function (opts) {
+    if (opts && typeof opts === 'object' && typeof opts.callback === 'function') {
+        void opts.callback(opts.dataSource || []);
+    }
+    return this;
+};
+
+function buildCharacterCatalogAndEditorDom() {
+    document.body.className = '';
+    document.body.innerHTML = `
+        <div id="rm_info_avatar"></div>
+        <button id="character_cross"></button>
+        <div id="rm_button_selected_ch"><h2></h2></div>
+        <button id="delete_button"></button>
+        <div id="delete_button_div"></div>
+        <button id="export_button"></button>
+        <button id="rm_button_back"></button>
+        <button id="dupe_button"></button>
+        <span id="create_button_label"></span>
+        <button id="char_connections_button"></button>
+        <button id="set_chat_character_settings"></button>
+        <button id="character_import_button"></button>
+        <h3 id="character_popup-button-h3"></h3>
+        <div id="creator_notes_spoiler"></div>
+        <div id="avatar_div"></div>
+        <img id="avatar_load_preview" />
+        <button id="renameCharButton"></button>
+        <div id="name_div"></div>
+        <button class="open_alternate_greetings"></button>
+        <button id="set_character_world"></button>
+        <input type="checkbox" id="fav_checkbox" />
+        <button id="favorite_button"></button>
+        <div class="form_create_bottom_buttons_block"><button class="chat_lorebook_button"></button></div>
+        <div id="character_open_media_overrides"></div>
+        <span id="character_media_allowed_icon"></span>
+        <span id="character_media_forbidden_icon"></span>
+        <button id="character_source"></button>
+        <input type="checkbox" id="card_app_enabled" />
+        <input id="card_app_entry" />
+        <input id="selected_chat_pole" />
+        <input id="create_date_pole" />
+        <input id="chat_import_avatar_url" />
+        <input id="chat_import_character_name" />
+        <input id="character_import_file_type" />
+        <input id="character_search_bar" />
+        <select id="character_sort_order">
+            <option data-field="search" hidden></option>
+            <option data-order="asc" data-field="name"></option>
+        </select>
+        <div id="rm_print_characters_pagination"></div>
+        <div id="rm_print_characters_block"></div>
+        <div id="character_template" style="display: none;">
+            <div class="character_select">
+                <div class="avatar"><img /></div>
+                <span class="ch_name"></span>
+                <span class="ch_avatar_url"></span>
+                <span class="ch_fav_icon"></span>
+                <input class="ch_fav" />
+                <span class="ch_assistant"></span>
+                <div class="ch_description"></div>
+                <div class="character_version"></div>
+                <div class="tags"></div>
+            </div>
+        </div>
+        <div id="bogus_folder_back_template" style="display: none;">
+            <div class="bogus_folder_select"></div>
+        </div>
+        <div id="inline_avatar_template" style="display: none;">
+            <div class="avatar"><img /><input class="ch_fav" /></div>
+        </div>
+        <div id="alternate_greetings_template" style="display: none;">
+            <div class="alternate_grettings">
+                <div class="alternate_grettings_hint"></div>
+                <div class="alternate_greetings_list"></div>
+                <button class="add_alternate_greeting"></button>
+            </div>
+        </div>
+        <div id="alternate_greeting_form_template" style="display: none;">
+            <div class="alternate_greeting">
+                <span class="greeting_index"></span>
+                <textarea class="alternate_greeting_text"></textarea>
+                <button class="editor_maximize"></button>
+                <button class="delete_alternate_greeting"></button>
+                <button class="move_up_alternate_greeting"></button>
+                <button class="move_down_alternate_greeting"></button>
+            </div>
+        </div>
+        <form id="form_create" actiontype="editcharacter">
+            <input id="character_name_pole" name="ch_name" value="Alice" />
+            <input id="avatar_url_pole" name="avatar_url" value="alice.png" />
+            <input type="file" id="add_avatar_button" name="avatar" />
+            <textarea id="description_textarea" name="description">Initial desc</textarea>
+            <textarea id="personality_textarea" name="personality">Kind</textarea>
+            <textarea id="firstmessage_textarea" name="first_mes">Hello</textarea>
+            <input id="scenario_pole" name="scenario" value="" />
+            <textarea id="mes_example_textarea" name="mes_example"></textarea>
+            <textarea id="creator_notes_textarea" name="creator_notes"></textarea>
+            <textarea id="system_prompt_textarea" name="system_prompt"></textarea>
+            <textarea id="post_history_instructions_textarea" name="post_history_instructions"></textarea>
+            <textarea id="tags_textarea" name="tags">fantasy</textarea>
+            <textarea id="creator_textarea" name="creator"></textarea>
+            <textarea id="character_version_textarea" name="character_version">1.0</textarea>
+            <input id="talkativeness_slider" name="talkativeness" value="0.5" />
+            <input id="character_world" name="world" value="" />
+            <textarea id="depth_prompt_prompt" name="depth_prompt_prompt"></textarea>
+            <input id="depth_prompt_depth" name="depth_prompt_depth" value="4" />
+            <input id="depth_prompt_role" name="depth_prompt_role" value="system" />
+            <input id="character_json_data" name="json_data" value="" />
+            <input id="create_button" type="submit" value="Save" />
+        </form>
+    `;
+    const addAvatarInput = document.getElementById('add_avatar_button');
+    Object.defineProperty(addAvatarInput, 'files', {
+        configurable: true,
+        writable: true,
+        value: [],
+    });
+}
+
+function createResponse({ ok = true, status = 200, statusText = 'OK', jsonBody = {}, textBody = null, contentType = 'application/json', headers = {} } = {}) {
     const rawText = textBody !== null ? textBody : JSON.stringify(jsonBody);
+    const normalizedHeaders = new Map(
+        Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]),
+    );
+    if (!normalizedHeaders.has('content-type')) {
+        normalizedHeaders.set('content-type', contentType);
+    }
     return {
         ok,
         status,
         statusText,
         headers: {
             get(name) {
-                const lower = String(name).toLowerCase();
-                if (lower === 'content-type') return contentType;
-                return null;
+                return normalizedHeaders.get(String(name).toLowerCase()) ?? null;
             },
         },
         async text() {
@@ -210,7 +208,7 @@ function createResponse({ ok = true, status = 200, statusText = 'OK', jsonBody =
     };
 }
 
-function makeFakeToastr() {
+function makeToastrSpy() {
     return {
         info: jest.fn(),
         warning: jest.fn(),
@@ -254,13 +252,14 @@ function makeCharacter(overrides = {}) {
 }
 
 function makeBaseEditorHost(overrides = {}) {
-    const { $, elements } = createFakeJQuery(overrides.elements || {});
+    resetAllRuntimeStores();
+    buildCharacterCatalogAndEditorDom();
     const characters = overrides.characters ?? [makeCharacter()];
-    let thisChid = overrides.this_chid !== undefined ? overrides.this_chid : '0';
-    let menuType = overrides.menu_type ?? 'character_edit';
-    let selectedButton = overrides.selected_button ?? 'character_edit';
-    let favChChecked = overrides.fav_ch_checked ?? false;
-    let isCharacterDeletionInProgress = overrides.isCharacterDeletionInProgress ?? false;
+    const thisChid = overrides.this_chid !== undefined ? overrides.this_chid : '0';
+    const menuType = overrides.menu_type ?? 'character_edit';
+    const selectedButton = overrides.selected_button ?? 'character_edit';
+    const favChChecked = overrides.fav_ch_checked ?? false;
+    const isCharacterDeletionInProgress = overrides.isCharacterDeletionInProgress ?? false;
     const createSave = overrides.create_save ?? {
         name: '',
         description: '',
@@ -284,45 +283,29 @@ function makeBaseEditorHost(overrides = {}) {
         extra_books: [],
         avatar: null,
     };
-    const toastr = overrides.toastr ?? makeFakeToastr();
+    setCharacters(characters);
+    setThisChid(thisChid);
+    setMenuTypeValue(menuType);
+    setSelectedButton(selectedButton);
+    setFavChChecked(favChChecked);
+    setIsCharacterDeletionInProgress(isCharacterDeletionInProgress);
+    setCreateSave(createSave);
+    setIsGroupGenerating(overrides.is_group_generating ?? false);
+    setIsSendPress(overrides.is_send_press ?? false);
+
+    const toastr = overrides.toastr ?? makeToastrSpy();
+    globalThis.toastr = toastr;
+
     const host = {
-        $,
-        document: overrides.document ?? { querySelectorAll: () => [] },
-        FormData: overrides.FormData ?? FormData,
-        File: overrides.File ?? File,
-        CustomEvent: overrides.CustomEvent ?? CustomEvent,
-        HTMLImageElement: overrides.HTMLImageElement ?? class FakeHTMLImageElement {},
-        Option: overrides.Option ?? class FakeOption {
-            constructor(text, value, defaultSelected, selected) {
-                this.text = text;
-                this.value = value;
-                this.defaultSelected = defaultSelected;
-                this.selected = selected;
-            }
-        },
-        toastr,
-        getCharacters: () => characters,
-        getThisChid: () => thisChid,
-        setThisChid: (value) => { thisChid = value; },
-        getMenuType: () => menuType,
-        setMenuType: (value) => { menuType = value; },
-        getSelectedButton: () => selectedButton,
-        setSelectedButton: (value) => { selectedButton = value; },
-        getFavChChecked: () => favChChecked,
-        setFavChChecked: (value) => { favChChecked = value; },
-        getIsCharacterDeletionInProgress: () => isCharacterDeletionInProgress,
-        getCreateSave: () => createSave,
+        setThisChid: (value) => { setThisChid(value); },
+        setMenuType: (value) => { setMenuTypeValue(value); },
+        setSelectedButton: (value) => { setSelectedButton(value); },
+        setFavChChecked: (value) => { setFavChChecked(value); },
         getSelectedGroup: () => overrides.selected_group ?? null,
-        getIsGroupGenerating: () => overrides.is_group_generating ?? false,
-        getIsSendPress: () => overrides.is_send_press ?? false,
         getPowerUser: () => overrides.power_user ?? { never_resize_avatars: true },
         getWorldInfo: () => overrides.world_info ?? { charLore: [] },
         getWorldNames: () => overrides.world_names ?? [],
-        getDefaultSaveEditTimeout: () => overrides.defaultSaveEditTimeout ?? 20,
-        getTalkativenessDefault: () => 0.5,
-        getDepthPromptDepthDefault: () => 4,
-        getDepthPromptRoleDefault: () => 'system',
-        Popup: overrides.Popup ?? class FakePopup {
+        Popup: overrides.Popup ?? class StubPopup {
             constructor() {
                 this.cropData = undefined;
             }
@@ -333,11 +316,11 @@ function makeBaseEditorHost(overrides = {}) {
         POPUP_TYPE: { CROP: 'crop', TEXT: 'text', CONFIRM: 'confirm' },
         POPUP_RESULT: { AFFIRMATIVE: 1, CANCELLED: 0 },
         lodash: { isEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
-        debounce: overrides.debounce ?? ((fn, wait) => {
+        debounce: overrides.debounce ?? ((fn, _wait) => {
             let timer;
             return () => {
                 clearTimeout(timer);
-                timer = setTimeout(fn, wait);
+                timer = setTimeout(fn, overrides.defaultSaveEditTimeout ?? 20);
             };
         }),
         getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'test-token' }),
@@ -348,35 +331,47 @@ function makeBaseEditorHost(overrides = {}) {
         getCharaFilename: () => 'alice',
         charUpdatePrimaryWorld: jest.fn(async () => true),
         charSetAuxWorlds: jest.fn(),
-        isMobile: () => false,
         saveSettingsDebounced: jest.fn(),
         favsToHotswap: jest.fn(),
         createTagMapFromList: jest.fn(),
         callGenericPopup: jest.fn(async () => true),
         getCharactersList: jest.fn(async () => {}),
         getOneCharacter: jest.fn(async () => true),
+        unshallowCharacter: jest.fn(async () => {}),
         select_rm_info: jest.fn(),
         regenerateFirstCharacterMessageIfNeeded: jest.fn(async () => {}),
         ...overrides.host,
     };
 
-    return { host, elements, characters, createSave, toastr, getChid: () => thisChid };
+    return { host, characters, createSave, toastr, getChid: () => appRuntimeState.characterCatalog.this_chid };
 }
 
 function makeBaseCatalogHost(overrides = {}) {
-    const { $, elements } = createFakeJQuery(overrides.elements || {});
+    resetAllRuntimeStores();
+    buildCharacterCatalogAndEditorDom();
     const characters = overrides.characters ?? [];
     const groups = overrides.groups ?? [];
     const tags = overrides.tags ?? [];
-    let thisChid = overrides.this_chid !== undefined ? overrides.this_chid : undefined;
-    let menuType = overrides.menu_type ?? 'characters';
-    let selectedButton = overrides.selected_button ?? 'characters';
-    let chatMetadata = overrides.chat_metadata ?? {};
-    let favChChecked = overrides.fav_ch_checked ?? false;
-    let isCharacterDeletionInProgress = overrides.isCharacterDeletionInProgress ?? false;
     const chat = overrides.chat ?? [];
     const createSave = overrides.create_save ?? { avatar: null, name: '' };
-    const toastr = overrides.toastr ?? makeFakeToastr();
+
+    setCharacters(characters);
+    setChat(chat);
+    setThisChid(overrides.this_chid !== undefined ? overrides.this_chid : undefined);
+    setMenuTypeValue(overrides.menu_type ?? 'characters');
+    setSelectedButton(overrides.selected_button ?? 'characters');
+    setChatMetadata(overrides.chat_metadata ?? {});
+    setFavChChecked(overrides.fav_ch_checked ?? false);
+    setIsCharacterDeletionInProgress(overrides.isCharacterDeletionInProgress ?? false);
+    setCreateSave(createSave);
+    setName1(overrides.name1 ?? 'User');
+    setName2(overrides.name2 ?? 'Alice');
+    setIsGroupGenerating(overrides.is_group_generating ?? false);
+    setIsSendPress(overrides.is_send_press ?? false);
+
+    const toastr = overrides.toastr ?? makeToastrSpy();
+    globalThis.toastr = toastr;
+
     const accountMap = new Map(overrides.accountStorageEntries || []);
     const accountStorage = {
         getItem: (key) => accountMap.get(key) ?? null,
@@ -389,60 +384,17 @@ function makeBaseCatalogHost(overrides = {}) {
         applyFilters: (list) => list,
         clearFuzzySearchCaches: jest.fn(),
     };
-    const bodyClasses = new Set();
 
     const host = {
-        $,
-        document: overrides.document ?? {
-            querySelector: () => null,
-            getElementById: () => null,
-            body: {
-                classList: {
-                    toggle: (cls, val) => {
-                        if (val) bodyClasses.add(cls);
-                        else bodyClasses.delete(cls);
-                    },
-                },
-            },
-        },
-        location: overrides.location ?? { reload: jest.fn() },
-        FormData: overrides.FormData ?? FormData,
-        File: overrides.File ?? File,
-        toastr,
-        getCharacters: () => characters,
         getGroups: () => groups,
         getTags: () => tags,
-        getChat: () => chat,
-        getThisChid: () => thisChid,
-        setCharacterId: (value) => { thisChid = value; },
-        setCharacterName: jest.fn(),
+        setCharacterId: (value) => { setThisChid(value); },
+        setCharacterName: jest.fn((value) => { setName2(value); }),
         setActiveCharacter: jest.fn(),
         resetSelectedGroup: jest.fn(),
         getSelectedGroup: () => overrides.selected_group ?? null,
-        getName1: () => overrides.name1 ?? 'User',
-        getName2: () => overrides.name2 ?? 'Alice',
-        getNeutralCharacterName: () => 'Assistant',
-        getSystemUserName: () => 'Luker System',
-        getDefaultAvatar: () => 'img/ai4.png',
         getSafetyChat: () => [],
-        getPerPageDefault: () => 50,
-        getDepthPromptDepthDefault: () => 4,
-        getDepthPromptRoleDefault: () => 'system',
-        getTalkativenessDefault: () => 0.5,
-        getMenuType: () => menuType,
-        setMenuType: (value) => { menuType = value; },
-        getSelectedButton: () => selectedButton,
-        setSelectedButton: (value) => { selectedButton = value; },
-        getChatMetadata: () => chatMetadata,
-        setChatMetadata: (value) => { chatMetadata = value; },
-        getCreateSave: () => createSave,
-        getFavChChecked: () => favChChecked,
-        setFavChChecked: (value) => { favChChecked = value; },
-        setIsCharacterDeletionInProgress: (value) => { isCharacterDeletionInProgress = Boolean(value); },
-        getIsGroupGenerating: () => overrides.is_group_generating ?? false,
-        getIsSendPress: () => overrides.is_send_press ?? false,
-        getThisEditMesId: () => undefined,
-        setThisEditMesId: jest.fn(),
+        setMenuType: (value) => { setMenuTypeValue(value); },
         getPowerUser: () => overrides.power_user ?? { bogus_folders: false, charListGrid: false, tag_import_setting: 0 },
         getEntitiesFilter: () => entitiesFilter,
         getAccountStorage: () => accountStorage,
@@ -545,36 +497,35 @@ function makeBaseCatalogHost(overrides = {}) {
 
     return {
         host,
-        elements,
         characters,
         groups,
         tags,
         toastr,
-        bodyClasses,
-        getChid: () => thisChid,
-        getFavChChecked: () => favChChecked,
-        getIsCharacterDeletionInProgress: () => isCharacterDeletionInProgress,
+        getChid: () => appRuntimeState.characterCatalog.this_chid,
+        getFavChChecked: () => appRuntimeState.characterCatalog.fav_ch_checked,
+        getIsCharacterDeletionInProgress: () => appRuntimeState.characterCatalog.isCharacterDeletionInProgress,
         entitiesFilter,
     };
 }
 
 const originalFetch = globalThis.fetch;
-const originalLocalStorage = globalThis.localStorage;
+const originalToastr = globalThis.toastr;
 
 beforeEach(() => {
-    const store = new Map();
-    globalThis.localStorage = {
-        getItem: (key) => (store.has(key) ? store.get(key) : null),
-        setItem: (key, value) => { store.set(key, String(value)); },
-        removeItem: (key) => { store.delete(key); },
-        clear: () => { store.clear(); },
-    };
+    resetAllRuntimeStores();
+    localStorage.clear();
 });
 
 afterEach(() => {
-    globalThis.fetch = originalFetch;
-    globalThis.localStorage = originalLocalStorage;
+    resetAllRuntimeStores();
+    jest.useRealTimers();
     jest.restoreAllMocks();
+    resetResourceReads();
+    localStorage.clear();
+    if (originalFetch === undefined) delete globalThis.fetch;
+    else globalThis.fetch = originalFetch;
+    if (originalToastr === undefined) delete globalThis.toastr;
+    else globalThis.toastr = originalToastr;
 });
 
 describe('character editor pure helpers', () => {
@@ -631,12 +582,26 @@ describe('createCharacterEditorController', () => {
         expect(() => createCharacterEditorController(tdzHost)).not.toThrow();
     });
 
-    test('persistCharacterData falls back to persistCharacterDataLegacy when extensions changed and invalidates cache', async () => {
+    test('persistCharacterData falls back to persistCharacterDataLegacy when extensions changed and invalidates in-flight character reads', async () => {
         const fetchCalls = [];
-        globalThis.fetch = jest.fn(async (url, init) => {
-            fetchCalls.push({ url: String(url), init });
-            if (String(url).startsWith('/api/bootstrap/metadata')) {
+        let markReadInFlight;
+        const readInFlight = new Promise((resolve) => {
+            markReadInFlight = resolve;
+        });
+
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const u = String(url);
+            fetchCalls.push({ url: u, init });
+            if (u.startsWith('/api/bootstrap/metadata')) {
                 return createResponse({ jsonBody: { account: 'default-user' } });
+            }
+            if (u.startsWith('/api/characters/fields') || u.startsWith('/api/characters/meta')) {
+                markReadInFlight();
+                return new Promise((_resolve, reject) => {
+                    init.signal?.addEventListener('abort', () => {
+                        reject(new DOMException('Aborted', 'AbortError'));
+                    }, { once: true });
+                });
             }
             return createResponse({ textBody: 'OK', contentType: 'text/plain' });
         });
@@ -647,13 +612,53 @@ describe('createCharacterEditorController', () => {
         const { host } = makeBaseEditorHost({ characters: [char] });
         const controller = createCharacterEditorController(host);
 
+        const inFlightRead = loadCharacterResource('alice.png');
+        await readInFlight;
         await controller.persistCharacterData(0);
 
         const editCall = fetchCalls.find((c) => c.url.startsWith('/api/characters/edit'));
         expect(editCall).toBeTruthy();
         expect(editCall.init.body.get('world')).toBe('NewWorld');
         expect(editCall.init.body.getAll('alternate_greetings')).toEqual(['Hi there', 'Welcome']);
-        expect(fetchCalls.some((c) => c.url.startsWith('/api/bootstrap/metadata'))).toBe(true);
+        await expect(inFlightRead).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
+    test('persistCharacterData forwards explicit options.data to legacy fallback without mutating character.data on failure', async () => {
+        let shouldFail = true;
+        const editPayloads = [];
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            if (String(url).startsWith('/api/characters/edit')) {
+                editPayloads.push(init.body);
+                if (shouldFail) {
+                    return createResponse({ ok: false, status: 500, statusText: 'Boom', textBody: 'save failed', contentType: 'text/plain' });
+                }
+                return createResponse({ textBody: 'OK', contentType: 'text/plain' });
+            }
+            return createResponse({ jsonBody: { account: 'default-user' } });
+        });
+
+        const char = makeCharacter();
+        const originalData = char.data;
+        const explicitData = {
+            ...structuredClone(originalData),
+            description: 'Explicit legacy desc',
+            extensions: { ...originalData.extensions, world: 'ExplicitWorld' },
+        };
+        const { host } = makeBaseEditorHost({ characters: [char] });
+        const controller = createCharacterEditorController(host);
+
+        await expect(controller.persistCharacterData(0, { data: explicitData })).rejects.toThrow(/HTTP 500/);
+        expect(char.data).toBe(originalData);
+        expect(char.data.description).toBe('Initial desc');
+        expect(editPayloads[0].get('description')).toBe('Explicit legacy desc');
+        expect(editPayloads[0].get('world')).toBe('ExplicitWorld');
+        expect(JSON.parse(editPayloads[0].get('json_data')).data.description).toBe('Explicit legacy desc');
+
+        shouldFail = false;
+        await controller.persistCharacterData(0, { data: explicitData });
+        expect(char.data).toBe(explicitData);
+        expect(editPayloads[1].get('description')).toBe('Explicit legacy desc');
+        expect(editPayloads[1].get('world')).toBe('ExplicitWorld');
     });
 
     test('updateCharacterData rejects extensions writes, syncs active form DOM, emits event, and persists immediately', async () => {
@@ -666,7 +671,7 @@ describe('createCharacterEditorController', () => {
             return createResponse({ jsonBody: { ok: true } });
         });
 
-        const { host, elements, characters } = makeBaseEditorHost();
+        const { host, characters } = makeBaseEditorHost();
         const controller = createCharacterEditorController(host);
         const emitted = [];
         const listener = (payload) => emitted.push(payload);
@@ -681,8 +686,8 @@ describe('createCharacterEditorController', () => {
 
             expect(characters[0].data.description).toBe('Updated');
             expect(characters[0].data.tags).toEqual(['a', 'b']);
-            expect(elements['#description_textarea'].value).toBe('Updated');
-            expect(elements['#tags_textarea'].value).toBe('a, b');
+            expect($('#description_textarea').val()).toBe('Updated');
+            expect($('#tags_textarea').val()).toBe('a, b');
             expect(emitted).toEqual([{ charId: 0, keys: ['description', 'tags'] }]);
 
             const patchCall = fetchCalls.find((c) => c.url.startsWith('/api/characters/patch'));
@@ -720,94 +725,197 @@ describe('createCharacterEditorController', () => {
         expect(patchedAvatars.sort()).toEqual(['alice.png', 'bob.png']);
     });
 
-    test('createOrEditCharacter handles create branch and delegates catalog refresh lazily', async () => {
+    test('createOrEditCharacter handles create branch on real form DOM and delegates catalog refresh lazily', async () => {
         const fetchCalls = [];
         globalThis.fetch = jest.fn(async (url, init) => {
             fetchCalls.push({ url: String(url), init });
             return createResponse({ textBody: 'newchar.png', contentType: 'text/plain' });
         });
 
-        const { host, elements, createSave } = makeBaseEditorHost({
+        const { host, createSave } = makeBaseEditorHost({
             host: {
                 getCharactersList: jest.fn(async () => {}),
                 select_rm_info: jest.fn(),
             },
         });
-        elements['#form_create'] = {
-            value: '',
-            attrs: { actiontype: 'createcharacter' },
-            props: {},
-            classes: new Set(),
-            data: {},
-            domNode: { tagName: 'FORM' },
-            length: 1,
-            listeners: {},
-        };
-        elements['#character_name_pole'] = { value: 'New Hero', attrs: {}, props: {}, classes: new Set(), data: {}, length: 1, listeners: {} };
+        $('#form_create').attr('actiontype', 'createcharacter');
+        $('#character_name_pole').val('New Hero');
         createSave.alternate_greetings = ['Hey!'];
         createSave.extensions = { foo: 'bar' };
-
-        class StubFormData {
-            constructor() {
-                this.map = new Map();
-            }
-            set(k, v) { this.map.set(k, [v]); }
-            get(k) { return this.map.get(k)?.[0] ?? null; }
-            delete(k) { this.map.delete(k); }
-            append(k, v) {
-                const arr = this.map.get(k) || [];
-                arr.push(v);
-                this.map.set(k, arr);
-            }
-        }
-        host.FormData = StubFormData;
 
         const controller = createCharacterEditorController(host);
         await controller.createOrEditCharacter();
 
         const createCall = fetchCalls.find((c) => c.url.startsWith('/api/characters/create'));
         expect(createCall).toBeTruthy();
+        expect(createCall.init.body).toBeInstanceOf(FormData);
+        expect(createCall.init.body.get('ch_name')).toBe('New Hero');
         expect(createCall.init.body.get('fav')).toBe('false');
+        expect(createCall.init.body.getAll('alternate_greetings')).toEqual(['Hey!']);
         expect(host.getCharactersList).toHaveBeenCalledTimes(1);
         expect(host.select_rm_info).toHaveBeenCalledWith('char_create', 'newchar.png', 'alice.png');
     });
 
-    test('read_avatar_load preserves globalThis receiver when host.fetch is omitted', async () => {
-        const seenReceivers = [];
-        globalThis.fetch = function fakeFetch() {
-            seenReceivers.push(this);
-            return Promise.resolve(createResponse({ textBody: '', contentType: 'image/png' }));
-        };
+    test('read_avatar_load saves character, reloads avatar thumbnail and image URLs, and refreshes matching img nodes', async () => {
+        const requestedUrls = [];
+        globalThis.fetch = jest.fn(async (url) => {
+            requestedUrls.push(String(url));
+            return createResponse({ textBody: 'OK', contentType: 'text/plain' });
+        });
 
-        const { host, elements } = makeBaseEditorHost({
+        const { host } = makeBaseEditorHost({
             menu_type: 'character_edit',
             selected_button: 'character_edit',
-            document: { querySelectorAll: () => [] },
         });
-        elements['#form_create'] = {
-            value: '',
-            attrs: { actiontype: 'editcharacter' },
-            props: {},
-            classes: new Set(),
-            data: {},
-            domNode: {},
-            length: 1,
-            listeners: {},
-        };
-        class StubFormData {
-            get(k) { return k === 'avatar_url' ? 'alice.png' : null; }
-            set() {}
-        }
-        host.FormData = StubFormData;
-        host.fetch = undefined;
+        const thumbImg = document.createElement('img');
+        thumbImg.setAttribute('src', '/thumbnail?type=avatar&file=alice.png');
+        document.body.appendChild(thumbImg);
 
         const controller = createCharacterEditorController(host);
-        await controller.read_avatar_load({ files: [{ name: 'pic.png' }] });
+        await controller.read_avatar_load({ files: [new File(['png'], 'pic.png', { type: 'image/png' })] });
 
-        expect(seenReceivers.length).toBeGreaterThanOrEqual(2);
-        for (const receiver of seenReceivers) {
-            expect(receiver).toBe(globalThis);
-        }
+        expect(requestedUrls).toContain('/thumbnail?type=avatar&file=alice.png');
+        expect(requestedUrls).toContain('/characters/alice.png');
+        expect($('#avatar_load_preview').attr('src')).toBe('data:image/png;base64,AAA');
+    });
+
+    test('updateCharacterData and persistCharacterData hydrate shallow characters first and fail closed when hydration fails', async () => {
+        const fetchCalls = [];
+        globalThis.fetch = jest.fn(async (url, init) => {
+            fetchCalls.push({ url: String(url), init });
+            return createResponse({ jsonBody: { ok: true } });
+        });
+
+        const shallowEntry = {
+            name: 'Alice',
+            avatar: 'alice.png',
+            shallow: true,
+            chat: 'Alice - Chat',
+            create_date: '2026-01-01',
+            data: {
+                name: 'Alice',
+                extensions: { fav: false, luker: { dedicated_personas: ['p1'] } },
+            },
+        };
+        const fullHydrated = makeCharacter({
+            avatar: 'alice.png',
+            chat: 'Alice - Chat',
+            data: {
+                name: 'Alice',
+                description: 'Full on-disk description',
+                first_mes: 'Full on-disk greeting',
+                alternate_greetings: ['Greeting A', 'Greeting B'],
+                extensions: {
+                    fav: false,
+                    talkativeness: 0.5,
+                    world: 'BoundLore',
+                    luker: {
+                        dedicated_personas: ['p1'],
+                        chat_completion_preset: { defaultPresetName: 'Main' },
+                    },
+                },
+            },
+        });
+
+        // 1. Hydration fails (unshallowCharacter leaves shallow true) -> must throw + toastr.error once, zero write requests!
+        const failingChars = [structuredClone(shallowEntry)];
+        const failingEnv = makeBaseEditorHost({
+            characters: failingChars,
+            host: {
+                unshallowCharacter: jest.fn(async () => {}),
+            },
+        });
+        const failingController = createCharacterEditorController(failingEnv.host);
+
+        await expect(
+            failingController.updateCharacterData(0, { description: 'Should not write' }, { persist: true, immediate: true }),
+        ).rejects.toThrow(/alice\.png/i);
+        expect(failingEnv.toastr.error).toHaveBeenCalledTimes(1);
+        expect(fetchCalls).toHaveLength(0);
+
+        failingEnv.toastr.error.mockClear();
+        await expect(failingController.persistCharacterData(0)).rejects.toThrow(/alice\.png/i);
+        expect(failingEnv.toastr.error).toHaveBeenCalledTimes(1);
+        expect(fetchCalls).toHaveLength(0);
+
+        // 1b. If unshallowCharacter already toasted and flagged hydrationToastShown, editor-controller does not duplicate toastr.error
+        const preToastedChars = [structuredClone(shallowEntry)];
+        const preToastedEnv = makeBaseEditorHost({
+            characters: preToastedChars,
+            host: {
+                unshallowCharacter: jest.fn(async () => {
+                    const err = new Error('network failed');
+                    err.hydrationToastShown = true;
+                    throw err;
+                }),
+            },
+        });
+        const preToastedController = createCharacterEditorController(preToastedEnv.host);
+        await expect(preToastedController.persistCharacterData(0)).rejects.toThrow(/alice\.png/i);
+        expect(preToastedEnv.toastr.error).not.toHaveBeenCalled();
+
+        // 2. Hydration succeeds -> replaces shallow entry with full card, applies patch onto hydrated card, and issues JSON Patch (never legacy empty overwrite)
+        const hydratingChars = [structuredClone(shallowEntry)];
+        const hydratingEnv = makeBaseEditorHost({
+            characters: hydratingChars,
+            host: {
+                unshallowCharacter: jest.fn(async (charId) => {
+                    expect(charId).toBe(0);
+                    hydratingChars[0] = structuredClone(fullHydrated);
+                }),
+            },
+        });
+        const hydratingController = createCharacterEditorController(hydratingEnv.host);
+
+        await hydratingController.updateCharacterData(0, { description: 'Updated after hydration' }, { persist: true, immediate: true });
+
+        expect(hydratingEnv.host.unshallowCharacter).toHaveBeenCalledTimes(1);
+        expect(hydratingChars[0].shallow).toBeUndefined();
+        expect(hydratingChars[0].data.description).toBe('Updated after hydration');
+        expect(hydratingChars[0].data.first_mes).toBe('Full on-disk greeting');
+        expect(hydratingChars[0].data.alternate_greetings).toEqual(['Greeting A', 'Greeting B']);
+        expect(hydratingChars[0].data.extensions.luker.chat_completion_preset).toEqual({ defaultPresetName: 'Main' });
+
+        expect(fetchCalls.some((c) => c.url.startsWith('/api/characters/edit'))).toBe(false);
+        const patchCall = fetchCalls.find((c) => c.url.startsWith('/api/characters/patch'));
+        expect(patchCall).toBeTruthy();
+        expect(JSON.parse(patchCall.init.body).operations).toEqual([
+            { op: 'add', path: '/data/description', value: 'Updated after hydration' },
+        ]);
+    });
+
+    test('persistCharacterDataDebounced surfaces errors via toastr.error and persistCharacterData keeps V1 json_data in sync', async () => {
+        globalThis.fetch = jest.fn(async (url) => {
+            if (String(url).startsWith('/api/characters/patch')) {
+                return createResponse({ ok: false, status: 500, statusText: 'Server Error', textBody: 'disk full' });
+            }
+            return createResponse({ jsonBody: { ok: true } });
+        });
+
+        const failingChar = makeCharacter({ avatar: 'alice.png' });
+        failingChar.data.description = 'trigger-patch';
+        const { host, toastr } = makeBaseEditorHost({ characters: [failingChar], defaultSaveEditTimeout: 10 });
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const controller = createCharacterEditorController(host);
+
+        controller.persistCharacterDataDebounced(0);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+
+        expect(errSpy).toHaveBeenCalled();
+        expect(toastr.error).toHaveBeenCalledTimes(1);
+
+        // V1 root-level json_data (without .data container) updates cleanly after PATCH without console.warn swallow
+        globalThis.fetch = jest.fn(async () => createResponse({ jsonBody: { ok: true } }));
+        const v1Char = makeCharacter({
+            avatar: 'v1.png',
+            json_data: JSON.stringify({ name: 'Alice', description: 'Initial desc', personality: 'Kind', first_mes: 'Hello', tags: ['fantasy'], character_version: '1.0', alternate_greetings: [], extensions: { talkativeness: 0.5, fav: false, world: '' } }),
+        });
+        v1Char.data.description = 'V1 updated desc';
+        const v1Env = makeBaseEditorHost({ characters: [v1Char] });
+        const v1Controller = createCharacterEditorController(v1Env.host);
+
+        await v1Controller.persistCharacterData(0);
+        expect(JSON.parse(v1Char.json_data).data.description).toBe('V1 updated desc');
     });
 });
 
@@ -878,7 +986,7 @@ describe('createCharacterCatalogController', () => {
         expect(characters[0].chat).toBe('Alice - Live Chat');
         expect(characters[1].name).toBe('Bob');
         expect(characters[1].chat).toBe('Bob - 2026-01-01@00h00m00s');
-        expect(getChid()).toBe(0);
+        expect(getChid()).toBe('0');
         expect(host.loadGroups).toHaveBeenCalledTimes(1);
     });
 
@@ -897,8 +1005,8 @@ describe('createCharacterCatalogController', () => {
         const switched = await controller.selectCharacterById(1);
 
         expect(switched).toBe(true);
-        expect(getChid()).toBe(1);
-        expect(host.getChat()).toBe(liveChat);
+        expect(getChid()).toBe('1');
+        expect(appRuntimeState.chatSession.chat).toBe(liveChat);
         expect(host.loadChat).toHaveBeenCalledTimes(1);
     });
 
@@ -918,7 +1026,7 @@ describe('createCharacterCatalogController', () => {
             return origSetCharacterId(nextId);
         });
         host.flushPendingSettingsSave = jest.fn(async () => {
-            chidSeenDuringFlush = host.getThisChid();
+            chidSeenDuringFlush = getChid();
             callOrder.push('flushPendingSettingsSave');
         });
         const controller = createCharacterCatalogController(host);
@@ -927,9 +1035,9 @@ describe('createCharacterCatalogController', () => {
 
         expect(switched).toBe(true);
         expect(host.flushPendingSettingsSave).toHaveBeenCalledTimes(1);
-        expect(chidSeenDuringFlush).toBe(0);
+        expect(chidSeenDuringFlush).toBe('0');
         expect(callOrder.indexOf('flushPendingSettingsSave')).toBeLessThan(callOrder.indexOf('setCharacterId:undefined'));
-        expect(getChid()).toBe(1);
+        expect(getChid()).toBe('1');
     });
 
     test('selectCharacterById aborts switch when chat transition epoch changes during pending settings flush', async () => {
@@ -950,7 +1058,7 @@ describe('createCharacterCatalogController', () => {
         const switched = await controller.selectCharacterById(1);
 
         expect(switched).toBe(false);
-        expect(getChid()).toBe(0);
+        expect(getChid()).toBe('0');
         expect(host.loadChat).not.toHaveBeenCalled();
     });
 
@@ -960,12 +1068,17 @@ describe('createCharacterCatalogController', () => {
                 return createResponse({ jsonBody: { path: 'alice-copy.png' } });
             }
             if (String(url) === '/api/characters/all') {
-                return createResponse({ jsonBody: [] });
+                return createResponse({
+                    jsonBody: [
+                        { name: 'Alice', avatar: 'alice.png' },
+                        { name: 'Alice Copy', avatar: 'alice-copy.png' },
+                    ],
+                });
             }
             return createResponse({ jsonBody: {} });
         });
 
-        const { host } = makeBaseCatalogHost({
+        const { host, toastr } = makeBaseCatalogHost({
             characters: [{ name: 'Alice', avatar: 'alice.png' }],
             this_chid: 0,
         });
@@ -978,7 +1091,7 @@ describe('createCharacterCatalogController', () => {
             const newPath = await controller.duplicateCharacter({ silent: true });
             expect(newPath).toBe('alice-copy.png');
             expect(events).toEqual([{ oldAvatar: 'alice.png', newAvatar: 'alice-copy.png' }]);
-            expect(host.toastr.success).toHaveBeenCalled();
+            expect(toastr.success).toHaveBeenCalled();
         } finally {
             eventSource.removeListener(event_types.CHARACTER_DUPLICATED, listener);
         }
@@ -1017,7 +1130,7 @@ describe('createCharacterCatalogController', () => {
         expect(characters[0].avatar).toBe('alicia.png');
     });
 
-    test('deleteCharacter executes real delete flow with non-detached globalThis.fetch receiver', async () => {
+    test('deleteCharacter executes real delete flow via globalThis.fetch', async () => {
         const seenReceivers = [];
         globalThis.fetch = function fakeFetch(url) {
             seenReceivers.push(this);
@@ -1068,67 +1181,125 @@ describe('createCharacterCatalogController', () => {
             return createResponse({ jsonBody: {} });
         });
 
-        const { host } = makeBaseCatalogHost({ characters: [] });
+        const { host, toastr } = makeBaseCatalogHost({ characters: [] });
         const controller = createCharacterCatalogController(host);
         const importedEvents = [];
         const listener = (payload) => importedEvents.push(payload);
         eventSource.on(event_types.CHARACTER_IMPORTED, listener);
 
         try {
-            const validFile = { name: 'hero.charx', type: '' };
-            const badFile = { name: 'notes.txt', type: 'text/plain' };
+            const validFile = new File(['card-bytes'], 'hero.charx', { type: '' });
+            const badFile = new File(['text'], 'notes.txt', { type: 'text/plain' });
             const result = await controller.processDroppedFiles([validFile, badFile]);
 
             expect(result).toEqual(['imported_hero.png']);
-            expect(host.toastr.warning).toHaveBeenCalledTimes(1);
+            expect(toastr.warning).toHaveBeenCalledTimes(1);
             expect(importedEvents).toEqual([{ avatar: 'imported_hero.png' }]);
         } finally {
             eventSource.removeListener(event_types.CHARACTER_IMPORTED, listener);
         }
     });
 
-    test('select_rm_info preserves globalThis receiver for setTimeout/clearTimeout and select_rm_create bridges read_avatar_load lazily', () => {
-        const timerReceivers = [];
-        const origSetTimeout = globalThis.setTimeout;
-        const origClearTimeout = globalThis.clearTimeout;
-        globalThis.setTimeout = function fakeSetTimeout(fn, ms) {
-            timerReceivers.push(['set', this, ms]);
-            return 42;
+    test('select_rm_info schedules highlight timer cleanly and select_rm_create bridges read_avatar_load lazily', () => {
+        jest.useFakeTimers();
+        const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+        const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+
+        const { host } = makeBaseCatalogHost({
+            selected_button: 'create',
+            create_save: { avatar: ['file1'], name: '' },
+        });
+        const domInput = document.getElementById('add_avatar_button');
+        const controller = createCharacterCatalogController(host);
+
+        controller.select_rm_info('char_create', 'alice.png');
+        controller.select_rm_info('char_import', 'bob.png');
+        expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 250);
+        expect(clearTimeoutSpy).toHaveBeenCalledTimes(2);
+
+        controller.select_rm_create({ switchMenu: false });
+        expect(domInput.files).toEqual(['file1']);
+        expect(host.read_avatar_load).toHaveBeenCalledWith(domInput);
+    });
+
+    test('unshallowCharacter throws and notifies toastr.error when hydration fails or avatar is missing, blocking empty editor population', async () => {
+        globalThis.fetch = jest.fn(async (url) => {
+            const u = String(url);
+            if (u.startsWith('/api/bootstrap/metadata')) {
+                return createResponse({ jsonBody: { account: 'default-user' } });
+            }
+            if (u.startsWith('/api/characters/fields') || u.startsWith('/api/characters/meta')) {
+                return createResponse({ ok: false, status: 500, statusText: 'Internal Server Error' });
+            }
+            throw new Error(`Unexpected URL: ${u}`);
+        });
+
+        const shallowChar = {
+            name: 'Alice',
+            avatar: 'alice.png',
+            shallow: true,
+            chat: 'Alice - Chat',
+            create_date: '2026-01-01',
+            data: { name: 'Alice', extensions: { fav: false } },
         };
-        globalThis.clearTimeout = function fakeClearTimeout(id) {
-            timerReceivers.push(['clear', this, id]);
+        const missingAvatarShallow = {
+            name: 'Ghost',
+            avatar: '',
+            shallow: true,
+            data: { name: 'Ghost', extensions: {} },
         };
 
-        try {
-            const { host, elements } = makeBaseCatalogHost({
-                selected_button: 'create',
-                create_save: { avatar: ['file1'], name: '' },
-            });
-            const domInput = { files: null };
-            elements['#add_avatar_button'] = {
-                value: '',
-                attrs: {},
-                props: {},
-                classes: new Set(),
-                data: {},
-                domNode: domInput,
-                length: 1,
-                listeners: {},
-            };
-            const controller = createCharacterCatalogController(host);
+        const { host, toastr } = makeBaseCatalogHost({
+            characters: [shallowChar, missingAvatarShallow],
+            this_chid: 0,
+            selected_button: 'characters',
+        });
+        $('#description_textarea').val('KEEP_EXISTING_DOM');
+        $('#firstmessage_textarea').val('KEEP_FIRST_MES');
 
-            controller.select_rm_info('char_create', 'alice.png');
-            controller.select_rm_info('char_import', 'bob.png');
-            expect(timerReceivers[0]).toEqual(['clear', globalThis, undefined]);
-            expect(timerReceivers[1]).toEqual(['set', globalThis, 250]);
-            expect(timerReceivers[2]).toEqual(['clear', globalThis, 42]);
+        const controller = createCharacterCatalogController(host);
 
-            controller.select_rm_create({ switchMenu: false });
-            expect(domInput.files).toEqual(['file1']);
-            expect(host.read_avatar_load).toHaveBeenCalledWith(domInput);
-        } finally {
-            globalThis.setTimeout = origSetTimeout;
-            globalThis.clearTimeout = origClearTimeout;
-        }
+        await expect(controller.unshallowCharacter(1)).rejects.toThrow(/avatar/i);
+        expect(toastr.error).toHaveBeenCalledTimes(1);
+
+        toastr.error.mockClear();
+        await expect(controller.selectCharacterById(0)).rejects.toThrow(/alice\.png/i);
+        expect(toastr.error).toHaveBeenCalledTimes(1);
+        expect($('#description_textarea').val()).toBe('KEEP_EXISTING_DOM');
+        expect($('#firstmessage_textarea').val()).toBe('KEEP_FIRST_MES');
+        expect(appRuntimeState.uiShell.selected_button).toBe('characters');
+    });
+
+    test('importFromURL downloads valid URI entries into File objects and reports fetch failures via toastr.error', async () => {
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        globalThis.fetch = jest.fn(async (url) => {
+            if (String(url).includes('ok.example')) {
+                return createResponse({
+                    textBody: 'png-data',
+                    contentType: 'image/png',
+                    headers: { 'Content-Disposition': 'attachment; filename="sera.png"' },
+                });
+            }
+            throw new Error('ECONNREFUSED');
+        });
+
+        const { host, toastr } = makeBaseCatalogHost();
+        const controller = createCharacterCatalogController(host);
+        const files = [];
+        const items = [{
+            type: 'text/uri-list',
+            getAsString: (cb) => cb('https://ok.example/card\nhttps://bad.example/card.png'),
+        }];
+
+        await controller.importFromURL(items, files);
+
+        expect(files).toHaveLength(1);
+        expect(files[0]).toBeInstanceOf(File);
+        expect(files[0].name).toBe('sera.png');
+        expect(errSpy).toHaveBeenCalled();
+        expect(toastr.error).toHaveBeenCalledWith(
+            expect.stringContaining('ECONNREFUSED'),
+            'Could not import character',
+        );
     });
 });

@@ -647,6 +647,94 @@ describe('browser loadCharacterResource grouped flow and conflict handling', () 
         await expect(loadPromise).rejects.toThrow();
         expect(new Set(aborted)).toEqual(new Set(['/api/characters/group', '/api/characters/field']));
     });
+
+    test('retries once on transient read_conflict and returns the fresh hydrated character snapshot', async () => {
+        const rawLayout = [
+            '{"spec":', { path: '/spec' },
+            ',"spec_version":', { path: '/spec_version' },
+            ',"data":{"name":', { path: '/data/name' },
+            ',"first_mes":', { path: '/data/first_mes' },
+            ',"extensions":{"plugin":', { path: '/data/extensions/plugin' }, '}}}',
+        ];
+        let directoryAttempt = 0;
+
+        globalThis.fetch = jest.fn(async (url) => {
+            const parsed = new URL(String(url), 'http://127.0.0.1');
+            if (parsed.pathname === '/api/bootstrap/metadata') {
+                return textResponse(JSON.stringify({ account: 'u1' }));
+            }
+            if (parsed.pathname === '/api/characters/fields') {
+                directoryAttempt += 1;
+                const pluginEtag = directoryAttempt === 1 ? 'W/"plugin-v1"' : 'W/"plugin-v2"';
+                return textResponse(JSON.stringify({
+                    rawLayout,
+                    groups: [{ id: 'card-core', etag: 'W/"core-v1"' }],
+                    fields: [{ path: '/data/extensions/plugin', etag: pluginEtag }],
+                }), { etag: `W/"dir-v${directoryAttempt}"` });
+            }
+            if (parsed.pathname === '/api/characters/meta') {
+                return textResponse(JSON.stringify({ date_added: 1700000000000, date_last_chat: 0, chat_size: 0 }), { etag: 'W/"meta"' });
+            }
+            if (parsed.pathname === '/api/characters/group') {
+                return textResponse(JSON.stringify({
+                    group: 'card-core',
+                    fields: {
+                        '/spec': '"chara_card_v2"',
+                        '/spec_version': '"2.0"',
+                        '/data/name': '"Alice"',
+                        '/data/first_mes': '"Welcome back!"',
+                    },
+                }), { etag: 'W/"core-v1"' });
+            }
+            if (parsed.pathname === '/api/characters/field') {
+                // Concurrent extension write bumped field validator to v2 before attempt 1 reached round 2.
+                return textResponse('{"enabled":true,"version":2}', { etag: 'W/"plugin-v2"' });
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+        });
+
+        const character = await loadCharacterResource('Alice.png');
+        expect(directoryAttempt).toBe(2);
+        expect(character.name).toBe('Alice');
+        expect(character.first_mes).toBe('Welcome back!');
+        expect(character.data.extensions.plugin).toEqual({ enabled: true, version: 2 });
+    });
+
+    test('invalidateCharacterResource rejects a stale read even when bootstrap is still in flight', async () => {
+        let releaseBootstrap;
+        const bootstrapGate = new Promise((resolveGate) => {
+            releaseBootstrap = resolveGate;
+        });
+
+        globalThis.fetch = jest.fn(async (url) => {
+            const parsed = new URL(String(url), 'http://127.0.0.1');
+            if (parsed.pathname === '/api/bootstrap/metadata') {
+                await bootstrapGate;
+                return textResponse(JSON.stringify({ account: 'u1' }));
+            }
+            if (parsed.pathname === '/api/characters/fields') {
+                return textResponse(JSON.stringify({
+                    rawLayout: ['{"name":', { path: '/name' }, '}'],
+                    groups: [{ id: 'card-core', etag: 'W/"core"' }],
+                    fields: [],
+                }), { etag: 'W/"dir"' });
+            }
+            if (parsed.pathname === '/api/characters/meta') {
+                return textResponse(JSON.stringify({ date_added: 1, date_last_chat: 0, chat_size: 0 }), { etag: 'W/"meta"' });
+            }
+            if (parsed.pathname === '/api/characters/group') {
+                return textResponse(JSON.stringify({ group: 'card-core', fields: { '/name': '"Stale"' } }), { etag: 'W/"core"' });
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+        });
+
+        const staleLoad = loadCharacterResource('Alice.png');
+        const invalidatePromise = invalidateCharacterResource('Alice.png');
+        releaseBootstrap();
+        await invalidatePromise;
+
+        await expect(staleLoad).rejects.toMatchObject({ name: 'AbortError' });
+    });
 });
 
 describe('Android view-cache bypass preservation', () => {

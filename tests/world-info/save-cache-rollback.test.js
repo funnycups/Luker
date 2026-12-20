@@ -580,6 +580,51 @@ describe('world-info-cache-coordinator saveWorldInfo cache rollback and delete f
         await expect(saveWorldInfo('BadPayloadBook', { entries: {} }, true))
             .rejects.toThrow('Failed to save world info: 400 - Is not a valid world info file');
     });
+
+    test('deleteWorldInfoRecord flushes pending settings save, sends X-Idempotency-Key, and reconciles X-Settings-Delta operations', async () => {
+        const cache = new StructuredCloneMap({ cloneOnGet: true, cloneOnSet: true });
+        cache.set('LegacyCoordBook', { entries: {} });
+        let flushed = 0;
+        const reconciledOps = [];
+        const coord = createWorldInfoPersistenceCoordinator({
+            worldInfoCache: cache,
+            debounce: (fn) => fn,
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-Idempotency-Key': 'stale-key' }),
+            flushPendingSettingsSave: async () => {
+                flushed += 1;
+            },
+            reconcileServerSettingsDelta: (ops) => {
+                reconciledOps.push(...ops);
+            },
+        });
+
+        const serverOps = [{ op: 'remove', path: '/world_info_settings/world_info/globalSelect/0' }];
+        const encodedDelta = Buffer.from(JSON.stringify(serverOps), 'utf8').toString('base64');
+        const fetchCalls = [];
+        globalThis.fetch = jest.fn(async (url, init) => {
+            fetchCalls.push({ url, init, flushedAtFetch: flushed });
+            return {
+                ok: true,
+                status: 200,
+                headers: {
+                    get: (name) => (String(name).toLowerCase() === 'x-settings-delta' ? encodedDelta : null),
+                },
+            };
+        });
+
+        const outcome = await coord.deleteWorldInfoRecord('LegacyCoordBook');
+        expect(outcome).toEqual({
+            deleted: true,
+            resolvedName: 'LegacyCoordBook',
+            settingsDelta: { operations: serverOps },
+        });
+        expect(fetchCalls).toHaveLength(1);
+        expect(fetchCalls[0].flushedAtFetch).toBe(1);
+        expect(fetchCalls[0].init.headers['X-Idempotency-Key']).toBeDefined();
+        expect(fetchCalls[0].init.headers['X-Idempotency-Key']).not.toBe('stale-key');
+        expect(reconciledOps).toEqual(serverOps);
+        expect(cache.has('LegacyCoordBook')).toBe(false);
+    });
 });
 
 describe('normalizeEmbeddedWorldBookName', () => {

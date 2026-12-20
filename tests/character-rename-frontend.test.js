@@ -257,6 +257,8 @@ jest.unstable_mockModule('../public/scripts/power-user.js', () => ({
 jest.unstable_mockModule('../public/scripts/constants.js', () => ({
     debounce_timeout: { short: 1, standard: 1, relaxed: 1 },
     MEDIA_REQUEST_TYPE: {},
+    SWIPE_DIRECTION: { LEFT: 0, RIGHT: 1 },
+    SWIPE_STATE: { NONE: 0 },
     VIDEO_EXTENSIONS: ['mp4', 'webm'],
 }));
 jest.unstable_mockModule('../public/scripts/lib/group-generation-controller.js', () => ({

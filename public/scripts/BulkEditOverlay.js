@@ -820,6 +820,7 @@ class BulkEditOverlay {
 
             const result = await response.json();
             const updatedSet = new Set(Array.isArray(result?.updated) ? result.updated : []);
+            await Promise.all([...updatedSet].map((avatar) => invalidateCharacterResource(avatar)));
 
             for (const { characterId, character } of selectedItems) {
                 if (!updatedSet.has(character.avatar)) {

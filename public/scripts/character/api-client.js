@@ -7,6 +7,7 @@
  */
 
 import { createIdempotencyHeaders } from '../lib/idempotency.js';
+import { invalidateCharacterResource } from './resource-read.js';
 
 export class CharacterWriteError extends Error {
     /**
@@ -178,6 +179,7 @@ export async function mergeCharacterAttributes({
         }
     }
     const version = response.headers?.get?.('X-Character-Version') ?? null;
+    await invalidateCharacterResource(avatar);
 
     return { response, data: parsedData, version };
 }
@@ -305,6 +307,7 @@ export async function patchCharacterRequest({
         throw await buildCharacterWriteError(response, 'Failed to patch character.');
     }
 
+    await invalidateCharacterResource(avatarUrl);
     return { response };
 }
 
@@ -337,6 +340,8 @@ export async function editCharacterRequest({
         throw await buildCharacterWriteError(response, 'Failed to edit character.');
     }
 
+    const avatarUrl = typeof formData?.get === 'function' ? String(formData.get('avatar_url') || '') : '';
+    await invalidateCharacterResource(avatarUrl);
     return { response };
 }
 
@@ -366,5 +371,7 @@ export async function editCharacterAvatarRequest({
         throw await buildCharacterWriteError(response, 'Failed to edit character avatar.');
     }
 
+    const avatarUrl = typeof formData?.get === 'function' ? String(formData.get('avatar_url') || '') : '';
+    await invalidateCharacterResource(avatarUrl);
     return { response };
 }

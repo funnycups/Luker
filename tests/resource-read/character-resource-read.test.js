@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
-import { invalidateCharacterResource, loadCharacterResource } from '../../public/scripts/character/resource-read.js';
+import { invalidateAllCharacterResources, invalidateCharacterResource, loadCharacterResource } from '../../public/scripts/character/resource-read.js';
 import { resetResourceReads } from '../../public/scripts/resource-read.js';
 import { BULK_RESOURCE_READ_CONCURRENCY } from '../../public/scripts/util/concurrent-map.js';
 
@@ -394,5 +394,45 @@ describe('loadCharacterResource 2-RTT parallel fields+meta, local projection, an
         await expect(loadPromise).rejects.toThrow();
         expect(fieldsAborted).toBe(true);
         expect(metaAborted).toBe(true);
+    });
+
+    test('loadCharacterResource aborts when resetResourceReads advances resetEpoch mid-flight', async () => {
+        let releaseBootstrap;
+        const bootstrapGate = new Promise((resolve) => { releaseBootstrap = resolve; });
+
+        globalThis.fetch = jest.fn(async (url) => {
+            const parsedUrl = new URL(String(url), 'http://127.0.0.1');
+            if (parsedUrl.pathname === '/api/bootstrap/metadata') {
+                await bootstrapGate;
+                return jsonResponse({ account: 'default-user' });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        const loadPromise = loadCharacterResource('epoch-test.png');
+        resetResourceReads();
+        releaseBootstrap();
+        await expect(loadPromise).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
+    test('invalidateAllCharacterResources aborts concurrent reads across all avatars including first-time reads', async () => {
+        let releaseBootstrap;
+        const bootstrapGate = new Promise((resolve) => { releaseBootstrap = resolve; });
+
+        globalThis.fetch = jest.fn(async (url) => {
+            const parsedUrl = new URL(String(url), 'http://127.0.0.1');
+            if (parsedUrl.pathname === '/api/bootstrap/metadata') {
+                await bootstrapGate;
+                return jsonResponse({ account: 'default-user' });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        const loadA = loadCharacterResource('brand-new-a.png');
+        const loadB = loadCharacterResource('brand-new-b.png');
+        invalidateAllCharacterResources();
+        releaseBootstrap();
+        await expect(loadA).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(loadB).rejects.toMatchObject({ name: 'AbortError' });
     });
 });

@@ -32,9 +32,8 @@ const MODULE_NAME = 'post-replace-actions';
 
 const ACTION_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]*$/;
 
-// The popup API maps custom buttons to POPUP_RESULT.CUSTOM1..CUSTOM9
-// (1001..1009); more buttons have no result value to resolve against.
-const MAX_CUSTOM_ACTIONS = 9; // the popup API maps custom buttons to POPUP_RESULT.CUSTOM1..CUSTOM9 only
+// downstream-limit(protocol): Popup API only defines POPUP_RESULT.CUSTOM1..CUSTOM9 (1001..1009), so extra buttons have no resolvable result value
+const MAX_CUSTOM_ACTIONS = 9;
 
 const CORE_ACTION_WORLD_BOOK_IMPORT = 'world-book-import';
 const CORE_ACTION_WORLD_BOOK_KEEP = 'world-book-keep';

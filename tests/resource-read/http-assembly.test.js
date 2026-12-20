@@ -4,6 +4,7 @@ import express from 'express';
 
 import {
     assembleResourceFields,
+    getResourceResetEpoch,
     invalidateResourceReads,
     readResourceJson,
     readResourceText,
@@ -458,5 +459,34 @@ test('reports an invalid JSON body as a resource error', async () => {
     } finally {
         server.closeAllConnections();
         await new Promise(resolve => server.close(resolve));
+    }
+});
+
+test('resetResourceReads increments resetEpoch and rejects late responses even after generations clear', async () => {
+    const epochBefore = getResourceResetEpoch();
+    const origFetch = globalThis.fetch;
+    let resolveResponse;
+    const responseGate = new Promise((resolve) => { resolveResponse = resolve; });
+
+    globalThis.fetch = async () => {
+        await responseGate;
+        // Simulate a fetch that ignored abort and still resolved with stale body
+        return {
+            ok: true,
+            status: 200,
+            statusText: 'OK',
+            headers: new Headers({ etag: 'W/"stale"', 'content-type': 'application/json' }),
+            text: async () => '"stale"',
+        };
+    };
+
+    try {
+        const pending = readResourceText('/api/test/reset-epoch');
+        resetResourceReads();
+        expect(getResourceResetEpoch()).toBe(epochBefore + 1);
+        resolveResponse();
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    } finally {
+        globalThis.fetch = origFetch;
     }
 });

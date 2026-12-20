@@ -32,10 +32,13 @@ import {
 import { backendSettingsUrl, postBackendSettings, s3SettingsPayload, syncSettingsError } from './sync-s3.js';
 import { beginSyncActivity } from './sync-activity.js';
 import {
+    acknowledgeLiveReconcileSeq,
+    categoryOfPath,
     checkSyncStatusNow,
     conflictKey,
     createPreviewCache,
     dismissSyncNotice,
+    invalidateAndRehydrateAfterSyncWrite,
     invalidateSyncStatusReads,
     loadSyncPreview,
     noticeKey,
@@ -44,6 +47,7 @@ import {
     recordUnknown,
     reportingBackends,
     submitConflictChoices,
+    syncResponseAppliedLocalChanges,
 } from './sync-status.js';
 
 /** Groups of the category picker; categories in none of them go to "Other". */
@@ -53,45 +57,6 @@ const CATEGORY_GROUPS = [
     [() => t`Appearance`, ['themes', 'movingUI', 'quickreplies', 'backgrounds', 'avatars']],
     [() => t`Files`, ['assets', 'user-files', 'comfy-workflows', 'user-images', 'image-metadata', 'vectors', 'stats']],
     [() => t`System`, ['settings', 'global-states', 'extensions', 'secrets']],
-];
-
-/**
- * Category of a synced path, by the user-directory layout of
- * `USER_DIRECTORY_TEMPLATE` in `src/constants.js` and the paths of
- * `src/sync/categories.js`. Longer prefixes come first.
- */
-const PATH_CATEGORIES = [
-    ['user/files/', 'user-files'],
-    ['user/workflows/', 'comfy-workflows'],
-    ['user/images/', 'user-images'],
-    ['characters/', 'characters'],
-    ['chats/', 'chats'],
-    ['groups/', 'chats'],
-    ['group chats/', 'chats'],
-    ['worlds/', 'worlds'],
-    ['card-apps/', 'card-apps'],
-    ['skills/', 'skills'],
-    ['OpenAI Settings/', 'openai-presets'],
-    ['NovelAI Settings/', 'novelai-presets'],
-    ['KoboldAI Settings/', 'koboldai-presets'],
-    ['TextGen Settings/', 'textgen-presets'],
-    ['instruct/', 'instruct'],
-    ['context/', 'context'],
-    ['sysprompt/', 'sysprompt'],
-    ['reasoning/', 'reasoning'],
-    ['themes/', 'themes'],
-    ['movingUI/', 'movingUI'],
-    ['QuickReplies/', 'quickreplies'],
-    ['assets/', 'assets'],
-    ['backgrounds/', 'backgrounds'],
-    ['User Avatars/', 'avatars'],
-    ['vectors/', 'vectors'],
-    ['extensions/', 'extensions'],
-    ['states/', 'global-states'],
-    ['image-metadata.json', 'image-metadata'],
-    ['stats.json', 'stats'],
-    ['settings.json', 'settings'],
-    ['secrets.json', 'secrets'],
 ];
 
 const LOADING = Object.freeze({ kind: 'loading' });
@@ -144,11 +109,6 @@ async function requestJson(url, init) {
 function categoryLabel(id, categories) {
     const category = categories?.find(c => c.id === id);
     return translate(englishFallbackForCategory(id), category?.displayKey || `sync.category.${id}`);
-}
-
-/** @param {string} path Synced path */
-function categoryOfPath(path) {
-    return PATH_CATEGORIES.find(([prefix]) => (prefix.endsWith('/') ? path.startsWith(prefix) : path === prefix))?.[1] ?? null;
 }
 
 /**
@@ -549,6 +509,10 @@ export function createSyncSource(state, emit) {
                     if (!response.ok || !body.ok) {
                         throw fail(describeSyncFailure({ stage: 'sync', status: response.status, code: body.code, body, kind: backend.kind }), body.code);
                     }
+                    if (syncResponseAppliedLocalChanges(body)) {
+                        acknowledgeLiveReconcileSeq(body.liveReconcileSeq);
+                        await invalidateAndRehydrateAfterSyncWrite({ categories: backend.categories });
+                    }
                     return {
                         // A run that merged nothing can still leave conflicts pending that another run recorded.
                         conflicts: Math.max(Number(body.conflicts) || 0, Number(body.pendingConflicts) || 0),
@@ -573,6 +537,8 @@ export function createSyncSource(state, emit) {
                         nothingToUndoAt.set(id, at);
                         throw fail(t`Nothing to undo — no prior sync recorded.`, 'NOTHING_TO_UNDO');
                     }
+                    acknowledgeLiveReconcileSeq(result.liveReconcileSeq);
+                    await invalidateAndRehydrateAfterSyncWrite({ categories: backend.categories });
                     return { kept: result.keptEdited };
                 } catch (error) {
                     if (!error?.code) console.error('[lan-sync] undo failed', { detail: String(error?.message || error) });
@@ -772,6 +738,10 @@ export function createSyncSource(state, emit) {
                 ...(signal ? { signal } : {}),
             });
             if (response.ok && body.ok) {
+                if (syncResponseAppliedLocalChanges(body)) {
+                    acknowledgeLiveReconcileSeq(body.liveReconcileSeq);
+                    await invalidateAndRehydrateAfterSyncWrite({ categories: payload.categories });
+                }
                 await refreshBackends();
                 checkSyncStatusNow();
                 return find(body.backendId) ?? { id: body.backendId, kind: 'lan', label: body.label || payload.label || remotePeerId || body.backendId, state: 'ok', lastSync: Date.now(), categories: payload.categories, canUndo: true, hasStoredCredentials: Boolean(payload.peerAuth), stalled: [] };

@@ -19,7 +19,6 @@ function loadRealJQueryWithReadyQueue() {
     const factory = new Function('window', 'document', jqSource);
     factory.call(window, window, document);
     const realJQuery = window.jQuery;
-    realJQuery.fn.select2 = function () { return this; };
     realJQuery.fn.pagination = function () { return this; };
     realJQuery.fn.sortable = function () { return this; };
 
@@ -342,7 +341,6 @@ jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
     debounceAsync: (fn) => (...a) => fn(...a),
     delay: async () => {},
     download: jest.fn(),
-    dynamicSelect2DataViaAjax: jest.fn(),
     ensureImageFormatSupported: async (f) => f,
     equalsIgnoreCaseAndAccents: (a, b) => a === b,
     escapeHtml: (s) => String(s ?? ''),
@@ -377,8 +375,6 @@ jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
     resetScrollHeight: jest.fn(),
     resolveAvatarData: async () => null,
     findPersona: () => null,
-    select2ChoiceClickSubscribe: jest.fn(),
-    select2ModifyOptions: jest.fn(),
     setInfoBlock: jest.fn(),
     setValueByPath: jest.fn(),
     showFontAwesomePicker: jest.fn(),
@@ -434,11 +430,16 @@ jest.unstable_mockModule('../../public/scripts/named-resource-read.js', () => ({
     readWorldInfoDocument: jest.fn(async (name) => (currentWorldBooks.has(name) ? structuredClone(currentWorldBooks.get(name)) : null)),
 }));
 jest.unstable_mockModule('../../public/scripts/resource-read.js', () => ({
+    getCachedResourceAccount: jest.fn(() => 'test'),
+    getResourceResetEpoch: jest.fn(() => 0),
     invalidateResourceReads: jest.fn(),
     invalidateResourceReadsByPrefix: jest.fn(),
+    invalidateResourceReadsWhere: jest.fn(),
     loadResourceBootstrap: jest.fn(async () => ({ account: 'test' })),
     readResourceJson: jest.fn(),
     readResourceText: jest.fn(),
+    resetResourceReads: jest.fn(),
+    resourceQuery: jest.fn(async () => ({})),
 }));
 jest.unstable_mockModule('../../public/scripts/zip-export.js', () => ({
     downloadTextFilesAsZip: jest.fn(),

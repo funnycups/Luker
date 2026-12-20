@@ -16,6 +16,22 @@ import {
 } from '../lib/character-form-edit.js';
 import { applyPatch as applyJsonPatch } from '../util/fast-json-patch.js';
 import { openCharacterLorebookDialog } from '../world-info/lorebook-binding-dialogs.js';
+import {
+    characters,
+    create_save,
+    depth_prompt_depth_default,
+    depth_prompt_role_default,
+    fav_ch_checked,
+    isCharacterDeletionInProgress,
+    talkativeness_default,
+    this_chid,
+} from '../state/character-catalog-store.js';
+import { isGenerationInFlight } from '../state/generation-runtime-store.js';
+import {
+    DEFAULT_SAVE_EDIT_TIMEOUT,
+    menu_type,
+    selected_button,
+} from '../state/ui-shell-store.js';
 
 /**
  * Apply a value at a (possibly dotted) path inside `target`, creating
@@ -87,30 +103,15 @@ export function createCharacterEditorController(host) {
     let crop_data = undefined;
     const _persistCharacterDebounceMap = new Map();
 
-    const getJQuery = () => host.$ ?? globalThis.$;
-    const getDocument = () => host.document ?? globalThis.document;
-    const getToastr = () => host.toastr ?? globalThis.toastr;
-    const getFormData = () => host.FormData ?? globalThis.FormData;
-    const getFile = () => host.File ?? globalThis.File;
-    const getCustomEvent = () => host.CustomEvent ?? globalThis.CustomEvent;
-    const getHTMLImageElement = () => host.HTMLImageElement ?? globalThis.HTMLImageElement;
-    const getOption = () => host.Option ?? globalThis.Option;
-    const doFetch = (...args) => (host.fetch ? host.fetch(...args) : globalThis.fetch(...args));
-
     /**
      * Processes the avatar image from the input element, allowing cropping if enabled.
      * @param {HTMLInputElement} input
      * @returns {Promise<void>}
      */
     async function read_avatar_load(input) {
-        const $ = getJQuery();
-        const doc = getDocument();
-        const FormDataCtor = getFormData();
-        const HTMLImageElementCtor = getHTMLImageElement();
-
         if (input.files && input.files[0]) {
-            if (host.getSelectedButton() == 'create') {
-                host.getCreateSave().avatar = input.files;
+            if (selected_button == 'create') {
+                create_save.avatar = input.files;
             }
 
             crop_data = undefined;
@@ -132,22 +133,22 @@ export function createCharacterEditorController(host) {
                 $('#avatar_load_preview').attr('src', fileData);
             }
 
-            if (host.getMenuType() == 'create') {
+            if (menu_type == 'create') {
                 return;
             }
 
             await createOrEditCharacter();
 
-            const formData = new FormDataCtor($('#form_create').get(0));
+            const formData = new FormData($('#form_create').get(0));
             const avatarKey = formData.get('avatar_url').toString();
 
             const thumbnailUrl = host.getThumbnailUrl('avatar', avatarKey);
-            await doFetch(thumbnailUrl, { method: 'GET', cache: 'reload' });
-            await doFetch(`/characters/${avatarKey}`, { method: 'GET', cache: 'reload' });
+            await globalThis.fetch(thumbnailUrl, { method: 'GET', cache: 'reload' });
+            await globalThis.fetch(`/characters/${avatarKey}`, { method: 'GET', cache: 'reload' });
 
-            const avatarImages = doc.querySelectorAll(`img[src^="${thumbnailUrl}"]`);
+            const avatarImages = document.querySelectorAll(`img[src^="${thumbnailUrl}"]`);
             for (const img of avatarImages) {
-                if (typeof HTMLImageElementCtor === 'function' && img instanceof HTMLImageElementCtor) {
+                if (img instanceof HTMLImageElement) {
                     const originalSrc = img.src;
                     img.src = '';
                     img.src = originalSrc;
@@ -159,25 +160,21 @@ export function createCharacterEditorController(host) {
     }
 
     function updateAlternateGreetingsHintVisibility(root) {
-        const $ = getJQuery();
         const numberOfGreetings = root.find('.alternate_greetings_list .alternate_greeting').length;
         $(root).find('.alternate_grettings_hint').toggle(numberOfGreetings == 0);
     }
 
     async function openCharacterWorldPopup() {
-        const $ = getJQuery();
-        const toastr = getToastr();
         const chid = $('#set_character_world').data('chid');
-        const menuType = host.getMenuType();
+        const menuType = menu_type;
 
         if (menuType != 'create' && chid === undefined) {
-            toastr.error('Does not have an Id for this character in world select menu.');
+            globalThis.toastr.error('Does not have an Id for this character in world select menu.');
             return;
         }
 
         const creating = menuType === 'create';
-        const createSave = host.getCreateSave();
-        const characters = host.getCharacters();
+        const createSave = create_save;
         const character = creating ? createSave : characters[chid];
         const fileName = host.getCharaFilename(chid);
         const charName = (creating ? character.name : character?.data?.name) || 'Nameless';
@@ -204,8 +201,8 @@ export function createCharacterEditorController(host) {
                 return saved;
             },
             onUpdateExtras: (nextList) => {
-                const currentMenuType = host.getMenuType();
-                if (creating ? currentMenuType !== 'create' : currentMenuType === 'create' || !host.getCharacters().includes(character)) {
+                const currentMenuType = menu_type;
+                if (creating ? currentMenuType !== 'create' : currentMenuType === 'create' || !characters.includes(character)) {
                     throw new Error(t`Character selection changed. Reopen the lorebook dialog and try again.`);
                 }
                 host.charSetAuxWorlds(fileName, nextList);
@@ -216,37 +213,34 @@ export function createCharacterEditorController(host) {
             translate: host.translate,
             Popup: host.Popup,
             POPUP_TYPE: host.POPUP_TYPE,
-            toastr,
+            toastr: globalThis.toastr,
         });
     }
 
     function openAlternateGreetings() {
-        const $ = getJQuery();
-        const toastr = getToastr();
         const chid = $('.open_alternate_greetings').data('chid');
-        const menuType = host.getMenuType();
+        const menuType = menu_type;
 
         if (menuType != 'create' && chid === undefined) {
-            toastr.error('Does not have an Id for this character in editor menu.');
+            globalThis.toastr.error('Does not have an Id for this character in editor menu.');
             return;
         } else {
-            const characters = host.getCharacters();
             if (characters[chid] && !Array.isArray(characters[chid].data.alternate_greetings)) {
                 characters[chid].data.alternate_greetings = [];
             }
         }
 
         const template = $('#alternate_greetings_template .alternate_grettings').clone();
-        const getArray = () => host.getMenuType() == 'create'
-            ? host.getCreateSave().alternate_greetings
-            : host.getCharacters()[chid].data.alternate_greetings;
+        const getArray = () => menu_type == 'create'
+            ? create_save.alternate_greetings
+            : characters[chid].data.alternate_greetings;
         const PopupCtor = host.Popup;
         const popup = new PopupCtor(template, host.POPUP_TYPE.TEXT, '', {
             wide: true,
             large: true,
             allowVerticalScrolling: true,
             onClose: async () => {
-                if (host.getMenuType() !== 'create') {
+                if (menu_type !== 'create') {
                     await createOrEditCharacter();
                 }
             },
@@ -271,7 +265,6 @@ export function createCharacterEditorController(host) {
     }
 
     function addAlternateGreeting(template, greeting, index, getArray, popup) {
-        const $ = getJQuery();
         const greetingBlock = $('#alternate_greeting_form_template .alternate_greeting').clone();
         greetingBlock.attr('data-index', index);
         greetingBlock.find('.alternate_greeting_text')
@@ -332,12 +325,11 @@ export function createCharacterEditorController(host) {
     }
 
     function syncCharacterFormFromData(charId, keys) {
-        const $ = getJQuery();
-        const thisChid = host.getThisChid();
+        const thisChid = this_chid;
         if (charId === undefined || charId === null) return;
         if (thisChid === undefined || thisChid === null) return;
         if (String(charId) !== String(thisChid)) return;
-        const character = host.getCharacters()[charId];
+        const character = characters[charId];
         if (!character || !character.data) return;
         for (const key of (Array.isArray(keys) ? keys : [])) {
             const selector = CHARACTER_DATA_PATH_TO_FORM_DOM[key];
@@ -352,6 +344,51 @@ export function createCharacterEditorController(host) {
         }
     }
 
+    async function ensureCharacterHydrated(charId, callerName) {
+        let character = characters[charId];
+        if (!character) {
+            throw new Error(`${callerName}: no character at index ${charId}`);
+        }
+        if (character.shallow !== true) {
+            return { charId, character };
+        }
+
+        const targetAvatar = String(character.avatar || '');
+        let caughtError = null;
+        try {
+            await host.unshallowCharacter(charId);
+        } catch (error) {
+            caughtError = error;
+        }
+
+        let resolvedId = charId;
+        character = characters[resolvedId];
+        if ((!character || (targetAvatar && character.avatar !== targetAvatar)) && targetAvatar) {
+            const foundIndex = characters.findIndex((item) => item?.avatar === targetAvatar);
+            if (foundIndex !== -1) {
+                resolvedId = foundIndex;
+                character = characters[foundIndex];
+            }
+        }
+
+        if (caughtError || !character || character.shallow === true) {
+            const label = targetAvatar || String(charId);
+            const detail = caughtError?.message || 'character card remained unhydrated';
+            const message = `${callerName}: failed to load full character card "${label}" (${detail})`;
+            if (!caughtError?.hydrationToastShown) {
+                globalThis.toastr?.error?.(message);
+            }
+            const error = new Error(message);
+            error.hydrationToastShown = true;
+            if (caughtError) {
+                error.cause = caughtError;
+            }
+            throw error;
+        }
+
+        return { charId: resolvedId, character };
+    }
+
     /**
      * Update one or more fields on a character's `data` object and optionally persist.
      * @param {number|string} charId
@@ -362,12 +399,9 @@ export function createCharacterEditorController(host) {
      * @returns {Promise<void>}
      */
     async function updateCharacterData(charId, patch, { persist = true, immediate = false } = {}) {
-        const character = host.getCharacters()[charId];
-        if (!character) {
+        const existing = characters[charId];
+        if (!existing) {
             throw new Error(`updateCharacterData: no character at index ${charId}`);
-        }
-        if (!character.data || typeof character.data !== 'object') {
-            character.data = {};
         }
 
         const keys = Object.keys(patch || {});
@@ -380,19 +414,25 @@ export function createCharacterEditorController(host) {
                 );
             }
         }
+
+        const { charId: resolvedCharId, character } = await ensureCharacterHydrated(charId, 'updateCharacterData');
+        if (!character.data || typeof character.data !== 'object') {
+            character.data = {};
+        }
+
         for (const key of keys) {
             setDotPath(character.data, key, patch[key]);
         }
 
-        syncCharacterFormFromData(charId, keys);
+        syncCharacterFormFromData(resolvedCharId, keys);
 
-        await eventSource.emit(event_types.CHARACTER_FIELDS_UPDATED, { charId, keys });
+        await eventSource.emit(event_types.CHARACTER_FIELDS_UPDATED, { charId: resolvedCharId, keys });
 
         if (persist) {
             if (immediate) {
-                await persistCharacterData(charId);
+                await persistCharacterData(resolvedCharId);
             } else {
-                persistCharacterDataDebounced(charId);
+                persistCharacterDataDebounced(resolvedCharId);
             }
         }
     }
@@ -405,14 +445,11 @@ export function createCharacterEditorController(host) {
      * @returns {Promise<void>}
      */
     async function persistCharacterData(charId, { data: requestedData } = {}) {
-        const character = host.getCharacters()[charId];
-        if (!character) {
-            throw new Error(`persistCharacterData: no character at index ${charId}`);
-        }
+        const { charId: resolvedCharId, character } = await ensureCharacterHydrated(charId, 'persistCharacterData');
         const nextData = requestedData || character.data || {};
         const operations = characterDataPatchOperations(character, nextData, { isEqual: host.lodash.isEqual });
         if (operations === null) {
-            return persistCharacterDataLegacy(charId);
+            return persistCharacterDataLegacy(resolvedCharId, nextData);
         }
         if (operations.length === 0) {
             return;
@@ -431,26 +468,39 @@ export function createCharacterEditorController(host) {
             throw error;
         }
         try {
-            const source = JSON.parse(character.json_data || '{}');
+            const rawSnapshot = character.json_data;
+            const source = rawSnapshot ? JSON.parse(rawSnapshot) : { data: {} };
+            if (!source || typeof source !== 'object' || Array.isArray(source)) {
+                throw new Error(`persistCharacterData: invalid json_data snapshot for "${character.avatar || resolvedCharId}".`);
+            }
+            if (!source.data || typeof source.data !== 'object' || Array.isArray(source.data)) {
+                source.data = { ...source };
+            }
             character.json_data = JSON.stringify(applyJsonPatch(source, operations).newDocument);
-        } catch (error) {
-            console.warn('persistCharacterData: could not update the local source snapshot', error);
+        } finally {
+            await invalidateCharacterResource(character.avatar);
         }
-        await invalidateCharacterResource(character.avatar);
     }
 
-    async function persistCharacterDataLegacy(charId) {
-        const FormDataCtor = getFormData();
-        const character = host.getCharacters()[charId];
+    async function persistCharacterDataLegacy(charId, requestedData = null) {
+        const character = characters[charId];
         if (!character) {
             throw new Error(`persistCharacterData: no character at index ${charId}`);
         }
-        const d = character.data || {};
+        if (character.shallow === true) {
+            const message = `persistCharacterDataLegacy: refuses to overwrite unhydrated shallow character "${character.avatar || charId}".`;
+            globalThis.toastr?.error?.(message);
+            throw new Error(message);
+        }
+        const d = requestedData || character.data || {};
         const ext = (d.extensions && typeof d.extensions === 'object') ? d.extensions : {};
         const depth = (ext.depth_prompt && typeof ext.depth_prompt === 'object') ? ext.depth_prompt : {};
-        const formData = new FormDataCtor();
+        const payloadCharacter = requestedData && requestedData !== character.data
+            ? { ...character, data: d }
+            : character;
+        const formData = new FormData();
         formData.set('avatar_url', String(character.avatar || ''));
-        formData.set('ch_name', String(host.getCharacterName(character) || ''));
+        formData.set('ch_name', String(host.getCharacterName(payloadCharacter) || ''));
         formData.set('description', String(d.description || ''));
         formData.set('personality', String(d.personality || ''));
         formData.set('scenario', String(d.scenario || ''));
@@ -470,7 +520,7 @@ export function createCharacterEditorController(host) {
         formData.set('depth_prompt_role', String(depth.role || 'system'));
         formData.set('chat', String(character.chat || ''));
         formData.set('create_date', String(character.create_date || ''));
-        formData.set('json_data', JSON.stringify(character));
+        formData.set('json_data', JSON.stringify(payloadCharacter));
         formData.set('extensions', JSON.stringify(ext));
         if (Array.isArray(d.alternate_greetings)) {
             for (const greeting of d.alternate_greetings) {
@@ -489,6 +539,9 @@ export function createCharacterEditorController(host) {
             }
             throw error;
         }
+        if (requestedData && requestedData !== character.data) {
+            character.data = d;
+        }
         await invalidateCharacterResource(character.avatar);
     }
 
@@ -501,8 +554,14 @@ export function createCharacterEditorController(host) {
                     await persistCharacterData(charId);
                 } catch (error) {
                     console.error('[persistCharacterDataDebounced]', error);
+                    if (!error?.hydrationToastShown) {
+                        globalThis.toastr?.error?.(
+                            t`Failed to save character: ${error?.message || error}`,
+                            t`Save failed`,
+                        );
+                    }
                 }
-            }, host.getDefaultSaveEditTimeout());
+            }, DEFAULT_SAVE_EDIT_TIMEOUT);
             _persistCharacterDebounceMap.set(key, fn);
         }
         fn();
@@ -513,38 +572,32 @@ export function createCharacterEditorController(host) {
      * @param {Event} [e]
      */
     async function createOrEditCharacter(e) {
-        const $ = getJQuery();
-        const toastr = getToastr();
-        const FormDataCtor = getFormData();
-        const FileCtor = getFile();
-        const CustomEventCtor = getCustomEvent();
-
-        if (host.getIsCharacterDeletionInProgress()) {
+        if (isCharacterDeletionInProgress) {
             return;
         }
 
         $('#rm_info_avatar').html('');
-        const formData = new FormDataCtor($('#form_create').get(0));
-        formData.set('fav', String(host.getFavChChecked()));
-        const isNewChat = typeof CustomEventCtor === 'function' && e instanceof CustomEventCtor && e.type === 'newChat';
+        const formData = new FormData($('#form_create').get(0));
+        formData.set('fav', String(fav_ch_checked));
+        const isNewChat = e instanceof CustomEvent && e.type === 'newChat';
 
         const rawFile = formData.get('avatar');
-        if (typeof FileCtor === 'function' && rawFile instanceof FileCtor) {
+        if (rawFile instanceof File) {
             const convertedFile = await host.ensureImageFormatSupported(rawFile);
             formData.set('avatar', convertedFile);
         }
 
         if ($('#form_create').attr('actiontype') == 'createcharacter') {
             if (String($('#character_name_pole').val()).length === 0) {
-                toastr.error(t`Name is required`);
+                globalThis.toastr.error(t`Name is required`);
                 return;
             }
-            if (host.getIsGroupGenerating() || host.getIsSendPress()) {
-                toastr.error(t`Cannot create characters while generating. Stop the request and try again.`, t`Creation aborted`);
+            if (isGenerationInFlight()) {
+                globalThis.toastr.error(t`Cannot create characters while generating. Stop the request and try again.`, t`Creation aborted`);
                 return;
             }
             try {
-                const createSave = host.getCreateSave();
+                const createSave = create_save;
                 formData.delete('alternate_greetings');
                 for (const value of createSave.alternate_greetings) {
                     formData.append('alternate_greetings', value);
@@ -568,7 +621,7 @@ export function createCharacterEditorController(host) {
                 }
 
                 $('#character_cross').trigger('click');
-                const liveCreateSave = host.getCreateSave();
+                const liveCreateSave = create_save;
                 const fields = [
                     { id: '#character_name_pole', callback: value => liveCreateSave.name = value },
                     { id: '#description_textarea', callback: value => liveCreateSave.description = value },
@@ -580,11 +633,11 @@ export function createCharacterEditorController(host) {
                     { id: '#creator_textarea', callback: value => liveCreateSave.creator = value },
                     { id: '#personality_textarea', callback: value => liveCreateSave.personality = value },
                     { id: '#firstmessage_textarea', callback: value => liveCreateSave.first_message = value },
-                    { id: '#talkativeness_slider', callback: value => liveCreateSave.talkativeness = value, defaultValue: host.getTalkativenessDefault() },
+                    { id: '#talkativeness_slider', callback: value => liveCreateSave.talkativeness = value, defaultValue: talkativeness_default },
                     { id: '#scenario_pole', callback: value => liveCreateSave.scenario = value },
                     { id: '#depth_prompt_prompt', callback: value => liveCreateSave.depth_prompt_prompt = value },
-                    { id: '#depth_prompt_depth', callback: value => liveCreateSave.depth_prompt_depth = value, defaultValue: host.getDepthPromptDepthDefault() },
-                    { id: '#depth_prompt_role', callback: value => liveCreateSave.depth_prompt_role = value, defaultValue: host.getDepthPromptRoleDefault() },
+                    { id: '#depth_prompt_depth', callback: value => liveCreateSave.depth_prompt_depth = value, defaultValue: depth_prompt_depth_default },
+                    { id: '#depth_prompt_role', callback: value => liveCreateSave.depth_prompt_role = value, defaultValue: depth_prompt_role_default },
                     { id: '#mes_example_textarea', callback: value => liveCreateSave.mes_example = value },
                     { id: '#character_json_data', callback: () => { } },
                     { id: '#alternate_greetings_template', callback: value => liveCreateSave.alternate_greetings = value, defaultValue: [] },
@@ -617,9 +670,9 @@ export function createCharacterEditorController(host) {
                 );
 
                 let oldSelectedChar = null;
-                const thisChid = host.getThisChid();
+                const thisChid = this_chid;
                 if (thisChid !== undefined) {
-                    oldSelectedChar = host.getCharacters()[thisChid].avatar;
+                    oldSelectedChar = characters[thisChid].avatar;
                 }
 
                 console.log(`new avatar id: ${avatarId}`);
@@ -631,7 +684,7 @@ export function createCharacterEditorController(host) {
                 crop_data = undefined;
             } catch (error) {
                 console.error('Error creating character', error);
-                toastr.error(t`Failed to create character: ${error?.message || error}`);
+                globalThis.toastr.error(t`Failed to create character: ${error?.message || error}`);
                 throw error;
             }
         } else {
@@ -643,12 +696,16 @@ export function createCharacterEditorController(host) {
                     alternateGreetings,
                     editingExtensions,
                 } = planCharacterFormEdit({
-                    characters: host.getCharacters(),
+                    characters: characters,
                     formData,
                     rawFile,
                     cropData: crop_data,
                     isEqual: host.lodash.isEqual,
                 });
+
+                if (editTarget.character.shallow === true) {
+                    throw new Error(`Cannot save character "${editTarget.avatar}": character card is not hydrated.`);
+                }
 
                 if (canPatch) {
                     await persistCharacterData(editTarget.chid, { data: nextData });
@@ -684,16 +741,16 @@ export function createCharacterEditorController(host) {
                 );
                 $('#create_button').attr('value', 'Save');
                 crop_data = undefined;
-                const refreshedTarget = resolveCharacterFormEditTarget(host.getCharacters(), editTarget.avatar);
+                const refreshedTarget = resolveCharacterFormEditTarget(characters, editTarget.avatar);
                 const editedChid = refreshedTarget ? refreshedTarget.chid : editTarget.chid;
-                await eventSource.emit(event_types.CHARACTER_EDITED, { detail: { id: editedChid, character: host.getCharacters()[editedChid] } });
+                await eventSource.emit(event_types.CHARACTER_EDITED, { detail: { id: editedChid, character: characters[editedChid] } });
 
-                if (!host.getSelectedGroup() && String(host.getThisChid()) === String(editedChid)) {
+                if (!host.getSelectedGroup() && String(this_chid) === String(editedChid)) {
                     await host.regenerateFirstCharacterMessageIfNeeded({ isNewChat });
                 }
             } catch (error) {
                 console.error('Failed to save character', error);
-                toastr.error(t`Failed to save character: ${error?.message || error}`, t`Save failed`);
+                globalThis.toastr.error(t`Failed to save character: ${error?.message || error}`, t`Save failed`);
                 throw error;
             }
         }

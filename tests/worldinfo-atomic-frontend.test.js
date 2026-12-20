@@ -19,7 +19,6 @@ function loadRealJQuery() {
     factory.call(window, window, document);
     globalThis.jQuery = window.jQuery;
     globalThis.$ = window.$;
-    window.jQuery.fn.select2 = function () { return this; };
 }
 
 loadRealJQuery();
@@ -153,11 +152,8 @@ jest.unstable_mockModule('../public/scripts/utils.js', () => ({
     isTrueBoolean: (v) => v === true,
     setValueByPath: jest.fn(),
     flashHighlight: jest.fn(),
-    select2ModifyOptions: jest.fn(),
     getSelect2OptionId: jest.fn(),
-    dynamicSelect2DataViaAjax: jest.fn(),
     highlightRegex: jest.fn(),
-    select2ChoiceClickSubscribe: jest.fn(),
     isFalseBoolean: () => false,
     getSanitizedFilename: (s) => s,
     checkOverwriteExistingData: jest.fn(),
@@ -424,5 +420,52 @@ describe('WorldInfo atomic delete-batch and server trash undo frontend flow', ()
             errSpy.mockRestore();
         }
         expect(toastrMock.error).toHaveBeenCalledWith('Cannot undo deletion because BookA already exists.');
+    });
+
+    test('onCommit logs console.error with HTTP status on non-404 trash commit failure and ignores 404', async () => {
+        let commitStatus = 500;
+        globalThis.fetch = jest.fn(async (url) => {
+            if (url === '/api/worldinfo/delete-batch') {
+                mockServerWorlds.delete('BookA');
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ ok: true, undoToken: 'tok-wi-commit', deleted: ['BookA'], failed: [], settingsDelta: { operations: [] } }),
+                };
+            }
+            if (url === '/api/worldinfo/list') {
+                return { ok: true, status: 200, json: async () => [...mockServerWorlds.keys()].map((name) => ({ file_id: name })) };
+            }
+            if (url === '/api/trash/commit') {
+                return {
+                    ok: false,
+                    status: commitStatus,
+                    statusText: commitStatus === 404 ? 'Not Found' : 'Internal Server Error',
+                    text: async () => JSON.stringify({
+                        code: commitStatus === 404 ? 'trash_not_found' : 'commit_error',
+                        message: commitStatus === 404 ? 'Already expired' : 'World info trash purge failed',
+                    }),
+                };
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        await deleteWorldInfoWithUndo('BookA');
+        const { onCommit } = showUndoToastMock.mock.calls[0][0];
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            await onCommit();
+            expect(errSpy).toHaveBeenCalledWith(
+                expect.stringMatching(/HTTP 500.*World info trash purge failed/),
+                expect.any(Error),
+            );
+
+            errSpy.mockClear();
+            commitStatus = 404;
+            await onCommit();
+            expect(errSpy).not.toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
+        }
     });
 });

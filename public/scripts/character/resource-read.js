@@ -1,12 +1,30 @@
 import {
+    getCachedResourceAccount,
+    getResourceResetEpoch,
     invalidateResourceReads,
     invalidateResourceReadsByPrefix,
+    invalidateResourceReadsWhere,
     loadResourceBootstrap,
     readResourceJson,
     readResourceText,
 } from '../resource-read.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from '../util/concurrent-map.js';
 import { assembleRuntimeCharacter } from './runtime-projection.js';
+
+const avatarReadGenerations = new Map();
+let allCharactersGeneration = 0;
+
+function abortError() {
+    return new DOMException('The operation was aborted.', 'AbortError');
+}
+
+function assertAvatarGenerationCurrent(avatar, expectedGeneration, expectedEpoch, expectedAllGeneration) {
+    if (getResourceResetEpoch() !== expectedEpoch
+        || allCharactersGeneration !== expectedAllGeneration
+        || (avatarReadGenerations.get(avatar) || 0) !== expectedGeneration) {
+        throw abortError();
+    }
+}
 
 function resourceError(code, resource, detail, extra = {}) {
     const error = new Error(detail || code);
@@ -68,8 +86,10 @@ function validateCharacterMeta(value, url) {
  * @param {{signal?: AbortSignal}} [options]
  * @returns {Promise<object>}
  */
-export async function loadCharacterResource(avatar, { signal } = {}) {
+async function loadCharacterResourceSnapshot(avatar, { signal, expectedGeneration, expectedEpoch, expectedAllGeneration } = {}) {
+    assertAvatarGenerationCurrent(avatar, expectedGeneration, expectedEpoch, expectedAllGeneration);
     const { account } = await loadResourceBootstrap({ signal });
+    assertAvatarGenerationCurrent(avatar, expectedGeneration, expectedEpoch, expectedAllGeneration);
     const directoryUrl = groupedFieldsUrl(account, avatar);
     const metaUrlValue = metaUrl(account, avatar);
 
@@ -116,6 +136,7 @@ export async function loadCharacterResource(avatar, { signal } = {}) {
     } finally {
         signal?.removeEventListener('abort', onExternalAbort);
     }
+    assertAvatarGenerationCurrent(avatar, expectedGeneration, expectedEpoch, expectedAllGeneration);
 
     const tasks = [
         ...groups.map((group) => ({ kind: 'group', entry: group })),
@@ -197,6 +218,7 @@ export async function loadCharacterResource(avatar, { signal } = {}) {
         }
         values.set(field.path, result.text);
     }, { signal, abortOnError: true });
+    assertAvatarGenerationCurrent(avatar, expectedGeneration, expectedEpoch, expectedAllGeneration);
 
     const raw = rawLayout.map((part) => {
         if (typeof part === 'string') return part;
@@ -216,16 +238,64 @@ export async function loadCharacterResource(avatar, { signal } = {}) {
     return assembleRuntimeCharacter({ parsed, raw, avatar, meta });
 }
 
+export async function loadCharacterResource(avatar, { signal } = {}) {
+    const expectedEpoch = getResourceResetEpoch();
+    const expectedAllGeneration = allCharactersGeneration;
+    const expectedGeneration = avatarReadGenerations.get(avatar) || 0;
+    try {
+        return await loadCharacterResourceSnapshot(avatar, { signal, expectedGeneration, expectedEpoch, expectedAllGeneration });
+    } catch (error) {
+        if (error?.code !== 'read_conflict'
+            || signal?.aborted
+            || getResourceResetEpoch() !== expectedEpoch
+            || allCharactersGeneration !== expectedAllGeneration
+            || (avatarReadGenerations.get(avatar) || 0) !== expectedGeneration) {
+            throw error;
+        }
+        return await loadCharacterResourceSnapshot(avatar, { signal, expectedGeneration, expectedEpoch, expectedAllGeneration });
+    }
+}
+
+/**
+ * Invalidates all in-flight character resource reads across every avatar
+ * (e.g. after a workspace-wide sync or restore).
+ */
+export function invalidateAllCharacterResources() {
+    allCharactersGeneration += 1;
+    for (const [avatar, generation] of avatarReadGenerations.entries()) {
+        avatarReadGenerations.set(avatar, generation + 1);
+    }
+    invalidateResourceReadsByPrefix('/api/characters/');
+}
+
 /**
  * Invalidates in-flight directory/meta/group/field reads for one card after a
  * local save. The browser cache itself is revalidated by the server.
  */
 export async function invalidateCharacterResource(avatar) {
-    const { account } = await loadResourceBootstrap();
-    invalidateResourceReads([
-        groupedFieldsUrl(account, avatar),
-        metaUrl(account, avatar),
-    ]);
-    invalidateResourceReadsByPrefix(urlFor(account, avatar, 'group'));
-    invalidateResourceReadsByPrefix(urlFor(account, avatar, 'field'));
+    if (typeof avatar !== 'string' || !avatar) {
+        return;
+    }
+    avatarReadGenerations.set(avatar, (avatarReadGenerations.get(avatar) || 0) + 1);
+    const account = getCachedResourceAccount();
+    if (account) {
+        invalidateResourceReads([
+            groupedFieldsUrl(account, avatar),
+            metaUrl(account, avatar),
+        ]);
+        invalidateResourceReadsByPrefix(urlFor(account, avatar, 'group'));
+        invalidateResourceReadsByPrefix(urlFor(account, avatar, 'field'));
+        return;
+    }
+    invalidateResourceReadsWhere((url) => {
+        if (!url.startsWith('/api/characters/')) {
+            return false;
+        }
+        const queryIndex = url.indexOf('?');
+        if (queryIndex === -1) {
+            return false;
+        }
+        const params = new URLSearchParams(url.slice(queryIndex + 1));
+        return params.get('avatar') === avatar;
+    });
 }

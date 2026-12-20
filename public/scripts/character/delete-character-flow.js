@@ -203,14 +203,12 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
     // Single pre-check aggregates media candidates + bound lorebooks across all target avatars.
     let mediaPathsToDelete = [];
     let deleteLorebooks = [];
-    let mediaResolved = false;
     try {
         const candidates = await deps.fetchMediaDeletionCandidates({
             scope: 'characters',
             avatars: uniqueCharacterKeys,
             includeChats: Boolean(deleteChats),
         });
-        mediaResolved = true;
 
         const mediaGroups = Array.isArray(candidates?.groups) ? candidates.groups : [];
         const mediaItems = mediaGroups.flatMap((group) => group?.items || []);
@@ -245,7 +243,12 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
             }
         }
     } catch (error) {
-        console.warn('Media candidate lookup failed; continuing without the media prompt.', error);
+        const detail = String(error?.message || error || '').trim();
+        console.error('Failed to inspect character deletion candidates:', error);
+        deps.toastr.error(
+            detail ? deps.t`Failed to delete character: ${detail}` : deps.t`Failed to delete character`,
+        );
+        return false;
     }
 
     // Capture lightweight UI metadata before splicing `characters`.
@@ -274,7 +277,7 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
                 avatars: uniqueCharacterKeys,
                 deleteChats: Boolean(deleteChats),
                 mediaPaths: mediaPathsToDelete,
-                skipAssetCascade: Boolean(mediaPrompt && mediaResolved),
+                skipAssetCascade: Boolean(mediaPrompt),
                 deleteLorebooks,
                 onlyIfUnboundLorebooks: true,
                 undoable: true,
@@ -456,7 +459,10 @@ export async function executeDeleteCharactersFlow(deps, characterKey, { deleteCh
                         fetchImpl: fetchFn,
                     });
                 } catch (error) {
-                    console.warn('Failed to commit character trash token', error);
+                    if (error?.status !== 404 && error?.code !== 'trash_not_found') {
+                        const statusDetail = error?.status ? ` (HTTP ${error.status})` : '';
+                        console.error(`Failed to commit character trash token${statusDetail}: ${error?.message || error}`, error);
+                    }
                 }
                 await emitLegacyDeletedEvents(deps, deletedList, deletedChatsByAvatar, capturedMetaByAvatar);
             },

@@ -59,19 +59,36 @@ export function resolveCharacterFormEditTarget(characters, formAvatarUrl) {
 }
 
 export function characterSourceData(character) {
-    try {
-        const parsed = JSON.parse(character?.json_data || '{}');
-        return parsed?.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
-            ? parsed.data
-            : parsed;
-    } catch {
+    const rawJsonData = character?.json_data;
+    if (rawJsonData === undefined || rawJsonData === null || rawJsonData === '') {
         return {};
     }
+    const label = String(character?.avatar || character?.name || 'unknown');
+    if (typeof rawJsonData !== 'string') {
+        throw new Error(`Invalid character json_data snapshot for "${label}": expected a JSON string.`);
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(rawJsonData);
+    } catch (error) {
+        throw new Error(`Invalid character json_data snapshot for "${label}": ${error?.message || error}`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`Invalid character json_data snapshot for "${label}": root value must be an object.`);
+    }
+    return parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
+        ? parsed.data
+        : parsed;
 }
 
-export function characterDataPatchOperations(character, nextData = character?.data || {}, { isEqual = defaultDeepEqual, sourceData = characterSourceData(character) } = {}) {
+export function characterDataPatchOperations(character, nextData = character?.data || {}, { isEqual = defaultDeepEqual, sourceData } = {}) {
+    if (character?.shallow === true) {
+        const label = String(character?.avatar || character?.name || 'unknown');
+        throw new Error(`Cannot compute character data patch operations for unhydrated shallow character "${label}".`);
+    }
+    const resolvedSourceData = sourceData ?? characterSourceData(character);
     const currentExtensions = nextData.extensions ?? {};
-    const sourceExtensions = sourceData?.extensions ?? {};
+    const sourceExtensions = resolvedSourceData?.extensions ?? {};
     if (!isEqual(currentExtensions, sourceExtensions)) {
         return null;
     }
@@ -79,7 +96,7 @@ export function characterDataPatchOperations(character, nextData = character?.da
     const operations = [];
     for (const [key, value] of Object.entries(nextData)) {
         if (key === 'extensions') continue;
-        if (!isEqual(value, sourceData?.[key])) {
+        if (!isEqual(value, resolvedSourceData?.[key])) {
             operations.push({
                 op: 'add',
                 path: `/data/${escapeCharacterPointer(key)}`,
@@ -162,7 +179,7 @@ export function planCharacterFormEdit({ characters, formData, rawFile = null, cr
         throw new Error(`Cannot save character edit: form target "${displayAvatar}" is not loaded.`);
     }
 
-    const sourceData = characterSourceData(target.character);
+    const sourceData = target.character.shallow ? {} : characterSourceData(target.character);
     const nextData = characterDataFromForm(target.character, formData, { isEqual, sourceData });
     const hasUploadedAvatar = Boolean(rawFile && typeof rawFile === 'object' && Number(rawFile.size) > 0);
     const operations = target.character.shallow

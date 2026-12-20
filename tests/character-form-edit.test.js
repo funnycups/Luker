@@ -2,6 +2,8 @@
 
 import { describe, test, expect, jest } from '@jest/globals';
 import {
+    characterDataPatchOperations,
+    characterSourceData,
     planCharacterFormEdit,
     resolveCharacterFormEditTarget,
 } from '../public/scripts/lib/character-form-edit.js';
@@ -163,5 +165,28 @@ describe('character form edit target resolution and planning', () => {
         } finally {
             parseSpy.mockRestore();
         }
+    });
+
+    test('characterSourceData throws an actionable error on corrupt json_data instead of silently returning empty object', () => {
+        expect(characterSourceData({ avatar: 'empty.png' })).toEqual({});
+        expect(characterSourceData({ avatar: 'blank.png', json_data: '' })).toEqual({});
+
+        const corrupt = {
+            avatar: 'corrupt.png',
+            name: 'Corrupt',
+            data: { name: 'Corrupt', description: 'live', extensions: { custom: 1 } },
+            json_data: '{"spec":"chara_card_v2","data":BROKEN',
+        };
+        expect(() => characterSourceData(corrupt)).toThrow(/corrupt\.png/);
+        expect(() => characterDataPatchOperations(corrupt, corrupt.data)).toThrow(/corrupt\.png/);
+        expect(() => planCharacterFormEdit({
+            characters: [corrupt],
+            formData: makeFormData({ avatar_url: 'corrupt.png', ch_name: 'Corrupt', description: 'edited' }),
+        })).toThrow(/corrupt\.png/);
+    });
+
+    test('characterDataPatchOperations rejects unhydrated shallow characters', () => {
+        const shallowAlice = makeCharacter('alice.png', { description: '' }, { fav: false }, { shallow: true });
+        expect(() => characterDataPatchOperations(shallowAlice, shallowAlice.data)).toThrow(/shallow/i);
     });
 });
