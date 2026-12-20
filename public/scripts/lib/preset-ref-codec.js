@@ -11,9 +11,9 @@
  * encodeURIComponent so that `::` occurring inside a preset name (or an
  * avatar filename) survives round-trip through decode.
  *
- * NOTE: this prefix is intentionally distinct from the server-side state
- * key prefix `__lc__::` used by composeStateTarget in st-context.js — they
- * live at different layers with different escaping needs.
+ * NOTE: this prefix is intentionally distinct from the storage-safe state
+ * key prefix `__lc__.` in lib/bound-preset-state-key.js — they live at
+ * different layers with different escaping needs.
  */
 
 export const CARD_BOUND_OPTION_PREFIX = '__luker_card__::';

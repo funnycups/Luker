@@ -154,6 +154,7 @@ jest.unstable_mockModule('../public/script.js', () => ({
     deleteChatState: () => Promise.resolve(),
     deletePresetState: () => Promise.resolve(),
     deleteAllPresetState: () => Promise.resolve(),
+    renamePresetStateTarget: () => Promise.resolve(true),
     swipe_right: () => {},
     swipe_left: () => {},
     generateRaw: () => Promise.resolve(''),

@@ -11,8 +11,9 @@ import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { renameCharacterChats } from '../chats/service.js';
 import { invalidateThumbnail } from '../media/thumbnails.js';
 import { invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
+import { planCharacterBoundPresetStateRename } from '../presets/bound-state-lifecycle.js';
 import { ConflictError } from '../storage/errors.js';
-import { getChatRepo, getGroupRepo, getSettingsRepo, getStorageEngine } from '../storage/index.js';
+import { getChatRepo, getGroupRepo, getPresetRepo, getSettingsRepo, getStorageEngine } from '../storage/index.js';
 import { cloneJsonRecord, encodeJsonPointerSegment, isPlainRecord } from '../storage/json-utils.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
 import { assertWritable } from '../storage/read-only-mode.js';
@@ -128,6 +129,11 @@ export async function renameCharacter(owner, { avatarUrl, newName, syncGate = tr
                     }
                 }
 
+                const presetRepo = getPresetRepo();
+                const boundPresetStatePlans = !sameInternalName
+                    ? await planCharacterBoundPresetStateRename(presetRepo, handle, oldAvatarName, newAvatarName)
+                    : [];
+
                 await writeCharacterCard(owner, {
                     inputFile: oldAvatarPath,
                     data: newData,
@@ -151,6 +157,10 @@ export async function renameCharacter(owner, { avatarUrl, newName, syncGate = tr
                     }
 
                     renameAllCharacterStateSidecars(oldAvatarPath, newAvatarPath);
+
+                    for (const plan of boundPresetStatePlans) {
+                        await presetRepo.renameStates(handle, plan.apiId, plan.oldKey, plan.newKey);
+                    }
 
                     if (oldSkillDir && newSkillDir && fs.existsSync(oldSkillDir)) {
                         await fsPromises.mkdir(path.dirname(newSkillDir), { recursive: true });
@@ -512,6 +522,11 @@ export async function renameCharacterAtomic(
                             assertNoSidecarRenameCollision(oldAvatarPath, newAvatarPath);
                         }
 
+                        const presetRepo = getPresetRepo();
+                        const boundPresetStatePlans = !sameInternalName
+                            ? await planCharacterBoundPresetStateRename(presetRepo, handle, oldAvatarName, newAvatarName)
+                            : [];
+
                         let spriteMovePlan = null;
                         if (renameSprites !== false && oldFolder && newFolder && oldFolder !== newFolder) {
                             const resolvedCharsDir = path.resolve(charactersDir);
@@ -690,6 +705,16 @@ export async function renameCharacterAtomic(
                                     renameAllCharacterStateSidecars(oldAvatarPath, newAvatarPath);
                                     rollbacks.push(() => {
                                         renameAllCharacterStateSidecars(newAvatarPath, oldAvatarPath);
+                                    });
+                                }
+
+                                for (const plan of boundPresetStatePlans) {
+                                    await presetRepo.renameStates(handle, plan.apiId, plan.oldKey, plan.newKey);
+                                    rollbacks.push(async () => {
+                                        await presetRepo.deleteAllStates(handle, plan.apiId, plan.newKey);
+                                        for (const [ns, stateDoc] of Object.entries(plan.states)) {
+                                            await presetRepo.setState(handle, plan.apiId, plan.oldKey, ns, stateDoc);
+                                        }
                                     });
                                 }
 

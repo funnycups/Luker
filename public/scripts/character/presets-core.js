@@ -120,6 +120,32 @@ export function createCharacterPresetsApi({ getContext }) {
         if (ok === false) throw new Error('Failed to save character-bound presets');
     }
 
+    function buildBoundPresetStateRef(character, presetName) {
+        const avatar = String(character?.avatar || '').trim();
+        const name = String(presetName || '').trim();
+        if (!avatar || !name) return null;
+        return { collection: 'openai', name, origin: { kind: 'character', avatar } };
+    }
+
+    async function deleteBoundPresetStates(character, presetNames) {
+        const context = getContext();
+        const deleteAll = context?.presets?.state?.deleteAll;
+        if (typeof deleteAll !== 'function') return;
+        const uniqueNames = Array.from(new Set(
+            (Array.isArray(presetNames) ? presetNames : [])
+                .map(n => String(n || '').trim())
+                .filter(Boolean),
+        ));
+        for (const name of uniqueNames) {
+            const ref = buildBoundPresetStateRef(character, name);
+            if (!ref) continue;
+            const res = await deleteAll(ref);
+            if (res && res.ok === false) {
+                throw new Error(`Failed to delete preset state sidecars for '${name}'`);
+            }
+        }
+    }
+
     async function writeCharacterBoundStateById(characterId, state) {
         const context = getContext();
         const character = context.characters?.[characterId];
@@ -128,10 +154,18 @@ export function createCharacterPresetsApi({ getContext }) {
         }
         const rawDefault = typeof state?.defaultPresetName === 'string' ? state.defaultPresetName.trim() : '';
         const snapshotPresets = Array.isArray(state?.presets) ? structuredClone(state.presets) : [];
-        await mutateCharacterBoundState(character, () => ({
-            presets: snapshotPresets,
-            defaultPresetName: rawDefault || null,
-        }));
+        const nextNameSet = new Set(snapshotPresets.map(p => String(p?.name || '').trim()).filter(Boolean));
+        let removedNames = [];
+        await mutateCharacterBoundState(character, cur => {
+            removedNames = cur.presets
+                .map(p => String(p?.name || '').trim())
+                .filter(name => name && !nextNameSet.has(name));
+            return {
+                presets: snapshotPresets,
+                defaultPresetName: rawDefault || null,
+            };
+        });
+        await deleteBoundPresetStates(character, removedNames);
     }
 
     function listCharacterBoundPresets(character) {
@@ -181,7 +215,7 @@ export function createCharacterPresetsApi({ getContext }) {
 
     async function removeCharacterBoundPreset(character, name) {
         const trimmed = String(name || '').trim();
-        return mutateCharacterBoundState(character, cur => {
+        await mutateCharacterBoundState(character, cur => {
             if (!cur.presets.some(p => p.name === trimmed)) {
                 throw new Error(`removeCharacterBoundPreset: not found: ${trimmed}`);
             }
@@ -189,6 +223,7 @@ export function createCharacterPresetsApi({ getContext }) {
             const nextDefault = cur.defaultPresetName === trimmed ? null : cur.defaultPresetName;
             return { presets: nextPresets, defaultPresetName: nextDefault };
         });
+        await deleteBoundPresetStates(character, [trimmed]);
     }
 
     async function setCharacterBoundDefault(character, name) {
@@ -222,21 +257,63 @@ export function createCharacterPresetsApi({ getContext }) {
         const newTrim = String(newName || '').trim();
         if (!oldTrim || !newTrim) throw new Error('renameCharacterBoundPreset: oldName and newName required');
         if (oldTrim === newTrim) return;
-        return mutateCharacterBoundState(character, cur => {
+        let previousDefault = null;
+        await mutateCharacterBoundState(character, cur => {
             const idx = cur.presets.findIndex(p => p.name === oldTrim);
             if (idx < 0) throw new Error(`renameCharacterBoundPreset: not found: ${oldTrim}`);
             if (cur.presets.some(p => p.name === newTrim)) {
                 throw new Error(`renameCharacterBoundPreset: name already exists: ${newTrim}`);
             }
+            previousDefault = cur.defaultPresetName;
             const nextPresets = cur.presets.slice();
             nextPresets[idx] = { name: newTrim, preset: nextPresets[idx].preset };
             const nextDefault = cur.defaultPresetName === oldTrim ? newTrim : cur.defaultPresetName;
             return { presets: nextPresets, defaultPresetName: nextDefault };
         });
+
+        const context = getContext();
+        const renameState = context?.presets?.state?.rename;
+        const oldRef = buildBoundPresetStateRef(character, oldTrim);
+        const newRef = buildBoundPresetStateRef(character, newTrim);
+        if (typeof renameState === 'function' && oldRef && newRef) {
+            let migrated;
+            let renameError = null;
+            try {
+                migrated = await renameState(oldRef, newRef);
+            } catch (error) {
+                renameError = error;
+                migrated = false;
+            }
+            if (migrated === false) {
+                try {
+                    await mutateCharacterBoundState(character, cur => {
+                        const idx = cur.presets.findIndex(p => p.name === newTrim);
+                        if (idx < 0) return cur;
+                        const reverted = cur.presets.slice();
+                        reverted[idx] = { name: oldTrim, preset: reverted[idx].preset };
+                        const revertedDefault = previousDefault === oldTrim && cur.defaultPresetName === newTrim
+                            ? oldTrim
+                            : cur.defaultPresetName;
+                        return { presets: reverted, defaultPresetName: revertedDefault };
+                    });
+                } catch (rollbackError) {
+                    console.error('renameCharacterBoundPreset: failed to roll back card rename after state rename failure', rollbackError);
+                }
+                if (renameError) {
+                    throw renameError;
+                }
+                throw new Error(`Failed to rename preset state sidecars from '${oldTrim}' to '${newTrim}'`);
+            }
+        }
     }
 
     async function clearAllCharacterBoundPresets(character) {
-        await mutateCharacterBoundState(character, () => ({ presets: [], defaultPresetName: null }));
+        let removedNames = [];
+        await mutateCharacterBoundState(character, cur => {
+            removedNames = cur.presets.map(p => String(p?.name || '').trim()).filter(Boolean);
+            return { presets: [], defaultPresetName: null };
+        });
+        await deleteBoundPresetStates(character, removedNames);
     }
 
     return {

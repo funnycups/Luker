@@ -10,7 +10,8 @@ import { deleteRecentChatIndexEntriesUnderDirectory, invalidateRecentChatIndex }
 import { invalidateThumbnail } from '../media/thumbnails.js';
 import { forbiddenRegExp } from '../middleware/validateFileName.js';
 import { invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
-import { getChatRepo, getGroupRepo, getSettingsRepo, getStorageEngine, getWorldInfoRepo } from '../storage/index.js';
+import { collectCharacterBoundPresetStates } from '../presets/bound-state-lifecycle.js';
+import { getChatRepo, getGroupRepo, getPresetRepo, getSettingsRepo, getStorageEngine, getWorldInfoRepo } from '../storage/index.js';
 import { cloneJsonRecord, encodeJsonPointerSegment, isPlainRecord } from '../storage/json-utils.js';
 import { resolveConfinedMediaPath } from '../storage/media-path-guard.js';
 import { assertWritable } from '../storage/read-only-mode.js';
@@ -76,6 +77,11 @@ export async function deleteCharacter(owner, { avatarUrl, deleteChats = false, s
                     const ownedFolderName = await readCharacterFolderName(avatarPath);
 
                     deleteAllCharacterStateSidecars(avatarPath);
+                    const presetRepo = getPresetRepo();
+                    const boundPresetStates = await collectCharacterBoundPresetStates(presetRepo, handle, avatarUrl);
+                    for (const entry of boundPresetStates) {
+                        await presetRepo.deleteAllStates(handle, entry.apiId, entry.name);
+                    }
                     fs.unlinkSync(avatarPath);
                     if (typeof owner.directories?.thumbnailsAvatar === 'string' && owner.directories.thumbnailsAvatar) {
                         invalidateThumbnail(owner.directories, 'avatar', avatarUrl);
@@ -620,6 +626,21 @@ export async function deleteCharactersBatch(
                         });
                     }
 
+                    const presetRepo = getPresetRepo();
+                    const boundPresetStateSnapshots = [];
+                    for (const target of existingTargets) {
+                        const snapshots = await collectCharacterBoundPresetStates(presetRepo, handle, target.avatar);
+                        for (const snap of snapshots) {
+                            boundPresetStateSnapshots.push(snap);
+                            repoRecords.push({
+                                kind: 'preset_state',
+                                apiId: snap.apiId,
+                                name: snap.name,
+                                states: cloneJsonRecord(snap.states),
+                            });
+                        }
+                    }
+
                     const groupRepo = getGroupRepo();
                     const groupRefs = await groupRepo.list(handle);
                     const groupUpdates = [];
@@ -722,6 +743,15 @@ export async function deleteCharactersBatch(
                         for (const world of resolvedLorebooks) {
                             await worldRepo.delete(handle, world.canonicalName);
                             repoRollbacks.push(() => worldRepo.save(handle, world.canonicalName, world.doc));
+                        }
+
+                        for (const snap of boundPresetStateSnapshots) {
+                            await presetRepo.deleteAllStates(handle, snap.apiId, snap.name);
+                            repoRollbacks.push(async () => {
+                                for (const [ns, stateDoc] of Object.entries(snap.states || {})) {
+                                    await presetRepo.setState(handle, snap.apiId, snap.name, ns, stateDoc);
+                                }
+                            });
                         }
 
                         if (undoable === false) {

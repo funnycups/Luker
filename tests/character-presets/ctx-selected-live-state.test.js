@@ -67,6 +67,7 @@ const patchPresetState = jest.fn(async () => ({}));
 const updatePresetState = jest.fn(async () => ({}));
 const deletePresetState = jest.fn(async () => ({}));
 const deleteAllPresetState = jest.fn(async () => ({}));
+const renamePresetStateTarget = jest.fn(async () => true);
 
 jest.unstable_mockModule('../../public/script.js', () => ({
     characters: charactersArray,
@@ -146,6 +147,7 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     deleteChatState: () => Promise.resolve(),
     deletePresetState,
     deleteAllPresetState,
+    renamePresetStateTarget,
     swipe_right: () => {},
     swipe_left: () => {},
     generateRaw: () => Promise.resolve(''),
@@ -456,6 +458,7 @@ jest.unstable_mockModule('../../public/scripts/user.js', () => ({
 const { getContext } = await import('../../public/scripts/st-context.js');
 const characterPresets = await import('../../public/scripts/character/presets.js');
 const { encodeCardBoundOptionValue } = await import('../../public/scripts/lib/preset-ref-codec.js');
+const { encodeBoundPresetStateKey } = await import('../../public/scripts/lib/bound-preset-state-key.js');
 
 beforeEach(() => {
     character.data.extensions = {};
@@ -467,6 +470,7 @@ beforeEach(() => {
     updatePresetState.mockClear();
     deletePresetState.mockClear();
     deleteAllPresetState.mockClear();
+    renamePresetStateTarget.mockClear();
     mockPresetManager.readPresetExtensionField.mockClear();
     mockPresetManager.writePresetExtensionField.mockClear();
     mockPresetManager.updateList.mockClear();
@@ -540,13 +544,14 @@ test('getLive global path unchanged (source:live, stored true when name in list)
 
 // -------------------- state.* composite key (client-only) --------------------
 
-test('state.get with character ref prefixes avatar into name (client-only)', async () => {
+test('state.get with character ref encodes storage-safe bound preset state key', async () => {
     const ctx = getContext();
     await ctx.presets.state.get('cpa_session', {
         target: { collection: 'openai', name: 'Same', origin: { kind: 'character', avatar: 'Aqua.png' } },
     });
     const call = getPresetState.mock.calls[0];
-    expect(call[1].target.name).toBe('__lc__::' + encodeURIComponent('Aqua.png') + '::Same');
+    expect(call[1].target.name).toBe(encodeBoundPresetStateKey('Aqua.png', 'Same'));
+    expect(call[1].target.name).not.toContain(':');
     expect(call[1].target.apiId).toBe('openai');
 });
 
@@ -559,13 +564,13 @@ test('state.get with global ref sends plain name (unchanged)', async () => {
     expect(call[1].target.name).toBe('GlobalA');
 });
 
-test('state.update with character ref same client-only prefix', async () => {
+test('state.update with character ref uses the same storage-safe key', async () => {
     const ctx = getContext();
     await ctx.presets.state.update('cpa_session', () => ({ v: 1 }), {
         target: { collection: 'openai', name: 'Same', origin: { kind: 'character', avatar: 'Aqua.png' } },
     });
     const call = updatePresetState.mock.calls[0];
-    expect(call[2].target.name).toBe('__lc__::' + encodeURIComponent('Aqua.png') + '::Same');
+    expect(call[2].target.name).toBe(encodeBoundPresetStateKey('Aqua.png', 'Same'));
 });
 
 test('state key round-trips: same character + name always maps to same composite key', async () => {
@@ -579,6 +584,40 @@ test('state key round-trips: same character + name always maps to same composite
     const call1 = getPresetState.mock.calls[0][1].target.name;
     const call2 = getPresetState.mock.calls[1][1].target.name;
     expect(call1).toBe(call2);
+});
+
+test('state.get decodes active card-bound DOM option when target or origin is omitted, while honoring explicit global origin', async () => {
+    const ctx = getContext();
+    const select = document.querySelector('#settings_preset_openai');
+    const opt = document.createElement('option');
+    opt.value = encodeCardBoundOptionValue('Aqua.png', 'GlobalA');
+    opt.textContent = 'GlobalA';
+    select.appendChild(opt);
+    select.value = opt.value;
+
+    const expectedCardKey = encodeBoundPresetStateKey('Aqua.png', 'GlobalA');
+
+    // Omitting target resolves to the active card-bound preset.
+    await ctx.presets.state.get('cpa_session');
+    expect(getPresetState.mock.calls[0][1].target).toEqual({ apiId: 'openai', name: expectedCardKey });
+
+    // Omitting origin while naming the active card-bound preset also resolves to the card-bound preset.
+    await ctx.presets.state.get('cpa_session', { target: { collection: 'openai', name: 'GlobalA' } });
+    expect(getPresetState.mock.calls[1][1].target).toEqual({ apiId: 'openai', name: expectedCardKey });
+
+    // Explicit global origin stays on bare global name even when same-name card-bound preset is active.
+    await ctx.presets.state.get('cpa_session', { target: { collection: 'openai', name: 'GlobalA', origin: { kind: 'global' } } });
+    expect(getPresetState.mock.calls[2][1].target).toEqual({ apiId: 'openai', name: 'GlobalA' });
+
+    // state.rename forwards encoded source and destination keys.
+    await ctx.presets.state.rename(
+        { collection: 'openai', name: 'GlobalA', origin: { kind: 'character', avatar: 'Aqua.png' } },
+        { collection: 'openai', name: 'Renamed', origin: { kind: 'character', avatar: 'Aqua.png' } },
+    );
+    expect(renamePresetStateTarget).toHaveBeenCalledWith(
+        { apiId: 'openai', name: expectedCardKey },
+        { apiId: 'openai', name: encodeBoundPresetStateKey('Aqua.png', 'Renamed') },
+    );
 });
 
 // -------------------- 2.1 origin isolation in st-context.js --------------------

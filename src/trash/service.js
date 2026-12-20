@@ -316,6 +316,24 @@ function normalizeRepoRecord(raw, index) {
         };
     }
 
+    if (kind === 'preset_state') {
+        const apiId = String(raw.apiId || '').trim();
+        if (!Object.prototype.hasOwnProperty.call(PRESET_FOLDER_BY_API_ID, apiId)) {
+            throw new TrashValidationError(`repoRecords[${index}] preset_state has invalid apiId.`);
+        }
+        const name = assertSafeRepoSegment(String(raw.name ?? ''), 'preset_state.name');
+        const rawStates = raw.states ?? raw.sidecars;
+        if (!isPlainObject(rawStates)) {
+            throw new TrashValidationError(`repoRecords[${index}] preset_state states must be an object map.`);
+        }
+        return {
+            kind: 'preset_state',
+            apiId,
+            name,
+            states: cloneJson(rawStates),
+        };
+    }
+
     if (kind === 'theme' || kind === 'named_doc' || kind === 'named-doc') {
         const bucket = String(raw.bucket || (kind === 'theme' ? 'themes' : '')).trim();
         if (!Object.prototype.hasOwnProperty.call(BUCKET_TO_DIR, bucket)) {
@@ -914,6 +932,13 @@ async function collectRestoreCollisions(handle, filesDir, manifest) {
             if (await presetRepo.exists(handle, rec.apiId, rec.name)) {
                 conflicts.push({ kind: 'preset', apiId: rec.apiId, name: rec.name, reason: 'target_exists' });
             }
+        } else if (rec.kind === 'preset_state') {
+            for (const ns of Object.keys(rec.states || {})) {
+                if ((await presetRepo.getState(handle, rec.apiId, rec.name, ns)) != null) {
+                    conflicts.push({ kind: 'preset_state', apiId: rec.apiId, name: rec.name, namespace: ns, reason: 'target_exists' });
+                    break;
+                }
+            }
         } else if (rec.kind === 'theme' || rec.kind === 'named_doc') {
             const bucket = rec.bucket || 'themes';
             const readRes = await namedDocRepo.read(handle, bucket, rec.name);
@@ -1283,6 +1308,19 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
                                 await repo.setState(handle, rec.apiId, rec.name, ns, stateDoc);
                             }
                             restored.repoRecords.push({ kind: 'preset', apiId: rec.apiId, name: rec.name });
+                        } else if (rec.kind === 'preset_state') {
+                            const repo = getPresetRepo();
+                            const restoredNamespaces = [];
+                            for (const [ns, stateDoc] of Object.entries(rec.states || {})) {
+                                await repo.setState(handle, rec.apiId, rec.name, ns, stateDoc);
+                                restoredNamespaces.push(ns);
+                            }
+                            rollbackActions.push(async () => {
+                                for (const ns of restoredNamespaces) {
+                                    await repo.deleteState(handle, rec.apiId, rec.name, ns);
+                                }
+                            });
+                            restored.repoRecords.push({ kind: 'preset_state', apiId: rec.apiId, name: rec.name });
                         } else if (rec.kind === 'theme' || rec.kind === 'named_doc') {
                             const repo = getNamedDocRepo();
                             const bucket = rec.bucket || 'themes';

@@ -181,4 +181,11 @@ export class PresetRepo {
         return this._engine.withTransaction(handle, (tx) =>
             tx.listPresetStateNamespaces(this._key(handle, apiId, name)));
     }
+
+    async listStateRecords(handle, apiId) {
+        const dirKey = PRESET_FOLDER_BY_API_ID[apiId];
+        if (!dirKey) throw new Error(`PresetRepo.listStateRecords: invalid apiId ${apiId}`);
+        return this._engine.withTransaction(handle, (tx) =>
+            tx.listPresetStateRecords({ handle, dirKey }));
+    }
 }

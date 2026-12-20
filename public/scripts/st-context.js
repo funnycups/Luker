@@ -74,6 +74,7 @@ import {
     deleteChatState,
     deletePresetState,
     deleteAllPresetState,
+    renamePresetStateTarget,
     swipe_right,
     swipe_left,
     generateRaw,
@@ -162,6 +163,7 @@ import {
     rebindPreviousPrimaryBook,
 } from './character/post-replace-actions.js';
 import { decodeCardBoundOptionValue } from './lib/preset-ref-codec.js';
+import { encodeBoundPresetStateKey } from './lib/bound-preset-state-key.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import {
@@ -677,21 +679,15 @@ function getLivePresetBody(collection = '') {
     return snap;
 }
 
-// Client-only composite state key for character-bound presets.
-// Server (`src/endpoints/presets.js`) sees this as an opaque preset name
-// string and stores it byte-for-byte under `{apiId, name}`. The prefix is
-// intentionally distinct from the DOM selector prefix `__luker_card__::`
-// (see lib/preset-ref-codec.js); mixing them would let a naive server
-// consumer double-decode and corrupt existing state slots.
-const CARD_BOUND_STATE_KEY_PREFIX = '__lc__::';
-
 function composeStateTarget(ref) {
     if (!ref || !ref.collection) return null;
     if (ref.origin?.kind === 'character') {
-        const encAvatar = encodeURIComponent(String(ref.origin.avatar || ''));
+        const avatar = String(ref.origin.avatar || '').trim();
+        const name = String(ref.name || '').trim();
+        if (!avatar || !name) return null;
         return {
             apiId: ref.collection,
-            name: `${CARD_BOUND_STATE_KEY_PREFIX}${encAvatar}::${ref.name}`,
+            name: encodeBoundPresetStateKey(avatar, name),
         };
     }
     return { apiId: ref.collection, name: ref.name };
@@ -2476,6 +2472,10 @@ export function getContext() {
                     target: composeStateTarget(normalizePresetRef(options?.target, { collection: options?.collection })),
                 }),
                 deleteAll: (target = null) => deleteAllPresetState(composeStateTarget(normalizePresetRef(target))),
+                rename: (sourceTarget, targetTarget) => renamePresetStateTarget(
+                    composeStateTarget(normalizePresetRef(sourceTarget)),
+                    composeStateTarget(normalizePresetRef(targetTarget)),
+                ),
             },
         },
         character: {
