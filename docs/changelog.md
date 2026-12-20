@@ -28,6 +28,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed server crashes when a generation or upstream request is cancelled before the request is sent.
 - Fixed multi-option segmented controls in Workbench extension settings overflowing narrow mobile containers.
 - Completed missing Simplified and Traditional Chinese translations for Memory Graph, Orchestrator, and Web Search settings in Workbench.
+- Fixed regular chat saves clearing pending generation replay buffers, multi-turn auto-continues and long tool calls colliding with server fallback persistence, and reconnects racing with in-flight persistence.
+- Fixed generation cancellations before request dispatch not reaching the server, cancellations during persistence disagreeing with disk state, retried jobs receiving stale frames from prior attempts, and validation errors or evicted jobs triggering retry loops.
 
 ### Connections & Models
 
@@ -38,6 +40,12 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Redesigned the Connection Profile creation dialog and details view with a structured summary card, collapsible provider-filtered non-default settings, full-height mobile name input, and clean default names.
 - Fixed secret labels displaying raw API keys or service account JSON payloads when key exposure is enabled.
 - Fixed renaming or deleting connection profiles and chat completion presets leaving stale references across Workbench, Impersonate, Memory Graph, Orchestrator, Image Generation, Web Search, Character Editor Assistant, and TTS.
+- Fixed switching connection profiles sending previous credentials or custom headers to the new host, switching Embedding or Rerank sources carrying over old keys, and named profile requests losing their assigned secret.
+- Added connection profile support for Vertex AI, Azure OpenAI, Workers AI, NanoGPT, MiniMax, SiliconFlow, and Pollinations model and endpoint fields, resetting omitted fields and isolating quiet requests from main-chat stopping strings.
+- Fixed connection profile toggles overwriting unsaved panel edits, failed switches leaving partial settings applied, extension requests skipping retries and macro substitution, and missing or incompatible profile names silently falling back to the main chat connection.
+- Fixed proxy connections stripping explicit reasoning effort, Bedrock dot-prefixed and newer models falling back to restricted capability defaults, MiniMax blocking image inlining, and Claude reasoning summary display flags inverting between automatic and explicit effort modes.
+- Fixed standalone tool-calling turns dropping native reasoning and replay data, consecutive tool turns collapsing together, prompt budget checks diverging from inserted tool messages, and OpenRouter stripping non-Gemini tool signatures.
+- Fixed internal reasoning fields leaking to unsupported upstream providers, non-streaming replies dropping reasoning blocks or images across multiple sources, and multimodal messages, tool boundaries, and OpenAI Responses roles or mid-chat system prompts converting incorrectly.
 
 ### World Info
 
@@ -49,6 +57,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed Prompt Manager batch edit hiding the search bar while still applying active search filters and automatically selecting hidden entries between non-contiguous matches.
 - Fixed background Prompt Manager refreshes cancelling drag gestures during the press-and-hold delay before dragging starts.
 - Updated default preset restoration to overwrite only the preset document atomically while preserving preset states, preset skills, and preset group assignments.
+- Fixed active character-bound presets blocking deletion of same-named global presets, exporting character preset contents instead of global presets, reselecting character presets after restoring defaults, and allowing same-named character presets to bypass regex script authorization.
+- Fixed edits to character-bound presets being lost or written to another character when switching characters or presets within the save debounce window.
+- Fixed character-bound preset states using storage-incompatible keys and leaving orphaned records when presets or characters are renamed or deleted.
+- Fixed lazy-loaded presets issuing repeated synchronous requests and non-OpenAI background preloading desynchronizing preset dropdown values or restoring deleted presets.
 
 ### Storage & Sync
 
@@ -65,6 +77,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed same-mode database backup and restore ignoring category selections and merge mode, and fixed account reset, settings reset, and fresh database seeding leaving stale database rows or shadowing existing settings.
 - Updated Data Maid to read chats, groups, and settings from storage repositories in a single pass with database orphan chat preview and deletion, fixing false orphan detection of active images and attachments in database modes.
 - Added database-aware storage usage accounting across Storage Inspector, Admin Overview, and user quotas, switched migration snapshots to non-blocking async file copies, tightened read-only and sync write guards, and consolidated group chat import into an atomic server operation.
+- Fixed background sync staying bound to the previous storage engine after live migration, deleting users without unregistering sync timers, and closed SQLite engines silently reopening.
+- Added CardApp files, skills, image metadata, and filesystem-mode statistics to full backups and cross-mode restores, and fixed cross-mode overwrite restores merging old records or skipping rollback snapshots for file-only selections.
+- Fixed sync writes storing SQL chat timestamps in seconds, synced changes not refreshing Recent Chats, and initial seeding skipping post-reconcile hooks.
+- Fixed cross-user backup restores and LAN migrations acquiring sync locks and dirty notifications on the administrator instead of the target user, and moved full user resets onto an exclusive writer lock.
 
 ### Server Plugins
 
