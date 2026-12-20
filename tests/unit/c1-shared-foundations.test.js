@@ -288,18 +288,18 @@ describe('C1 shared storage foundations', () => {
         }
     });
 
-    test('plugin-context has no static import cycle and no direct import of server-startup or endpoints/secrets', () => {
+    test('plugin-context has no static import cycle and no direct import of server private-endpoints or endpoints/secrets', () => {
         const pluginContextPath = path.join(REPO_ROOT, 'src', 'plugin-context.js');
         const source = fs.readFileSync(pluginContextPath, 'utf8');
-        expect(source).not.toMatch(/from\s+['"]\.\/server-startup\.js['"]/);
+        expect(source).not.toMatch(/from\s+['"]\.\/server\/private-endpoints\.js['"]/);
         expect(source).not.toMatch(/from\s+['"]\.\/endpoints\/secrets\.js['"]/);
 
         const { visited, cycles } = collectStaticRelativeImports(pluginContextPath);
-        const serverStartupPath = path.join(REPO_ROOT, 'src', 'server-startup.js');
+        const privateEndpointsPath = path.join(REPO_ROOT, 'src', 'server', 'private-endpoints.js');
         const usersAdminPath = path.join(REPO_ROOT, 'src', 'endpoints', 'users-admin.js');
         const pluginLoaderPath = path.join(REPO_ROOT, 'src', 'plugin-loader.js');
 
-        expect(visited.has(serverStartupPath)).toBe(false);
+        expect(visited.has(privateEndpointsPath)).toBe(false);
         expect(visited.has(usersAdminPath)).toBe(false);
         expect(visited.has(pluginLoaderPath)).toBe(false);
 

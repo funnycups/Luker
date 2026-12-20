@@ -31,11 +31,23 @@ const LUKER_PLATFORM_DIRS = new Set([
 ]);
 
 const PLATFORM_REVERSE_SCAN_DIRS = [
+    'iteration-library',
     'lens-shared',
+    'lib',
     'run-panel',
+    'skills',
+    'vendor',
 ];
 
 const STRICT_PLATFORM_DIRS = new Set(PLATFORM_REVERSE_SCAN_DIRS);
+
+// Top-level files in `public/scripts/extensions/*.js` that directly import
+// core modules (`script.js`, `openai.js`, `utils.js`, `i18n.js`). Plugins,
+// platform directories (`lib/`, etc.), core subdirectories, and `src/**`
+// must never route through them.
+const CORE_COUPLED_EXTENSION_TOP_FILES = new Set([
+    'shared.js',
+]);
 
 function toPosixPath(filePath) {
     return filePath.split(path.sep).join('/');
@@ -90,12 +102,18 @@ function classifyForPlugin(specifier, fromFile, pluginDir, repoRoot) {
 
     if (relFromExt[0] === pluginDir) return null;
 
-    if (BANNED_EXTENSION_PEERS.has(relFromExt[0])) {
+    const target = toPosixPath(path.relative(repoRoot, resolved));
+
+    if (relFromExt.length >= 2 || BANNED_EXTENSION_PEERS.has(relFromExt[0])) {
         return {
             kind: 'plugin',
-            target: toPosixPath(path.relative(repoRoot, resolved)),
+            target,
             peer: relFromExt[0],
         };
+    }
+
+    if (relFromExt.length === 1 && CORE_COUPLED_EXTENSION_TOP_FILES.has(relFromExt[0])) {
+        return { kind: 'core', target };
     }
 
     return null;
@@ -108,7 +126,7 @@ function classifyForPlugin(specifier, fromFile, pluginDir, repoRoot) {
  * @param {string} specifier
  * @param {string} fromFile
  * @param {string} repoRoot
- * @returns {{ kind: 'pluginToCore' | 'pluginToPlugin' | 'platformToPlugin' | 'coreToPlugin', target: string, peer?: string } | null}
+ * @returns {{ kind: 'pluginToCore' | 'pluginToPlugin' | 'platformToPlugin' | 'coreToPlugin', target: string, peer?: string, pluginDir?: string } | null}
  */
 function classifyImportBoundary(specifier, fromFile, repoRoot) {
     const absFile = path.resolve(fromFile);
@@ -118,15 +136,20 @@ function classifyImportBoundary(specifier, fromFile, repoRoot) {
     const parts = relPosix.split('/');
 
     // 1. Luker-new plugin files: public/scripts/extensions/<plugin>/**
-    if (parts[0] === 'public' && parts[1] === 'scripts' && parts[2] === 'extensions' && parts.length >= 5) {
+    if (
+        parts[0] === 'public'
+        && parts[1] === 'scripts'
+        && parts[2] === 'extensions'
+        && parts.length >= 5
+        && LUKER_PLUGIN_DIRS.has(parts[3])
+    ) {
         const pluginDir = parts[3];
-        if (!LUKER_PLUGIN_DIRS.has(pluginDir)) return null;
         const verdict = classifyForPlugin(specifier, absFile, pluginDir, repoRoot);
         if (!verdict) return null;
         if (verdict.kind === 'core') {
-            return { kind: 'pluginToCore', target: verdict.target };
+            return { kind: 'pluginToCore', target: verdict.target, pluginDir };
         }
-        return { kind: 'pluginToPlugin', target: verdict.target, peer: verdict.peer };
+        return { kind: 'pluginToPlugin', target: verdict.target, peer: verdict.peer, pluginDir };
     }
 
     const resolved = resolveSpecifier(specifier, absFile, repoRoot);
@@ -137,22 +160,60 @@ function classifyImportBoundary(specifier, fromFile, repoRoot) {
     if (relFromExt[0] === '..' || relFromExt[0] === '') return null;
 
     const target = toPosixPath(path.relative(repoRoot, resolved));
+    const isExtensionTopFileTarget = relFromExt.length === 1;
+    const isExtensionSubdirTarget = relFromExt.length >= 2;
 
     // 2. Luker platform-layer files: public/scripts/<platform>/**
     if (parts[0] === 'public' && parts[1] === 'scripts' && parts.length >= 4 && LUKER_PLATFORM_DIRS.has(parts[2])) {
         const banAllExtensions = STRICT_PLATFORM_DIRS.has(parts[2]);
-        if (banAllExtensions || LUKER_PLUGIN_DIRS.has(relFromExt[0])) {
+        if (
+            banAllExtensions
+            || isExtensionSubdirTarget
+            || (isExtensionTopFileTarget && CORE_COUPLED_EXTENSION_TOP_FILES.has(relFromExt[0]))
+        ) {
             return { kind: 'platformToPlugin', target };
         }
         return null;
     }
 
-    // 3. Core files: public/script.js, public/scripts/<non-ext, non-platform>, src/**
-    const isCoreFile = relPosix === 'public/script.js'
-        || parts[0] === 'src'
-        || (parts[0] === 'public' && parts[1] === 'scripts' && parts[2] !== 'extensions');
+    // 3. Top-level `public/scripts/extensions/*.js` (`parts.length === 4`) and
+    //    built-in non-Luker extensions (`public/scripts/extensions/<legacy>/**`):
+    //    never reverse-import Luker-new plugins.
+    if (parts[0] === 'public' && parts[1] === 'scripts' && parts[2] === 'extensions') {
+        if (LUKER_PLUGIN_DIRS.has(relFromExt[0])) {
+            return { kind: 'coreToPlugin', target };
+        }
+        return null;
+    }
 
-    if (isCoreFile && LUKER_PLUGIN_DIRS.has(relFromExt[0])) {
+    // 4. Core subdirectories (`public/scripts/<core-subdir>/**`):
+    //    ban importing Luker-new plugins as well as top-level `extensions/*.js`.
+    const isCoreSubdirFile = parts[0] === 'public'
+        && parts[1] === 'scripts'
+        && parts.length >= 4
+        && parts[2] !== 'extensions'
+        && !LUKER_PLATFORM_DIRS.has(parts[2]);
+    if (isCoreSubdirFile) {
+        if (LUKER_PLUGIN_DIRS.has(relFromExt[0]) || isExtensionTopFileTarget) {
+            return { kind: 'coreToPlugin', target };
+        }
+        return null;
+    }
+
+    // 5. Server core (`src/**`):
+    //    ban importing any extension top-level file or subdirectory.
+    if (parts[0] === 'src') {
+        if (isExtensionTopFileTarget || isExtensionSubdirTarget) {
+            return { kind: 'coreToPlugin', target };
+        }
+        return null;
+    }
+
+    // 6. Frontend top-level core (`public/script.js` and `public/scripts/*.js`):
+    //    ban importing any Luker-new plugin.
+    const isTopLevelFrontendCore = relPosix === 'public/script.js'
+        || (parts[0] === 'public' && parts[1] === 'scripts' && parts.length === 3);
+    if (isTopLevelFrontendCore && LUKER_PLUGIN_DIRS.has(relFromExt[0])) {
         return { kind: 'coreToPlugin', target };
     }
 
@@ -164,6 +225,8 @@ module.exports = {
     BANNED_EXTENSION_PEERS,
     LUKER_PLATFORM_DIRS,
     PLATFORM_REVERSE_SCAN_DIRS,
+    CORE_COUPLED_EXTENSION_TOP_FILES,
+    toPosixPath,
     resolveSpecifier,
     classifyForPlugin,
     classifyImportBoundary,

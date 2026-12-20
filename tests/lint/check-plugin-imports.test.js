@@ -33,15 +33,101 @@ function lint(root) {
     });
 }
 
+const CORE_SUBDIRS = [
+    'autocomplete',
+    'character',
+    'chats',
+    'client-tokenizers',
+    'floor-state',
+    'generation',
+    'image-generation',
+    'macros',
+    'messages',
+    'presets',
+    'settings',
+    'shell',
+    'slash-commands',
+    'templates',
+    'ui',
+    'util',
+    'variable-op-log',
+    'workers',
+    'world-info',
+];
+
 describe('check-plugin-imports', () => {
     test.each([
         ['public/scripts/core.js', 'import { x } from \'./extensions/orchestrator/x.js\';'],
+        ['public/scripts/extensions/shared.js', 'import { x } from \'./orchestrator/x.js\';'],
+        ['public/scripts/extensions/caption/index.js', 'import { x } from \'../memory-graph/main.js\';'],
         ['public/scripts/extensions/search-tools/a.js', 'import { x } from \'../orchestrator/x.js\';'],
         ['public/scripts/extensions/search-tools/a.js', 'import {\n x\n} from \'../orchestrator/x.js\';'],
         ['public/scripts/extensions/search-tools/a.js', 'import \'../orchestrator/x.js\';'],
+        ['public/scripts/extensions/search-tools/a.js', 'import { getMultimodalCaption } from \'../shared.js\';'],
+        ['public/scripts/skills/loader.js', 'import { x } from \'../extensions/shared.js\';'],
+        ['public/scripts/lib/helper.js', 'import { x } from \'../extensions/shared.js\';'],
+        ['public/scripts/lib/helper.js', 'import { x } from \'../extensions/custom-shim.js\';'],
+        ['public/scripts/lib/nested/helper.js', 'import { x } from \'../../extensions/orchestrator/x.js\';'],
+        ['src/endpoints/chats.js', 'import { x } from \'../../public/scripts/extensions/card-app/main.js\';'],
+        ['src/endpoints/chats.js', 'import { x } from \'../../public/scripts/extensions/shared.js\';'],
+        ['src/endpoints/chats.js', 'import { x } from \'../../public/scripts/extensions/any-top-file.js\';'],
     ])('detects forbidden import in %s with source %s', (file, source) => {
         const root = makeTree({ [file]: source });
         expect(lint(root).status).toBe(1);
+    });
+
+    test.each(CORE_SUBDIRS)('detects core → plugin reverse import from core subdirectory public/scripts/%s/', (subdir) => {
+        const root = makeTree({
+            [`public/scripts/${subdir}/probe.js`]: 'import { x } from \'../extensions/orchestrator/main.js\';\n',
+        });
+        const out = lint(root);
+        expect(out.status).toBe(1);
+        expect(out.stdout).toContain('Core → plugin violations:');
+        expect(out.stdout).toContain(`public/scripts/${subdir}/probe.js:1`);
+    });
+
+    test('blocks core subdirectories from importing top-level extensions/*.js files', () => {
+        const root = makeTree({
+            'public/scripts/character/editor.js': 'import { getMultimodalCaption } from \'../extensions/shared.js\';\n',
+        });
+        const out = lint(root);
+        expect(out.status).toBe(1);
+        expect(out.stdout).toContain('Core → plugin violations:');
+        expect(out.stdout).toContain('public/scripts/character/editor.js:1');
+    });
+
+    test('blocks public/scripts/lib/** from importing any file under public/scripts/extensions/**', () => {
+        const root = makeTree({
+            'public/scripts/lib/probe.js': [
+                'import { a } from \'../extensions/shared.js\';',
+                'import { b } from \'../extensions/arbitrary-top.js\';',
+                'import { c } from \'../extensions/regex/engine.js\';',
+                '',
+            ].join('\n'),
+        });
+        const out = lint(root);
+        expect(out.status).toBe(1);
+        expect(out.stdout).toContain('Platform → plugin violations:');
+        expect(out.stdout).toContain('public/scripts/lib/probe.js:1');
+        expect(out.stdout).toContain('public/scripts/lib/probe.js:2');
+        expect(out.stdout).toContain('public/scripts/lib/probe.js:3');
+    });
+
+    test('blocks src/** from importing any top-level file or subdirectory under public/scripts/extensions/**', () => {
+        const root = makeTree({
+            'src/server-probe.js': [
+                'import { a } from \'../public/scripts/extensions/shared.js\';',
+                'import { b } from \'../public/scripts/extensions/any-top.js\';',
+                'import { c } from \'../public/scripts/extensions/regex/engine.js\';',
+                '',
+            ].join('\n'),
+        });
+        const out = lint(root);
+        expect(out.status).toBe(1);
+        expect(out.stdout).toContain('Core → plugin violations:');
+        expect(out.stdout).toContain('src/server-probe.js:1');
+        expect(out.stdout).toContain('src/server-probe.js:2');
+        expect(out.stdout).toContain('src/server-probe.js:3');
     });
     test('a clean tree exits 0', () => {
         const root = makeTree({

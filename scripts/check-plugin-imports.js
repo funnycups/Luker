@@ -3,43 +3,18 @@
 // Copyright (C) 2026 FunnyCups
 
 /**
- * Boundary linter for Luker-new plugins.
+ * Boundary linter for Luker plugins, platform modules, and core.
  *
- * Contract: a Luker-new plugin in `public/scripts/extensions/<plugin>/**`
- * MUST consume core capabilities through `Luker.getContext()` / the
- * three-layer API, never via cross-boundary import. Cross-plugin coupling
- * (Luker-new plugin → another Luker-new plugin or banned peer) is also
- * disallowed — sibling plugins talk over the published `getExtensionApi(name)`
- * registry (see `docs/development/extension-api/*`). Reverse coupling (core or
- * the Luker platform layer importing a plugin) is banned as well.
- *
- * Detection
- * ---------
- * Every `import ... from '<spec>'`, `export ... from '<spec>'`, and dynamic
- * `import('<spec>')` is resolved to a repo path: relative specifiers against
- * the importing file, absolute `/scripts/...` or `/script.js` specifiers
- * against `public/`. Other specifiers (bare packages, non-`/scripts/` absolute
- * bundles) are ignored.
- *
- *   1. Plugin files: a target outside `extensions/` that is not in the Luker
- *      platform layer (`iteration-library/`, `lens-shared/`, `run-panel/`,
- *      `skills/`, `lib/`, `vendor/`) is a plugin → core
- *      violation; a target in a sibling banned extension directory is a
- *      plugin → plugin violation.
- *   2. Platform-layer files (`lens-shared/`, `run-panel/` ban
- *      any `extensions/*` import; all `LUKER_PLATFORM_DIRS` ban any Luker-new
- *      plugin import).
- *   3. Core files (`public/script.js`, `public/scripts/*.js`, `src/**`):
- *      a target inside any Luker-new plugin directory is a core → plugin
- *      violation.
- *
- * Output is grouped by direction; exit code is non-zero when any violation
- * is detected so CI can fail the run.
+ * Recursively scans `public/script.js`, all `.js` files under `public/scripts/`
+ * and `src/`, delegating every import/export/dynamic-import specifier to
+ * `eslint-rules/plugin-boundary-policy.cjs` (`classifyImportBoundary`) so the
+ * CLI check and the `luker/no-plugin-boundary-import` ESLint rule enforce the
+ * exact same contract without blind spots.
  */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join, relative, resolve, sep } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
@@ -71,7 +46,7 @@ function listJsFilesRecursive(dir) {
     const out = [];
     let names;
     try {
-        names = readdirSync(dir);
+        names = readdirSync(dir).sort();
     } catch (err) {
         if (err?.code === 'ENOENT') return out;
         throw err;
@@ -89,21 +64,19 @@ function listJsFilesRecursive(dir) {
     return out;
 }
 
-function listJsFilesShallow(dir) {
-    const out = [];
-    let names;
+function collectCandidateFiles(repoRoot) {
+    const files = [];
+    const rootScript = resolve(repoRoot, 'public/script.js');
     try {
-        names = readdirSync(dir);
+        if (statSync(rootScript).isFile()) {
+            files.push(rootScript);
+        }
     } catch (err) {
-        if (err?.code === 'ENOENT') return out;
-        throw err;
+        if (err?.code !== 'ENOENT') throw err;
     }
-    for (const name of names) {
-        if (!name.endsWith('.js')) continue;
-        const full = join(dir, name);
-        if (statSync(full).isFile()) out.push(full);
-    }
-    return out;
+    files.push(...listJsFilesRecursive(resolve(repoRoot, 'public/scripts')));
+    files.push(...listJsFilesRecursive(resolve(repoRoot, 'src')));
+    return files;
 }
 
 function extractSpecifiers(source) {
@@ -118,6 +91,7 @@ function extractSpecifiers(source) {
             out.push({ spec: m[1], offset: m.index + Math.max(0, m[0].search(/\b(?:import|export)\b/)) });
         }
     }
+    out.sort((a, b) => a.offset - b.offset);
     return out;
 }
 
@@ -129,111 +103,22 @@ function offsetToLine(source, offset) {
     return line;
 }
 
-function resolveSpecifier(specifier, fromFile, repoRoot = REPO_ROOT) {
-    return policy.resolveSpecifier(specifier, fromFile, repoRoot);
-}
-
 export function classifyForPlugin(specifier, fromFile, pluginDir, repoRoot = REPO_ROOT) {
     return policy.classifyForPlugin(specifier, fromFile, pluginDir, repoRoot);
 }
 
-export function findPluginViolations(repoRoot = REPO_ROOT) {
-    const extDir = resolve(repoRoot, 'public/scripts/extensions');
+export function classifyImportBoundary(specifier, fromFile, repoRoot = REPO_ROOT) {
+    return policy.classifyImportBoundary(specifier, fromFile, repoRoot);
+}
+
+export function scanBoundaryViolations(repoRoot = REPO_ROOT) {
     const coreViolations = new Map();
     const pluginViolations = new Map();
-    for (const pluginDir of LUKER_PLUGIN_DIRS) {
-        const pluginRoot = join(extDir, pluginDir);
-        try {
-            statSync(pluginRoot);
-        } catch (err) {
-            if (err?.code === 'ENOENT') continue;
-            throw err;
-        }
-        const files = listJsFilesRecursive(pluginRoot);
-        const coreHits = [];
-        const pluginHits = [];
-        for (const file of files) {
-            const source = readFileSync(file, 'utf8');
-            for (const { spec, offset } of extractSpecifiers(source)) {
-                const verdict = classifyForPlugin(spec, file, pluginDir, repoRoot);
-                if (!verdict) continue;
-                const hit = {
-                    file: relative(repoRoot, file),
-                    line: offsetToLine(source, offset),
-                    spec,
-                    target: verdict.target,
-                };
-                if (verdict.kind === 'core') {
-                    coreHits.push(hit);
-                } else if (verdict.kind === 'plugin') {
-                    pluginHits.push({ ...hit, peer: verdict.peer });
-                }
-            }
-        }
-        if (coreHits.length > 0) coreViolations.set(pluginDir, coreHits);
-        if (pluginHits.length > 0) pluginViolations.set(pluginDir, pluginHits);
-    }
-    return { coreViolations, pluginViolations };
-}
+    const platformViolations = [];
+    const coreToPluginViolations = [];
+    const reverseViolations = [];
 
-export function findPlatformViolations(repoRoot = REPO_ROOT) {
-    const extDir = resolve(repoRoot, 'public/scripts/extensions');
-    const strictDirs = new Set(PLATFORM_REVERSE_SCAN_DIRS);
-    const hits = [];
-    for (const platformDir of LUKER_PLATFORM_DIRS) {
-        const dirPath = resolve(repoRoot, 'public/scripts', platformDir);
-        const banAllExtensions = strictDirs.has(platformDir);
-        for (const file of listJsFilesRecursive(dirPath)) {
-            let source;
-            try {
-                source = readFileSync(file, 'utf8');
-            } catch (err) {
-                if (err?.code === 'ENOENT') continue;
-                throw err;
-            }
-            for (const { spec, offset } of extractSpecifiers(source)) {
-                const resolved = resolveSpecifier(spec, file, repoRoot);
-                if (!resolved) continue;
-                const relFromExt = relative(extDir, resolved).split(sep);
-                if (relFromExt[0] === '..' || relFromExt[0] === '') continue;
-                if (banAllExtensions || LUKER_PLUGIN_DIRS.has(relFromExt[0])) {
-                    hits.push({
-                        file: relative(repoRoot, file),
-                        line: offsetToLine(source, offset),
-                        spec,
-                        target: relative(repoRoot, resolved),
-                    });
-                }
-            }
-        }
-    }
-    return hits;
-}
-
-export function findReverseViolations(repoRoot = REPO_ROOT) {
-    const extDir = resolve(repoRoot, 'public/scripts/extensions');
-    const sources = [];
-    sources.push({ file: resolve(repoRoot, 'public/script.js'), banAllExtensions: false });
-
-    const scriptsDir = resolve(repoRoot, 'public/scripts');
-    for (const file of listJsFilesShallow(scriptsDir)) {
-        sources.push({ file, banAllExtensions: false });
-    }
-
-    for (const platformDir of PLATFORM_REVERSE_SCAN_DIRS) {
-        const dirPath = resolve(repoRoot, 'public/scripts', platformDir);
-        for (const file of listJsFilesRecursive(dirPath)) {
-            sources.push({ file, banAllExtensions: true });
-        }
-    }
-
-    const srcDir = resolve(repoRoot, 'src');
-    for (const file of listJsFilesRecursive(srcDir)) {
-        sources.push({ file, banAllExtensions: false });
-    }
-
-    const hits = [];
-    for (const { file, banAllExtensions } of sources) {
+    for (const file of collectCandidateFiles(repoRoot)) {
         let source;
         try {
             source = readFileSync(file, 'utf8');
@@ -241,29 +126,63 @@ export function findReverseViolations(repoRoot = REPO_ROOT) {
             if (err?.code === 'ENOENT') continue;
             throw err;
         }
+        const relFile = policy.toPosixPath(relative(repoRoot, file));
         for (const { spec, offset } of extractSpecifiers(source)) {
-            const resolved = resolveSpecifier(spec, file, repoRoot);
-            if (!resolved) continue;
-            const relFromExt = relative(extDir, resolved).split(sep);
-            if (relFromExt[0] === '..' || relFromExt[0] === '') continue;
-            if (banAllExtensions || LUKER_PLUGIN_DIRS.has(relFromExt[0])) {
-                hits.push({
-                    file: relative(repoRoot, file),
-                    line: offsetToLine(source, offset),
-                    spec,
-                    target: relative(repoRoot, resolved),
-                });
+            const verdict = policy.classifyImportBoundary(spec, file, repoRoot);
+            if (!verdict) continue;
+            const hit = {
+                file: relFile,
+                line: offsetToLine(source, offset),
+                spec,
+                target: verdict.target,
+            };
+            if (verdict.kind === 'pluginToCore') {
+                const list = coreViolations.get(verdict.pluginDir) || [];
+                list.push(hit);
+                coreViolations.set(verdict.pluginDir, list);
+            } else if (verdict.kind === 'pluginToPlugin') {
+                const list = pluginViolations.get(verdict.pluginDir) || [];
+                list.push({ ...hit, peer: verdict.peer });
+                pluginViolations.set(verdict.pluginDir, list);
+            } else if (verdict.kind === 'platformToPlugin') {
+                platformViolations.push(hit);
+                reverseViolations.push(hit);
+            } else if (verdict.kind === 'coreToPlugin') {
+                coreToPluginViolations.push(hit);
+                reverseViolations.push(hit);
             }
         }
     }
-    return hits;
+
+    return {
+        coreViolations,
+        pluginViolations,
+        platformViolations,
+        coreToPluginViolations,
+        reverseViolations,
+    };
+}
+
+export function findPluginViolations(repoRoot = REPO_ROOT) {
+    const { coreViolations, pluginViolations } = scanBoundaryViolations(repoRoot);
+    return { coreViolations, pluginViolations };
+}
+
+export function findPlatformViolations(repoRoot = REPO_ROOT) {
+    return scanBoundaryViolations(repoRoot).platformViolations;
+}
+
+export function findReverseViolations(repoRoot = REPO_ROOT) {
+    return scanBoundaryViolations(repoRoot).reverseViolations;
 }
 
 function main() {
-    const { coreViolations, pluginViolations } = findPluginViolations();
-    const platformViolations = findPlatformViolations();
-    const platformFiles = new Set(platformViolations.map(h => `${h.file}:${h.line}:${h.spec}`));
-    const reverseViolations = findReverseViolations().filter(h => !platformFiles.has(`${h.file}:${h.line}:${h.spec}`));
+    const {
+        coreViolations,
+        pluginViolations,
+        platformViolations,
+        coreToPluginViolations,
+    } = scanBoundaryViolations();
 
     let total = 0;
     if (coreViolations.size > 0) {
@@ -296,9 +215,9 @@ function main() {
         }
     }
 
-    if (reverseViolations.length > 0) {
+    if (coreToPluginViolations.length > 0) {
         console.log('Core → plugin violations:');
-        for (const h of reverseViolations) {
+        for (const h of coreToPluginViolations) {
             console.log(`  ${h.file}:${h.line}  import '${h.spec}'  →  ${h.target}`);
             total++;
         }
