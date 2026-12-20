@@ -210,7 +210,7 @@ export async function dispatchSdComfy(ctx) {
     ctx.inspection.startImage(extractImageMeta('comfyui', body));
 
     let settled = false;
-    let disposeCloseHandler = null;
+    let onAbort = null;
 
     try {
         const clientId = crypto.randomUUID();
@@ -221,22 +221,11 @@ export async function dispatchSdComfy(ctx) {
         promptBody.client_id = clientId;
         ctx.inspection.attach(promptUrl, '');
 
-        // ComfyUI is the one dispatch whose upstream state lives on a
-        // remote server we cannot resume — a GPU job keeps running until
-        // it either completes or receives /interrupt. If the client
-        // disconnects (tab close, cancel), the runner's default
-        // "generation-job survives disconnect" behaviour would leak the
-        // remote GPU cycle until natural completion. Opt in via
-        // ctx.onRequestClose to fire /interrupt + abort the local
-        // controller so waitForComfyCompletion exits its WS/poll loop.
-        //
-        // Registered BEFORE the /prompt POST so a very fast disconnect
-        // still triggers /interrupt once we know the baseUrl. promptId is
-        // not required by /interrupt (it interrupts the currently running
-        // prompt for whichever workflow the server is executing).
-        if (typeof ctx.onRequestClose === 'function') {
-            disposeCloseHandler = ctx.onRequestClose(() => {
-                if (settled) return;
+        // Wire explicit abort signal -> POST /interrupt + inspection abort
+        // BEFORE submitting /prompt so early cancellation still interrupts the
+        // remote GPU job once baseUrl is known.
+        onAbort = () => {
+            if (!settled) {
                 try {
                     const interruptUrl = new URL(urlJoin(baseUrl, '/interrupt'));
                     ctx.fetch(interruptUrl, {
@@ -244,8 +233,13 @@ export async function dispatchSdComfy(ctx) {
                         headers: { 'Authorization': getBasicAuthHeader(body.auth) },
                     }).catch(() => {});
                 } catch { /* ignore */ }
-                try { ctx.abort?.(); } catch { /* ignore */ }
-            });
+                try { ctx.inspection.abort(); } catch { /* ignore */ }
+            }
+        };
+        if (ctx.signal.aborted) {
+            onAbort();
+        } else {
+            ctx.signal.addEventListener('abort', onAbort, { once: true });
         }
 
         const promptResult = await ctx.fetch(promptUrl, {
@@ -285,25 +279,6 @@ export async function dispatchSdComfy(ctx) {
         /** @type {any} */
         const promptData = await promptResult.json();
         const promptId = promptData.prompt_id;
-
-        // Wire abort → POST /interrupt + inspection abort.
-        const onAbort = () => {
-            if (!settled) {
-                try {
-                    const interruptUrl = new URL(urlJoin(baseUrl, '/interrupt'));
-                    ctx.fetch(interruptUrl, {
-                        method: 'POST',
-                        headers: { 'Authorization': getBasicAuthHeader(body.auth) },
-                    }).catch(() => {});
-                } catch { /* ignore */ }
-                try { ctx.inspection.abort(); } catch { /* ignore */ }
-            }
-        };
-        if (ctx.signal.aborted) {
-            onAbort();
-        } else {
-            ctx.signal.addEventListener('abort', onAbort, { once: true });
-        }
 
         await waitForComfyCompletion(baseUrl, promptId, clientId, ctx.signal, ctx.fetch, ctx.WebSocket);
         settled = true;
@@ -356,10 +331,8 @@ export async function dispatchSdComfy(ctx) {
         console.error('ComfyUI error:', error);
         ctx.emit.error(error);
     } finally {
-        // Drop the close hook once the dispatch has settled — a normal
-        // response tail routinely fires request 'close' just after we
-        // emit end/error, and we don't want to POST /interrupt on a
-        // successfully completed prompt.
-        try { disposeCloseHandler?.(); } catch { /* ignore */ }
+        if (onAbort) {
+            ctx.signal?.removeEventListener?.('abort', onAbort);
+        }
     }
 }

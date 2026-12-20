@@ -85,7 +85,7 @@ function pickWhitelistedHeaders(headers) {
     return out;
 }
 
-export function createDispatchContext({ request, abortController, onEmit, onCloseHandlers, onStreamMode, streamingToolReply = null }) {
+export function createDispatchContext({ request, abortController, onEmit, onStreamMode, streamingToolReply = null }) {
     let terminal = false;
 
     function setStreamMode(isStream) {
@@ -125,27 +125,6 @@ export function createDispatchContext({ request, abortController, onEmit, onClos
         },
         setStreamMode,
         fetch: createProxyBoundFetch(guardAbortedFetch(rawFetch), createRequestProxyAgent(request.body?.network_proxy)),
-
-        // Register a callback that fires when the underlying HTTP request
-        // socket closes (client disconnected — tab close, network drop,
-        // explicit browser cancel, or an abort routed through the runner).
-        //
-        // The runner does NOT default-bind close→abort so that the
-        // generation-job survives disconnect and can be reclaimed by
-        // GET /api/generation/active. Dispatches that hold external
-        // resources whose only stop channel is the client connection
-        // (ComfyUI's /interrupt, etc.) opt in here to preserve legacy
-        // shutdown semantics.
-        //
-        // Returns a disposer so the dispatch can drop the handler after a
-        // successful settle (avoids firing side effects on a normal close
-        // that races the response tail).
-        onRequestClose(callback) {
-            if (typeof callback !== 'function') return () => {};
-            if (!onCloseHandlers) return () => {};
-            onCloseHandlers.add(callback);
-            return () => { onCloseHandlers.delete(callback); };
-        },
 
         secrets: {
             // Strictly resolve via resolveRequestSecret: explicit `body.secret_id`

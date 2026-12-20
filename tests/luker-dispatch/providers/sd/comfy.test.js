@@ -28,7 +28,6 @@ class FakeWebSocket extends EventEmitter {
 function fakeCtx({ body = {}, onFetch, signal } = {}) {
     const emitted = [];
     const ac = new AbortController();
-    const closeHandlers = new Set();
     const handle = `sd-comfy-user-${Math.random().toString(36).slice(2)}`;
     return {
         body: {
@@ -42,10 +41,6 @@ function fakeCtx({ body = {}, onFetch, signal } = {}) {
         fetch: onFetch,
         WebSocket: FakeWebSocket,
         abort: jest.fn(() => ac.abort()),
-        onRequestClose: jest.fn((cb) => {
-            closeHandlers.add(cb);
-            return () => closeHandlers.delete(cb);
-        }),
         secrets: { read: jest.fn(() => '') },
         generation: {
             startJob: jest.fn(() => null),
@@ -69,7 +64,6 @@ function fakeCtx({ body = {}, onFetch, signal } = {}) {
         },
         _emitted: emitted,
         _abortController: ac,
-        _closeHandlers: closeHandlers,
     };
 }
 
@@ -240,9 +234,7 @@ describe('dispatchSdComfy', () => {
         }
     });
 
-    test('client disconnect (onRequestClose fires) → POST /interrupt + ctx.abort()', async () => {
-        // WS opens but never delivers a completion frame, so the dispatch
-        // is parked inside waitForComfyCompletion until signal aborts.
+    test('explicit ctx.signal abort → POST /interrupt + inspection.abort() + emit.error', async () => {
         FakeWebSocket.onNew = (ws) => {
             setImmediate(() => ws.emit('open'));
         };
@@ -251,24 +243,17 @@ describe('dispatchSdComfy', () => {
             onFetch: buildStandardFetch({ interruptOnPromptId: () => { interruptFired = true; } }),
         });
         const p = dispatchSdComfy(ctx);
-        // Let dispatch POST /prompt and register its close handler.
         await new Promise(r => setTimeout(r, 20));
-        expect(ctx.onRequestClose).toHaveBeenCalledTimes(1);
-        expect(ctx._closeHandlers.size).toBe(1);
 
-        // Simulate runner-side request 'close' fanout.
-        for (const cb of ctx._closeHandlers) cb();
+        ctx._abortController.abort('user cancelled');
         await p;
 
         expect(interruptFired).toBe(true);
-        expect(ctx.abort).toHaveBeenCalled();
-        expect(ctx._abortController.signal.aborted).toBe(true);
-        // The dispatch exits via the "Aborted" error path from
-        // waitForComfyCompletion, so emit.error must have fired.
+        expect(ctx.inspection.abort).toHaveBeenCalled();
         expect(ctx._emitted.some(e => e.kind === 'error')).toBe(true);
     });
 
-    test('close handler is disposed on normal success so late close does not POST /interrupt', async () => {
+    test('abort listener is removed on normal success so late signal abort does not POST /interrupt', async () => {
         FakeWebSocket.onNew = (ws) => {
             ws.emit('open');
             setTimeout(() => {
@@ -284,10 +269,8 @@ describe('dispatchSdComfy', () => {
         });
         await dispatchSdComfy(ctx);
 
-        // finally-block disposer must have cleared the registered handler.
-        expect(ctx._closeHandlers.size).toBe(0);
-        // Even if we tried to fire the (now-empty) set, no /interrupt.
-        for (const cb of ctx._closeHandlers) cb();
+        ctx._abortController.abort('late abort after completion');
+        await new Promise(r => setImmediate(r));
         expect(interruptFired).toBe(false);
     });
 });

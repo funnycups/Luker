@@ -142,30 +142,14 @@ export async function dispatchKobold(ctx) {
     }
 
     // Wire the can_abort side channel — fire-and-forget POST to
-    // `${api_server}/extra/abort` when the dispatch signal aborts.
-    //
-    // In addition to signal-aborted, opt into ctx.onRequestClose so a
-    // client TCP-close also fires /extra/abort. The runner does not
-    // default-bind close → abort (generation-job-survives-disconnect
-    // contract), but Kobold's classic backend has no resume channel:
-    // once the client drops, the GPU keeps generating until it finishes
-    // on its own, wasting cycles on a job nobody is watching. Opt-in
-    // mirrors comfy.js:196-208 which faces the same "no resume" upstream.
-    // Disposer is deferred to after the main fetch loop settles so a
-    // clean response tail's `request 'close'` does not re-fire abort.
-    let disposeCloseHook = null;
+    // `${api_server}/extra/abort` when the explicit dispatch abort signal fires.
+    let onAbort = null;
     if (body.can_abort) {
-        const onAbort = () => { void fireKoboldAbort(ctx, apiServer); };
+        onAbort = () => { void fireKoboldAbort(ctx, apiServer); };
         if (ctx.signal.aborted) {
             onAbort();
         } else {
             ctx.signal.addEventListener('abort', onAbort, { once: true });
-        }
-        if (typeof ctx.onRequestClose === 'function') {
-            disposeCloseHook = ctx.onRequestClose(() => {
-                void fireKoboldAbort(ctx, apiServer);
-                try { ctx.abort?.(); } catch { /* ignore */ }
-            });
         }
     }
 
@@ -295,10 +279,8 @@ export async function dispatchKobold(ctx) {
         try { ctx.inspection.fail(err); } catch { /* inspection best-effort */ }
         ctx.emit.error(err);
     } finally {
-        // Drop the close hook once the dispatch has settled — a normal
-        // response tail routinely fires request 'close' just after we
-        // emit end/error, and we don't want to POST /extra/abort on a
-        // successfully completed generation.
-        try { disposeCloseHook?.(); } catch { /* ignore */ }
+        if (onAbort) {
+            ctx.signal?.removeEventListener?.('abort', onAbort);
+        }
     }
 }

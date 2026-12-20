@@ -395,20 +395,10 @@ export async function dispatchTextCompletions(ctx) {
         console.debug(body);
 
         // KOBOLDCPP abort side channel — fire a POST to /api/extra/abort
-        // when the dispatch signal aborts.
-        //
-        // Beyond signal-aborted, opt into ctx.onRequestClose so a client
-        // TCP-close also fires /api/extra/abort. The runner does not
-        // default-bind close → abort (generation-job-survives-disconnect
-        // contract), but KoboldCpp has no resume channel: once the client
-        // drops, the GPU keeps generating until it finishes on its own,
-        // wasting cycles on a job nobody is watching. Opt-in mirrors
-        // comfy.js:196-208 and providers/kobold.js which face the same
-        // "no resume" upstream. Disposer is invoked in finally so a
-        // clean response tail's `request 'close'` does not re-fire abort.
-        let disposeCloseHook = null;
+        // when the explicit dispatch abort signal fires.
+        let onAbort = null;
         if (apiType === TEXTGEN_TYPES.KOBOLDCPP) {
-            const onAbort = () => {
+            onAbort = () => {
                 // Fire-and-forget; we don't want abort side-effects to
                 // block the dispatch error path.
                 void fireKoboldCppAbort(ctx, baseUrl);
@@ -417,12 +407,6 @@ export async function dispatchTextCompletions(ctx) {
                 onAbort();
             } else {
                 ctx.signal.addEventListener('abort', onAbort, { once: true });
-            }
-            if (typeof ctx.onRequestClose === 'function') {
-                disposeCloseHook = ctx.onRequestClose(() => {
-                    void fireKoboldCppAbort(ctx, baseUrl);
-                    try { ctx.abort?.(); } catch { /* ignore */ }
-                });
             }
         }
 
@@ -492,11 +476,9 @@ export async function dispatchTextCompletions(ctx) {
             ctx.emit.chunk(encoder.encode(JSON.stringify(data)));
             ctx.emit.end();
         } finally {
-            // Drop the close hook once the dispatch has settled — a
-            // normal response tail routinely fires request 'close' just
-            // after we emit end/error, and we don't want to POST
-            // /api/extra/abort on a successfully completed generation.
-            try { disposeCloseHook?.(); } catch { /* ignore */ }
+            if (onAbort) {
+                ctx.signal?.removeEventListener?.('abort', onAbort);
+            }
         }
     } catch (err) {
         try { ctx.inspection.fail(err, Number.isInteger(err?.status) ? err.status : 500); } catch { /* inspection best-effort */ }
