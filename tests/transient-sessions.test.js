@@ -2,7 +2,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { createReadStream, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import path from 'node:path';
@@ -12,6 +12,12 @@ import WebSocket from 'ws';
 import '../src/fetch-patch.js';
 import { Jimp, JimpMime } from '../src/jimp.js';
 import { USER_DIRECTORY_TEMPLATE } from '../src/constants.js';
+import {
+    closeTransientSession,
+    createTransientSession,
+    trackTransientOperation,
+    writeTransientImage,
+} from '../src/transient-sessions.js';
 import { normalizeCharacterProfile } from '../public/scripts/extensions/stable-diffusion/character-archive/store.js';
 import { ensureRun, trackScope } from './harness/jest-run.js';
 import { currentScopeForResources } from './harness/storage-scope.js';
@@ -387,33 +393,38 @@ describe('owned transient media sessions', () => {
     });
 
     test('cleansLateWritesAfterClose', async () => {
-        const session = await openSession();
-        const filename = 'late-image.png';
-        const fifo = path.join(session.directory, filename);
-        const mkfifo = await currentScopeForResources().process({
-            label: 'mkfifo',
-            command: ['mkfifo', fifo],
-            readyLine: { onSpawn: true },
-            expectedExit: { code: 0 },
-        });
-        await mkfifo.exited;
-        let reader;
-        const release = () => {
-            if (!reader) {
-                reader = createReadStream(fifo);
-                reader.resume();
-            }
+        const tmpRoot = (await currentScopeForResources().directory('luker-transient-late')).path;
+        const directories = {
+            root: tmpRoot,
+            userImages: path.join(tmpRoot, 'user', 'images'),
         };
-        releases.add(release);
-        const uploaded = admin.post('/api/images/upload', {
-            image: imageBytes.toString('base64'), format: 'png', filename,
-        }, session.headers);
-        await waitForJournal(session, journal => journal.files.some(file => file.endsWith('/' + filename)));
-        const closed = admin.post('/api/transient-sessions/close', {}, session.headers);
+        const session = await createTransientSession({
+            userHandle: 'late-write-user',
+            directories,
+            owner: { readyState: 1, OPEN: 1 },
+        });
+        await writeTransientImage(session, 'initial-image.png', imageBytes);
+
+        let releaseLateWrite;
+        const gate = new Promise(resolve => { releaseLateWrite = resolve; });
+        releases.add(() => releaseLateWrite?.());
+
+        let wroteDuringClosing = false;
+        const lateFile = path.join(session.directory, 'late-image.png');
+        const lateOperation = trackTransientOperation(session, (async () => {
+            await gate;
+            await fs.writeFile(lateFile, imageBytes);
+            wroteDuringClosing = true;
+        })());
+
+        const closing = closeTransientSession(session);
         await waitForJournal(session, journal => journal.state === 'closing');
-        release();
-        expect((await uploaded).status()).toBe(200);
-        expect((await closed).status()).toBe(200);
+        expect(wroteDuringClosing).toBe(false);
+
+        releaseLateWrite();
+        await lateOperation;
+        await closing;
+        expect(wroteDuringClosing).toBe(true);
         await expect(fs.stat(session.directory)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 

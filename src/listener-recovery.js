@@ -1,7 +1,8 @@
 import net from 'node:net';
 
 const TCP_PORT_MIN = 1;
-const TCP_PORT_MAX = 65535; // TCP 16-bit port number range
+// downstream-limit(protocol): RFC 9293 TCP 16-bit unsigned port field ceiling is 65535
+const TCP_PORT_MAX = 65535;
 
 /**
  * Maps wildcard bind addresses (`0.0.0.0`, `::`, empty) to local loopback

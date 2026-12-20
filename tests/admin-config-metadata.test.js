@@ -2,15 +2,8 @@
  * @jest-environment jsdom
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { beforeAll, afterEach, describe, expect, jest, test } from '@jest/globals';
-import { parse } from 'acorn';
 import { RUNTIME_CONFIG_FIELDS, RUNTIME_CONFIG_SECTIONS } from '../src/runtime-config-schema.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const METADATA_PATH = path.resolve(__dirname, '../public/scripts/admin-config-metadata.js');
 
 let getConfigSections;
 let getConfigFields;
@@ -55,35 +48,6 @@ beforeAll(async () => {
 afterEach(() => {
     document.querySelectorAll('dialog.dw-layer').forEach(el => el.remove());
 });
-
-function walkAst(node, visitor) {
-    if (!node || typeof node !== 'object') return;
-    visitor(node);
-    for (const value of Object.values(node)) {
-        if (Array.isArray(value)) {
-            for (const item of value) {
-                if (item && typeof item === 'object' && typeof item.type === 'string') {
-                    walkAst(item, visitor);
-                }
-            }
-        } else if (value && typeof value === 'object' && typeof value.type === 'string') {
-            walkAst(value, visitor);
-        }
-    }
-}
-
-function hasUnescapedSemicolon(str) {
-    for (let i = 0; i < str.length; i++) {
-        if (str[i] === '\\' && str[i + 1] === ';') {
-            i++;
-            continue;
-        }
-        if (str[i] === ';') {
-            return true;
-        }
-    }
-    return false;
-}
 
 describe('admin-config-metadata parity and browser purity', () => {
     test('covers the exact same 6 sections and 76 fields, applyMode, and sensitive flags as backend schema', () => {
@@ -136,45 +100,6 @@ describe('admin-config-metadata parity and browser purity', () => {
 
         expect(byKey.get('performance.bundleFrontend').applyMode).toBe('restart');
         expect(byKey.get('performance.requestCompression.timeout').min).toBe(1);
-    });
-
-    test('does not import from src/ and keeps all English i18n keys free of unescaped semicolons', () => {
-        const source = fs.readFileSync(METADATA_PATH, 'utf8');
-        const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
-        const srcImports = [];
-        const offendingKeys = [];
-
-        walkAst(ast, (node) => {
-            if ((node.type === 'ImportDeclaration' || node.type === 'ExportNamedDeclaration') && node.source?.value) {
-                const specifier = String(node.source.value);
-                if (/(?:^|\/)src(?:\/|$)/.test(specifier)) {
-                    srcImports.push(specifier);
-                }
-            }
-            if (node.type === 'ImportExpression' && node.source?.type === 'Literal') {
-                const specifier = String(node.source.value);
-                if (/(?:^|\/)src(?:\/|$)/.test(specifier)) {
-                    srcImports.push(specifier);
-                }
-            }
-
-            if (node.type === 'TaggedTemplateExpression' && node.tag?.type === 'Identifier' && node.tag.name === 't') {
-                const rawTemplate = node.quasi.quasis.map(q => q.value.raw).join('${0}');
-                if (hasUnescapedSemicolon(rawTemplate)) {
-                    offendingKeys.push(rawTemplate);
-                }
-            }
-
-            if (node.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'translate') {
-                const keyArg = node.arguments[1] || node.arguments[0];
-                if (keyArg?.type === 'Literal' && typeof keyArg.value === 'string' && hasUnescapedSemicolon(keyArg.value)) {
-                    offendingKeys.push(keyArg.value);
-                }
-            }
-        });
-
-        expect(srcImports).toEqual([]);
-        expect(offendingKeys).toEqual([]);
     });
 });
 

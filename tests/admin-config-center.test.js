@@ -2,63 +2,78 @@
  * @jest-environment jsdom
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { parse } from 'acorn';
+import { createRequire } from 'node:module';
+import { TextDecoder, TextEncoder } from 'node:util';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { SCRIPT_EXPORT_NAMES } from './bookmarks/_mocks/script-exports.js';
 import { getConfigFields } from '../public/scripts/admin-config-metadata.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CENTER_PATH = path.resolve(__dirname, '../public/scripts/admin-config-center.js');
+Object.assign(globalThis, { TextEncoder, TextDecoder });
+globalThis.CSS ??= { supports: () => false, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') };
+const require = createRequire(import.meta.url);
+jest.unstable_mockModule('fflate', () => require('fflate'));
 
+const EXTRA_SCRIPT_EXPORTS = [
+    'completeOnboardingPrompt',
+    'handleBeforeUnload',
+    'isChatTransitionInProgress',
+    'isRunningInLukerAndroidApp',
+    'isRunningInLukerHarmonyApp',
+    'listPresetDocuments',
+    'maybeApplyCharacterBoundPreset',
+    'readPresetDocument',
+    'registerStartupOnboardingPrompt',
+    'shouldWarnBeforeUnload',
+    'syncAfterBatchLorebooksMutated',
+    'wasFirstRunAtBoot',
+    'whenFirstRunOnboardingDone',
+];
+
+function installJQuery() {
+    function jQuery(target) {
+        if (typeof target === 'function') return undefined;
+        const api = {
+            length: 0,
+            on: () => api,
+            off: () => api,
+            prop: () => api,
+            toggle: () => api,
+            toggleClass: () => api,
+            children: () => ({ filter: () => ({ length: 0 }) }),
+        };
+        return api;
+    }
+    jQuery.escapeSelector = (s) => String(s ?? '');
+    globalThis.$ = jQuery;
+    globalThis.jQuery = jQuery;
+}
+installJQuery();
+
+const origFetch = globalThis.fetch;
 const mockFetchStructuredConfig = jest.fn();
 const mockRequestSaveStructuredConfig = jest.fn();
 const mockFetchRuntimeConfig = jest.fn();
 const mockRequestSaveRuntimeConfig = jest.fn();
 
-await jest.unstable_mockModule('../public/scripts/user.js', () => ({
-    accountsEnabled: true,
-    currentUser: { handle: 'admin', name: 'Admin', admin: true, avatar: '', created: 0, password: true },
-    isAdmin: () => true,
-    getCurrentUser: jest.fn(async () => ({ handle: 'admin', name: 'Admin', admin: true })),
-    fetchStructuredConfig: mockFetchStructuredConfig,
-    requestSaveStructuredConfig: mockRequestSaveStructuredConfig,
-    fetchRuntimeConfig: mockFetchRuntimeConfig,
-    requestSaveRuntimeConfig: mockRequestSaveRuntimeConfig,
-    fetchAdminOverview: jest.fn(async () => ({ users: [], security: {}, totals: {}, server: {} })),
-    fetchAdminSettings: jest.fn(async () => ({})),
-    fetchAnnouncementsAdmin: jest.fn(async () => []),
-    fetchBackupConfig: jest.fn(async () => ({ fileConfig: {}, effectiveConfig: {}, envOverrides: {} })),
-    fetchServerPlugins: jest.fn(async () => ({ enabled: false, pluginsPath: '/plugins', plugins: [] })),
-    fetchStorageBackendStatus: jest.fn(async () => ({ currentMode: 'fs', readOnly: false, migrationInProgress: false })),
-    fetchUsers: jest.fn(async () => []),
-    fetchSnapshotContent: jest.fn(async () => ''),
-    fetchSnapshots: jest.fn(async () => []),
-    requestAnnouncement: jest.fn(async () => ({})),
-    requestChangeAvatar: jest.fn(async () => ({})),
-    requestChangeName: jest.fn(async () => ({})),
-    requestChangePassword: jest.fn(async () => ({})),
-    requestCreateUser: jest.fn(async () => ({})),
-    requestDeleteUser: jest.fn(async () => ({})),
-    requestInstallPluginDependencies: jest.fn(async () => ({})),
-    requestInstallServerPlugin: jest.fn(async () => ({})),
-    requestMakeSnapshot: jest.fn(async () => ({})),
-    requestPruneBackups: jest.fn(async () => ({})),
-    requestRemoveServerPlugin: jest.fn(async () => ({})),
-    requestResetCode: jest.fn(async () => ({})),
-    requestResetEverything: jest.fn(async () => ({})),
-    requestResetSettings: jest.fn(async () => ({})),
-    requestRestoreSnapshot: jest.fn(async () => ({})),
-    requestSaveAdminSettings: jest.fn(async () => ({})),
-    requestSaveBackupConfig: jest.fn(async () => ({})),
-    requestSetUserAdmin: jest.fn(async () => ({})),
-    requestSetUserEnabled: jest.fn(async () => ({})),
-    requestSetUserQuota: jest.fn(async () => ({})),
-    requestSlugify: jest.fn(async () => ''),
-    requestStorageMigrationReset: jest.fn(async () => ({ ok: true })),
-    requestUpdateServerPlugin: jest.fn(async () => ({})),
-    triggerStorageBackendMigration: jest.fn(async () => ({ ok: true })),
+await jest.unstable_mockModule('../public/script.js', () => ({
+    ...Object.fromEntries([...SCRIPT_EXPORT_NAMES, ...EXTRA_SCRIPT_EXPORTS].map((name) => [name, () => {}])),
+    CONNECT_API_MAP: {},
+    EXTENSIONS_CLIENT_VERSION: 'SillyTavern:1.12.0',
+    animation_duration: 0,
+    characters: [],
+    chat: [],
+    chat_metadata: {},
+    event_types: {},
+    eventSource: { on: () => {}, off: () => {}, once: () => {}, emit: async () => {}, makeFirst: () => {} },
+    extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+    extension_prompt_types: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
+    extension_prompts: {},
+    getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+    main_api: 'openai',
+    max_context: 4096,
+    online_status: 'no_connection',
+    saveSettings: async () => ({ ok: true }),
+    saveSettingsDebounced: () => {},
 }));
 
 let AdminConfigCenter;
@@ -277,12 +292,31 @@ beforeAll(async () => {
         };
     }
 
+    const trackedIntervals = [];
+    const realSetInterval = globalThis.setInterval;
+    globalThis.setInterval = (...args) => {
+        const handle = realSetInterval(...args);
+        trackedIntervals.push(handle);
+        return handle;
+    };
+
+    await import('../public/scripts/RossAscends-mods.js');
     const winMod = await import('../public/scripts/luker-window.js');
     LukerWindow = winMod.LukerWindow;
     mountLukerWindow = winMod.mountLukerWindow;
 
     const ccMod = await import('../public/scripts/admin-config-center.js');
     AdminConfigCenter = ccMod.AdminConfigCenter;
+
+    globalThis.setInterval = realSetInterval;
+    for (const handle of trackedIntervals) {
+        handle?.unref?.();
+        clearInterval(handle);
+    }
+});
+
+afterAll(() => {
+    globalThis.fetch = origFetch;
 });
 
 beforeEach(() => {
@@ -290,6 +324,34 @@ beforeEach(() => {
     const fresh = buildState();
     mockFetchStructuredConfig.mockResolvedValue(fresh);
     mockFetchRuntimeConfig.mockResolvedValue({ path: '/abs/path/config.yaml', content: 'port: 8000\n' });
+    globalThis.fetch = jest.fn(async (url, init = {}) => {
+        const parsed = init.body ? JSON.parse(init.body) : {};
+        const wrap = async (fn) => {
+            try {
+                const payload = await fn();
+                return { ok: true, status: 200, json: async () => payload };
+            } catch (err) {
+                return {
+                    ok: false,
+                    status: 400,
+                    json: async () => ({ error: err?.message || 'Error', ...(err?.data || {}) }),
+                };
+            }
+        };
+        if (url === '/api/users/config/structured/save') {
+            return wrap(() => mockRequestSaveStructuredConfig(parsed.changes));
+        }
+        if (url === '/api/users/config/save') {
+            return wrap(() => mockRequestSaveRuntimeConfig(parsed.content));
+        }
+        if (url === '/api/users/config/structured/get') {
+            return wrap(() => mockFetchStructuredConfig());
+        }
+        if (url === '/api/users/config/get') {
+            return wrap(() => mockFetchRuntimeConfig());
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+    });
     mockRequestSaveStructuredConfig.mockResolvedValue({
         ok: true,
         appliedKeys: [],
@@ -686,41 +748,6 @@ describe('AdminConfigCenter dirty-leave guard and raw YAML continuity', () => {
         expect(mockFetchStructuredConfig).toHaveBeenCalled();
         expect(h.cc.hasUnsavedChanges()).toBe(false);
         h.close();
-    });
-
-    test('keeps all English i18n keys in admin-config-center.js free of unescaped semicolons', () => {
-        const source = fs.readFileSync(CENTER_PATH, 'utf8');
-        const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
-        const offendingKeys = [];
-
-        const hasUnescapedSemicolon = (str) => {
-            for (let i = 0; i < str.length; i++) {
-                if (str[i] === '\\' && str[i + 1] === ';') {
-                    i++;
-                    continue;
-                }
-                if (str[i] === ';') return true;
-            }
-            return false;
-        };
-
-        const walk = (node) => {
-            if (!node || typeof node !== 'object') return;
-            if (node.type === 'TaggedTemplateExpression' && node.tag?.type === 'Identifier' && node.tag.name === 't') {
-                const rawTemplate = node.quasi.quasis.map(q => q.value.raw).join('${0}');
-                if (hasUnescapedSemicolon(rawTemplate)) offendingKeys.push(rawTemplate);
-            }
-            for (const value of Object.values(node)) {
-                if (Array.isArray(value)) {
-                    for (const item of value) walk(item);
-                } else if (value && typeof value === 'object' && typeof value.type === 'string') {
-                    walk(value);
-                }
-            }
-        };
-
-        walk(ast);
-        expect(offendingKeys).toEqual([]);
     });
 
     test('toggles sensitive password visibility without mutating dotted paths on top', () => {

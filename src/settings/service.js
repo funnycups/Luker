@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import bytes from 'bytes';
 import _ from 'lodash';
+import writeFileAtomic from 'write-file-atomic';
 
 import { getDefaultPresetFile } from '../content-seeding/index.js';
 import { NotFoundError } from '../storage/errors.js';
@@ -10,7 +11,7 @@ import { getNamedDocRepo, getPresetRepo, getSettingsRepo, getWorldInfoRepo } fro
 import { isPlainRecord } from '../storage/json-utils.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
-import { runGatedWrite } from '../sync/in-progress-gate.js';
+import { withOptionalSyncGate } from '../trash/service.js';
 import { loadThemesForSettings } from '../themes/service.js';
 import { ensureLegacyThemesMigrated, invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
 import { getAllUserHandles, getUserDirectories } from '../users.js';
@@ -44,15 +45,6 @@ function resolveOwner(owner) {
         handle,
         directories: owner?.directories ?? null,
     };
-}
-
-async function withOptionalSyncGate(owner, syncGate, fn) {
-    const userRoot = owner?.directories?.root;
-    if (syncGate !== false && typeof userRoot === 'string' && userRoot.length > 0) {
-        const handle = String(owner?.handle || '').trim() || null;
-        return runGatedWrite({ userRoot, handle }, fn);
-    }
-    return fn();
 }
 
 /**
@@ -188,7 +180,7 @@ async function getLatestBackup(userDirectories, handle) {
         throw err;
     }
     const prefix = getSettingsBackupFilePrefix(handle);
-    const matching = entries.filter(x => x.startsWith(prefix));
+    const matching = entries.filter(x => x.startsWith(prefix) && x.endsWith('.json'));
     const withStats = await Promise.all(matching.map(async (name) => ({
         name,
         ctime: (await fsPromises.stat(path.join(userDirectories.backups, name))).ctimeMs,
@@ -229,7 +221,7 @@ async function backupUserSettings(handle, userDirectories, preventDuplicates, re
     }
 
     const backupFile = path.join(userDirectories.backups, `${getSettingsBackupFilePrefix(handle)}${generateTimestamp()}.json`);
-    await fsPromises.writeFile(backupFile, serialized, 'utf8');
+    await writeFileAtomic(backupFile, serialized, { encoding: 'utf8' });
     removeOldBackups(userDirectories.backups, `settings_${handle}`);
 }
 
@@ -543,7 +535,7 @@ export async function listSettingsSnapshots(owner) {
     }
     const snapshots = await fsPromises.readdir(directories.backups);
     const prefix = getSettingsBackupFilePrefix(handle);
-    const userSnapshots = snapshots.filter(x => x.startsWith(prefix));
+    const userSnapshots = snapshots.filter(x => x.startsWith(prefix) && x.endsWith('.json'));
     return Promise.all(userSnapshots.map(async (name) => {
         const stat = await fsPromises.stat(path.join(directories.backups, name));
         return { date: stat.ctimeMs, name, size: stat.size };

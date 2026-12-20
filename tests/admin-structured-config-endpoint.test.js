@@ -8,7 +8,6 @@ import { getConfigValue, reloadConfigCache, setConfigFilePath } from '../src/uti
 import {
     captureRuntimeConfigBootSnapshot,
     recordCliOverrides,
-    resetRuntimeConfigStateForTest,
 } from '../src/runtime-config-service.js';
 import { router as usersAdminRouter } from '../src/endpoints/users-admin.js';
 
@@ -79,14 +78,14 @@ describe('users-admin /config/structured/{get,save} and config write serializati
     beforeEach(async () => {
         savedEnv = Object.fromEntries(touchedEnvKeys.map(k => [k, process.env[k]]));
         for (const k of touchedEnvKeys) delete process.env[k];
-        resetRuntimeConfigStateForTest();
+        recordCliOverrides({});
         await fsPromises.writeFile(configPath, SAMPLE_CONFIG, 'utf8');
         reloadConfigCache();
         captureRuntimeConfigBootSnapshot(configPath);
     });
 
     afterEach(() => {
-        resetRuntimeConfigStateForTest();
+        recordCliOverrides({});
         for (const k of touchedEnvKeys) {
             if (savedEnv[k] === undefined) delete process.env[k];
             else process.env[k] = savedEnv[k];

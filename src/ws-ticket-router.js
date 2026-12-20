@@ -23,82 +23,82 @@ const TICKET_TTL_MS = 30_000;
 const TICKET_CLEANUP_INTERVAL_MS = 60_000;
 export const TICKET_PROTOCOL_PREFIX = 'luker-ws-ticket.';
 
-/** @type {Map<string, { createdAt: number, userHandle: string }>} */
-const tickets = new Map();
-
-function mintTicket(userHandle = '') {
-    const ticket = crypto.randomBytes(32).toString('hex');
-    tickets.set(ticket, { createdAt: Date.now(), userHandle: String(userHandle || '') });
-    return ticket;
-}
-
 /**
- * Validate AND consume a ticket atomically. Returns true iff the ticket
- * exists, is not expired, and has not been used. The entry is deleted in
- * either case to enforce single-use semantics.
- */
-function consumeTicket(ticket) {
-    const entry = tickets.get(ticket);
-    if (!entry) return false;
-    tickets.delete(ticket);
-    if (Date.now() - entry.createdAt > TICKET_TTL_MS) return false;
-    return true;
-}
-
-/**
- * Verify AND consume a ticket for the ws-delivery layer. Same single-use
- * semantics as `consumeTicket` but returns the caller's `{user_handle}` so
- * delivery can authorize per-job subscriptions. Throws on invalid, expired,
- * or already-consumed tickets. The stored handle is populated by
- * `wsTicketRouter` from `req.user.profile.handle` (the router runs after
- * full auth middleware, so the identity is trusted).
+ * Create an isolated WS ticket store paired with its Express router and
+ * single-use verification function.
  *
- * @param {string} ticket
- * @returns {{ user_handle: string }}
+ * @param {object} [options]
+ * @param {() => number} [options.now]
+ * @param {number} [options.ttlMs]
+ * @param {number} [options.cleanupIntervalMs]
+ * @returns {{ wsTicketRouter: import('express').Router, verifyWsTicket: (ticket: string) => { user_handle: string } }}
  */
-export function verifyWsTicket(ticket) {
-    if (typeof ticket !== 'string' || !ticket) {
-        throw new Error('missing ticket');
+export function createWsTicketRouter({
+    now = () => Date.now(),
+    ttlMs = TICKET_TTL_MS,
+    cleanupIntervalMs = TICKET_CLEANUP_INTERVAL_MS,
+} = {}) {
+    /** @type {Map<string, { createdAt: number, userHandle: string }>} */
+    const tickets = new Map();
+
+    function mintTicket(userHandle = '') {
+        const ticket = crypto.randomBytes(32).toString('hex');
+        tickets.set(ticket, { createdAt: now(), userHandle: String(userHandle || '') });
+        return ticket;
     }
-    const entry = tickets.get(ticket);
-    if (!entry) {
-        throw new Error('invalid ticket');
+
+    /**
+     * Verify AND consume a ticket for the ws-delivery layer. Returns the
+     * caller's `{user_handle}` so delivery can authorize per-job subscriptions.
+     * Throws on invalid, expired, or already-consumed tickets. The stored
+     * handle is populated by `wsTicketRouter` from `req.user.profile.handle`
+     * (the router runs after full auth middleware, so the identity is trusted).
+     *
+     * @param {string} ticket
+     * @returns {{ user_handle: string }}
+     */
+    function verifyTicket(ticket) {
+        if (typeof ticket !== 'string' || !ticket) {
+            throw new Error('missing ticket');
+        }
+        const entry = tickets.get(ticket);
+        if (!entry) {
+            throw new Error('invalid ticket');
+        }
+        tickets.delete(ticket);
+        if (now() - entry.createdAt > ttlMs) {
+            throw new Error('expired ticket');
+        }
+        return { user_handle: entry.userHandle };
     }
-    tickets.delete(ticket);
-    if (Date.now() - entry.createdAt > TICKET_TTL_MS) {
-        throw new Error('expired ticket');
-    }
-    return { user_handle: entry.userHandle };
+
+    setInterval(() => {
+        const currentTime = now();
+        for (const [t, entry] of tickets) {
+            if (currentTime - entry.createdAt > ttlMs) tickets.delete(t);
+        }
+    }, cleanupIntervalMs).unref();
+
+    /**
+     * Express router exposing `POST /api/ws-ticket`. Mount AFTER basicAuth +
+     * cookieSession + setUserData + requireLogin + CSRF so that only fully
+     * authenticated callers can mint a ticket.
+     */
+    const router = express.Router();
+
+    router.post('/', (req, res) => {
+        const userHandle = req?.user?.profile?.handle || '';
+        const ticket = mintTicket(userHandle);
+        res.json({ ticket });
+    });
+
+    return {
+        wsTicketRouter: router,
+        verifyWsTicket: verifyTicket,
+    };
 }
 
-setInterval(() => {
-    const now = Date.now();
-    for (const [t, entry] of tickets) {
-        if (now - entry.createdAt > TICKET_TTL_MS) tickets.delete(t);
-    }
-}, TICKET_CLEANUP_INTERVAL_MS).unref();
+const defaultWsTickets = createWsTicketRouter();
 
-/**
- * Express router exposing `POST /api/ws-ticket`. Mount AFTER basicAuth +
- * cookieSession + setUserData + requireLogin + CSRF so that only fully
- * authenticated callers can mint a ticket.
- */
-export const wsTicketRouter = express.Router();
-
-wsTicketRouter.post('/', (req, res) => {
-    const userHandle = req?.user?.profile?.handle || '';
-    const ticket = mintTicket(userHandle);
-    res.json({ ticket });
-});
-
-// Test-only hooks — exported so unit tests can drive the store directly.
-export const __wsTicketTestUtils = {
-    mintTicket,
-    consumeTicket,
-    clear: () => tickets.clear(),
-    size: () => tickets.size,
-    forceExpire: (ticket) => {
-        const entry = tickets.get(ticket);
-        if (entry) entry.createdAt = 0;
-    },
-};
+export const wsTicketRouter = defaultWsTickets.wsTicketRouter;
+export const verifyWsTicket = defaultWsTickets.verifyWsTicket;

@@ -18,7 +18,8 @@ const DEFAULT_HOLD_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_RATE_LIMIT_POINTS = 20;
 const DEFAULT_RATE_LIMIT_DURATION_SEC = 60;
 const TCP_PORT_MIN = 1;
-const TCP_PORT_MAX = 65535; // the TCP port number range
+// downstream-limit(protocol): RFC 9293 TCP 16-bit unsigned port field ceiling is 65535
+const TCP_PORT_MAX = 65535;
 const FAILURE_RATE_LIMIT_STATUSES = new Set([401, 404, 410, 412]);
 
 /**

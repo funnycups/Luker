@@ -1,5 +1,6 @@
 import fs, { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
+import writeFileAtomic from 'write-file-atomic';
 import yaml from 'yaml';
 import { validateConfigSafety } from './config-safety.js';
 import { withConfigWriteLock } from './config-write-queue.js';
@@ -23,12 +24,6 @@ import { stringToBool, toBoolean, tryParse } from './util/primitives.js';
  *   bootFileValues: Record<string, unknown>,
  * }} RuntimeConfigBootSnapshot
  */
-
-/** @type {Record<string, CliOverrideEntry>} */
-let cliOverrides = {};
-
-/** @type {RuntimeConfigBootSnapshot | null} */
-let bootSnapshot = null;
 
 function isPlainObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -132,91 +127,6 @@ function readDiskValuesFromParsed(parsed) {
     return values;
 }
 
-function captureBootSnapshotFromParsed(resolvedConfigPath, parsed) {
-    const diskValues = readDiskValuesFromParsed(parsed);
-    /** @type {Record<string, unknown>} */
-    const bootFileValues = {};
-
-    for (const field of RUNTIME_CONFIG_FIELDS) {
-        if (field.applyMode !== 'restart') {
-            continue;
-        }
-        bootFileValues[field.key] = cloneValue(diskValues[field.key]);
-    }
-
-    bootSnapshot = {
-        configPath: resolvedConfigPath,
-        bootFileValues,
-    };
-}
-
-function buildStructuredConfigState(resolvedConfigPath, parsed) {
-    if (bootSnapshot === null) {
-        captureBootSnapshotFromParsed(resolvedConfigPath, parsed);
-    }
-
-    const values = readDiskValuesFromParsed(parsed);
-    /** @type {Record<string, unknown>} */
-    const effectiveValues = {};
-    /** @type {Record<string, { envKey: string, value?: unknown, redacted?: true }>} */
-    const envOverrides = {};
-    /** @type {Record<string, { flag: string, value?: unknown, redacted?: true }>} */
-    const cliOverridesPayload = {};
-    /** @type {Array<{ key: string, runningValue?: unknown, pendingValue?: unknown, redacted?: true }>} */
-    const pendingRestart = [];
-
-    for (const field of RUNTIME_CONFIG_FIELDS) {
-        const diskValue = values[field.key];
-        const envKey = findActiveEnvKey(field.key);
-        const cliEntry = cliOverrides[field.key] ?? null;
-        const isExternallyOverridden = Boolean(cliEntry || envKey);
-        const isSensitive = Boolean(field.sensitive);
-
-        if (envKey) {
-            envOverrides[field.key] = isSensitive
-                ? { envKey, redacted: true }
-                : { envKey, value: cloneValue(coerceEnvValue(field, process.env[envKey])) };
-        }
-
-        if (cliEntry) {
-            cliOverridesPayload[field.key] = isSensitive
-                ? { flag: cliEntry.flag, redacted: true }
-                : { flag: cliEntry.flag, value: cloneValue(cliEntry.value) };
-        }
-
-        if (!(isSensitive && isExternallyOverridden)) {
-            effectiveValues[field.key] = resolveEffectiveValue(field, diskValue, envKey, cliEntry);
-        }
-
-        if (field.applyMode === 'restart' && !isExternallyOverridden) {
-            const runningValue = bootSnapshot.bootFileValues[field.key];
-            if (!deepValuesEqual(runningValue, diskValue)) {
-                pendingRestart.push(
-                    isSensitive
-                        ? { key: field.key, redacted: true }
-                        : {
-                            key: field.key,
-                            runningValue: cloneValue(runningValue),
-                            pendingValue: cloneValue(diskValue),
-                        },
-                );
-            }
-        }
-    }
-
-    return {
-        path: resolvedConfigPath,
-        values,
-        effectiveValues,
-        envOverrides,
-        cliOverrides: cliOverridesPayload,
-        pendingRestart,
-        safetyContext: {
-            securityOverride: readYamlBool(parsed?.securityOverride, false),
-        },
-    };
-}
-
 /**
  * Ensures a YAML map node exists at `pathParts` inside `doc`, replacing null
  * or scalar placeholders so nested `setIn` calls never fail.
@@ -228,70 +138,6 @@ function ensureYamlMap(doc, pathParts) {
     if (!yaml.isMap(existing)) {
         doc.setIn(pathParts, doc.createNode({}));
     }
-}
-
-/**
- * Records explicit CLI flags that override managed runtime configuration keys.
- * Replaces any previously recorded override table.
- * @param {Record<string, { flag: string, value: unknown } | undefined | null>} overrides
- */
-export function recordCliOverrides(overrides) {
-    /** @type {Record<string, CliOverrideEntry>} */
-    const next = {};
-    if (isPlainObject(overrides)) {
-        for (const [key, entry] of Object.entries(overrides)) {
-            if (!RUNTIME_CONFIG_FIELD_MAP.has(key)) {
-                continue;
-            }
-            if (!isPlainObject(entry) || typeof entry.flag !== 'string' || entry.value === null || entry.value === undefined) {
-                continue;
-            }
-            next[key] = Object.freeze({
-                flag: entry.flag,
-                value: Array.isArray(entry.value) ? Object.freeze([...entry.value]) : entry.value,
-            });
-        }
-    }
-    cliOverrides = next;
-}
-
-/**
- * Returns a cloned snapshot of recorded CLI overrides for managed config keys.
- * @returns {Record<string, { flag: string, value: unknown }>}
- */
-export function getCliOverrides() {
-    /** @type {Record<string, { flag: string, value: unknown }>} */
-    const copy = {};
-    for (const [key, entry] of Object.entries(cliOverrides)) {
-        copy[key] = {
-            flag: entry.flag,
-            value: cloneValue(entry.value),
-        };
-    }
-    return copy;
-}
-
-/**
- * Captures the process boot snapshot for all `applyMode: 'restart'` fields.
- * @param {string} [configPath] Optional override; defaults to the active config file path.
- */
-export function captureRuntimeConfigBootSnapshot(configPath) {
-    const rawPath = configPath ?? getConfigFilePath();
-    if (typeof rawPath !== 'string' || !rawPath) {
-        throw new Error('Config path must be provided before capturing the runtime config boot snapshot.');
-    }
-    const resolvedPath = path.resolve(rawPath);
-    const content = fs.readFileSync(resolvedPath, 'utf8');
-    const parsed = yaml.parse(content);
-    captureBootSnapshotFromParsed(resolvedPath, parsed);
-}
-
-/**
- * Clears recorded CLI overrides and boot snapshot state. Intended for tests only.
- */
-export function resetRuntimeConfigStateForTest() {
-    cliOverrides = {};
-    bootSnapshot = null;
 }
 
 /**
@@ -326,143 +172,304 @@ export function rewriteStructuredConfigBlock(yamlContent, validatedChanges) {
     return doc.toString();
 }
 
-/**
- * Reads structured runtime config state from `config.yaml`, annotated with
- * active env/CLI overrides (sensitive overrides redacted) and pending restart diffs.
- * @param {string} configPath Path to `config.yaml`
- */
-export async function readStructuredConfigState(configPath) {
-    const resolvedPath = path.resolve(configPath);
-    const rawContent = await fsPromises.readFile(resolvedPath, 'utf8');
-    const parsed = yaml.parse(rawContent);
-    return buildStructuredConfigState(resolvedPath, parsed);
-}
+export function createRuntimeConfigService() {
+    /** @type {Record<string, CliOverrideEntry>} */
+    let cliOverrides = {};
 
-/**
- * Validates, losslessly patches, safety-checks, atomically writes, and reloads
- * structured changes to `config.yaml` under the shared config write lock.
- * @param {object} opts
- * @param {string} opts.configPath Path to `config.yaml`
- * @param {Record<string, unknown>} opts.changes Map of managed dot-keys to candidate values
- * @param {typeof validateConfigSafety} [opts.safetyCheck=validateConfigSafety] Startup crash-safety validator
- */
-export function persistStructuredConfigChanges(opts) {
-    const { configPath, changes, safetyCheck = validateConfigSafety } = opts ?? {};
-    if (typeof configPath !== 'string' || !configPath) {
-        return Promise.resolve({ ok: false, status: 500, error: 'Config path not initialized.' });
-    }
-    if (typeof safetyCheck !== 'function') {
-        return Promise.resolve({ ok: false, status: 500, error: 'Config safety check is required.' });
-    }
-    if (!isPlainObject(changes)) {
-        return Promise.resolve({ ok: false, status: 400, error: 'Field "changes" must be a plain object.' });
-    }
+    /** @type {RuntimeConfigBootSnapshot | null} */
+    let bootSnapshot = null;
 
-    const keys = Object.keys(changes);
-    if (keys.length === 0) {
-        return Promise.resolve({ ok: false, status: 400, error: 'No configuration changes were provided.' });
-    }
+    function captureBootSnapshotFromParsed(resolvedConfigPath, parsed) {
+        const diskValues = readDiskValuesFromParsed(parsed);
+        /** @type {Record<string, unknown>} */
+        const bootFileValues = {};
 
-    /** @type {Record<string, string>} */
-    const fieldErrors = {};
-    /** @type {Record<string, unknown>} */
-    const validatedChanges = {};
-    for (const key of keys) {
-        const field = RUNTIME_CONFIG_FIELD_MAP.get(key);
-        if (!field) {
-            fieldErrors[key] = `Unknown configuration key: "${key}".`;
-            continue;
+        for (const field of RUNTIME_CONFIG_FIELDS) {
+            if (field.applyMode !== 'restart') {
+                continue;
+            }
+            bootFileValues[field.key] = cloneValue(diskValues[field.key]);
         }
-        const validation = validateFieldValue(field, changes[key]);
-        if (!validation.ok) {
-            fieldErrors[key] = validation.error;
-            continue;
+
+        bootSnapshot = {
+            configPath: resolvedConfigPath,
+            bootFileValues,
+        };
+    }
+
+    function ensureBootSnapshot(resolvedConfigPath, parsed) {
+        if (bootSnapshot === null || bootSnapshot.configPath !== resolvedConfigPath) {
+            captureBootSnapshotFromParsed(resolvedConfigPath, parsed);
         }
-        validatedChanges[key] = validation.value;
     }
 
-    if (Object.keys(fieldErrors).length > 0) {
-        return Promise.resolve({
-            ok: false,
-            status: 400,
-            error: 'Validation failed',
-            fieldErrors,
-            codes: [],
-        });
-    }
+    function buildStructuredConfigState(resolvedConfigPath, parsed) {
+        ensureBootSnapshot(resolvedConfigPath, parsed);
 
-    const resolvedPath = path.resolve(configPath);
-    return withConfigWriteLock(async () => {
-        try {
-            const content = await fsPromises.readFile(resolvedPath, 'utf8');
-            const parsedBefore = yaml.parse(content);
-            if (bootSnapshot === null) {
-                captureBootSnapshotFromParsed(resolvedPath, parsedBefore);
+        const values = readDiskValuesFromParsed(parsed);
+        /** @type {Record<string, unknown>} */
+        const effectiveValues = {};
+        /** @type {Record<string, { envKey: string, value?: unknown, redacted?: true }>} */
+        const envOverrides = {};
+        /** @type {Record<string, { flag: string, value?: unknown, redacted?: true }>} */
+        const cliOverridesPayload = {};
+        /** @type {Array<{ key: string, runningValue?: unknown, pendingValue?: unknown, redacted?: true }>} */
+        const pendingRestart = [];
+
+        for (const field of RUNTIME_CONFIG_FIELDS) {
+            const diskValue = values[field.key];
+            const envKey = findActiveEnvKey(field.key);
+            const cliEntry = cliOverrides[field.key] ?? null;
+            const isExternallyOverridden = Boolean(cliEntry || envKey);
+            const isSensitive = Boolean(field.sensitive);
+
+            if (envKey) {
+                envOverrides[field.key] = isSensitive
+                    ? { envKey, redacted: true }
+                    : { envKey, value: cloneValue(coerceEnvValue(field, process.env[envKey])) };
             }
 
-            const updatedContent = rewriteStructuredConfigBlock(content, validatedChanges);
-            const parsedAfter = yaml.parse(updatedContent);
-            const mergedValues = readDiskValuesFromParsed(parsedAfter);
+            if (cliEntry) {
+                cliOverridesPayload[field.key] = isSensitive
+                    ? { flag: cliEntry.flag, redacted: true }
+                    : { flag: cliEntry.flag, value: cloneValue(cliEntry.value) };
+            }
 
-            const crossFieldErrors = validateCrossFieldRules(mergedValues);
-            if (Object.keys(crossFieldErrors).length > 0) {
-                return {
+            if (!(isSensitive && isExternallyOverridden)) {
+                effectiveValues[field.key] = resolveEffectiveValue(field, diskValue, envKey, cliEntry);
+            }
+
+            if (field.applyMode === 'restart' && !isExternallyOverridden) {
+                const runningValue = bootSnapshot.bootFileValues[field.key];
+                if (!deepValuesEqual(runningValue, diskValue)) {
+                    pendingRestart.push(
+                        isSensitive
+                            ? { key: field.key, redacted: true }
+                            : {
+                                key: field.key,
+                                runningValue: cloneValue(runningValue),
+                                pendingValue: cloneValue(diskValue),
+                            },
+                    );
+                }
+            }
+        }
+
+        return {
+            path: resolvedConfigPath,
+            values,
+            effectiveValues,
+            envOverrides,
+            cliOverrides: cliOverridesPayload,
+            pendingRestart,
+            safetyContext: {
+                securityOverride: readYamlBool(parsed?.securityOverride, false),
+            },
+        };
+    }
+
+    return {
+        /**
+         * Records explicit CLI flags that override managed runtime configuration keys.
+         * Replaces any previously recorded override table.
+         * @param {Record<string, { flag: string, value: unknown } | undefined | null>} overrides
+         */
+        recordCliOverrides(overrides) {
+            /** @type {Record<string, CliOverrideEntry>} */
+            const next = {};
+            if (isPlainObject(overrides)) {
+                for (const [key, entry] of Object.entries(overrides)) {
+                    if (!RUNTIME_CONFIG_FIELD_MAP.has(key)) {
+                        continue;
+                    }
+                    if (!isPlainObject(entry) || typeof entry.flag !== 'string' || entry.value === null || entry.value === undefined) {
+                        continue;
+                    }
+                    next[key] = Object.freeze({
+                        flag: entry.flag,
+                        value: Array.isArray(entry.value) ? Object.freeze([...entry.value]) : entry.value,
+                    });
+                }
+            }
+            cliOverrides = next;
+        },
+
+        /**
+         * Returns a cloned snapshot of recorded CLI overrides for managed config keys.
+         * @returns {Record<string, { flag: string, value: unknown }>}
+         */
+        getCliOverrides() {
+            /** @type {Record<string, { flag: string, value: unknown }>} */
+            const copy = {};
+            for (const [key, entry] of Object.entries(cliOverrides)) {
+                copy[key] = {
+                    flag: entry.flag,
+                    value: cloneValue(entry.value),
+                };
+            }
+            return copy;
+        },
+
+        /**
+         * Captures the process boot snapshot for all `applyMode: 'restart'` fields.
+         * @param {string} [configPath] Optional override; defaults to the active config file path.
+         */
+        captureRuntimeConfigBootSnapshot(configPath) {
+            const rawPath = configPath ?? getConfigFilePath();
+            if (typeof rawPath !== 'string' || !rawPath) {
+                throw new Error('Config path must be provided before capturing the runtime config boot snapshot.');
+            }
+            const resolvedPath = path.resolve(rawPath);
+            const content = fs.readFileSync(resolvedPath, 'utf8');
+            const parsed = yaml.parse(content);
+            captureBootSnapshotFromParsed(resolvedPath, parsed);
+        },
+
+        /**
+         * Reads structured runtime config state from `config.yaml`, annotated with
+         * active env/CLI overrides (sensitive overrides redacted) and pending restart diffs.
+         * @param {string} configPath Path to `config.yaml`
+         */
+        async readStructuredConfigState(configPath) {
+            const resolvedPath = path.resolve(configPath);
+            const rawContent = await fsPromises.readFile(resolvedPath, 'utf8');
+            const parsed = yaml.parse(rawContent);
+            return buildStructuredConfigState(resolvedPath, parsed);
+        },
+
+        /**
+         * Validates, losslessly patches, safety-checks, atomically writes, and reloads
+         * structured changes to `config.yaml` under the shared config write lock.
+         * @param {object} opts
+         * @param {string} opts.configPath Path to `config.yaml`
+         * @param {Record<string, unknown>} opts.changes Map of managed dot-keys to candidate values
+         * @param {typeof validateConfigSafety} [opts.safetyCheck=validateConfigSafety] Startup crash-safety validator
+         */
+        persistStructuredConfigChanges(opts) {
+            const { configPath, changes, safetyCheck = validateConfigSafety } = opts ?? {};
+            if (typeof configPath !== 'string' || !configPath) {
+                return Promise.resolve({ ok: false, status: 500, error: 'Config path not initialized.' });
+            }
+            if (typeof safetyCheck !== 'function') {
+                return Promise.resolve({ ok: false, status: 500, error: 'Config safety check is required.' });
+            }
+            if (!isPlainObject(changes)) {
+                return Promise.resolve({ ok: false, status: 400, error: 'Field "changes" must be a plain object.' });
+            }
+
+            const keys = Object.keys(changes);
+            if (keys.length === 0) {
+                return Promise.resolve({ ok: false, status: 400, error: 'No configuration changes were provided.' });
+            }
+
+            /** @type {Record<string, string>} */
+            const fieldErrors = {};
+            /** @type {Record<string, unknown>} */
+            const validatedChanges = {};
+            for (const key of keys) {
+                const field = RUNTIME_CONFIG_FIELD_MAP.get(key);
+                if (!field) {
+                    fieldErrors[key] = `Unknown configuration key: "${key}".`;
+                    continue;
+                }
+                const validation = validateFieldValue(field, changes[key]);
+                if (!validation.ok) {
+                    fieldErrors[key] = validation.error;
+                    continue;
+                }
+                validatedChanges[key] = validation.value;
+            }
+
+            if (Object.keys(fieldErrors).length > 0) {
+                return Promise.resolve({
                     ok: false,
                     status: 400,
                     error: 'Validation failed',
-                    fieldErrors: crossFieldErrors,
+                    fieldErrors,
                     codes: [],
-                };
+                });
             }
 
-            const { codes, errors } = safetyCheck(parsedAfter);
-            if (codes.length > 0) {
-                return {
-                    ok: false,
-                    status: 400,
-                    error: errors.join(' '),
-                    codes,
-                };
-            }
+            const resolvedPath = path.resolve(configPath);
+            return withConfigWriteLock(async () => {
+                try {
+                    const content = await fsPromises.readFile(resolvedPath, 'utf8');
+                    const parsedBefore = yaml.parse(content);
+                    ensureBootSnapshot(resolvedPath, parsedBefore);
 
-            await fsPromises.writeFile(resolvedPath, updatedContent, 'utf8');
-            const activeConfigPath = getConfigFilePath();
-            if (activeConfigPath && path.resolve(activeConfigPath) === resolvedPath) {
-                reloadConfigCache();
-            }
+                    const updatedContent = rewriteStructuredConfigBlock(content, validatedChanges);
+                    const parsedAfter = yaml.parse(updatedContent);
+                    const mergedValues = readDiskValuesFromParsed(parsedAfter);
 
-            const appliedKeys = Object.keys(validatedChanges);
-            /** @type {string[]} */
-            const restartKeys = [];
-            /** @type {string[]} */
-            const overriddenKeys = [];
+                    const crossFieldErrors = validateCrossFieldRules(mergedValues);
+                    if (Object.keys(crossFieldErrors).length > 0) {
+                        return {
+                            ok: false,
+                            status: 400,
+                            error: 'Validation failed',
+                            fieldErrors: crossFieldErrors,
+                            codes: [],
+                        };
+                    }
 
-            for (const key of appliedKeys) {
-                const field = RUNTIME_CONFIG_FIELD_MAP.get(key);
-                const isOverridden = Boolean(cliOverrides[key] || findActiveEnvKey(key));
-                if (isOverridden) {
-                    overriddenKeys.push(key);
-                    continue;
+                    const { codes, errors } = safetyCheck(parsedAfter);
+                    if (codes.length > 0) {
+                        return {
+                            ok: false,
+                            status: 400,
+                            error: errors.join(' '),
+                            codes,
+                        };
+                    }
+
+                    await writeFileAtomic(resolvedPath, updatedContent, { encoding: 'utf8' });
+                    const activeConfigPath = getConfigFilePath();
+                    if (activeConfigPath && path.resolve(activeConfigPath) === resolvedPath) {
+                        reloadConfigCache();
+                    }
+
+                    const appliedKeys = Object.keys(validatedChanges);
+                    /** @type {string[]} */
+                    const restartKeys = [];
+                    /** @type {string[]} */
+                    const overriddenKeys = [];
+
+                    for (const key of appliedKeys) {
+                        const field = RUNTIME_CONFIG_FIELD_MAP.get(key);
+                        const isOverridden = Boolean(cliOverrides[key] || findActiveEnvKey(key));
+                        if (isOverridden) {
+                            overriddenKeys.push(key);
+                            continue;
+                        }
+                        if (
+                            field.applyMode === 'restart'
+                            && !deepValuesEqual(bootSnapshot.bootFileValues[key], mergedValues[key])
+                        ) {
+                            restartKeys.push(key);
+                        }
+                    }
+
+                    const state = buildStructuredConfigState(resolvedPath, parsedAfter);
+                    return {
+                        ok: true,
+                        appliedKeys,
+                        restartRequired: restartKeys.length > 0,
+                        restartKeys,
+                        overriddenKeys,
+                        state,
+                    };
+                } catch (error) {
+                    return { ok: false, status: 500, error: String(error?.message || error) };
                 }
-                if (
-                    field.applyMode === 'restart'
-                    && !deepValuesEqual(bootSnapshot.bootFileValues[key], mergedValues[key])
-                ) {
-                    restartKeys.push(key);
-                }
-            }
-
-            const state = buildStructuredConfigState(resolvedPath, parsedAfter);
-            return {
-                ok: true,
-                appliedKeys,
-                restartRequired: restartKeys.length > 0,
-                restartKeys,
-                overriddenKeys,
-                state,
-            };
-        } catch (error) {
-            return { ok: false, status: 500, error: String(error?.message || error) };
-        }
-    });
+            });
+        },
+    };
 }
+
+const defaultRuntimeConfigService = createRuntimeConfigService();
+
+export const recordCliOverrides = defaultRuntimeConfigService.recordCliOverrides;
+export const getCliOverrides = defaultRuntimeConfigService.getCliOverrides;
+export const captureRuntimeConfigBootSnapshot = defaultRuntimeConfigService.captureRuntimeConfigBootSnapshot;
+export const readStructuredConfigState = defaultRuntimeConfigService.readStructuredConfigState;
+export const persistStructuredConfigChanges = defaultRuntimeConfigService.persistStructuredConfigChanges;

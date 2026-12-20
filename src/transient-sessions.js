@@ -277,7 +277,7 @@ export function writeTransientImage(session, filename, buffer) {
     const writing = (async () => {
         session.files.add(relative);
         await persistJournal(session);
-        await fs.writeFile(absolute, buffer);
+        await writeFileAtomic(absolute, buffer);
         return relative;
     })();
     return trackTransientOperation(session, writing);

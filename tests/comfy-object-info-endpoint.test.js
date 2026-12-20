@@ -2,7 +2,6 @@ import http from 'node:http';
 import express from 'express';
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import {
-    clearComfyObjectInfoCache,
     fetchComfyObjectInfo,
     inspectComfyNodes,
     searchComfyObjectInfo,
@@ -91,7 +90,7 @@ describe('comfy-object-info service and routes', () => {
     });
 
     test('returns category directory when query and category are empty, filters multi-token queries, caches per URL, and honors refresh:true', async () => {
-        clearComfyObjectInfoCache();
+        sweepExpiredComfyObjectInfo(Date.now() + 60 * 1000);
         hitCount = 0;
         const info1 = await fetchComfyObjectInfo({ baseUrl: comfyBaseUrl });
         const info2 = await fetchComfyObjectInfo({ baseUrl: comfyBaseUrl });
@@ -123,7 +122,7 @@ describe('comfy-object-info service and routes', () => {
     });
 
     test('surfaces 400 on missing url and 502 on unreachable or non-2xx ComfyUI server without returning empty fallback', async () => {
-        clearComfyObjectInfoCache();
+        sweepExpiredComfyObjectInfo(Date.now() + 60 * 1000);
         await expect(fetchComfyObjectInfo({ baseUrl: '' })).rejects.toMatchObject({ statusCode: 400 });
 
         failNext = true;
@@ -135,7 +134,7 @@ describe('comfy-object-info service and routes', () => {
     });
 
     test('Express routes POST /api/sd/comfy/object-info/search and /node forward auth and propagate 400/502 errors', async () => {
-        clearComfyObjectInfoCache();
+        sweepExpiredComfyObjectInfo(Date.now() + 60 * 1000);
         lastAuthHeader = '';
 
         const searchRes = await fetch(`${apiBaseUrl}/api/sd/comfy/object-info/search`, {
@@ -189,7 +188,7 @@ describe('comfy-object-info service and routes', () => {
     });
 
     test('sweepExpiredComfyObjectInfo evicts expired entries without waiting for another fetch', async () => {
-        clearComfyObjectInfoCache();
+        sweepExpiredComfyObjectInfo(Date.now() + 60 * 1000);
         hitCount = 0;
         await fetchComfyObjectInfo({ baseUrl: comfyBaseUrl });
         expect(hitCount).toBe(1);

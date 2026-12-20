@@ -77,11 +77,6 @@ export function sweepExpiredComfyObjectInfo(now = Date.now()) {
     return removed;
 }
 
-export function clearComfyObjectInfoCache() {
-    objectInfoCache.clear();
-    stopSweepTimerIfIdle();
-}
-
 /**
  * Fetch and cache ComfyUI `/object_info` for a given server URL.
  * @param {object} options

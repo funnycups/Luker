@@ -1,5 +1,6 @@
 import { promises as fsPromises } from 'node:fs';
 import fetch from 'node-fetch';
+import writeFileAtomic from 'write-file-atomic';
 import yaml from 'yaml';
 import { withConfigWriteLock } from './config-write-queue.js';
 import { getConfigEnvKeys, getConfigValue, reloadConfigCache } from './util.js';
@@ -7,7 +8,8 @@ import { getConfigEnvKeys, getConfigValue, reloadConfigCache } from './util.js';
 export const IMPORT_WHITELIST_CONFIG_KEY = 'whitelistImportDomains';
 export const HOST_NOT_WHITELISTED_ERROR = 'host_not_whitelisted';
 
-export const MAX_REDIRECT_HOPS = 20; // WHATWG Fetch Standard (and node-fetch default) 20-hop redirect limit prevents infinite HTTP 30x loops.
+// downstream-limit(protocol): WHATWG Fetch Standard 20-hop redirect limit prevents infinite HTTP 3xx redirect loops
+export const MAX_REDIRECT_HOPS = 20;
 
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 
@@ -388,7 +390,7 @@ export function persistApprovedImportHost(opts) {
                 return { ok: false, status: 400, error: errors.join(' '), codes };
             }
 
-            await fsPromises.writeFile(configPath, updatedContent, 'utf8');
+            await writeFileAtomic(configPath, updatedContent, { encoding: 'utf8' });
             reloadConfigCache();
 
             return {

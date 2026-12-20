@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import yaml from 'yaml';
 import color from 'chalk';
 import _ from 'lodash';
@@ -172,7 +173,7 @@ export function addMissingConfigValues(configPath) {
 
         if (!fs.existsSync(configPath)) {
             console.warn(color.yellow(`Warning: config.yaml not found at ${configPath}. Creating a new one with default values.`));
-            fs.writeFileSync(configPath, yaml.stringify(defaultConfig));
+            writeFileAtomicSync(configPath, yaml.stringify(defaultConfig), { encoding: 'utf8' });
             return;
         }
 
@@ -243,7 +244,7 @@ export function addMissingConfigValues(configPath) {
             console.log('Migrating config values in config.yaml:', migratedKeys);
         }
 
-        fs.writeFileSync(configPath, yaml.stringify(config));
+        writeFileAtomicSync(configPath, yaml.stringify(config), { encoding: 'utf8' });
     } catch (error) {
         console.warn(color.yellow('Could not add missing config values to config.yaml'), error);
     }

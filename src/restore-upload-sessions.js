@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import { promises as fsPromises } from 'node:fs';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import writeFileAtomic from 'write-file-atomic';
 
 import { UPLOADS_DIRECTORY } from './constants.js';
 
@@ -56,7 +57,7 @@ export async function createRestoreUploadSession({ dataRoot, handle, fileName, s
     const dir = getRestoreUploadSessionDir(dataRoot, uploadId);
     await fsPromises.mkdir(path.join(dir, 'chunks'), { recursive: true });
     const meta = { handle, fileName, size, createdAt: new Date().toISOString() };
-    await fsPromises.writeFile(getRestoreUploadMetaPath(dataRoot, uploadId), JSON.stringify(meta), 'utf8');
+    await writeFileAtomic(getRestoreUploadMetaPath(dataRoot, uploadId), JSON.stringify(meta), 'utf8');
     return { uploadId, meta };
 }
 

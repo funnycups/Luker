@@ -9,11 +9,11 @@ import { validateConfigSafety } from '../src/config-safety.js';
 import { getConfigFilePath, getConfigValue, reloadConfigCache, setConfigFilePath } from '../src/util/config.js';
 import {
     captureRuntimeConfigBootSnapshot,
+    createRuntimeConfigService,
     getCliOverrides,
     persistStructuredConfigChanges,
     readStructuredConfigState,
     recordCliOverrides,
-    resetRuntimeConfigStateForTest,
     rewriteStructuredConfigBlock,
 } from '../src/runtime-config-service.js';
 
@@ -119,11 +119,11 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
         fs.writeFileSync(configPath, COMMENTED_CONFIG, 'utf8');
         setConfigFilePath(configPath);
         reloadConfigCache();
-        resetRuntimeConfigStateForTest();
+        recordCliOverrides({});
     });
 
     afterEach(() => {
-        resetRuntimeConfigStateForTest();
+        recordCliOverrides({});
         for (const key of touchedEnvKeys) {
             if (savedEnv[key] === undefined) {
                 delete process.env[key];
@@ -390,8 +390,8 @@ describe('runtime config service state, safety, overrides, and boot snapshot', (
         ]);
 
         // Also verify lazy capture directly on persistStructuredConfigChanges before any read
-        resetRuntimeConfigStateForTest();
-        const directPersist = await persistStructuredConfigChanges({
+        const freshService = createRuntimeConfigService();
+        const directPersist = await freshService.persistStructuredConfigChanges({
             configPath,
             changes: { enableServerPlugins: false },
         });

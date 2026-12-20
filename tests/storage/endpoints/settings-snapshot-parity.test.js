@@ -31,7 +31,7 @@ async function observeAutosaveTimers(body) {
     }
 }
 
-const backupDocuments = directory => fs.readdirSync(directory).filter(name => name.startsWith('settings_')).map(name => JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8')));
+const backupDocuments = directory => fs.readdirSync(directory).filter(name => name.startsWith('settings_') && name.endsWith('.json')).map(name => JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8')));
 
 describe.each(ENDPOINT_HARNESSES)('settings.js snapshot endpoints on $name', ({ mode }) => {
     let harness;

@@ -12,13 +12,10 @@ import { redactDebugExportValue } from '../util/redact.js';
 // uncaughtException handler re-enters the same wrapper, re-throws, and Node
 // aborts with an empty stderr. So: serialize defensively, and never let buffer
 // bookkeeping interfere with the underlying console call.
-const BACKEND_LOG_MAX = 500;
-// Byte budget for the backend log buffer. Entries serialize whole objects
-// with JSON.stringify, so full provider bodies produce ~0.5 MB entries and
-// 500 of them would retain ~250 MB. 128 MB caps that at ~3% of Node's ~4 GB
-// default old-space while keeping the post-mortem tail of backend logs
-// useful. This buffer also ships inside /api/debug-export bundles, so the
-// bound protects bundle sizes too.
+// Byte budget for the in-memory backend log buffer: bounds retention at 128 MB
+// (~3% of Node.js V8's ~4 GB default old-space heap) to protect the V8 heap
+// from unbounded log accumulation OOM crashes and cap /api/debug/export JSON
+// serialization bundle sizes.
 const BACKEND_LOG_BYTE_BUDGET_BYTES = 128 * 1024 * 1024;
 export const backendLogBuffer = [];
 const backendLogLedger = new ByteBudgetLedger(BACKEND_LOG_BYTE_BUDGET_BYTES);
@@ -53,10 +50,6 @@ export function installConsoleCapture() {
             const ts = new Date().toISOString();
             try {
                 const entry = { id: ++backendLogCounter, ts, level, message: args.map(serializeLogArg).join(' ') };
-                if (backendLogBuffer.length >= BACKEND_LOG_MAX) {
-                    backendLogLedger.untrack(backendLogBuffer[0]);
-                    backendLogBuffer.shift();
-                }
                 backendLogBuffer.push(entry);
                 backendLogLedger.track(entry);
                 // Byte budget: evict oldest first; the newest entry always
