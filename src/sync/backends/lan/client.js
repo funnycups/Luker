@@ -45,6 +45,7 @@ export function describeFetchFailure(error) {
  */
 export function peerErrorCode(status, body) {
     if (status === 401 && body?.code === 'PAIR_CODE_EXPIRED') return 'PAIR_CODE_EXPIRED';
+    if (status === 401 && body?.code === 'PAIR_CODE_LOCKED') return 'PAIR_CODE_LOCKED';
     if (status === 401) return 'PEER_AUTH_FAILED';
     if (status === 403) return typeof body?.code === 'string' && body.code ? body.code : 'PEER_FORBIDDEN';
     if (status === 404 && body?.code === 'PEER_FORGOTTEN') return 'PEER_FORGOTTEN';

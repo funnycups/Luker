@@ -8,8 +8,11 @@ describe('health and basic-auth exemptions', () => {
     beforeEach(async () => { A = await startLanDevice(); });
     afterEach(() => A.close());
 
-    test('health reports protocol 2', async () => {
-        expect(await A.call('GET', '/health')).toEqual({ status: 200, body: { ok: true, protocol: 2 } });
+    test('health reports protocol 2 and supported features', async () => {
+        expect(await A.call('GET', '/health')).toEqual({
+            status: 200,
+            body: { ok: true, protocol: 2, features: ['short-pair-token', 'multi-candidate'] },
+        });
     });
 
     test('health and credential-bearing offers bypass basic auth', () => {

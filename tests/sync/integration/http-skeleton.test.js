@@ -39,7 +39,7 @@ describe.each(FS_HARNESSES)('sync router skeleton on $name', ({ mode }) => {
     test('GET /api/sync/v1/health is reachable through the mounted router', async () => {
         const r = await request(harness.server).get('/api/sync/v1/health');
         expect(r.status).toBe(200);
-        expect(r.body).toEqual({ ok: true, protocol: 2 });
+        expect(r.body).toEqual({ ok: true, protocol: 2, features: ['short-pair-token', 'multi-candidate'] });
     });
 
     test('GET /api/sync/v1/session/manifest accepts a valid bearer token', async () => {

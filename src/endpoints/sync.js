@@ -21,11 +21,35 @@ import { hasCompleteClosure, readObjectForWire, writeObjectFromWireStream } from
 import { getShadowPaths } from '../sync/shadow.js';
 import { syncError } from '../sync/errors.js';
 import { pausepoint, PAUSEPOINTS } from '../sync/pipeline/failpoints.js';
-import { createSyncSession, closeSyncSession, consumeSyncSession, createPairingCode, consumePairingCode, restorePairingCode, PAIR_CODE_TTL_MS, PEER_SECRET_HEADER, PAIR_CODE_HEADER } from '../sync/session.js';
-import { assertSafeBackendId, readRegistry, setLanSecret, setLanPeerBaseUrl, setLanPeerDeviceLabel, resolveDeviceLabel, upsertLanBackend } from '../sync/state.js';
+import {
+    createSyncSession,
+    closeSyncSession,
+    consumeSyncSession,
+    createPairingCredentials,
+    consumePairingCode,
+    restorePairingCode,
+    peekShortPairingToken,
+    consumeShortPairingToken,
+    restoreShortPairingToken,
+    recordFailedShortTokenAttempt,
+    isShortTokenLocked,
+    PAIR_CODE_TTL_MS,
+    PEER_SECRET_HEADER,
+    PAIR_CODE_HEADER,
+    PAIR_SHORT_TOKEN_HEADER,
+} from '../sync/session.js';
+import { assertSafeBackendId, readRegistry, setLanAutoLabelIfBlank, setLanSecret, setLanPeerBaseUrl, setLanPeerDeviceLabel, resolveDeviceLabel, upsertLanBackend } from '../sync/state.js';
+import { normalizeDeviceLabel } from '../sync/device-label.js';
 import { SYNC_CATEGORIES } from '../sync/categories.js';
 import { getRequestBaseUrl } from '../express-common.js';
-import { buildLanUrlCandidateDetails, isLoopbackBaseUrl } from '../util.js';
+import {
+    buildLanUrlCandidateDetails,
+    getUnavailablePinnedIPv4,
+    isLoopbackBaseUrl,
+    isMainServerLoopbackOnly,
+    isPublicOrDomainBaseUrl,
+} from '../util.js';
+import { encodeLanWordCode } from '../../public/scripts/util/lan-pair-code.js';
 import { LAN_PROTOCOL, pickCallbackBaseUrl, checkPairCallback } from '../sync/backends/lan/callback.js';
 import { describeFetchFailure, peerErrorCode } from '../sync/backends/lan/client.js';
 import { incomingRefFor } from '../sync/backends/lan/incoming.js';
@@ -227,6 +251,200 @@ async function resolveOfferUser({ userStore, peerId, pairCode, presentedSecret }
 }
 
 /**
+ * Resolve the user and backend bound to a one-time short pairing token
+ * without consuming or penalizing it on handle mismatch.
+ *
+ * @param {{ userStore: typeof defaultUserStore, shortToken: string, peerId: string, claimedHandle: string }} args
+ * @returns {Promise<{ status: 200, user: { profile: object, directories: Record<string, string> }, peerId: string, consumedShortToken: object, issuedSecret: string } | { status: number, code: string, extra?: object }>}
+ */
+async function resolveOfferByShortToken({ userStore, shortToken, peerId, claimedHandle }) {
+    if (isShortTokenLocked(shortToken)) {
+        return { status: 401, code: 'PAIR_CODE_LOCKED' };
+    }
+    const peeked = peekShortPairingToken(shortToken);
+    if (!peeked) {
+        recordFailedShortTokenAttempt();
+        return { status: 401, code: isShortTokenLocked(shortToken) ? 'PAIR_CODE_LOCKED' : 'PAIR_CODE_EXPIRED' };
+    }
+    const expectedHandle = sanitizeHandleForPeerId(peeked.handle);
+    const claimedPrefix = claimedHandle
+        ? sanitizeHandleForPeerId(claimedHandle)
+        : (peerId ? peerId.split('@')[0] : '');
+    if (claimedPrefix && claimedPrefix !== expectedHandle) {
+        return {
+            status: 412,
+            code: 'HANDLE_MISMATCH',
+            extra: { gotHandle: claimedPrefix, expectedHandle },
+        };
+    }
+    if (peerId && peerId !== peeked.peerId) {
+        return { status: 401, code: 'PAIR_CODE_EXPIRED' };
+    }
+    const allHandles = await userStore.listHandles();
+    if (!allHandles.includes(peeked.handle)) {
+        return {
+            status: 412,
+            code: 'HANDLE_MISMATCH',
+            extra: { gotHandle: expectedHandle, expectedHandle: allHandles.length === 1 ? sanitizeHandleForPeerId(allHandles[0]) : null },
+        };
+    }
+    const profile = await userStore.getProfile(peeked.handle);
+    if (!profile || profile.enabled === false) {
+        return { status: 404, code: 'PEER_FORGOTTEN' };
+    }
+    const directories = userStore.getDirectories(peeked.handle);
+    const entry = (await readRegistry({ userRoot: directories.root })).backends[peeked.peerId];
+    if (entry?.kind !== 'lan') {
+        return { status: 404, code: 'PEER_FORGOTTEN' };
+    }
+    const consumedShortToken = consumeShortPairingToken(shortToken);
+    if (!consumedShortToken) {
+        return {
+            status: 401,
+            code: isShortTokenLocked(shortToken) ? 'PAIR_CODE_LOCKED' : 'PAIR_CODE_EXPIRED',
+        };
+    }
+    return {
+        status: 200,
+        user: { profile, directories },
+        peerId: consumedShortToken.peerId,
+        consumedShortToken,
+        issuedSecret: crypto.randomBytes(32).toString('hex'),
+    };
+}
+
+function isSelfLoopbackUrl(candidateUrl, request) {
+    if (!isLoopbackBaseUrl(candidateUrl)) return false;
+    try {
+        const parsedPeer = new URL(candidateUrl);
+        if (parsedPeer.protocol !== 'http:' && parsedPeer.protocol !== 'https:') return false;
+        const targetPort = parsedPeer.port !== ''
+            ? Number(parsedPeer.port)
+            : (parsedPeer.protocol === 'https:' ? 443 : 80);
+        const selfPort = Number(globalThis.COMMAND_LINE_ARGS?.port) || request.socket?.localPort;
+        return Boolean(selfPort && targetPort === selfPort);
+    } catch {
+        return false;
+    }
+}
+
+const FAILURE_KIND_PRIORITY = Object.freeze({
+    private_blocked: 4,
+    http: 3,
+    outdated: 2,
+    network: 1,
+});
+
+async function probeCandidateHealth({ fetchPeer, url, basicAuth, signal }) {
+    try {
+        const health = await fetchPeer(`${url}/api/sync/v1/health`, { headers: basicAuth, signal });
+        if (health.status === 403) {
+            await health.arrayBuffer().catch(() => {});
+            return { ok: false, kind: 'http', status: 403, code: 'PEER_FORBIDDEN', error: 'The other device rejected the connection (HTTP 403)' };
+        }
+        if (health.status === 401) {
+            await health.arrayBuffer().catch(() => {});
+            return { ok: false, kind: 'http', status: 401, code: 'PEER_AUTH_FAILED', error: 'Authentication to the other device failed' };
+        }
+        if (!health.ok) {
+            await health.arrayBuffer().catch(() => {});
+            return { ok: false, kind: 'http', status: 502, code: 'PEER_ERROR', error: `The other device returned HTTP ${health.status}` };
+        }
+        const healthBody = await health.json().catch(() => null);
+        if (!(Number(healthBody?.protocol) >= LAN_PROTOCOL)) {
+            return { ok: false, kind: 'outdated', status: 426, code: 'PEER_PROTOCOL_OUTDATED', error: 'The Luker version of the other device is too old' };
+        }
+        return { ok: true, url };
+    } catch (e) {
+        if (e?.code === 'SYNC_PRIVATE_ADDRESS') {
+            return { ok: false, kind: 'private_blocked', status: 403, code: e.code, error: e.message };
+        }
+        return { ok: false, kind: 'network', status: 502, code: 'PEER_UNREACHABLE', error: 'The other device could not be reached', detail: describeFetchFailure(e) };
+    }
+}
+
+async function selectHealthyCandidate({ fetchPeer, candidateUrls, basicAuth, parentSignal }) {
+    if (parentSignal.aborted) {
+        return { ok: false, aborted: true };
+    }
+    if (candidateUrls.length === 1) {
+        const result = await probeCandidateHealth({ fetchPeer, url: candidateUrls[0], basicAuth, signal: parentSignal });
+        if (parentSignal.aborted && !result.ok) {
+            return { ok: false, aborted: true };
+        }
+        return result;
+    }
+
+    const controllers = candidateUrls.map(() => new AbortController());
+    const abortAll = (exceptIndex = -1) => {
+        for (let i = 0; i < controllers.length; i++) {
+            if (i !== exceptIndex && !controllers[i].signal.aborted) {
+                controllers[i].abort();
+            }
+        }
+    };
+
+    let finished = false;
+    let pickScheduled = false;
+    let remaining = candidateUrls.length;
+    const winners = [];
+    const failures = new Array(candidateUrls.length);
+
+    return await new Promise(resolve => {
+        const finish = (outcome) => {
+            if (finished) return;
+            finished = true;
+            parentSignal.removeEventListener('abort', onParentAbort);
+            resolve(outcome);
+        };
+        const onParentAbort = () => {
+            abortAll();
+            finish({ ok: false, aborted: true });
+        };
+        parentSignal.addEventListener('abort', onParentAbort, { once: true });
+
+        const flushWinners = () => {
+            if (finished || winners.length === 0) return;
+            winners.sort((a, b) => a.index - b.index);
+            const chosen = winners[0];
+            abortAll(chosen.index);
+            finish({ ok: true, url: chosen.url });
+        };
+
+        candidateUrls.forEach((url, index) => {
+            void probeCandidateHealth({
+                fetchPeer,
+                url,
+                basicAuth,
+                signal: controllers[index].signal,
+            }).then(result => {
+                if (finished) return;
+                remaining--;
+                if (result.ok) {
+                    winners.push({ index, url: result.url });
+                    if (!pickScheduled) {
+                        pickScheduled = true;
+                        queueMicrotask(flushWinners);
+                    }
+                    return;
+                }
+                failures[index] = result;
+                if (remaining === 0 && winners.length === 0) {
+                    let best = failures[0];
+                    for (let i = 1; i < failures.length; i++) {
+                        const candidate = failures[i];
+                        if ((FAILURE_KIND_PRIORITY[candidate.kind] ?? 0) > (FAILURE_KIND_PRIORITY[best.kind] ?? 0)) {
+                            best = candidate;
+                        }
+                    }
+                    finish(best);
+                }
+            });
+        });
+    });
+}
+
+/**
  * Build the peer-to-peer LAN sync protocol router (`/health`, `/session/*`).
  * Mounted both by `createSyncRouter` and by the isolated managed LAN listener.
  *
@@ -237,7 +455,7 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
     const router = express.Router();
 
     router.get('/health', (_request, response) => {
-        response.json({ ok: true, protocol: LAN_PROTOCOL });
+        response.json({ ok: true, protocol: LAN_PROTOCOL, features: ['short-pair-token', 'multi-candidate'] });
     });
 
     /**
@@ -450,46 +668,57 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
      * are not trusted for this decision.
      */
     router.post('/session/offer', express.json({ limit: '16kb' }), async (request, response) => {
-        const peerId = String(request.body?.peerId || '').trim();
-        if (!peerId) return response.status(400).json({ error: 'peerId required' });
+        const rawPeerId = String(request.body?.peerId || '').trim();
+        const claimedHandle = String(request.body?.handle || '').trim();
+        const pairCode = String(request.get(PAIR_CODE_HEADER) || '').trim().toLowerCase();
+        const shortToken = String(request.get(PAIR_SHORT_TOKEN_HEADER) || '').trim().toLowerCase();
+        const presentedSecret = String(request.get(PEER_SECRET_HEADER) || '').trim().toLowerCase();
+        if (!rawPeerId && (!shortToken || Boolean(pairCode))) {
+            return response.status(400).json({ error: 'peerId required' });
+        }
         const protocol = Number(request.body?.protocol);
         if (!Number.isFinite(protocol) || protocol < LAN_PROTOCOL) {
             return response.status(426).json({ error: 'This Luker version is too old for the other device', code: 'PEER_PROTOCOL_OUTDATED' });
         }
-        const pairCode = String(request.get(PAIR_CODE_HEADER) || '').trim().toLowerCase();
-        const presentedSecret = String(request.get(PEER_SECRET_HEADER) || '').trim().toLowerCase();
-        if (!pairCode && !PEER_SECRET_PATTERN.test(presentedSecret)) {
+        if (!pairCode && !shortToken && !PEER_SECRET_PATTERN.test(presentedSecret)) {
             return response.status(401).json({ error: 'A pairing code or peer secret is required', code: 'PEER_AUTH_REQUIRED' });
         }
-        // A pairing code consumed by this offer is put back unless the offer
-        // succeeds, so the peer can retry with it; while the offer runs no
-        // other offer can use it.
+        // A pairing credential consumed by this offer is put back unless the
+        // offer succeeds, so the peer can retry with it; while the offer runs
+        // no other offer can use it.
         let consumedCode = null;
+        let consumedShortToken = null;
         let succeeded = false;
         const forgotten = () => sendPeerForgotten(response);
         try {
-            const resolved = await resolveOfferUser({ userStore, peerId, pairCode, presentedSecret });
+            const resolved = (pairCode || !shortToken)
+                ? await resolveOfferUser({ userStore, peerId: rawPeerId, pairCode, presentedSecret })
+                : await resolveOfferByShortToken({ userStore, shortToken, peerId: rawPeerId, claimedHandle });
             if (resolved.status !== 200) return response.status(resolved.status).json({ error: resolved.code, code: resolved.code, ...resolved.extra });
             const { user, issuedSecret } = resolved;
+            const resolvedPeerId = resolved.peerId ?? rawPeerId;
             consumedCode = resolved.consumedCode ?? null;
+            consumedShortToken = resolved.consumedShortToken ?? null;
+            const isPairingOffer = Boolean(consumedCode || consumedShortToken);
             const userRoot = user.directories.root;
             const owner = ownerFromUser(user, userStore);
             syncService.rememberOwner(owner);
             await pausepoint(PAUSEPOINTS.OFFER_BEFORE_ADMISSION, userRoot);
-            return await syncService.withIncomingOfferOperation(owner, peerId, async lease => {
+            return await syncService.withIncomingOfferOperation(owner, resolvedPeerId, async lease => {
                 await pausepoint(PAUSEPOINTS.OFFER_AFTER_ADMISSION, userRoot);
                 const picked = pickCallbackBaseUrl({ callback: request.body?.callback, remoteAddress: request.socket.remoteAddress });
-                const entry = (await readRegistry({ userRoot })).backends[peerId];
+                const entry = (await readRegistry({ userRoot })).backends[resolvedPeerId];
                 if (!entry?.lan) return forgotten();
-                if (consumedCode) await checkPairCallback({ owner, baseUrl: picked, network });
-                if (syncService.isRemoving(userRoot, peerId)) return forgotten();
-                const local = await syncService.runLocalStep(owner, peerId, lease);
+                if (isPairingOffer) await checkPairCallback({ owner, baseUrl: picked, network });
+                if (syncService.isRemoving(userRoot, resolvedPeerId)) return forgotten();
+                const local = await syncService.runLocalStep(owner, resolvedPeerId, lease);
                 if (!local.ok && local.code === 'UNKNOWN_BACKEND') return forgotten();
                 if (!local.ok) return response.status(500).json({ error: local.message, code: local.code });
                 await lease.withLocal(async () => {
-                    if (picked && entry.lan.peerBaseUrl !== picked) await setLanPeerBaseUrl({ userRoot, backendId: peerId, peerBaseUrl: picked });
-                    await setLanPeerDeviceLabel({ userRoot, backendId: peerId, peerDeviceLabel: request.body?.label });
-                    if (issuedSecret) await setLanSecret({ userRoot, backendId: peerId, syncSecret: issuedSecret });
+                    if (picked && entry.lan.peerBaseUrl !== picked) await setLanPeerBaseUrl({ userRoot, backendId: resolvedPeerId, peerBaseUrl: picked });
+                    await setLanPeerDeviceLabel({ userRoot, backendId: resolvedPeerId, peerDeviceLabel: request.body?.label });
+                    await setLanAutoLabelIfBlank({ userRoot, backendId: resolvedPeerId, label: request.body?.label });
+                    if (issuedSecret) await setLanSecret({ userRoot, backendId: resolvedPeerId, syncSecret: issuedSecret });
                 });
                 // Removal closes the backend's sessions as it starts and deletes
                 // the registry entry before it ends. Registry reads queue behind
@@ -497,16 +726,23 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
                 // `isRemoving` then tells whether it has begun. Nothing may await
                 // between the read and the issue.
                 const registry = await readRegistry({ userRoot });
-                if (!registry.backends[peerId]?.lan || syncService.isRemoving(userRoot, peerId)) return forgotten();
+                const currentEntry = registry.backends[resolvedPeerId];
+                if (!currentEntry?.lan || syncService.isRemoving(userRoot, resolvedPeerId)) return forgotten();
                 const deviceLabel = resolveDeviceLabel(registry, owner);
-                const { token, expiresAt } = createSyncSession({ handle: user.profile.handle, peerId, userRoot, directories: user.directories, owner });
+                const { token, expiresAt } = createSyncSession({ handle: user.profile.handle, peerId: resolvedPeerId, userRoot, directories: user.directories, owner });
                 succeeded = true;
-                if (consumedCode) {
-                    await lanListener.releasePairingHold(peerId);
+                if (isPairingOffer) {
+                    await lanListener.releasePairingHold(resolvedPeerId);
                 }
                 return response.json({
-                    token, expiresAt, url: `${getRequestBaseUrl(request)}/api/sync/v1/session/manifest`, peerId,
-                    deviceLabel, protocol: LAN_PROTOCOL, syncSecret: issuedSecret,
+                    token,
+                    expiresAt,
+                    url: `${getRequestBaseUrl(request)}/api/sync/v1/session/manifest`,
+                    peerId: resolvedPeerId,
+                    deviceLabel,
+                    categories: [...(currentEntry.categories ?? [])],
+                    protocol: LAN_PROTOCOL,
+                    syncSecret: issuedSecret,
                 });
             });
         } catch (error) {
@@ -524,6 +760,7 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
             return response.status(500).json({ error: String(error?.message || error), code: error?.code || 'SYNC_FAILED' });
         } finally {
             if (consumedCode && !succeeded) restorePairingCode(pairCode, consumedCode);
+            if (consumedShortToken && !succeeded) restoreShortPairingToken(consumedShortToken);
         }
     });
 
@@ -637,7 +874,8 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
             return response.status(401).json({ error: 'Auth required' });
         }
 
-        const label = String(request.body?.label || '').trim() || 'Unnamed device';
+        const label = String(request.body?.label ?? '').trim();
+        const labelAuto = !label;
         const categories = Array.isArray(request.body?.categories)
             ? request.body.categories.map(String)
             : [];
@@ -647,34 +885,107 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
 
         const owner = ownerFromUser(user, userStore);
         syncService.rememberOwner(owner);
+        const peerBaseUrl = getRequestBaseUrl(request);
+        const cliArgs = globalThis.COMMAND_LINE_ARGS;
+        const loopbackOnly = isMainServerLoopbackOnly(cliArgs);
+        const permitted = await isPrivateSyncPermitted(owner);
+        const isPublicHost = isPublicOrDomainBaseUrl(peerBaseUrl);
+        const unavailablePinned = getUnavailablePinnedIPv4(cliArgs);
+
+        let lanStatus;
+        let candidateDetails = [];
+        let candidateBaseUrls = [];
+        let pinnedAddress = null;
+        let managed = false;
+
+        if (isPublicHost) {
+            lanStatus = 'public_host_only';
+        } else if (!permitted) {
+            const lanListenerStatus = await lanListener.getStatusForOwner(owner);
+            return response.json({
+                peerId: null,
+                label,
+                labelAuto,
+                peerBaseUrl,
+                candidateBaseUrls: [],
+                candidateDetails: [],
+                categories,
+                pairCode: null,
+                shortToken: null,
+                wordCodes: {},
+                lanStatus: 'permission_denied',
+                pinnedAddress: null,
+                lanListener: lanListenerStatus,
+            });
+        } else if (unavailablePinned) {
+            pinnedAddress = unavailablePinned;
+            const lanListenerStatus = await lanListener.getStatusForOwner(owner);
+            return response.json({
+                peerId: null,
+                label,
+                labelAuto,
+                peerBaseUrl,
+                candidateBaseUrls: [],
+                candidateDetails: [],
+                categories,
+                pairCode: null,
+                shortToken: null,
+                wordCodes: {},
+                lanStatus: 'pinned_unavailable',
+                pinnedAddress,
+                lanListener: lanListenerStatus,
+            });
+        } else {
+            managed = loopbackOnly && permitted;
+            candidateDetails = buildLanUrlCandidateDetails(peerBaseUrl, cliArgs, undefined, { managed });
+            candidateBaseUrls = candidateDetails.map(detail => detail.url);
+            const autoLanCandidates = candidateDetails.filter(detail => detail.autoSelect && !isLoopbackBaseUrl(detail.url));
+            const deprioritizedLanCandidates = candidateDetails.filter(
+                detail => !detail.autoSelect && detail.tier === 'deprioritized' && !isLoopbackBaseUrl(detail.url),
+            );
+            if (autoLanCandidates.length > 0) {
+                lanStatus = 'ready';
+            } else if (isLoopbackBaseUrl(peerBaseUrl) && deprioritizedLanCandidates.length > 0) {
+                lanStatus = 'deprioritized_only';
+            } else {
+                lanStatus = 'no_lan';
+            }
+        }
+
         const peerId = generatePeerId(user.profile.handle);
         try {
-            await upsertLanBackend({ userRoot: user.directories.root, backendId: peerId, label, categories });
+            await upsertLanBackend({ userRoot: user.directories.root, backendId: peerId, label, labelAuto, categories });
         } catch (e) {
             console.error('[sync] pair/start record failed', e);
             return response.status(500).json({ error: e.message });
         }
 
-        // Mint the one-time pairing code that travels in the link. It is
-        // consumed by the accepting device's first `/session/offer`, which
-        // returns the durable peer secret both sides then use. The code
-        // expires with the link, so a leaked screenshot cannot mint a
-        // session later.
-        const pairCode = createPairingCode({ handle: user.profile.handle, peerId });
+        const { pairCode, shortToken } = createPairingCredentials(
+            { handle: user.profile.handle, peerId },
+            { includeShortToken: lanStatus !== 'public_host_only' },
+        );
 
-        const peerBaseUrl = getRequestBaseUrl(request);
-        const cliArgs = globalThis.COMMAND_LINE_ARGS;
-        const permitted = await isPrivateSyncPermitted(owner);
-        const candidateDetails = buildLanUrlCandidateDetails(peerBaseUrl, cliArgs, undefined, {
-            managed: !cliArgs?.listen && permitted,
-        });
-        const candidateBaseUrls = candidateDetails.map(detail => detail.url);
-        if (!cliArgs?.listen && permitted) {
-            const topAuto = candidateDetails.find(detail => detail.autoSelect);
+        const wordCodes = {};
+        if (shortToken && (lanStatus === 'ready' || lanStatus === 'deprioritized_only')) {
+            for (const detail of candidateDetails) {
+                if (isLoopbackBaseUrl(detail.url)) continue;
+                const encoded = encodeLanWordCode({ baseUrl: detail.url, shortToken });
+                if (encoded) {
+                    wordCodes[detail.url] = encoded.code;
+                }
+            }
+        }
+
+        if (managed) {
+            const bindAddresses = lanStatus === 'ready'
+                ? candidateDetails
+                    .filter(detail => detail.autoSelect && !isLoopbackBaseUrl(detail.url))
+                    .map(detail => detail.address)
+                : [];
             await lanListener.registerPairingHold({
                 peerId,
                 handle: user.profile.handle,
-                address: topAuto?.address ?? null,
+                addresses: bindAddresses,
                 ttlMs: PAIR_CODE_TTL_MS,
             });
         }
@@ -682,11 +993,16 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
         response.json({
             peerId,
             label,
+            labelAuto,
             peerBaseUrl,
             candidateBaseUrls,
             candidateDetails,
             categories,
             pairCode,
+            shortToken,
+            wordCodes,
+            lanStatus,
+            pinnedAddress,
             lanListener: lanListenerStatus,
         });
     });
@@ -757,23 +1073,36 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
         }
 
         const body = request.body ?? {};
-        const peerBaseUrl = String(body.peerBaseUrl || '').trim();
+        const rawPeerBaseUrl = String(body.peerBaseUrl || '').trim();
+        const rawCandidates = Array.isArray(body.candidateBaseUrls) ? body.candidateBaseUrls : [];
+        const candidateUrls = [];
+        const seenUrls = new Set();
+        for (const raw of [rawPeerBaseUrl, ...rawCandidates]) {
+            const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+            if (!trimmed || seenUrls.has(trimmed)) continue;
+            seenUrls.add(trimmed);
+            candidateUrls.push(trimmed);
+        }
         const remotePeerId = String(body.remotePeerId || '').trim();
-        const label = String(body.label || '').trim() || 'Unnamed device';
-        const categories = Array.isArray(body.categories) ? body.categories.map(String) : [];
+        const requestedLabel = String(body.label ?? '').trim();
+        const hasExplicitCategories = Array.isArray(body.categories) && body.categories.length > 0;
+        const requestedCategories = hasExplicitCategories ? body.categories.map(String) : [];
         const peerAuth = body.peerAuth && typeof body.peerAuth === 'object' ? body.peerAuth : null;
         const pairCode = String(body.pairCode || '').trim().toLowerCase();
+        const pairShortToken = String(body.pairShortToken || '').trim().toLowerCase();
 
-        if (!peerBaseUrl || !remotePeerId) {
+        if (!candidateUrls.length || (!pairShortToken && !remotePeerId)) {
             return response.status(400).json({ error: 'peerBaseUrl and remotePeerId required' });
         }
-        if (!categories.length) {
+        if (!pairShortToken && !hasExplicitCategories) {
             return response.status(400).json({ error: 'categories required' });
         }
-        try {
-            assertSafeBackendId(remotePeerId);
-        } catch (e) {
-            return response.status(400).json({ error: e.message, code: e.code });
+        if (remotePeerId) {
+            try {
+                assertSafeBackendId(remotePeerId);
+            } catch (e) {
+                return response.status(400).json({ error: e.message, code: e.code });
+            }
         }
 
         // The other device minted `remotePeerId` from its own user's handle.
@@ -781,36 +1110,29 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
         // other's, so the handles must match; two real accounts with the
         // same handle on different servers are accepted by design.
         const expectedHandle = sanitizeHandleForPeerId(user.profile.handle);
-        const remotePeerIdPrefix = remotePeerId.split('@')[0];
-        if (expectedHandle !== remotePeerIdPrefix) {
-            return response.status(412).json({
-                error: 'Handle mismatch',
-                code: 'HANDLE_MISMATCH',
-                expectedHandle,
-                gotHandle: remotePeerIdPrefix,
-            });
+        if (remotePeerId) {
+            const remotePeerIdPrefix = remotePeerId.split('@')[0];
+            if (expectedHandle !== remotePeerIdPrefix) {
+                return response.status(412).json({
+                    error: 'Handle mismatch',
+                    code: 'HANDLE_MISMATCH',
+                    expectedHandle,
+                    gotHandle: remotePeerIdPrefix,
+                });
+            }
         }
 
         const owner = ownerFromUser(user, userStore);
         syncService.rememberOwner(owner);
         const fetchPeer = guardedLanFetch(owner, network);
-        const peerApi = `${peerBaseUrl.replace(/\/+$/, '')}/api/sync/v1`;
         const basicAuth = peerAuth?.username && peerAuth?.password
             ? { Authorization: `Basic ${Buffer.from(`${peerAuth.username}:${peerAuth.password}`, 'utf8').toString('base64')}` }
             : {};
         const offerFailure = (status, code, error, extra = {}) => response.status(status).json({ error, code, stage: 'offer', ...extra });
 
-        if (isLoopbackBaseUrl(peerBaseUrl)) {
-            const parsedPeer = new URL(peerBaseUrl);
-            if (parsedPeer.protocol === 'http:' || parsedPeer.protocol === 'https:') {
-                const targetPort = parsedPeer.port !== ''
-                    ? Number(parsedPeer.port)
-                    : (parsedPeer.protocol === 'https:' ? 443 : 80);
-                const selfPort = Number(globalThis.COMMAND_LINE_ARGS?.port) || request.socket?.localPort;
-                if (selfPort && targetPort === selfPort) {
-                    return offerFailure(400, 'SELF_LOOPBACK_LINK', 'This pairing link points to this device\'s own local address');
-                }
-            }
+        const nonSelfCandidates = candidateUrls.filter(url => !isSelfLoopbackUrl(url, request));
+        if (nonSelfCandidates.length === 0) {
+            return offerFailure(400, 'SELF_LOOPBACK_LINK', 'This pairing link points to this device\'s own local address');
         }
 
         let acceptHold = null;
@@ -829,73 +1151,116 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
         };
         const offerFailureIfOpen = (status, code, error, extra = {}) => sendIfOpen(status, { error, code, stage: 'offer', ...extra });
         const outdatedIfOpen = () => offerFailureIfOpen(426, 'PEER_PROTOCOL_OUTDATED', 'The Luker version of the other device is too old');
+        const ensureAcceptHold = async (targetBaseUrl) => {
+            if (isLoopbackBaseUrl(targetBaseUrl) || !isMainServerLoopbackOnly(globalThis.COMMAND_LINE_ARGS)) {
+                return null;
+            }
+            if (!(await isPrivateSyncPermitted(owner))) {
+                if (isPublicOrDomainBaseUrl(targetBaseUrl)) {
+                    return null;
+                }
+                return offerFailureIfOpen(403, 'SYNC_PRIVATE_ADDRESS', 'Outbound sync to private addresses is disabled for this account');
+            }
+            if (abortController.signal.aborted) return 'aborted';
+            acceptHold = await lanListener.acquireAcceptHold({ peerBaseUrl: targetBaseUrl });
+            if (abortController.signal.aborted) return 'aborted';
+            if (acceptHold?.error) {
+                const e = acceptHold.error;
+                return sendIfOpen(500, {
+                    code: 'LAN_LISTENER_FAILED',
+                    error: 'Could not open the temporary LAN sync listener',
+                    detail: `${e.address}:${e.port} (${e.code || e.message})`,
+                    stage: 'listener',
+                });
+            }
+            return null;
+        };
+
         try {
-            if (!isLoopbackBaseUrl(peerBaseUrl) && !globalThis.COMMAND_LINE_ARGS?.listen) {
-                if (!(await isPrivateSyncPermitted(owner))) {
-                    return offerFailureIfOpen(403, 'SYNC_PRIVATE_ADDRESS', 'Outbound sync to private addresses is disabled for this account');
-                }
-                if (abortController.signal.aborted) return;
-                acceptHold = await lanListener.acquireAcceptHold({ peerBaseUrl });
-                if (abortController.signal.aborted) return;
-                if (acceptHold?.error) {
-                    const e = acceptHold.error;
-                    return sendIfOpen(500, {
-                        code: 'LAN_LISTENER_FAILED',
-                        error: 'Could not open the temporary LAN sync listener',
-                        detail: `${e.address}:${e.port} (${e.code || e.message})`,
-                        stage: 'listener',
-                    });
-                }
+            if (nonSelfCandidates.length === 1) {
+                const holdOutcome = await ensureAcceptHold(nonSelfCandidates[0]);
+                if (holdOutcome !== null || abortController.signal.aborted) return;
+            }
+
+            if (abortController.signal.aborted) return;
+            const probeResult = await selectHealthyCandidate({
+                fetchPeer,
+                candidateUrls: nonSelfCandidates,
+                basicAuth,
+                parentSignal: abortController.signal,
+            });
+            if (probeResult.aborted || abortController.signal.aborted) return;
+            if (!probeResult.ok) {
+                return offerFailureIfOpen(
+                    probeResult.status,
+                    probeResult.code,
+                    probeResult.error,
+                    probeResult.detail ? { detail: probeResult.detail } : {},
+                );
+            }
+
+            const selectedBaseUrl = probeResult.url;
+            const selectedPeerApi = `${selectedBaseUrl}/api/sync/v1`;
+            if (!acceptHold && nonSelfCandidates.length > 1) {
+                const holdOutcome = await ensureAcceptHold(selectedBaseUrl);
+                if (holdOutcome !== null || abortController.signal.aborted) return;
             }
 
             // A pairing link used again after a pairing that already succeeded
             // has no live code left; the stored secret then authenticates
-            // instead.
+            // instead. Build the offer payload after any accept hold binds so
+            // callback.baseUrls advertises the managed listener endpoint.
             let offerRequest;
-            const acceptanceIdentity = syncService.captureBackendIdentity(owner, remotePeerId);
-            let existingAcceptance;
+            let acceptanceIdentity = remotePeerId ? syncService.captureBackendIdentity(owner, remotePeerId) : null;
+            let existingAcceptance = false;
             try {
                 const registry = await readRegistry({ userRoot: owner.userRoot });
-                acceptanceIdentity.assertAlive();
-                existingAcceptance = Boolean(registry.backends[remotePeerId]);
-                const storedSecret = registry.backends[remotePeerId]?.lan?.syncSecret;
-                const credential = storedSecret ? { [PEER_SECRET_HEADER]: storedSecret } : (pairCode ? { [PAIR_CODE_HEADER]: pairCode } : {});
+                acceptanceIdentity?.assertAlive();
+                existingAcceptance = remotePeerId ? Boolean(registry.backends[remotePeerId]) : false;
+                const storedSecret = remotePeerId ? registry.backends[remotePeerId]?.lan?.syncSecret : '';
+                const credential = storedSecret
+                    ? { [PEER_SECRET_HEADER]: storedSecret }
+                    : (pairCode ? { [PAIR_CODE_HEADER]: pairCode } : (pairShortToken ? { [PAIR_SHORT_TOKEN_HEADER]: pairShortToken } : {}));
+                const offerPayload = {
+                    label: resolveDeviceLabel(registry, owner),
+                    protocol: LAN_PROTOCOL,
+                    callback: owner.selfCallback(),
+                    ...(remotePeerId ? { peerId: remotePeerId } : {}),
+                    ...(pairShortToken ? { handle: expectedHandle } : {}),
+                };
                 offerRequest = {
                     method: 'POST',
                     headers: { ...basicAuth, 'Content-Type': 'application/json', ...credential },
-                    body: JSON.stringify({ peerId: remotePeerId, label: resolveDeviceLabel(registry, owner), protocol: LAN_PROTOCOL, callback: owner.selfCallback() }),
+                    body: JSON.stringify(offerPayload),
                 };
             } catch (e) {
                 console.error('[sync] pair/accept could not prepare the offer', e);
                 return sendIfOpen(500, { error: String(e?.message || e), code: 'SYNC_FAILED' });
             }
 
-            if (abortController.signal.aborted) return;
             let offer;
             try {
-                const health = await fetchPeer(`${peerApi}/health`, { headers: basicAuth, signal: abortController.signal });
-                if (health.status === 403) {
-                    await health.arrayBuffer().catch(() => {});
-                    return offerFailureIfOpen(403, 'PEER_FORBIDDEN', 'The other device rejected the connection (HTTP 403)');
-                }
-                if (health.status === 401) {
-                    await health.arrayBuffer().catch(() => {});
-                    return offerFailureIfOpen(401, 'PEER_AUTH_FAILED', 'Authentication to the other device failed');
-                }
-                if (!health.ok) {
-                    await health.arrayBuffer().catch(() => {});
-                    return offerFailureIfOpen(502, 'PEER_ERROR', `The other device returned HTTP ${health.status}`);
-                }
-                const healthBody = await health.json().catch(() => null);
-                if (!(Number(healthBody?.protocol) >= LAN_PROTOCOL)) return outdatedIfOpen();
-                const offerResponse = await fetchPeer(`${peerApi}/session/offer`, { ...offerRequest, signal: abortController.signal });
+                const offerResponse = await fetchPeer(`${selectedPeerApi}/session/offer`, { ...offerRequest, signal: abortController.signal });
                 const offerBody = await offerResponse.json().catch(() => undefined);
                 if (!offerResponse.ok) {
+                    const code = peerErrorCode(offerResponse.status, offerBody);
+                    const handleFields = code === 'HANDLE_MISMATCH'
+                        ? {
+                            expectedHandle,
+                            gotHandle: offerBody?.expectedHandle || null,
+                        }
+                        : {
+                            ...(offerBody?.gotHandle ? { gotHandle: offerBody.gotHandle } : {}),
+                            ...(offerBody?.expectedHandle ? { expectedHandle: offerBody.expectedHandle } : {}),
+                        };
                     return offerFailureIfOpen(
                         offerResponse.status,
-                        peerErrorCode(offerResponse.status, offerBody),
+                        code,
                         String(offerBody?.error || `Peer returned ${offerResponse.status}`),
-                        offerBody?.detail ? { detail: offerBody.detail } : {},
+                        {
+                            ...(offerBody?.detail ? { detail: offerBody.detail } : {}),
+                            ...handleFields,
+                        },
                     );
                 }
                 if (offerBody === undefined || !(Number(offerBody?.protocol) >= LAN_PROTOCOL)) return outdatedIfOpen();
@@ -909,14 +1274,50 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
             if (!offerToken) return offerFailureIfOpen(502, 'PEER_ERROR', 'The other device returned no session token');
 
             // Close the pairing session before entering any local control queue.
-            await fetchPeer(`${peerApi}/session/close`, { method: 'POST', headers: { Authorization: `Bearer ${offerToken}` } })
+            await fetchPeer(`${selectedPeerApi}/session/close`, { method: 'POST', headers: { Authorization: `Bearer ${offerToken}` } })
                 .catch(error => console.warn('[sync] could not close the pairing session', describeFetchFailure(error)));
 
+            const effectivePeerId = remotePeerId || String(offer?.peerId || '').trim();
             try {
+                assertSafeBackendId(effectivePeerId);
+            } catch {
+                return offerFailureIfOpen(502, 'PEER_ERROR', 'The other device returned an invalid peerId');
+            }
+            const effectivePeerPrefix = effectivePeerId.split('@')[0];
+            if (expectedHandle !== effectivePeerPrefix) {
+                return offerFailureIfOpen(412, 'HANDLE_MISMATCH', 'Handle mismatch', {
+                    expectedHandle,
+                    gotHandle: effectivePeerPrefix,
+                });
+            }
+            const effectiveCategories = hasExplicitCategories
+                ? requestedCategories
+                : (Array.isArray(offer?.categories) ? offer.categories.map(String) : []);
+            if (!effectiveCategories.length) {
+                return offerFailureIfOpen(400, 'INVALID_CATEGORIES', 'categories required');
+            }
+            const effectiveLabel = requestedLabel || normalizeDeviceLabel(offer.deviceLabel);
+            const effectiveLabelAuto = !effectiveLabel;
+
+            try {
+                if (!acceptanceIdentity) {
+                    acceptanceIdentity = syncService.captureBackendIdentity(owner, effectivePeerId);
+                    const registry = await readRegistry({ userRoot: owner.userRoot });
+                    acceptanceIdentity.assertAlive();
+                    existingAcceptance = Boolean(registry.backends[effectivePeerId]);
+                }
                 acceptanceIdentity.assertAlive();
-                await syncService.withBackendMaintenance(owner, remotePeerId, (_registry, commit) => upsertLanBackend({
-                    userRoot: owner.userRoot, backendId: remotePeerId, label, categories, peerBaseUrl, peerAuth,
-                    syncSecret: offer.syncSecret, peerDeviceLabel: offer.deviceLabel, requireExisting: existingAcceptance,
+                await syncService.withBackendMaintenance(owner, effectivePeerId, (_registry, commit) => upsertLanBackend({
+                    userRoot: owner.userRoot,
+                    backendId: effectivePeerId,
+                    label: effectiveLabel,
+                    labelAuto: effectiveLabelAuto,
+                    categories: effectiveCategories,
+                    peerBaseUrl: selectedBaseUrl,
+                    peerAuth,
+                    syncSecret: offer.syncSecret,
+                    peerDeviceLabel: offer.deviceLabel,
+                    requireExisting: existingAcceptance,
                     assertAlive: () => { acceptanceIdentity.assertAlive(); commit.assertAlive(); },
                 }), { allowMissing: !existingAcceptance });
             } catch (e) {
@@ -925,13 +1326,13 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
             }
 
             try {
-                const { status, body: result } = await syncResponse(owner, remotePeerId, await syncService.trigger(owner, remotePeerId, 'manual'));
-                return sendIfOpen(status, { ...result, backendId: remotePeerId, label });
+                const { status, body: result } = await syncResponse(owner, effectivePeerId, await syncService.trigger(owner, effectivePeerId, 'manual'));
+                return sendIfOpen(status, { ...result, backendId: effectivePeerId, label: effectiveLabel });
             } catch (e) {
                 const code = typeof e?.code === 'string' && e.code ? e.code : 'SYNC_FAILED';
                 const status = statusForSyncCode(code);
                 if (status === 500) console.error('[sync] pair/accept first sync failed', e);
-                return sendIfOpen(status, { ok: false, code, error: String(e?.message || e), backendId: remotePeerId, label });
+                return sendIfOpen(status, { ok: false, code, error: String(e?.message || e), backendId: effectivePeerId, label: effectiveLabel });
             }
         } finally {
             response.off('close', onClientClose);

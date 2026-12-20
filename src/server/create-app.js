@@ -38,7 +38,7 @@ import { getBufferForHandle as getInspectorBufferForHandle } from '../request-in
 import { UPLOADS_DIRECTORY } from '../constants.js';
 import { createLanMigrationTransferRouter, router as usersPublicRouter } from '../endpoints/users-public.js';
 import { createSyncProtocolRouter, router as syncRouter } from '../endpoints/sync.js';
-import { configureManagedLanListener, createManagedProtocolApp, managedLanListener } from '../lan-listener.js';
+import { configureManagedLanListener, createManagedProtocolApp, createOfferFailureRateLimiter, managedLanListener } from '../lan-listener.js';
 import { syncWriteGateMiddleware } from '../sync/in-progress-gate.js';
 import { listOwners } from '../sync/sync-service.js';
 import { readRegistry } from '../sync/state.js';
@@ -319,6 +319,7 @@ export async function createServerApp({
     // logged-in browser cookie. `isBasicAuthExemptRequest` lets `/health` and
     // the `/session/*` paths through basic auth; session routes check their
     // own token and offers their pairing credential.
+    app.post('/api/sync/v1/session/offer', createOfferFailureRateLimiter());
     app.use('/api/sync/v1', syncRouter);
 
     // Everything below this line requires authentication

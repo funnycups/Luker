@@ -32,7 +32,7 @@ export const DEFAULT_SCHEDULE = Object.freeze({
  * @typedef {{ at: number|null, head: string|null, mergeCase: string|null, stalled: string[]|null, error: { code: string, message: string, at: number }|null }} LastSync
  * @typedef {{ peerId: string, peerBaseUrl: string, peerAuth: { username: string, password: string }|null, syncSecret: string, peerDeviceLabel: string }} LanSettings
  *   `peerDeviceLabel` is the label the other device reports for itself
- * @typedef {{ kind: 'lan'|'s3', label: string, categories: string[], createdAt: string|null, lastSync: LastSync, lan?: LanSettings, s3?: object }} BackendEntry
+ * @typedef {{ kind: 'lan'|'s3', label: string, labelAuto?: boolean, categories: string[], createdAt: string|null, lastSync: LastSync, lan?: LanSettings, s3?: object }} BackendEntry
  * @typedef {{ version: 2, device: { label: string }, backends: Record<string, BackendEntry>, schedule: { idleSeconds: number, pollSeconds: number } }} SyncRegistry
  */
 
@@ -118,6 +118,11 @@ function normalizeEntry(id, entry) {
         createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : null,
         lastSync: { ...emptyLastSync(), ...(isPlainObject(entry.lastSync) ? entry.lastSync : {}) },
     };
+    if (entry.labelAuto === true) {
+        normalized.labelAuto = true;
+    } else {
+        delete normalized.labelAuto;
+    }
     if (entry.kind === 'lan') {
         const lan = isPlainObject(entry.lan) ? entry.lan : {};
         normalized.lan = {
@@ -371,10 +376,10 @@ export async function patchS3BackendEntry({ userRoot, backendId, expectedS3, s3P
  * supplies an unusable value: `/pair/start` knows none of them and must
  * not clobber what `/pair/accept` saved.
  *
- * @param {{ userRoot: string, backendId: string, label: string, categories: string[], peerBaseUrl?: string, peerAuth?: { username?: string, password?: string } | null, syncSecret?: string | null, peerDeviceLabel?: string, assertAlive?: () => void, requireExisting?: boolean }} args
+ * @param {{ userRoot: string, backendId: string, label: string, labelAuto?: boolean, categories: string[], peerBaseUrl?: string, peerAuth?: { username?: string, password?: string } | null, syncSecret?: string | null, peerDeviceLabel?: string, assertAlive?: () => void, requireExisting?: boolean }} args
  * @returns {Promise<BackendEntry>}
  */
-export async function upsertLanBackend({ userRoot, backendId, label, categories, peerBaseUrl, peerAuth, syncSecret, peerDeviceLabel, assertAlive, requireExisting = false }) {
+export async function upsertLanBackend({ userRoot, backendId, label, labelAuto, categories, peerBaseUrl, peerAuth, syncSecret, peerDeviceLabel, assertAlive, requireExisting = false }) {
     assertSafeBackendId(backendId);
     return updateRegistry({ userRoot }, registry => {
         assertAlive?.();
@@ -386,6 +391,7 @@ export async function upsertLanBackend({ userRoot, backendId, label, categories,
         const entry = {
             kind: 'lan',
             label,
+            ...(labelAuto === true ? { labelAuto: true } : {}),
             categories: [...categories],
             createdAt: previous ? previous.createdAt ?? null : new Date().toISOString(),
             lastSync: previous?.lastSync ?? emptyLastSync(),
@@ -432,6 +438,26 @@ export async function setLanPeerDeviceLabel({ userRoot, backendId, peerDeviceLab
 }
 
 /**
+ * Fill a LAN backend's label from the peer's reported device label when it
+ * is currently marked `labelAuto` or blank, clearing `labelAuto`.
+ *
+ * @param {{ userRoot: string, backendId: string, label: unknown }} args
+ */
+export async function setLanAutoLabelIfBlank({ userRoot, backendId, label }) {
+    assertSafeBackendId(backendId);
+    const normalized = normalizeDeviceLabel(label);
+    if (!normalized) return;
+    await transact(userRoot, registry => {
+        const entry = registry.backends[backendId];
+        if (entry?.kind !== 'lan') return { changed: false };
+        if (!entry.labelAuto && entry.label.trim()) return { changed: false };
+        entry.label = normalized;
+        delete entry.labelAuto;
+        return { changed: true };
+    });
+}
+
+/**
  * @param {{ userRoot: string, backendId: string, syncSecret: string }} args
  */
 export async function setLanSecret({ userRoot, backendId, syncSecret }) {
@@ -454,7 +480,10 @@ export async function setBackendSettings({ userRoot, backendId, label, categorie
     await updateRegistry({ userRoot }, registry => {
         assertAlive?.();
         const entry = requireEntry(registry, backendId);
-        if (label !== undefined) entry.label = String(label);
+        if (label !== undefined) {
+            entry.label = String(label);
+            delete entry.labelAuto;
+        }
         if (categories !== undefined) entry.categories = [...categories];
     });
 }
@@ -547,8 +576,8 @@ export async function removeBackendCompletely({ userRoot, backendId }) {
 export function sanitizeRegistryForClient(registry) {
     const backends = {};
     for (const [id, entry] of Object.entries(registry.backends)) {
-        const { kind, label, categories, createdAt, lastSync, lan, s3 } = structuredClone(entry);
-        const shown = { kind, label, categories, createdAt, lastSync };
+        const { kind, label, labelAuto, categories, createdAt, lastSync, lan, s3 } = structuredClone(entry);
+        const shown = { kind, label, ...(labelAuto === true ? { labelAuto: true } : {}), categories, createdAt, lastSync };
         if (lan) shown.lan = { peerId: lan.peerId, peerBaseUrl: lan.peerBaseUrl, hasStoredCredentials: !!lan.peerAuth };
         if (s3) {
             shown.s3 = {
