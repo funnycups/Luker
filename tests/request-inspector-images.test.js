@@ -62,6 +62,14 @@ describe('imageFromPart across provider dialects', () => {
         expect(image.sizeBytes).toBeNull();
     });
 
+    test('internal canonical image part', () => {
+        const part = { type: 'image', data: B64, mimeType: 'image/png' };
+        const image = imageFromPart(part);
+        expect(image.src).toBe(`data:image/png;base64,${B64}`);
+        expect(image.mime).toBe('image/png');
+        expect(image.sizeBytes).toBe(48);
+    });
+
     test('non-image parts return null', () => {
         expect(imageFromPart({ type: 'text', text: 'hello' })).toBeNull();
         expect(imageFromPart('plain string')).toBeNull();
@@ -105,6 +113,21 @@ describe('extractMessageImages', () => {
         const images = extractMessageImages(content);
         expect(images).toHaveLength(1);
         expect(images[0].mime).toBe('image/gif');
+    });
+
+    test('recurses into Gemini functionResponse parts', () => {
+        const content = [
+            {
+                functionResponse: {
+                    name: 'capture',
+                    response: { name: 'capture', content: 'captured' },
+                    parts: [{ inlineData: { mimeType: 'image/webp', data: B64 } }],
+                },
+            },
+        ];
+        const images = extractMessageImages(content);
+        expect(images).toHaveLength(1);
+        expect(images[0].mime).toBe('image/webp');
     });
 
     test('string content and non-arrays yield nothing', () => {

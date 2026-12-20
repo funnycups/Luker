@@ -75,6 +75,12 @@ export function imageFromPart(part) {
         return null;
     }
 
+    // Internal canonical shape: `{type:'image', data, mimeType}`.
+    if (part.type === 'image' && typeof part.data === 'string' && part.data) {
+        const mime = part.mimeType || part.mime || '';
+        return { src: `data:${mime};base64,${part.data}`, mime, sizeBytes: base64ByteSize(part.data) };
+    }
+
     // Gemini shapes: inline bytes or a provider-side file reference.
     if (part.inlineData && typeof part.inlineData.data === 'string') {
         const mime = part.inlineData.mimeType || '';
@@ -122,6 +128,7 @@ export function extractMessageImages(content) {
             const image = imageFromPart(part);
             if (image) { images.push(image); continue; }
             if (part.type === 'tool_result') walk(part.content);
+            if (Array.isArray(part.functionResponse?.parts)) walk(part.functionResponse.parts);
         }
     };
     walk(content);

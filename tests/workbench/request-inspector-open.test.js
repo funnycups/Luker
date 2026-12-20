@@ -597,4 +597,58 @@ describe('request-inspector openRequestInspector security & 404 fallback', () =>
         popupOpts.onClose();
         expect(instances[0].closed).toBe(true);
     });
+
+    test('renders Gemini functionResponse text and inlineData image preview inside request detail', async () => {
+        const b64 = 'A'.repeat(64);
+        globalThis.fetch = jest.fn(async (url) => {
+            if (String(url) === '/api/request-inspector/req_gemini_fr') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        id: 'req_gemini_fr',
+                        type: 'chat',
+                        source: 'makersuite',
+                        model: 'gemini-2.5-pro',
+                        status: 'success',
+                        timestamp: Date.now(),
+                        wireRequest: {
+                            contents: [
+                                {
+                                    role: 'user',
+                                    parts: [
+                                        {
+                                            functionResponse: {
+                                                name: 'capture',
+                                                response: { name: 'capture', content: 'captured ok' },
+                                                parts: [{ inlineData: { mimeType: 'image/png', data: b64 } }],
+                                            },
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    }),
+                };
+            }
+            throw new Error(`Unexpected fetch: ${url}`);
+        });
+
+        await openRequestInspector('req_gemini_fr');
+
+        const content = callGenericPopupMock.mock.calls[0][0];
+        const msgDetails = content[0].querySelector('.ri-messages details.ri-msg');
+        expect(msgDetails).not.toBeNull();
+        const msgPre = msgDetails.querySelector('.ri-msg-content');
+        expect(msgPre).not.toBeNull();
+        expect(msgPre.textContent).toContain('[function_response: capture]');
+        expect(msgPre.textContent).toContain('captured ok');
+        expect(msgPre.textContent).toContain('[image: image/png, 48B]');
+        expect(msgPre.textContent).not.toContain('"functionResponse"');
+        // Opening the message details lazy-mounts the inlineData preview image
+        msgDetails.open = true;
+        msgDetails.dispatchEvent(new window.Event('toggle'));
+        const img = msgDetails.querySelector('img.ri-img');
+        expect(img).not.toBeNull();
+        expect(img.getAttribute('src')).toBe(`data:image/png;base64,${b64}`);
+    });
 });

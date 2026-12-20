@@ -172,6 +172,16 @@ export function createRequestInspector({ callGenericPopup, POPUP_TYPE, getReques
                 parts.push(`[tool_result: ${part.tool_use_id || ''}]\n${inner}`);
                 continue;
             }
+            if (part.functionResponse) {
+                const fr = part.functionResponse;
+                const response = fr.response && typeof fr.response === 'object'
+                    ? (typeof fr.response.content === 'string' ? fr.response.content : JSON.stringify(fr.response, null, 2))
+                    : String(fr.response ?? '');
+                const media = formatMessageContent(Array.isArray(fr.parts) ? fr.parts : []);
+                const body = [response, media].filter(Boolean).join('\n\n');
+                parts.push(`[function_response: ${fr.name || '?'}]${body ? `\n${body}` : ''}`);
+                continue;
+            }
             // Skip thinking/redacted_thinking here — they render as separate reasoning
             // blocks in renderMessageItem via extractMessageReasoning(). Falling back
             // to raw JSON dump would duplicate them and swamp the content pre.
