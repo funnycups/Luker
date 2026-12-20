@@ -1,10 +1,84 @@
-import { getRequestHeaders, substituteParams } from '../../../../script.js';
+import {
+    flushPendingSettingsSave,
+    getRequestHeaders,
+    reconcileServerSettingsDelta,
+    substituteParams,
+} from '../../../../script.js';
+import { t } from '../../../i18n.js';
+import { createIdempotencyHeaders } from '../../../lib/idempotency.js';
 import { Popup, POPUP_RESULT, POPUP_TYPE } from '../../../popup.js';
+import { invalidateResourceReadsByPrefix } from '../../../resource-read.js';
 import { executeSlashCommandsOnChatInput, executeSlashCommandsWithOptions } from '../../../slash-commands.js';
 import { SlashCommandScope } from '../../../slash-commands/SlashCommandScope.js';
 import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.js';
+import { showUndoToast } from '../../../undo-toast.js';
 import { debounceAsync, warn } from '../index.js';
 import { QuickReply } from './QuickReply.js';
+
+function extractSettingsDeltaOps(settingsDelta) {
+    if (Array.isArray(settingsDelta)) {
+        return settingsDelta;
+    }
+    if (Array.isArray(settingsDelta?.operations)) {
+        return settingsDelta.operations;
+    }
+    return [];
+}
+
+function reconcileQrSettingsDelta(settingsDelta) {
+    const ops = extractSettingsDeltaOps(settingsDelta);
+    if (ops.length > 0 && typeof reconcileServerSettingsDelta === 'function') {
+        reconcileServerSettingsDelta(ops);
+    }
+}
+
+async function parseQrResponseBody(response) {
+    if (typeof response?.text === 'function') {
+        try {
+            const rawText = await response.text();
+            if (!rawText) {
+                return { payload: null, rawText: '' };
+            }
+            try {
+                return { payload: JSON.parse(rawText), rawText };
+            } catch {
+                return { payload: null, rawText };
+            }
+        } catch {
+            return { payload: null, rawText: '' };
+        }
+    }
+    if (typeof response?.json === 'function') {
+        try {
+            return { payload: await response.json(), rawText: '' };
+        } catch {
+            return { payload: null, rawText: '' };
+        }
+    }
+    return { payload: null, rawText: '' };
+}
+
+function buildQrHttpError(response, payload, rawText, fallbackMessage) {
+    const status = Number(response?.status) || 0;
+    const message = (typeof payload?.message === 'string' && payload.message.trim())
+        ? payload.message.trim()
+        : (typeof payload?.error === 'string' && payload.error.trim())
+            ? payload.error.trim()
+            : (typeof rawText === 'string' && rawText.trim() && rawText.trim() !== 'OK')
+                ? rawText.trim()
+                : fallbackMessage;
+    const error = new Error(message);
+    if (status) {
+        error.status = status;
+    }
+    if (typeof payload?.code === 'string' && payload.code) {
+        error.code = payload.code;
+    }
+    if (Array.isArray(payload?.conflicts)) {
+        error.conflicts = payload.conflicts;
+    }
+    return error;
+}
 
 export class QuickReplySet {
     /**@type {QuickReplySet[]}*/ static list = [];
@@ -346,17 +420,65 @@ export class QuickReplySet {
             await prom;
             if (dlg.result == POPUP_RESULT.AFFIRMATIVE) {
                 const qrs = QuickReplySet.list.find(it => it.name == sel.value);
-                qrs.addQuickReply(qr.toJSON());
-                if (!isCopy) {
-                    qr.delete();
+                if (qrs) {
+                    qrs.addQuickReply(qr.toJSON());
+                    if (!isCopy) {
+                        this.removeQuickReply(qr, { undoable: false });
+                    }
                 }
             }
         };
     }
 
-    removeQuickReply(qr) {
-        this.qrList.splice(this.qrList.indexOf(qr), 1);
+    removeQuickReply(qr, { undoable = true } = {}) {
+        const index = this.qrList.indexOf(qr);
+        if (index === -1) {
+            return;
+        }
+        const snapshot = JSON.parse(JSON.stringify(qr.toJSON()));
+        const label = String(qr.label || '').trim();
+        qr.unrender();
+        qr.unrenderSettings();
+        this.qrList.splice(index, 1);
+        if (this.settingsDom) {
+            Array.from(this.settingsDom.children).forEach((el, idx) => {
+                el.setAttribute('data-order', String(idx));
+            });
+        }
         this.save();
+
+        if (!undoable || this.isDeleted) {
+            return;
+        }
+
+        showUndoToast({
+            message: label ? t`Deleted ${label}` : t`Deleted`,
+            onUndo: async () => {
+                if (this.isDeleted) {
+                    return;
+                }
+                if (this.qrList.some(item => item?.id === snapshot.id)) {
+                    return;
+                }
+                const restoredQr = QuickReply.from(JSON.parse(JSON.stringify(snapshot)));
+                this.hookQuickReply(restoredQr);
+                const restoreIndex = Math.max(0, Math.min(index, this.qrList.length));
+                this.qrList.splice(restoreIndex, 0, restoredQr);
+                if (this.settingsDom) {
+                    const itemDom = restoredQr.renderSettings(restoreIndex);
+                    if (restoreIndex < this.settingsDom.children.length) {
+                        this.settingsDom.children[restoreIndex].insertAdjacentElement('beforebegin', itemDom);
+                    } else {
+                        this.settingsDom.append(itemDom);
+                    }
+                    Array.from(this.settingsDom.children).forEach((el, idx) => {
+                        el.setAttribute('data-order', String(idx));
+                    });
+                }
+                this.rerender();
+                await this.save();
+            },
+        });
     }
 
     toJSON() {
@@ -374,6 +496,9 @@ export class QuickReplySet {
     }
 
     async performSave() {
+        if (this.isDeleted) {
+            return;
+        }
         const response = await fetch('/api/quick-replies/save', {
             method: 'POST',
             headers: getRequestHeaders(),
@@ -388,24 +513,96 @@ export class QuickReplySet {
         }
     }
 
-    async delete() {
-        const response = await fetch('/api/quick-replies/delete', {
+    async rename(newName) {
+        const oldName = String(this.name ?? '');
+        const targetName = typeof newName === 'string' ? newName : '';
+        if (!targetName.trim()) {
+            const err = new Error('Quick Reply Set name must be a non-empty string.');
+            if (typeof toastr !== 'undefined') {
+                toastr.error(err.message);
+                err.notified = true;
+            }
+            throw err;
+        }
+        if (targetName === oldName) {
+            return { ok: true, oldName, newName: oldName };
+        }
+
+        await flushPendingSettingsSave?.();
+        const response = await fetch('/api/quick-replies/rename', {
             method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify(this),
+            headers: createIdempotencyHeaders(getRequestHeaders()),
+            body: JSON.stringify({ oldName, newName: targetName }),
         });
 
-        if (response.ok) {
-            this.unrender();
-            const idx = QuickReplySet.list.indexOf(this);
-            if (idx > -1) {
-                QuickReplySet.list.splice(idx, 1);
-                this.isDeleted = true;
-            } else {
-                warn(`Deleted Quick Reply Set was not found in the list of sets: ${this.name}`);
+        const { payload, rawText } = await parseQrResponseBody(response);
+        if (!response.ok) {
+            const error = buildQrHttpError(response, payload, rawText, `Failed to rename Quick Reply Set: ${oldName}`);
+            warn(error.message);
+            if (typeof toastr !== 'undefined') {
+                toastr.error(error.message);
+                error.notified = true;
             }
-        } else {
-            warn(`Failed to delete Quick Reply Set: ${this.name}`);
+            throw error;
         }
+
+        const resolvedNewName = (typeof payload?.newName === 'string' && payload.newName)
+            ? payload.newName
+            : targetName;
+        reconcileQrSettingsDelta(payload?.settingsDelta);
+        invalidateResourceReadsByPrefix('/api/quick-replies');
+        this.name = resolvedNewName;
+
+        return {
+            ok: true,
+            oldName,
+            newName: resolvedNewName,
+            settingsDelta: payload?.settingsDelta,
+        };
+    }
+
+    async delete({ undoable = false } = {}) {
+        await flushPendingSettingsSave?.();
+        const headers = undoable
+            ? createIdempotencyHeaders(getRequestHeaders())
+            : getRequestHeaders();
+        const response = await fetch('/api/quick-replies/delete', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ name: this.name, undoable: Boolean(undoable) }),
+        });
+
+        const { payload, rawText } = await parseQrResponseBody(response);
+        if (!response.ok) {
+            const error = buildQrHttpError(response, payload, rawText, `Failed to delete Quick Reply Set: ${this.name}`);
+            warn(error.message);
+            if (typeof toastr !== 'undefined') {
+                toastr.error(error.message);
+                error.notified = true;
+            }
+            throw error;
+        }
+
+        reconcileQrSettingsDelta(payload?.settingsDelta);
+        invalidateResourceReadsByPrefix('/api/quick-replies');
+        this.unrender();
+        const idx = QuickReplySet.list.indexOf(this);
+        if (idx > -1) {
+            QuickReplySet.list.splice(idx, 1);
+        } else {
+            warn(`Deleted Quick Reply Set was not found in the list of sets: ${this.name}`);
+        }
+        this.isDeleted = true;
+
+        const rawToken = payload?.trashToken ?? payload?.undoToken;
+        const trashToken = typeof rawToken === 'string' && rawToken.trim() ? rawToken.trim() : null;
+        const expiresAt = typeof payload?.expiresAt === 'number' ? payload.expiresAt : null;
+
+        return {
+            ok: true,
+            trashToken,
+            expiresAt,
+            listIndex: idx,
+        };
     }
 }
