@@ -4,6 +4,7 @@ import { finished } from 'node:stream/promises';
 import { createSyncAgents } from '../../net-guard.js';
 import { syncError } from '../../errors.js';
 import { getConfigValue } from '../../../util.js';
+import { redactText, sanitizeUrl } from '../../../util/redact.js';
 import { normalizeS3Settings, objectKey } from './layout.js';
 
 let awsS3ModulePromise = null;
@@ -16,6 +17,93 @@ function loadAwsS3Module() {
         });
     }
     return awsS3ModulePromise;
+}
+
+function scrubS3Text(value, settings) {
+    let text = redactText(value).replace(/\s+/g, ' ').trim();
+    for (const secret of [settings?.secretAccessKey, settings?.accessKeyId]) {
+        if (typeof secret === 'string' && secret.length > 0) {
+            text = text.replaceAll(secret, '***');
+        }
+    }
+    return text;
+}
+
+function collectTransportDetails(error) {
+    const details = {};
+    const seen = new Set();
+    const queue = [error];
+    while (queue.length > 0) {
+        const current = queue.shift();
+        if (!current || typeof current !== 'object' || seen.has(current)) continue;
+        seen.add(current);
+        if (!details.proxyUrl && typeof current.proxyUrl === 'string' && current.proxyUrl) {
+            details.proxyUrl = sanitizeUrl(current.proxyUrl);
+        }
+        if (!details.causeCode && typeof current.code === 'string' && current.code) {
+            details.causeCode = current.code;
+        }
+        if (!details.syscall && typeof current.syscall === 'string' && current.syscall) {
+            details.syscall = current.syscall;
+        }
+        if (!details.address && typeof current.address === 'string' && current.address) {
+            details.address = current.address;
+        }
+        if (details.port === undefined && (typeof current.port === 'number' || typeof current.port === 'string') && String(current.port)) {
+            details.port = current.port;
+        }
+        if (!details.hostname && typeof current.hostname === 'string' && current.hostname) {
+            details.hostname = current.hostname;
+        }
+        if (!details.message && typeof current.message === 'string' && current.message.trim()) {
+            details.message = current.message;
+        }
+        if (current.cause && typeof current.cause === 'object') {
+            queue.push(current.cause);
+        }
+        if (Array.isArray(current.errors)) {
+            for (const nested of current.errors) {
+                if (nested && typeof nested === 'object') queue.push(nested);
+            }
+        }
+    }
+    return details;
+}
+
+function logS3TransportFailure(operation, rawError, mappedError, settings) {
+    const status = mappedError.$metadata?.httpStatusCode;
+    if (mappedError.code === 'S3_OBJECT_NOT_FOUND' || mappedError.code === 'PRECONDITION_FAILED') {
+        return;
+    }
+    if (operation === 'HeadObject' && status === 404) {
+        return;
+    }
+    const details = collectTransportDetails(rawError);
+    const parts = [
+        `[S3] ${operation} failed:`,
+        `code=${mappedError.code}`,
+        `endpoint=${sanitizeUrl(settings.endpoint)}`,
+        `region=${settings.region}`,
+        `pathStyle=${settings.forcePathStyle}`,
+    ];
+    if (status !== undefined) parts.push(`httpStatus=${status}`);
+    const awsError = typeof rawError?.Code === 'string' && rawError.Code
+        ? rawError.Code
+        : (typeof rawError?.name === 'string' && rawError.name !== 'Error' ? rawError.name : '');
+    if (awsError) parts.push(`awsError=${scrubS3Text(awsError, settings)}`);
+    if (details.proxyUrl) parts.push(`proxy=${scrubS3Text(details.proxyUrl, settings)}`);
+    if (details.causeCode && details.causeCode !== mappedError.code) parts.push(`causeCode=${details.causeCode}`);
+    if (details.syscall) parts.push(`syscall=${details.syscall}`);
+    if (details.address) parts.push(`address=${details.address}`);
+    if (details.port !== undefined) parts.push(`port=${details.port}`);
+    if (details.hostname) parts.push(`hostname=${scrubS3Text(details.hostname, settings)}`);
+    if (details.message) {
+        const safeMessage = scrubS3Text(details.message, settings);
+        if (safeMessage && safeMessage !== mappedError.code) {
+            parts.push(`detail=${JSON.stringify(safeMessage)}`);
+        }
+    }
+    console.warn(parts.join(' '));
 }
 
 function safeError(error) {
@@ -89,6 +177,7 @@ export function createS3Client({ owner, settings: input, network }) {
             if (sourceError) throw sourceError;
             if (source?.errored || source?.destroyed) throw syncError('S3_SOURCE_ERROR', 'S3 upload source failed');
             const command = buildCommand(mod);
+            const operation = command?.constructor?.name?.replace(/Command$/, '') || 'Request';
             try {
                 const result = await client.send(command, { abortSignal: controller.signal });
                 if (sourceError) throw sourceError;
@@ -96,7 +185,9 @@ export function createS3Client({ owner, settings: input, network }) {
             } catch (error) {
                 if (sourceError) throw sourceError;
                 if (['S3_TRANSPORT_CLOSED', 'S3_SOURCE_ERROR'].includes(error.code)) throw error;
-                throw safeError(error);
+                const mapped = safeError(error);
+                logS3TransportFailure(operation, error, mapped, settings);
+                throw mapped;
             }
         } finally {
             if (source) {
@@ -227,6 +318,10 @@ export async function probeConditionalWrites(transport, { stripIfMatchQuotes = f
             throw error;
         }
     } finally {
-        try { await transport.delete(key); } catch { console.warn('S3 probe cleanup failed'); }
+        try {
+            await transport.delete(key);
+        } catch (cleanupError) {
+            console.warn(`S3 probe cleanup failed: code=${cleanupError?.code || 'UNKNOWN'}`);
+        }
     }
 }
