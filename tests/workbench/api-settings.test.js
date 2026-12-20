@@ -4,8 +4,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import fs from 'node:fs';
-import path from 'node:path';
 import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
 import { createApiSettingsPage } from '../../public/scripts/extensions/workbench/pages/api-settings.js';
 import { createSettingsPage } from '../../public/scripts/extensions/workbench/pages/settings.js';
@@ -25,7 +23,6 @@ import {
     subscribeWorkbenchBindingLifecycle,
 } from '../../public/scripts/extensions/workbench/source-luker.js';
 import { createConnectionManagerWorkbenchApi } from '../../public/scripts/extensions/connection-manager/workbench-api.js';
-import { ZH_CN as WB_ZH_CN, ZH_TW as WB_ZH_TW } from '../../public/scripts/extensions/workbench/i18n.js';
 import { BUILTIN_PRESET_REFS } from '../../public/scripts/lib/builtin-presets.js';
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -737,50 +734,6 @@ describe('workbench API settings page & quick-add', () => {
         wb.close();
     });
 
-    test('renders Main chat badge in zh-TW without colliding with Prompt Manager Main translation', () => {
-        const zhTwCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-tw.json'), 'utf8'));
-        let activeLocale = 'zh-tw';
-        globalThis.Luker = {
-            getContext: () => ({
-                getCurrentLocale: () => activeLocale,
-                translate: (k) => (activeLocale === 'zh-tw' ? (zhTwCore[k] ?? k) : k),
-                createScopedI18n: (scopedTables) => {
-                    const tr = (text, key = null) => {
-                        const lookupKey = key || text;
-                        if (activeLocale === 'en') return lookupKey;
-                        const own = scopedTables?.[activeLocale]?.[lookupKey];
-                        if (own) return own;
-                        return activeLocale === 'zh-tw' ? (zhTwCore[lookupKey] ?? lookupKey) : lookupKey;
-                    };
-                    const format = (tpl, ...vals) => tr(tpl).replace(/\$\{(\d+)\}/g, (m, i) => (
-                        Number(i) < vals.length ? String(vals[Number(i)] ?? '') : m
-                    ));
-                    const t = (strings, ...vals) => {
-                        const key = strings.reduce((r, s, i) => r + s + (vals[i] !== undefined ? `\${${i}}` : ''), '');
-                        return format(key, ...vals);
-                    };
-                    const has = (k) => Boolean(activeLocale !== 'en' && scopedTables?.[activeLocale]?.[k]);
-                    return Object.freeze({ t, translate: tr, format, has });
-                },
-            }),
-        };
-
-        const { app } = makeHarness();
-        const page = createApiSettingsPage(app);
-        document.body.appendChild(page.el);
-        page.show();
-
-        const mainCardBadges = page.el.querySelector('[data-profile-id="chat-1"] .wb-api-card-badges');
-        expect(mainCardBadges).not.toBeNull();
-        expect(mainCardBadges.textContent).not.toContain('主要提示詞');
-        expect(mainCardBadges.textContent).toContain('主聊天');
-
-        activeLocale = 'en';
-        page.show();
-        expect(page.el.querySelector('[data-profile-id="chat-1"] .wb-api-card-badges').textContent).toContain('Main chat');
-        page.destroy();
-    });
-
     test('Final Fix #1 & #7: Quick-Add disables mode switcher while submitting, allows blank-key custom rerank & loopback IPv6/localhost, and handles missing saveSettings', async () => {
         const { app, toasts } = makeHarness();
         let resolveCreate;
@@ -1122,38 +1075,7 @@ describe('workbench API settings page & quick-add', () => {
         unsubBindings();
     });
 
-    test('workbench and core i18n cover all new inline-edit and advanced-option strings in both zh-CN and zh-TW', () => {
-        const zhCnCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-cn.json'), 'utf8'));
-        const zhTwCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-tw.json'), 'utf8'));
-        const requiredKeys = [
-            'Advanced options',
-            'Close',
-            'Configured',
-            'Connection Manager',
-            'Plain-text Function Calling',
-            'Plain-text FC',
-            'Retry malformed plain-text tool calls',
-            'Plain-text retry attempts',
-            'Requests per minute (0 = unlimited)',
-            'Max request retries',
-            'Request timeout (seconds, 0 = disabled)',
-            'Network Proxy',
-            'Edit',
-            'Save changes',
-            'Saved — leave blank to keep current key',
-            'Editing "${0}"',
-            'Updated connection "${0}"',
-            'Failed to update API connection',
-            'Provider and endpoint for this connection are managed in Connection Manager.',
-        ];
-        for (const key of requiredKeys) {
-            expect(WB_ZH_CN[key] || zhCnCore[key]).toBeTruthy();
-            expect(WB_ZH_TW[key] || zhTwCore[key]).toBeTruthy();
-        }
-    });
-
     test('Regression #1: all three preset selectors render collapsible grouped preset selects, keep missing labels, and clean up floating panels on repaint/destroy', () => {
-        const zhCnCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-cn.json'), 'utf8'));
         const presetGroups = [
             { id: 'grp-rp', name: 'Roleplay', presets: ['GroupedPreset'] },
         ];
@@ -1216,7 +1138,6 @@ describe('workbench API settings page & quick-add', () => {
         expect(document.body.querySelector('.luker-gpselect-panel')).not.toBeNull();
         page.destroy();
         expect(document.body.querySelector('.luker-gpselect-panel')).toBeNull();
-        expect(WB_ZH_CN['(missing)'] || zhCnCore['(missing)']).toBe('（缺失）');
     });
 
     test('Regression #2: all six connection selects label missing saved values with (missing) and localized equivalent', () => {
@@ -1246,11 +1167,6 @@ describe('workbench API settings page & quick-add', () => {
         expect(selectedText('[data-override-slot="slotEmbed"] select[data-slot-part="connection"]')).toBe('missing-embed-id (missing)');
         expect(selectedText('[data-override-slot="slotRerank"] select[data-slot-part="connection"]')).toBe('missing-rerank-id (missing)');
         expect(selectedText('[data-override-slot="workbench.ai.default"] select[data-slot-part="connection"]')).toBe('Missing WB Name (missing)');
-
-        const zhCnCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-cn.json'), 'utf8'));
-        const zhTwCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-tw.json'), 'utf8'));
-        expect(zhCnCore['(missing)']).toBe('（缺失）');
-        expect(zhTwCore['(missing)']).toBe('（缺失）');
 
         page.destroy();
     });

@@ -15,7 +15,7 @@ import {
 } from '../public/scripts/lib/binding-lifecycle.js';
 import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../public/scripts/lib/builtin-presets.js';
 import { bindImpersonateLifecycleSync } from '../public/scripts/impersonate.js';
-import { activate as activateWorkbench, resetWorkbenchForTest } from '../public/scripts/extensions/workbench/index.js';
+import { activate as activateWorkbench, deactivate as deactivateWorkbench } from '../public/scripts/extensions/workbench/index.js';
 import { TEMPLATES } from '../public/scripts/extensions/memory-graph/lens/schema/templates.js';
 
 let syncLibraryFieldReference;
@@ -63,7 +63,7 @@ function createEventBus() {
 }
 
 afterEach(() => {
-    resetWorkbenchForTest();
+    deactivateWorkbench();
     delete globalThis.Luker;
     document.body.innerHTML = '';
 });

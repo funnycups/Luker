@@ -5,7 +5,10 @@
  * Platform-owned preset iteration tool catalog, normalizer, and read/skill dispatchers.
  */
 
-import { resolveLodash } from '../../../lens-shared/targets/lodash-fallback.js';
+import { lodash as realLodash } from '../../../lib/lodash.js';
+import { readFieldsByPaths } from '../../../iteration-library/read-fields-helper.js';
+import { applyStringPatch } from '../../../iteration-library/system-prompt-patch.js';
+import { diagnoseAnchorMiss } from '../../../iteration-library/anchor-diagnostic.js';
 import {
     SKILL_ITER_STUDIO_TOOL_DEFS,
     runSkillIterStudioTool,
@@ -159,8 +162,62 @@ function assertStrOpUniqueness({ path, value, needle, expected_count, opLabel })
     }
     const actual = countOccurrences(value, needle);
     if (actual !== expected) {
-        throw new Error(`${opLabel} expected ${expected} match(es) of "${String(needle).slice(0, 40)}" in ${path}, found ${actual}.`);
+        throw new Error(`${opLabel} expected ${expected} match(es) of "${String(needle)}" in ${path}, found ${actual}.`);
     }
+}
+
+function throwPresetPatchError(toolName, code, detail, envelopeExtras = {}) {
+    const err = new Error(`${toolName}: ${code} — ${detail}`);
+    err.envelope = {
+        ok: false,
+        error: code,
+        detail,
+        ...envelopeExtras,
+    };
+    throw err;
+}
+
+function validateAndBuildStrReplaceEdit({ toolName, path, currentValue, args, nextStepPath }) {
+    if (typeof currentValue !== 'string') {
+        throwPresetPatchError(
+            toolName,
+            'invalid_args',
+            `expected a string at ${path}, got ${typeof currentValue}.`,
+            { path },
+        );
+    }
+    const patch = applyStringPatch(currentValue, {
+        oldString: args?.oldString,
+        newString: args?.newString,
+        replaceAll: Boolean(args?.replaceAll),
+    });
+    if (!patch.ok) {
+        if (patch.error === 'not_found') {
+            const diagnosis = diagnoseAnchorMiss(currentValue, args?.oldString);
+            throwPresetPatchError(
+                toolName,
+                'not_found',
+                patch.detail,
+                {
+                    path,
+                    currentLength: currentValue.length,
+                    match_diagnosis: diagnosis,
+                    next_step: `Call preset_read_live_fields(['${nextStepPath || path}']) to see the current text, then re-issue the patch.`,
+                },
+            );
+        }
+        throwPresetPatchError(toolName, patch.error, patch.detail, { path });
+    }
+    const find = args.oldString;
+    const replace = args.newString;
+    const expectedCount = args.replaceAll ? Math.max(1, countOccurrences(currentValue, find)) : 1;
+    return [{
+        op: 'str_replace',
+        path,
+        find,
+        replace,
+        expected_count: expectedCount,
+    }];
 }
 
 function normalizePromptIdentifier(value, fallback = '') {
@@ -313,7 +370,7 @@ function removePromptOrderItemFromBody(body, characterId, identifier) {
         .filter((group) => Array.isArray(group.order) && group.order.length > 0);
 }
 
-function buildPromptAwareEdits(live, sandbox, lodash = resolveLodash()) {
+function buildPromptAwareEdits(live, sandbox, lodash = realLodash) {
     const edits = [];
     if (!lodash.isEqual(live?.prompts, sandbox?.prompts)) {
         edits.push({
@@ -709,17 +766,22 @@ export async function runCpaReadTool(call, ctx = {}) {
     const args = (call?.args && typeof call.args === 'object') ? call.args : {};
 
     if (name === 'preset_read_live_fields') {
+        if (!Array.isArray(args?.paths)) {
+            return { ok: false, error: 'invalid_args: paths must be an array of lodash-style path strings.' };
+        }
         const paths = normalizeReadPaths(args);
         if (paths.length === 0) {
             return { ok: false, error: 'preset_read_live_fields requires at least one path.' };
         }
         const live = isPlainObject(ctx?.live) ? ctx.live : {};
+        const { missing_paths, ...values } = readFieldsByPaths(live, paths);
         return {
             ok: true,
             result: {
                 presetName: String(ctx?.presetName || '').trim(),
                 source: 'live',
-                values: buildPresetFieldReadResult(live, paths, resolveLodash(ctx?.context)),
+                values,
+                missing_paths,
             },
         };
     }
@@ -729,16 +791,21 @@ export async function runCpaReadTool(call, ctx = {}) {
         if (!reference) {
             return { ok: false, error: 'No reference preset is selected.' };
         }
+        if (!Array.isArray(args?.paths)) {
+            return { ok: false, error: 'invalid_args: paths must be an array of lodash-style path strings.' };
+        }
         const paths = normalizeReadPaths(args);
         if (paths.length === 0) {
             return { ok: false, error: 'preset_read_reference_fields requires at least one path.' };
         }
+        const { missing_paths, ...values } = readFieldsByPaths(reference, paths);
         return {
             ok: true,
             result: {
                 presetName: String(ctx?.referenceName || '').trim(),
                 source: 'reference',
-                values: buildPresetFieldReadResult(reference, paths, resolveLodash(ctx?.context)),
+                values,
+                missing_paths,
             },
         };
     }
@@ -750,7 +817,7 @@ export async function runCpaReadTool(call, ctx = {}) {
         }
         const live = isPlainObject(ctx?.live) ? ctx.live : {};
         const narrowPaths = normalizeReadPaths(args);
-        const differing_paths = computeDifferingPaths(live, reference, narrowPaths, resolveLodash(ctx?.context));
+        const differing_paths = computeDifferingPaths(live, reference, narrowPaths);
         return {
             ok: true,
             result: {
@@ -951,25 +1018,12 @@ function normalizeReadPaths(args) {
     return [...seen];
 }
 
-function buildPresetFieldReadResult(body, paths, lodash = resolveLodash()) {
-    return paths.map((path) => ({
-        path,
-        exists: lodash.has(body, path),
-        value: cloneJsonish(lodash.get(body, path)),
-    }));
-}
-
 function cloneValue(value) {
     if (value == null || typeof value !== 'object') return value;
     return JSON.parse(JSON.stringify(value));
 }
 
-function cloneJsonish(value) {
-    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return null;
-    return JSON.parse(JSON.stringify(value));
-}
-
-function computeDifferingPaths(live, reference, narrowPaths, lodash = resolveLodash()) {
+function computeDifferingPaths(live, reference, narrowPaths, lodash = realLodash) {
     const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
     const out = [];
     function walk(prefix, a, b) {
@@ -1066,7 +1120,7 @@ export async function normalizeToolCallToEdit(call, ctx) {
     const args = parseArgs(call);
     if (args === null) return null;
     const live = isPlainObject(ctx?.live) ? ctx.live : {};
-    const lodash = resolveLodash(ctx?.context);
+    const lodash = realLodash;
 
     if (name === 'preset_set_field') {
         const value = (() => {
@@ -1084,23 +1138,16 @@ export async function normalizeToolCallToEdit(call, ctx) {
         }];
     }
     if (name === 'preset_str_replace') {
-        const find = String(args.oldString ?? '');
-        const replace = String(args.newString ?? '');
-        let expectedCount = 1;
-        if (args.replaceAll) {
-            const currentValue = lodash.get(live, args.path);
-            const occurrences = typeof currentValue === 'string' && find
-                ? countOccurrences(currentValue, find)
-                : 0;
-            expectedCount = Math.max(1, occurrences);
+        const path = typeof args.path === 'string' ? args.path.trim() : '';
+        if (!path) {
+            throwPresetPatchError('preset_str_replace', 'invalid_args', 'path must be a non-empty string.');
         }
-        return [{
-            op: 'str_replace',
-            path: args.path,
-            find,
-            replace,
-            expected_count: expectedCount,
-        }];
+        return validateAndBuildStrReplaceEdit({
+            toolName: 'preset_str_replace',
+            path,
+            currentValue: lodash.get(live, path),
+            args,
+        });
     }
     if (name === 'preset_str_insert') {
         assertStrOpUniqueness({
@@ -1145,22 +1192,12 @@ export async function normalizeToolCallToEdit(call, ctx) {
         const path = `prompts[${idx}].content`;
         const value = lodash.get(live, path);
         if (name === 'preset_str_replace_in_prompt') {
-            const find = String(args.oldString ?? '');
-            const replace = String(args.newString ?? '');
-            let expectedCount = 1;
-            if (args.replaceAll) {
-                const occurrences = typeof value === 'string' && find
-                    ? countOccurrences(value, find)
-                    : 0;
-                expectedCount = Math.max(1, occurrences);
-            }
-            return [{
-                op: 'str_replace',
+            return validateAndBuildStrReplaceEdit({
+                toolName: 'preset_str_replace_in_prompt',
                 path,
-                find,
-                replace,
-                expected_count: expectedCount,
-            }];
+                currentValue: value,
+                args,
+            });
         }
         if (name === 'preset_str_insert_in_prompt') {
             assertStrOpUniqueness({

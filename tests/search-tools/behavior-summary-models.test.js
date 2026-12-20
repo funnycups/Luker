@@ -5,10 +5,8 @@
 
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import {
-    mountBehaviorSummary,
     renderTemplateParts,
 } from '../../public/scripts/lens-shared/behavior-summary.js';
-import { renderPluginOpenAIPresetOptions } from '../../public/scripts/lens-shared/preset-selectors.js';
 import {
     buildSearchToolsLorebookSummary,
     buildSearchToolsMainSummary,

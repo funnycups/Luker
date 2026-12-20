@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { jest, beforeAll, afterAll, beforeEach } from '@jest/globals';
+import { jest, beforeAll, afterAll } from '@jest/globals';
 import {
     installBrowserModuleContext,
     installDomReadyJQuery,
     loadStateErrorsApi,
 } from '../util/browser-module-context.js';
-import { loadManagedEntries, resetFloorStateInstanceForTesting } from '../../public/scripts/extensions/search-tools/persistence.js';
+import { loadManagedEntries } from '../../public/scripts/extensions/search-tools/persistence.js';
 
 const __defaultStateErrors = await loadStateErrorsApi();
 
@@ -68,10 +68,6 @@ beforeAll(async () => {
 afterAll(() => {
     browserEnv.restore();
     jqueryEnv.restore();
-});
-
-beforeEach(() => {
-    resetFloorStateInstanceForTesting();
 });
 
 function scriptedContext(responses) {

@@ -423,9 +423,51 @@ export function createIteratePage(app) {
         return computePendingCount(s);
     }
 
+    function orchFingerprint(s = scope) {
+        const ctx = hasNativeContext() ? getCtx() : null;
+        const orchSettings = ctx?.extensionSettings?.orchestrator;
+        const snapOrch = app.snapshot()?.orch;
+        const rawMode = String(orchSettings?.executionMode ?? snapOrch?.mode ?? '').trim();
+        const mode = (rawMode === 'spec' || rawMode === 'loop' || rawMode === 'agenda' || rawMode === 'director')
+            ? rawMode
+            : (rawMode || '');
+        if (s === 'character') {
+            const ch = !ctx?.groupId ? ctx?.characters?.[ctx?.characterId] : null;
+            const charActiveId = String(ch?.data?.extensions?.orchestrator?.activePresetIds?.[mode] || '').trim();
+            const effectiveCharPreset = charActiveId === 'default' ? '' : charActiveId;
+            return JSON.stringify({ mode, preset: effectiveCharPreset });
+        }
+        const globalPresetId = String(
+            orchSettings?.activePresetIds?.[mode]
+            ?? snapOrch?.presetId
+            ?? snapOrch?.presetName
+            ?? '',
+        ).trim();
+        return JSON.stringify({ mode, preset: globalPresetId });
+    }
+
+    function globalWorldFingerprint() {
+        const ctx = hasNativeContext() ? getCtx() : null;
+        const rawGlobal = ctx?.chatWorldInfo?.globalSelection;
+        const list = rawGlobal && typeof rawGlobal[Symbol.iterator] === 'function'
+            ? [...rawGlobal]
+            : (Array.isArray(app.snapshot()?.world?.global) ? app.snapshot().world.global : []);
+        const normalized = [...new Set(list.map(b => String(b || '').trim()).filter(Boolean))].sort();
+        return JSON.stringify(normalized);
+    }
+
+    function subTargetFingerprint(w = ws, s = scope) {
+        if (w === 'orch') return orchFingerprint(s);
+        if (w === 'world' && s === 'global') return globalWorldFingerprint();
+        return '';
+    }
+
     function currentScopeKey(w = ws, s = scope) {
         const optsObj = scopeOptsFor(s);
-        return `${w}:${s}:${JSON.stringify(optsObj || {})}`;
+        const sub = subTargetFingerprint(w, s);
+        return sub
+            ? `${w}:${s}:${JSON.stringify(optsObj || {})}:${sub}`
+            : `${w}:${s}:${JSON.stringify(optsObj || {})}`;
     }
 
     async function refreshSessions() {
@@ -1375,10 +1417,12 @@ export function createIteratePage(app) {
 
     // ----- working copies -------------------------------------------------
     const keyOf = (w = ws, s = scope) => {
-        if (s === 'character') return `${w}:${s}:${charAvatar()}`;
-        if (s === 'preset') return `${w}:${s}:${presetName()}`;
-        if (s === 'chat') return `${w}:${s}:${JSON.stringify(chatIdentity())}`;
-        return `${w}:${s}`;
+        const sub = subTargetFingerprint(w, s);
+        const suffix = sub ? `:${sub}` : '';
+        if (s === 'character') return `${w}:${s}:${charAvatar()}${suffix}`;
+        if (s === 'preset') return `${w}:${s}:${presetName()}${suffix}`;
+        if (s === 'chat') return `${w}:${s}:${JSON.stringify(chatIdentity())}${suffix}`;
+        return `${w}:${s}${suffix}`;
     };
 
     const targetIdFor = (target, targetObj = selectDefaultTarget()) => (
@@ -1422,7 +1466,8 @@ export function createIteratePage(app) {
     // ----- send -----------------------------------------------------------
     function grow() {
         input.style.height = 'auto';
-        input.style.height = `${Math.min(120, input.scrollHeight)}px`; // matches .wb-input max-height: 120px viewport layout constraint in css/chat.css
+        // downstream-limit(ui-layout): matches .wb-input max-height: 120px in css/chat.css so composer never pushes chat history off-screen
+        input.style.height = `${Math.min(120, input.scrollHeight)}px`;
     }
     input.addEventListener('input', grow);
     input.addEventListener('keydown', (event) => {
@@ -2258,13 +2303,15 @@ export function createIteratePage(app) {
     }
 
     function evictStaleWork() {
-        const avatar = charAvatar();
-        const pName = presetName();
-        const chatKey = JSON.stringify(chatIdentity());
         for (const k of [...work.keys()]) {
-            if (k.includes(':character:') && !k.endsWith(`:${avatar}`)) work.delete(k);
-            else if (k.includes(':preset:') && !k.endsWith(`:${pName}`)) work.delete(k);
-            else if (k.includes(':chat:') && !k.endsWith(`:${chatKey}`)) work.delete(k);
+            const firstColon = k.indexOf(':');
+            if (firstColon < 0) continue;
+            const secondColon = k.indexOf(':', firstColon + 1);
+            const wPart = k.slice(0, firstColon);
+            const sPart = secondColon < 0 ? k.slice(firstColon + 1) : k.slice(firstColon + 1, secondColon);
+            if (k !== keyOf(wPart, sPart)) {
+                work.delete(k);
+            }
         }
     }
 
@@ -2397,13 +2444,14 @@ export function createIteratePage(app) {
                     }
                 }
                 const prevScopeKey = activeScopeKey;
-                activeScopeKey = currentScopeKey();
+                evictStaleWork();
                 do {
                     pendingSnapshotDuringShow = false;
                     await refreshScopes();
                     if (version !== selectionVersion) return launchCompletion?.promise;
                 } while (pendingSnapshotDuringShow);
                 fixScope();
+                evictStaleWork();
                 const nextScopeKey = currentScopeKey();
                 if (!o.sessionId && prevScopeKey && nextScopeKey !== prevScopeKey) {
                     if (reviews.current && reviews.current !== newReview) {
@@ -2412,6 +2460,7 @@ export function createIteratePage(app) {
                     session = null;
                     recentSessions = [];
                     loadError = '';
+                    work.delete(keyOf());
                 }
                 activeScopeKey = nextScopeKey;
                 snapshotVersion++;

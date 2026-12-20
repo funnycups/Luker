@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 import { askSystemPrompt, askUserMessage, askTools, runAsk, readsSummary, readLabel, buildAskHistory } from '../../public/scripts/extensions/workbench/model/ask.js';
 import { attribute, groupByGeneration, describeRequest } from '../../public/scripts/lib/request-attribution.js';
 import { SourceError, aiRequest, askOverview, askReaders, listAiChoices, loadSnapshot } from '../../public/scripts/extensions/workbench/source-luker.js';
@@ -525,6 +526,7 @@ describe('workbench Ask model & source readers', () => {
             getContext: () => ({
                 iterationLibrary: { runner: { requestToolTurn: runnerMock } },
                 extensionSettings: {},
+                resolveTaskAi: createTestResolveTaskAi(),
             }),
         };
 
@@ -1136,6 +1138,7 @@ describe('workbench Ask model & source readers', () => {
             globalThis.Luker = {
                 getContext: () => ({
                     chat: [],
+                    resolveTaskAi: createTestResolveTaskAi(),
                     chatCompletionSettings: { chat_completion_source: 'openai' },
                     connectionProfiles: {
                         list: () => [

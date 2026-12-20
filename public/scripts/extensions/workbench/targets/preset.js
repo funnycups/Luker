@@ -6,7 +6,7 @@
 // proposals via ProposalBus, prompt simulation, and honoring custom CPA
 // prompts from the Completion Preset Assistant's declared settings when present.
 
-import { resolveLodash } from '../../../lens-shared/targets/lodash-fallback.js';
+import { lodash } from '../../../lib/lodash.js';
 import {
     getBuiltinPresetMeta,
     isAnyBuiltinPresetRefSyntax,
@@ -59,8 +59,7 @@ import {
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 const defaultGetContext = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
 
-function getLocalApplyEdits(ctx) {
-    const lodash = resolveLodash(ctx);
+function getLocalApplyEdits(_ctx) {
     const engine = createEngine({
         get: lodash.get,
         set: lodash.set,

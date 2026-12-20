@@ -11,13 +11,33 @@
  * plus a context shim that exposes createFloorState.
  */
 
-import { describe, test, expect, beforeEach } from '@jest/globals';
+import { afterEach, describe, test, expect } from '@jest/globals';
 
-import { createFloorStateWithDeps } from '../../public/scripts/floor-state.js';
+import {
+    createFloorStateWithDeps as rawCreateFloorStateWithDeps,
+    settleChatChanged,
+    settleMessageDeleted,
+    settleMessageSwipeDeleted,
+    settleMessageSwiped,
+} from '../../public/scripts/floor-state.js';
+
+const liveFloorStates = new Set();
+
+function createFloorStateWithDeps(opts, deps) {
+    const inst = rawCreateFloorStateWithDeps(opts, deps);
+    liveFloorStates.add(inst);
+    return inst;
+}
+
+afterEach(async () => {
+    for (const inst of liveFloorStates) {
+        await inst.destroy();
+    }
+    liveFloorStates.clear();
+});
 import {
     commitManagedEntries,
     loadManagedEntries,
-    resetFloorStateInstanceForTesting,
     constants as bindingConstants,
 } from '../../public/scripts/extensions/search-tools/persistence.js';
 
@@ -69,7 +89,6 @@ const EVENT_TYPES = {
 
 function makeEventSource() {
     const listeners = new Map();
-    const boundInstances = new Set();
     return {
         on(name, fn) {
             if (!listeners.has(name)) listeners.set(name, new Set());
@@ -77,28 +96,24 @@ function makeEventSource() {
         },
         removeListener(name, fn) { listeners.get(name)?.delete(fn); },
         async emit(name, ...args) {
-            for (const inst of boundInstances) {
-                switch (name) {
-                    case EVENT_TYPES.MESSAGE_DELETED:
-                        await inst.__handleMessageDeleted(args[0]);
-                        break;
-                    case EVENT_TYPES.MESSAGE_SWIPED:
-                        await inst.__handleMessageSwiped();
-                        break;
-                    case EVENT_TYPES.MESSAGE_SWIPE_DELETED:
-                        await inst.__handleSwipeDeleted(args[0]);
-                        break;
-                    case EVENT_TYPES.CHAT_CHANGED:
-                        await inst.__handleChatChanged();
-                        break;
-                }
+            switch (name) {
+                case EVENT_TYPES.MESSAGE_DELETED:
+                    await settleMessageDeleted(args[0]);
+                    break;
+                case EVENT_TYPES.MESSAGE_SWIPED:
+                    await settleMessageSwiped();
+                    break;
+                case EVENT_TYPES.MESSAGE_SWIPE_DELETED:
+                    await settleMessageSwipeDeleted(args[0]);
+                    break;
+                case EVENT_TYPES.CHAT_CHANGED:
+                    await settleChatChanged();
+                    break;
             }
             const set = listeners.get(name);
             if (!set) return;
             for (const fn of Array.from(set)) await fn(...args);
         },
-        _bindInstance(inst) { boundInstances.add(inst); },
-        _unbindInstance(inst) { boundInstances.delete(inst); },
     };
 }
 
@@ -129,9 +144,7 @@ function makeContext(chatRef) {
         },
         buildObjectPatchOperationsAsync,
         async createFloorState({ namespace }) {
-            const instance = createFloorStateWithDeps({ namespace }, fsDeps);
-            eventSource._bindInstance(instance);
-            return instance;
+            return createFloorStateWithDeps({ namespace }, fsDeps);
         },
     };
     Object.defineProperty(context, 'chat', { get() { return chatRef.value; } });
@@ -159,10 +172,6 @@ async function readLog(store) {
     const result = await store.getChatState(`${bindingConstants.STATE_NAMESPACE}__floor_log`, {});
     return result.state;
 }
-
-beforeEach(() => {
-    resetFloorStateInstanceForTesting();
-});
 
 describe('managed-entry store', () => {
     test('a second commit serializes only the entries that changed', async () => {

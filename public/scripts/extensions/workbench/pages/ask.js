@@ -218,7 +218,8 @@ export function createAskPage(app) {
 
     function grow() {
         input.style.height = 'auto';
-        input.style.height = `${Math.min(120, input.scrollHeight)}px`; // matches .wb-input max-height: 120px viewport layout constraint in css/chat.css
+        // downstream-limit(ui-layout): matches .wb-input max-height: 120px in css/chat.css so composer never pushes chat history off-screen
+        input.style.height = `${Math.min(120, input.scrollHeight)}px`;
     }
     input.addEventListener('input', grow);
     input.addEventListener('keydown', (event) => {
@@ -1168,7 +1169,14 @@ export function createAskPage(app) {
         el,
         flush: true,
         async show(o = {}) {
-            activeScopeKey = scopeKey(currentScope());
+            const prevKey = activeScopeKey;
+            const nextKey = scopeKey(currentScope());
+            activeScopeKey = nextKey;
+            if ((prevKey && prevKey !== nextKey) || (session && scopeKey(scopeOf(session)) !== nextKey)) {
+                selectionVersion++;
+                session = null;
+                recentSessions = [];
+            }
             syncInputPlaceholder();
             paintChips();
             paintSide();

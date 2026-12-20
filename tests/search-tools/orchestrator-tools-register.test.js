@@ -9,7 +9,17 @@ import {
     unregisterSearchToolsOrchestrationTools,
     SEARCH_TOOL_NAMES,
 } from '../../public/scripts/extensions/search-tools/orchestrator-tools.js';
-import { __getExtensionRegistryForTest } from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
+import {
+    listExtensionTools,
+    unregisterOrchestrationTool,
+} from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
+import { executeLoopTool } from '../../public/scripts/extensions/orchestrator/loop-tools.js';
+
+function clearExtensionTools() {
+    for (const tool of listExtensionTools()) {
+        unregisterOrchestrationTool(tool.name);
+    }
+}
 
 describe('search-tools orchestrator tools', () => {
     let browserEnv;
@@ -25,7 +35,7 @@ describe('search-tools orchestrator tools', () => {
     });
 
     beforeEach(async () => {
-        __getExtensionRegistryForTest().clear();
+        clearExtensionTools();
         // The register implementation is async (it dynamically imports
         // the orchestrator API). Tests await register/unregister.
         await unregisterSearchToolsOrchestrationTools();
@@ -37,51 +47,43 @@ describe('search-tools orchestrator tools', () => {
 
     test('register populates the orchestrator extension registry with both as read tools', async () => {
         await registerSearchToolsOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
-        expect(reg.get('search_search')?.mode).toBe('read');
-        expect(reg.get('search_visit')?.mode).toBe('read');
+        const tools = listExtensionTools();
+        expect(tools.find(t => t.name === 'search_search')?.mode).toBe('read');
+        expect(tools.find(t => t.name === 'search_visit')?.mode).toBe('read');
     });
 
     test('neither registered entry carries a simulate hook (both are read tools)', async () => {
         await registerSearchToolsOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
-        // Registry normalizes a missing simulate hook to `null` (see
-        // register-custom-tool.js), so the read-tool contract is
-        // "no callable simulate", not "key absent".
-        expect(reg.get('search_search')?.simulate).toBeNull();
-        expect(reg.get('search_visit')?.simulate).toBeNull();
+        const tools = listExtensionTools();
+        expect(tools.find(t => t.name === 'search_search')?.hasSimulate).toBe(false);
+        expect(tools.find(t => t.name === 'search_visit')?.hasSimulate).toBe(false);
     });
 
     test('unregister removes both', async () => {
         await registerSearchToolsOrchestrationTools();
         await unregisterSearchToolsOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
-        expect(reg.has('search_search')).toBe(false);
-        expect(reg.has('search_visit')).toBe(false);
+        const names = listExtensionTools().map(t => t.name);
+        expect(names).not.toContain('search_search');
+        expect(names).not.toContain('search_visit');
     });
 
     test('exec forwards through context.__searchAdapter (test injection path)', async () => {
         await registerSearchToolsOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
         const adapter = {
             getSettings: () => ({ enabled: true }),
             search: async (args) => ({ ok: true, query: args?.query }),
             visit: async (args) => ({ ok: true, url: args?.url }),
         };
-        const searchEntry = reg.get('search_search');
-        const visitEntry = reg.get('search_visit');
         const ctx = { __searchAdapter: adapter };
-        const searchOut = await searchEntry.exec({ query: 'capybara' }, ctx);
-        const visitOut = await visitEntry.exec({ url: 'https://example.com' }, ctx);
+        const searchOut = await executeLoopTool('search_search', { query: 'capybara' }, ctx);
+        const visitOut = await executeLoopTool('search_visit', { url: 'https://example.com' }, ctx);
         expect(searchOut).toEqual({ ok: true, query: 'capybara' });
         expect(visitOut).toEqual({ ok: true, url: 'https://example.com' });
     });
 
     test('exec surfaces structured errors when the adapter is missing', async () => {
         await registerSearchToolsOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
-        const searchEntry = reg.get('search_search');
-        await expect(searchEntry.exec({ query: 'x' }, {})).rejects.toMatchObject({
+        await expect(executeLoopTool('search_search', { query: 'x' }, {})).rejects.toMatchObject({
             name: 'ToolError',
             code: 'SEARCH_UNAVAILABLE',
         });
@@ -89,18 +91,15 @@ describe('search-tools orchestrator tools', () => {
 
     test('search_search rejects empty / whitespace-only query with SEARCH_QUERY_EMPTY', async () => {
         await registerSearchToolsOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
         const adapter = {
             getSettings: () => ({ enabled: true }),
             search: async () => ({ results: [] }),
         };
         const ctx = { __searchAdapter: adapter };
-        const searchEntry = reg.get('search_search');
-        // Empty string and whitespace-only both fail the trim() guard.
         for (const query of ['', '   \t  ']) {
             let caught = null;
             try {
-                await searchEntry.exec({ query }, ctx);
+                await executeLoopTool('search_search', { query }, ctx);
             } catch (err) {
                 caught = err;
             }
@@ -114,19 +113,15 @@ describe('search-tools orchestrator tools', () => {
 
     test('search_visit rejects empty / missing url with SEARCH_URL_INVALID', async () => {
         await registerSearchToolsOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
         const adapter = {
             getSettings: () => ({ enabled: true }),
             visit: async () => ({ content: '' }),
         };
         const ctx = { __searchAdapter: adapter };
-        const visitEntry = reg.get('search_visit');
-        // Both an empty string and a missing url field are rejected before
-        // the adapter is touched.
         for (const args of [{ url: '' }, {}]) {
             let caught = null;
             try {
-                await visitEntry.exec(args, ctx);
+                await executeLoopTool('search_visit', args, ctx);
             } catch (err) {
                 caught = err;
             }
@@ -140,22 +135,20 @@ describe('search-tools orchestrator tools', () => {
 
     test('exec ignores the plugin enabled / preRequestEnabled flags (those gate unrelated internal surfaces)', async () => {
         await registerSearchToolsOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
         const adapter = {
             getSettings: () => ({ enabled: false, preRequestEnabled: false }),
             search: async (args) => ({ ok: true, query: args?.query }),
             visit: async (args) => ({ ok: true, url: args?.url }),
         };
         const ctx = { __searchAdapter: adapter };
-        const searchOut = await reg.get('search_search').exec({ query: 'capybara' }, ctx);
-        const visitOut = await reg.get('search_visit').exec({ url: 'https://example.com' }, ctx);
+        const searchOut = await executeLoopTool('search_search', { query: 'capybara' }, ctx);
+        const visitOut = await executeLoopTool('search_visit', { url: 'https://example.com' }, ctx);
         expect(searchOut).toEqual({ ok: true, query: 'capybara' });
         expect(visitOut).toEqual({ ok: true, url: 'https://example.com' });
     });
 
     test('exec wraps non-ToolError adapter failures as SEARCH_FAILED', async () => {
         await registerSearchToolsOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
         const adapter = {
             getSettings: () => ({ enabled: true }),
             search: async () => { throw new Error('network blew up'); },
@@ -168,7 +161,7 @@ describe('search-tools orchestrator tools', () => {
         ]) {
             let caught = null;
             try {
-                await reg.get(name).exec(args, ctx);
+                await executeLoopTool(name, args, ctx);
             } catch (err) {
                 caught = err;
             }

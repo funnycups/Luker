@@ -7,6 +7,11 @@
 
 import { h, put, clear, relativeTime } from '../../../lens-shared/util.js';
 import { createLukerSelect } from '../../../lens-shared/select.js';
+import {
+    attachBackdropClickDismiss,
+    cleanupPopupChildOverlays,
+    hasOpenPopupChildOverlay,
+} from '../../../lib/popup-dialog.js';
 import { i18n, i18nFormat } from '../i18n.js';
 import { icon } from '../icons.js';
 import { button, pillTag } from '../ui/components.js';
@@ -138,14 +143,20 @@ export async function openPresetPackModal(options = {}) {
     });
     backdrop.appendChild(dialog);
 
+    const detachBackdrop = attachBackdropClickDismiss(backdrop, { onBackdropClick: close });
+    backdrop.__lwDismiss = close;
+
     function close() {
         if (closed) return;
         closed = true;
+        detachBackdrop();
+        cleanupPopupChildOverlays(dialog);
         exportKindSelect?.destroy?.();
         exportKindSelect = null;
         if (typeof document !== 'undefined') {
             document.removeEventListener('keydown', onKeydown);
         }
+        delete backdrop.__lwDismiss;
         backdrop.remove();
         onClose?.();
         if (prevFocus && typeof prevFocus.focus === 'function') {
@@ -154,15 +165,13 @@ export async function openPresetPackModal(options = {}) {
     }
 
     function onKeydown(ev) {
-        if (ev.key !== 'Escape' || ev.isComposing) return;
+        if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229) return;
+        if (hasOpenPopupChildOverlay(dialog, document)) return;
         ev.preventDefault();
         ev.stopPropagation();
         close();
     }
 
-    backdrop.addEventListener('click', (ev) => {
-        if (ev.target === backdrop) close();
-    });
     if (typeof document !== 'undefined') {
         document.addEventListener('keydown', onKeydown);
     }

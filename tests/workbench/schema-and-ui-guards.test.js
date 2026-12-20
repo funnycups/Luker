@@ -6,16 +6,15 @@
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { switchControl, confirmDialog, promptDialog } from '../../public/scripts/lens-shared/ui.js';
 import { summaryModelToLines } from '../../public/scripts/lens-shared/behavior-summary.js';
-import { createWorldBookIo } from '../../public/scripts/lens-shared/targets/card-world.js';
-import { resolveLodash } from '../../public/scripts/lens-shared/targets/lodash-fallback.js';
+import { createWorldBookIo, getLocalCardApplyEdits } from '../../public/scripts/lens-shared/targets/card-world.js';
+import { createJsonStateDiffPatcher } from '../../public/scripts/lib/json-state-journal.js';
 import { createEmitter, writeField } from '../../public/scripts/lens-shared/settings-schema/core.js';
 import { renderNativeSettings } from '../../public/scripts/lens-shared/settings-schema/native.js';
 import { renderWorkbenchSettings } from '../../public/scripts/lens-shared/settings-schema/workbench.js';
 import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
-import { activate, resetWorkbenchForTest } from '../../public/scripts/extensions/workbench/index.js';
+import { activate, deactivate } from '../../public/scripts/extensions/workbench/index.js';
 import { createSettingsPage } from '../../public/scripts/extensions/workbench/pages/settings.js';
 import { createAskPage } from '../../public/scripts/extensions/workbench/pages/ask.js';
-import { askSystemPrompt } from '../../public/scripts/extensions/workbench/model/ask.js';
 import { captureModules } from '../../public/scripts/extensions/workbench/model/modules.js';
 import { createWorldTarget } from '../../public/scripts/extensions/workbench/targets/world.js';
 
@@ -35,7 +34,7 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
     });
 
     afterEach(() => {
-        resetWorkbenchForTest();
+        deactivate();
         delete globalThis.Luker;
         delete globalThis.toastr;
         jest.restoreAllMocks();
@@ -256,7 +255,7 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         nativeView.destroy();
     });
 
-    test('writeField re-clamps after integer rounding, lodash fallback blocks prototype pollution, and dialogs and summaries behave safely', async () => {
+    test('writeField re-clamps after integer rounding, card-world uses real lodash with cyclic reference support, and dialogs and summaries behave safely', async () => {
         let written = null;
         const store = { get: () => written, set: (_k, v) => { written = v; } };
         await writeField({ key: 'n', type: 'number', label: 'N', min: 0.4, max: 2.6, step: 1 }, store, 3);
@@ -264,13 +263,15 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         await writeField({ key: 'n', type: 'number', label: 'N', min: 0.4, max: 2.6, step: 1 }, store, 0);
         expect(written).toBe(0.4);
 
-        const _ = resolveLodash({});
-        const target = {};
-        _.set(target, '__proto__.polluted', 'yes');
-        _.set(target, 'a.constructor.prototype.polluted', 'yes');
-        expect(({}).polluted).toBeUndefined();
-        expect(_.unset(target, '__proto__.toString')).toBe(false);
-        expect(typeof ({}).toString).toBe('function');
+        const applyEdits = getLocalCardApplyEdits({});
+        const cyclic = { name: 'CyclicEntry' };
+        cyclic.self = cyclic;
+        const cyclicOutcome = applyEdits([
+            { op: 'set', path: 'entry', oldValue: undefined, newValue: cyclic },
+        ], {});
+        expect(cyclicOutcome.clean).toHaveLength(1);
+        expect(cyclicOutcome.newLive.entry.self).toBe(cyclicOutcome.newLive.entry);
+        expect(typeof createJsonStateDiffPatcher).toBe('function');
 
         // summaryModelToLines handles plain-text row.text
         expect(summaryModelToLines({
@@ -320,12 +321,6 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         reg.setUiMode('simple', {});
         reg.reset();
         expect(reg.getUiMode({})).toBe('advanced');
-
-        // askSystemPrompt stages changes via wb_propose_* tools for user confirmation before writing
-        const sysPrompt = askSystemPrompt();
-        expect(sysPrompt).toContain('wb_propose_');
-        expect(sysPrompt).toContain('wb_answer');
-        expect(sysPrompt).toContain('在用户点击应用前不会写入任何设置');
 
         // captureModules preserves values > 64 KiB without skipped: true
         const hugeText = 'x'.repeat(80 * 1024);

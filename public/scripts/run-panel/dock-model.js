@@ -148,7 +148,7 @@ export function buildRunView(run, knownIds = []) {
         lanes.get(seg.agentId).segments.push(seg);
     }
 
-    const source = str(run.source || 'orchestrator');
+    const source = str(run.source || 'run');
     const runId = str(run.runId);
     return {
         runId,

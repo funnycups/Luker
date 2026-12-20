@@ -15,17 +15,37 @@
  * `tests/search-tools/entries-store.test.js`.
  */
 
-import { describe, test, expect, beforeAll, afterAll, beforeEach, jest } from '@jest/globals';
+import { afterEach, describe, test, expect, beforeAll, afterAll, beforeEach, jest } from '@jest/globals';
 import {
     installBrowserModuleContext,
     installDomReadyJQuery,
     loadStateErrorsApi,
 } from '../util/browser-module-context.js';
 
-import { createFloorStateWithDeps } from '../../public/scripts/floor-state.js';
+import {
+    createFloorStateWithDeps as rawCreateFloorStateWithDeps,
+    settleChatChanged,
+    settleMessageDeleted,
+    settleMessageSwipeDeleted,
+    settleMessageSwiped,
+} from '../../public/scripts/floor-state.js';
+
+const liveFloorStates = new Set();
+
+function createFloorStateWithDeps(opts, deps) {
+    const inst = rawCreateFloorStateWithDeps(opts, deps);
+    liveFloorStates.add(inst);
+    return inst;
+}
+
+afterEach(async () => {
+    for (const inst of liveFloorStates) {
+        await inst.destroy();
+    }
+    liveFloorStates.clear();
+});
 import {
     commitManagedEntries,
-    resetFloorStateInstanceForTesting,
 } from '../../public/scripts/extensions/search-tools/persistence.js';
 
 // main.js transitively imports browser-only modules that touch `document` at
@@ -90,7 +110,6 @@ function makeStore() {
 
 function makeEventSource() {
     const listeners = new Map();
-    const boundInstances = new Set();
     return {
         on(name, fn) {
             if (!listeners.has(name)) listeners.set(name, new Set());
@@ -100,21 +119,19 @@ function makeEventSource() {
             listeners.get(name)?.delete(fn);
         },
         async emit(name, ...args) {
-            for (const inst of boundInstances) {
-                switch (name) {
-                    case event_types.MESSAGE_DELETED:
-                        await inst.__handleMessageDeleted(args[0]);
-                        break;
-                    case event_types.MESSAGE_SWIPED:
-                        await inst.__handleMessageSwiped();
-                        break;
-                    case event_types.MESSAGE_SWIPE_DELETED:
-                        await inst.__handleSwipeDeleted(args[0]);
-                        break;
-                    case event_types.CHAT_CHANGED:
-                        await inst.__handleChatChanged();
-                        break;
-                }
+            switch (name) {
+                case event_types.MESSAGE_DELETED:
+                    await settleMessageDeleted(args[0]);
+                    break;
+                case event_types.MESSAGE_SWIPED:
+                    await settleMessageSwiped();
+                    break;
+                case event_types.MESSAGE_SWIPE_DELETED:
+                    await settleMessageSwipeDeleted(args[0]);
+                    break;
+                case event_types.CHAT_CHANGED:
+                    await settleChatChanged();
+                    break;
             }
             const set = listeners.get(name);
             if (!set) return;
@@ -122,8 +139,6 @@ function makeEventSource() {
                 await fn(...args);
             }
         },
-        _bindInstance(inst) { boundInstances.add(inst); },
-        _unbindInstance(inst) { boundInstances.delete(inst); },
     };
 }
 
@@ -191,6 +206,7 @@ function makeMainContext(chatRef) {
             for (const key of Object.keys(books)) delete books[key];
             context.chatMetadata = {};
             context.extensionSettings.search_tools = { enabled: true, preRequestEnabled: false };
+            context.createFloorState = async ({ namespace }) => createFloorStateWithDeps({ namespace }, fsDeps);
         },
     };
 }
@@ -238,7 +254,6 @@ afterAll(() => {
 });
 
 beforeEach(() => {
-    resetFloorStateInstanceForTesting();
     harness.reset();
 });
 

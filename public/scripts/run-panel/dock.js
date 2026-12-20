@@ -11,7 +11,7 @@ import { loadPrefs as loadSharedPrefs } from '../lens-shared/prefs.js';
 import { button, iconButton } from '../lens-shared/ui.js';
 import { fitToViewport } from '../lens-shared/viewport.js';
 import { icon } from './dock-icons.js';
-import { i18n, i18nFormat, listSeparator, agentName, agentRole, statusLabel, modeInfo, toneOf, agentAvatar } from './dock-i18n.js';
+import { i18n, i18nFormat, listSeparator, agentName, agentRole, statusLabel, modeInfo, humanizeId, toneOf, agentAvatar } from './dock-i18n.js';
 import {
     buildRunView,
     formatDuration,
@@ -147,20 +147,32 @@ function applyStylePatch(style, patch) {
 }
 
 function loadPrefs(prefStorage) {
+    const raw = prefStorage?.getItem?.(PREF_KEY);
+    if (raw == null || raw === '') return {};
     try {
-        const raw = prefStorage?.getItem?.(PREF_KEY);
-        return JSON.parse(raw || '{}') || {};
-    } catch {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (err) {
+        console.error('[run-panel/dock] failed to parse dock preferences:', err);
         return {};
     }
 }
 
 function savePrefs(prefStorage, prefs) {
     if (!prefStorage?.getHandle?.()) return;
+    const existingRaw = prefStorage?.getItem?.(PREF_KEY);
+    if (existingRaw) {
+        try {
+            JSON.parse(existingRaw);
+        } catch {
+            // Preserve corrupted stored preferences rather than clobbering them.
+            return;
+        }
+    }
     try {
         prefStorage?.setItem?.(PREF_KEY, JSON.stringify(prefs));
-    } catch {
-        /* optional UI layout prefs */
+    } catch (err) {
+        console.error('[run-panel/dock] failed to save dock preferences:', err);
     }
 }
 
@@ -371,7 +383,8 @@ export function createDock({
             return;
         }
         if (compact) {
-            const maxH = clampNum(Math.min(Math.round(vh * 0.46), 340), 140, Math.max(140, vh - mobileFloatPos.bottom - 12)); // viewport hardware height limit for mobile floating card
+            // downstream-limit(ui-layout): cap compact mobile floating dock height at 340px so underlying chat viewport remains readable
+            const maxH = clampNum(Math.min(Math.round(vh * 0.46), 340), 140, Math.max(140, vh - mobileFloatPos.bottom - 12));
             const vvRight = Math.max(0, Math.round((globalThis.innerWidth || vw) - (ox + vw)));
             const vvBottom = Math.max(0, Math.round((globalThis.innerHeight || vh) - (oy + vh)));
             applyStylePatch(st, {
@@ -925,7 +938,7 @@ export function createDock({
         const live = runs.find(run => run.status === 'running');
         const raw = live || runs[0];
         if (!raw) return null;
-        const flow = raw.source === 'orchestrator' ? getFlow(raw.source) : null;
+        const flow = getFlow(raw.source) || null;
         const view = buildRunView(raw, Object.keys(flow?.agents || {}));
         view.source = raw.source;
         view.runKey = `${raw.source}:${raw.runId}`;
@@ -939,21 +952,33 @@ export function createDock({
     }
 
     function sourceIconName(source) {
+        const customIcon = sourceConfigs.get(source)?.iconName;
+        if (customIcon) return customIcon;
         if (source === 'search') return 'search';
         if (source === 'sd') return 'image';
-        return 'conductor';
+        if (source === 'orchestrator') return 'conductor';
+        return 'play';
+    }
+
+    function sourceShortLabel(source) {
+        const customLabel = sourceConfigs.get(source)?.label;
+        if (customLabel) return typeof customLabel === 'function' ? String(customLabel()) : String(customLabel);
+        if (source === 'search') return i18n('Online search');
+        if (source === 'sd') return i18n('Image Generation');
+        if (source === 'orchestrator') return i18n('Orchestration');
+        if (!source || source === 'run') return i18n('Run panel');
+        return humanizeId(source);
     }
 
     function sourceTitle(view, separator = ' · ') {
         if (view.source === 'search') return i18n('Online search');
         if (view.source === 'sd') return i18n('Image Generation');
-        return `${i18n('Orchestration')}${separator}${modeLabel(view)}`;
-    }
-
-    function sourceShortLabel(source) {
-        if (source === 'search') return i18n('Online search');
-        if (source === 'sd') return i18n('Image Generation');
-        return i18n('Orchestration');
+        const base = sourceShortLabel(view.source);
+        const rawMode = String(view.displayMode || view.mode || '').trim();
+        if (!rawMode) return base;
+        const modeText = modeLabel(view);
+        if (!modeText || modeText === base) return base;
+        return `${base}${separator}${modeText}`;
     }
 
     function renderHead(view, counts) {
@@ -1063,12 +1088,14 @@ export function createDock({
     function finalEl(view) {
         if (!view.finalText) return null;
         const bodyText = view.mode === 'director';
-        const isSearch = view.source === 'search';
+        const noteText = view.source === 'orchestrator'
+            ? (bodyText ? i18n('Reply text sent') : i18n('Injected for the main model'))
+            : '';
         return h('section', { class: 'rp-final rp-dock-final' },
             h('div', { class: 'rp-final-head' },
                 icon(bodyText ? 'pen' : 'capsule', { size: 14 }),
                 h('span', { class: 'rp-final-title', text: i18n('Final result') }),
-                h('span', { class: 'rp-final-note', text: isSearch ? '' : bodyText ? i18n('Reply text sent') : i18n('Injected for the main model') }),
+                h('span', { class: 'rp-final-note', text: noteText }),
                 h('span', { class: 'rp-spacer' }),
                 iconButton('copy', i18n('Copy'), async () => { if (await copyText(view.finalText)) toast(i18n('Copied')); }, { className: 'is-sm', renderIcon: icon, size: 14 })),
             h('div', { class: 'rp-final-text', text: view.finalText }));
@@ -1133,12 +1160,17 @@ export function createDock({
         }
         if (state === 'pill') {
             const summary = liveSummary(view, flow);
-            const source = view.source === 'search' ? i18n('Search') : view.source === 'sd' ? i18n('Image Generation') : i18n('Orchestration');
-            const liveLabel = view.source === 'search'
-                ? i18n('Searching')
-                : view.source === 'sd'
-                    ? i18n('Generating image')
-                    : `${i18n('Orchestrating')}${summary ? ` · ${summary}` : ''}`;
+            const source = view.source === 'search' ? i18n('Search') : sourceShortLabel(view.source);
+            const customLive = sourceConfigs.get(view.source)?.liveLabel;
+            const liveLabel = customLive
+                ? `${typeof customLive === 'function' ? String(customLive()) : String(customLive)}${summary ? ` · ${summary}` : ''}`
+                : view.source === 'search'
+                    ? i18n('Searching')
+                    : view.source === 'sd'
+                        ? i18n('Generating image')
+                        : view.source === 'orchestrator'
+                            ? `${i18n('Orchestrating')}${summary ? ` · ${summary}` : ''}`
+                            : `${source}${summary ? ` · ${summary}` : ''}`;
             const pillText = liveRun
                 ? `${liveLabel} · ${formatDuration(view.duration)}`
                 : `${i18nFormat('${0} ${1}', source, statusLabel(view.status))} · ${formatDuration(view.duration)}`;
@@ -1489,7 +1521,12 @@ function ensureDock() {
         recorder: getRunRecorder(),
         getFlow: (source) => sourceConfigs.get(source)?.getFlow?.() ?? null,
         getInspectHandler: (source) => sourceConfigs.get(source)?.onInspect ?? null,
-        getDiagnoseHandler: (source) => sourceConfigs.get(source)?.onDiagnose ?? null,
+        getDiagnoseHandler: (source) => {
+            const cfg = sourceConfigs.get(source);
+            if (!cfg?.onDiagnose) return null;
+            if (cfg.canDiagnose) return cfg.canDiagnose() ? cfg.onDiagnose : null;
+            return getWorkbenchApi(globalThis.Luker?.getContext?.())?.open ? cfg.onDiagnose : null;
+        },
         container: document.body,
     });
     return singletonDock;
@@ -1499,13 +1536,17 @@ export function attachDock(store, opts = {}) {
     if (!store?.subscribe) {
         throw new Error('attachDock requires a RunStore');
     }
-    const source = String(opts.source || 'orchestrator');
+    const source = String(opts.source || 'run');
     sourceConfigs.set(source, {
+        label: opts.label ?? null,
+        liveLabel: opts.liveLabel ?? null,
+        iconName: typeof opts.iconName === 'string' && opts.iconName.trim() ? opts.iconName.trim() : null,
         autoOpen: typeof opts.autoOpen === 'boolean' ? opts.autoOpen : undefined,
         isEnabled: typeof opts.isEnabled === 'function' ? opts.isEnabled : null,
         getRunContext: typeof opts.getRunContext === 'function' ? opts.getRunContext : null,
         getFlow: typeof opts.getFlow === 'function' ? opts.getFlow : null,
         onInspect: typeof opts.onInspect === 'function' ? opts.onInspect : null,
+        canDiagnose: typeof opts.canDiagnose === 'function' ? opts.canDiagnose : null,
         onDiagnose: typeof opts.onDiagnose === 'function' ? opts.onDiagnose : null,
     });
     const recorder = getRunRecorder();

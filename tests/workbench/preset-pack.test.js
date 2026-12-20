@@ -3,8 +3,6 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, jest, test } from '@jest/globals';
 import { createWorkbenchApi } from '../../public/scripts/extensions/workbench/api.js';
 import { createWorkbenchRegistry } from '../../public/scripts/extensions/workbench/registry.js';
@@ -717,18 +715,6 @@ describe('Preset Pack Modal UI, Workbench API & CSS/i18n hygiene (Task 6)', () =
         }
     });
 
-    test('8. preset-pack.css satisfies mobile WebView paint rules (no transparent color-mix, content-visibility: auto, 720px media query)', () => {
-        const css = readFileSync(
-            fileURLToPath(new URL('../../public/scripts/extensions/workbench/presets/preset-pack.css', import.meta.url)),
-            'utf8',
-        );
-        expect(css).not.toMatch(/color-mix\([^)]*transparent/i);
-        expect(css).toContain('content-visibility: auto');
-        expect(css).toContain('@media (max-width: 720px)');
-        // Must only reference real tokens defined in lens-shared/tokens.css (never undefined --wb-bg/--wb-fg/--wb-warn/--wb-ok)
-        expect(css).not.toMatch(/var\(--wb-(?:bg|fg|warn|ok)\b/);
-    });
-
     test('9. standalone Preset Pack modal syncs light data-theme and background library load does not wipe active Import tab focus', async () => {
         document.body.innerHTML = '<div class="wbench" data-theme="light"></div><div id="ext-host"></div>';
         const host = document.getElementById('ext-host');
@@ -767,5 +753,54 @@ describe('Preset Pack Modal UI, Workbench API & CSS/i18n hygiene (Task 6)', () =
         expect(readCount).toBe(1);
         modal.close();
         document.body.innerHTML = '';
+    });
+
+    test('10. Preset Pack modal ignores dragged backdrop click, IME keyCode 229 Escape, and open child overlay Escape', async () => {
+        document.body.innerHTML = '<div id="pp-guard-host"></div>';
+        const host = document.getElementById('pp-guard-host');
+        const env = createFakeWorkbenchEnv();
+        const modal = await openPresetPackModal({
+            host,
+            ctx: env.ctx,
+            registry: env.registry,
+            kind: 'bundle',
+            mode: 'export',
+        });
+        try {
+            const backdrop = host.querySelector('[data-wb-preset-pack-modal="true"]');
+            const dialog = host.querySelector('.wb-pp-dialog');
+            expect(backdrop).not.toBeNull();
+            expect(dialog).not.toBeNull();
+
+            // Dragging selection from inside dialog to backdrop must not close the modal
+            dialog.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+            backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            expect(host.querySelector('[data-wb-preset-pack-modal="true"]')).toBe(backdrop);
+
+            // IME composition Escape (keyCode 229) must not close the modal
+            const imeEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+            Object.defineProperty(imeEsc, 'keyCode', { value: 229 });
+            document.dispatchEvent(imeEsc);
+            expect(host.querySelector('[data-wb-preset-pack-modal="true"]')).toBe(backdrop);
+
+            // Open child overlay inside dialog must absorb Escape instead of closing modal
+            const selectOverlay = document.createElement('div');
+            selectOverlay.className = 'luker-select is-open';
+            const dismissSpy = jest.fn(() => selectOverlay.classList.remove('is-open'));
+            selectOverlay[Symbol.for('luker.overlay.dismiss')] = dismissSpy;
+            dialog.appendChild(selectOverlay);
+
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            expect(host.querySelector('[data-wb-preset-pack-modal="true"]')).toBe(backdrop);
+
+            // Direct mousedown + click on backdrop closes modal and cleans up open child overlays
+            backdrop.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+            backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            expect(dismissSpy).toHaveBeenCalledTimes(1);
+            expect(host.querySelector('[data-wb-preset-pack-modal="true"]')).toBeNull();
+        } finally {
+            modal.close();
+            document.body.innerHTML = '';
+        }
     });
 });

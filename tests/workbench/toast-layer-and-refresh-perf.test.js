@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, test, expect, beforeAll, beforeEach, afterEach } from '@jest/globals';
 import { createWindow } from '../../public/scripts/extensions/workbench/ui/window.js';
 import { createWorkbenchRegistry, defaultRegistry } from '../../public/scripts/extensions/workbench/registry.js';
-import { activate, resetWorkbenchForTest } from '../../public/scripts/extensions/workbench/index.js';
+import { activate, deactivate } from '../../public/scripts/extensions/workbench/index.js';
 import { createSampleDef } from './_sample-def.js';
 
 const SHELL_CSS = readFileSync(
@@ -32,7 +32,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-    resetWorkbenchForTest();
+    deactivate();
     delete globalThis.Luker;
 });
 

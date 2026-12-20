@@ -2,8 +2,22 @@
 
 import { describe, test, expect, afterEach, jest } from '@jest/globals';
 import { resolveAiField, resolveAiRow } from '../../public/scripts/extensions/workbench/model/ai-source.js';
-import { aiTarget, listAiChoices, readSettings } from '../../public/scripts/extensions/workbench/source-luker.js';
-import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../../public/scripts/lib/builtin-presets.js';
+import {
+    DEFAULT_SETTINGS,
+    aiRequest,
+    aiTarget,
+    listAiChoices,
+    readApiState,
+    readSettings,
+    writeSettings,
+} from '../../public/scripts/extensions/workbench/source-luker.js';
+import {
+    BUILTIN_PRESET_IDS,
+    BUILTIN_PRESET_REFS,
+    CURRENT_PRESET_SENTINEL,
+    isCurrentPresetSentinel,
+    resolvePluginPresetRef,
+} from '../../public/scripts/lib/builtin-presets.js';
 
 describe('workbench AI source resolution (3-tier chain)', () => {
     afterEach(() => {
@@ -153,8 +167,28 @@ describe('workbench AI source resolution (3-tier chain)', () => {
     });
 
     test('aiTarget defaults unconditionally to built-in plugin-only and maps CURRENT_PRESET_SENTINEL to empty string', () => {
+        const coreResolveTaskAi = ({
+            ownConnection = '',
+            ownPreset = '',
+            fallbackConnection = '',
+            fallbackPreset = '',
+        } = {}) => {
+            const pick = (v) => String(v || '').trim();
+            const rawPre = pick(ownPreset) || pick(fallbackPreset);
+            const llmPresetName = rawPre
+                ? (isCurrentPresetSentinel(rawPre)
+                    ? ''
+                    : resolvePluginPresetRef(rawPre, { defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly }))
+                : resolvePluginPresetRef('', { defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly });
+            return {
+                apiPresetName: pick(ownConnection) || pick(fallbackConnection),
+                llmPresetName,
+            };
+        };
+
         globalThis.Luker = {
             getContext: () => ({
+                resolveTaskAi: coreResolveTaskAi,
                 presets: { list: () => [] },
                 getPresetManager: () => ({ getAllPresets: () => [] }),
             }),
@@ -184,6 +218,7 @@ describe('workbench AI source resolution (3-tier chain)', () => {
 
         globalThis.Luker = {
             getContext: () => ({
+                resolveTaskAi: coreResolveTaskAi,
                 presets: { list: () => [{ collection: 'openai', name: 'plugin-only' }] },
                 getPresetManager: () => ({ getAllPresets: () => ['plugin-only'] }),
             }),
@@ -213,5 +248,69 @@ describe('workbench AI source resolution (3-tier chain)', () => {
         const second = readSettings(ctx);
         expect(second.ai.memory).toEqual({ connection: 'LegacyMgConn', preset: 'LegacyMgPreset' });
         expect(saveSettingsDebounced).toHaveBeenCalledTimes(1);
+    });
+
+    test('readSettings and writeSettings migrate legacy luker_workbench and pill once without dual-writing copy.pill', () => {
+        expect(Object.hasOwn(DEFAULT_SETTINGS, 'pill')).toBe(false);
+
+        const saveSettingsDebounced = jest.fn();
+        const ctx = {
+            extensionSettings: {
+                luker_workbench: {
+                    pill: true,
+                    hotkey: 'alt+w',
+                },
+            },
+            saveSettingsDebounced,
+        };
+
+        const migrated = readSettings(ctx);
+        expect(migrated.entryMode).toBe('pill');
+        expect(Object.hasOwn(migrated, 'pill')).toBe(false);
+        expect(Object.hasOwn(ctx.extensionSettings, 'luker_workbench')).toBe(false);
+        expect(ctx.extensionSettings.workbench.entryMode).toBe('pill');
+        expect(Object.hasOwn(ctx.extensionSettings.workbench, 'pill')).toBe(false);
+        expect(saveSettingsDebounced).toHaveBeenCalledTimes(1);
+
+        writeSettings({ ...migrated, entryMode: 'topbar' }, ctx);
+        expect(ctx.extensionSettings.workbench.entryMode).toBe('topbar');
+        expect(Object.hasOwn(ctx.extensionSettings.workbench, 'pill')).toBe(false);
+    });
+
+    test('readApiState propagates errors thrown by connection-manager.getState instead of disguising as uninstalled', () => {
+        const ctx = {
+            getExtensionApi: (name) => (name === 'connection-manager'
+                ? { getState: () => { throw new Error('corrupted connection state'); } }
+                : null),
+        };
+        expect(() => readApiState(ctx)).toThrow('corrupted connection state');
+    });
+
+    test('aiRequest forwards target extension toolCallRetryMax and rpmLimit to requestToolTurn', async () => {
+        const requestToolTurn = jest.fn(async () => ({ assistantText: 'ok', toolCalls: [] }));
+        const ctx = {
+            extensionSettings: {
+                orchestrator: {
+                    toolCallRetryMax: 5,
+                    rpmLimit: 12,
+                },
+            },
+            resolveTaskAi: () => ({ apiPresetName: 'OrchConn', llmPresetName: 'OrchPreset' }),
+            iterationLibrary: {
+                runner: { requestToolTurn },
+            },
+        };
+        globalThis.Luker = { getContext: () => ctx };
+
+        await aiRequest('orch', {
+            messages: [{ role: 'user', content: 'hi' }],
+            tools: [{ type: 'function', function: { name: 'noop', parameters: { type: 'object' } } }],
+        });
+
+        expect(requestToolTurn).toHaveBeenCalledTimes(1);
+        expect(requestToolTurn.mock.calls[0][1]).toEqual({
+            toolCallRetryMax: 5,
+            rpmLimit: 12,
+        });
     });
 });

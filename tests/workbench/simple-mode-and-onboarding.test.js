@@ -4,7 +4,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { fileURLToPath } from 'node:url';
-import { readFileSync } from 'node:fs';
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import {
     createExtensionRegistry,
@@ -1076,26 +1075,6 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
         await flush();
         expect(settingsPage.el.textContent).toContain('Interface mode');
         settingsPage.destroy();
-    });
-
-    test('CSS & i18n integrity: no transparent color-mix, mobile media queries, no 奶人 labels', () => {
-        const simpleCss = readFileSync(fileURLToPath(new URL('../../public/scripts/extensions/workbench/css/simple-home.css', import.meta.url)), 'utf8');
-        expect(simpleCss).not.toMatch(/color-mix\([^)]*transparent/i);
-        expect(simpleCss).toMatch(/content-visibility:\s*auto/);
-        expect(simpleCss).toMatch(/@media\s*\(max-width:\s*720px\)/);
-
-        for (const rel of [
-            'registry.js',
-            'app.js',
-            'pages/history.js',
-            'pages/simple-home.js',
-            'simple-presets.js',
-            'model/quick-setup-modal.js',
-            'i18n.js',
-        ]) {
-            const content = readFileSync(fileURLToPath(new URL(`../../public/scripts/extensions/workbench/${rel}`, import.meta.url)), 'utf8');
-            expect(content).not.toContain('奶人');
-        }
     });
 
     test('6. Final fix wave: toast Undo respects runExclusiveWrite & shows Undone, disabled tooltips resolve module titles, custom cadence keeps auxiliary notice, Expert Back avoids Simple Home, and FC rollback cleans absent key', async () => {

@@ -127,11 +127,11 @@ describe('plugins fall back to the native settings UI when the Workbench is unav
 
     const mount = (def) => mountExtensionSettings(def, { host: '#extensions_settings2', id: 'sample_block' });
 
-    test('getWorkbenchApi is null when the API is missing, disabled or too old', () => {
+    test('getWorkbenchApi is null when the API is missing, disabled or too old and surfaces errors from getExtensionApi', () => {
         expect(getWorkbenchApi({ getExtensionApi: () => undefined })).toBeNull();
         expect(getWorkbenchApi({ getExtensionApi: () => null })).toBeNull();
         expect(getWorkbenchApi({})).toBeNull();
-        expect(getWorkbenchApi({ getExtensionApi: () => { throw new Error('no'); } })).toBeNull();
+        expect(() => getWorkbenchApi({ getExtensionApi: () => { throw new Error('no'); } })).toThrow('no');
         expect(getWorkbenchApi({ getExtensionApi: () => ({ apiVersion: 0 }) })).toBeNull();
         expect(getWorkbenchApi({ getExtensionApi: () => ({ apiVersion: 1 }) })).toEqual({ apiVersion: 1 });
     });

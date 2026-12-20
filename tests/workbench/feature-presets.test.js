@@ -4,8 +4,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import fs from 'node:fs';
-import path from 'node:path';
 import { TextEncoder } from 'node:util';
 import {
     createFeaturePresetsSection,
@@ -14,8 +12,10 @@ import {
     importPresetFromUrlToLibrary,
     translateImportErrorCode,
 } from '../../public/scripts/extensions/workbench/pages/feature-presets.js';
-import { registerWorkbenchLocaleData } from '../../public/scripts/extensions/workbench/locale-data.js';
+import { ZH_CN as WB_ZH_CN, ZH_TW as WB_ZH_TW } from '../../public/scripts/extensions/workbench/i18n.js';
 import { CURRENT_PRESET_SENTINEL, BUILTIN_PRESET_REFS } from '../../public/scripts/lib/builtin-presets.js';
+import { helpButton } from '../../public/scripts/extensions/workbench/ui/components.js';
+import { isAnyNativePopupOpen } from '../../public/scripts/lib/popup-dialog.js';
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -44,10 +44,10 @@ let activeLocale = 'en';
 
 function makeLocaleContext(locale = 'en', { existingPresets = [], savePreset = jest.fn(async () => {}) } = {}) {
     activeLocale = locale;
-    const tables = {};
-    registerWorkbenchLocaleData((loc, map) => {
-        tables[loc] = { ...(tables[loc] || {}), ...map };
-    });
+    const tables = {
+        'zh-cn': { ...WB_ZH_CN },
+        'zh-tw': { ...WB_ZH_TW },
+    };
     const lookup = (loc, text, key = null) => {
         const lookupKey = key || text;
         if (loc === 'en') return lookupKey;
@@ -462,10 +462,6 @@ describe('workbench feature presets section & helpers', () => {
 
     test('renders "Derive from an existing preset" button, invokes openPresetDerivation with plugin-only ref, and refreshes after completion', async () => {
         const userPresets = ['plugin-only'];
-        const zhCnCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-cn.json'), 'utf8'));
-        const zhTwCore = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '..', 'public/locales/zh-tw.json'), 'utf8'));
-        expect(zhCnCore['Derive from an existing preset']).toBe('从现有预设派生');
-        expect(zhTwCore['Derive from an existing preset']).toBe('從現有預設派生');
 
         const ctx = makeLocaleContext('en', { existingPresets: userPresets });
         globalThis.Luker = { getContext: () => ctx };
@@ -500,6 +496,46 @@ describe('workbench feature presets section & helpers', () => {
         await flush();
         expect(app.toast).toHaveBeenCalledWith('Workbench unavailable', { error: true });
 
+        sec.destroy();
+    });
+
+    test('import-url dialog and fieldHelpButton dialog route through openNativePopupDialog and sync #toast-container', async () => {
+        const toastContainer = document.createElement('div');
+        toastContainer.id = 'toast-container';
+        toastContainer.appendChild(document.createElement('div'));
+        document.body.appendChild(toastContainer);
+
+        const app = { toast: jest.fn(), listOpenAIPresetNames: () => [] };
+        const sec = createFeaturePresetsSection(app);
+        document.body.appendChild(sec.el);
+
+        sec.el.querySelector('[data-fp-action="import-url"]').click();
+        const urlDlg = document.querySelector('dialog.wb-fp-url-dialog');
+        expect(urlDlg).not.toBeNull();
+        expect(isAnyNativePopupOpen()).toBe(true);
+        expect(urlDlg.contains(toastContainer)).toBe(true);
+
+        urlDlg.querySelector('[data-fp-url-cancel="true"]').click();
+        await flush();
+        expect(document.querySelector('dialog.wb-fp-url-dialog')).toBeNull();
+        expect(isAnyNativePopupOpen()).toBe(false);
+        expect(toastContainer.parentElement).toBe(document.body);
+
+        const helpBtn = helpButton('Help Title', ['First tip', { label: 'Key', text: 'Detail' }]);
+        document.body.appendChild(helpBtn);
+        helpBtn.click();
+        const helpDlg = document.querySelector('dialog.wb-help-dialog');
+        expect(helpDlg).not.toBeNull();
+        expect(isAnyNativePopupOpen()).toBe(true);
+        expect(helpDlg.contains(toastContainer)).toBe(true);
+
+        helpDlg.querySelector('.wb-help-close').click();
+        await flush();
+        expect(document.querySelector('dialog.wb-help-dialog')).toBeNull();
+        expect(isAnyNativePopupOpen()).toBe(false);
+        expect(toastContainer.parentElement).toBe(document.body);
+
+        helpBtn.remove();
         sec.destroy();
     });
 });

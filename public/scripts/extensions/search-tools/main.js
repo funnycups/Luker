@@ -785,6 +785,10 @@ function publishSearchToolsExtensionApi() {
         searchImages,
         extractPageImages,
         getActiveProviderCapabilities,
+        getRunStore: () => {
+            initSearchRunPanel();
+            return searchRunPanel?.store || null;
+        },
     });
 }
 

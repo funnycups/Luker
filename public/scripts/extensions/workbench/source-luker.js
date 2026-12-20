@@ -4,7 +4,8 @@
 // Luker.getContext() and registered platform providers (AskProvider,
 // SuggestRuleProvider, IterateTarget). Zero direct extension imports.
 
-import { BUILTIN_PRESET_REFS, resolvePluginPresetRef } from '../../lib/builtin-presets.js';
+import { BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
+import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 import { accountLocalStorage } from '../../lens-shared/current-account.js';
 import { describeToolChoice, normalizeRequestId, normalizeWireTools } from '../../lib/request-inspector-tools.js';
@@ -16,7 +17,6 @@ import { buildBudget } from './model/budget.js';
 import { SourceError } from '../../lens-shared/model/errors.js';
 import { listLukerDocs, readLukerDoc } from '../../iteration-library/tools/ctx-and-docs-discovery.js';
 import { attribute, describeRequest, finishOverview, redactReaders } from '../../lib/request-attribution.js';
-import { resolveAiRow } from './model/ai-source.js';
 import { migrateLegacyPluginIterationAi } from '../../lens-shared/model/workbench-ai-migration.js';
 import { createSessionStore } from './model/sessions.js';
 import { runRules } from './model/suggest.js';
@@ -126,7 +126,6 @@ export const DEFAULT_SETTINGS = {
         redact: true,
     },
     hotkey: 'alt+w',
-    pill: false,
     defaultSize: 'small',
 };
 
@@ -143,21 +142,46 @@ function merge(base, extra) {
 
 function normalizeEntryModeFromRaw(raw) {
     if (ENTRY_MODES.has(raw?.entryMode)) return raw.entryMode;
+    if (raw?.pill === true) return 'pill';
     if (raw && raw.pill === false) return 'menu';
     return 'topbar';
 }
 
 export function readSettings(ctx = getContext()) {
     const ext = ctx?.extensionSettings || {};
+    let shouldSave = false;
     if (ctx?.extensionSettings) {
         const { mutated } = migrateLegacyPluginIterationAi(ctx.extensionSettings);
-        if (mutated) ctx.saveSettingsDebounced?.();
+        if (mutated) shouldSave = true;
     }
+    const hasLegacyKey = Boolean(ctx?.extensionSettings && Object.hasOwn(ext, LEGACY_SETTINGS_KEY));
     const raw = ext[SETTINGS_KEY] ?? ext[LEGACY_SETTINGS_KEY];
-    const merged = merge(DEFAULT_SETTINGS, raw);
+    const hasLegacyPill = Boolean(raw && typeof raw === 'object' && Object.hasOwn(raw, 'pill'));
+    const hasLegacyAllowEdits = Boolean(raw?.ask && typeof raw.ask === 'object' && Object.hasOwn(raw.ask, 'allowEdits'));
+    if (ctx?.extensionSettings && (hasLegacyKey || hasLegacyPill || hasLegacyAllowEdits)) {
+        const legacyRaw = ext[LEGACY_SETTINGS_KEY];
+        const currentRaw = ext[SETTINGS_KEY];
+        const migrated = {
+            ...(legacyRaw && typeof legacyRaw === 'object' && !Array.isArray(legacyRaw) ? clone(legacyRaw) : {}),
+            ...(currentRaw && typeof currentRaw === 'object' && !Array.isArray(currentRaw) ? clone(currentRaw) : {}),
+        };
+        migrated.entryMode = normalizeEntryModeFromRaw(raw);
+        delete migrated.pill;
+        if (migrated.ask && typeof migrated.ask === 'object' && Object.hasOwn(migrated.ask, 'allowEdits')) {
+            delete migrated.ask.allowEdits;
+        }
+        ext[SETTINGS_KEY] = migrated;
+        delete ext[LEGACY_SETTINGS_KEY];
+        shouldSave = true;
+    }
+    if (shouldSave) {
+        ctx.saveSettingsDebounced?.();
+    }
+    const effectiveRaw = ext[SETTINGS_KEY] ?? raw;
+    const merged = merge(DEFAULT_SETTINGS, effectiveRaw);
     merged.uiMode = resolveUiMode(ctx);
-    merged.entryMode = normalizeEntryModeFromRaw(raw);
-    merged.pill = merged.entryMode === 'pill';
+    merged.entryMode = normalizeEntryModeFromRaw(effectiveRaw);
+    delete merged.pill;
     if (merged.ask && Object.hasOwn(merged.ask, 'allowEdits')) {
         delete merged.ask.allowEdits;
     }
@@ -171,16 +195,9 @@ export function writeSettings(next, ctx = getContext()) {
         delete copy.ask.allowEdits;
     }
     copy.uiMode = copy.uiMode === 'simple' ? 'simple' : 'advanced';
-    if (ENTRY_MODES.has(copy.entryMode)) {
-        copy.pill = copy.entryMode === 'pill';
-    } else if (copy.pill === false) {
-        copy.entryMode = 'menu';
-    } else if (copy.pill === true) {
-        copy.entryMode = 'pill';
-    } else {
-        copy.entryMode = 'topbar';
-        copy.pill = false;
-    }
+    copy.entryMode = normalizeEntryModeFromRaw(copy);
+    delete copy.pill;
+    delete ctx.extensionSettings[LEGACY_SETTINGS_KEY];
     ctx.extensionSettings[SETTINGS_KEY] = copy;
     ctx.saveSettingsDebounced?.();
     return true;
@@ -464,36 +481,59 @@ export function aiTarget(role, settings = readSettings()) {
     const own = settings.ai?.[role] || {};
     const def = settings.ai?.default || {};
     const ctx = getContext();
-    if (typeof ctx?.resolveTaskAi === 'function') {
-        const resolved = ctx.resolveTaskAi({
-            role: 'auxiliary',
-            ownConnection: own.connection || '',
-            ownPreset: own.preset || '',
-            fallbackConnection: def.connection || '',
-            fallbackPreset: def.preset || '',
-        });
-        return {
-            apiPresetName: String(resolved?.apiPresetName || '').trim(),
-            llmPresetName: String(resolved?.llmPresetName || '').trim(),
-        };
+    if (typeof ctx?.resolveTaskAi !== 'function') {
+        throw new SourceError('unavailable', i18n('Luker context is unavailable'));
     }
-    const cmState = getConnectionManagerApi(ctx)?.getState?.() || {};
-    const auxiliary = {
-        connection: String(cmState.auxiliaryProfile || '').trim(),
-        preset: String(cmState.auxiliaryPreset || '').trim(),
-    };
-    const resolved = resolveAiRow({
-        own,
-        shared: def,
-        auxiliary,
-        fallbackConnection: { scope: 'current' },
-        fallbackPreset: { scope: 'builtin', value: BUILTIN_PRESET_REFS.pluginOnly },
+    const resolved = ctx.resolveTaskAi({
+        role: 'auxiliary',
+        ownConnection: own.connection || '',
+        ownPreset: own.preset || '',
+        fallbackConnection: def.connection || '',
+        fallbackPreset: def.preset || '',
     });
-    const resolvePreset = ctx?.presets?.builtins?.resolvePluginPreset || resolvePluginPresetRef;
     return {
-        apiPresetName: resolved.connection?.value || '',
-        llmPresetName: resolvePreset(resolved.preset?.value),
+        apiPresetName: String(resolved?.apiPresetName || '').trim(),
+        llmPresetName: String(resolved?.llmPresetName || '').trim(),
     };
+}
+
+const ROLE_SETTINGS_LOOKUP = Object.freeze({
+    memory: Object.freeze({ defId: 'memory-graph', extKey: 'memory_graph' }),
+    memory_graph: Object.freeze({ defId: 'memory-graph', extKey: 'memory_graph' }),
+    orch: Object.freeze({ defId: 'orchestrator', extKey: 'orchestrator' }),
+    card: Object.freeze({ defId: 'character-editor-assistant', extKey: 'character_editor_assistant' }),
+    world: Object.freeze({ defId: 'character-editor-assistant', extKey: 'character_editor_assistant' }),
+    preset: Object.freeze({ defId: 'completion-preset-assistant', extKey: 'completion_preset_assistant' }),
+    sd: Object.freeze({ defId: 'stable-diffusion', extKey: 'sd' }),
+});
+
+function resolveRoleRunnerSettings(role, ctx, registry = defaultRegistry) {
+    const key = String(role || '').trim();
+    const mapped = ROLE_SETTINGS_LOOKUP[key] || null;
+    const def = (mapped && registry?.getSettingsDef?.(mapped.defId))
+        || registry?.getSettingsDefs?.()?.find(d => d?.workspace === key || d?.id === key)
+        || null;
+    const readFromDef = (field) => {
+        if (!def?.store || typeof def.store.get !== 'function') return undefined;
+        try {
+            return def.store.get(field);
+        } catch {
+            return undefined;
+        }
+    };
+    const extBucket = ctx?.extensionSettings?.[mapped?.extKey || key];
+    const rawRetry = readFromDef('toolCallRetryMax') ?? extBucket?.toolCallRetryMax;
+    const rawRpm = readFromDef('rpmLimit') ?? extBucket?.rpmLimit;
+    const out = {
+        toolCallRetryMax: normalizeToolCallRetryMax(rawRetry, 2),
+    };
+    if (rawRpm !== undefined && rawRpm !== null && String(rawRpm).trim() !== '') {
+        const parsedRpm = Number(rawRpm);
+        if (Number.isFinite(parsedRpm)) {
+            out.rpmLimit = Math.max(0, Math.floor(parsedRpm));
+        }
+    }
+    return out;
 }
 
 /** System prompt each role uses, for the settings page: { from, custom, text }. */
@@ -521,7 +561,8 @@ export async function aiRequest(role, { messages, tools = [], signal = null, act
     const runnerFn = ctx.iterationLibrary?.runner?.requestToolTurn
         || (await import('../../iteration-library/runner.js')).requestToolTurn;
     const isAsk = role === 'ask';
-    const result = await runnerFn(ctx, { toolCallRetryMax: 2 }, {
+    const runnerSettings = resolveRoleRunnerSettings(role, ctx, defaultRegistry);
+    const result = await runnerFn(ctx, runnerSettings, {
         taskMessages: messages,
         runtimeWorldInfo: null,
         ...aiTarget(role),
@@ -1797,20 +1838,16 @@ function normalizeApiWriteOutcome(res, fallbackError) {
 export function readApiState(ctx = getContext()) {
     const api = getConnectionManagerApi(ctx);
     if (typeof api?.getState === 'function') {
-        try {
-            const raw = api.getState() || {};
-            return {
-                available: true,
-                selectedProfileId: String(raw.selectedProfileId || ''),
-                auxiliaryProfile: String(raw.auxiliaryProfile || ''),
-                auxiliaryPreset: String(raw.auxiliaryPreset || ''),
-                profiles: Array.isArray(raw.profiles) ? raw.profiles : [],
-                embedProfiles: Array.isArray(raw.embedProfiles) ? raw.embedProfiles : [],
-                rerankProfiles: Array.isArray(raw.rerankProfiles) ? raw.rerankProfiles : [],
-            };
-        } catch (err) {
-            console.warn('[workbench] connection-manager getState failed:', err);
-        }
+        const raw = api.getState() || {};
+        return {
+            available: true,
+            selectedProfileId: String(raw.selectedProfileId || ''),
+            auxiliaryProfile: String(raw.auxiliaryProfile || ''),
+            auxiliaryPreset: String(raw.auxiliaryPreset || ''),
+            profiles: Array.isArray(raw.profiles) ? raw.profiles : [],
+            embedProfiles: Array.isArray(raw.embedProfiles) ? raw.embedProfiles : [],
+            rerankProfiles: Array.isArray(raw.rerankProfiles) ? raw.rerankProfiles : [],
+        };
     }
     return {
         available: false,

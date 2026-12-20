@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
-import { clearRegistry } from '../../public/scripts/iteration-library/storage/target-registry.js';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 import { skillAuthor, presetClone } from '../../public/scripts/iteration-library/proposal-bus/index.js';
 import {
     runIterateTurn,
@@ -76,11 +76,9 @@ beforeAll(() => {
 
 beforeEach(() => {
     document.body.innerHTML = '';
-    clearRegistry();
 });
 
 afterEach(() => {
-    clearRegistry();
     jest.restoreAllMocks();
 });
 
@@ -262,6 +260,7 @@ describe('workbench iterate engine', () => {
             getContext: () => ({
                 extensionSettings: { workbench: { ai: { default: { connection: 'c1', preset: 'p1' } } } },
                 iterationLibrary: { runner: { requestToolTurn: runnerSpy } },
+                resolveTaskAi: createTestResolveTaskAi(),
             }),
         };
         try {
@@ -3164,6 +3163,153 @@ describe('workbench iterate page (scopes, controls, preview, runId isolation)', 
 
             expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('Start a new conversation'), expect.anything());
             expect(requests).toEqual(['GlobalLive', 'CardLive']);
+            page.destroy();
+        } finally {
+            if (savedLuker !== undefined) globalThis.Luker = savedLuker;
+        }
+    });
+
+    test('reopening iterate resets stale session and work base when Orchestrator mode or preset or global worldbooks changed while collapsed', async () => {
+        const savedLuker = globalThis.Luker;
+        delete globalThis.Luker;
+        try {
+            let orchMode = 'spec';
+            let orchPreset = 'preset-alpha';
+            let globalBooks = ['BookAlpha'];
+            const orchLoads = [];
+            const worldLoads = [];
+
+            const orchTarget = {
+                id: 'orch',
+                label: 'Orchestration',
+                tone: 'orch',
+                targetKey: (t) => `orch:global:${t?.mode || ''}:${t?.presetId || ''}`,
+                scopes: async () => ({ global: true }),
+                load: async () => {
+                    const snap = { mode: orchMode, presetId: orchPreset };
+                    orchLoads.push(`${orchMode}:${orchPreset}`);
+                    return {
+                        live: { prompt: `${orchMode}-${orchPreset}` },
+                        target: { scope: 'global', mode: snap.mode, presetId: snap.presetId },
+                        title: `${orchMode} · ${orchPreset}`,
+                    };
+                },
+                tools: () => [{ type: 'function', function: { name: 'orch_set' } }],
+                prompt: () => 'orch sys',
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (_call, live) => live,
+                units: () => new Map(),
+                rebuild: (_base, ai) => ai,
+                commit: async () => ({ applied: [], undo: async () => {} }),
+            };
+
+            const worldTarget = {
+                id: 'world',
+                label: 'World book',
+                tone: 'world',
+                scopes: async () => ({ global: globalBooks.length > 0 }),
+                load: async () => {
+                    const sig = globalBooks.join(',');
+                    worldLoads.push(sig);
+                    return {
+                        live: { lorebooks: Object.fromEntries(globalBooks.map(b => [b, { entries: {} }])) },
+                        target: { scope: 'global', books: [...globalBooks] },
+                        title: sig,
+                    };
+                },
+                tools: () => [{ type: 'function', function: { name: 'world_set' } }],
+                prompt: () => 'world sys',
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (_call, live) => live,
+                units: () => new Map(),
+                rebuild: (_base, ai) => ai,
+                commit: async () => ({ applied: [], undo: async () => {} }),
+            };
+
+            const store = createMemorySessionStore();
+            const toast = jest.fn();
+            const page = createIteratePage({
+                sessions: store,
+                layer: document.body,
+                iterateTargets: () => [orchTarget, worldTarget],
+                snapshot: () => ({
+                    orch: { mode: orchMode, scope: 'global', presetName: orchPreset },
+                    world: { global: [...globalBooks], character: [] },
+                    card: { avatar: '', name: '' },
+                    chat: { character: { avatar: '', name: '' } },
+                }),
+                settings: () => ({ builtinPrompt: false, reviewChanges: true }),
+                history: { record: () => 'h_1', canUndo: () => false, undo: async () => {} },
+                toast,
+                reload: jest.fn(),
+                refreshBadges: jest.fn(),
+                source: {
+                    aiRequest: jest.fn(async (role) => ({
+                        text: role === 'orch'
+                            ? `OrchReply:${orchMode}:${orchPreset}`
+                            : `WorldReply:${globalBooks.join(',')}`,
+                        calls: [],
+                    })),
+                },
+            });
+            document.body.appendChild(page.el);
+
+            // 1. Orchestrator: start session on spec + preset-alpha
+            await page.show({ ws: 'orch', scope: 'global' });
+            await flushMicrotasks();
+            page.el.querySelector('textarea.wb-input').value = 'Tune spec alpha';
+            page.el.querySelector('button.wb-send').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+            expect(page.el.textContent).toContain('OrchReply:spec:preset-alpha');
+
+            // Collapse, switch preset to preset-beta, reopen -> old session & work base must reset
+            await page.onCollapse();
+            orchPreset = 'preset-beta';
+            await page.show({});
+            await flushMicrotasks();
+            expect(page.el.textContent).not.toContain('OrchReply:spec:preset-alpha');
+
+            page.el.querySelector('textarea.wb-input').value = 'Tune spec beta';
+            page.el.querySelector('button.wb-send').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+            expect(page.el.textContent).toContain('OrchReply:spec:preset-beta');
+            expect(orchLoads).toContain('spec:preset-beta');
+
+            // Collapse, switch executionMode to director, reopen -> old session & work base must reset
+            await page.onCollapse();
+            orchMode = 'director';
+            await page.show({});
+            await flushMicrotasks();
+            expect(page.el.textContent).not.toContain('OrchReply:spec:preset-beta');
+
+            // 2. World (global scope): start session on ['BookAlpha']
+            await page.show({ ws: 'world', scope: 'global' });
+            await flushMicrotasks();
+            page.el.querySelector('textarea.wb-input').value = 'Audit BookAlpha';
+            page.el.querySelector('button.wb-send').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+            expect(page.el.textContent).toContain('WorldReply:BookAlpha');
+
+            // Collapse, enable BookBeta globally, reopen -> old session & work base must reset
+            await page.onCollapse();
+            globalBooks = ['BookAlpha', 'BookBeta'];
+            await page.show({});
+            await flushMicrotasks();
+            expect(page.el.textContent).not.toContain('WorldReply:BookAlpha');
+
+            page.el.querySelector('textarea.wb-input').value = 'Audit both books';
+            page.el.querySelector('button.wb-send').click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+            expect(page.el.textContent).toContain('WorldReply:BookAlpha,BookBeta');
+            expect(worldLoads.at(-1)).toBe('BookAlpha,BookBeta');
+            expect(worldLoads.slice(2)).toEqual(['BookAlpha,BookBeta', 'BookAlpha,BookBeta']);
+
             page.destroy();
         } finally {
             if (savedLuker !== undefined) globalThis.Luker = savedLuker;

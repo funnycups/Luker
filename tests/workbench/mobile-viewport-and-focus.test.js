@@ -4,6 +4,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fitToViewport } from '../../public/scripts/extensions/workbench/viewport.js';
 import { scrollChildIntoView, findLocalScrollContainer } from '../../public/scripts/lens-shared/util.js';
 import { createWindow } from '../../public/scripts/extensions/workbench/ui/window.js';
@@ -1041,5 +1043,106 @@ describe('workbench mobile viewport & preventScroll focus', () => {
         } finally {
             wb.close();
         }
+    });
+
+    test('Ask page show() resets stale session when character or chat changed while hidden', async () => {
+        const flush = async () => {
+            for (let i = 0; i < 6; i++) await Promise.resolve();
+            await new Promise((r) => setTimeout(r, 10));
+        };
+        let activeAvatar = 'alice.png';
+        let activeChatFile = 'alice-chat-1';
+        const byScope = new Map();
+        const scopeKeyOf = (opts) => JSON.stringify(opts || {});
+
+        const page = createAskPage({
+            sessions: {
+                list: jest.fn(async (_kind, opts) => (byScope.get(scopeKeyOf(opts)) || []).map(s => JSON.parse(JSON.stringify(s)))),
+                get: jest.fn(async (id, opts) => {
+                    const found = (byScope.get(scopeKeyOf(opts)) || []).find(s => s.id === id);
+                    return found ? JSON.parse(JSON.stringify(found)) : null;
+                }),
+                create: jest.fn(async (fields, opts) => {
+                    const k = scopeKeyOf(opts);
+                    const arr = byScope.get(k) || [];
+                    const created = { id: `ask_${arr.length + 1}_${activeAvatar}`, turns: [], updatedAt: Date.now(), ...JSON.parse(JSON.stringify(fields)) };
+                    arr.push(created);
+                    byScope.set(k, arr);
+                    return JSON.parse(JSON.stringify(created));
+                }),
+                update: jest.fn(async (id, patch, opts) => {
+                    const k = scopeKeyOf(opts);
+                    const arr = byScope.get(k) || [];
+                    const idx = arr.findIndex(s => s.id === id);
+                    if (idx < 0) return null;
+                    arr[idx] = { ...arr[idx], ...JSON.parse(JSON.stringify(patch)), updatedAt: Date.now() };
+                    return JSON.parse(JSON.stringify(arr[idx]));
+                }),
+            },
+            source: {
+                listRequests: async () => [],
+                frontendLogCount: () => 0,
+                debugLoggingOn: () => true,
+                askOverview: async () => ({ text: 'overview', lines: [] }),
+                chatMessages: () => [],
+                askReaders: () => ({}),
+                aiRequest: jest.fn(async () => ({
+                    text: `Answer for ${activeAvatar}`,
+                    calls: [],
+                })),
+            },
+            snapshot: () => ({
+                chat: {
+                    chatId: activeChatFile,
+                    label: activeAvatar,
+                    floors: 2,
+                    character: { avatar: activeAvatar, name: activeAvatar },
+                    target: { is_group: false, avatar_url: activeAvatar, file_name: activeChatFile },
+                },
+                card: { avatar: activeAvatar, name: activeAvatar },
+            }),
+            settings: () => ({ ask: { sources: { inspector: true, frontLogs: true, serverLogs: true, content: true, plugins: true }, floors: 2, redact: true } }),
+            saveSettings: () => {},
+            isOpen: () => true,
+            uiMode: () => 'advanced',
+            askProviders: () => [],
+            iterateTargets: () => [],
+            suggestions: () => [],
+            go: () => {},
+            open: () => {},
+            toast: () => {},
+        });
+        document.body.appendChild(page.el);
+
+        await page.show({});
+        await flush();
+        page.el.querySelector('textarea.wb-input').value = 'Question on Alice';
+        page.el.querySelector('button.wb-send').click();
+        await flush();
+        expect(page.el.textContent).toContain('Answer for alice.png');
+
+        // Switch character/chat while Workbench is collapsed (no onSnapshot call), then call show()
+        activeAvatar = 'bob.png';
+        activeChatFile = 'bob-chat-1';
+        await page.show({});
+        await flush();
+
+        expect(page.el.textContent).not.toContain('Answer for alice.png');
+        page.destroy();
+    });
+
+    test('mobile CSS invariants: mlens lw-seg wraps, no transparent color-mix in settings.css, chat message content-visibility, and compact chat-head wraps', () => {
+        const repoRoot = path.resolve(process.cwd(), '..');
+        const mgSettingsCss = fs.readFileSync(path.join(repoRoot, 'public/scripts/extensions/memory-graph/lens/css/settings.css'), 'utf8');
+        const wbChatCss = fs.readFileSync(path.join(repoRoot, 'public/scripts/extensions/workbench/css/chat.css'), 'utf8');
+        const wbIterateCss = fs.readFileSync(path.join(repoRoot, 'public/scripts/extensions/workbench/css/iterate.css'), 'utf8');
+
+        expect(mgSettingsCss).toMatch(/\.mlens[\s\S]*?\.lw-seg\s*\{[^}]*flex-wrap:\s*wrap/);
+        expect(mgSettingsCss).not.toMatch(/color-mix\([^)]*transparent\)/);
+
+        expect(wbChatCss).not.toMatch(/\.wbench\.is-compact\s+\.wb-chat-head\s*\{[^}]*flex-wrap:\s*nowrap/);
+        expect(wbChatCss).toMatch(/\.wbench\.is-compact\s+\.wb-chat-head\s*\{[^}]*flex-wrap:\s*wrap/);
+        expect(wbChatCss).toMatch(/\.wb-chat-body\s*>\s*\.wb-msg-ai[^{]*\{[^}]*content-visibility:\s*auto/);
+        expect(wbIterateCss).toMatch(/\.wbench\s+\.wb-chg\s*\{[^}]*content-visibility:\s*auto/);
     });
 });

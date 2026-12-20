@@ -67,6 +67,9 @@
 .wbench .wb-chat-del:hover { color: var(--wb-danger); background: var(--wb-danger-soft); }
 .wbench .wb-chat-body { flex: 1 1 0%; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; background: var(--wb-surface); padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
 .wbench .wb-chat-body > * { flex-shrink: 0; }
+.wbench .wb-chat-body > .wb-msg-me,
+.wbench .wb-chat-body > .wb-msg-turn,
+.wbench .wb-chat-body > .wb-msg-ai { content-visibility: auto; contain-intrinsic-size: auto 96px; }
 .wbench .wb-msg-me { align-self: flex-end; max-width: 78%; padding: 9px 13px; border-radius: 12px 12px 4px 12px; background: var(--wb-accent-soft); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .wbench .wb-msg-ai { max-width: 94%; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; line-height: 1.7; }
 .wbench .wb-msg-ai > * { max-width: 100%; }
@@ -118,7 +121,7 @@
 .wbench.is-compact .wb-msg-ai { max-width: 100%; }
 .wbench.is-compact .wb-main.is-flush,
 .wbench.is-drawer-side .wb-main.is-flush { position: relative; }
-.wbench.is-compact .wb-chat-head { flex-wrap: nowrap; padding: 6px 8px; gap: 6px 8px; }
+.wbench.is-compact .wb-chat-head { flex-wrap: wrap; padding: 6px 8px; gap: 6px 8px; }
 .wbench.is-compact .wb-chat-hist { max-width: 140px; }
 .wbench.is-compact .wb-chat-new span { display: none; }
 .wbench.is-compact .wb-chat-new { padding: 0 8px; }
@@ -154,7 +157,7 @@
 .wbench .wb-ask-prop-card {
     width: 100%;
     max-width: 560px;
-    border: 1px solid color-mix(in srgb, var(--wb-accent) 42%, var(--wb-border));
+    border: 1px solid var(--wb-accent);
     border-radius: var(--wb-r);
     background: var(--wb-surface-2);
     overflow: hidden;
@@ -167,7 +170,7 @@
     gap: 7px;
     padding: 8px 11px;
     border-bottom: 1px solid var(--wb-border);
-    background: color-mix(in srgb, var(--wb-accent) 9%, var(--wb-surface-2));
+    background: var(--wb-accent-soft);
     color: var(--wb-accent);
     font-size: 12px;
     font-weight: 650;
@@ -237,8 +240,8 @@
 .wbench .wb-ask-prop-after {
     padding: 1px 6px;
     border-radius: var(--wb-r-sm);
-    border: 1px solid color-mix(in srgb, var(--wb-accent) 36%, var(--wb-border));
-    background: color-mix(in srgb, var(--wb-accent) 14%, var(--wb-surface));
+    border: 1px solid var(--wb-accent);
+    background: var(--wb-accent-soft);
     color: var(--wb-text);
     font-weight: 550;
     overflow-wrap: anywhere;
@@ -249,8 +252,8 @@
     gap: 5px;
     padding: 4px 7px;
     border-radius: var(--wb-r-sm);
-    border: 1px solid color-mix(in srgb, var(--wb-amber) 42%, var(--wb-border));
-    background: color-mix(in srgb, var(--wb-amber) 11%, var(--wb-surface));
+    border: 1px solid var(--wb-amber);
+    background: var(--wb-amber-soft);
     color: var(--wb-amber);
     font-size: 11.5px;
     line-height: 1.45;
@@ -270,8 +273,8 @@
     margin: 0 11px 8px;
     padding: 7px 9px;
     border-radius: var(--wb-r-sm);
-    border: 1px solid color-mix(in srgb, var(--wb-danger) 48%, var(--wb-border));
-    background: color-mix(in srgb, var(--wb-danger) 12%, var(--wb-surface));
+    border: 1px solid var(--wb-danger);
+    background: var(--wb-danger-soft);
     color: var(--wb-danger);
     font-size: 12px;
     line-height: 1.45;
@@ -294,9 +297,9 @@
     width: 100%;
     max-width: 560px;
     padding: 8px 11px;
-    border: 1px solid color-mix(in srgb, var(--wb-accent) 45%, var(--wb-border));
+    border: 1px solid var(--wb-accent);
     border-radius: var(--wb-r);
-    background: color-mix(in srgb, var(--wb-accent) 10%, var(--wb-surface-2));
+    background: var(--wb-accent-soft);
     font-size: 12px;
     content-visibility: auto;
     contain-intrinsic-size: auto 96px;

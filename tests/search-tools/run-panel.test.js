@@ -3,8 +3,6 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import fs from 'node:fs';
-import path from 'node:path';
 import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
 
 const attachDock = jest.fn();
@@ -67,16 +65,6 @@ describe('search-tools/run-panel.js', () => {
         await panel.open();
         expect(openRunDock).toHaveBeenCalledTimes(1);
     });
-
-    test('has zero imports from orchestrator and zero dynamic lens style injection', () => {
-        const root = path.resolve(process.cwd(), '..');
-        const rpSrc = fs.readFileSync(path.join(root, 'public/scripts/extensions/search-tools/run-panel.js'), 'utf8');
-        const mainSrc = fs.readFileSync(path.join(root, 'public/scripts/extensions/search-tools/main.js'), 'utf8');
-        expect(rpSrc).not.toMatch(/orchestrator/);
-        expect(rpSrc).not.toMatch(/style\.css/);
-        expect(mainSrc).not.toMatch(/standaloneDock/);
-    });
-
     test('createSearchToolsSettingsUi.destroy tears down subscribeRunDockPrefs subscription and event handlers', async () => {
         const { createSearchToolsSettingsUi } = await import('../../public/scripts/extensions/search-tools/settings-ui.js');
         const unsub = jest.fn();

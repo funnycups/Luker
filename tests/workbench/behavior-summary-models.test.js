@@ -10,7 +10,7 @@ import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '
 import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../../public/scripts/lib/builtin-presets.js';
 import { registerLensSharedLocaleData } from '../../public/scripts/lens-shared/locale-data.js';
-import { registerWorkbenchLocaleData } from '../../public/scripts/extensions/workbench/locale-data.js';
+import { ZH_CN as WB_ZH_CN, ZH_TW as WB_ZH_TW } from '../../public/scripts/extensions/workbench/i18n.js';
 import { createSettingsPage } from '../../public/scripts/extensions/workbench/pages/settings.js';
 import {
     buildWorkbenchAiSummary,
@@ -96,9 +96,8 @@ function installLocale(locale) {
     registerLensSharedLocaleData((loc, data) => {
         tables[loc] = { ...(tables[loc] || {}), ...data };
     });
-    registerWorkbenchLocaleData((loc, data) => {
-        tables[loc] = { ...(tables[loc] || {}), ...data };
-    });
+    tables['zh-cn'] = { ...(tables['zh-cn'] || {}), ...WB_ZH_CN };
+    tables['zh-tw'] = { ...(tables['zh-tw'] || {}), ...WB_ZH_TW };
     globalThis.Luker = {
         getContext: () => ({
             getCurrentLocale: () => locale,
@@ -247,6 +246,15 @@ describe('buildWorkbenchAiSummary', () => {
         });
         const enText = renderModel(enModel).fullText;
 
+        const m2En = buildWorkbenchAiSummary({
+            sharedConnection: '',
+            sharedPreset: CURRENT_PRESET_SENTINEL,
+            userPresets: [],
+            reviewChanges: true,
+            targetOverrideCount: 0,
+        });
+        const enSentinelText = renderModel(m2En).fullText;
+
         for (const loc of ['zh-cn', 'zh-tw']) {
             installLocale(loc);
             const m0 = buildWorkbenchAiSummary({
@@ -270,7 +278,7 @@ describe('buildWorkbenchAiSummary', () => {
             const r1 = renderModel(m1);
             expect(r1.fullText).toContain('1');
             expect(r1.fullText).toContain('plugin-only');
-            expect(r1.fullText).not.toContain('(missing)');
+            expect(m1.warnings).toEqual([]);
             expect(r1.fullText).not.toBe(r0.fullText);
 
             const m2 = buildWorkbenchAiSummary({
@@ -281,8 +289,9 @@ describe('buildWorkbenchAiSummary', () => {
                 targetOverrideCount: 0,
             });
             const r2 = renderModel(m2);
-            expect(r2.fullText).not.toContain('Follow active main preset');
-            expect(r2.fullText).not.toContain('（缺失）');
+            expect(m2.tone).toBe('active');
+            expect(m2.warnings).toEqual([]);
+            expect(r2.fullText).not.toBe(enSentinelText);
         }
     });
 });

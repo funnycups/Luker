@@ -973,4 +973,85 @@ describe('Workbench regression sweep: deep links, iterate cross-target guards, S
             else globalThis.fetch = prevFetch;
         }
     });
+
+    test('7. Workbench cleans up popup child overlays on page switch, collapse, and close, and guards Escape on IME or child overlay', async () => {
+        hostState.extensionSettings.workbench = { uiMode: 'advanced' };
+        const reg = createWorkbenchRegistry();
+        hostState.activeWbRegistry = reg;
+        const pageDiv = (name) => {
+            const el = document.createElement('div');
+            el.dataset.testPage = name;
+            return { el };
+        };
+        const wb = mountWorkbench({
+            registry: reg,
+            pages: {
+                simple: () => pageDiv('simple'),
+                home: () => pageDiv('home'),
+                ask: () => pageDiv('ask'),
+                ai: () => pageDiv('ai'),
+                hist: () => pageDiv('hist'),
+                api: () => pageDiv('api'),
+                settings: () => pageDiv('settings'),
+                plugins: () => pageDiv('plugins'),
+            },
+            source: {
+                getContext: () => liveCtx,
+                readSettings: () => hostState.extensionSettings.workbench,
+                writeSettings: (next) => { hostState.extensionSettings.workbench = next; },
+                loadSnapshot: async () => ({ chat: null, preset: null, card: null, world: null, budget: null, providers: {} }),
+                subscribe: () => () => {},
+            },
+            startCollapsed: false,
+        });
+
+        try {
+            const layer = document.querySelector('.wbench');
+            expect(layer).not.toBeNull();
+
+            const attachOverlay = () => {
+                const ov = document.createElement('div');
+                ov.className = 'luker-select is-open';
+                const dismiss = jest.fn(() => ov.classList.remove('is-open'));
+                ov[Symbol.for('luker.overlay.dismiss')] = dismiss;
+                layer.appendChild(ov);
+                return { ov, dismiss };
+            };
+
+            // 1. Escape with IME keyCode 229 does not collapse Workbench
+            const focusTarget = layer.querySelector('button') || layer;
+            focusTarget.focus();
+            const imeEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+            Object.defineProperty(imeEsc, 'keyCode', { value: 229 });
+            layer.dispatchEvent(imeEsc);
+            expect(wb.isCollapsed()).toBe(false);
+
+            // 2. Escape with an open popup child overlay does not collapse Workbench
+            const first = attachOverlay();
+            layer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            expect(wb.isCollapsed()).toBe(false);
+
+            // 3. Page switch cleans up open child overlays
+            wb.open({ page: 'ask' });
+            expect(first.dismiss).toHaveBeenCalledTimes(1);
+            first.ov.remove();
+
+            // 4. Collapse cleans up open child overlays
+            const second = attachOverlay();
+            wb.collapse();
+            expect(second.dismiss).toHaveBeenCalledTimes(1);
+            expect(wb.isCollapsed()).toBe(true);
+            second.ov.remove();
+
+            // 5. Close cleans up open child overlays
+            wb.expand();
+            const third = attachOverlay();
+            wb.close();
+            expect(third.dismiss).toHaveBeenCalledTimes(1);
+        } finally {
+            wb.close();
+            reg.reset();
+            hostState.activeWbRegistry = null;
+        }
+    });
 });

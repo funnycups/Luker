@@ -4,6 +4,7 @@
 // switching, shared state (snapshot, settings), toasts, and live refresh.
 
 import { resolvePublicAssetUrl } from '../../lib/asset-url.js';
+import { cleanupPopupChildOverlays, hasOpenPopupChildOverlay } from '../../lib/popup-dialog.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { h, put, clear, debounce, formatTokens, scrollChildIntoView } from '../../lens-shared/util.js';
 import { emptyState } from '../../lens-shared/ui.js';
@@ -179,7 +180,7 @@ export function mountWorkbench({
         }
         const doc = container?.ownerDocument || globalThis.document;
         if (!doc?.querySelectorAll) return;
-        for (const dlg of doc.querySelectorAll('dialog.wb-help-dialog, dialog.lw-pp-dialog, dialog.wb-fp-url-dialog')) {
+        for (const dlg of doc.querySelectorAll('dialog.wb-help-dialog, dialog.wb-fp-url-dialog')) {
             if (typeof dlg.__wbCancelImport === 'function') {
                 try {
                     dlg.__wbCancelImport();
@@ -190,6 +191,13 @@ export function mountWorkbench({
                 if (typeof dlg.close === 'function' && dlg.open) dlg.close();
             } catch { /* ignore */ }
             dlg.remove();
+        }
+        for (const pp of doc.querySelectorAll('[data-wb-preset-pack-modal="true"]')) {
+            if (typeof pp.__lwDismiss === 'function') {
+                pp.__lwDismiss();
+            } else {
+                pp.remove();
+            }
         }
         for (const bd of doc.querySelectorAll('.lw-dialog-backdrop[data-from-workbench="true"]')) {
             if (typeof bd.__lwDismiss === 'function') {
@@ -267,6 +275,7 @@ export function mountWorkbench({
             current?.onLayout?.(info);
         },
         onCollapse: () => {
+            cleanupPopupChildOverlays(win.layer);
             closeFloatingDialogs();
             current?.hide?.();
             for (const p of Object.values(corePages)) p.onCollapse?.();
@@ -1030,6 +1039,7 @@ export function mountWorkbench({
     }
 
     function showPage(opts = {}) {
+        cleanupPopupChildOverlays(win.layer);
         let next = corePages[activeTab];
         if (!next && activeTab.startsWith('ws:')) {
             const wsId = activeTab.slice(3);
@@ -1165,8 +1175,9 @@ export function mountWorkbench({
     }) || (() => {});
 
     function onKeydown(event) {
-        if (event.key !== 'Escape' || event.isComposing) return;
+        if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
         if (activePresetPackModal) {
+            if (hasOpenPopupChildOverlay(activePresetPackModal.el, document)) return;
             event.preventDefault();
             event.stopPropagation();
             const modalToClose = activePresetPackModal;
@@ -1175,6 +1186,7 @@ export function mountWorkbench({
             return;
         }
         if (win.isCollapsed() || !win.layer.contains(document.activeElement)) return;
+        if (hasOpenPopupChildOverlay(win.layer, document)) return;
         if (current?.onEscape?.()) {
             event.preventDefault();
             event.stopPropagation();
@@ -1189,6 +1201,7 @@ export function mountWorkbench({
     function close() {
         if (destroyed) return;
         destroyed = true;
+        cleanupPopupChildOverlays(win.layer);
         activePresetPackModal?.close?.();
         activePresetPackModal = null;
         closeFloatingDialogs();

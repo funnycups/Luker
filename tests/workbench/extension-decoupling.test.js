@@ -49,9 +49,10 @@ describe('Workbench zero coupling', () => {
         expect(scan(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"](?:[^'"]*\/)?workbench(?:\/[^'"]*)?['"]/)).toEqual([]);
     });
 
-    test('the shared lens-shared/workbench-api.js helper only goes through getExtensionApi (no imports)', () => {
+    test('the shared lens-shared/workbench-api.js helper reaches Workbench only via getExtensionApi and never imports extensions', () => {
         const src = readFileSync(path.join(ROOT, 'public/scripts/lens-shared/workbench-api.js'), 'utf8');
-        expect(src).not.toMatch(/^\s*import\s/m);
+        expect(src).not.toMatch(/from\s+['"][^'"]*extensions\//);
+        expect(src).not.toMatch(/import\s*\(\s*['"][^'"]*extensions\//);
         expect(src).toMatch(/getExtensionApi\?\.\('workbench'\)/);
     });
 

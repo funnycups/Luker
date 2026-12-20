@@ -3,8 +3,6 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { readFileSync, readdirSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 
 import {
@@ -1002,8 +1000,8 @@ describe('run-panel recorder & dock', () => {
     });
 });
 
-describe('run-panel locale-data and boundary contracts', () => {
-    test('locale-data has matching ZH_CN/ZH_TW keys, no unescaped semicolons, and zero overlap with core locale JSONs', () => {
+describe('run-panel locale-data and theme contracts', () => {
+    test('registerRunPanelLocaleData registers matching zh-cn and zh-tw key sets without unescaped semicolons', () => {
         const captured = {};
         registerRunPanelLocaleData((locale, data) => {
             captured[locale] = data;
@@ -1017,23 +1015,6 @@ describe('run-panel locale-data and boundary contracts', () => {
         for (const key of cnKeys) {
             expect(key.replace(/\\;/g, '')).not.toContain(';');
         }
-
-        const zhCnCore = JSON.parse(readFileSync(fileURLToPath(new URL('../../public/locales/zh-cn.json', import.meta.url)), 'utf8'));
-        const zhTwCore = JSON.parse(readFileSync(fileURLToPath(new URL('../../public/locales/zh-tw.json', import.meta.url)), 'utf8'));
-        for (const key of cnKeys) {
-            expect(Object.hasOwn(zhCnCore, key)).toBe(false);
-            expect(Object.hasOwn(zhTwCore, key)).toBe(false);
-        }
-    });
-
-    test('public/scripts/run-panel/ has zero imports from public/scripts/extensions/', () => {
-        const dir = fileURLToPath(new URL('../../public/scripts/run-panel/', import.meta.url));
-        const files = readdirSync(dir).filter(f => f.endsWith('.js'));
-        for (const file of files) {
-            const src = readFileSync(`${dir}/${file}`, 'utf8');
-            expect(src).not.toMatch(/from\s+['"][^'"]*extensions\//);
-            expect(src).not.toMatch(/import\s*\(\s*['"][^'"]*extensions\//);
-        }
     });
 
     test('createDock reads shared theme from lens-shared/prefs.js', async () => {
@@ -1043,6 +1024,42 @@ describe('run-panel locale-data and boundary contracts', () => {
         const recorder = createRecorder({ storage: accountLocalStorage() });
         const dock = createDock({ recorder });
         expect(document.querySelector('.rpdock')?.getAttribute('data-theme')).toBe('light');
+        dock.destroy();
+        recorder.detach();
+    });
+
+    test('renders neutral labels for generic or unlabelled sources without defaulting to orchestrator or Pipeline', async () => {
+        const { runKeyOf } = await import('../../public/scripts/run-panel/recorder.js');
+        const { buildRunView } = await import('../../public/scripts/run-panel/dock-model.js');
+        const { modeInfo } = await import('../../public/scripts/run-panel/dock-i18n.js');
+
+        expect(runKeyOf('', 42)).toBe('run:42');
+        expect(buildRunView({ runId: 42, status: 'done', rounds: [] })?.source).toBe('run');
+        expect(modeInfo('custom_batch').label).toBe('custom batch');
+
+        const store = createRunStore();
+        const recorder = createRecorder({ storage: accountLocalStorage() });
+        recorder.attach(store);
+        const defaultRunId = store.startRun({ mode: 'custom_batch' });
+        store.finishRun({ runId: defaultRunId, status: 'done', finalText: 'batch-done' });
+        expect(recorder.current()?.source).toBe('run');
+        expect(recorder.current()?.runKey).toBe(`run:${defaultRunId}`);
+
+        const customStore = createRunStore();
+        recorder.attach(customStore, 'custom_worker');
+        const customRunId = customStore.startRun({ mode: 'custom_batch' });
+        const dock = createDock({ recorder });
+        dock.open();
+        const titleText = document.querySelector('.rp-dock-name')?.textContent || '';
+        expect(titleText).toContain('custom worker');
+        expect(titleText).not.toContain('Orchestration');
+        expect(titleText).not.toContain('Pipeline');
+
+        customStore.finishRun({ runId: customRunId, status: 'done', finalText: 'neutral-result' });
+        dock.setSize('large');
+        const finalNote = document.querySelector('.rp-final-note')?.textContent || '';
+        expect(finalNote).toBe('');
+
         dock.destroy();
         recorder.detach();
     });

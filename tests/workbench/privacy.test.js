@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 import { redact, redactValue, redactReaders, finishOverview } from '../../public/scripts/lib/request-attribution.js';
 import { askTools, runAsk } from '../../public/scripts/extensions/workbench/model/ask.js';
 import { askOverview, askReaders } from '../../public/scripts/extensions/workbench/source-luker.js';
@@ -217,6 +218,7 @@ describe('workbench privacy and redaction', () => {
     test('content and plugins source toggles own disjoint tools without cross-source leakage', async () => {
         globalThis.Luker = {
             getContext: () => ({
+                resolveTaskAi: createTestResolveTaskAi(),
                 chatCompletionSettings: { chat_completion_source: 'openai' },
                 connectionProfiles: {
                     list: () => [{

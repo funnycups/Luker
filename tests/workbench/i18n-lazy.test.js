@@ -16,8 +16,7 @@ const { nameMap, formatChangeName } = await import('../../public/scripts/extensi
 const { knownRoles, sourceDefs } = await import('../../public/scripts/extensions/workbench/pages/settings.js');
 const { toneLabel, getTones } = await import('../../public/scripts/extensions/workbench/ui/components.js');
 const { cardUnits } = await import('../../public/scripts/extensions/workbench/model/adapters.js');
-const { registerWorkbenchLocaleData } = await import('../../public/scripts/extensions/workbench/locale-data.js');
-const { translate: wbTranslate } = await import('../../public/scripts/extensions/workbench/i18n.js');
+const { ZH_CN: WB_ZH_CN, ZH_TW: WB_ZH_TW, translate: wbTranslate } = await import('../../public/scripts/extensions/workbench/i18n.js');
 
 describe('lazy createPluginI18n evaluation after Luker context attachment', () => {
     test('modules imported before Luker initializes fall back to source text and lazily bind createScopedI18n once Luker is attached', () => {
@@ -26,10 +25,10 @@ describe('lazy createPluginI18n evaluation after Luker context attachment', () =
         expect(wbTranslate('Applied', 'wb_applied')).toBe('Applied');
         expect(wbTranslate('Undo', 'wb_undo')).toBe('Undo');
 
-        const tables = {};
-        registerWorkbenchLocaleData((loc, data) => {
-            tables[loc] = { ...(tables[loc] || {}), ...data };
-        });
+        const tables = {
+            'zh-cn': { ...WB_ZH_CN },
+            'zh-tw': { ...WB_ZH_TW },
+        };
 
         const translatedCalls = [];
         globalThis.Luker = {

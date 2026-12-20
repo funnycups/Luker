@@ -103,6 +103,45 @@ function sanitizeAiTargetPresets(raw) {
     return out;
 }
 
+function firstCleanLegacyPresetRef(section, keys) {
+    if (!isPlainObject(section)) return '';
+    for (const key of keys) {
+        if (typeof section[key] !== 'string') continue;
+        const clean = sanitizeFeaturePresetRef(section[key]);
+        if (clean) return clean;
+    }
+    return '';
+}
+
+function extractLegacyBackupAiTargetPresets(rawExtensions) {
+    if (!isPlainObject(rawExtensions)) return {};
+    const out = {};
+
+    const rawMgExt = rawExtensions['memory-graph'] ?? rawExtensions.memory_graph;
+    const mgSec = isPlainObject(rawMgExt?.memory_graph) ? rawMgExt.memory_graph : rawMgExt;
+    const mgIter = firstCleanLegacyPresetRef(mgSec, ['requestLlmPresetName', 'schemaIterationPresetName']);
+    if (mgIter) {
+        out.memory = mgIter;
+        out.memory_graph = mgIter;
+    }
+
+    const rawOrchExt = rawExtensions.orchestrator;
+    const orchSec = isPlainObject(rawOrchExt?.orchestrator) ? rawOrchExt.orchestrator : rawOrchExt;
+    const orchIter = firstCleanLegacyPresetRef(orchSec, ['requestLlmPresetName', 'aiSuggestPresetName', 'aiSuggestPromptPresetName']);
+    if (orchIter) {
+        out.orch = orchIter;
+    }
+
+    const rawCeaExt = rawExtensions['character-editor-assistant'] ?? rawExtensions.character_editor_assistant;
+    const ceaSec = isPlainObject(rawCeaExt?.character_editor_assistant) ? rawCeaExt.character_editor_assistant : rawCeaExt;
+    const ceaCardIter = firstCleanLegacyPresetRef(ceaSec, ['requestLlmPresetName']);
+    const ceaWorldIter = firstCleanLegacyPresetRef(ceaSec, ['lorebookSyncLlmPresetName', 'requestLlmPresetName']);
+    if (ceaCardIter) out.card = ceaCardIter;
+    if (ceaWorldIter) out.world = ceaWorldIter;
+
+    return out;
+}
+
 function captureWorkbenchTargetPresets(ctx) {
     const ai = ctx?.extensionSettings?.workbench?.ai;
     const captured = new Map();
@@ -250,6 +289,7 @@ function sanitizeAndNormalizePayload(rawPayload, { registry = defaultRegistry, e
 
     const out = { version: 1, extensions: {} };
     const summaryParts = [];
+    const legacyTargetPresets = extractLegacyBackupAiTargetPresets(noToolsPayload.extensions);
 
     if (noToolsPayload.extensions !== undefined) {
         if (!isPlainObject(noToolsPayload.extensions)) {
@@ -281,16 +321,23 @@ function sanitizeAndNormalizePayload(rawPayload, { registry = defaultRegistry, e
         }
     }
 
-    if (isPlainObject(noToolsPayload.workbench)) {
+    if (isPlainObject(noToolsPayload.workbench) || Object.keys(legacyTargetPresets).length > 0) {
         const wb = {};
-        if (typeof noToolsPayload.workbench.uiMode === 'string' && noToolsPayload.workbench.uiMode.trim()) {
-            wb.uiMode = noToolsPayload.workbench.uiMode.trim();
+        if (isPlainObject(noToolsPayload.workbench)) {
+            if (typeof noToolsPayload.workbench.uiMode === 'string' && noToolsPayload.workbench.uiMode.trim()) {
+                wb.uiMode = noToolsPayload.workbench.uiMode.trim();
+            }
+            if (typeof noToolsPayload.workbench.aiDefaultPreset === 'string') {
+                wb.aiDefaultPreset = sanitizeFeaturePresetRef(noToolsPayload.workbench.aiDefaultPreset);
+            }
         }
-        if (typeof noToolsPayload.workbench.aiDefaultPreset === 'string') {
-            wb.aiDefaultPreset = sanitizeFeaturePresetRef(noToolsPayload.workbench.aiDefaultPreset);
-        }
-        if (isPlainObject(noToolsPayload.workbench.aiTargetPresets)) {
-            wb.aiTargetPresets = sanitizeAiTargetPresets(noToolsPayload.workbench.aiTargetPresets);
+        if (isPlainObject(noToolsPayload.workbench?.aiTargetPresets)) {
+            wb.aiTargetPresets = {
+                ...legacyTargetPresets,
+                ...sanitizeAiTargetPresets(noToolsPayload.workbench.aiTargetPresets),
+            };
+        } else if (Object.keys(legacyTargetPresets).length > 0) {
+            wb.aiTargetPresets = legacyTargetPresets;
         }
         if (Object.keys(wb).length > 0) out.workbench = wb;
     }
@@ -497,6 +544,7 @@ export async function applyBackupPayload(ctx, rawPayload, { registry = defaultRe
         }
 
         if (isPlainObject(payload.workbench?.aiTargetPresets)) {
+            const clearUnlistedAiTargets = isPlainObject(rawPayload?.workbench?.aiTargetPresets);
             const nextTargets = payload.workbench.aiTargetPresets;
             const nextKeys = Object.keys(nextTargets);
             const ext = ctx?.extensionSettings;
@@ -507,12 +555,14 @@ export async function applyBackupPayload(ctx, rawPayload, { registry = defaultRe
                 }
                 if (isPlainObject(ext.workbench?.ai)) {
                     const ai = ext.workbench.ai;
-                    for (const [key, entry] of Object.entries(ai)) {
-                        if (key === 'default' || PROTOTYPE_POLLUTION_KEYS.has(key)) continue;
-                        if (!isPlainObject(entry) || Object.hasOwn(nextTargets, key)) continue;
-                        if (Object.hasOwn(entry, 'preset') && entry.preset !== '') {
-                            entry.preset = '';
-                            wbTargetPresetsMutated = true;
+                    if (clearUnlistedAiTargets) {
+                        for (const [key, entry] of Object.entries(ai)) {
+                            if (key === 'default' || PROTOTYPE_POLLUTION_KEYS.has(key)) continue;
+                            if (!isPlainObject(entry) || Object.hasOwn(nextTargets, key)) continue;
+                            if (Object.hasOwn(entry, 'preset') && entry.preset !== '') {
+                                entry.preset = '';
+                                wbTargetPresetsMutated = true;
+                            }
                         }
                     }
                     for (const key of nextKeys) {

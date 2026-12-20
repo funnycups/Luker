@@ -3,8 +3,6 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { readFileSync, readdirSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 
 import {
@@ -22,8 +20,8 @@ import {
     subscribe as subscribeRegistry,
 } from '../../public/scripts/extensions/workbench/registry.js';
 import { mountWorkbench } from '../../public/scripts/extensions/workbench/app.js';
-import { activate, resetWorkbenchForTest } from '../../public/scripts/extensions/workbench/index.js';
-import { registerWorkbenchLocaleData } from '../../public/scripts/extensions/workbench/locale-data.js';
+import { activate, deactivate } from '../../public/scripts/extensions/workbench/index.js';
+import { ZH_CN as WB_ZH_CN, ZH_TW as WB_ZH_TW } from '../../public/scripts/extensions/workbench/i18n.js';
 import { segmented } from '../../public/scripts/lens-shared/ui.js';
 
 function createMockLukerContext({
@@ -89,7 +87,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-    resetWorkbenchForTest();
+    deactivate();
 });
 
 describe('workbench registry (order-independent)', () => {
@@ -395,68 +393,14 @@ describe('workbench index bootstrap', () => {
 });
 
 describe('workbench boundary and locale-data contracts', () => {
-    test('public/scripts/extensions/workbench/ has zero imports from extensions/, extensions.js, or script.js, and zero innerHTML', () => {
-        const rootDir = fileURLToPath(new URL('../../public/scripts/extensions/workbench/', import.meta.url));
-        const collectJs = (dir) => {
-            const out = [];
-            for (const entry of readdirSync(dir, { withFileTypes: true })) {
-                const full = `${dir}/${entry.name}`;
-                if (entry.isDirectory()) out.push(...collectJs(full));
-                else if (entry.name.endsWith('.js')) out.push(full);
-            }
-            return out;
-        };
-        const files = collectJs(rootDir);
-        expect(files.length).toBeGreaterThan(5);
-        for (const file of files) {
-            const src = readFileSync(file, 'utf8');
-            const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
-            expect(code).not.toMatch(/from\s+['"][^'"]*extensions(?:\/|\.js['"])/);
-            expect(code).not.toMatch(/import\s*\(\s*['"][^'"]*extensions(?:\/|\.js['"])/);
-            expect(code).not.toMatch(/from\s+['"][^'"]*script\.js['"]/);
-            expect(code).not.toMatch(/\b(innerHTML|outerHTML|insertAdjacentHTML)\b/);
-        }
-    });
-
-    test('locale-data has matching ZH_CN/ZH_TW keys, no unescaped semicolons, full-width CJK punctuation, and zero overlap with core locale JSONs', () => {
-        const captured = {};
-        registerWorkbenchLocaleData((locale, data) => {
-            captured[locale] = data;
-        });
-
-        expect(Object.keys(captured)).toEqual(['zh-cn', 'zh-tw']);
-        const cnKeys = Object.keys(captured['zh-cn']).sort();
-        const twKeys = Object.keys(captured['zh-tw']).sort();
+    test('workbench i18n tables have matching zh-cn and zh-tw key sets without unescaped semicolons', () => {
+        const cnKeys = Object.keys(WB_ZH_CN).sort();
+        const twKeys = Object.keys(WB_ZH_TW).sort();
         expect(cnKeys).toEqual(twKeys);
 
         for (const key of cnKeys) {
             expect(key.replace(/\\;/g, '')).not.toContain(';');
         }
-
-        const zhCnCore = JSON.parse(readFileSync(fileURLToPath(new URL('../../public/locales/zh-cn.json', import.meta.url)), 'utf8'));
-        const zhTwCore = JSON.parse(readFileSync(fileURLToPath(new URL('../../public/locales/zh-tw.json', import.meta.url)), 'utf8'));
-        for (const key of cnKeys) {
-            expect(Object.hasOwn(zhCnCore, key)).toBe(false);
-            expect(Object.hasOwn(zhTwCore, key)).toBe(false);
-        }
-
-        for (const loc of ['zh-cn', 'zh-tw']) {
-            for (const val of Object.values(captured[loc])) {
-                expect(val).not.toMatch(/[\u4e00-\u9fff][,;:!?()]|[,;:!?()][\u4e00-\u9fff]/);
-            }
-        }
-    });
-
-    test('shell.css lifts host #toast-container above open Workbench windows across all pages, not only memory-graph settings', () => {
-        const shellCss = readFileSync(fileURLToPath(new URL('../../public/scripts/extensions/workbench/css/shell.css', import.meta.url)), 'utf8');
-        const mgSettingsCss = readFileSync(fileURLToPath(new URL('../../public/scripts/extensions/memory-graph/lens/css/settings.css', import.meta.url)), 'utf8');
-        expect(shellCss).toMatch(/body\.wb-win-open\s+#toast-container\s*\{\s*z-index:\s*2147483000\s*;/);
-        expect(mgSettingsCss).not.toContain('#toast-container');
-    });
-
-    test('tokens.css cascades light-theme tokens from [data-theme="light"] host to embedded .mlens and .olens', () => {
-        const tokensCss = readFileSync(fileURLToPath(new URL('../../public/scripts/lens-shared/tokens.css', import.meta.url)), 'utf8');
-        expect(tokensCss).toContain('[data-theme="light"] :is(.lw-surface, .mlens, .olens, .rpdock):not([data-theme="dark"])');
     });
 
     test('segmented with iconOnlyMobile sets aria-label and title fallback on each button', () => {

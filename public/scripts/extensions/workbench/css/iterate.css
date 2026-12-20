@@ -56,7 +56,7 @@
 .wbench .wb-tool-sec-label { margin-top: 4px; font-size: 11px; color: var(--wb-faint); }
 .wbench .wb-tool-sec-label.is-error, .wbench .wb-tool-entry .wb-prompt-text.is-error { color: var(--wb-danger); }
 
-.wbench .wb-chg { width: 100%; border: 1px solid var(--wb-border); border-radius: var(--wb-r); overflow: hidden; background: var(--wb-surface); }
+.wbench .wb-chg { width: 100%; border: 1px solid var(--wb-border); border-radius: var(--wb-r); overflow: hidden; background: var(--wb-surface); content-visibility: auto; contain-intrinsic-size: auto 140px; }
 .wbench .wb-chg.is-discarded { opacity: 0.6; }
 .wbench .wb-chg-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: var(--wb-surface-2); font-size: 12.5px; }
 .wbench .wb-chg-head b { font-weight: 650; }
@@ -74,10 +74,10 @@
 .wbench .wb-chg-foot .wb-note { flex: 1; }
 .wbench .wb-diff { margin-top: 6px; max-height: 320px; overflow: auto; border-radius: 6px; font-size: 12px; line-height: 1.6; }
 .wbench .wb-diff > div { padding: 1px 8px; white-space: pre-wrap; overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 22px; }
-.wbench .wb-diff .is-del { background: var(--wb-danger-soft); color: var(--wb-muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--wb-danger) 60%, var(--wb-surface)); }
-.wbench .wb-diff .is-add { background: color-mix(in srgb, var(--wb-accent) 10%, var(--wb-surface)); }
-.wbench .wb-diff mark { background: color-mix(in srgb, var(--wb-accent) 26%, var(--wb-surface)); color: inherit; border-radius: 3px; }
-.wbench .wb-diff .is-del mark { background: color-mix(in srgb, var(--wb-danger) 24%, var(--wb-surface)); }
+.wbench .wb-diff .is-del { background: var(--wb-danger-soft); color: var(--wb-muted); text-decoration: line-through; text-decoration-color: var(--wb-danger); }
+.wbench .wb-diff .is-add { background: var(--wb-accent-soft); }
+.wbench .wb-diff mark { background: var(--wb-accent-soft); color: inherit; border-radius: 3px; }
+.wbench .wb-diff .is-del mark { background: var(--wb-danger-soft); }
 .wbench .wb-diff .is-same { color: var(--wb-faint); }
 .wbench .wb-diff .is-fold { color: var(--wb-faint); font-style: italic; }
 

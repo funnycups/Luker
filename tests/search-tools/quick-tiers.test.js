@@ -3,8 +3,6 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import {
     applyQuickTier,
@@ -29,6 +27,7 @@ import {
     normalizeProviderConfig,
 } from '../../public/scripts/extensions/search-tools/providers.js';
 import { createSearchToolsQuickTiers, wasSearchConfiguredAtStartup } from '../../public/scripts/extensions/search-tools/quick-tiers.js';
+import { i18n as realSearchI18n, i18nFormat as realSearchI18nFormat } from '../../public/scripts/extensions/search-tools/i18n.js';
 
 const POSITIONS = Object.freeze({
     before: 0,
@@ -196,7 +195,7 @@ describe('search-tools quickTiers adapter', () => {
         jest.restoreAllMocks();
     });
 
-    test('passes validateSettingsDef & validateWorkbenchHooks with 3 real-provider tiers and zero DOM hacks', () => {
+    test('passes validateSettingsDef & validateWorkbenchHooks with 3 real-provider tiers and zero DOM queries during tier operations', async () => {
         expect(typeof createSearchToolsQuickTiers).toBe('function');
         expect(typeof wasSearchConfiguredAtStartup).toBe('function');
 
@@ -212,11 +211,17 @@ describe('search-tools quickTiers adapter', () => {
         expect(choices).not.toContain('auto-current');
         expect(choices).not.toContain('wikipedia');
 
-        const quickTiersSrc = readFileSync(
-            fileURLToPath(new URL('../../public/scripts/extensions/search-tools/quick-tiers.js', import.meta.url)),
-            'utf8',
-        );
-        expect(quickTiersSrc).not.toMatch(/\bdocument\b|\bquerySelector|manage-api-keys|\bjQuery\b|\$\(/);
+        document.body.innerHTML = '';
+        const qsSpy = jest.spyOn(document, 'querySelector');
+        const qsaSpy = jest.spyOn(document, 'querySelectorAll');
+        const byIdSpy = jest.spyOn(document, 'getElementById');
+        expect(detectQuickTier(def)).toBe('off');
+        expect(describeQuickTiers(def).tierId).toBe('off');
+        await applyQuickTier(def, 'free-auto');
+        expect(detectQuickTier(def)).toBe('free-auto');
+        expect(qsSpy).not.toHaveBeenCalled();
+        expect(qsaSpy).not.toHaveBeenCalled();
+        expect(byIdSpy).not.toHaveBeenCalled();
     });
 
     test('all 3 tiers round-trip cleanly across every transition pair, off disables preRequestEnabled, and hooks.wasConfiguredAtStartup checks enabled || preRequestEnabled', async () => {
@@ -421,12 +426,12 @@ describe('search-tools quickTiers adapter', () => {
         expect(describeQuickTiers(def).enabled).toBe(false);
     });
 
-    test('describeQuickTiers and search-tools i18n table parity and fullwidth CJK punctuation', async () => {
+    test('describeQuickTiers reports accurate tier status and localized labels through real search-tools i18n', async () => {
         const harness = setupSearchToolsHarness({
             settings: makeBaseSettings({ enabled: false, preRequestEnabled: false, provider: 'ddg' }),
         });
         cleanupFn = harness.cleanup;
-        const { def } = harness;
+        const { def, liveContext } = harness;
 
         expect(describeQuickTiers(def)).toMatchObject({ tierId: 'off', enabled: false, statusText: 'Off' });
         await applyQuickTier(def, 'free-auto');
@@ -438,30 +443,26 @@ describe('search-tools quickTiers adapter', () => {
         expect(describeQuickTiers(def).statusText).toContain('Tavily');
         expect(describeQuickTiers(def).statusText).toContain('API key not configured');
 
-        const quickSrc = readFileSync(
-            fileURLToPath(new URL('../../public/scripts/extensions/search-tools/quick-tiers.js', import.meta.url)),
-            'utf8',
-        );
-        const i18nSrc = readFileSync(
-            fileURLToPath(new URL('../../public/scripts/extensions/search-tools/i18n.js', import.meta.url)),
-            'utf8',
-        );
-        const keys = [
-            ...quickSrc.matchAll(/\bi18n(?:Format)?\(\s*'((?:\\'|[^'])+)'/g),
-        ].map(m => m[1].replace(/\\'/g, '\''));
-        expect(keys.length).toBeGreaterThan(0);
-
-        const cnBlock = i18nSrc.match(/const ZH_CN = \{([\s\S]*?)\n\};/)?.[1] || '';
-        const twBlock = i18nSrc.match(/const ZH_TW = \{([\s\S]*?)\n\};/)?.[1] || '';
-        for (const key of keys) {
-            const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, '\\\'');
-            const re = new RegExp(`'${escaped}'\\s*:\\s*'((?:\\\\'|[^'])*)'`);
-            const cnVal = cnBlock.match(re)?.[1];
-            const twVal = twBlock.match(re)?.[1];
-            expect(typeof cnVal).toBe('string');
-            expect(typeof twVal).toBe('string');
-            expect(cnVal).not.toMatch(/[\u4e00-\u9fff][,.;:!?()]|[,.;:!?()][\u4e00-\u9fff]/);
-            expect(twVal).not.toMatch(/[\u4e00-\u9fff][,.;:!?()]|[,.;:!?()][\u4e00-\u9fff]/);
+        for (const locale of ['zh-CN', 'zh-TW']) {
+            liveContext.getCurrentLocale = () => locale;
+            const localizedAdapter = createSearchToolsQuickTiers({
+                getContext: () => liveContext,
+                getSettings: () => harness.settings,
+                hasConfiguredSecret: () => false,
+                i18n: realSearchI18n,
+                i18nFormat: realSearchI18nFormat,
+                syncSharedLorebookForCurrentChat: async () => {},
+            });
+            expect(localizedAdapter.label().length).toBeGreaterThan(0);
+            expect(localizedAdapter.help().length).toBeGreaterThan(0);
+            expect(localizedAdapter.openLabel().length).toBeGreaterThan(0);
+            for (const tier of localizedAdapter.tiers) {
+                expect(tier.label().length).toBeGreaterThan(0);
+                expect(tier.status().length).toBeGreaterThan(0);
+            }
+            const alerts = localizedAdapter.alerts(def.store);
+            expect(alerts.length).toBeGreaterThan(0);
+            expect(alerts[0].text().length).toBeGreaterThan(0);
         }
     });
 

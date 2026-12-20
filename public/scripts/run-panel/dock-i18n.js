@@ -145,8 +145,12 @@ export function listSeparator() {
 export const statusLabel = (status) => i18n(STATUS[status] || STATUS.done);
 
 export function modeInfo(mode) {
-    const info = MODES[mode] || MODES.spec;
-    return { label: i18n(info.label), hint: i18n(info.hint) };
+    const key = String(mode || '').trim();
+    if (MODES[key]) {
+        const info = MODES[key];
+        return { label: i18n(info.label), hint: i18n(info.hint) };
+    }
+    return { label: humanizeId(key) || i18n('Run panel'), hint: '' };
 }
 
 export function humanizeId(id) {

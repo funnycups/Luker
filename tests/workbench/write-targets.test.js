@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import { activate, resetWorkbenchForTest } from '../../public/scripts/extensions/workbench/index.js';
+import { activate, deactivate } from '../../public/scripts/extensions/workbench/index.js';
 import { getIterateTargets } from '../../public/scripts/extensions/workbench/registry.js';
 import { createCardTarget } from '../../public/scripts/extensions/workbench/targets/card.js';
 import { createWorldTarget } from '../../public/scripts/extensions/workbench/targets/world.js';
@@ -123,13 +123,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-    resetWorkbenchForTest();
+    deactivate();
     delete globalThis.Luker;
     jest.restoreAllMocks();
 });
 
 describe('workbench write targets (preset, card, world)', () => {
-    test('activate registers built-in preset, card, and world targets and reset cleans them up', () => {
+    test('activate registers built-in preset, card, and world targets and deactivate cleans them up', () => {
         const { ctx } = createMockCardWorldCtx();
         globalThis.Luker = { getContext: () => ctx };
 
@@ -139,7 +139,7 @@ describe('workbench write targets (preset, card, world)', () => {
         expect(ids).toContain('card');
         expect(ids).toContain('world');
 
-        resetWorkbenchForTest();
+        deactivate();
         expect(getIterateTargets()).toEqual([]);
     });
 

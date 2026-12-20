@@ -4,7 +4,7 @@ import { test, expect, beforeAll } from '@jest/globals';
 import { defaultBox, clampBox, compactDefaultBox, clampCompactBox, maxBox, isCompactWidth, parseSavedBox, clampPill, MIN_W, MIN_COMPACT_W } from '../../public/scripts/extensions/workbench/model/geometry.js';
 import { formatTokens, relativeTime, formatDuration } from '../../public/scripts/lens-shared/util.js';
 import { registerLensSharedLocaleData } from '../../public/scripts/lens-shared/locale-data.js';
-import { registerWorkbenchLocaleData } from '../../public/scripts/extensions/workbench/locale-data.js';
+import { ZH_CN as WB_ZH_CN } from '../../public/scripts/extensions/workbench/i18n.js';
 
 const zhTable = {
     'just now': '刚刚',
@@ -16,9 +16,7 @@ beforeAll(() => {
     registerLensSharedLocaleData((loc, data) => {
         if (loc === 'zh-cn') Object.assign(zhTable, data);
     });
-    registerWorkbenchLocaleData((loc, data) => {
-        if (loc === 'zh-cn') Object.assign(zhTable, data);
-    });
+    Object.assign(zhTable, WB_ZH_CN);
     globalThis.Luker = {
         getContext: () => ({
             translate: (text) => zhTable[text] ?? text,

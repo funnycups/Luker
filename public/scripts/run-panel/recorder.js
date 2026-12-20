@@ -17,7 +17,7 @@ const TERMINAL = new Set(['done', 'failed']);
 const UNINITIALIZED = Symbol('uninitialized');
 
 export function runKeyOf(source, runId) {
-    return `${String(source || 'orchestrator')}:${String(runId ?? '')}`;
+    return `${String(source || 'run')}:${String(runId ?? '')}`;
 }
 
 export function parseRunKey(target) {
@@ -314,9 +314,9 @@ export function createRecorder({
         .filter(Boolean);
 
     return {
-        attach(store, source = 'orchestrator') {
+        attach(store, source = 'run') {
             if (!store?.subscribe || attached.has(store)) return;
-            const entry = { store, source: String(source || 'orchestrator'), current: null, unsubscribe: null };
+            const entry = { store, source: String(source || 'run'), current: null, unsubscribe: null };
             attached.set(store, entry);
             entry.unsubscribe = store.subscribe(event => onEvent(entry, event));
             const run = store.getCurrentRun?.();

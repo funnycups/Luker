@@ -180,6 +180,21 @@ dialog.wb-help-dialog[open] {
     display: flex;
     flex-direction: column;
 }
+dialog.wb-help-dialog > .popup-body,
+dialog.wb-help-dialog > .popup-body > .popup-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 0;
+    margin: 0;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+}
 dialog.wb-help-dialog[data-theme="light"] {
     background: #ffffff;
     color: #181c24;

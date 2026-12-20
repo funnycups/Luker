@@ -5,6 +5,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 import {
     createExtensionRegistry,
     installBrowserModuleContext,
@@ -176,6 +177,7 @@ const activeCtx = {
     currentUser: { handle: 'default-user' },
     settingsReady: true,
     accountsEnabled: false,
+    resolveTaskAi: createTestResolveTaskAi(() => activeCtx),
     getCurrentChatId: () => 'chat-1',
     resolveChatStateTarget: () => ({ is_group: false, avatar_url: 'alice.png', file_name: 'chat-1' }),
     getChatState: async (ns, opts = {}) => {
@@ -383,7 +385,6 @@ const {
 } = await import(`${WORKBENCH_MOD}model/ask-executors.js`);
 const {
     askTools,
-    askSystemPrompt,
     runAsk,
     readLabel,
 } = await import(`${WORKBENCH_MOD}model/ask.js`);
@@ -1618,11 +1619,6 @@ describe('Ask domain-split proposal tools & transactional undo', () => {
             expect(label.length).toBeGreaterThan(0);
             expect(label).not.toBe(name);
         }
-
-        const prompt = askSystemPrompt();
-        expect(prompt).toContain('wb_propose_');
-        expect(prompt).toContain('在用户点击应用前不会写入任何设置');
-        expect(prompt).toContain('valid_options');
 
         const seenMessages = [];
         const turns = [

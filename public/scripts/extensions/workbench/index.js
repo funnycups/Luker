@@ -24,6 +24,7 @@ const getContext = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerCon
 
 let handle = null;
 let initialized = false;
+let boundCtx = null;
 let boundAppReady = null;
 let boundSettingsUpdated = null;
 let unsubRegistry = null;
@@ -225,10 +226,7 @@ function syncEntrySurfaces({ refreshHandle = true } = {}) {
         addNativeAiButtons();
         const mode = getEntryMode();
         if (mode === 'topbar') {
-            const mountedTopbar = addTopbarButton();
-            if (!mountedTopbar && workbenchSettings()?.pill === true && !handle) {
-                mount({ collapsed: true });
-            }
+            addTopbarButton();
             if (refreshHandle) handle?.refresh?.();
         } else if (mode === 'pill') {
             removeTopbarButton();
@@ -251,9 +249,10 @@ function syncEntrySurfaces({ refreshHandle = true } = {}) {
  * 此时设置已加载，其他扩展的脚本都还没运行，因此新账号探测一定早于任何扩展写默认值。
  */
 export function activate() {
-    if (initialized) return;
+    if (initialized) return deactivate;
     const ctx = getContext();
-    if (!ctx) return;
+    if (!ctx) return deactivate;
+    boundCtx = ctx;
 
     const { eventSource, eventTypes } = ctx;
     markFirstRunSimpleDefault(ctx);
@@ -318,10 +317,11 @@ export function activate() {
         };
         eventSource.on(eventTypes.SETTINGS_UPDATED, boundSettingsUpdated);
     }
+    return deactivate;
 }
 
-export function resetWorkbenchForTest() {
-    const ctx = getContext();
+export function deactivate() {
+    const ctx = boundCtx || getContext();
     if (boundAppReady && ctx?.eventSource && ctx?.eventTypes?.APP_READY) {
         ctx.eventSource.off?.(ctx.eventTypes.APP_READY, boundAppReady);
     }
@@ -330,6 +330,7 @@ export function resetWorkbenchForTest() {
         ctx.eventSource.off?.(ctx.eventTypes.SETTINGS_UPDATED, boundSettingsUpdated);
     }
     boundSettingsUpdated = null;
+    boundCtx = null;
     unsubRegistry?.();
     unsubRegistry = null;
     unsubBindings?.();
