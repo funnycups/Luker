@@ -591,7 +591,8 @@
 .mlens .ml-filter-label { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 6px; font-size: 13px; font-weight: 650; }
 .mlens .ml-filter-label-note { font-size: 12px; font-weight: 400; color: var(--ml-text-faint); }
 .mlens .ml-filter-presetrow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.mlens .ml-filter-presetrow .lw-select { flex: 1 1 140px; width: auto; }
+.mlens .ml-filter-presetrow .lw-select,
+.mlens .ml-filter-presetrow .luker-select { flex: 1 1 140px; width: auto; }
 .mlens .ml-filter-name { flex: 1 1 160px; width: auto; height: 32px; padding: 0 9px; }
 .mlens .ml-filter-del { color: var(--ml-danger); }
 .mlens .ml-filter-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -616,6 +617,8 @@
 .mlens .ml-filter-diag-head { display: flex; align-items: center; gap: 8px; font-weight: 650; }
 .mlens .ml-filter-diag-tag { padding: 1px 7px; border-radius: 999px; background: var(--ml-accent-soft); color: var(--ml-accent); font-size: 11.5px; }
 .mlens .ml-filter-sample { width: auto; height: 28px; font-weight: 400; }
+.mlens .ml-filter-sample.luker-select { width: auto; height: auto; }
+.mlens .ml-filter-sample.luker-select .luker-select-trigger { height: 28px; min-height: 28px; font-weight: 400; }
 .mlens .ml-filter-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .mlens .ml-filter-pane { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--ml-border); border-radius: var(--ml-radius); overflow: hidden; }
 .mlens .ml-filter-pane + .ml-filter-pane { border-color: color-mix(in srgb, var(--ml-accent) 40%, var(--ml-border)); }

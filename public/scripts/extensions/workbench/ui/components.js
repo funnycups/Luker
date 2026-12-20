@@ -114,9 +114,34 @@ export function segmented(options, value, onChange, { ariaLabel = '', className 
     return sharedSegmented(options, value, onChange, { ariaLabel, className, renderIcon: icon });
 }
 
-/** <select> with plain-text options. `follow` greys it out when the first option is picked. */
-export function select(options, value, onChange, { ariaLabel = '', follow = false, className = '', disabled = false } = {}) {
-    return selectInput(options, value, onChange, { ariaLabel, follow, className, disabled });
+/** Unified luker-select with plain-text options. `follow` greys it out when the first option is picked. */
+export function select(options, value, onChange, {
+    ariaLabel = '',
+    follow = false,
+    className = '',
+    disabled = false,
+    dataset = null,
+    searchable = 'auto',
+    allowClear = false,
+    placeholder = '',
+    searchPlaceholder = '',
+    emptyText = '',
+    dropdownClassName = '',
+} = {}) {
+    return selectInput(options, value, onChange, {
+        ariaLabel,
+        follow,
+        className,
+        disabled,
+        dataset,
+        searchable,
+        allowClear,
+        placeholder,
+        searchPlaceholder,
+        emptyText,
+        dropdownClassName,
+        translate: i18n,
+    });
 }
 
 /**

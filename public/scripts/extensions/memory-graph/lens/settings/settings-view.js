@@ -38,7 +38,8 @@ import { typeDisplayName } from '../schema/schema-model.js';
 import { createCadenceVisualizer } from './cadence-visualizer.js';
 import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../../../lib/builtin-presets.js';
 import { buildPluginGroupedPresetModel } from '../../../../lens-shared/preset-selectors.js';
-import { createGroupedPresetSelect, isGroupedPresetSelectActive } from '../../../../lens-shared/grouped-preset-select.js';
+import { createGroupedPresetSelect } from '../../../../lens-shared/grouped-preset-select.js';
+import { destroyLukerSelectsIn, isLukerSelectActive } from '../../../../lens-shared/select.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../../../lens-shared/preset-examples.js';
 
 const REPAINT_KEYS = new Set(['recallMethod', 'ragUseRerank', 'ragUseQueryRewrite', 'recallInjectPosition']);
@@ -763,9 +764,11 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         });
 
         let cleanedUp = false;
+        let modalContent = null;
         function cleanupModal() {
             if (cleanedUp) return;
             cleanedUp = true;
+            destroyLukerSelectsIn(modalContent);
             modalSummary.destroy();
             if (activeModalCleanup === cleanupModal) activeModalCleanup = null;
         }
@@ -850,6 +853,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
             roundLimitField,
             roundsField,
             typesField);
+        modalContent = content;
         modalSummary.bindScope(content);
         syncModalState();
 
@@ -1162,6 +1166,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         const scroll = el.scrollTop;
         statusEl.textContent = source.ops.status();
         syncErrorBanner();
+        destroyLukerSelectsIn(el);
         clear(el);
         const masterHidden = Boolean(view.values.enabled);
         masterSummary.el.hidden = masterHidden;
@@ -1199,7 +1204,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         el.scrollTop = scroll;
     }
 
-    const editingHere = () => isGroupedPresetSelectActive(el, { includeFocus: true })
+    const editingHere = () => isLukerSelectActive(el, { includeFocus: true })
         || (el.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName));
 
     return {
@@ -1212,6 +1217,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         dirtyCount,
         destroy() {
             activeModalCleanup?.();
+            destroyLukerSelectsIn(el);
             masterSummary.destroy();
             extractionSummary.destroy();
             extractionModeSummary.destroy();

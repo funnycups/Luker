@@ -5,6 +5,7 @@
 // Edits stay in the dialog until save.
 
 import { h, clear, put } from '../../../../lens-shared/util.js';
+import { selectInput } from '../../../../lens-shared/ui.js';
 import { i18n, i18nFormat, listSeparator } from '../i18n.js';
 import { button, switchControl, checkRow } from '../ui/components.js';
 import { COMMON_BLACK, commonWhiteTags, addToList, filterText, invalidTokens, planWarnings, parseTagList } from './tag-filter.js';
@@ -39,7 +40,21 @@ export function openFilterDialog({ access, aiAccess, confirmModal, showToast }) 
     const lensText = (i) => readFor(i, { black: '', white: '' })?.before || '';
     let diagnosis = null;
     let busy = false;
+    let presetSelectControl = null;
+    let sampleSelectControl = null;
     const current = () => state.presets.find(p => p.id === state.active) || state.presets[0];
+    const destroyPresetSelect = () => {
+        presetSelectControl?.destroy?.();
+        presetSelectControl = null;
+    };
+    const destroySampleSelect = () => {
+        sampleSelectControl?.destroy?.();
+        sampleSelectControl = null;
+    };
+    const destroySelects = () => {
+        destroyPresetSelect();
+        destroySampleSelect();
+    };
 
     const root = h('div', { class: 'ml-filter' });
     const presetBox = h('section', { class: 'ml-filter-presets' });
@@ -64,10 +79,15 @@ export function openFilterDialog({ access, aiAccess, confirmModal, showToast }) 
 
     // ----- Presets ---------------------------------------------------------
     function paintPresets() {
+        destroyPresetSelect();
         clear(presetBox);
-        const select = h('select', { class: 'lw-select', 'aria-label': i18n('Filter profile'), onChange: (e) => { state.active = e.target.value; diagnosis = null; paintAll(); } },
-            state.presets.map(p => h('option', { value: p.id, text: p.name || i18n('Unnamed profile') })));
-        select.value = current().id;
+        const select = selectInput(
+            state.presets.map(p => ({ value: p.id, label: p.name || i18n('Unnamed profile') })),
+            current().id,
+            (val) => { state.active = val; diagnosis = null; paintAll(); },
+            { ariaLabel: i18n('Filter profile'), translate: i18n },
+        );
+        presetSelectControl = select;
         const name = h('input', {
             type: 'text', class: 'ml-schema-input ml-filter-name', value: current().name, maxlength: 30,
             placeholder: i18n('Give this profile a name'), 'aria-label': i18n('Profile name'),
@@ -75,6 +95,7 @@ export function openFilterDialog({ access, aiAccess, confirmModal, showToast }) 
                 current().name = e.target.value;
                 const option = select.querySelector(`option[value="${CSS.escape(current().id)}"]`);
                 if (option) option.textContent = e.target.value.trim() || i18n('Unnamed profile');
+                select.sync();
             },
         });
         put(presetBox,
@@ -174,13 +195,21 @@ export function openFilterDialog({ access, aiAccess, confirmModal, showToast }) 
 
     // ----- Preview ---------------------------------------------------------
     function paintPreview() {
+        destroySampleSelect();
         clear(previewBox);
         put(previewBox, h('div', { class: 'ml-filter-label' },
             h('span', { text: i18n('Preview') }),
             replies.length ? (() => {
-                const select = h('select', { class: 'lw-select ml-filter-sample', 'aria-label': i18n('Pick a reply'), onChange: (e) => { sampleIndex = Number(e.target.value); paintHints(); paintPreview(); } },
-                    replies.map((r, i) => h('option', { value: String(i), text: i === 0 ? i18nFormat('Latest (floor ${0})', r.floor) : i18nFormat('Floor ${0}', r.floor) })));
-                select.value = String(sampleIndex);
+                const select = selectInput(
+                    replies.map((r, i) => ({
+                        value: String(i),
+                        label: i === 0 ? i18nFormat('Latest (floor ${0})', r.floor) : i18nFormat('Floor ${0}', r.floor),
+                    })),
+                    String(sampleIndex),
+                    (val) => { sampleIndex = Number(val); paintHints(); paintPreview(); },
+                    { ariaLabel: i18n('Pick a reply'), className: 'ml-filter-sample', translate: i18n },
+                );
+                sampleSelectControl = select;
                 return select;
             })() : null));
         const result = readFor(sampleIndex, planNow());
@@ -250,6 +279,7 @@ export function openFilterDialog({ access, aiAccess, confirmModal, showToast }) 
         className: 'is-xwide',
         okLabel: i18n('Save'),
         onOk: () => {
+            destroySelects();
             for (const p of state.presets) {
                 p.name = String(p.name || '').trim() || i18n('Unnamed profile');
                 p.black = String(p.black || '').trim();
@@ -257,5 +287,6 @@ export function openFilterDialog({ access, aiAccess, confirmModal, showToast }) 
             }
             try { access.write(state); showToast(state.enabled ? i18n('Tag filter saved and active') : i18n('Saved (the filter is not enabled)'), { tone: 'ok' }); } catch (err) { showToast(i18nFormat('Tag filter error: ${0}', String(err?.message || err))); }
         },
+        onCancel: destroySelects,
     });
 }

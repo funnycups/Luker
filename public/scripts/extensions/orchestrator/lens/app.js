@@ -830,6 +830,7 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
         unsubscribeRecorder();
         compactMql?.removeEventListener?.('change', syncCompact);
         for (const view of Object.values(views)) view.destroy?.();
+        inspector.destroy?.();
         unsubscribeDrafts();
         root.remove();
         onClose?.();

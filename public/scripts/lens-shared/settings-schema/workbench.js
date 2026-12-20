@@ -28,9 +28,14 @@ import { fieldChoices, fieldGroupedPresetModel } from './sources.js';
 import {
     destroyGroupedPresetSelect,
     enhanceGroupedPresetSelect,
-    isGroupedPresetSelectActive,
     syncGroupedPresetSelect,
 } from '../grouped-preset-select.js';
+import {
+    destroyLukerSelect,
+    enhanceLukerSelect,
+    isLukerSelectActive,
+    syncLukerSelect,
+} from '../select.js';
 
 const STYLE_ID = 'luker-settings-schema-workbench-css';
 
@@ -276,7 +281,7 @@ export function renderWorkbenchSettings(def, host, {
             });
             paint = (s, disabled) => {
                 sel.disabled = Boolean(disabled);
-                if (isGroupedPresetSelectActive(sel)) return;
+                if (isLukerSelectActive(sel)) return;
                 const desired = String(s[field.key] ?? '');
                 syncGroupedPresetSelect(sel, desired);
             };
@@ -290,25 +295,30 @@ export function renderWorkbenchSettings(def, host, {
                     void commitField(field, sel.value, () => {
                         const fresh = readState(def);
                         paint(fresh, isDisabled(field, fresh));
-                        sel.value = String(fresh[field.key] ?? '');
                     });
                 },
             });
             ctlHost.append(sel);
             row.append(head, ctlHost);
+            enhanceLukerSelect(sel, {
+                ariaLabel: label,
+                wrapperClassName: 'lss-select',
+                translate: (text) => resolveText(text),
+            });
             let sig = '';
             paint = (s, disabled) => {
+                sel.disabled = Boolean(disabled);
+                if (isLukerSelectActive(sel)) return;
                 const choices = fieldChoices(field, s).map(o => ({ value: String(o.value), label: o.label }));
                 const nextSig = JSON.stringify(choices);
                 if (sig !== nextSig) {
                     sig = nextSig;
                     sel.replaceChildren(...choices.map(o => h('option', { value: o.value, text: o.label })));
                 }
-                if (sel.ownerDocument?.activeElement !== sel || sel.value !== String(s[field.key] ?? '')) {
-                    sel.value = String(s[field.key] ?? '');
-                }
-                sel.disabled = disabled;
+                const desired = String(s[field.key] ?? '');
+                syncLukerSelect(sel, desired);
             };
+            destroy = () => destroyLukerSelect(sel);
         } else if (field.type === 'number' || field.type === 'slider') {
             row.classList.add('lss-inline');
             const formatNum = (val) => (

@@ -1881,7 +1881,7 @@ describe('Ask domain-split proposal tools & transactional undo', () => {
         layer2.querySelector('.wb-sh-nav-seg .lw-seg-btn[data-simple-tab="ask"]').click();
         await flush();
 
-        const histSelect = layer2.querySelector('.wb-chat-hist');
+        const histSelect = layer2.querySelector('select.wb-chat-hist');
         expect(histSelect.options.length).toBeGreaterThan(1);
         histSelect.value = histSelect.options[1].value;
         histSelect.dispatchEvent(new window.Event('change'));
@@ -1961,7 +1961,7 @@ describe('Ask domain-split proposal tools & transactional undo', () => {
         const busyPage = createAskPage(busyApp);
         document.body.appendChild(busyPage.el);
         await busyPage.show();
-        const busyHist = busyPage.el.querySelector('.wb-chat-hist');
+        const busyHist = busyPage.el.querySelector('select.wb-chat-hist');
         busyHist.value = 'busy_sess';
         busyHist.dispatchEvent(new window.Event('change'));
         await new Promise(r => setTimeout(r, 20));
@@ -2048,7 +2048,7 @@ describe('Ask domain-split proposal tools & transactional undo', () => {
         });
         document.body.appendChild(page.el);
         await page.show();
-        const histSelect = page.el.querySelector('.wb-chat-hist');
+        const histSelect = page.el.querySelector('select.wb-chat-hist');
         histSelect.value = 'async_undo_sess';
         histSelect.dispatchEvent(new window.Event('change'));
         await flush();

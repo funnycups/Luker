@@ -22,6 +22,7 @@
 import { escapeHtml as esc } from '../lib/html-escape.js';
 import { buildGroupedPresetModel, getPresetGroups } from '../lens-shared/preset-selectors.js';
 import { destroyGroupedPresetSelect, enhanceGroupedPresetSelect } from '../lens-shared/grouped-preset-select.js';
+import { destroyLukerSelect, enhanceLukerSelect } from '../lens-shared/select.js';
 
 const PRESET_SCOPE_APIS = ['openai', 'claude', 'textgenerationwebui', 'kobold', 'novel'];
 
@@ -383,6 +384,8 @@ export async function pickTargetScope(context, t = (s) => s, title = '', suggest
     // After the popup renders, wire kind-radio show/hide and enhance preset selector.
     const dlg = popup.dlg;
     const presetSelect = dlg?.querySelector('[data-skill-scope-preset]') ?? null;
+    const orchPresetSelect = dlg?.querySelector('[data-skill-scope-orch-preset]') ?? null;
+    const charSelect = dlg?.querySelector('[data-skill-scope-character]') ?? null;
     if (dlg) {
         const presetRow = dlg.querySelector('[data-skill-scope-row="preset"]');
         const orchPresetRow = dlg.querySelector('[data-skill-scope-row="orch-preset"]');
@@ -404,6 +407,18 @@ export async function pickTargetScope(context, t = (s) => s, title = '', suggest
                 translate: t,
             });
         }
+        if (typeof HTMLSelectElement !== 'undefined' && orchPresetSelect instanceof HTMLSelectElement) {
+            enhanceLukerSelect(orchPresetSelect, {
+                searchable: 'auto',
+                translate: t,
+            });
+        }
+        if (typeof HTMLSelectElement !== 'undefined' && charSelect instanceof HTMLSelectElement) {
+            enhanceLukerSelect(charSelect, {
+                searchable: 'auto',
+                translate: t,
+            });
+        }
     }
 
     let result;
@@ -411,6 +426,8 @@ export async function pickTargetScope(context, t = (s) => s, title = '', suggest
         result = await popupPromise;
     } finally {
         destroyGroupedPresetSelect(presetSelect);
+        destroyLukerSelect(orchPresetSelect);
+        destroyLukerSelect(charSelect);
     }
     if (result !== POPUP_RESULT.AFFIRMATIVE) return null;
     return chosen;

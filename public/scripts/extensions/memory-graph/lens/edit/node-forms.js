@@ -3,6 +3,7 @@
 // Forms for creating and deleting memories and managing their relationships.
 
 import { h } from '../../../../lens-shared/util.js';
+import { destroyLukerSelectsIn } from '../../../../lens-shared/select.js';
 import { i18n, i18nFormat, typeLabel, fieldLabel, relationOptionLabel, relationTypes } from '../i18n.js';
 import { button, checkRow, iconButton } from '../ui/components.js';
 import { confirmText, formField, openModal, selectInput } from '../panels/modal.js';
@@ -42,10 +43,12 @@ export function openCreateNode(app) {
     const types = typeOptions(model).filter(option => model.schemaColumns.has(option.value));
     const typeSelect = selectInput(types, types[0]?.value || '', paint);
     paint(typeSelect.value);
+    const content = h('div', { class: 'ml-aiset' }, formField(i18n('Type'), typeSelect), columnsBox);
     openModal(app, {
         title: i18n('New memory'),
-        content: h('div', { class: 'ml-aiset' }, formField(i18n('Type'), typeSelect), columnsBox),
+        content,
         okLabel: i18n('Create'),
+        onClose: () => destroyLukerSelectsIn(content),
         async onOk() {
             const fields = {};
             for (const [key, input] of inputs) {
@@ -107,17 +110,19 @@ export function openNodeProperties(app, node) {
     const seqInput = h('input', { class: 'ml-schema-input', type: 'number', step: 1, value: node.seqTo >= 0 ? String(node.seqTo) : '' });
     const parentSelect = selectInput(nodeOptions(model, { exclude: node.id, empty: i18n('(none)') }), node.parentId);
     let archived = node.archived;
+    const content = h('div', { class: 'ml-aiset' },
+        h('div', { class: 'ml-aiset-fields' },
+            formField(i18n('Type'), typeSelect),
+            formField(i18n('Level'), levelSelect),
+            formField(i18n('Name'), titleInput),
+            formField(i18n('Floor'), seqInput)),
+        formField(i18n('Parent'), parentSelect),
+        checkRow({ checked: archived, label: i18n('Archived'), onChange: (value) => { archived = value; } }));
     openModal(app, {
         title: i18n('Node properties'),
-        content: h('div', { class: 'ml-aiset' },
-            h('div', { class: 'ml-aiset-fields' },
-                formField(i18n('Type'), typeSelect),
-                formField(i18n('Level'), levelSelect),
-                formField(i18n('Name'), titleInput),
-                formField(i18n('Floor'), seqInput)),
-            formField(i18n('Parent'), parentSelect),
-            checkRow({ checked: archived, label: i18n('Archived'), onChange: (value) => { archived = value; } })),
+        content,
         okLabel: i18n('Save'),
+        onClose: () => destroyLukerSelectsIn(content),
         async onOk() {
             const patch = {};
             if (typeSelect.value !== node.type) patch.type = typeSelect.value;
@@ -161,13 +166,15 @@ function openEdgeForm(app, model, node, edge = null) {
     const toSelect = selectInput(nodeOptions(model), edge?.to || '');
     const typeSelect = selectInput(typeValues.map(type => ({ value: type, label: relationOptionLabel(type) })), edge?.type || 'related');
     if (!edge) toSelect.selectedIndex = -1;
+    const content = h('div', { class: 'ml-aiset' },
+        formField(i18n('From'), fromSelect),
+        formField(i18n('To'), toSelect),
+        formField(i18n('Type'), typeSelect));
     openModal(app, {
         title: edge ? i18n('Edit relationship') : i18n('Add relationship'),
-        content: h('div', { class: 'ml-aiset' },
-            formField(i18n('From'), fromSelect),
-            formField(i18n('To'), toSelect),
-            formField(i18n('Type'), typeSelect)),
+        content,
         okLabel: i18n('Save'),
+        onClose: () => destroyLukerSelectsIn(content),
         async onOk() {
             const next = { from: fromSelect.value, to: toSelect.value, type: typeSelect.value };
             if (!next.to) { app.notify(i18n('Choose both memories')); return false; }

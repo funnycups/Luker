@@ -2015,22 +2015,26 @@ describe('sd quickTiers adapter and hooks.wasConfiguredAtStartup', () => {
 
             const presetSelect = container.querySelector('[data-sd-role="studio-preset"]');
             expect(presetSelect).not.toBeNull();
+            expect(presetSelect.tagName).toBe('SELECT');
+            expect(presetSelect.closest('.luker-select')).not.toBeNull();
             expect([...presetSelect.options].map(o => o.value)).toContain('preset_pack_new');
             expect(presetSelect.value).toBe('preset_pack_new');
+            expect(presetSelect.closest('.luker-select').trigger.textContent).toContain('Imported Watercolor Pack');
             // Focused studio textarea was NOT blurred or wiped
             expect(document.activeElement).toBe(input);
             expect(input.value).toBe('Draft prompt while settings update externally');
 
-            // When the preset select itself is focused, onSnapshot() does not clobber it mid-selection
+            // When the preset select trigger is focused (forwarded from backing select), onSnapshot() does not clobber it mid-selection
+            const presetTrigger = presetSelect.closest('.luker-select').trigger;
             presetSelect.focus();
             sdSettings.illustration.currentPresetId = 'preset_1';
             handle.onSnapshot();
             await new Promise(r => setTimeout(r, 20));
-            expect(document.activeElement).toBe(presetSelect);
+            expect(document.activeElement).toBe(presetTrigger);
             expect(presetSelect.value).toBe('preset_pack_new');
 
             // Once blurred, onSnapshot() syncs the updated preset immediately
-            presetSelect.blur();
+            presetTrigger.blur();
             handle.onSnapshot();
             await new Promise(r => setTimeout(r, 20));
             expect(container.querySelector('[data-sd-role="studio-preset"]').value).toBe('preset_1');

@@ -1276,14 +1276,16 @@ describe('workbench API settings page & quick-add', () => {
         await flush();
         expect(page.el.querySelector('[data-assign-field="auxiliary"] select').value).toBe('Main Claude');
 
-        // A2: native <select> in assignHost focused -> background updates skipped until focus leaves
+        // A2: non-preset luker-select open in assignHost -> background updates skipped until closed
         const mainSel = page.el.querySelector('[data-assign-field="main"] select');
-        mainSel.focus();
+        const mainTrigger = mainSel.closest('.luker-select').trigger;
+        mainTrigger.click();
+        expect(document.body.querySelector('.luker-select-panel')).not.toBeNull();
         state.auxiliaryProfile = 'Fast Aux';
         page.onSnapshot();
         expect(page.el.querySelector('[data-assign-field="main"] select')).toBe(mainSel);
         expect(page.el.querySelector('[data-assign-field="auxiliary"] select').value).toBe('Main Claude');
-        mainSel.blur();
+        mainTrigger.click();
         await flush();
         expect(page.el.querySelector('[data-assign-field="auxiliary"] select').value).toBe('Fast Aux');
 

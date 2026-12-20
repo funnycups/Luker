@@ -6,6 +6,7 @@
 // `workbench.openPresetPackModal({ kind, mode })`.
 
 import { h, put, clear, relativeTime } from '../../../lens-shared/util.js';
+import { createLukerSelect } from '../../../lens-shared/select.js';
 import { i18n, i18nFormat } from '../i18n.js';
 import { icon } from '../icons.js';
 import { button, pillTag } from '../ui/components.js';
@@ -111,6 +112,7 @@ export async function openPresetPackModal(options = {}) {
     let exportWarnings = [];
 
     let closed = false;
+    let exportKindSelect = null;
     const prevFocus = typeof document !== 'undefined' ? document.activeElement : null;
 
     // If mounted directly on document.body (outside .wbench), wrap with .wbench + synced data-theme so light/dark tokens apply.
@@ -139,6 +141,8 @@ export async function openPresetPackModal(options = {}) {
     function close() {
         if (closed) return;
         closed = true;
+        exportKindSelect?.destroy?.();
+        exportKindSelect = null;
         if (typeof document !== 'undefined') {
             document.removeEventListener('keydown', onKeydown);
         }
@@ -569,19 +573,23 @@ export async function openPresetPackModal(options = {}) {
     }
 
     function renderExportTab() {
-        const kindSelect = h('select', {
-            class: 'wb-pp-input',
+        const kindSelect = createLukerSelect({
+            options: availableKinds.map(k => ({
+                value: k,
+                label: presetPackKindLabel(k, registry),
+            })),
+            value: exportKind,
+            ariaLabel: i18n('Pack scope'),
+            className: 'wb-pp-select',
+            selectClassName: 'lw-select',
             dataset: { ppExportKind: 'true' },
-            onChange: (ev) => {
-                exportKind = ev.target.value;
+            translate: i18n,
+            onChange: (val) => {
+                exportKind = val;
                 paint();
             },
-        }, ...availableKinds.map(k => h('option', {
-            value: k,
-            selected: exportKind === k ? 'selected' : null,
-            text: presetPackKindLabel(k, registry),
-        })));
-        kindSelect.value = exportKind;
+        });
+        exportKindSelect = kindSelect;
 
         const nameInput = h('input', {
             type: 'text',
@@ -687,6 +695,8 @@ export async function openPresetPackModal(options = {}) {
 
     function paint() {
         if (closed) return;
+        exportKindSelect?.destroy?.();
+        exportKindSelect = null;
         clear(dialog);
         put(dialog,
             renderHeader(),

@@ -6,6 +6,7 @@
 import { resolvePublicAssetUrl } from '../lib/asset-url.js';
 import { h } from './util.js';
 import { fitToViewport } from './viewport.js';
+import { createLukerSelect } from './select.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const circle = (cx, cy, r) => `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
@@ -215,26 +216,45 @@ export function emptyState(iconName, title, hint = '', action = null, {
         action);
 }
 
-/** @param {{ value: string, label: string, disabled?: boolean }[]} options */
+/**
+ * Unified `luker-select` input. Returns the `.luker-select` wrapper with synced `.value`,
+ * `.selectedIndex`, `.disabled`, `.options`, `.select`, `.trigger`, `.sync()`, `.refresh()`,
+ * and `.destroy()`. `dataset` entries are attached strictly to the backing `.select` element
+ * so attribute selectors always hit the real `<select>`.
+ * @param {{ value: string, label: string, disabled?: boolean, group?: string }[]} options
+ */
 export function selectInput(options, value, onChange = null, {
     ariaLabel = '',
     follow = false,
     className = '',
     disabled = false,
+    dataset = null,
+    searchable = 'auto',
+    allowClear = false,
+    placeholder = '',
+    searchPlaceholder = '',
+    emptyText = '',
+    dropdownClassName = '',
+    translate = null,
 } = {}) {
-    const el = h('select', {
-        class: `lw-select ${className}`.trim(),
-        'aria-label': ariaLabel || null,
+    return createLukerSelect({
+        options,
+        value,
+        onChange,
+        ariaLabel,
+        follow,
+        className,
+        selectClassName: 'lw-select',
         disabled,
-    }, options.map(o => h('option', { value: o.value, text: o.label, disabled: o.disabled })));
-    el.value = String(value ?? '');
-    const paint = () => el.classList.toggle('is-follow', Boolean(follow) && el.value === options[0]?.value);
-    paint();
-    el.addEventListener('change', () => {
-        paint();
-        onChange?.(el.value);
+        dataset,
+        searchable,
+        allowClear,
+        placeholder,
+        searchPlaceholder,
+        emptyText,
+        dropdownClassName,
+        translate,
     });
-    return el;
 }
 
 export function formField(label, control, { className = '' } = {}) {

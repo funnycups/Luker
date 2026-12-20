@@ -38,6 +38,45 @@
     display: none;
 }
 
+/* Unified luker-select layout alignment across workbench rows, grids, headers, and mobile */
+.wbench .luker-select {
+    width: 100%;
+    min-width: 0;
+}
+.wbench .wb-setrow > .luker-select {
+    justify-self: stretch;
+}
+.wbench .wb-api-preset-row .luker-select,
+.wbench .wb-api-assign-item .luker-select,
+.wbench .wb-api-split-field .luker-select,
+.wbench .wb-api-field .luker-select,
+.wbench .wb-pp-field .luker-select {
+    width: 100%;
+    min-width: 0;
+}
+.wbench .wb-preset-controls .luker-select {
+    width: auto;
+    max-width: 170px;
+}
+.wbench .wb-chat-hist.luker-select {
+    width: auto;
+    max-width: 200px;
+}
+.wbench.is-compact .wb-chat-hist.luker-select {
+    max-width: 140px;
+}
+@media (max-width: 720px) {
+    .wbench .wb-setrow > .luker-select {
+        justify-self: stretch;
+    }
+    .wbench .wb-preset-controls .luker-select {
+        max-width: 100%;
+    }
+    .wbench .wb-chat-hist.luker-select {
+        max-width: 160px;
+    }
+}
+
 /* ---- 简易版统一 4 页签顶部导航栏 ---- */
 .wbench .wb-sh-nav {
     display: flex;

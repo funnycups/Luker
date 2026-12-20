@@ -402,9 +402,12 @@ export function createPresetTarget({ getContext = defaultGetContext } = {}) {
                         state.mode = sanitizeSessionMode(v);
                         onReload?.();
                     },
-                    { ariaLabel: i18n('Editing mode'), className: 'wb-preset-mode-select' },
+                    {
+                        ariaLabel: i18n('Editing mode'),
+                        className: 'wb-preset-mode-select',
+                        dataset: { wbPresetControl: 'mode' },
+                    },
                 );
-            if (modeSelect) modeSelect.dataset.wbPresetControl = 'mode';
 
             const refSelect = createGroupedPresetSelect({
                 resolveModel: (val) => {

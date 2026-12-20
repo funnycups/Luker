@@ -59,7 +59,11 @@ jest.unstable_mockModule('../../public/scripts/popup.js', () => ({
     POPUP_RESULT,
 }));
 
-const { openImpersonateCandidatePicker } = await import('../../public/scripts/impersonate.js');
+const {
+    openImpersonateCandidatePicker,
+    openImpersonateSettingsPopup,
+    syncImpersonateSettingsUi,
+} = await import('../../public/scripts/impersonate.js');
 
 function createEventBus() {
     const map = new Map();
@@ -172,5 +176,48 @@ describe('openImpersonateCandidatePicker', () => {
         ]);
         expect(liveResult).toEqual({ action: 'cancel' });
         expect(document.querySelector('.impersonate_candidate_picker')).toBeNull();
+    });
+
+    test('openImpersonateSettingsPopup enhances apiSelect with luker-select, guards active dropdown on sync, and destroys on close', async () => {
+        const profiles = [
+            { id: 'p1', name: 'Alpha Profile' },
+            { id: 'p2', name: 'Beta Profile' },
+        ];
+        const ctx = {
+            translate: (s) => String(s ?? ''),
+            connectionProfiles: { list: () => profiles.map(p => ({ ...p })) },
+            getPresetManager: () => ({ getAllPresets: () => ['PresetA'], getSelectedPresetName: () => 'PresetA' }),
+            presets: { list: () => [{ collection: 'openai', name: 'PresetA' }], getGroups: () => [] },
+        };
+        globalThis.Luker = { getContext: () => ctx };
+        const powerUser = { impersonate: { api_preset: 'Alpha Profile', llm_preset: '' } };
+
+        const popupPromise = openImpersonateSettingsPopup({
+            context: ctx,
+            powerUser,
+            saveSettingsDebounced: () => {},
+        });
+        await waitForPopupOpen();
+
+        const apiSelect = document.getElementById('impersonate_popup_api_preset');
+        const apiWrapper = apiSelect?.closest('.luker-select');
+        expect(apiWrapper).not.toBeNull();
+        const apiTrigger = apiWrapper.querySelector('.luker-select-trigger');
+        expect(apiTrigger.textContent).toContain('Alpha Profile');
+
+        // External sync while open must not clobber open dropdown options
+        apiTrigger.click();
+        expect(document.querySelector('.luker-select-panel')).not.toBeNull();
+        profiles.push({ id: 'p3', name: 'Gamma Profile' });
+        syncImpersonateSettingsUi({ context: ctx, powerUser });
+        expect([...apiSelect.options].map(o => o.value)).not.toContain('Gamma Profile');
+
+        // Close popup -> luker-select restored & panel removed
+        activePopup.options.onClosing?.(activePopup);
+        activePopup.complete(POPUP_RESULT.AFFIRMATIVE);
+        await popupPromise;
+        expect(document.querySelector('.luker-select-panel')).toBeNull();
+        expect(apiSelect.closest('.luker-select')).toBeNull();
+        delete globalThis.Luker;
     });
 });

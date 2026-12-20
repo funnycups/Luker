@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { h, clear, copyText, put } from '../../../../lens-shared/util.js';
+import { destroyLukerSelectsIn, isLukerSelectActive, syncLukerSelect } from '../../../../lens-shared/select.js';
 import { requireStoredPrompt } from '../../../../lib/prompt-values.js';
 import {
     button,
@@ -252,14 +253,16 @@ export function createStudioView(app) {
     }
 
     function syncPresetSelectInPlace(selectEl, ill, preferredId) {
+        const backing = selectEl?.select || selectEl;
         const items = resolvePresetSelectOptions(ill);
         const resolved = items.some(opt => opt.value === preferredId) ? preferredId : items[0].value;
-        clear(selectEl);
+        clear(backing);
         for (const opt of items) {
-            selectEl.appendChild(h('option', { value: opt.value, text: opt.label }));
+            backing.appendChild(h('option', { value: opt.value, text: opt.label }));
         }
-        selectEl.value = resolved;
-        selectEl.disabled = busy;
+        backing.value = resolved;
+        backing.disabled = busy;
+        syncLukerSelect(backing, resolved);
     }
 
     async function onSnapshot() {
@@ -280,9 +283,20 @@ export function createStudioView(app) {
 
         if (busy || !session) return;
 
+        if (isLukerSelectActive(el)) {
+            const sendBtn = el.querySelector('[data-sd-role="studio-send"]');
+            if (sendBtn) sendBtn.disabled = busy;
+            return;
+        }
+
         const active = el.ownerDocument?.activeElement || document.activeElement;
         const isFocusedInside = Boolean(active && el.contains(active));
         if (isFocusedInside) {
+            if (isLukerSelectActive(el, { includeFocus: true })) {
+                const sendBtn = el.querySelector('[data-sd-role="studio-send"]');
+                if (sendBtn) sendBtn.disabled = busy;
+                return;
+            }
             const activeTag = String(active.tagName || '').toUpperCase();
             if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') {
                 const presetSelect = el.querySelector('[data-sd-role="studio-preset"]');
@@ -1034,9 +1048,12 @@ export function createStudioView(app) {
                     app.toast(String(err?.message || err), { error: true });
                 }
             },
-            { ariaLabel: i18n('Prompt preset'), disabled: busy },
+            {
+                ariaLabel: i18n('Prompt preset'),
+                disabled: busy,
+                dataset: { sdRole: 'studio-preset' },
+            },
         );
-        presetSelect.dataset.sdRole = 'studio-preset';
 
         const toolbarItems = [
             h('div', { class: 'sdlens-studio-preset-field' },
@@ -1206,6 +1223,7 @@ export function createStudioView(app) {
     }
 
     function paint() {
+        destroyLukerSelectsIn(el);
         clear(el);
         put(el, renderSessionsPane(), renderCenterPane(), renderGalleryPane());
     }
@@ -1221,6 +1239,7 @@ export function createStudioView(app) {
         destroy() {
             destroyed = true;
             snapshotSyncSeq++;
+            destroyLukerSelectsIn(el);
             attachmentTray.destroy();
             abortController?.abort('Studio closed');
         },

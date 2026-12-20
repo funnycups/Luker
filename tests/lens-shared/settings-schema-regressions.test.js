@@ -11,6 +11,7 @@ import { createEmitter, validateSettingsDef } from '../../public/scripts/lens-sh
 import { renderNativeEntry, renderNativeSettings } from '../../public/scripts/lens-shared/settings-schema/native.js';
 import { renderWorkbenchSettings } from '../../public/scripts/lens-shared/settings-schema/workbench.js';
 import { isGroupedPresetSelectActive } from '../../public/scripts/lens-shared/grouped-preset-select.js';
+import { isLukerSelectActive } from '../../public/scripts/lens-shared/select.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
@@ -311,5 +312,124 @@ describe('settings-schema platform regressions (preset groups, non-truncating er
         const entryView = renderNativeEntry(def, entryHost, () => {});
         expect(entryHost.querySelector('.lns-status').classList.contains('is-error')).toBe(true);
         entryView.destroy();
+    });
+
+    test('3. both workbench and native renderers enhance select and connection-profile fields with luker-select and guard active dropdowns', async () => {
+        let profiles = [
+            { id: 'p1', name: 'Fast Aux' },
+            { id: 'p2', name: 'Deep Model' },
+        ];
+        globalThis.Luker = {
+            getContext: () => ({
+                translate: (s) => String(s ?? ''),
+                eventTypes: {
+                    PRESET_CHANGED: 'preset_changed',
+                    PRESET_GROUPS_CHANGED: 'preset_groups_changed',
+                    SETTINGS_UPDATED: 'settings_updated',
+                    CONNECTION_PROFILE_UPDATED: 'connection_profile_updated',
+                },
+                eventSource: {
+                    on(evt, fn) {
+                        if (!listeners.has(evt)) listeners.set(evt, []);
+                        listeners.get(evt).push(fn);
+                    },
+                    removeListener(evt, fn) {
+                        const arr = listeners.get(evt) || [];
+                        const idx = arr.indexOf(fn);
+                        if (idx >= 0) arr.splice(idx, 1);
+                    },
+                },
+                connectionProfiles: {
+                    list: () => profiles.map(p => ({ ...p })),
+                },
+                presets: {
+                    list: () => presets.map(name => ({ collection: 'openai', name })),
+                    getGroups: () => [],
+                },
+                getPresetManager: () => ({ getAllPresets: () => [...presets] }),
+            }),
+        };
+
+        const emitter = createEmitter();
+        const data = {
+            mode: 'loop',
+            apiProfile: 'Fast Aux',
+        };
+        const def = {
+            apiVersion: 1,
+            id: 'test_plain_select_luker',
+            title: 'Plain Select Schema',
+            store: {
+                get: (k) => data[k],
+                set: async (k, v) => {
+                    data[k] = v;
+                    emitter.emit();
+                },
+                subscribe: emitter.subscribe,
+            },
+            groups: [{
+                id: 'g1',
+                title: 'Routing',
+                fields: [
+                    {
+                        key: 'mode',
+                        type: 'select',
+                        label: 'Mode',
+                        options: [
+                            { value: 'loop', label: 'Loop' },
+                            { value: 'spec', label: 'Spec' },
+                        ],
+                    },
+                    {
+                        key: 'apiProfile',
+                        type: 'connection-profile',
+                        label: 'Connection profile',
+                    },
+                ],
+            }],
+        };
+
+        for (const mode of ['workbench', 'native']) {
+            profiles = [
+                { id: 'p1', name: 'Fast Aux' },
+                { id: 'p2', name: 'Deep Model' },
+            ];
+            data.mode = 'loop';
+            data.apiProfile = 'Fast Aux';
+            const host = document.createElement('div');
+            if (mode === 'workbench') host.className = 'wbench';
+            document.body.appendChild(host);
+            const view = mode === 'workbench'
+                ? renderWorkbenchSettings(def, host, { toast: () => {} })
+                : renderNativeSettings(def, host, { open: true });
+
+            const modeWrap = host.querySelector('[data-field-key="mode"] .luker-select');
+            const connWrap = host.querySelector('[data-field-key="apiProfile"] .luker-select');
+            expect(modeWrap).not.toBeNull();
+            expect(connWrap).not.toBeNull();
+
+            const connSelect = connWrap.querySelector('select');
+            const connTrigger = connWrap.querySelector('.luker-select-trigger');
+            expect(connTrigger.textContent).toContain('Fast Aux');
+
+            // Open connection dropdown -> active guard prevents repaint clobber
+            connTrigger.click();
+            expect(isLukerSelectActive(connSelect)).toBe(true);
+            expect(document.querySelector('.luker-select-panel')).not.toBeNull();
+
+            profiles.push({ id: 'p3', name: 'Brand New' });
+            emit('connection_profile_updated');
+            expect(isLukerSelectActive(connSelect)).toBe(true);
+            expect([...connSelect.options].map(o => o.value)).not.toContain('Brand New');
+
+            // Close -> refresh picks up new option
+            connTrigger.click();
+            expect(isLukerSelectActive(connSelect)).toBe(false);
+            view.refresh();
+            expect([...connSelect.options].map(o => o.value)).toContain('Brand New');
+
+            view.destroy();
+            expect(document.querySelector('.luker-select-panel')).toBeNull();
+        }
     });
 });

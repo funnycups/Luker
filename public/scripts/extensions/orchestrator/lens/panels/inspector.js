@@ -14,7 +14,7 @@ import { textField, routingField } from './field-editor.js';
 import { fieldLabel } from '../model/edit.js';
 import { openBuiltinPresetViewer, openPresetDerivation, builtinIdForMode, builtinRefForMode } from '../../../../lens-shared/preset-examples.js';
 import { buildPluginGroupedPresetModel, formatPluginPresetDisplayName } from '../../../../lens-shared/preset-selectors.js';
-import { isGroupedPresetSelectActive } from '../../../../lens-shared/grouped-preset-select.js';
+import { destroyLukerSelectsIn, isLukerSelectActive } from '../../../../lens-shared/select.js';
 import { BUILTIN_PRESET_IDS } from '../../../../lib/builtin-presets.js';
 import { defaultAgendaPlanner, DEFAULT_SINGLE_AGENT_SYSTEM_PROMPT, DEFAULT_SINGLE_AGENT_USER_PROMPT_TEMPLATE } from '../../defaults.js';
 import { DEFAULT_LOOP_SYSTEM_PROMPT } from '../../loop-default-prompt.js';
@@ -232,9 +232,10 @@ export function createInspector(app) {
         const snapshot = app.snapshot();
         const target = snapshot?.target;
         const targetKey = JSON.stringify([id, snapshot?.mode, target?.scope, target?.presetId, target?.avatar, target?.chatKey]);
-        // Keep an open prompt edit or preset picker through refreshes of the same target.
-        if (targetKey === renderedTarget && (bodyEl.querySelector('.ol-field-input') || isGroupedPresetSelectActive(bodyEl))) return;
+        // Keep an open prompt edit or select dropdown through refreshes of the same target.
+        if (targetKey === renderedTarget && (bodyEl.querySelector('.ol-field-input') || isLukerSelectActive(bodyEl))) return;
         renderedTarget = targetKey;
+        destroyLukerSelectsIn(bodyEl);
         clear(bodyEl);
         const flow = app.flow();
         if (!id) {
@@ -269,5 +270,12 @@ export function createInspector(app) {
             !agent ? h('p', { class: 'ol-muted', text: i18n('This agent is not in the current profile (it may have been dispatched ad hoc, or the profile changed).') }) : null);
     }
 
-    return { el, render, onRunUpdate: () => { if (app.state().selectedAgent) render(); } };
+    return {
+        el,
+        render,
+        onRunUpdate: () => { if (app.state().selectedAgent) render(); },
+        destroy() {
+            destroyLukerSelectsIn(bodyEl);
+        },
+    };
 }

@@ -1671,10 +1671,15 @@ function populateSelectFromOptionList(selectEl, optionItems, value, multiple, pr
 
 /**
  * Create a new `luker-select` control for Classic ST, Workbench, or Lens surfaces.
- * Returns the root `.luker-select` element augmented with synced `.value`, `.disabled`, `.options`, etc.
+ * Returns the root `.luker-select` element augmented with synced `.value`, `.selectedIndex`,
+ * `.disabled`, `.options`, `.select`, `.trigger`, `.sync()`, `.refresh()`, and `.destroy()`.
+ *
+ * `dataset` entries are applied ONLY to the backing `<select>` (single source of truth) so
+ * DOM queries like `querySelector('[data-role="..."]')` and E2E helpers always resolve to the
+ * real `<select>` rather than the outer `.luker-select` wrapper `<div>`.
  *
  * @param {object} [options]
- * @returns {HTMLDivElement & { value: string | string[], disabled: boolean, options: HTMLOptionsCollection, select: HTMLSelectElement, trigger: HTMLElement, sync: Function, refresh: Function, destroy: Function }}
+ * @returns {HTMLDivElement & { value: string | string[], selectedIndex: number, disabled: boolean, options: HTMLOptionsCollection, select: HTMLSelectElement, trigger: HTMLElement, sync: Function, refresh: Function, destroy: Function }}
  */
 export function createLukerSelect({
     options: optionItems = null,
@@ -1782,6 +1787,16 @@ export function createLukerSelect({
                 handle.sync(isMulti ? normalizeToArray(next) : String(next ?? ''));
             },
         },
+        selectedIndex: {
+            configurable: true,
+            get() {
+                return selectEl.selectedIndex;
+            },
+            set(next) {
+                selectEl.selectedIndex = Number(next);
+                handle.sync();
+            },
+        },
         disabled: {
             configurable: true,
             get() {
@@ -1852,6 +1867,18 @@ export function destroyLukerSelect(selectEl) {
     const ctrl = CONTROLLERS.get(selectEl);
     if (ctrl) {
         ctrl.handle.destroy();
+    }
+}
+
+/**
+ * Destroy all enhanced `luker-select` controls inside `rootEl`.
+ * Safe to call before `clear(rootEl)` or during view/modal teardown.
+ * @param {Element | Document | null | undefined} rootEl
+ */
+export function destroyLukerSelectsIn(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+    for (const selectEl of rootEl.querySelectorAll('select.luker-select-native')) {
+        destroyLukerSelect(selectEl);
     }
 }
 

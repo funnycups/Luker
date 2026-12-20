@@ -154,3 +154,82 @@ test('previewFloor does not mask applyRegex runtime exceptions as missing engine
         stop();
     }
 });
+
+test('openFilterDialog renders profile and sample selectors with luker-select, syncs renamed profile labels, and destroys on cancel', async () => {
+    const { JSDOM } = await import('jsdom');
+    const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>');
+    const saved = {
+        document: globalThis.document,
+        window: globalThis.window,
+        Element: globalThis.Element,
+        Node: globalThis.Node,
+        HTMLElement: globalThis.HTMLElement,
+        HTMLSelectElement: globalThis.HTMLSelectElement,
+        MutationObserver: globalThis.MutationObserver,
+        AbortController: globalThis.AbortController,
+        Event: globalThis.Event,
+        CSS: globalThis.CSS,
+    };
+    globalThis.document = dom.window.document;
+    globalThis.window = dom.window;
+    globalThis.Element = dom.window.Element;
+    globalThis.Node = dom.window.Node;
+    globalThis.HTMLElement = dom.window.HTMLElement;
+    globalThis.HTMLSelectElement = dom.window.HTMLSelectElement;
+    globalThis.MutationObserver = dom.window.MutationObserver;
+    globalThis.AbortController = dom.window.AbortController;
+    globalThis.Event = dom.window.Event;
+    globalThis.CSS = { escape: (s) => String(s) };
+
+    try {
+        const { openFilterDialog } = await import('../../../public/scripts/extensions/memory-graph/lens/filter/filter-panel.js');
+        let modalOpts = null;
+        openFilterDialog({
+            access: {
+                read: () => ({
+                    enabled: true,
+                    mirrorPrompt: true,
+                    active: 'p1',
+                    presets: [
+                        { id: 'p1', name: 'Default', black: 'think', white: '' },
+                        { id: 'p2', name: 'Strict', black: '', white: 'content' },
+                    ],
+                }),
+                recentReplies: () => [
+                    { floor: 2, text: '<think>hmm</think><content>One</content>' },
+                    { floor: 1, text: '<think>old</think><content>Two</content>' },
+                ],
+                write: () => {},
+            },
+            aiAccess: null,
+            confirmModal: (opts) => {
+                modalOpts = opts;
+                dom.window.document.body.appendChild(opts.content);
+            },
+            showToast: () => {},
+        });
+
+        const profileWrap = modalOpts.content.querySelector('.ml-filter-presetrow .luker-select');
+        const sampleWrap = modalOpts.content.querySelector('.ml-filter-sample.luker-select');
+        expect(profileWrap).not.toBeNull();
+        expect(sampleWrap).not.toBeNull();
+        expect(profileWrap.querySelector('.luker-select-trigger').textContent).toContain('Default');
+
+        const nameInput = modalOpts.content.querySelector('.ml-filter-name');
+        nameInput.value = 'Renamed';
+        nameInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+        expect(profileWrap.querySelector('.luker-select-trigger').textContent).toContain('Renamed');
+
+        // Open sample dropdown then cancel modal -> panel removed and selects restored
+        const sampleTrigger = sampleWrap.querySelector('.luker-select-trigger');
+        sampleTrigger.click();
+        expect(dom.window.document.querySelector('.luker-select-panel')).not.toBeNull();
+
+        modalOpts.onCancel?.();
+        expect(dom.window.document.querySelector('.luker-select-panel')).toBeNull();
+        expect(modalOpts.content.querySelectorAll('.luker-select')).toHaveLength(0);
+    } finally {
+        Object.assign(globalThis, saved);
+        dom.window.close();
+    }
+});

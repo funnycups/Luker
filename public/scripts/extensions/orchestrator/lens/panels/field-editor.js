@@ -7,6 +7,7 @@
 
 import { h, clear, put, copyText } from '../../../../lens-shared/util.js';
 import { createGroupedPresetSelect } from '../../../../lens-shared/grouped-preset-select.js';
+import { createLukerSelect } from '../../../../lens-shared/select.js';
 import { i18n, i18nFormat } from '../i18n.js';
 import { iconButton, button } from '../ui/components.js';
 
@@ -115,24 +116,25 @@ export function routingField({ rows, editable, onChange, fallback }) {
                 });
                 return [h('dt', { text: row.label }), h('dd', { dataset: { changed: changed ? 'true' : null } }, control, changed ? h('span', { class: 'ol-field-dirty', text: i18n('Unsaved') }) : null)];
             }
-            const select = Array.isArray(row.selectOptions)
-                ? h('select', {
-                    class: 'ol-select',
-                    'aria-label': row.label,
-                    onChange: () => onChange(row.field, select.value),
-                },
-                row.selectOptions.map(opt => h('option', { value: opt.value, text: opt.label })))
-                : (() => {
-                    const names = [...new Set([...row.options, row.value, row.original].filter(Boolean))];
-                    return h('select', {
-                        class: 'ol-select',
-                        'aria-label': row.label,
-                        onChange: () => onChange(row.field, select.value),
-                    },
-                    h('option', { value: '', text: fallback }),
-                    names.map(name => h('option', { value: name, text: row.options.includes(name) ? name : i18nFormat('${0} (no longer exists)', name) })));
-                })();
-            select.value = row.value;
+            const options = Array.isArray(row.selectOptions)
+                ? row.selectOptions
+                : [
+                    { value: '', label: fallback },
+                    ...[...new Set([...row.options, row.value, row.original].filter(Boolean))]
+                        .map(name => ({
+                            value: name,
+                            label: row.options.includes(name) ? name : i18nFormat('${0} (no longer exists)', name),
+                        })),
+                ];
+            const select = createLukerSelect({
+                options,
+                value: row.value,
+                onChange: (nextVal) => onChange(row.field, nextVal),
+                ariaLabel: row.label,
+                className: 'ol-select',
+                selectClassName: '',
+                translate: i18n,
+            });
             return [h('dt', { text: row.label }), h('dd', { dataset: { changed: changed ? 'true' : null } }, select, changed ? h('span', { class: 'ol-field-dirty', text: i18n('Unsaved') }) : null)];
         })));
 }

@@ -348,4 +348,96 @@ describe('pickTargetScope — interactive', () => {
         popupInstance._resolve(ctx.POPUP_RESULT.AFFIRMATIVE);
         await expect(p).resolves.toEqual({ kind: 'character', characterFile: 'bob.png' });
     });
+
+    test('enhances all three scope selects with luker-select in real DOM and destroys them on close', async () => {
+        const { JSDOM } = await import('jsdom');
+        const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>');
+        const prevDocument = globalThis.document;
+        const prevWindow = globalThis.window;
+        const prevElement = globalThis.Element;
+        const prevNode = globalThis.Node;
+        const prevHTMLElement = globalThis.HTMLElement;
+        const prevHTMLSelectElement = globalThis.HTMLSelectElement;
+        const prevMutationObserver = globalThis.MutationObserver;
+        const prevCustomEvent = globalThis.CustomEvent;
+        const prevEvent = globalThis.Event;
+        const prevCSS = globalThis.CSS;
+        const prevAbortController = globalThis.AbortController;
+
+        globalThis.document = dom.window.document;
+        globalThis.window = dom.window;
+        globalThis.Element = dom.window.Element;
+        globalThis.Node = dom.window.Node;
+        globalThis.HTMLElement = dom.window.HTMLElement;
+        globalThis.HTMLSelectElement = dom.window.HTMLSelectElement;
+        globalThis.MutationObserver = dom.window.MutationObserver;
+        globalThis.CustomEvent = dom.window.CustomEvent;
+        globalThis.Event = dom.window.Event;
+        globalThis.CSS = { escape: (s) => String(s) };
+        globalThis.AbortController = dom.window.AbortController;
+
+        try {
+            const { pickTargetScope } = await import('../../public/scripts/skills/scope-picker.js');
+            let popupInstance;
+            const ctx = {
+                POPUP_TYPE: { CONFIRM: 'confirm' },
+                POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0 },
+                getPresetManager: (api) => (api === 'openai'
+                    ? { getAllPresets: () => ['fast', 'slow'], getSelectedPresetName: () => 'fast' }
+                    : null),
+                characters: [{ name: 'Alice', avatar: 'alice.png' }],
+                extensionSettings: {
+                    orchestrator: {
+                        presetLibraries: {
+                            loop: { l1: { name: 'Loop One' } },
+                        },
+                    },
+                },
+                Popup: class {
+                    constructor(html, _type, _input, opts) {
+                        this.dlg = dom.window.document.createElement('div');
+                        this.dlg.innerHTML = html;
+                        dom.window.document.body.appendChild(this.dlg);
+                        this.opts = opts;
+                    }
+                    show() {
+                        return new Promise((resolve) => {
+                            this._resolve = resolve;
+                            popupInstance = this;
+                        });
+                    }
+                },
+            };
+
+            const promise = pickTargetScope(ctx, (s) => s, 'Move skill', { kind: 'global' });
+            const presetSel = popupInstance.dlg.querySelector('[data-skill-scope-preset]');
+            const orchSel = popupInstance.dlg.querySelector('[data-skill-scope-orch-preset]');
+            const charSel = popupInstance.dlg.querySelector('[data-skill-scope-character]');
+
+            expect(presetSel.closest('.luker-gpselect')).not.toBeNull();
+            expect(presetSel.closest('.luker-select')).not.toBeNull();
+            expect(orchSel.closest('.luker-select')).not.toBeNull();
+            expect(charSel.closest('.luker-select')).not.toBeNull();
+
+            popupInstance._resolve(ctx.POPUP_RESULT.NEGATIVE);
+            await expect(promise).resolves.toBeNull();
+
+            expect(presetSel.closest('.luker-select')).toBeNull();
+            expect(orchSel.closest('.luker-select')).toBeNull();
+            expect(charSel.closest('.luker-select')).toBeNull();
+        } finally {
+            globalThis.document = prevDocument;
+            globalThis.window = prevWindow;
+            globalThis.Element = prevElement;
+            globalThis.Node = prevNode;
+            globalThis.HTMLElement = prevHTMLElement;
+            globalThis.HTMLSelectElement = prevHTMLSelectElement;
+            globalThis.MutationObserver = prevMutationObserver;
+            globalThis.CustomEvent = prevCustomEvent;
+            globalThis.Event = prevEvent;
+            globalThis.CSS = prevCSS;
+            globalThis.AbortController = prevAbortController;
+            dom.window.close();
+        }
+    });
 });

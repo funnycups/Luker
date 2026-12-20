@@ -409,4 +409,34 @@ describe('Memory Lens inspector non-event rollups', () => {
         parentBtn.click();
         expect(lens.app.state().selectedId).toBe('m_r1');
     });
+
+    test('Add relationship form leaves To select unselected (selectedIndex === -1) and cleans up luker-select on close', async () => {
+        const { openEdgeManager } = await import('../../../public/scripts/extensions/memory-graph/lens/edit/node-forms.js');
+        lens = mountMemoryLens({ source: makeSource(makeMomentRollupSnapshot), container: host, opts: { subview: 'graph' } });
+        await flushAsync();
+
+        const model = lens.app.model();
+        const node = model.nodes.get('m_1');
+        openEdgeManager(lens.app, node);
+
+        const addBtn = [...host.querySelectorAll('.ml-edge-list button')].find(btn => btn.textContent.includes('添加关系') || btn.textContent.includes('Add relationship'));
+        expect(addBtn).toBeDefined();
+        addBtn.click();
+
+        const selectWraps = [...host.querySelectorAll('.ml-dialog .luker-select')];
+        expect(selectWraps).toHaveLength(3);
+        const toWrap = selectWraps[1];
+        expect(toWrap.selectedIndex).toBe(-1);
+        expect(toWrap.select.selectedIndex).toBe(-1);
+        expect(toWrap.value).toBe('');
+        expect(toWrap.trigger.querySelector('.luker-select-trigger__label')?.classList.contains('is-placeholder')).toBe(true);
+
+        toWrap.trigger.click();
+        expect(document.querySelector('.luker-select-panel')).not.toBeNull();
+
+        const cancelBtn = [...host.querySelectorAll('.ml-schema-modal-foot button')][0];
+        cancelBtn.click();
+        expect(document.querySelector('.luker-select-panel')).toBeNull();
+        expect(host.querySelectorAll('.ml-schema-modal')).toHaveLength(0);
+    });
 });

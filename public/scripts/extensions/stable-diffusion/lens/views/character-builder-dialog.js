@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { h, clear, put } from '../../../../lens-shared/util.js';
+import { destroyLukerSelectsIn } from '../../../../lens-shared/select.js';
 import {
     button,
     formField,
@@ -203,6 +204,7 @@ export async function openCharacterBuilderDialog({ app, initialProfile = null, o
     }
 
     function renderHeader() {
+        destroyLukerSelectsIn(headerEl);
         clear(headerEl);
         const title = h('h3', {
             class: 'sdlens-builder-title',
@@ -216,9 +218,11 @@ export async function openCharacterBuilderDialog({ app, initialProfile = null, o
         });
         const sourceSelect = selectInput(buildSourceOptions(ctx), sourceValue, nextVal => {
             sourceValue = nextVal;
-        }, { ariaLabel: i18n('Source material') });
-        sourceSelect.id = sourceId;
-        sourceSelect.dataset.sdRole = 'builder-source-select';
+        }, {
+            ariaLabel: i18n('Source material'),
+            dataset: { sdRole: 'builder-source-select' },
+        });
+        sourceSelect.select.id = sourceId;
         sourceSelect.disabled = turnBusy || saveBusy || closingBusy || Boolean(savedResult);
 
         put(headerEl,
@@ -779,6 +783,7 @@ export async function openCharacterBuilderDialog({ app, initialProfile = null, o
     popup.dlg?.classList?.add('sdlens-builder-popup');
 
     await popup.show();
+    destroyLukerSelectsIn(root);
     attachmentTray.destroy();
     return dialogResult;
 }

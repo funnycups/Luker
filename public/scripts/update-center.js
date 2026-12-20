@@ -1097,7 +1097,9 @@ export function showUpdateCenterModal({
     const render = () => {
         const dlgEl = dialogHandle?.dlg;
         const hadFocusInside = Boolean(dlgEl?.contains(doc.activeElement));
-        const selectHadFocus = doc.activeElement === ringSelect;
+        const selectHadFocus = doc.activeElement === ringSelect
+            || doc.activeElement === ringSelect.trigger
+            || doc.activeElement === ringSelect.select;
         renderHeader();
         renderEnvStrip();
         renderBody();
@@ -1416,7 +1418,10 @@ export function showUpdateCenterModal({
             canDismiss: () => modalState !== 'running',
             closeOnBackdropClick: true,
             onDismiss: () => { void closeModal(); },
-            onClose: clearProgressBridge,
+            onClose: () => {
+                clearProgressBridge();
+                ringSelect.destroy?.();
+            },
         });
 
         if (!currentResult && typeof onRetryCheck === 'function') {

@@ -26,6 +26,7 @@
 .wbench .wb-setrow:first-child { border-top: 0; }
 .wbench .wb-setrow > :last-child { justify-self: end; max-width: 100%; }
 .wbench .wb-setrow > .lw-seg { flex-wrap: wrap; max-width: 100%; }
+.wbench .wb-setrow > .luker-select,
 .wbench .wb-setrow > .lw-select,
 .wbench .wb-setrow > .wb-select { justify-self: stretch; }
 .wbench .wb-setrow-name { font-size: 12.5px; }
@@ -48,8 +49,10 @@
 .wbench.is-drawer-side .wb-setrow { grid-template-columns: minmax(0, 1fr); }
 .wbench.is-compact .wb-setrow > :last-child,
 .wbench.is-drawer-side .wb-setrow > :last-child { justify-self: start; }
+.wbench.is-compact .wb-setrow > .luker-select,
 .wbench.is-compact .wb-setrow > .lw-select,
 .wbench.is-compact .wb-setrow > .wb-select,
+.wbench.is-drawer-side .wb-setrow > .luker-select,
 .wbench.is-drawer-side .wb-setrow > .lw-select,
 .wbench.is-drawer-side .wb-setrow > .wb-select { justify-self: stretch; }
 .wbench .wb-hint { display: flex; align-items: center; gap: 12px; margin-top: 10px; padding: 10px 12px; border-radius: var(--wb-r); background: var(--wb-accent-soft); font-size: 12.5px; line-height: 1.6; }
@@ -85,6 +88,7 @@
     .wbench .wb-ai-shared-grid,
     .wbench .wb-setrow { grid-template-columns: minmax(0, 1fr); }
     .wbench .wb-setrow > :last-child { justify-self: start; }
+    .wbench .wb-setrow > .luker-select,
     .wbench .wb-setrow > .lw-select,
     .wbench .wb-setrow > .wb-select { justify-self: stretch; }
     .wbench .wb-hint { flex-direction: column; align-items: stretch; }

@@ -31,9 +31,14 @@ import { fieldChoices, fieldGroupedPresetModel } from './sources.js';
 import {
     destroyGroupedPresetSelect,
     enhanceGroupedPresetSelect,
-    isGroupedPresetSelectActive,
     syncGroupedPresetSelect,
 } from '../grouped-preset-select.js';
+import {
+    destroyLukerSelect,
+    enhanceLukerSelect,
+    isLukerSelectActive,
+    syncLukerSelect,
+} from '../select.js';
 
 const STYLE_ID = 'luker-settings-schema-native-css';
 const getCtx = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
@@ -249,7 +254,7 @@ function buildField(def, field, group, getState, { isDestroyed, onCommitted, reg
         });
         update = (s, disabled) => {
             select.disabled = Boolean(disabled);
-            if (isGroupedPresetSelectActive(select)) return;
+            if (isLukerSelectActive(select)) return;
             const desired = String(s[field.key] ?? '');
             syncGroupedPresetSelect(select, desired);
         };
@@ -263,23 +268,28 @@ function buildField(def, field, group, getState, { isDestroyed, onCommitted, reg
         select.addEventListener('change', () => { void commit(select.value); });
         row.append(head(), select);
         control = select;
+        enhanceLukerSelect(select, {
+            ariaLabel: label,
+            wrapperClassName: 'lns-select',
+            translate: (text) => resolveText(text),
+        });
         update = (s, disabled) => {
+            select.disabled = Boolean(disabled);
+            if (isLukerSelectActive(select)) return;
             const choices = fieldChoices(field, s);
             const sig = JSON.stringify(choices);
             if (select.dataset.sig !== sig) {
                 select.replaceChildren(...choices.map(o => el('option', { value: String(o.value), text: o.label })));
                 select.dataset.sig = sig;
             }
-            if (document.activeElement !== select || select.value !== String(s[field.key] ?? '')) {
-                select.value = String(s[field.key] ?? '');
-            }
-            select.disabled = disabled;
+            const desired = String(s[field.key] ?? '');
+            syncLukerSelect(select, desired);
         };
         forceSyncValue = () => {
             const s = readState(def);
             update(s, isDisabled(field, s));
-            select.value = String(s[field.key] ?? '');
         };
+        destroy = () => destroyLukerSelect(select);
     } else if (field.type === 'number' || field.type === 'slider') {
         const formatNum = (val) => (
             typeof field.formatDisplay === 'function' && val !== '' && val !== null && val !== undefined && Number.isFinite(Number(val))

@@ -974,7 +974,7 @@ describe('workbench mobile viewport & preventScroll focus', () => {
         await flush();
 
         // Select stored session from Earlier chats
-        const histSel = page.el.querySelector('.wb-chat-hist');
+        const histSel = page.el.querySelector('select.wb-chat-hist');
         histSel.value = stored.id;
         histSel.dispatchEvent(new Event('change'));
         await flush();

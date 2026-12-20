@@ -16,6 +16,7 @@ import {
     checkRow,
     helpButton,
     msgActions,
+    select,
 } from '../ui/components.js';
 import { createChatScrollController } from '../ui/chat-scroll.js';
 import { renderMarkdown } from '../ui/markdown.js';
@@ -145,6 +146,7 @@ export function createAskPage(app) {
     let deleting = false;
     let counts = null;
     let undoingHistoryId = '';
+    let historySelectControl = null;
     const proposalCardStates = new Map();
 
     const turnStateKey = (sessId, turnIndex, turnObj) => `${sessId || 'draft'}:${turnIndex}:${turnObj?.at ?? ''}`;
@@ -323,6 +325,8 @@ export function createAskPage(app) {
 
     // ----- Right: conversation ---------------------------------------------
     function paintHead() {
+        historySelectControl?.destroy?.();
+        historySelectControl = null;
         clear(chatHead);
         const recent = recentSessions;
 
@@ -381,35 +385,39 @@ export function createAskPage(app) {
     }
 
     function historyMenu(recent) {
-        const sel = h('select', { class: 'lw-select wb-chat-hist', 'aria-label': i18n('Earlier chats') },
-            h('option', { value: '', text: i18n('Earlier chats') }),
-            recent.map(s => h('option', { value: s.id, text: `${s.title} · ${relativeTime(s.updatedAt)}` })));
-        sel.value = session?.id || '';
-        sel.addEventListener('change', async () => {
-            const pickedId = sel.value;
-            const version = ++selectionVersion;
-            if (!pickedId) {
-                session = null;
-                paintHead();
-                paintBody({ scroll: 'bottom' });
-                return;
-            }
-            const cached = recentSessions.find(s => s.id === pickedId) || null;
-            if (cached && Array.isArray(cached.turns)) {
-                session = cached;
-                paintBody({ scroll: 'bottom' });
-            }
-            if (!store) return;
-            try {
-                const loaded = await store.get(pickedId, sessionScopes.get(pickedId) || currentScope());
-                if (version !== selectionVersion) return;
-                session = loaded || (Array.isArray(cached?.turns) ? cached : null);
-                paintHead();
-                paintBody({ scroll: 'bottom' });
-            } catch (err) {
-                if (version === selectionVersion) app.toast(String(err?.message || err), { error: true });
-            }
-        });
+        const sel = select(
+            [
+                { value: '', label: i18n('Earlier chats') },
+                ...recent.map(s => ({ value: s.id, label: `${s.title} · ${relativeTime(s.updatedAt)}` })),
+            ],
+            session?.id || '',
+            async (pickedId) => {
+                const version = ++selectionVersion;
+                if (!pickedId) {
+                    session = null;
+                    paintHead();
+                    paintBody({ scroll: 'bottom' });
+                    return;
+                }
+                const cached = recentSessions.find(s => s.id === pickedId) || null;
+                if (cached && Array.isArray(cached.turns)) {
+                    session = cached;
+                    paintBody({ scroll: 'bottom' });
+                }
+                if (!store) return;
+                try {
+                    const loaded = await store.get(pickedId, sessionScopes.get(pickedId) || currentScope());
+                    if (version !== selectionVersion) return;
+                    session = loaded || (Array.isArray(cached?.turns) ? cached : null);
+                    paintHead();
+                    paintBody({ scroll: 'bottom' });
+                } catch (err) {
+                    if (version === selectionVersion) app.toast(String(err?.message || err), { error: true });
+                }
+            },
+            { ariaLabel: i18n('Earlier chats'), className: 'wb-chat-hist' },
+        );
+        historySelectControl = sel;
         return sel;
     }
 
@@ -1203,6 +1211,8 @@ export function createAskPage(app) {
             return false;
         },
         destroy() {
+            historySelectControl?.destroy?.();
+            historySelectControl = null;
             unsubHistory();
             bodyScroll.destroy();
             attachmentTray.destroy();

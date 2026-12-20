@@ -5,7 +5,7 @@
 
 import { i18n, i18nFormat } from '../i18n.js';
 import { h, put, clear } from '../../../lens-shared/util.js';
-import { button, link, pillTag, segmented } from '../ui/components.js';
+import { button, link, pillTag, segmented, select } from '../ui/components.js';
 import { icon } from '../icons.js';
 
 const MODE_OPTIONS = [
@@ -249,6 +249,7 @@ export function createApiQuickAddForm(app, {
     let modelFilter = '';
     let formError = '';
     let destroyed = false;
+    let providerSelectControl = null;
 
     const draft = {
         mode: initialMode === 'embed' || initialMode === 'rerank' ? initialMode : 'chat',
@@ -714,6 +715,8 @@ export function createApiQuickAddForm(app, {
     }
 
     function paint() {
+        providerSelectControl?.destroy?.();
+        providerSelectControl = null;
         clear(el);
         if (!openState) return;
 
@@ -750,14 +753,17 @@ export function createApiQuickAddForm(app, {
 
         let providerFieldEl = null;
         if (!isEdit || editingIsCatalog) {
-            const providerSelect = h('select', {
-                class: 'lw-select',
-                'aria-label': i18n('Provider'),
-                dataset: { apiField: 'provider' },
-                disabled: submitting,
-                onChange: (e) => selectProvider(e.target.value),
-            }, catalog.map(p => h('option', { value: p.id, text: p.label })));
-            if (provider) providerSelect.value = provider.id;
+            const providerSelect = select(
+                catalog.map(p => ({ value: p.id, label: p.label })),
+                provider ? provider.id : draft.provider,
+                (val) => selectProvider(val),
+                {
+                    ariaLabel: i18n('Provider'),
+                    dataset: { apiField: 'provider' },
+                    disabled: submitting,
+                },
+            );
+            providerSelectControl = providerSelect;
             providerFieldEl = h('label', { class: 'wb-api-field' },
                 h('span', { class: 'wb-api-label', text: i18n('Provider') }),
                 providerSelect);
@@ -1057,6 +1063,8 @@ export function createApiQuickAddForm(app, {
         destroy: () => {
             destroyed = true;
             abortModelProbe();
+            providerSelectControl?.destroy?.();
+            providerSelectControl = null;
             clear(el);
         },
     };

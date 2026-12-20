@@ -31,9 +31,14 @@ import {
 import {
     destroyGroupedPresetSelect,
     enhanceGroupedPresetSelect,
-    isGroupedPresetSelectActive,
     syncGroupedPresetSelect,
 } from './lens-shared/grouped-preset-select.js';
+import {
+    destroyLukerSelect,
+    enhanceLukerSelect,
+    isLukerSelectActive,
+    syncLukerSelect,
+} from './lens-shared/select.js';
 import {
     openBuiltinPresetViewer,
     openPresetDerivation,
@@ -539,15 +544,16 @@ function refreshFormDropdowns(form, context, powerUser) {
     const settings = normalizeImpersonateSettings(powerUser?.impersonate);
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
 
-    if (form.apiSelect && form.apiSelect !== activeEl) {
+    if (form.apiSelect && form.apiSelect !== activeEl && !isLukerSelectActive(form.apiSelect)) {
         form.apiSelect.innerHTML = renderConnectionProfileOptions(context, settings.api_preset, {
             emptyLabel: translate('(Current API config)'),
             missingLabel: translate('(missing)'),
             sort: true,
         });
         form.apiSelect.value = settings.api_preset;
+        syncLukerSelect(form.apiSelect);
     }
-    if (form.llmSelect && form.llmSelect !== activeEl && !isGroupedPresetSelectActive(form.llmSelect)) {
+    if (form.llmSelect && form.llmSelect !== activeEl && !isLukerSelectActive(form.llmSelect)) {
         form.llmSelect.innerHTML = renderPluginOpenAIPresetOptions(context, settings.llm_preset, {
             mode: 'root',
             defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
@@ -610,6 +616,12 @@ function bindImpersonateForm(form, { getContextFn, powerUser, saveSettingsDeboun
     }
 
     if (form.apiSelect) {
+        if (typeof HTMLSelectElement !== 'undefined' && form.apiSelect instanceof HTMLSelectElement) {
+            enhanceLukerSelect(form.apiSelect, {
+                searchable: 'auto',
+                translate,
+            });
+        }
         form.apiSelect.addEventListener('change', () => {
             const target = ensureImpersonateSettingsObject(powerUser);
             target.api_preset = String(form.apiSelect.value || '').trim();
@@ -888,12 +900,14 @@ export async function openImpersonateSettingsPopup({ context, powerUser, saveSet
         allowVerticalScrolling: true,
         leftAlign: true,
         onClosing: () => {
+            destroyLukerSelect(popupForm.apiSelect);
             destroyGroupedPresetSelect(popupForm.llmSelect);
             mountedForms.delete(popupForm);
             return true;
         },
     });
     await popup.show();
+    destroyLukerSelect(popupForm.apiSelect);
     destroyGroupedPresetSelect(popupForm.llmSelect);
     mountedForms.delete(popupForm);
 }

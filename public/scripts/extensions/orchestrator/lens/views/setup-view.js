@@ -5,7 +5,8 @@
 // custom tools apply right away, like their counterparts in the orchestrator.
 
 import { h, clear, put } from '../../../../lens-shared/util.js';
-import { isGroupedPresetSelectActive } from '../../../../lens-shared/grouped-preset-select.js';
+import { selectInput as sharedSelectInput } from '../../../../lens-shared/ui.js';
+import { createLukerSelect, destroyLukerSelectsIn, isLukerSelectActive } from '../../../../lens-shared/select.js';
 import { createBehaviorSummary } from '../../../../lens-shared/behavior-summary.js';
 import { i18n, i18nFormat, modeInfo, MODE_IDS, toolGroupName, toolName } from '../i18n.js';
 import { button, iconButton, checkRow, switchControl, sectionTitle, emptyState } from '../ui/components.js';
@@ -28,7 +29,7 @@ const DIRECTOR_GROUPS = [
     { id: 'message', verbs: ['write_message', 'apply_message_patches'] },
 ];
 
-export const isEditing = (el) => isGroupedPresetSelectActive(el, { includeFocus: true })
+export const isEditing = (el) => isLukerSelectActive(el, { includeFocus: true })
     || (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '') && el.contains(document.activeElement));
 
 export function textInput(value, onCommit, { placeholder = '', type = 'text', disabled = false, onInput = null } = {}) {
@@ -56,11 +57,13 @@ export function textArea(value, onCommit, { rows = 4, disabled = false, onInput 
     return el;
 }
 
-export function selectInput(options, value, onChange, { disabled = false } = {}) {
-    const el = h('select', { class: 'ol-select', disabled, onChange: (event) => onChange(event.target.value) },
-        options.map(option => h('option', { value: option.value, text: option.label })));
-    el.value = value ?? '';
-    return el;
+export function selectInput(options, value, onChange, { disabled = false, ariaLabel = '' } = {}) {
+    return sharedSelectInput(options, value, onChange, {
+        className: 'ol-select',
+        disabled,
+        ariaLabel,
+        translate: i18n,
+    });
 }
 
 export const formRow = (label, control) => h('label', { class: 'ol-form-row' }, h('span', { text: label }), control);
@@ -186,20 +189,25 @@ export function createSetupView(app) {
                 else presets.onDesiredChange?.(null);
             }
         };
-        const select = h('select', {
-            class: 'ol-select',
-            'aria-label': i18n('Orchestration profile'),
-            onChange: async (event) => {
-                const rawVal = String(event.target.value || '');
-                const sep = rawVal.indexOf(':');
-                const selScope = sep >= 0 ? rawVal.slice(0, sep) : 'global';
-                const selId = sep >= 0 ? rawVal.slice(sep + 1) : rawVal;
+        const presetOptions = [
+            ...list.character.map(p => ({ value: encode('character', p.id), label: p.name, group: i18n('This character') })),
+            ...list.global.map(p => ({ value: encode('global', p.id), label: p.name, group: i18n('General') })),
+        ];
+        const select = createLukerSelect({
+            options: presetOptions,
+            value: encode(t.scope, t.presetId),
+            className: 'ol-select',
+            selectClassName: '',
+            ariaLabel: i18n('Orchestration profile'),
+            translate: i18n,
+            onChange: async (rawVal) => {
+                const str = String(rawVal || '');
+                const sep = str.indexOf(':');
+                const selScope = sep >= 0 ? str.slice(0, sep) : 'global';
+                const selId = sep >= 0 ? str.slice(sep + 1) : str;
                 await runLibraryAction(() => presets.select(t, selScope, selId));
             },
-        },
-        list.character.length ? h('optgroup', { label: i18n('This character') }, list.character.map(p => h('option', { value: encode('character', p.id), text: p.name }))) : null,
-        h('optgroup', { label: i18n('General') }, list.global.map(p => h('option', { value: encode('global', p.id), text: p.name }))));
-        select.value = encode(t.scope, t.presetId);
+        });
         const named = (titleText, initial, run) => async () => {
             const name = await app.promptText(titleText, initial);
             if (!name) return;
@@ -658,6 +666,7 @@ export function createSetupView(app) {
     function render(force = false) {
         if (!force && isEditing(el)) return;
         const open = new Set([...el.querySelectorAll('details[open]')].map(detailKeyOf));
+        destroyLukerSelectsIn(el);
         clear(el);
         const t = target();
         if (!t) {
@@ -701,6 +710,7 @@ export function createSetupView(app) {
             if (!quiet) render(true);
         },
         destroy() {
+            destroyLukerSelectsIn(el);
             toolsSummary.destroy();
             lorebookSummary.destroy();
         },

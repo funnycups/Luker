@@ -1646,13 +1646,23 @@ describe('workbench Ask model & source readers', () => {
         const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
         const prevWindow = globalThis.window;
         const prevDocument = globalThis.document;
+        const prevElement = globalThis.Element;
         const prevHTMLElement = globalThis.HTMLElement;
+        const prevHTMLSelectElement = globalThis.HTMLSelectElement;
         const prevNode = globalThis.Node;
+        const prevMutationObserver = globalThis.MutationObserver;
+        const prevAbortController = globalThis.AbortController;
+        const prevEvent = globalThis.Event;
         const prevRAF = globalThis.requestAnimationFrame;
         globalThis.window = dom.window;
         globalThis.document = dom.window.document;
+        globalThis.Element = dom.window.Element;
         globalThis.HTMLElement = dom.window.HTMLElement;
+        globalThis.HTMLSelectElement = dom.window.HTMLSelectElement;
         globalThis.Node = dom.window.Node;
+        globalThis.MutationObserver = dom.window.MutationObserver;
+        globalThis.AbortController = dom.window.AbortController;
+        globalThis.Event = dom.window.Event;
         globalThis.requestAnimationFrame = (cb) => cb();
         try {
             const { createAskPage } = await import('../../public/scripts/extensions/workbench/pages/ask.js');
@@ -1709,7 +1719,7 @@ describe('workbench Ask model & source readers', () => {
             const page = createAskPage(app);
             dom.window.document.body.appendChild(page.el);
             await page.show();
-            const sel = page.el.querySelector('.wb-chat-hist');
+            const sel = page.el.querySelector('select.wb-chat-hist');
             sel.value = 's1';
             sel.dispatchEvent(new dom.window.Event('change'));
             await new Promise(r => setTimeout(r, 10));
@@ -1773,7 +1783,7 @@ describe('workbench Ask model & source readers', () => {
             const noChatPage = createAskPage(noChatApp);
             dom.window.document.body.appendChild(noChatPage.el);
             await noChatPage.show();
-            const noChatSel = noChatPage.el.querySelector('.wb-chat-hist');
+            const noChatSel = noChatPage.el.querySelector('select.wb-chat-hist');
             noChatSel.value = 's1';
             noChatSel.dispatchEvent(new dom.window.Event('change'));
             await new Promise(r => setTimeout(r, 10));
@@ -1818,8 +1828,13 @@ describe('workbench Ask model & source readers', () => {
         } finally {
             globalThis.window = prevWindow;
             globalThis.document = prevDocument;
+            globalThis.Element = prevElement;
             globalThis.HTMLElement = prevHTMLElement;
+            globalThis.HTMLSelectElement = prevHTMLSelectElement;
             globalThis.Node = prevNode;
+            globalThis.MutationObserver = prevMutationObserver;
+            globalThis.AbortController = prevAbortController;
+            globalThis.Event = prevEvent;
             globalThis.requestAnimationFrame = prevRAF;
         }
     });
@@ -1875,14 +1890,24 @@ describe('workbench Ask model & source readers', () => {
         const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
         const prevWindow = globalThis.window;
         const prevDocument = globalThis.document;
+        const prevElement = globalThis.Element;
         const prevHTMLElement = globalThis.HTMLElement;
+        const prevHTMLSelectElement = globalThis.HTMLSelectElement;
         const prevNode = globalThis.Node;
+        const prevMutationObserver = globalThis.MutationObserver;
+        const prevAbortController = globalThis.AbortController;
+        const prevEvent = globalThis.Event;
         const prevRAF = globalThis.requestAnimationFrame;
         const prevLuker = globalThis.Luker;
         globalThis.window = dom.window;
         globalThis.document = dom.window.document;
+        globalThis.Element = dom.window.Element;
         globalThis.HTMLElement = dom.window.HTMLElement;
+        globalThis.HTMLSelectElement = dom.window.HTMLSelectElement;
         globalThis.Node = dom.window.Node;
+        globalThis.MutationObserver = dom.window.MutationObserver;
+        globalThis.AbortController = dom.window.AbortController;
+        globalThis.Event = dom.window.Event;
         globalThis.requestAnimationFrame = (cb) => cb();
         delete globalThis.Luker;
         try {
@@ -1976,7 +2001,7 @@ describe('workbench Ask model & source readers', () => {
             const page2 = createAskPage(app2);
             dom.window.document.body.appendChild(page2.el);
             await page2.show();
-            const hist = page2.el.querySelector('.wb-chat-hist');
+            const hist = page2.el.querySelector('select.wb-chat-hist');
             hist.value = 'del_sess';
             hist.dispatchEvent(new dom.window.Event('change'));
             await new Promise(r => setTimeout(r, 10));
@@ -1993,8 +2018,13 @@ describe('workbench Ask model & source readers', () => {
         } finally {
             globalThis.window = prevWindow;
             globalThis.document = prevDocument;
+            globalThis.Element = prevElement;
             globalThis.HTMLElement = prevHTMLElement;
+            globalThis.HTMLSelectElement = prevHTMLSelectElement;
             globalThis.Node = prevNode;
+            globalThis.MutationObserver = prevMutationObserver;
+            globalThis.AbortController = prevAbortController;
+            globalThis.Event = prevEvent;
             globalThis.requestAnimationFrame = prevRAF;
             if (prevLuker === undefined) delete globalThis.Luker;
             else globalThis.Luker = prevLuker;
@@ -2006,14 +2036,24 @@ describe('workbench Ask model & source readers', () => {
         const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
         const prevWindow = globalThis.window;
         const prevDocument = globalThis.document;
+        const prevElement = globalThis.Element;
         const prevHTMLElement = globalThis.HTMLElement;
+        const prevHTMLSelectElement = globalThis.HTMLSelectElement;
         const prevNode = globalThis.Node;
+        const prevMutationObserver = globalThis.MutationObserver;
+        const prevAbortController = globalThis.AbortController;
+        const prevEvent = globalThis.Event;
         const prevRAF = globalThis.requestAnimationFrame;
         const prevLuker = globalThis.Luker;
         globalThis.window = dom.window;
         globalThis.document = dom.window.document;
+        globalThis.Element = dom.window.Element;
         globalThis.HTMLElement = dom.window.HTMLElement;
+        globalThis.HTMLSelectElement = dom.window.HTMLSelectElement;
         globalThis.Node = dom.window.Node;
+        globalThis.MutationObserver = dom.window.MutationObserver;
+        globalThis.AbortController = dom.window.AbortController;
+        globalThis.Event = dom.window.Event;
         globalThis.requestAnimationFrame = (cb) => cb();
         delete globalThis.Luker;
         try {
@@ -2073,7 +2113,7 @@ describe('workbench Ask model & source readers', () => {
             dom.window.document.body.appendChild(page.el);
             await page.show();
 
-            const hist = page.el.querySelector('.wb-chat-hist');
+            const hist = page.el.querySelector('select.wb-chat-hist');
             hist.value = existing.id;
             hist.dispatchEvent(new dom.window.Event('change'));
             await new Promise(r => setTimeout(r, 10));
@@ -2138,8 +2178,13 @@ describe('workbench Ask model & source readers', () => {
         } finally {
             globalThis.window = prevWindow;
             globalThis.document = prevDocument;
+            globalThis.Element = prevElement;
             globalThis.HTMLElement = prevHTMLElement;
+            globalThis.HTMLSelectElement = prevHTMLSelectElement;
             globalThis.Node = prevNode;
+            globalThis.MutationObserver = prevMutationObserver;
+            globalThis.AbortController = prevAbortController;
+            globalThis.Event = prevEvent;
             globalThis.requestAnimationFrame = prevRAF;
             if (prevLuker === undefined) delete globalThis.Luker;
             else globalThis.Luker = prevLuker;

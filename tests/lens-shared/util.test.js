@@ -189,17 +189,28 @@ describe('lens-shared ui primitives', () => {
             [{ value: 'one', label: 'One' }, { value: 'two', label: 'Two' }],
             selected,
             (v) => { selected = v; },
-            { follow: true },
+            { follow: true, dataset: { testPart: 'sample' }, ariaLabel: 'Pick item' },
         );
-        expect(sel.classList.contains('is-follow')).toBe(true);
+        expect(sel.classList.contains('luker-select')).toBe(true);
+        expect(sel.select.tagName).toBe('SELECT');
+        expect(sel.select.dataset.testPart).toBe('sample');
+        expect(sel.trigger.classList.contains('is-follow')).toBe(true);
+        expect(sel.select.classList.contains('is-follow')).toBe(true);
+        expect(sel.value).toBe('one');
+        expect(sel.options).toHaveLength(2);
         sel.value = 'two';
-        sel.dispatchEvent(new Event('change'));
+        sel.select.dispatchEvent(new Event('change'));
         expect(selected).toBe('two');
-        expect(sel.classList.contains('is-follow')).toBe(false);
+        expect(sel.trigger.classList.contains('is-follow')).toBe(false);
+        sel.disabled = true;
+        expect(sel.select.disabled).toBe(true);
+        expect(sel.trigger.disabled).toBe(true);
+        sel.disabled = false;
 
         const fld = formField('Name', sel);
         expect(fld.tagName).toBe('LABEL');
-        expect(fld.querySelector('select')).toBe(sel);
+        expect(fld.querySelector('select')).toBe(sel.select);
+        sel.destroy();
     });
 
     test('confirmDialog mounts safely and resolves boolean on confirm/cancel', async () => {

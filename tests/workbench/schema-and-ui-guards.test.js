@@ -435,7 +435,7 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         });
         document.body.appendChild(askPage.el);
         await askPage.show();
-        const histSelect = askPage.el.querySelector('.wb-chat-hist');
+        const histSelect = askPage.el.querySelector('select.wb-chat-hist');
         // 1 placeholder + all 12 sessions (no .slice(0, 8) cap)
         expect(histSelect.querySelectorAll('option')).toHaveLength(13);
         histSelect.value = 'sess-1';

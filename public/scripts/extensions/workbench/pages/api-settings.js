@@ -12,7 +12,8 @@ import { icon } from '../icons.js';
 import { button, dot, helpButton, pillTag, select } from '../ui/components.js';
 import { BUILTIN_PRESET_IDS } from '../../../lib/builtin-presets.js';
 import { buildPluginGroupedPresetModel } from '../../../lens-shared/preset-selectors.js';
-import { createGroupedPresetSelect, isGroupedPresetSelectActive } from '../../../lens-shared/grouped-preset-select.js';
+import { createGroupedPresetSelect } from '../../../lens-shared/grouped-preset-select.js';
+import { isLukerSelectActive } from '../../../lens-shared/select.js';
 import { createApiQuickAddForm } from './api-quick-add.js';
 import { createFeaturePresetsSection } from './feature-presets.js';
 
@@ -185,14 +186,18 @@ export function createApiSettingsPage(app) {
     let deletingId = '';
     let destroyed = false;
     let groupedPresetSelects = [];
+    let assignSelects = [];
     let assignDirty = false;
     let profilesDirty = false;
     let flushDirtyScheduled = false;
     const lifecycleAbort = typeof AbortController === 'function' ? new AbortController() : null;
     const resolveContext = () => app?.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
 
-    function destroyGroupedPresetSelects() {
+    function destroyAssignSelects() {
         for (const sel of groupedPresetSelects.splice(0)) {
+            sel.destroy?.();
+        }
+        for (const sel of assignSelects.splice(0)) {
             sel.destroy?.();
         }
     }
@@ -326,8 +331,12 @@ export function createApiSettingsPage(app) {
                     }
                     app?.toast?.(i18n('Per-feature assignment saved'));
                     paintAssign(bridge.readApiState());
-                }, { ariaLabel: i18nFormat('${0} connection', slot.label || slot.id), follow: true });
-                sel.dataset.slotPart = 'connection';
+                }, {
+                    ariaLabel: i18nFormat('${0} connection', slot.label || slot.id),
+                    follow: true,
+                    dataset: { slotPart: 'connection' },
+                });
+                assignSelects.push(sel);
                 connEl = h('div', { class: 'wb-api-split-field' },
                     h('span', { class: 'wb-api-split-sublabel', text: i18n('Model') }),
                     sel);
@@ -394,8 +403,12 @@ export function createApiSettingsPage(app) {
             }
             app?.toast?.(i18n('Workbench AI setting saved'));
             paintAssign(bridge.readApiState());
-        }, { ariaLabel: i18n('Workbench AI connection'), follow: true });
-        wbConnSel.dataset.slotPart = 'connection';
+        }, {
+            ariaLabel: i18n('Workbench AI connection'),
+            follow: true,
+            dataset: { slotPart: 'connection' },
+        });
+        assignSelects.push(wbConnSel);
 
         const wbPresetSel = createFeaturePresetSelect({
             value: wbPreset,
@@ -447,7 +460,7 @@ export function createApiSettingsPage(app) {
 
     function paintAssign(state) {
         assignDirty = false;
-        destroyGroupedPresetSelects();
+        destroyAssignSelects();
         clear(assignHost);
 
         const mainOpts = [
@@ -476,6 +489,7 @@ export function createApiSettingsPage(app) {
             app?.toast?.(val ? i18n('Main chat connection updated') : i18n('Main chat connection binding cleared'));
             paint();
         }, { ariaLabel: i18n('Main chat connection'), follow: true });
+        assignSelects.push(mainSelect);
 
         const auxSelect = select(auxOpts, state.auxiliaryProfile, async (val) => {
             const res = await bridge.setAuxiliaryApiConfig({ profileName: val });
@@ -487,6 +501,7 @@ export function createApiSettingsPage(app) {
             app?.toast?.(i18n('Global auxiliary model updated'));
             paint();
         }, { ariaLabel: i18n('Global auxiliary model'), follow: true });
+        assignSelects.push(auxSelect);
 
         const auxPresetSelect = createFeaturePresetSelect({
             value: state.auxiliaryPreset,
@@ -715,7 +730,7 @@ export function createApiSettingsPage(app) {
     }
 
     function isAssignBlocked() {
-        if (groupedPresetSelects.some(sel => isGroupedPresetSelectActive(sel))) {
+        if (isLukerSelectActive(assignHost)) {
             return true;
         }
         const activeEl = activeDocElement();
@@ -792,7 +807,7 @@ export function createApiSettingsPage(app) {
             paint();
         },
         hide() {
-            destroyGroupedPresetSelects();
+            destroyAssignSelects();
             quickAdd.close();
             editForm.close();
             featurePresets.hide?.();
@@ -822,7 +837,7 @@ export function createApiSettingsPage(app) {
         destroy() {
             destroyed = true;
             lifecycleAbort?.abort();
-            destroyGroupedPresetSelects();
+            destroyAssignSelects();
             quickAdd.destroy();
             editForm.destroy();
             featurePresets.destroy();

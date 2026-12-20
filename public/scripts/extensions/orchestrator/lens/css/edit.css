@@ -36,14 +36,19 @@
 }
 .olens .ol-field-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
 .olens .ol-field-hint { flex: 1; min-width: 0; font-size: 11px; color: var(--ol-text-faint); }
-.olens .ol-select {
+.olens select.ol-select {
     --lw-ctl-bg: var(--ol-surface-2);
     width: 100%; min-width: 0; height: 30px; padding: 0 26px 0 8px; border-radius: var(--ol-radius-sm);
     border: 1px solid var(--ol-border-strong); background-color: var(--ol-surface-2); color: var(--ol-text); font: inherit; font-size: 12.5px;
 }
+.olens .luker-select.ol-select {
+    width: 100%; min-width: 0;
+}
+.olens .luker-select-trigger,
 .olens .luker-gpselect-trigger { background-color: var(--ol-surface-2); }
 .olens .ol-routing dd { display: flex; align-items: center; gap: 6px; }
-.olens .ol-routing dd[data-changed] .ol-select,
+.olens .ol-routing dd[data-changed] select.ol-select,
+.olens .ol-routing dd[data-changed] .luker-select-trigger,
 .olens .ol-routing dd[data-changed] .luker-gpselect-trigger { --lw-ctl-border: 1px solid var(--ol-recalled); border-color: var(--ol-recalled); }
 .olens .ol-chip.is-edited { color: var(--ol-recalled); border-color: color-mix(in srgb, var(--ol-recalled) 40%, transparent); background: var(--ol-recalled-soft); }
 
@@ -181,7 +186,8 @@
 .olens.is-compact .ol-srow { grid-template-columns: 1fr 84px 64px 32px; }
 .olens.is-compact .ol-srow > :nth-child(3), .olens.is-compact .ol-srow > :nth-child(4), .olens.is-compact .ol-srow > :nth-child(6) { display: none; }
 .olens.is-compact .ol-scol-bar .ol-sbar { display: none; }
-.olens.is-compact .ol-select { height: 36px; font-size: 16px; }
+.olens.is-compact select.ol-select,
+.olens.is-compact .luker-select-trigger:not(.is-multiple) { height: 36px; font-size: 16px; }
 .olens.is-compact .ol-field-input { font-size: 16px; }
 
 /* Mid widths (measured against .olens container width as well as viewport): tighter topbar. */

@@ -13,7 +13,8 @@ import { resolveAiRow } from '../model/ai-source.js';
 import { buildWorkbenchAiSummary, buildWorkbenchQaSummary } from '../model/behavior-summary-models.js';
 import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS, parseBuiltinPresetId } from '../../../lib/builtin-presets.js';
 import { buildPluginGroupedPresetModel, formatPluginPresetDisplayName } from '../../../lens-shared/preset-selectors.js';
-import { createGroupedPresetSelect, isGroupedPresetSelectActive } from '../../../lens-shared/grouped-preset-select.js';
+import { createGroupedPresetSelect } from '../../../lens-shared/grouped-preset-select.js';
+import { destroyLukerSelectsIn, isLukerSelectActive } from '../../../lens-shared/select.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../../lens-shared/preset-examples.js';
 import { getRunDockPrefs, setRunDockPrefs, resetRunDockPosition, subscribeRunDockPrefs } from '../../../run-panel/index.js';
 
@@ -522,6 +523,7 @@ export function createSettingsPage(app) {
     }
 
     function paint() {
+        destroyLukerSelectsIn(el);
         clear(el);
         liveSettings = JSON.parse(JSON.stringify(app.settings() || {}));
         const s = currentSettings();
@@ -629,7 +631,7 @@ export function createSettingsPage(app) {
             }
         },
         onSnapshot() {
-            if (isGroupedPresetSelectActive(el)) {
+            if (isLukerSelectActive(el)) {
                 return;
             }
             liveSettings = null;
@@ -640,6 +642,9 @@ export function createSettingsPage(app) {
             }
         },
         onRegistryUpdate() {
+            if (isLukerSelectActive(el)) {
+                return;
+            }
             liveSettings = null;
             promptsVersion++;
             choicesVersion++;
@@ -657,6 +662,7 @@ export function createSettingsPage(app) {
             paint();
         },
         destroy() {
+            destroyLukerSelectsIn(el);
             unsubDockPrefs?.();
             aiSummary.destroy();
             qaSummary.destroy();

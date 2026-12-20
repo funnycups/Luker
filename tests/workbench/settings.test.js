@@ -300,4 +300,42 @@ describe('workbench settings page', () => {
         const sharedPresetSelect = page.el.querySelector('[data-field-key="sharedPreset"] select');
         expect(sharedPresetSelect.value).toBe('my-plugin-only');
     });
+
+    test('onRegistryUpdate preserves an open luker-select and destroy() cleans up open popovers', async () => {
+        let settings = { ai: { default: {} }, ask: { sources: {} }, rules: {}, dismissed: {}, defaultSize: 'small' };
+        const app = {
+            settings: () => settings,
+            saveSettings: jest.fn((next) => { settings = next; }),
+            toast: jest.fn(),
+            iterateTargets: () => [],
+            suggestRuleProviders: () => [],
+            source: {
+                listAiChoices: jest.fn(async () => ({
+                    connections: [],
+                    presets: ['NativePreset'],
+                    native: {},
+                    errors: {},
+                })),
+                promptInfo: jest.fn(async () => ({ from: 'test', custom: false, text: 'prompt' })),
+            },
+        };
+
+        const page = createSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+        await flushMicrotasks();
+
+        const sizeWrap = page.el.querySelector('.wb-setrow .luker-select');
+        expect(sizeWrap).not.toBeNull();
+        sizeWrap.trigger.click();
+        expect(document.querySelector('.luker-select-panel')).not.toBeNull();
+
+        page.onRegistryUpdate();
+        expect(page.el.querySelector('.wb-setrow .luker-select')).toBe(sizeWrap);
+        expect(document.querySelector('.luker-select-panel')).not.toBeNull();
+
+        page.destroy();
+        expect(document.querySelector('.luker-select-panel')).toBeNull();
+        expect(page.el.querySelector('.luker-select')).toBeNull();
+    });
 });

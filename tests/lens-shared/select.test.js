@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import {
     createLukerSelect,
     destroyLukerSelect,
+    destroyLukerSelectsIn,
     enhanceLukerSelect,
     ensureLukerSelectStyles,
     isLukerSelectActive,
@@ -351,5 +352,46 @@ describe('lens-shared select engine', () => {
         expect(select.value).toBe('');
         expect(changeSpy).toHaveBeenCalledTimes(1);
         expect(clearBtn.hidden).toBe(true);
+    });
+
+    test('createLukerSelect syncs selectedIndex, keeps dataset strictly on backing select, and destroyLukerSelectsIn tears down open popovers', () => {
+        const host = document.createElement('div');
+        const ctrl = createLukerSelect({
+            options: [
+                { value: 'a', label: 'Alpha' },
+                { value: 'b', label: 'Beta' },
+            ],
+            value: 'a',
+            dataset: { role: 'alpha-picker' },
+            ariaLabel: 'Alpha picker',
+        });
+        host.appendChild(ctrl);
+        document.body.appendChild(host);
+
+        // dataset lives strictly on backing <select> so attribute queries hit the real <select>
+        expect(host.querySelector('[data-role="alpha-picker"]')).toBe(ctrl.select);
+        expect(ctrl.dataset.role).toBeUndefined();
+
+        // selectedIndex = -1 clears backing select and trigger text
+        ctrl.selectedIndex = -1;
+        expect(ctrl.selectedIndex).toBe(-1);
+        expect(ctrl.select.selectedIndex).toBe(-1);
+        expect(ctrl.value).toBe('');
+        expect(ctrl.trigger.querySelector('.luker-select-trigger__label')?.classList.contains('is-placeholder')).toBe(true);
+
+        ctrl.selectedIndex = 1;
+        expect(ctrl.value).toBe('b');
+        expect(ctrl.trigger.textContent).toContain('Beta');
+
+        // Open popover then call destroyLukerSelectsIn -> panel removed, select restored, Escape no longer active
+        ctrl.trigger.click();
+        expect(document.querySelector('.luker-select-panel')).not.toBeNull();
+        expect(isLukerSelectActive(host)).toBe(true);
+
+        destroyLukerSelectsIn(host);
+        expect(document.querySelector('.luker-select-panel')).toBeNull();
+        expect(isLukerSelectActive(host)).toBe(false);
+        expect(host.querySelector('.luker-select')).toBeNull();
+        expect(host.querySelector('select.luker-select-native')).toBeNull();
     });
 });
