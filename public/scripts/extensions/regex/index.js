@@ -15,6 +15,7 @@ import { applyRegexScriptPatch, extractErrorMessage, locateRegexScriptById, moun
 import { getCurrentLocale, t, translate } from '../../i18n.js';
 import { accountStorage } from '../../util/AccountStorage.js';
 import { getPresetManager } from '../../preset-manager.js';
+import { showUndoToast } from '../../undo-toast.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
 import { buildRegexBehaviorSummary } from './behavior-summary-model.js';
 import { createRegexDebuggerController } from './debugger-controller.js';
@@ -471,7 +472,10 @@ class RegexPresetManager {
 
         this.presetDeleteButton.addEventListener('click', async () => {
             const selectedPresetId = this.presetSelect.value;
-            await this.deletePreset(selectedPresetId);
+            const deleted = await this.deletePreset(selectedPresetId);
+            if (!deleted) {
+                return;
+            }
             this.renderPresetList();
 
             const newSelectedPresetId = extension_settings.regex_presets.find(p => p.isSelected)?.id;
@@ -717,19 +721,21 @@ class RegexPresetManager {
     /**
      * Deletes a regex preset.
      * @param {string} presetId - The ID of the preset to delete
-     * @returns {Promise<void>}
+     * @returns {Promise<boolean>}
      */
     async deletePreset(presetId) {
         const presetIndex = extension_settings.regex_presets.findIndex(p => p.id === presetId);
         if (presetIndex === -1) {
             toastr.error(t`Could not find the preset to delete.`);
-            return;
+            return false;
         }
 
-        const presetName = extension_settings.regex_presets[presetIndex].name;
+        const presetSnapshot = structuredClone(extension_settings.regex_presets[presetIndex]);
+        const wasSelected = Boolean(presetSnapshot.isSelected) || this.currentPresetId === presetId;
+        const presetName = presetSnapshot.name;
         const confirm = await Popup.show.confirm(t`Are you sure you want to delete this regex preset?`, presetName);
         if (!confirm) {
-            return;
+            return false;
         }
 
         extension_settings.regex_presets.splice(presetIndex, 1);
@@ -738,7 +744,31 @@ class RegexPresetManager {
         extension_settings.regex_presets.forEach((p, i) => { p.isSelected = i === 0; });
         saveSettingsDebounced();
 
-        toastr.success(t`Regex preset deleted`);
+        showUndoToast({
+            message: t`Regex preset deleted`,
+            onUndo: async () => {
+                if (!Array.isArray(extension_settings.regex_presets)) {
+                    extension_settings.regex_presets = [];
+                }
+                if (!extension_settings.regex_presets.some(p => p?.id === presetSnapshot.id)) {
+                    const restoreIndex = Math.max(0, Math.min(presetIndex, extension_settings.regex_presets.length));
+                    extension_settings.regex_presets.splice(restoreIndex, 0, structuredClone(presetSnapshot));
+                }
+                if (wasSelected) {
+                    extension_settings.regex_presets.forEach(p => { p.isSelected = p.id === presetSnapshot.id; });
+                }
+                saveSettingsDebounced();
+                this.renderPresetList();
+                if (wasSelected) {
+                    if (this.presetSelect) {
+                        this.presetSelect.value = presetSnapshot.id;
+                    }
+                    await this.applyPreset(presetSnapshot.id);
+                    this.updateStoredState(presetSnapshot.id);
+                }
+            },
+        });
+        return true;
     }
 }
 
@@ -1191,6 +1221,118 @@ async function deleteRegexScript(id, scriptType, saveSettingsFlag = true, option
     return true;
 }
 
+function captureRegexAllowanceSnapshot(scriptType, target) {
+    if (scriptType === SCRIPT_TYPES.SCOPED) {
+        const avatar = String(target?.avatar || target?.character?.avatar || '').trim();
+        return {
+            avatar,
+            wasScopedAllowed: Boolean(avatar && isScopedScriptsAllowed({ avatar })),
+            wasPresetAllowed: false,
+        };
+    }
+    if (scriptType === SCRIPT_TYPES.PRESET) {
+        const presetApiId = target?.presetApiId || null;
+        const presetName = target?.presetName || null;
+        const presetOrigin = target?.presetOrigin ?? null;
+        return {
+            presetApiId,
+            presetName,
+            presetOrigin,
+            wasScopedAllowed: false,
+            wasPresetAllowed: Boolean(
+                presetApiId
+                && presetName
+                && isPresetScriptsAllowed(presetApiId, presetName, presetOrigin),
+            ),
+        };
+    }
+    return {
+        wasScopedAllowed: false,
+        wasPresetAllowed: false,
+    };
+}
+
+function insertDeletedScriptsInOrder(currentList, removedEntries) {
+    const next = Array.isArray(currentList) ? currentList.map(item => structuredClone(item)) : [];
+    const sortedEntries = [...removedEntries].sort((a, b) => a.index - b.index);
+    let inserted = false;
+    for (const entry of sortedEntries) {
+        const snapshot = entry.script;
+        if (!snapshot || typeof snapshot !== 'object') {
+            continue;
+        }
+        if (snapshot.id && next.some(existing => existing?.id === snapshot.id)) {
+            continue;
+        }
+        const restoreIdx = Math.max(0, Math.min(entry.index, next.length));
+        next.splice(restoreIdx, 0, structuredClone(snapshot));
+        inserted = true;
+    }
+    return { next, inserted };
+}
+
+async function restoreDeletedRegexScopes(deletedScopes) {
+    let anyRestored = false;
+    let anyFailed = false;
+    for (const scope of deletedScopes) {
+        const { scriptType, target, removedEntries, allowance } = scope;
+        if (!Array.isArray(removedEntries) || removedEntries.length === 0) {
+            continue;
+        }
+        try {
+            if (scriptType === SCRIPT_TYPES.SCOPED) {
+                const result = await updateScopedRegexScripts((currentScripts) => {
+                    const { next, inserted } = insertDeletedScriptsInOrder(currentScripts, removedEntries);
+                    return inserted ? next : null;
+                }, target);
+                if (result.changed) {
+                    anyRestored = true;
+                }
+                if (allowance?.wasScopedAllowed && allowance.avatar) {
+                    allowScopedScripts({ avatar: allowance.avatar });
+                    anyRestored = true;
+                }
+            } else if (scriptType === SCRIPT_TYPES.GLOBAL || scriptType === SCRIPT_TYPES.PRESET) {
+                const current = getScriptsByType(scriptType, { target, clone: true });
+                const { next, inserted } = insertDeletedScriptsInOrder(current, removedEntries);
+                if (inserted) {
+                    await saveScriptsByType(next, scriptType, { target });
+                    anyRestored = true;
+                }
+                if (
+                    scriptType === SCRIPT_TYPES.PRESET
+                    && allowance?.wasPresetAllowed
+                    && allowance.presetApiId
+                    && allowance.presetName
+                ) {
+                    allowPresetScripts(allowance.presetApiId, allowance.presetName, allowance.presetOrigin);
+                    anyRestored = true;
+                }
+            }
+        } catch (error) {
+            anyFailed = true;
+            console.error('[Regex] Failed to restore deleted regex scripts on undo', {
+                scriptType: REGEX_SCRIPT_TYPE_LABELS[scriptType] || String(scriptType),
+                count: removedEntries.length,
+                error,
+            });
+        }
+    }
+
+    if (anyFailed) {
+        toastr.error(anyRestored
+            ? t`Some regex script changes could not be saved.`
+            : t`Could not save regex script changes.`);
+    }
+    if (anyRestored) {
+        saveSettingsDebounced();
+    }
+    await loadRegexScripts();
+    if (anyRestored) {
+        await requestRegexChatReload();
+    }
+}
+
 /**
  * Move a regex script from one type to another.
  * Saves to the destination with acknowledgement BEFORE removing from source.
@@ -1459,6 +1601,15 @@ async function loadRegexScripts() {
             if (!confirm) {
                 return;
             }
+            const liveBefore = getScriptsByType(scriptType, { target: renderedTarget, clone: true });
+            const resolvedIndex = persistedId
+                ? liveBefore.findIndex(s => s?.id === persistedId)
+                : (index >= 0 && index < liveBefore.length ? index : -1);
+            const removedScript = resolvedIndex >= 0
+                ? structuredClone(liveBefore[resolvedIndex])
+                : structuredClone(script);
+            const allowance = captureRegexAllowanceSnapshot(scriptType, renderedTarget);
+
             try {
                 const deleted = await deleteRegexScript(persistedId, scriptType, true, {
                     target: renderedTarget,
@@ -1466,6 +1617,21 @@ async function loadRegexScripts() {
                 });
                 if (deleted) {
                     await requestRegexChatReload();
+                    const label = String(removedScript?.scriptName || '').trim();
+                    showUndoToast({
+                        message: label ? t`Deleted ${label}` : t`Deleted`,
+                        onUndo: async () => {
+                            await restoreDeletedRegexScopes([{
+                                scriptType,
+                                target: renderedTarget,
+                                removedEntries: [{
+                                    index: resolvedIndex >= 0 ? resolvedIndex : index,
+                                    script: removedScript,
+                                }],
+                                allowance,
+                            }]);
+                        },
+                    });
                 }
             } catch (error) {
                 console.error('[Regex] Failed to delete regex script', {
@@ -3739,28 +3905,48 @@ export async function init() {
 
         let anySucceeded = false;
         let anyFailed = false;
+        const deletedScopes = [];
         for (const [scriptType, scopeRefs] of refsByType.entries()) {
             const target = targetsByType.get(scriptType);
+            const allowance = captureRegexAllowanceSnapshot(scriptType, target);
             try {
                 if (scriptType === SCRIPT_TYPES.SCOPED) {
+                    /** @type {Array<{ index: number, script: object }>} */
+                    let scopedRemoved = [];
                     const result = await updateScopedRegexScripts((currentScripts) => {
-                        const next = currentScripts.filter((script, idx) => !shouldDeleteScript(script, idx, scopeRefs));
+                        scopedRemoved = [];
+                        const next = currentScripts.filter((script, idx) => {
+                            if (shouldDeleteScript(script, idx, scopeRefs)) {
+                                scopedRemoved.push({ index: idx, script: structuredClone(script) });
+                                return false;
+                            }
+                            return true;
+                        });
                         return next.length === currentScripts.length ? null : next;
                     }, target);
                     if (result.changed) {
                         for (const ref of scopeRefs) {
                             if (ref.persistedId) resetRegexScriptState(ref.persistedId);
                         }
+                        deletedScopes.push({ scriptType, target, removedEntries: scopedRemoved, allowance });
                         anySucceeded = true;
                     }
                 } else {
                     const current = getScriptsByType(scriptType, { target, clone: true });
-                    const next = current.filter((script, idx) => !shouldDeleteScript(script, idx, scopeRefs));
+                    const removedEntries = [];
+                    const next = current.filter((script, idx) => {
+                        if (shouldDeleteScript(script, idx, scopeRefs)) {
+                            removedEntries.push({ index: idx, script: structuredClone(script) });
+                            return false;
+                        }
+                        return true;
+                    });
                     if (next.length !== current.length) {
                         await saveScriptsByType(next, scriptType, { target });
                         for (const ref of scopeRefs) {
                             if (ref.persistedId) resetRegexScriptState(ref.persistedId);
                         }
+                        deletedScopes.push({ scriptType, target, removedEntries, allowance });
                         anySucceeded = true;
                     }
                 }
@@ -3785,6 +3971,16 @@ export async function init() {
         await loadRegexScripts();
         if (anySucceeded) {
             await requestRegexChatReload();
+            const totalDeleted = deletedScopes.reduce((sum, s) => sum + s.removedEntries.length, 0);
+            const singleName = totalDeleted === 1
+                ? String(deletedScopes[0]?.removedEntries?.[0]?.script?.scriptName || '').trim()
+                : '';
+            showUndoToast({
+                message: singleName ? t`Deleted ${singleName}` : t`Deleted`,
+                onUndo: async () => {
+                    await restoreDeletedRegexScopes(deletedScopes);
+                },
+            });
         }
     });
 

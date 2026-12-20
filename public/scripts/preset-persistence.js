@@ -1,4 +1,5 @@
 import { getRequestHeaders } from '../script.js';
+import { invalidateResourceReadsByPrefix } from './resource-read.js';
 import { clearPresetDeleted } from './util/preset-hydration.js';
 
 /**
@@ -26,6 +27,7 @@ export async function persistPreset(options) {
     const data = response.ok ? await response.json() : null;
     if (response.ok) {
         clearPresetDeleted(apiId, data?.name || name);
+        invalidateResourceReadsByPrefix('/api/presets/');
     }
     return {
         ok: response.ok,

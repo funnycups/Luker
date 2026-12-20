@@ -43,9 +43,7 @@ afterEach(() => {
 });
 
 async function loadModule() {
-    const mod = await import('../../public/scripts/lib/chat-regex.js');
-    mod.__resetRegexApiCacheForTests();
-    return mod;
+    return import('../../public/scripts/lib/chat-regex.js');
 }
 
 describe('regexAgentPluginOutput', () => {

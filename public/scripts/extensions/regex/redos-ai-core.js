@@ -3,7 +3,8 @@
  * construction, JSON response parsing, LLM dispatch, scope resolution, and
  * persistence with optional disabled backup script creation.
  */
-import { chat, generateRaw, saveSettings as saveSettingsNow } from '../../../script.js';
+import { chat, saveSettings as saveSettingsNow } from '../../../script.js';
+import * as extensionsModule from '../../extensions.js';
 import { t, getCurrentLocale } from '../../i18n.js';
 import { accountStorage } from '../../util/AccountStorage.js';
 import { uuidv4 } from '../../utils.js';
@@ -531,13 +532,15 @@ export function escapeMacrosForGenerateRaw(text) {
 }
 
 /**
- * Sends a regex diagnosis request via either the chosen Connection Profile or
- * the active Main API (`generateRaw`), propagating `AbortSignal` end-to-end.
+ * Sends a regex diagnosis request via either the explicitly selected Connection
+ * Profile or the auxiliary task AI resolved through `context.resolveTaskAi({ role: 'auxiliary' })`
+ * and `context.generateTask`, propagating `AbortSignal` end-to-end.
  * @param {{
  *   profileId: string,
  *   messages: Array<{ role: 'system' | 'user', content: string }>,
  *   signal?: AbortSignal | null,
  *   maxTokens?: number,
+ *   context?: { resolveTaskAi?: Function, generateTask?: Function } | null,
  * }} params
  * @returns {Promise<string>}
  */
@@ -546,6 +549,7 @@ export async function requestAiDiagnosis({
     messages,
     signal = null,
     maxTokens = AI_FIX_DEFAULT_MAX_TOKENS,
+    context = null,
 }) {
     if (signal?.aborted) {
         throw new DOMException('Aborted', 'AbortError');
@@ -573,19 +577,48 @@ export async function requestAiDiagnosis({
         return String(extracted.content || extracted.text || '');
     }
 
-    const systemMsg = messages.find(m => m.role === 'system')?.content || '';
-    const userMsg = messages.filter(m => m.role !== 'system').map(m => m.content).join('\n\n');
-    const rawResult = await generateRaw({
-        prompt: escapeMacrosForGenerateRaw(userMsg),
-        systemPrompt: escapeMacrosForGenerateRaw(systemMsg),
-        responseLength: maxTokens,
-        signal: signal || undefined,
-    });
+    const activeContext = context
+        ?? (typeof extensionsModule.getContext === 'function' ? extensionsModule.getContext() : null)
+        ?? globalThis.Luker?.getContext?.()
+        ?? null;
+    if (typeof activeContext?.resolveTaskAi !== 'function' || typeof activeContext?.generateTask !== 'function') {
+        throw new Error('Auxiliary task AI context (resolveTaskAi / generateTask) is unavailable.');
+    }
+
+    const resolvedAi = activeContext.resolveTaskAi({ role: 'auxiliary' });
+    const apiPresetName = String(resolvedAi?.apiPresetName || '').trim();
+    const llmPresetName = String(resolvedAi?.llmPresetName ?? '').trim();
+
+    let taskResult;
+    try {
+        taskResult = await activeContext.generateTask({
+            taskMessages: messages,
+            includeCharacterCard: false,
+            worldInfoSource: 'none',
+            substituteMacros: false,
+            apiPresetName,
+            llmPresetName,
+            abortSignal: signal || undefined,
+        });
+    } catch (error) {
+        if (
+            signal?.aborted
+            || error?.code === 'aborted'
+            || error?.name === 'AbortError'
+            || error?.cause?.name === 'AbortError'
+        ) {
+            throw new DOMException('Aborted', 'AbortError');
+        }
+        throw error;
+    }
 
     if (signal?.aborted) {
         throw new DOMException('Aborted', 'AbortError');
     }
-    return String(rawResult ?? '');
+    if (typeof taskResult === 'string') {
+        return taskResult;
+    }
+    return String(taskResult?.assistantText ?? taskResult?.content ?? taskResult?.text ?? '');
 }
 
 /**

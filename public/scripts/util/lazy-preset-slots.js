@@ -238,6 +238,32 @@ export function removeLazyPresetSlot(bodies, index) {
 }
 
 /**
+ * Updates the backing preset name of an unhydrated lazy slot in place without
+ * triggering synchronous hydration.
+ *
+ * @param {any[]} bodies
+ * @param {number} index
+ * @param {string} nextName
+ * @returns {boolean}
+ */
+export function renameLazyPresetSlot(bodies, index, nextName) {
+    if (!Array.isArray(bodies) || !Number.isInteger(index) || index < 0 || index >= bodies.length) {
+        return false;
+    }
+    const normalizedName = String(nextName ?? '').trim();
+    if (!normalizedName) {
+        return false;
+    }
+    const meta = lazyArrayMeta.get(bodies);
+    if (!meta?.slots.has(index)) {
+        return false;
+    }
+    meta.layoutVersion += 1;
+    defineLazySlot(bodies, meta, index, normalizedName);
+    return true;
+}
+
+/**
  * Shallow-clones a preset array without evaluating unhydrated lazy getters,
  * re-installing write-through lazy slots on the clone for any remaining
  * unhydrated indices. When a clone slot is read synchronously, hydration writes

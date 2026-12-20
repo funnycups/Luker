@@ -62,7 +62,6 @@ beforeEach(() => {
 
 afterEach(() => {
     restoreFns.pop()();
-    mod.__resetRegexApiCacheForTests();
 });
 
 describe('markPluginFloorMessage', () => {
@@ -185,7 +184,6 @@ describe('applyPluginLaneRegex', () => {
     test('degrades gracefully without a reachable regex API: raw text, marker still stripped', () => {
         // Overwrite the stub; afterEach's captured restore puts the real one back.
         globalThis.Luker = { getContext: () => ({}) };
-        mod.__resetRegexApiCacheForTests();
 
         const out = mod.applyPluginLaneRegex([
             mod.markPluginFloorMessage({ role: 'user', content: 'SYNTH raw' }, 1),
@@ -251,7 +249,6 @@ describe('applyPluginLaneRegex', () => {
 
     test('degraded path without regex API still strips applyPluginRegex from every returned message', () => {
         globalThis.Luker = { getContext: () => ({}) };
-        mod.__resetRegexApiCacheForTests();
 
         const out = mod.applyPluginLaneRegex([
             { role: 'assistant', content: 'SYNTH a', applyPluginRegex: false },

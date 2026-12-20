@@ -47,6 +47,7 @@ import { decodeCardBoundOptionValue } from '../lib/preset-ref-codec.js';
 import { lookupPresetInRawList } from '../util/preset-hydration.js';
 import { buildGroupedPresetModel, getOpenAIPresetGroups } from '../lens-shared/preset-selectors.js';
 import { destroyGroupedPresetSelect, enhanceGroupedPresetSelect } from '../lens-shared/grouped-preset-select.js';
+import { showUndoToast } from '../undo-toast.js';
 
 const DIALOG_ID = 'luker_manage_bound_presets_dialog';
 const CLEAR_DIALOG_ID = 'luker_clear_bound_presets_dialog';
@@ -82,6 +83,47 @@ async function getLocalPresetBody(name) {
     const raw = manager?.getPresetListRaw?.('openai');
     const body = lookupPresetInRawList(raw, name);
     return body && typeof body === 'object' ? structuredClone(body) : null;
+}
+
+/**
+ * Restores previously discarded card-bound preset snapshots when the user clicks Undo.
+ *
+ * @param {object} character
+ * @param {Array<{ name: string, preset: object, isDefault: boolean }>} discardedSlots
+ * @param {{ onRendered?: () => void }} [options]
+ */
+async function restoreDiscardedCardBoundSlots(character, discardedSlots, { onRendered } = {}) {
+    if (!character || !Array.isArray(discardedSlots) || discardedSlots.length === 0) {
+        return;
+    }
+    try {
+        const currentItems = listCharacterBoundPresets(character);
+        const existingNames = new Set(currentItems.map(it => it.name));
+        const conflict = discardedSlots.find(slot => existingNames.has(slot.name));
+        if (conflict) {
+            toastr.error(t`Cannot undo deletion because ${conflict.name} already exists.`);
+            return;
+        }
+
+        const wasEmptyBeforeRestore = currentItems.length === 0;
+        const hadExplicitDefault = currentItems.some(it => it.isDefault);
+        for (const slot of discardedSlots) {
+            await addCharacterBoundPreset(character, slot.name, JSON.parse(JSON.stringify(slot.preset)));
+        }
+
+        const restoredDefaultSlot = discardedSlots.find(slot => slot.isDefault);
+        if (restoredDefaultSlot && !hadExplicitDefault) {
+            await setCharacterBoundDefault(character, restoredDefaultSlot.name);
+        } else if (!restoredDefaultSlot && wasEmptyBeforeRestore && !hadExplicitDefault) {
+            await setCharacterBoundDefault(character, null);
+        }
+
+        await maybeApplyCharacterBoundPreset();
+        onRendered?.();
+    } catch (err) {
+        console.error('manage-bound-presets: undo restore failed', err);
+        toastr.error(t`Failed to restore preset.`);
+    }
 }
 
 function escapeHtml(s) {
@@ -356,6 +398,20 @@ export async function openClearWithSalvageDialog(character) {
             }
         }
 
+        const discardedSlots = [];
+        for (const slot of slots) {
+            const pick = picks.get(slot.name);
+            if (pick?.action !== 'discard') continue;
+            const snapshot = getCharacterBoundPreset(character, slot.name);
+            if (snapshot?.preset && typeof snapshot.preset === 'object') {
+                discardedSlots.push({
+                    name: slot.name,
+                    preset: JSON.parse(JSON.stringify(snapshot.preset)),
+                    isDefault: Boolean(slot.isDefault),
+                });
+            }
+        }
+
         try {
             await clearAllCharacterBoundPresets(character);
             await maybeApplyCharacterBoundPreset();
@@ -367,10 +423,16 @@ export async function openClearWithSalvageDialog(character) {
 
         const savedCount = saveRows.length;
         const characterName = getCharacterName(character);
-        if (savedCount > 0) {
-            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${characterName}'. ${savedCount} saved to global preset library.`, '', { escapeHtml: true });
+        const clearedMessage = savedCount > 0
+            ? t`Cleared ${slots.length} card-bound preset(s) from '${characterName}'. ${savedCount} saved to global preset library.`
+            : t`Cleared ${slots.length} card-bound preset(s) from '${characterName}'.`;
+        if (discardedSlots.length > 0) {
+            showUndoToast({
+                message: clearedMessage,
+                onUndo: () => restoreDiscardedCardBoundSlots(character, discardedSlots),
+            });
         } else {
-            toastr.success(t`Cleared ${slots.length} card-bound preset(s) from '${characterName}'.`, '', { escapeHtml: true });
+            toastr.success(clearedMessage, '', { escapeHtml: true });
         }
         return true;
     }
@@ -692,11 +754,31 @@ export async function openManageBoundPresetsDialog(character) {
                 return;
             }
 
-            // choice === CUSTOM1 → Discard (legacy behavior).
+            // choice === CUSTOM1 → Discard with Undo snapshot recovery.
+            const targetItem = listCharacterBoundPresets(character).find(it => it.name === name);
+            const discardedSlot = snapshotBody
+                ? {
+                    name,
+                    preset: JSON.parse(JSON.stringify(snapshotBody)),
+                    isDefault: Boolean(targetItem?.isDefault),
+                }
+                : null;
             try {
                 await removeCharacterBoundPreset(character, name);
                 await maybeApplyCharacterBoundPreset();
                 rerender();
+                if (discardedSlot) {
+                    showUndoToast({
+                        message: t`Preset deleted`,
+                        onUndo: () => restoreDiscardedCardBoundSlots(character, [discardedSlot], {
+                            onRendered: () => {
+                                if (popup.dlg?.isConnected) {
+                                    rerender();
+                                }
+                            },
+                        }),
+                    });
+                }
             } catch (err) {
                 console.error('manage-bound-presets: remove failed', err);
                 toastr.error(String(err?.message || err));

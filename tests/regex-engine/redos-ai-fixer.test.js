@@ -23,6 +23,13 @@ let mockIdSeq = 0;
 const mockSendRequest = jest.fn();
 const mockConstructPrompt = jest.fn((messages) => messages);
 const mockGenerateRaw = jest.fn();
+const mockResolveTaskAi = jest.fn(() => ({
+    apiPresetName: 'Aux Fast',
+    llmPresetName: 'user:Aux Preset',
+    connectionSource: 'global',
+    presetSource: 'global',
+}));
+const mockGenerateTask = jest.fn();
 const mockSaveSettingsNow = jest.fn(async () => ({ ok: true, status: 'saved' }));
 const mockSaveScriptsByType = jest.fn(async () => {});
 const mockUpdateScopedRegexScripts = jest.fn();
@@ -42,6 +49,13 @@ jest.unstable_mockModule('../../public/script.js', () => ({
             .replaceAll('{{char}}', sub('Alice+Bot'))
             .replaceAll('{{user}}', sub('Bob'));
     },
+}));
+
+jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
+    getContext: () => ({
+        resolveTaskAi: mockResolveTaskAi,
+        generateTask: mockGenerateTask,
+    }),
 }));
 
 jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
@@ -185,6 +199,13 @@ beforeEach(() => {
     mockSendRequest.mockReset();
     mockConstructPrompt.mockClear();
     mockGenerateRaw.mockReset();
+    mockResolveTaskAi.mockReset().mockReturnValue({
+        apiPresetName: 'Aux Fast',
+        llmPresetName: 'user:Aux Preset',
+        connectionSource: 'global',
+        presetSource: 'global',
+    });
+    mockGenerateTask.mockReset();
     mockSaveSettingsNow.mockClear();
     mockSaveScriptsByType.mockReset();
     mockUpdateScopedRegexScripts.mockReset();
@@ -550,25 +571,48 @@ describe('requestAiDiagnosis', () => {
         );
     });
 
-    test('passes AbortSignal and responseLength=8192 directly to generateRaw with escaped macros', async () => {
-        mockGenerateRaw.mockResolvedValue('{"diagnosis":"ok","findRegex":"/x/g","replaceString":"","notes":[]}');
+    test('resolves Background auxiliary model via context.resolveTaskAi and dispatches through context.generateTask when profileId is empty', async () => {
+        mockGenerateTask.mockResolvedValue({
+            assistantText: '{"diagnosis":"ok","findRegex":"/x/g","replaceString":"","notes":[]}',
+        });
         const controller = new AbortController();
+        const messages = [
+            { role: 'system', content: 'Never break {{match}} or /a{1,3}/.' },
+            { role: 'user', content: 'Sample has {{char}}, {{getvar::hp}}, and {{{nested}}}.' },
+        ];
 
-        await fixer.requestAiDiagnosis({
+        const output = await fixer.requestAiDiagnosis({
             profileId: '',
-            messages: [
-                { role: 'system', content: 'Never break {{match}} or /a{1,3}/.' },
-                { role: 'user', content: 'Sample has {{char}}, {{getvar::hp}}, and {{{nested}}}.' },
-            ],
+            messages,
             signal: controller.signal,
         });
 
-        expect(mockGenerateRaw).toHaveBeenCalledTimes(1);
-        const callArgs = mockGenerateRaw.mock.calls[0][0];
-        expect(callArgs.systemPrompt).toBe('Never break \\{{match}} or /a{1,3}/.');
-        expect(callArgs.prompt).toBe('Sample has \\{{char}}, \\{{getvar::hp}}, and \\{\\{{nested}}}.');
-        expect(callArgs.responseLength).toBe(8192);
-        expect(callArgs.signal).toBe(controller.signal);
+        expect(output).toContain('"/x/g"');
+        expect(mockGenerateRaw).not.toHaveBeenCalled();
+        expect(mockResolveTaskAi).toHaveBeenCalledWith({ role: 'auxiliary' });
+        expect(mockGenerateTask).toHaveBeenCalledTimes(1);
+        expect(mockGenerateTask).toHaveBeenCalledWith({
+            taskMessages: messages,
+            includeCharacterCard: false,
+            worldInfoSource: 'none',
+            substituteMacros: false,
+            apiPresetName: 'Aux Fast',
+            llmPresetName: 'user:Aux Preset',
+            abortSignal: controller.signal,
+        });
+    });
+
+    test('normalizes GenerateTaskError(aborted) into AbortError when diagnosis is cancelled', async () => {
+        const taskAbortErr = Object.assign(new Error('request aborted'), { code: 'aborted' });
+        mockGenerateTask.mockRejectedValue(taskAbortErr);
+
+        await expect(fixer.requestAiDiagnosis({
+            profileId: '',
+            messages: [
+                { role: 'system', content: 'sys' },
+                { role: 'user', content: 'usr' },
+            ],
+        })).rejects.toMatchObject({ name: 'AbortError' });
     });
 });
 

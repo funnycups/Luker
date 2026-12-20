@@ -8,6 +8,7 @@ import {
     peekPresetSlot,
     readPresetDocumentSync,
     removeLazyPresetSlot,
+    renameLazyPresetSlot,
     setPresetSlotHydrated,
 } from '../public/scripts/util/lazy-preset-slots.js';
 import {
@@ -252,5 +253,32 @@ describe('lazy preset slots', () => {
         expect(bodies[1]).toEqual({ apiId: 'textgenerationwebui', name: 'C' });
         expect(loadSync).toHaveBeenCalledTimes(1);
         expect(loadSync).toHaveBeenCalledWith('textgenerationwebui', 'C');
+    });
+
+    test('renameLazyPresetSlot updates unhydrated slot name without firing sync XHR and hydrates with new name', () => {
+        const loadSync = jest.fn((apiId, name) => ({ apiId, name, temperature: 0.6 }));
+        const { names, bodies } = hydrateIndexedPresetEntries({
+            nextNamesInput: ['Active', 'OldLazy'],
+            nextBodiesInput: [JSON.stringify({ temperature: 0.5 }), null],
+            lazy: { apiId: 'openai', loadSync },
+        });
+
+        const idx = names.OldLazy;
+        delete names.OldLazy;
+        names.NewLazy = idx;
+
+        expect(peekPresetSlot(bodies, idx)).toBeNull();
+        expect(renameLazyPresetSlot(bodies, idx, 'NewLazy')).toBe(true);
+        expect(loadSync).not.toHaveBeenCalled();
+        expect(getLazyPresetSlotName(bodies, idx)).toBe('NewLazy');
+        expect(peekPresetSlot(bodies, idx)).toBeNull();
+
+        // Reading the renamed slot hydrates using the new canonical name, never the old name.
+        expect(bodies[idx]).toEqual({ apiId: 'openai', name: 'NewLazy', temperature: 0.6 });
+        expect(loadSync).toHaveBeenCalledTimes(1);
+        expect(loadSync).toHaveBeenCalledWith('openai', 'NewLazy');
+
+        // Calling rename on an already-hydrated slot is a no-op returning false.
+        expect(renameLazyPresetSlot(bodies, idx, 'AnotherName')).toBe(false);
     });
 });

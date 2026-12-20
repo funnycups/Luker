@@ -46,7 +46,7 @@ import { invalidateResourceReadsByPrefix } from './resource-read.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from './util/concurrent-map.js';
-import { peekPresetSlot, removeLazyPresetSlot, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
+import { peekPresetSlot, removeLazyPresetSlot, renameLazyPresetSlot, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
 import {
     clearPresetDeleted,
     getTrackedPresetApplicationPromise,
@@ -1062,11 +1062,17 @@ class PresetManager {
     }
 
     /**
-     * Renames the currently selected preset atomically via `/api/presets/rename`.
+     * Renames a global preset atomically via `/api/presets/rename`.
+     * Defaults to the currently selected preset when `oldName` is omitted.
      * @param {string} newName New name for the preset
+     * @param {{ oldName?: string | null }} [options] Optional explicit source preset name
      */
-    async renamePreset(newName) {
-        const oldName = this.getSelectedPresetName();
+    async renamePreset(newName, { oldName: explicitOldName = null } = {}) {
+        const selectedName = this.getSelectedPresetName();
+        const isCharBoundSelected = this.apiId === 'openai'
+            && $(this.select).find('option:selected').attr('data-luker-char-bound') === '1';
+        const oldName = explicitOldName ? this.resolvePresetName(explicitOldName) : selectedName;
+        const wasSelected = !isCharBoundSelected && Boolean(oldName) && areLookupNamesEqual(selectedName, oldName);
         if (!oldName || !newName || equalsIgnoreCaseAndAccents(oldName, newName)) {
             throw new Error('New name must be different from old name');
         }
@@ -1127,9 +1133,12 @@ class PresetManager {
                     const nameIdx = preset_names.indexOf(canonicalOldName);
                     if (nameIdx !== -1) {
                         preset_names[nameIdx] = canonicalNewName;
-                    }
-                    if (nameIdx !== -1 && presets[nameIdx] && typeof presets[nameIdx] === 'object' && ('name' in presets[nameIdx] || presets[nameIdx]._summary === true)) {
-                        presets[nameIdx].name = canonicalNewName;
+                        const body = peekPresetSlot(presets, nameIdx);
+                        if (body === null) {
+                            renameLazyPresetSlot(presets, nameIdx, canonicalNewName);
+                        } else if (body && typeof body === 'object' && ('name' in body || body._summary === true)) {
+                            body.name = canonicalNewName;
+                        }
                     }
                 } else {
                     const presetIdx = presets.findIndex((p) => p && typeof p === 'object' && p.name === canonicalOldName);
@@ -1140,20 +1149,25 @@ class PresetManager {
                 if ($targetOption.length) {
                     $targetOption.val(canonicalNewName).text(canonicalNewName);
                 }
-                $(this.select).val(canonicalNewName);
+                if (wasSelected) {
+                    $(this.select).val(canonicalNewName);
+                }
             } else {
                 const idx = preset_names[canonicalOldName];
                 if (idx !== undefined) {
                     delete preset_names[canonicalOldName];
                     preset_names[canonicalNewName] = idx;
-                    if (presets[idx] && typeof presets[idx] === 'object' && ('name' in presets[idx] || presets[idx]._summary === true)) {
-                        presets[idx].name = canonicalNewName;
+                    const body = peekPresetSlot(presets, idx);
+                    if (body === null) {
+                        renameLazyPresetSlot(presets, idx, canonicalNewName);
+                    } else if (body && typeof body === 'object' && ('name' in body || body._summary === true)) {
+                        body.name = canonicalNewName;
                     }
                 }
                 if ($targetOption.length) {
                     $targetOption.text(canonicalNewName);
                 }
-                if (idx !== undefined) {
+                if (wasSelected && idx !== undefined) {
                     $(this.select).val(String(idx));
                 }
             }
@@ -1974,7 +1988,10 @@ class PresetManager {
                 try {
                     await commitTrashToken(undoToken, { getRequestHeaders });
                 } catch (error) {
-                    console.warn('Failed to commit deleted preset trash token', error);
+                    if (error?.status !== 404 && error?.code !== 'trash_not_found') {
+                        const statusDetail = error?.status ? ` (HTTP ${error.status})` : '';
+                        console.error(`Failed to commit deleted preset trash token${statusDetail}: ${error?.message || error}`, error);
+                    }
                 }
                 for (const deletedName of deletedNames) {
                     await eventSource.emit(event_types.PRESET_DELETED, { apiId: this.apiId, name: deletedName });

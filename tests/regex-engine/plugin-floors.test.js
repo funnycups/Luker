@@ -59,9 +59,7 @@ afterAll(() => {
 
 async function importModule(context) {
     globalThis.Luker = { getContext: () => context };
-    const mod = await import('../../public/scripts/lib/plugin-floors.js');
-    mod.__resetPluginFloorsCacheForTests();
-    return mod;
+    return import('../../public/scripts/lib/plugin-floors.js');
 }
 
 describe('readPluginFloors', () => {
@@ -139,14 +137,13 @@ describe('readPluginFloors', () => {
         expect(mod.readPluginFloors(null, {})).toEqual([]);
     });
 
-    test('__resetPluginFloorsCacheForTests re-resolves a replaced regex API', async () => {
+    test('readPluginFloors dynamically resolves a replaced regex API without stale cache', async () => {
         const context = makeContext();
         const mod = await importModule(context);
         expect(mod.readPluginFloors(context, {})[0].mesCooked)
             .toContain('[lane:1|d:3]');
 
         context.regex.applyRegex = (raw) => `second:${raw}`;
-        mod.__resetPluginFloorsCacheForTests();
         expect(mod.readPluginFloors(context, {})[0].mesCooked)
             .toBe('second:hello USERONLY');
     });
@@ -154,7 +151,6 @@ describe('readPluginFloors', () => {
     test('degrades to raw text when no regex API is reachable', async () => {
         globalThis.Luker = { getContext: () => ({ chat: [{ mes: 'plain', is_user: true }] }) };
         const mod = await import('../../public/scripts/lib/plugin-floors.js');
-        mod.__resetPluginFloorsCacheForTests();
         const records = mod.readPluginFloors(globalThis.Luker.getContext(), {});
         expect(records[0].mesCooked).toBe('plain');
     });

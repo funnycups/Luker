@@ -24,7 +24,6 @@ function loadRealJQuery() {
     factory.call(window, window, document);
     globalThis.jQuery = window.jQuery;
     globalThis.$ = window.$;
-    window.jQuery.fn.select2 = function () { return this; };
 }
 
 loadRealJQuery();
@@ -112,8 +111,8 @@ jest.unstable_mockModule('../public/script.js', () => ({
     saveSettingsDebounced: jest.fn(),
     flushPendingSettingsSave: jest.fn(async () => {}),
     reconcileServerSettingsDelta: jest.fn(),
-    addCopyToCodeBlocks: jest.fn(),
     substituteParams: (s) => s,
+    addCopyToCodeBlocks: jest.fn(),
     syncMesToSwipe: jest.fn(),
     this_chid: undefined,
     updateMessageBlock: jest.fn(),

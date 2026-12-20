@@ -10,6 +10,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '
 import lodash from 'lodash';
 import { cloneAsJsonWire } from '../public/scripts/util/json-clone.js';
 import { areLookupNamesEqual, findCanonicalNameInList } from '../public/scripts/util/lookup-name.js';
+import { getLazyPresetSlotName, installLazyPresetSlots, peekPresetSlot } from '../public/scripts/util/lazy-preset-slots.js';
 
 globalThis.structuredClone ??= (v) => JSON.parse(JSON.stringify(v));
 
@@ -24,7 +25,6 @@ function loadRealJQuery() {
     factory.call(window, window, document);
     globalThis.jQuery = window.jQuery;
     globalThis.$ = window.$;
-    window.jQuery.fn.select2 = function () { return this; };
 }
 
 loadRealJQuery();
@@ -732,5 +732,117 @@ describe('PresetManager atomic rename, delete-batch & trash undo', () => {
         const koboldPm = getPresetManager('kobold');
         await expect(koboldPm.deletePreset()).resolves.toBeUndefined();
         expect(toastrMock.info).toHaveBeenCalledWith('Cannot delete GUI preset');
+    });
+
+    test('onCommit logs console.error with HTTP status on non-404 trash commit failure and ignores 404', async () => {
+        let commitStatus = 500;
+        globalThis.fetch = jest.fn(async (url) => {
+            if (url === '/api/presets/delete-batch') {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        ok: true,
+                        apiId: 'openai',
+                        undoToken: 'tok-preset-commit',
+                        deleted: ['Beta'],
+                        failed: [],
+                        settingsDelta: { operations: [] },
+                    }),
+                };
+            }
+            if (url === '/api/trash/commit') {
+                return {
+                    ok: false,
+                    status: commitStatus,
+                    statusText: commitStatus === 404 ? 'Not Found' : 'Internal Server Error',
+                    text: async () => JSON.stringify({
+                        code: commitStatus === 404 ? 'trash_not_found' : 'commit_error',
+                        message: commitStatus === 404 ? 'Already expired' : 'Preset trash purge failed',
+                    }),
+                };
+            }
+            throw new Error(`Unexpected fetch: ${url}`);
+        });
+
+        const pm = getPresetManager('openai');
+        await pm.deletePresetsInteractive(['Beta']);
+        const { onCommit } = showUndoToastMock.mock.calls[0][0];
+
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            await onCommit();
+            expect(errSpy).toHaveBeenCalledWith(
+                expect.stringMatching(/HTTP 500.*Preset trash purge failed/),
+                expect.any(Error),
+            );
+
+            errSpy.mockClear();
+            commitStatus = 404;
+            await onCommit();
+            expect(errSpy).not.toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
+
+    test('renamePreset updates unhydrated lazy slots in place without triggering sync hydration for old names', async () => {
+        const loadSync = jest.fn((apiId, name) => ({ apiId, name, loaded: true }));
+
+        mockState.openaiSettings.splice(0, mockState.openaiSettings.length, { temperature: 0.7 }, null);
+        for (const k of Object.keys(mockState.openaiNames)) delete mockState.openaiNames[k];
+        Object.assign(mockState.openaiNames, { Alpha: 0, OldOai: 1 });
+        installLazyPresetSlots(mockState.openaiSettings, {
+            apiId: 'openai',
+            nameForIndex: (i) => (i === 1 ? 'OldOai' : 'Alpha'),
+            loadSync,
+        });
+
+        mockState.textgenNames.splice(0, mockState.textgenNames.length, 'TG1', 'OldTg');
+        mockState.textgenPresets.splice(0, mockState.textgenPresets.length, { temp: 0.7 }, null);
+        installLazyPresetSlots(mockState.textgenPresets, {
+            apiId: 'textgenerationwebui',
+            nameForIndex: (i) => mockState.textgenNames[i],
+            loadSync,
+        });
+        resetSelectOptions();
+
+        globalThis.fetch = jest.fn(async (url, init) => {
+            if (url === '/api/presets/rename') {
+                const payload = JSON.parse(init.body);
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        oldName: payload.oldName,
+                        newName: payload.newName,
+                        settingsDelta: { operations: [] },
+                    }),
+                };
+            }
+            throw new Error(`Unexpected fetch: ${url}`);
+        });
+
+        const oaiPm = getPresetManager('openai');
+        await oaiPm.renamePreset('NewOai', { oldName: 'OldOai' });
+        expect(loadSync).not.toHaveBeenCalled();
+        expect(mockState.openaiNames.OldOai).toBeUndefined();
+        expect(mockState.openaiNames.NewOai).toBe(1);
+        expect(peekPresetSlot(mockState.openaiSettings, 1)).toBeNull();
+        expect(getLazyPresetSlotName(mockState.openaiSettings, 1)).toBe('NewOai');
+        expect(mockState.openaiSettings[1]).toEqual({ apiId: 'openai', name: 'NewOai', loaded: true });
+        expect(loadSync).toHaveBeenCalledTimes(1);
+        expect(loadSync).toHaveBeenCalledWith('openai', 'NewOai');
+
+        loadSync.mockClear();
+        const tgPm = getPresetManager('textgenerationwebui');
+        await tgPm.renamePreset('NewTg', { oldName: 'OldTg' });
+        expect(loadSync).not.toHaveBeenCalled();
+        expect(mockState.textgenNames[1]).toBe('NewTg');
+        expect(peekPresetSlot(mockState.textgenPresets, 1)).toBeNull();
+        expect(getLazyPresetSlotName(mockState.textgenPresets, 1)).toBe('NewTg');
+        expect(mockState.textgenPresets[1]).toEqual({ apiId: 'textgenerationwebui', name: 'NewTg', loaded: true });
+        expect(loadSync).toHaveBeenCalledTimes(1);
+        expect(loadSync).toHaveBeenCalledWith('textgenerationwebui', 'NewTg');
     });
 });
