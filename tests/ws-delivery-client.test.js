@@ -955,4 +955,56 @@ describe('lukerDelivery request inactivity timeout', () => {
         }));
         void unsubscribe;
     });
+
+    test('not_found error rejects pre-head and post-head as nonRetryable error and never triggers withRetry', async () => {
+        const { withRetry } = await import('../public/scripts/request-retry.js');
+        const { delivery, ws } = await fixture.connect();
+
+        // Pre-head not_found must reject headPromise (never synthesize HTTP 502) and never retry.
+        const fetcher = jest.fn(async () => {
+            const { headPromise } = delivery.subscribe('req-not-found-pre', {}, { attempt: 1 });
+            ws._receive({
+                type: 'error',
+                request_id: 'req-not-found-pre',
+                attempt: 1,
+                code: 'not_found',
+                message: 'task not found',
+            });
+            await headPromise;
+            return new Response('unexpected', { status: 200 });
+        });
+
+        let preErr = null;
+        try {
+            await withRetry(fetcher, { maxRetries: 3 });
+        } catch (err) {
+            preErr = err;
+        }
+        expect(fetcher).toHaveBeenCalledTimes(1);
+        expect(preErr).toBeInstanceOf(Error);
+        expect(preErr?.code).toBe('not_found');
+        expect(preErr?.nonRetryable).toBe(true);
+
+        // Post-head not_found must error stream with code='not_found' and nonRetryable=true.
+        const { stream, headPromise: postHead } = delivery.subscribe('req-not-found-post', {}, { attempt: 1 });
+        ws._receive({ type: 'head', request_id: 'req-not-found-post', seq: 1, attempt: 1, status: 200, headers: {} });
+        await expect(postHead).resolves.toEqual({ status: 200, headers: {} });
+        ws._receive({
+            type: 'error',
+            request_id: 'req-not-found-post',
+            attempt: 1,
+            code: 'not_found',
+            message: 'task evicted',
+        });
+
+        let postErr = null;
+        try {
+            await stream.getReader().read();
+        } catch (err) {
+            postErr = err;
+        }
+        expect(postErr).toBeInstanceOf(Error);
+        expect(postErr?.code).toBe('not_found');
+        expect(postErr?.nonRetryable).toBe(true);
+    });
 });

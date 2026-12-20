@@ -651,6 +651,23 @@ export function createLukerDelivery({
                     entry.onSettle?.();
                     return;
                 }
+                // Task missing or evicted on the server. Reject explicitly as
+                // non-retryable instead of synthesizing HTTP 502 so retry
+                // wrappers never replay an evicted or already-reaped request.
+                if (msg.code === 'not_found') {
+                    const notFoundErr = new Error(msg.message || 'Generation task not found.');
+                    notFoundErr.code = 'not_found';
+                    notFoundErr.nonRetryable = true;
+                    entry.terminalError = notFoundErr;
+                    if (!entry.headResolved) {
+                        entry.headResolved = true;
+                        entry.rejectHead(notFoundErr);
+                    }
+                    try { entry.controller.error(notFoundErr); } catch { /* ignore */ }
+                    pending.delete(msg.request_id);
+                    entry.onSettle?.();
+                    return;
+                }
                 // Structured error frame from dispatch (thrown Error path).
                 // If head hasn't resolved, surface as HTTP 502 with the
                 // legacy handler's JSON error body so every backend client
@@ -1113,8 +1130,69 @@ export const PROXY_PATTERNS = [
     '/api/sd/workersai/generate',
 ];
 
-function defaultShouldProxy(url) {
-    const s = String(url || '');
+function isRequestLike(input) {
+    return Boolean(input && typeof input === 'object' && typeof input.url === 'string');
+}
+
+function extractInputUrl(input) {
+    if (typeof input === 'string') return input;
+    if (isRequestLike(input)) return input.url;
+    if (input && typeof input === 'object' && typeof input.href === 'string') return input.href;
+    return String(input || '');
+}
+
+function normalizeHeadersToObject(rawHeaders) {
+    const out = {};
+    if (!rawHeaders) return out;
+    if (Array.isArray(rawHeaders)) {
+        for (const pair of rawHeaders) {
+            if (!Array.isArray(pair) || pair.length < 2) continue;
+            out[String(pair[0])] = String(pair[1]);
+        }
+        return out;
+    }
+    if (typeof rawHeaders.entries === 'function') {
+        for (const [key, value] of rawHeaders.entries()) {
+            out[String(key)] = String(value);
+        }
+        return out;
+    }
+    if (typeof rawHeaders.forEach === 'function') {
+        rawHeaders.forEach((value, key) => {
+            out[String(key)] = String(value);
+        });
+        return out;
+    }
+    if (typeof rawHeaders === 'object') {
+        for (const [key, value] of Object.entries(rawHeaders)) {
+            if (value === undefined) continue;
+            out[String(key)] = String(value);
+        }
+    }
+    return out;
+}
+
+function mergeHeadersCaseInsensitive(baseHeaders, overrideHeaders) {
+    const merged = {};
+    const keyByLower = new Map();
+    const apply = (entries) => {
+        for (const [key, value] of Object.entries(entries)) {
+            const lower = String(key).toLowerCase();
+            const prevKey = keyByLower.get(lower);
+            if (prevKey && prevKey !== key) {
+                delete merged[prevKey];
+            }
+            keyByLower.set(lower, key);
+            merged[key] = value;
+        }
+    };
+    apply(normalizeHeadersToObject(baseHeaders));
+    apply(normalizeHeadersToObject(overrideHeaders));
+    return merged;
+}
+
+function defaultShouldProxy(input) {
+    const s = extractInputUrl(input);
     return PROXY_PATTERNS.some(p => s.includes(p));
 }
 
@@ -1179,17 +1257,13 @@ export function installFetchProxy(delivery, options = {}) {
     // wrappers around our own proxiedFetch.
     if (targetWindow.__lukerFetchProxyDisposer) return targetWindow.__lukerFetchProxyDisposer;
 
-    // Rebind built-ins to the target realm. Without this, `new Response(...)`
+    // Rebind `Response` to the target realm. Without this, `new Response(...)`
     // constructs a parent-realm Response returned to iframe consumers, so
     // `response instanceof Response` inside the iframe evaluates to `false`
-    // (iframe.Response !== parent.Response). Same for Headers instance-checks
-    // on caller `init.headers`. Shadowing the outer globals via destructure
-    // means the function body below keeps its existing `Response` / `Headers`
-    // identifiers with no further edits, but they now resolve to the
-    // target-window classes. (Abort/timeout DOMExceptions are created in the
-    // shared delivery instance and are detected by `.name` / `.code`, not
-    // `instanceof`, so they do not need per-realm rebinding.)
-    const { Response, Headers } = targetWindow;
+    // (iframe.Response !== parent.Response). Header normalization uses duck
+    // typing (`.entries` / `.forEach`) so cross-realm Headers and Request
+    // instances work seamlessly without `instanceof` checks.
+    const { Response } = targetWindow;
 
     const shouldProxy = options.shouldProxy || defaultShouldProxy;
     const originalFetch = options.originalFetch || targetWindow.fetch.bind(targetWindow);
@@ -1222,19 +1296,46 @@ export function installFetchProxy(delivery, options = {}) {
         }
     }
 
-    async function proxiedFetch(url, init) {
-        if (!shouldProxy(url)) return originalFetch(url, init);
-        // Normalize caller headers to a plain object so `spread` works even
-        // when the caller passed a `Headers` instance (spread on Headers
-        // yields empty because Headers isn't a plain object).
-        const callerHeaders = init?.headers;
-        const normalizedHeaders = callerHeaders instanceof Headers
-            ? Object.fromEntries(callerHeaders.entries())
-            : Array.isArray(callerHeaders)
-                ? Object.fromEntries(callerHeaders)
-                : (callerHeaders || {});
+    async function proxiedFetch(input, init) {
+        const requestLike = isRequestLike(input);
+        const targetUrl = extractInputUrl(input);
+        if (!shouldProxy(requestLike ? targetUrl : input)) return originalFetch(input, init);
+        // Duck-typed header normalization preserves cross-iframe Headers and
+        // Request.headers without relying on `instanceof Headers`; init.headers
+        // overrides Request.headers case-insensitively per the Fetch spec.
+        const normalizedHeaders = mergeHeadersCaseInsensitive(
+            requestLike ? input.headers : null,
+            init?.headers,
+        );
         const transientSessionId = readTransientSessionHeader(normalizedHeaders);
         const callerHeaderRequestId = readHeaderCaseInsensitive(normalizedHeaders, RESPONSE_META_REQUEST_ID_HEADER);
+        const callerSignal = init?.signal ?? (requestLike ? input.signal : undefined);
+        if (callerSignal?.aborted) {
+            throw new DOMException('The user aborted a request.', 'AbortError');
+        }
+        // Extract request body from init or duck-typed Request so JSON
+        // correlation metadata is parsed and originalFetch receives the intact
+        // body even for cross-realm Request instances.
+        let effectiveBody = init && init.body !== undefined ? init.body : undefined;
+        if (effectiveBody === undefined && requestLike) {
+            const effectiveMethod = String(init?.method || input.method || 'GET').toUpperCase();
+            if (effectiveMethod !== 'GET' && effectiveMethod !== 'HEAD') {
+                if (typeof input.body === 'string') {
+                    effectiveBody = input.body;
+                } else if (input.body !== null && input.body !== undefined) {
+                    const source = typeof input.clone === 'function' ? input.clone() : input;
+                    const contentType = String(readHeaderCaseInsensitive(normalizedHeaders, 'content-type') || '').toLowerCase();
+                    if ((contentType.includes('multipart/form-data') || contentType.includes('application/octet-stream'))
+                        && typeof source.arrayBuffer === 'function') {
+                        effectiveBody = await source.arrayBuffer();
+                    } else if (typeof source.text === 'function') {
+                        effectiveBody = await source.text();
+                    } else {
+                        effectiveBody = input.body;
+                    }
+                }
+            }
+        }
         // Client-provided request id: reuse body.luker_generation.job_id when
         // caller pre-generated one, else caller's x-luker-request-id header,
         // else mint a fresh uuid and let the server echo it via
@@ -1243,9 +1344,8 @@ export function installFetchProxy(delivery, options = {}) {
         let requestTimeoutMs = 0;
         let isStreamRequest = false;
         try {
-            const b = init?.body;
-            if (typeof b === 'string') {
-                const parsed = JSON.parse(b);
+            if (typeof effectiveBody === 'string') {
+                const parsed = JSON.parse(effectiveBody);
                 isStreamRequest = Boolean(parsed?.stream || parsed?.streaming);
                 bodyJobId = String(parsed?.luker_generation?.job_id || '').trim();
                 const bodyTimeout = Number(parsed?.luker_generation?.request_timeout_ms);
@@ -1263,10 +1363,6 @@ export function installFetchProxy(delivery, options = {}) {
             }
         }
         const headers = { ...sanitizedHeaders, [RESPONSE_META_REQUEST_ID_HEADER]: requestId };
-        const callerSignal = init?.signal;
-        if (callerSignal?.aborted) {
-            throw new DOMException('The user aborted a request.', 'AbortError');
-        }
         let preSubscribeAborted = false;
         let detachPreSubscribeAbort = null;
         if (callerSignal && typeof callerSignal.addEventListener === 'function') {
@@ -1277,9 +1373,27 @@ export function installFetchProxy(delivery, options = {}) {
             callerSignal.addEventListener('abort', onPreSubscribeAbort, { once: true });
             detachPreSubscribeAbort = () => callerSignal.removeEventListener('abort', onPreSubscribeAbort);
         }
+        let forwardedInit;
+        if (requestLike) {
+            const baseInit = {};
+            for (const field of ['method', 'credentials', 'cache', 'mode', 'redirect', 'referrer', 'referrerPolicy', 'integrity', 'keepalive']) {
+                if (input[field] !== undefined) {
+                    baseInit[field] = input[field];
+                }
+            }
+            forwardedInit = {
+                ...baseInit,
+                ...(init || {}),
+                headers,
+                ...(callerSignal ? { signal: callerSignal } : {}),
+                ...(effectiveBody !== undefined ? { body: effectiveBody } : {}),
+            };
+        } else {
+            forwardedInit = { ...(init || {}), headers };
+        }
         let httpResp;
         try {
-            httpResp = await originalFetch(url, { ...(init || {}), headers });
+            httpResp = await originalFetch(requestLike ? targetUrl : input, forwardedInit);
             if (!httpResp.ok) return httpResp;
             try { await httpResp.clone().json(); } catch { /* body may be empty */ }
         } finally {
@@ -1340,7 +1454,7 @@ export function installFetchProxy(delivery, options = {}) {
             // error / timeout / close). The handler terminates the caller's
             // ReadableStream with an AbortError and notifies the server so
             // upstream generation stops. Server endpoint is best-effort.
-            signal: init?.signal,
+            signal: callerSignal,
             onAbort: () => sendAbortNotification(requestId, transientSessionId, serverAttempt),
             // Server-initiated abort (request inspector). The callback lets
             // the owning page abort its local generation controller so
@@ -1363,7 +1477,7 @@ export function installFetchProxy(delivery, options = {}) {
             },
             onSettle: scheduleMetaCleanup,
         });
-        console.info(`[ws-delivery] proxiedFetch subscribe request_id=${requestId} url=${String(url).split('?')[0]}`);
+        console.info(`[ws-delivery] proxiedFetch subscribe request_id=${requestId} url=${targetUrl.split('?')[0]}`);
         // Wait for the dispatch to publish upstream {status, headers} via a
         // `head` frame, OR fallback to {200, {}} when the first chunk/end/
         // error arrives without a head. Contract: every dispatch emits head

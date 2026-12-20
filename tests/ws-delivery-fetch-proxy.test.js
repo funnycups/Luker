@@ -557,4 +557,114 @@ describe('installFetchProxy', () => {
         expect(abortCalls).toHaveLength(1);
         expect(abortCalls[0].headers['x-luker-pre-abort']).toBeUndefined();
     });
+
+    test('proxies Request objects preserving method, headers, body, and Request.signal', async () => {
+        const { installFetchProxy } = await import('../public/scripts/ws-delivery.js');
+        installFetchProxy(mockDelivery, { originalFetch });
+
+        const ac = new AbortController();
+        const req = new Request(`http://localhost${PROXY_URL}`, {
+            method: 'POST',
+            headers: {
+                'X-CSRF-Token': 'csrf-from-request',
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+                stream: true,
+                luker_generation: { job_id: 'req-instance-1' },
+            }),
+            signal: ac.signal,
+        });
+
+        const resp = await window.fetch(req);
+        expect(resp.status).toBe(200);
+        expect(originalFetch).toHaveBeenCalledTimes(1);
+
+        const [forwardedUrl, forwardedInit] = originalFetch.mock.calls[0];
+        expect(String(forwardedUrl)).toContain(PROXY_URL);
+        expect(forwardedInit.method).toBe('POST');
+        expect(forwardedInit.headers['x-csrf-token'] ?? forwardedInit.headers['X-CSRF-Token']).toBe('csrf-from-request');
+        expect(forwardedInit.headers['content-type'] ?? forwardedInit.headers['Content-Type']).toBe('application/json');
+        expect(forwardedInit.headers['x-luker-request-id']).toBe('req-instance-1');
+        expect(JSON.parse(forwardedInit.body)).toMatchObject({
+            stream: true,
+            luker_generation: { job_id: 'req-instance-1' },
+        });
+        // Fetch spec wraps caller AbortSignal on Request; verify the Request's
+        // linked signal is forwarded and propagates caller abort end-to-end.
+        expect(forwardedInit.signal).toBe(req.signal);
+        expect(mockDelivery.subscribe).toHaveBeenCalledTimes(1);
+        expect(mockDelivery.subscribe.mock.calls[0][0]).toBe('req-instance-1');
+        expect(mockDelivery.subscribe.mock.calls[0][2].signal).toBe(req.signal);
+        expect(resp.headers.get('content-type')).toContain('text/event-stream');
+
+        expect(forwardedInit.signal.aborted).toBe(false);
+        ac.abort();
+        expect(forwardedInit.signal.aborted).toBe(true);
+    });
+
+    test('preserves cross-iframe duck-typed Headers and Request objects without relying on instanceof', async () => {
+        const { installFetchProxy } = await import('../public/scripts/ws-delivery.js');
+        installFetchProxy(mockDelivery, { originalFetch });
+
+        // Simulate cross-realm Headers (not instanceof window.Headers).
+        const foreignEntries = [
+            ['x-csrf-token', 'foreign-csrf'],
+            ['content-type', 'application/json'],
+            ['x-luker-transient-session', 'ts-foreign-1'],
+        ];
+        const foreignHeaders = {
+            entries: () => foreignEntries[Symbol.iterator](),
+            forEach: (cb) => foreignEntries.forEach(([k, v]) => cb(v, k)),
+        };
+        expect(foreignHeaders instanceof window.Headers).toBe(false);
+
+        await window.fetch(PROXY_URL, {
+            method: 'POST',
+            headers: foreignHeaders,
+            body: JSON.stringify({ luker_generation: { job_id: 'foreign-hdr-1' } }),
+        });
+
+        expect(originalFetch).toHaveBeenCalledTimes(1);
+        const [, init1] = originalFetch.mock.calls[0];
+        expect(init1.headers['x-csrf-token']).toBe('foreign-csrf');
+        expect(init1.headers['content-type']).toBe('application/json');
+        expect(init1.headers['x-luker-transient-session']).toBe('ts-foreign-1');
+        expect(mockDelivery.subscribe.mock.calls[0][2].transientSessionId).toBe('ts-foreign-1');
+
+        // Simulate cross-realm Request with forEach-only Headers and init override.
+        const foreignRequest = {
+            url: `http://localhost${PROXY_URL}`,
+            method: 'POST',
+            headers: {
+                forEach: (cb) => {
+                    cb('req-csrf', 'X-CSRF-Token');
+                    cb('text/plain', 'Content-Type');
+                },
+            },
+            body: new ReadableStream({ start(c) { c.close(); } }),
+            clone() {
+                return {
+                    async text() {
+                        return JSON.stringify({ luker_generation: { job_id: 'foreign-req-2' } });
+                    },
+                };
+            },
+        };
+
+        await window.fetch(foreignRequest, {
+            headers: { 'content-type': 'application/json' },
+        });
+
+        expect(originalFetch).toHaveBeenCalledTimes(2);
+        const [url2, init2] = originalFetch.mock.calls[1];
+        expect(url2).toBe(`http://localhost${PROXY_URL}`);
+        expect(init2.method).toBe('POST');
+        expect(init2.headers['X-CSRF-Token'] ?? init2.headers['x-csrf-token']).toBe('req-csrf');
+        // Case-insensitive override from init.headers must win without duplicating keys.
+        const ctKeys = Object.keys(init2.headers).filter(k => k.toLowerCase() === 'content-type');
+        expect(ctKeys).toHaveLength(1);
+        expect(init2.headers[ctKeys[0]]).toBe('application/json');
+        expect(mockDelivery.subscribe.mock.calls[1][0]).toBe('foreign-req-2');
+    });
 });
