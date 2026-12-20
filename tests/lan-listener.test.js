@@ -10,8 +10,10 @@ import {
     configureManagedLanListener,
     createManagedLanListener,
     createManagedProtocolApp,
+    createOfferFailureRateLimiter,
     isIpInCidr,
     managedLanListener,
+    resolveListenerMode,
     resolveLocalRouteAddress,
 } from '../src/lan-listener.js';
 import { getLanAddressCandidates, isManagedLanAddress } from '../src/util.js';
@@ -1000,5 +1002,128 @@ describe('createManagedLanListener demand lifecycle and guards', () => {
                 iface: 'wlan0',
             },
         ]);
+    });
+
+    test('activates managed mode when listen is true on loopback-only addresses', async () => {
+        const loopbackCliArgs = {
+            listen: true,
+            listenAddressIPv4: '127.0.0.1',
+            enableIPv6: false,
+            port: 8000,
+        };
+        expect(resolveListenerMode(loopbackCliArgs)).toBe('managed');
+        expect(resolveListenerMode({
+            listen: true,
+            listenAddressIPv4: 'localhost',
+            enableIPv6: false,
+            port: 8000,
+        })).toBe('main');
+
+        const { createHttpServer, servers } = makeFakeServerFactory();
+        const listener = createManagedLanListener({
+            getCliArgs: () => loopbackCliArgs,
+            createHttpServer,
+            getInterfaces: () => ({
+                wlan0: [{ address: '192.168.1.10', family: 'IPv4', internal: false, cidr: '192.168.1.10/24' }],
+            }),
+        });
+        instances.push(listener);
+
+        const status = await listener.registerPairingHold({
+            peerId: 'alice@loopback',
+            handle: 'alice',
+            address: '192.168.1.10',
+        });
+        expect(status.mode).toBe('managed');
+        expect(status.active).toBe(true);
+        expect(listener.getBoundUrls()).toEqual(['http://192.168.1.10:8000']);
+        expect(servers).toHaveLength(1);
+    });
+
+    test('registerPairingHold supports multiple simultaneous addresses, selectPairingHoldAddress narrows to one, and releasePairingHold closes all', async () => {
+        const { createHttpServer, servers } = makeFakeServerFactory();
+        const listener = createManagedLanListener({
+            getCliArgs: () => ({ listen: false, port: 8000 }),
+            createHttpServer,
+            getInterfaces: () => ({
+                wlan0: [{ address: '192.168.1.10', family: 'IPv4', internal: false, cidr: '192.168.1.10/24' }],
+                eth0: [{ address: '192.168.2.20', family: 'IPv4', internal: false, cidr: '192.168.2.20/24' }],
+            }),
+        });
+        instances.push(listener);
+
+        const both = await listener.registerPairingHold({
+            peerId: 'alice@multi-release',
+            handle: 'alice',
+            addresses: ['192.168.1.10', '192.168.2.20'],
+        });
+        expect(both.active).toBe(true);
+        expect(listener.getBoundUrls().sort()).toEqual(['http://192.168.1.10:8000', 'http://192.168.2.20:8000']);
+        expect(servers).toHaveLength(2);
+
+        const released = await listener.releasePairingHold('alice@multi-release');
+        expect(released.active).toBe(false);
+        expect(listener.getBoundUrls()).toEqual([]);
+        expect(servers[0].close).toHaveBeenCalledTimes(1);
+        expect(servers[1].close).toHaveBeenCalledTimes(1);
+
+        await listener.registerPairingHold({
+            peerId: 'alice@multi-select',
+            handle: 'alice',
+            addresses: ['192.168.1.10', '192.168.2.20'],
+        });
+        expect(listener.getBoundUrls().sort()).toEqual(['http://192.168.1.10:8000', 'http://192.168.2.20:8000']);
+
+        const narrowed = await listener.selectPairingHoldAddress({
+            peerId: 'alice@multi-select',
+            handle: 'alice',
+            address: '192.168.2.20',
+        });
+        expect(narrowed.ok).toBe(true);
+        expect(listener.getBoundUrls()).toEqual(['http://192.168.2.20:8000']);
+        expect(servers[2].close).toHaveBeenCalledTimes(1);
+        expect(servers[3].close).not.toHaveBeenCalled();
+
+        await listener.releasePairingHold('alice@multi-select');
+        expect(servers[3].close).toHaveBeenCalledTimes(1);
+    });
+
+    test('exported createOfferFailureRateLimiter throttles failures per socket IP and resets on 200', async () => {
+        let nextStatus = 401;
+        const app = express();
+        app.post('/api/sync/v1/session/offer', createOfferFailureRateLimiter({
+            rateLimitPoints: 2,
+            rateLimitDurationSec: 60,
+        }), (_req, res) => {
+            res.status(nextStatus).json({ status: nextStatus });
+        });
+        const server = await listenRealHttpServer(app);
+        try {
+            const { port } = server.address();
+            expect((await fetch(`http://127.0.0.1:${port}/api/sync/v1/session/offer`, {
+                method: 'POST',
+                headers: { 'X-Forwarded-For': '10.0.0.1' },
+            })).status).toBe(401);
+            nextStatus = 200;
+            expect((await fetch(`http://127.0.0.1:${port}/api/sync/v1/session/offer`, {
+                method: 'POST',
+            })).status).toBe(200);
+            nextStatus = 401;
+            expect((await fetch(`http://127.0.0.1:${port}/api/sync/v1/session/offer`, {
+                method: 'POST',
+                headers: { 'X-Forwarded-For': '10.0.0.2' },
+            })).status).toBe(401);
+            expect((await fetch(`http://127.0.0.1:${port}/api/sync/v1/session/offer`, {
+                method: 'POST',
+                headers: { 'X-Forwarded-For': '10.0.0.3' },
+            })).status).toBe(401);
+            const blocked = await fetch(`http://127.0.0.1:${port}/api/sync/v1/session/offer`, {
+                method: 'POST',
+                headers: { 'X-Forwarded-For': '10.0.0.4' },
+            });
+            expect(blocked.status).toBe(429);
+        } finally {
+            await closeRealHttpServer(server);
+        }
     });
 });

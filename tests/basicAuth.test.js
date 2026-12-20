@@ -146,6 +146,11 @@ describe('isBasicAuthExemptRequest', () => {
             path: '/api/sync/v1/session/offer',
             headers: { 'x-sync-pair-code': 'b'.repeat(64) },
         })).toBe(true);
+        expect(isBasicAuthExemptRequest({
+            method: 'POST',
+            path: '/api/sync/v1/session/offer',
+            headers: { 'x-sync-pair-short-token': '12345678' },
+        })).toBe(true);
     });
 });
 

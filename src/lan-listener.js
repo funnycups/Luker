@@ -11,7 +11,7 @@ import ipaddr from 'ipaddr.js';
 import { RateLimiterMemory, RateLimiterRes } from 'rate-limiter-flexible';
 
 import { isTcpListenerReachable } from './listener-recovery.js';
-import { getLanAddressCandidates, isLoopbackBaseUrl, isManagedLanAddress } from './util.js';
+import { getLanAddressCandidates, isLoopbackBaseUrl, isMainServerLoopbackOnly, isManagedLanAddress } from './util.js';
 
 const CGNAT_OVERLAY_CIDR = '100.64.0.0/10';
 const DEFAULT_HOLD_TTL_MS = 10 * 60 * 1000;
@@ -278,6 +278,28 @@ function createFailureRateLimitMiddleware(limiter) {
 }
 
 /**
+ * Creates Express middleware that throttles repeated auth/token failures per
+ * direct socket IP and clears the bucket on HTTP 200 responses.
+ *
+ * @param {{ rateLimitPoints?: number, rateLimitDurationSec?: number }} [options]
+ * @returns {import('express').RequestHandler} Express middleware
+ */
+export function createOfferFailureRateLimiter({
+    rateLimitPoints = DEFAULT_RATE_LIMIT_POINTS,
+    rateLimitDurationSec = DEFAULT_RATE_LIMIT_DURATION_SEC,
+} = {}) {
+    const points = Number.isFinite(Number(rateLimitPoints)) && Number(rateLimitPoints) > 0
+        ? Number(rateLimitPoints)
+        : DEFAULT_RATE_LIMIT_POINTS;
+    const duration = Number.isFinite(Number(rateLimitDurationSec)) && Number(rateLimitDurationSec) > 0
+        ? Number(rateLimitDurationSec)
+        : DEFAULT_RATE_LIMIT_DURATION_SEC;
+
+    const failureLimiter = new RateLimiterMemory({ points, duration });
+    return createFailureRateLimitMiddleware(failureLimiter);
+}
+
+/**
  * Builds the isolated Express app served by the managed LAN protocol listener.
  * Mounts only sync protocol and single-use migration transfer endpoints behind
  * per-IP failure rate limiting, returning 404 for every other route.
@@ -294,15 +316,10 @@ export function createManagedProtocolApp({
     const app = express();
     app.disable('x-powered-by');
 
-    const points = Number.isFinite(Number(rateLimitPoints)) && Number(rateLimitPoints) > 0
-        ? Number(rateLimitPoints)
-        : DEFAULT_RATE_LIMIT_POINTS;
-    const duration = Number.isFinite(Number(rateLimitDurationSec)) && Number(rateLimitDurationSec) > 0
-        ? Number(rateLimitDurationSec)
-        : DEFAULT_RATE_LIMIT_DURATION_SEC;
-
-    const failureLimiter = new RateLimiterMemory({ points, duration });
-    const failureRateLimit = createFailureRateLimitMiddleware(failureLimiter);
+    const failureRateLimit = createOfferFailureRateLimiter({
+        rateLimitPoints,
+        rateLimitDurationSec,
+    });
 
     app.post('/api/sync/v1/session/offer', failureRateLimit);
     app.get('/api/users/transfer/backup/:token', failureRateLimit);
@@ -323,14 +340,36 @@ function parseManagedPort(cliArgs) {
     return Number.isInteger(port) && port >= TCP_PORT_MIN && port <= TCP_PORT_MAX ? port : null;
 }
 
-function resolveListenerMode(cliArgs) {
-    if (cliArgs?.listen === true) {
+export function resolveListenerMode(cliArgs) {
+    if (!cliArgs || typeof cliArgs !== 'object') {
+        return 'disabled';
+    }
+    if (!isMainServerLoopbackOnly(cliArgs)) {
         return 'main';
     }
-    if (!cliArgs || cliArgs.listen !== false || parseManagedPort(cliArgs) === null) {
+    if (parseManagedPort(cliArgs) === null) {
         return 'disabled';
     }
     return 'managed';
+}
+
+function normalizeHoldAddresses({ address = null, addresses = undefined } = {}) {
+    const rawList = Array.isArray(addresses)
+        ? addresses
+        : (address !== null && address !== undefined ? [address] : []);
+    const normalized = [];
+    const seen = new Set();
+    for (const entry of rawList) {
+        if (typeof entry !== 'string') {
+            continue;
+        }
+        const trimmed = entry.trim();
+        if (trimmed && !seen.has(trimmed)) {
+            seen.add(trimmed);
+            normalized.push(trimmed);
+        }
+    }
+    return normalized;
 }
 
 function closeServer(server, { force = false } = {}) {
@@ -442,7 +481,7 @@ export function createManagedLanListener(deps = {}) {
 
     /** @type {Map<string, { server: import('node:http').Server, address: string, port: number, url: string, iface: string }>} */
     const boundServers = new Map();
-    /** @type {Map<string, { handle: string, address: string | null, expiresAt: number, timer: ReturnType<typeof setTimeout> | null }>} */
+    /** @type {Map<string, { handle: string, addresses: string[], expiresAt: number, timer: ReturnType<typeof setTimeout> | null }>} */
     const pairingHolds = new Map();
     /** @type {Map<symbol, { address: string }>} */
     const acceptHolds = new Map();
@@ -695,8 +734,10 @@ export function createManagedLanListener(deps = {}) {
 
         const desiredIps = new Set();
         for (const hold of pairingHolds.values()) {
-            if (hold.address && liveManagedByIp.has(hold.address)) {
-                desiredIps.add(hold.address);
+            for (const addr of hold.addresses) {
+                if (liveManagedByIp.has(addr)) {
+                    desiredIps.add(addr);
+                }
             }
         }
         for (const hold of acceptHolds.values()) {
@@ -820,7 +861,7 @@ export function createManagedLanListener(deps = {}) {
         return snapshot.mode === 'managed' ? snapshot.endpoints.map(endpoint => endpoint.url) : [];
     }
 
-    function selectTimedHoldAddress({ map, key, notFoundError, forbiddenError, isAuthorized, address }) {
+    function selectTimedHoldAddress({ map, key, notFoundError, forbiddenError, isAuthorized, address, applyAddress }) {
         return enqueue(async () => {
             pruneExpiredHolds();
             const hold = key ? map.get(key) : null;
@@ -847,27 +888,26 @@ export function createManagedLanListener(deps = {}) {
                 return validation;
             }
 
-            hold.address = validation.address;
+            applyAddress(hold, validation.address);
             const status = await reconcileInternal();
             return { ok: true, status };
         });
     }
 
-    function registerPairingHold({ peerId, handle, address = null, ttlMs = DEFAULT_HOLD_TTL_MS } = {}) {
+    function registerPairingHold({ peerId, handle, address = null, addresses = undefined, ttlMs = DEFAULT_HOLD_TTL_MS } = {}) {
         return enqueue(async () => {
             const cliArgs = getCliArgs();
             const mode = resolveListenerMode(cliArgs);
             if (disposed || mode !== 'managed' || !peerId) {
                 return reconcileInternal();
             }
-            const normalizedAddress = typeof address === 'string' && address.trim() ? address.trim() : null;
             upsertTimedHold({
                 map: pairingHolds,
                 key: peerId,
                 ttlMs,
                 fields: {
                     handle: String(handle || ''),
-                    address: normalizedAddress,
+                    addresses: normalizeHoldAddresses({ address, addresses }),
                 },
             });
             return reconcileInternal();
@@ -882,6 +922,9 @@ export function createManagedLanListener(deps = {}) {
             forbiddenError: 'Cannot modify another user\'s pairing listener',
             isAuthorized: hold => hold.handle === String(handle || ''),
             address,
+            applyAddress: (hold, nextAddress) => {
+                hold.addresses = nextAddress ? [nextAddress] : [];
+            },
         });
     }
 
@@ -984,6 +1027,9 @@ export function createManagedLanListener(deps = {}) {
             forbiddenError: 'Cannot modify another user\'s migration listener',
             isAuthorized: hold => Boolean(isAdmin) || hold.handle === String(callerHandle || ''),
             address,
+            applyAddress: (hold, nextAddress) => {
+                hold.address = nextAddress;
+            },
         });
     }
 

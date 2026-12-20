@@ -53,6 +53,9 @@ export {
     getLanAddressCandidates,
     isManagedLanAddress,
     isLoopbackBaseUrl,
+    isMainServerLoopbackOnly,
+    isPublicOrDomainBaseUrl,
+    getUnavailablePinnedIPv4,
     buildLanUrlCandidateDetails,
     buildLanBaseUrlCandidates,
 } from './util/lan-network.js';

@@ -46,6 +46,7 @@ const EXPECTED_UTIL_EXPORTS = [
     'getLanAddressCandidates',
     'getRequestURL',
     'getSeparator',
+    'getUnavailablePinnedIPv4',
     'getUniqueName',
     'getVersion',
     'hasGitMetadataSegment',
@@ -55,8 +56,10 @@ const EXPECTED_UTIL_EXPORTS = [
     'isFileURL',
     'isGitMetadataSegment',
     'isLoopbackBaseUrl',
+    'isMainServerLoopbackOnly',
     'isManagedLanAddress',
     'isPathUnderParent',
+    'isPublicOrDomainBaseUrl',
     'isUpdateCheckDisabled',
     'isValidUrl',
     'keyToEnv',
@@ -430,7 +433,7 @@ describe('backend architecture invariants', () => {
         expect(findSccs(allGraph)).toEqual([]);
     });
 
-    test('src/util.js preserves exact 86-export surface as a pure barrel', async () => {
+    test('src/util.js preserves exact 89-export surface as a pure barrel', async () => {
         const utilModule = await import('../../src/util.js');
         expect(Object.keys(utilModule).sort()).toEqual(EXPECTED_UTIL_EXPORTS);
 

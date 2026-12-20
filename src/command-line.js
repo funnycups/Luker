@@ -413,10 +413,12 @@ export class CommandLineParser {
                 );
             },
             getIPv6ListenUrl: function () {
-                const isValid = ipRegex.v6({ exact: true }).test(this.listenAddressIPv6);
+                const raw = typeof this.listenAddressIPv6 === 'string' ? this.listenAddressIPv6 : '';
+                const bare = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
+                const isValid = ipRegex.v6({ exact: true }).test(bare);
                 return new URL(
                     (this.ssl ? 'https://' : 'http://') +
-                    (this.listen ? (isValid ? this.listenAddressIPv6 : '[::]') : '[::1]') +
+                    (this.listen ? (isValid ? `[${bare}]` : '[::]') : '[::1]') +
                     (':' + this.port),
                 );
             },

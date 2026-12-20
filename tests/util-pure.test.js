@@ -42,6 +42,9 @@ import {
     getLanAddressCandidates,
     isManagedLanAddress,
     isLoopbackBaseUrl,
+    isMainServerLoopbackOnly,
+    isPublicOrDomainBaseUrl,
+    getUnavailablePinnedIPv4,
     buildLanUrlCandidateDetails,
     buildLanBaseUrlCandidates,
     createDrainingThrottle,
@@ -982,12 +985,20 @@ describe('buildLanBaseUrlCandidates', () => {
         ]);
     });
 
-    test('uses the pinned listen address when one is configured', () => {
+    test('uses the pinned listen address when it is available on an interface', () => {
         expect(buildLanBaseUrlCandidates(
             'http://127.0.0.1:8000',
-            { listen: true, listenAddressIPv4: '192.168.1.9' },
+            { listen: true, listenAddressIPv4: '192.168.43.1' },
             interfaces,
-        )).toEqual(['http://192.168.1.9:8000']);
+        )).toEqual(['http://192.168.43.1:8000']);
+    });
+
+    test('omits an unavailable pinned non-loopback IPv4 listen address', () => {
+        expect(buildLanBaseUrlCandidates(
+            'http://127.0.0.1:8000',
+            { listen: true, listenAddressIPv4: '192.168.99.99' },
+            interfaces,
+        )).toEqual([]);
     });
 
     test('enumerates interfaces when the listen address is a wildcard', () => {
@@ -1056,6 +1067,104 @@ describe('buildLanUrlCandidateDetails & isManagedLanAddress', () => {
             interfaces,
         )).toEqual([
             { url: 'http://192.168.43.1:8000', address: '192.168.43.1', iface: 'wlan0', tier: 'lan', autoSelect: true },
+        ]);
+    });
+});
+
+describe('isMainServerLoopbackOnly', () => {
+    test('returns true only when no active listener binds a non-loopback address', () => {
+        expect(isMainServerLoopbackOnly({ listen: false })).toBe(true);
+        expect(isMainServerLoopbackOnly({ listen: true, listenAddressIPv4: '127.0.0.1', enableIPv6: false })).toBe(true);
+        expect(isMainServerLoopbackOnly({
+            listen: true,
+            listenAddressIPv4: '127.0.1.1',
+            enableIPv6: true,
+            listenAddressIPv6: '[::1]',
+        })).toBe(true);
+        expect(isMainServerLoopbackOnly({
+            listen: true,
+            listenAddressIPv4: '0.0.0.0',
+            enableIPv4: false,
+            enableIPv6: true,
+            listenAddressIPv6: '[::1]',
+        })).toBe(true);
+    });
+
+    test('returns false for wildcard, hostname, non-loopback IPv4, or non-loopback IPv6 listeners', () => {
+        expect(isMainServerLoopbackOnly({ listen: true, listenAddressIPv4: '0.0.0.0' })).toBe(false);
+        expect(isMainServerLoopbackOnly({ listen: true, listenAddressIPv4: 'localhost', enableIPv6: false })).toBe(false);
+        expect(isMainServerLoopbackOnly({
+            listen: true,
+            listenAddressIPv4: '127.0.0.1',
+            enableIPv6: 'auto',
+            listenAddressIPv6: '[::]',
+        })).toBe(false);
+        expect(isMainServerLoopbackOnly({ listen: true, listenAddressIPv4: '192.168.1.10', enableIPv6: false })).toBe(false);
+        expect(isMainServerLoopbackOnly({ listen: true, listenAddressIPv4: '127.0.0.1', enableIPv6: true })).toBe(false);
+        expect(isMainServerLoopbackOnly({ listen: true, listenAddressIPv4: ' 127.0.0.1 ', enableIPv6: false })).toBe(false);
+    });
+});
+
+describe('isPublicOrDomainBaseUrl', () => {
+    test('returns true for domains and public IPs and false for loopback, private, and overlay URLs', () => {
+        expect(isPublicOrDomainBaseUrl('https://luker.example.com')).toBe(true);
+        expect(isPublicOrDomainBaseUrl('http://203.0.113.5:8000')).toBe(true);
+        expect(isPublicOrDomainBaseUrl('http://127.0.0.1:8000')).toBe(false);
+        expect(isPublicOrDomainBaseUrl('http://localhost:8000')).toBe(false);
+        expect(isPublicOrDomainBaseUrl('http://[::1]:8000')).toBe(false);
+        expect(isPublicOrDomainBaseUrl('http://192.168.1.5:8000')).toBe(false);
+        expect(isPublicOrDomainBaseUrl('http://100.64.1.2:8000')).toBe(false);
+        expect(isPublicOrDomainBaseUrl('http://[fd00::1]:8000')).toBe(false);
+        expect(isPublicOrDomainBaseUrl('')).toBe(false);
+        expect(isPublicOrDomainBaseUrl(null)).toBe(false);
+    });
+});
+
+describe('getUnavailablePinnedIPv4', () => {
+    const interfaces = {
+        wlan0: [{ address: '192.168.1.10', family: 'IPv4', internal: false }],
+    };
+
+    test('returns unavailable pinned non-loopback IPv4 and null otherwise', () => {
+        expect(getUnavailablePinnedIPv4({ listen: true, listenAddressIPv4: '192.168.99.99' }, interfaces)).toBe('192.168.99.99');
+        expect(getUnavailablePinnedIPv4({ listen: true, listenAddressIPv4: '192.168.1.10' }, interfaces)).toBeNull();
+        expect(getUnavailablePinnedIPv4({ listen: true, listenAddressIPv4: '127.0.0.1' }, interfaces)).toBeNull();
+        expect(getUnavailablePinnedIPv4({ listen: true, listenAddressIPv4: '0.0.0.0' }, interfaces)).toBeNull();
+        expect(getUnavailablePinnedIPv4({ listen: false, listenAddressIPv4: '192.168.99.99' }, interfaces)).toBeNull();
+        expect(getUnavailablePinnedIPv4({ listen: true, listenAddressIPv4: '192.168.99.99', enableIPv4: false }, interfaces)).toBeNull();
+    });
+});
+
+describe('buildLanUrlCandidateDetails managed origin construction', () => {
+    test('uses cliArgs.ssl and cliArgs.port instead of reverse-proxy primaryBaseUrl when managed and loopback-only', () => {
+        const interfaces = {
+            wlan0: [{ address: '192.168.1.25', family: 'IPv4', internal: false }],
+        };
+        expect(buildLanUrlCandidateDetails(
+            'https://luker.example.com',
+            { listen: false, ssl: false, port: 8000 },
+            interfaces,
+            { managed: true },
+        )).toEqual([
+            { url: 'http://192.168.1.25:8000', address: '192.168.1.25', iface: 'wlan0', tier: 'lan', autoSelect: true },
+        ]);
+
+        expect(buildLanUrlCandidateDetails(
+            'https://luker.example.com',
+            { listen: true, listenAddressIPv4: '127.0.0.1', enableIPv6: false, ssl: false, port: 8000 },
+            interfaces,
+            { managed: true },
+        )).toEqual([
+            { url: 'http://192.168.1.25:8000', address: '192.168.1.25', iface: 'wlan0', tier: 'lan', autoSelect: true },
+        ]);
+
+        expect(buildLanUrlCandidateDetails(
+            'http://127.0.0.1:8000',
+            { listen: false, ssl: true, port: 8443 },
+            interfaces,
+            { managed: true },
+        )).toEqual([
+            { url: 'https://192.168.1.25:8443', address: '192.168.1.25', iface: 'wlan0', tier: 'lan', autoSelect: true },
         ]);
     });
 });

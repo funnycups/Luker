@@ -80,3 +80,46 @@ describe('CommandLineParser global directory defaults', () => {
         }
     });
 });
+
+describe('CommandLineParser getIPv6ListenUrl', () => {
+    const tmpDirs = [];
+
+    afterEach(() => {
+        for (const dir of tmpDirs.splice(0)) {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    test.each([
+        ['[::1]', 'http://[::1]:8000/'],
+        ['::1', 'http://[::1]:8000/'],
+        ['[::]', 'http://[::]:8000/'],
+        ['::', 'http://[::]:8000/'],
+        ['not-an-ipv6', 'http://[::]:8000/'],
+    ])('resolves listenAddressIPv6 %p to %s when listen is true', (listenAddressIPv6, expected) => {
+        const prevConfigPath = getConfigFilePath();
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-cmdline-v6-'));
+        tmpDirs.push(tmp);
+        const configPath = path.join(tmp, 'config.yaml');
+        fs.writeFileSync(configPath, 'port: 8000\n');
+
+        try {
+            const parser = new CommandLineParser();
+            const parsed = parser.parse([
+                'node',
+                'server.js',
+                '--configPath', configPath,
+                '--dataRoot', path.join(tmp, 'data'),
+                '--listen', 'true',
+                '--listenAddressIPv6', listenAddressIPv6,
+                '--port', '8000',
+            ]);
+            expect(parsed.getIPv6ListenUrl().toString()).toBe(expected);
+        } finally {
+            if (prevConfigPath) {
+                setConfigFilePath(prevConfigPath);
+                reloadConfigCache();
+            }
+        }
+    });
+});

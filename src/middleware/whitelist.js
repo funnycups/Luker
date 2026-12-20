@@ -8,6 +8,7 @@ import isDocker from 'is-docker';
 
 import { filterValidIpPatterns, getIpFromRequest, getRealOrForwardedIp } from '../express-common.js';
 import { color, getConfigValue, safeReadFileSync } from '../util.js';
+import { isPrivateLanSyncProtocolRequest } from './lanSyncWhitelistBypass.js';
 
 const whitelistPath = path.join(process.cwd(), './whitelist.txt');
 const enableForwardedWhitelist = !!getConfigValue('enableForwardedWhitelist', false, 'boolean');
@@ -70,6 +71,9 @@ export default async function getWhitelistMiddleware() {
     await addDockerHostsToWhitelist();
 
     return function (req, res, next) {
+        if (isPrivateLanSyncProtocolRequest(req)) {
+            return next();
+        }
         const clientIp = getIpFromRequest(req);
         const forwardedIp = enableForwardedWhitelist && getRealOrForwardedIp(req);
         const userAgent = req.headers['user-agent'];

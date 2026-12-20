@@ -20,7 +20,7 @@ import { PUBLIC_DIRECTORIES, UPLOADS_DIRECTORY } from '../constants.js';
 import { checkForNewContent } from './content-manager.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
-import { buildLanUrlCandidateDetails, color, Cache, getConfigValue, ensureDirectory, hasGitMetadataSegment, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
+import { buildLanUrlCandidateDetails, color, Cache, getConfigValue, ensureDirectory, hasGitMetadataSegment, isMainServerLoopbackOnly, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
 import {
     classifyExtensionGitPath,
     hasNonCanonicalGitSegment,
@@ -1676,12 +1676,13 @@ router.post('/lan-migration/offer', async (request, response) => {
         const callerOwner = buildCallerOwner(request);
         const permitted = await isPrivateSyncPermitted(callerOwner);
         const cliArgs = globalThis.COMMAND_LINE_ARGS;
+        const loopbackOnly = isMainServerLoopbackOnly(cliArgs);
         const candidateDetails = buildLanUrlCandidateDetails(baseUrl, cliArgs, undefined, {
-            managed: !cliArgs?.listen && permitted,
+            managed: loopbackOnly && permitted,
         });
         const candidateBaseUrls = candidateDetails.map(detail => detail.url);
 
-        if (!cliArgs?.listen && permitted) {
+        if (loopbackOnly && permitted) {
             const topAuto = candidateDetails.find(detail => detail.autoSelect);
             await managedLanListener.registerMigrationHold({
                 token,

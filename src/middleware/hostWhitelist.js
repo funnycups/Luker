@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { color, getConfigValue, safeReadFileSync } from '../util.js';
 import { isHostAllowed, hostValidationMiddleware } from 'host-validation-middleware';
+import { isPrivateLanSyncProtocolRequest } from './lanSyncWhitelistBypass.js';
 
 const knownHosts = new Set();
 const maxKnownHosts = 1000;
@@ -23,6 +24,9 @@ const validationMiddleware = hostValidationMiddleware({
  * @param {import('express').NextFunction} next Next middleware
  */
 export default function hostWhitelistMiddleware(req, res, next) {
+    if (isPrivateLanSyncProtocolRequest(req)) {
+        return next();
+    }
     const hostValue = req.headers.host;
     if (hostWhitelistScan && !isHostAllowed(hostValue, hostWhitelist) && !knownHosts.has(hostValue) && knownHosts.size < maxKnownHosts) {
         const isFirstWarning = knownHosts.size === 0;

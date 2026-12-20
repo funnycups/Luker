@@ -382,32 +382,173 @@ export function isLoopbackBaseUrl(value) {
     return Boolean(octets && octets[0] === 127);
 }
 
+const TCP_PORT_MIN = 1;
+const TCP_PORT_MAX = 65535; // cap-ok: the TCP port number range
+
+/**
+ * Checks whether a value is a valid dotted-quad IPv4 address in `127.0.0.0/8`.
+ * @param {unknown} value Address candidate
+ * @returns {boolean} True for dotted-quad IPv4 loopback addresses
+ */
+function isLoopbackIPv4Address(value) {
+    return typeof value === 'string'
+        && ipaddr.IPv4.isValidFourPartDecimal(value)
+        && ipaddr.IPv4.parse(value).range() === 'loopback';
+}
+
+/**
+ * Checks whether a value is a valid IPv6 loopback address (`::1` or `[::1]`).
+ * @param {unknown} value Address candidate
+ * @returns {boolean} True for IPv6 loopback addresses
+ */
+function isLoopbackIPv6Address(value) {
+    const raw = String(value ?? '').trim();
+    const unbracketed = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
+    return ipaddr.IPv6.isValid(unbracketed)
+        && ipaddr.IPv6.parse(unbracketed).range() === 'loopback';
+}
+
+/**
+ * Checks whether a string IP address falls in a local/private/overlay range.
+ * @param {string} value IP address string
+ * @returns {boolean} True for private, CGNAT, loopback, link-local, or ULA addresses
+ */
+function isPrivateOrLocalIp(value) {
+    let parsed = ipaddr.parse(value);
+    if (parsed.kind() === 'ipv6' && parsed instanceof ipaddr.IPv6 && parsed.isIPv4MappedAddress()) {
+        parsed = parsed.toIPv4Address();
+    }
+    if (parsed.kind() === 'ipv4') {
+        return ['private', 'loopback', 'linkLocal', 'carrierGradeNat'].includes(parsed.range());
+    }
+    return ['uniqueLocal', 'loopback', 'linkLocal'].includes(parsed.range());
+}
+
+/**
+ * Determines whether the main HTTP/HTTPS server binds only to loopback addresses,
+ * aligned with `getIPv4ListenUrl`, `getIPv6ListenUrl`, and `ServerStartup`.
+ * @param {{ listen?: boolean, listenAddressIPv4?: string, listenAddressIPv6?: string, enableIPv4?: boolean | string, enableIPv6?: boolean | string } | null | undefined} cliArgs
+ * @returns {boolean} True when no active listener binds a non-loopback address
+ */
+export function isMainServerLoopbackOnly(cliArgs) {
+    if (!cliArgs?.listen) {
+        return true;
+    }
+    const ipv4Active = cliArgs.enableIPv4 !== false;
+    const ipv6Active = cliArgs.enableIPv6 === true || cliArgs.enableIPv6 === 'auto';
+    if (ipv4Active && !isLoopbackIPv4Address(cliArgs.listenAddressIPv4)) {
+        return false;
+    }
+    if (ipv6Active && !isLoopbackIPv6Address(cliArgs.listenAddressIPv6)) {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Checks whether a base URL points to a domain name (excluding `localhost`) or a
+ * public IP address outside private, loopback, link-local, CGNAT, and ULA ranges.
+ * @param {string | null | undefined} value URL string
+ * @returns {boolean} True for public IP or non-localhost domain HTTP(S) URLs
+ */
+export function isPublicOrDomainBaseUrl(value) {
+    if (value == null || String(value).trim() === '') {
+        return false;
+    }
+    let url;
+    try {
+        url = new URL(String(value).trim());
+    } catch {
+        return false;
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        return false;
+    }
+    const hostname = urlHostnameToIPv6(url.hostname.toLowerCase());
+    if (ipaddr.isValid(hostname)) {
+        return !isPrivateOrLocalIp(hostname);
+    }
+    return hostname !== 'localhost';
+}
+
+/**
+ * Returns the configured non-loopback pinned IPv4 listen address when it is absent
+ * from the host's active non-internal interfaces, or `null` otherwise.
+ * @param {{ listen?: boolean, listenAddressIPv4?: string, enableIPv4?: boolean | string } | null | undefined} cliArgs
+ * @param {ReturnType<import('node:os').networkInterfaces>} [interfaces] Interface map, injectable for tests
+ * @returns {string | null} Missing pinned IPv4 address or null
+ */
+export function getUnavailablePinnedIPv4(cliArgs, interfaces = os.networkInterfaces()) {
+    if (!cliArgs?.listen || cliArgs.enableIPv4 === false) {
+        return null;
+    }
+    const pinned = String(cliArgs.listenAddressIPv4 ?? '').trim();
+    if (!isSpecificIPv4(pinned) || isLoopbackIPv4Address(pinned)) {
+        return null;
+    }
+    for (const addrs of Object.values(interfaces ?? {})) {
+        if (!addrs) {
+            continue;
+        }
+        for (const info of addrs) {
+            const isIPv4 = info?.family === 'IPv4' || info?.family === 4;
+            if (isIPv4 && !info.internal && info.address === pinned) {
+                return null;
+            }
+        }
+    }
+    return pinned;
+}
+
 /**
  * Builds detailed candidate base URLs a LAN peer could use to reach this server.
  *
  * When `options.managed` is true and the main server is loopback-only, eligible
- * non-cellular private/overlay interface addresses are included, with only Tier 0/1
- * (`lan` / `private`) marked `autoSelect: true`.
+ * non-cellular private/overlay interface addresses are included using the local
+ * listener scheme and port from `cliArgs`, with only Tier 0/1 (`lan` / `private`)
+ * marked `autoSelect: true`. Unavailable pinned non-loopback IPv4 addresses are omitted.
  * @param {string} primaryBaseUrl Origin derived from the request
- * @param {{ listen?: boolean, listenAddressIPv4?: string }} [cliArgs] Listen configuration
+ * @param {{ listen?: boolean, listenAddressIPv4?: string, listenAddressIPv6?: string, enableIPv4?: boolean | string, enableIPv6?: boolean | string, ssl?: boolean, port?: number | string }} [cliArgs] Listen configuration
  * @param {ReturnType<import('node:os').networkInterfaces>} [interfaces] Interface map, injectable for tests
  * @param {{ managed?: boolean }} [options] Candidate selection options
  * @returns {Array<{ url: string, address: string, iface: string, tier: 'lan' | 'private' | 'other' | 'deprioritized', autoSelect: boolean }>} Candidate details
  */
 export function buildLanUrlCandidateDetails(primaryBaseUrl, cliArgs = {}, interfaces = os.networkInterfaces(), options = {}) {
     const { managed = false } = options || {};
-    if (!cliArgs?.listen && !managed) {
+    const loopbackOnly = isMainServerLoopbackOnly(cliArgs);
+    if (loopbackOnly && !managed) {
         return [];
     }
+    const useManagedOrigin = managed && loopbackOnly;
     let primary;
-    try {
-        primary = new URL(String(primaryBaseUrl));
-    } catch {
-        return [];
+    if (useManagedOrigin) {
+        const port = Number(cliArgs?.port);
+        if (Number.isInteger(port) && port >= TCP_PORT_MIN && port <= TCP_PORT_MAX) {
+            const scheme = cliArgs?.ssl ? 'https' : 'http';
+            primary = new URL(`${scheme}://127.0.0.1:${port}`);
+        } else {
+            try {
+                primary = new URL(String(primaryBaseUrl));
+            } catch {
+                return [];
+            }
+        }
+    } else {
+        try {
+            primary = new URL(String(primaryBaseUrl));
+        } catch {
+            return [];
+        }
     }
     const pinned = String(cliArgs?.listenAddressIPv4 || '').trim();
     const rankedCandidates = getLanAddressCandidates(interfaces);
-    if (cliArgs?.listen && isSpecificIPv4(pinned)) {
+    if (!loopbackOnly && cliArgs?.enableIPv4 === false) {
+        return [];
+    }
+    if (!loopbackOnly && isSpecificIPv4(pinned)) {
+        if (isLoopbackIPv4Address(pinned) || getUnavailablePinnedIPv4(cliArgs, interfaces)) {
+            return [];
+        }
         const match = rankedCandidates.find(candidate => candidate.address === pinned);
         const matchingIface = match?.iface || '';
         const url = new URL(primary.toString());
@@ -423,7 +564,7 @@ export function buildLanUrlCandidateDetails(primaryBaseUrl, cliArgs = {}, interf
     const seen = new Set();
     const details = [];
     for (const candidate of rankedCandidates) {
-        if (managed && !cliArgs?.listen && !isManagedLanAddress(candidate.address, interfaces)) {
+        if (useManagedOrigin && !isManagedLanAddress(candidate.address, interfaces)) {
             continue;
         }
         const url = new URL(primary.toString());
@@ -432,7 +573,7 @@ export function buildLanUrlCandidateDetails(primaryBaseUrl, cliArgs = {}, interf
             continue;
         }
         seen.add(url.origin);
-        const autoSelect = cliArgs?.listen
+        const autoSelect = !loopbackOnly
             ? (candidate.tier === 'lan' || candidate.tier === 'private' || candidate.tier === 'other')
             : (candidate.tier === 'lan' || candidate.tier === 'private');
         details.push({
