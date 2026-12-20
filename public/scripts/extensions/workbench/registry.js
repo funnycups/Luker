@@ -137,12 +137,17 @@ export function createWorkbenchRegistry() {
     let pendingPresetPackModal = null;
     let fallbackUiMode = null;
     let fallbackEntryMode = 'topbar';
+    let scheduledNotify = false;
+    let notifyToken = 0;
     const settings = createSettingsRegistry({
         onChange: () => notify(),
+        onExternalChange: () => scheduleNotify(),
         open: (opts) => open(opts),
     });
 
     function notify() {
+        scheduledNotify = false;
+        notifyToken += 1;
         for (const fn of [...listeners]) {
             try {
                 fn();
@@ -150,6 +155,16 @@ export function createWorkbenchRegistry() {
                 console.error('[workbench/registry] subscriber failed', err);
             }
         }
+    }
+
+    function scheduleNotify() {
+        if (scheduledNotify) return;
+        scheduledNotify = true;
+        const token = notifyToken;
+        queueMicrotask(() => {
+            if (!scheduledNotify || notifyToken !== token) return;
+            notify();
+        });
     }
 
     function notifyUiMode(next, prev) {
@@ -412,6 +427,8 @@ export function createWorkbenchRegistry() {
         pendingPresetPackModal = null;
         fallbackUiMode = null;
         fallbackEntryMode = 'topbar';
+        scheduledNotify = false;
+        notifyToken += 1;
     }
 
     return {
@@ -439,6 +456,7 @@ export function createWorkbenchRegistry() {
         setEntryMode,
         subscribe,
         notify,
+        scheduleNotify,
         reset,
     };
 }
@@ -469,4 +487,5 @@ export const getEntryMode = (...args) => defaultRegistry.getEntryMode(...args);
 export const setEntryMode = (...args) => defaultRegistry.setEntryMode(...args);
 export const subscribe = (...args) => defaultRegistry.subscribe(...args);
 export const notify = (...args) => defaultRegistry.notify(...args);
+export const scheduleNotify = (...args) => defaultRegistry.scheduleNotify(...args);
 export const resetRegistry = () => defaultRegistry.reset();

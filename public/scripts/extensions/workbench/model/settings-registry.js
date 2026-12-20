@@ -86,9 +86,9 @@ export function validateWorkbenchHooks(hooks) {
 }
 
 /**
- * @param {{ onChange?: () => void, open?: (opts: object) => any }} [options]
+ * @param {{ onChange?: () => void, onExternalChange?: () => void, open?: (opts: object) => any }} [options]
  */
-export function createSettingsRegistry({ onChange = () => {}, open = null } = {}) {
+export function createSettingsRegistry({ onChange = () => {}, onExternalChange = onChange, open = null } = {}) {
     /** @type {Map<string, { def: object, seq: number, token: symbol, off: () => void }>} */
     const entries = new Map();
     let seq = 0;
@@ -99,6 +99,14 @@ export function createSettingsRegistry({ onChange = () => {}, open = null } = {}
             onChange();
         } catch (err) {
             console.error('[workbench/settings] change listener failed', err);
+        }
+    }
+
+    function externalChanged() {
+        try {
+            onExternalChange();
+        } catch (err) {
+            console.error('[workbench/settings] external change listener failed', err);
         }
     }
 
@@ -123,7 +131,7 @@ export function createSettingsRegistry({ onChange = () => {}, open = null } = {}
             const existing = entries.get(id);
             if (existing) existing.off();
             const token = Symbol(id);
-            const off = subscribeDef(def, changed);
+            const off = subscribeDef(def, externalChanged);
             entries.set(id, { def, seq: existing ? existing.seq : ++seq, token, off });
             changed();
             return Object.freeze({
@@ -135,7 +143,7 @@ export function createSettingsRegistry({ onChange = () => {}, open = null } = {}
                     entries.delete(id);
                     changed();
                 },
-                refresh: () => changed(),
+                refresh: () => externalChanged(),
                 open: (opts = {}) => (isFn(open) ? Promise.resolve(open({ page: 'plugins', settings: id, ...opts })) : Promise.resolve(null)),
             });
         } catch (err) {

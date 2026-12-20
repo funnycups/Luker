@@ -8,7 +8,7 @@
 
 import { i18n, i18nFormat } from './i18n.js';
 import { createWorkbenchApi } from './api.js';
-import { defaultRegistry, getEntryMode, markFirstRunSimpleDefault, notify, setCollapseHandler, setOpenHandler, setPresetPackModalHandler, subscribe } from './registry.js';
+import { defaultRegistry, getEntryMode, markFirstRunSimpleDefault, scheduleNotify, setCollapseHandler, setOpenHandler, setPresetPackModalHandler, subscribe } from './registry.js';
 import { ensureWorkbenchStyles, mountWorkbench } from './app.js';
 import { createQuickSetupPrompt } from './model/quick-setup-modal.js';
 import { historyStorage, readSettings, subscribeWorkbenchBindingLifecycle } from './source-luker.js';
@@ -217,7 +217,7 @@ function onKeydown(event) {
 }
 
 /** 按当前 entryMode（topbar / pill / menu）即时挂载或卸载入口，免刷新生效。 */
-function syncEntrySurfaces() {
+function syncEntrySurfaces({ refreshHandle = true } = {}) {
     if (syncingEntry) return;
     syncingEntry = true;
     try {
@@ -229,17 +229,17 @@ function syncEntrySurfaces() {
             if (!mountedTopbar && workbenchSettings()?.pill === true && !handle) {
                 mount({ collapsed: true });
             }
-            handle?.refresh?.();
+            if (refreshHandle) handle?.refresh?.();
         } else if (mode === 'pill') {
             removeTopbarButton();
             if (!handle) {
                 mount({ collapsed: true });
-            } else {
+            } else if (refreshHandle) {
                 handle.refresh?.();
             }
         } else {
             removeTopbarButton();
-            handle?.refresh?.();
+            if (refreshHandle) handle?.refresh?.();
         }
     } finally {
         syncingEntry = false;
@@ -300,7 +300,7 @@ export function activate() {
         handle.collapse?.();
         return true;
     });
-    unsubRegistry = subscribe(() => syncEntrySurfaces());
+    unsubRegistry = subscribe(() => syncEntrySurfaces({ refreshHandle: false }));
     unsubBindings?.();
     unsubBindings = subscribeWorkbenchBindingLifecycle(ctx, defaultRegistry);
     syncEntrySurfaces();
@@ -314,7 +314,7 @@ export function activate() {
     if (eventSource && eventTypes?.SETTINGS_UPDATED) {
         boundSettingsUpdated = () => {
             if (syncingEntry) return;
-            notify();
+            scheduleNotify();
         };
         eventSource.on(eventTypes.SETTINGS_UPDATED, boundSettingsUpdated);
     }

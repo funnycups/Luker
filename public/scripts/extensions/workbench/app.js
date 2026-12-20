@@ -732,7 +732,8 @@ export function mountWorkbench({
     function paintSimpleNav() {
         const mode = registry.getUiMode();
         const show = mode === 'simple' && chrome === 'full';
-        simpleNavHost.hidden = !show;
+        const nextHidden = !show;
+        if (simpleNavHost.hidden !== nextHidden) simpleNavHost.hidden = nextHidden;
         if (!show) return;
         const sig = `${activeTab}\0${i18n('Quick Setup')}\0${i18n('Q&A')}\0${i18n('Change history')}\0${i18n('API & Presets')}\0${i18n('Advanced mode')}`;
         if (sig === lastSimpleNavSignature && simpleNavHost.childNodes.length > 0) return;
@@ -949,13 +950,27 @@ export function mountWorkbench({
         paintPill();
     }
 
+    let lastPillSignature = '';
     function paintPill() {
         const todo = suggestions.length;
         const dirtyList = dirtyWorkspaces();
         const totalUnsaved = dirtyList.reduce((acc, item) => acc + item.count, 0);
-        win.pill?.classList.toggle('has-unsaved', totalUnsaved > 0);
+        const tokenLabel = snapshot?.budget ? formatTokens(snapshot.budget.total) : '—';
+        const promptLabel = i18n('Prompt ');
+        const suffixLabel = totalUnsaved > 0
+            ? `u:${i18n('Unsaved')}`
+            : (todo ? `t:${todo}:${i18n(' to do')}` : '');
+        const sig = `${promptLabel}\0${tokenLabel}\0${suffixLabel}`;
+        if (sig === lastPillSignature && win.pill?.childNodes?.length > 0) return;
+        lastPillSignature = sig;
+        if (win.pill) {
+            const hasUnsaved = totalUnsaved > 0;
+            if (win.pill.classList.contains('has-unsaved') !== hasUnsaved) {
+                win.pill.classList.toggle('has-unsaved', hasUnsaved);
+            }
+        }
         win.setPill(
-            h('span', null, i18n('Prompt '), h('b', { text: snapshot?.budget ? formatTokens(snapshot.budget.total) : '—' })),
+            h('span', null, promptLabel, h('b', { text: tokenLabel })),
             totalUnsaved > 0
                 ? h('span', { class: 'wb-pill-unsaved' }, '· ', h('b', { text: i18n('Unsaved') }))
                 : (todo ? h('span', { class: 'wb-pill-todo' }, '· ', h('b', { text: String(todo) }), i18n(' to do')) : null),
@@ -1195,7 +1210,7 @@ export function mountWorkbench({
         if (!destroyed) win.refresh();
     });
     syncTitlebar();
-    win.refresh();
+    win.refresh({ immediate: !win.isCollapsed() });
     paintRail({ scrollActive: true });
     if (shown) {
         showPage();

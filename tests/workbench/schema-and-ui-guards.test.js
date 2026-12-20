@@ -466,6 +466,7 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         let subCount = 0;
         const unsub = globalThis.__testWbApi.subscribe(() => { subCount++; });
         evtHandlers.get('SETTINGS_UPDATED')?.();
+        await Promise.resolve();
         expect(subCount).toBe(1);
         unsub();
         delete globalThis.__testWbApi;
