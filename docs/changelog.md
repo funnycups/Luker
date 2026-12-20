@@ -7,7 +7,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Documentation
 
 - Added the [Impersonate](/improvements/impersonate) guide covering isolated settings, tool-based reply submission, and multi-draft selection.
-- Updated the [Server Plugin Development](/development/server-plugin) guide with the World Info, presets, themes, settings, and groups domain service APIs and TypeScript declarations.
+- Updated the [Server Plugin Development](/development/server-plugin) guide with World Info, presets, themes, settings, and groups domain service APIs, atomic theme rename, strict secret resolution helpers, skill inspection, and TypeScript declarations.
+- Updated the [Extension API Reference](/development/extension-api/) guides with atomic lifecycle methods for presets, characters, World Info, chats, and themes alongside selector, tag input, undo toast, and task AI assignment primitives.
 
 ### Image Generation
 
@@ -24,34 +25,35 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Reorganized the User Settings drawer into task-based category panels with responsive sidebar and tab navigation, persistent setting descriptions, collapsible more-options sections, environment-aware control filtering, and cross-category search.
 - Updated Impersonate to submit replies through tool calls and open a draft picker modal with optional labels, fill, and fill-and-send actions when multiple candidates are returned.
 - Added a "Scroll to start of new messages" option under User Settings to align new replies and swipes to the start of the message instead of the bottom.
-- Bundled built-in frontend scripts and static assets with immutable content-hashed caching, inlined extension manifest discovery, and parallelized extension asset prefetching while preserving extension loading order and third-party extension compatibility.
+- Bundled built-in frontend scripts and static assets for cached reuse, consolidated extension discovery, parallelized extension asset prefetching, and deferred legacy selector compatibility assets to on-demand loading while preserving extension load order.
 - Unified native popup styling with Workbench and migrated What's New, Update Center, onboarding, and Web Search confirmation modals onto the native popup.
+- Exposed atomic lifecycle methods for presets, characters, World Info, chats, and themes alongside selector, tag input, undo toast, and task AI assignment primitives across the frontend extension context layers.
 - Fixed redundant startup requests for World Info lists, user avatars, recent chats, and reasoning templates, as well as unintended Quick Reply and settings saves triggered during boot.
 - Fixed server crashes when a generation or upstream request is cancelled before the request is sent.
-- Fixed multi-option segmented controls in Workbench extension settings overflowing narrow mobile containers.
-- Completed missing Simplified and Traditional Chinese translations for Memory Graph, Orchestrator, and Web Search settings in Workbench.
-- Fixed regular chat saves clearing pending generation replay buffers, multi-turn auto-continues and long tool calls colliding with server fallback persistence, and reconnects racing with in-flight persistence.
-- Fixed generation cancellations before request dispatch not reaching the server, cancellations during persistence disagreeing with disk state, retried jobs receiving stale frames from prior attempts, and validation errors or evicted jobs triggering retry loops.
-- Fixed interface lag during frequent UI and settings updates while Workbench or confirmation dialogs are open.
+- Fixed regular chat saves interrupting active reply recovery, multi-turn auto-continues and long tool calls colliding with background reply saving, and reconnects racing with in-progress saves.
+- Fixed generation cancellations before request dispatch not reaching the server, cancellations during saving disagreeing with disk state, retried jobs receiving stale reply data from prior attempts, and validation errors or evicted jobs triggering retry loops.
 
 ### Connections & Models
 
 - Added support for tool results carrying image content across Claude, Gemini, OpenAI Responses, OpenAI-compatible providers, and plain-text tool calling, with image preview rendering in Request Inspector.
 - Added support for selecting a saved API key per request across backend status, credits, model listing, captioning, media, and search endpoints, rejecting missing or deleted key IDs instead of falling back to the active key.
 - Added a dedicated Background auxiliary tab to Connection Profile for managing the global auxiliary model and feature preset in real-time sync with Workbench.
-- Updated TTS attribution and Image Generation prompt, studio, and character profile agent tasks to inherit the global auxiliary model and preset when their own slots are left empty.
+- Updated TTS attribution, slow-regex AI diagnosis, and Image Generation prompt, studio, and character profile agent tasks to inherit the global auxiliary model and preset when their own slots are left empty.
 - Changed the default API to Chat Completion with Custom (OpenAI-compatible) as the default source.
 - Separated legacy reverse proxy routing from Base URL routing, preserving existing proxy paths, proxy credentials, and unmigrated connection profiles.
 - Fixed Vertex AI and Image Captioning Base URL routing and enabled keyless Base URL connection checks.
+- Fixed Image Captioning vision model list requests for Mistral, xAI, and Moonshot ignoring custom Base URLs, reverse proxies, and per-request saved API keys.
+- Fixed OpenAI and Google video generation aborting prematurely or ignoring custom endpoints, and forwarded configured custom headers on local text completion backend requests.
+- Removed the fixed timer timeout from embedding requests.
 - Redesigned the Connection Profile creation dialog and details view with a structured summary card, collapsible provider-filtered non-default settings, full-height mobile name input, and clean default names.
-- Fixed secret labels displaying raw API keys or service account JSON payloads when key exposure is enabled.
+- Fixed secret labels displaying raw API keys or service account keys when key exposure is enabled.
 - Fixed renaming or deleting connection profiles and chat completion presets leaving stale references across Workbench, Impersonate, Memory Graph, Orchestrator, Image Generation, Web Search, Character Editor Assistant, and TTS.
 - Fixed switching connection profiles sending previous credentials or custom headers to the new host, switching Embedding or Rerank sources carrying over old keys, and named profile requests losing their assigned secret.
 - Added connection profile support for Vertex AI, Azure OpenAI, Workers AI, NanoGPT, MiniMax, SiliconFlow, and Pollinations model and endpoint fields, resetting omitted fields and isolating quiet requests from main-chat stopping strings.
 - Fixed connection profile toggles overwriting unsaved panel edits, failed switches leaving partial settings applied, extension requests skipping retries and macro substitution, and missing or incompatible profile names silently falling back to the main chat connection.
 - Fixed proxy connections stripping explicit reasoning effort, Bedrock dot-prefixed and newer models falling back to restricted capability defaults, MiniMax blocking image inlining, and Claude reasoning summary display flags inverting between automatic and explicit effort modes.
 - Fixed standalone tool-calling turns dropping native reasoning and replay data, consecutive tool turns collapsing together, prompt budget checks diverging from inserted tool messages, and OpenRouter stripping non-Gemini tool signatures.
-- Fixed internal reasoning fields leaking to unsupported upstream providers, non-streaming replies dropping reasoning blocks or images across multiple sources, and multimodal messages, tool boundaries, and OpenAI Responses roles or mid-chat system prompts converting incorrectly.
+- Fixed internal reasoning fields leaking to unsupported upstream providers, non-streaming replies dropping reasoning blocks or images across multiple sources, and Cohere, AI21, and Mistral tool or multimodal messages alongside OpenAI Responses roles, speaker prefixes, and mid-chat system prompts converting incorrectly.
 
 ### World Info
 
@@ -71,8 +73,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Workbench
 
-- Simplified background AI routing to per-target overrides, shared Workbench defaults, and global auxiliary settings, removing duplicate model and preset slots from Memory Graph, Multi-Agent Orchestrator, and Character Editor Assistant.
-- Extended Config snapshot backups to preserve per-target preset overrides and dropped deprecated request-binding fields from Preset Packs and backup imports.
+- Simplified background AI routing to per-target overrides, shared Workbench defaults, and global auxiliary settings, removing duplicate model and preset slots from Memory Graph, Multi-Agent Orchestrator, and Character Editor Assistant while exposing connection profile and generation preset selectors directly in native extension settings when Workbench is disabled.
+- Extended Config snapshot backups to preserve per-target preset overrides, automatically migrating legacy iteration preset bindings and dropping deprecated request-binding fields when importing older Config snapshot backups and Preset Packs.
+- Fixed multi-option segmented controls in Workbench extension settings overflowing narrow mobile containers.
+- Fixed interface lag during frequent UI and settings updates while Workbench or confirmation dialogs are open.
 
 ### Request Inspector
 
@@ -81,26 +85,25 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Storage & Sync
 
 - Fixed S3 sync failing to reach endpoints on Android and bypassing configured system or request proxies.
-- Added word-code pairing, QR code scanning and image import, automatic multi-address probing, optional device names, and camera permissions across desktop and mobile apps for LAN sync.
+- Added word-code pairing, QR code scanning and image import, automatic multi-address probing preferring local physical interfaces over VPN tunnels, optional device names, and camera permissions across desktop and mobile apps for LAN sync.
 - Updated LAN sync to activate the managed protocol listener when the main server binds only to loopback and to exempt authenticated direct private-LAN sync traffic from IP and host whitelists.
-- Moved deletion and undo for characters, chats, groups, World Info, presets, and themes to server-side atomic operations with short-term trash recovery, extending undo support to group deletion and cleaned-up media files.
-- Consolidated character rename, bulk favorite and duplicate, chat rename, branching and checkpoints, solo-to-group conversion, local avatar and background copy, and bulk attachment deletion into atomic server operations with incremental UI updates.
-- Added request-level idempotency protection and unified read-only storage write rejection, fixing spurious deletion errors caused by mobile browsers automatically retrying requests after returning from the background.
+- Moved deletion and undo for characters, chats, groups, World Info, presets, themes, and Quick Reply sets to server-side atomic operations with short-term trash recovery, extending undo support to group deletion, cleaned-up media files, Quick Reply items, regex scripts and presets, and discarded character-bound presets.
+- Consolidated character, chat, Quick Reply set, and custom theme rename, bulk favorite and duplicate, chat branching and checkpoints, solo-to-group conversion, local avatar and background copy, and bulk attachment deletion into atomic server operations with incremental UI updates.
+- Deduplicated retried write requests and unified read-only storage write blocking, fixing spurious deletion errors caused by mobile browsers automatically retrying requests after returning from the background.
 - Added cancellation support for in-flight LAN pairing requests.
-- Fixed LAN sync pairing and outbound sync failing when VPN or virtual tunnel interfaces override local routing or outrank broadcast LAN interfaces, and prevented scheduled sync runs from marking unaccepted pending pairings as failed.
 - Fixed severe startup stalls and high server memory usage on Android when loading large settings files.
-- Consolidated settings, character card core fields, and startup resource listings into static ETag-cached groups while keeping heavy built-in and third-party namespaces isolated, separated preset extension payloads from core preset parameters, and added byte-bounded settings read caching for SQLite.
+- Grouped settings, core character fields, and startup resource listings for incremental cache reuse while isolating large built-in and third-party extension data, separated preset extension data from core parameters, and added memory-bounded settings caching for SQLite.
 - Fixed same-mode database backup and restore ignoring category selections and merge mode, and fixed account reset, settings reset, and fresh database seeding leaving stale database rows or shadowing existing settings.
-- Updated Data Maid to read chats, groups, and settings from storage repositories in a single pass with database orphan chat preview and deletion, fixing false orphan detection of active images and attachments in database modes.
+- Updated Data Maid to read chats, groups, and settings directly from database storage in a single pass with database orphan chat preview and deletion, fixing false orphan detection of active images and attachments in database modes.
 - Added database-aware storage usage accounting across Storage Inspector, Admin Overview, and user quotas, switched migration snapshots to non-blocking async file copies, tightened read-only and sync write guards, and consolidated group chat import into an atomic server operation.
 - Fixed background sync staying bound to the previous storage engine after live migration, deleting users without unregistering sync timers, and closed SQLite engines silently reopening.
 - Added CardApp files, skills, image metadata, and filesystem-mode statistics to full backups and cross-mode restores, and fixed cross-mode overwrite restores merging old records or skipping rollback snapshots for file-only selections.
-- Fixed sync writes storing SQL chat timestamps in seconds, synced changes not refreshing Recent Chats, and initial seeding skipping post-reconcile hooks.
-- Fixed cross-user backup restores and LAN migrations acquiring sync locks and dirty notifications on the administrator instead of the target user, and moved full user resets onto an exclusive writer lock.
+- Fixed synced chats recording truncated timestamps in database modes, synced changes not refreshing Recent Chats, character cards, or skill listings immediately, and initial sync setup skipping post-sync cache refreshes.
+- Fixed administrator backup restores and LAN migrations locking and triggering sync on the administrator account instead of the target account, and isolated full account resets from concurrent reads and sync cycles.
 
 ### Server Plugins
 
-- Exposed frozen World Info, presets, themes, settings, and groups domain service APIs with TypeScript declarations on the server plugin host context.
+- Exposed frozen World Info, presets, themes, settings, and groups domain service APIs on the server plugin host context alongside atomic theme rename, strict secret resolution helpers, skill inspection, preset state enumeration and patching, and TypeScript declarations.
 
 ### Client Apps
 
