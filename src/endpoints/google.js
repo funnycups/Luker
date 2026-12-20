@@ -13,7 +13,10 @@ import {
     getProjectIdFromServiceAccount,
     getGoogleApiConfig,
 } from '../google/api-config.js';
-import { delay } from '../util.js';
+import { getVertexApiHost } from '../google/vertex-host.js';
+import { SECRET_KEYS, parseRequestedSecretId, resolveRequestSecret } from './secrets.js';
+import { resolveEndpointMode } from '../util/upstream-endpoint.js';
+import { abortableDelay, assertSavedSecretAllowedForUrl, isAbortError } from './backends/model-list-probe-utils.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdGoogleImage } from '../luker-dispatch/providers/sd/google-image.js';
 
@@ -48,6 +51,44 @@ function createCompleteWavFile(pcmData, sampleRate) {
     return Buffer.concat([header, pcmData]);
 }
 
+async function assertGoogleSavedSecretAllowed(request, { mode: guardMode = 'cc' } = {}) {
+    const { mode, rawUrl } = resolveEndpointMode(request.body);
+    if (mode !== 'base_url') {
+        return;
+    }
+
+    if (request.body.api === 'vertexai') {
+        const region = request.body.vertexai_region || 'us-central1';
+        const authMode = request.body.vertexai_auth_mode || 'express';
+        const secretKey = authMode === 'full'
+            ? SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT
+            : SECRET_KEYS.VERTEXAI;
+        const savedSecret = resolveRequestSecret(request, secretKey);
+        if (savedSecret) {
+            await assertSavedSecretAllowedForUrl(request, {
+                targetUrl: rawUrl,
+                officialOrigin: getVertexApiHost(region),
+                mode: guardMode,
+            });
+        }
+        return;
+    }
+
+    const strictSecretId = Boolean(request.body.strict_secret_id);
+    const requestedSecretId = parseRequestedSecretId(request);
+    if (strictSecretId && !requestedSecretId) {
+        return;
+    }
+    const savedSecret = resolveRequestSecret(request, SECRET_KEYS.MAKERSUITE);
+    if (savedSecret) {
+        await assertSavedSecretAllowedForUrl(request, {
+            targetUrl: rawUrl,
+            officialOrigin: 'https://generativelanguage.googleapis.com',
+            mode: guardMode,
+        });
+    }
+}
+
 export const router = express.Router();
 
 router.post('/caption-image', async (request, response) => {
@@ -55,6 +96,7 @@ router.post('/caption-image', async (request, response) => {
         const mimeType = request.body.image.split(';')[0].split(':')[1];
         const base64Data = request.body.image.split(',')[1];
         const model = request.body.model || 'gemini-2.0-flash';
+        await assertGoogleSavedSecretAllowed(request, { mode: 'cc' });
         const { url, headers, apiName, safetySettings } = await getGoogleApiConfig(request, model);
 
         const body = {
@@ -178,6 +220,7 @@ router.post('/list-native-voices', async (_, response) => {
 router.post('/generate-native-tts', async (request, response) => {
     try {
         const { text, voice, model } = request.body;
+        await assertGoogleSavedSecretAllowed(request, { mode: 'tts' });
         const { url, headers, apiName, safetySettings } = await getGoogleApiConfig(request, model);
 
         console.debug(`${apiName} TTS request`, { model, text, voice });
@@ -268,15 +311,26 @@ router.post('/generate-image', (req, res) => runLukerDispatch(req, res, {
 }));
 
 router.post('/generate-video', async (request, response) => {
-    try {
-        const controller = new AbortController();
-        request.socket.removeAllListeners('close');
-        request.socket.on('close', function () {
+    const controller = new AbortController();
+    const onResponseClose = () => {
+        if (!response.writableEnded) {
             controller.abort();
-        });
+        }
+    };
+    response.on('close', onResponseClose);
 
+    try {
+        const videoRequest = (!request.body?.reverse_proxy && !request.body?.base_url && request.body?.api_url)
+            ? Object.assign(Object.create(request), { body: { ...request.body, base_url: request.body.api_url } })
+            : request;
         const model = request.body.model || 'veo-3.1-generate-preview';
-        const { url, headers, apiName, baseUrl } = await getGoogleApiConfig(request, model, 'predictLongRunning');
+        await assertGoogleSavedSecretAllowed(videoRequest, { mode: 'media' });
+        const { url, headers, apiName, baseUrl } = await getGoogleApiConfig(
+            videoRequest,
+            model,
+            'predictLongRunning',
+            { signal: controller.signal },
+        );
         const useVertexAi = request.body.api === 'vertexai';
 
         const isVeo3 = /veo-3/.test(model);
@@ -301,6 +355,7 @@ router.post('/generate-video', async (request, response) => {
             method: 'POST',
             headers: headers,
             body: JSON.stringify(requestBody),
+            signal: controller.signal,
         });
 
         if (!videoJobResponse.ok) {
@@ -320,21 +375,24 @@ router.post('/generate-video', async (request, response) => {
 
         console.debug(`${apiName} video job name:`, videoJobName);
 
-        for (let attempt = 0; attempt < 30; attempt++) {
-            if (controller.signal.aborted) {
-                console.info(`${apiName} video generation aborted by client`);
-                return response.status(500).send('Video generation aborted by client');
-            }
-
-            await delay(5000 + attempt * 1000);
+        let attempt = 0;
+        while (true) {
+            await abortableDelay(5000, controller.signal);
+            attempt += 1;
 
             if (useVertexAi) {
-                const { url: pollUrl, headers: pollHeaders } = await getGoogleApiConfig(request, model, 'fetchPredictOperation');
+                const { url: pollUrl, headers: pollHeaders } = await getGoogleApiConfig(
+                    videoRequest,
+                    model,
+                    'fetchPredictOperation',
+                    { signal: controller.signal },
+                );
 
                 const pollResponse = await fetch(pollUrl, {
                     method: 'POST',
                     headers: pollHeaders,
                     body: JSON.stringify({ operationName: videoJobName }),
+                    signal: controller.signal,
                 });
 
                 if (!pollResponse.ok) {
@@ -346,7 +404,12 @@ router.post('/generate-video', async (request, response) => {
                 /** @type {any} */
                 const pollData = await pollResponse.json();
                 const jobDone = pollData?.done;
-                console.debug(`${apiName} video job status attempt ${attempt + 1}: ${jobDone ? 'done' : 'running'}`);
+                console.debug(`${apiName} video job status attempt ${attempt}: ${jobDone ? 'done' : 'running'}`);
+
+                if (pollData?.error) {
+                    console.warn(`${apiName} video generation error:`, pollData.error);
+                    return response.status(500).send(pollData.error?.message || 'Video generation failed');
+                }
 
                 if (jobDone) {
                     const videoData = pollData?.response?.videos?.[0]?.bytesBase64Encoded;
@@ -363,6 +426,7 @@ router.post('/generate-video', async (request, response) => {
                 const pollResponse = await fetch(pollUrl, {
                     method: 'GET',
                     headers: headers,
+                    signal: controller.signal,
                 });
 
                 if (!pollResponse.ok) {
@@ -374,7 +438,12 @@ router.post('/generate-video', async (request, response) => {
                 /** @type {any} */
                 const pollData = await pollResponse.json();
                 const jobDone = pollData?.done;
-                console.debug(`${apiName} video job status attempt ${attempt + 1}: ${jobDone ? 'done' : 'running'}`);
+                console.debug(`${apiName} video job status attempt ${attempt}: ${jobDone ? 'done' : 'running'}`);
+
+                if (pollData?.error) {
+                    console.warn(`${apiName} video generation error:`, pollData.error);
+                    return response.status(500).send(pollData.error?.message || 'Video generation failed');
+                }
 
                 if (jobDone) {
                     const videoUri = pollData?.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
@@ -389,6 +458,7 @@ router.post('/generate-video', async (request, response) => {
                     const videoResponse = await fetch(videoUri, {
                         method: 'GET',
                         headers: headers,
+                        signal: controller.signal,
                     });
 
                     if (!videoResponse.ok) {
@@ -403,14 +473,19 @@ router.post('/generate-video', async (request, response) => {
                 }
             }
         }
-
-        console.warn(`${apiName} video generation error: Job timed out after multiple attempts`);
-        return response.status(500).send('Video generation timed out');
     } catch (error) {
+        if (controller.signal.aborted || isAbortError(error)) {
+            if (!response.writableEnded && !response.destroyed) {
+                response.status(499).end();
+            }
+            return;
+        }
         console.error('Google Video generation failed:', error);
         if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 600) {
             return response.status(error.status).json({ error: error.message });
         }
         return response.sendStatus(500);
+    } finally {
+        response.off('close', onResponseClose);
     }
 });

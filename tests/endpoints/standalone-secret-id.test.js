@@ -63,6 +63,7 @@ const { router: tokenizersRouter } = await import('../../src/endpoints/tokenizer
 const { router: koboldRouter } = await import('../../src/endpoints/backends/kobold.js');
 const { SECRET_KEYS, SecretManager } = await import('../../src/secrets/manager.js');
 const { TEXTGEN_TYPES } = await import('../../src/constants.js');
+const { initStorage } = await import('../../src/storage/index.js');
 
 function listen(server) {
     return new Promise((resolve, reject) => {
@@ -155,6 +156,13 @@ describe('Standalone endpoints strict secret_id resolution', () => {
             backups: path.join(userRoot, 'backups'),
         };
         fs.mkdirSync(userRoot, { recursive: true });
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: (h) => {
+                if (h === handle) return dirs;
+                throw new Error(`Unknown handle ${h}`);
+            },
+        });
 
         upstreamServer = http.createServer(async (req, res) => {
             const chunks = [];
@@ -310,6 +318,7 @@ describe('Standalone endpoints strict secret_id resolution', () => {
         upstreamHits = [];
         seenUploadedPaths = [];
         clearSecrets();
+        fs.writeFileSync(path.join(userRoot, 'settings.json'), JSON.stringify({}, null, 2), 'utf8');
     });
 
     describe('Horde routes', () => {
@@ -465,6 +474,49 @@ describe('Standalone endpoints strict secret_id resolution', () => {
             expect(upstreamHits[0].headers['x-api-access-key']).toBe('acc-alt');
             expect(manager.readSecret(SECRET_KEYS.VOLCENGINE_ACCESS_KEY)).toBe('acc-active');
         });
+
+        test('POST /api/volcengine/generate-voice resolves VOLCENGINE_APP_ID by app_secret_id, rejects invalid app_secret_id, and guards unsaved provider_endpoint', async () => {
+            const { idB: appIdB } = writeTwoSecrets(SECRET_KEYS.VOLCENGINE_APP_ID, 'app-active', 'app-alt');
+            const { idB: accessKeyIdB } = writeTwoSecrets(SECRET_KEYS.VOLCENGINE_ACCESS_KEY, 'acc-active', 'acc-alt');
+
+            const badAppIdRes = await request(makeApp())
+                .post('/api/volcengine/generate-voice')
+                .send({
+                    resource_id: 'res-1',
+                    text: 'hi',
+                    voice_speaker: 'spk-1',
+                    app_secret_id: 'missing-app-id',
+                    secret_id: accessKeyIdB,
+                });
+            expect(badAppIdRes.status).toBe(400);
+            expect(upstreamHits).toHaveLength(0);
+
+            const okRes = await request(makeApp())
+                .post('/api/volcengine/generate-voice')
+                .send({
+                    resource_id: 'res-1',
+                    text: 'hi',
+                    voice_speaker: 'spk-1',
+                    app_secret_id: appIdB,
+                    secret_id: accessKeyIdB,
+                });
+            expect(okRes.status).toBe(200);
+            expect(upstreamHits).toHaveLength(1);
+            expect(upstreamHits[0].headers['x-api-app-id']).toBe('app-alt');
+            expect(upstreamHits[0].headers['x-api-access-key']).toBe('acc-alt');
+
+            upstreamHits = [];
+            const blockedUrlRes = await request(makeApp())
+                .post('/api/volcengine/generate-voice')
+                .send({
+                    provider_endpoint: `${upstreamBaseUrl}/unsaved-volc`,
+                    resource_id: 'res-1',
+                    text: 'hi',
+                    voice_speaker: 'spk-1',
+                });
+            expect(blockedUrlRes.status).toBe(403);
+            expect(upstreamHits).toHaveLength(0);
+        });
     });
 
     describe('Translate routes', () => {
@@ -549,6 +601,13 @@ describe('Standalone endpoints strict secret_id resolution', () => {
     describe('MiniMax and Speech routes', () => {
         test('POST /api/minimax/generate-voice rejects nonexistent secret_id with 400 and resolves non-active secret_id', async () => {
             const { manager, idB } = writeTwoSecrets(SECRET_KEYS.MINIMAX, 'minimax-active', 'minimax-alt');
+            fs.writeFileSync(path.join(userRoot, 'settings.json'), JSON.stringify({
+                extension_settings: {
+                    tts: {
+                        MiniMax: { apiHost: upstreamBaseUrl },
+                    },
+                },
+            }), 'utf8');
 
             const badRes = await request(makeApp())
                 .post('/api/minimax/generate-voice')
@@ -566,6 +625,14 @@ describe('Standalone endpoints strict secret_id resolution', () => {
             expect(upstreamHits).toHaveLength(1);
             expect(upstreamHits[0].headers.authorization).toBe('Bearer minimax-alt');
             expect(manager.readSecret(SECRET_KEYS.MINIMAX)).toBe('minimax-active');
+
+            upstreamHits = [];
+            fs.writeFileSync(path.join(userRoot, 'settings.json'), JSON.stringify({}), 'utf8');
+            const blockedRes = await request(makeApp())
+                .post('/api/minimax/generate-voice')
+                .send({ text: 'hi', voiceId: 'v1', apiHost: upstreamBaseUrl, secret_id: idB });
+            expect(blockedRes.status).toBe(403);
+            expect(upstreamHits).toHaveLength(0);
         });
 
         test('POST /api/speech/elevenlabs/voices rejects nonexistent secret_id with 400 and resolves non-active secret_id', async () => {
@@ -657,6 +724,14 @@ describe('Standalone endpoints strict secret_id resolution', () => {
     });
 
     describe('Header-based routes (tokenizers and kobold)', () => {
+        beforeEach(() => {
+            fs.writeFileSync(path.join(userRoot, 'settings.json'), JSON.stringify({
+                kai_settings: {
+                    api_server: upstreamBaseUrl,
+                },
+            }), 'utf8');
+        });
+
         test('POST /api/tokenizers/remote/textgenerationwebui/encode rejects invalid/missing secret_id with 400 and forwards non-active key', async () => {
             const { idB } = writeTwoSecrets(SECRET_KEYS.KOBOLDCPP, 'kcpp-active', 'kcpp-alt');
 

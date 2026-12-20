@@ -2,6 +2,10 @@ import fetch from 'node-fetch';
 import { Router } from 'express';
 
 import { resolveRequestSecret, SecretResolutionError, SECRET_KEYS } from './secrets.js';
+import { ProbeError, assertSavedSecretAllowedForUrl } from './backends/model-list-probe-utils.js';
+
+const VOLCENGINE_DEFAULT_ENDPOINT = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional';
+const VOLCENGINE_OFFICIAL_ORIGIN = 'https://openspeech.bytedance.com';
 
 export const router = Router();
 
@@ -11,16 +15,23 @@ router.post('/generate-voice', async (req, res) => {
         let provider_endpoint = req.body.provider_endpoint;
         if (!provider_endpoint) {
             console.warn('Volcengine endpoint not set, use default endpoint instead');
-            provider_endpoint = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional';
+            provider_endpoint = VOLCENGINE_DEFAULT_ENDPOINT;
         }
 
-        const appId = resolveRequestSecret(req, SECRET_KEYS.VOLCENGINE_APP_ID, { secretId: null });
+        const rawAppSecretId = Object.hasOwn(req.body || {}, 'app_secret_id') ? req.body.app_secret_id : '';
+        const appId = resolveRequestSecret(req, SECRET_KEYS.VOLCENGINE_APP_ID, { secretId: rawAppSecretId });
         const accessKey = resolveRequestSecret(req, SECRET_KEYS.VOLCENGINE_ACCESS_KEY);
 
         if (!appId || !accessKey) {
             console.warn('Volcengine generate-voice request missing required parameters appId or accessKey');
             return res.sendStatus(403);
         }
+
+        await assertSavedSecretAllowedForUrl(req, {
+            targetUrl: provider_endpoint,
+            officialOrigin: VOLCENGINE_OFFICIAL_ORIGIN,
+            mode: 'tts',
+        });
 
         const resourceId = req.body.resource_id;
         const text = req.body.text;
@@ -130,6 +141,9 @@ router.post('/generate-voice', async (req, res) => {
         res.set('Content-Type', 'audio/mpeg');
         res.status(200).send(finalAudioData);
     } catch (error) {
+        if (error instanceof ProbeError) {
+            return res.status(error.status).json({ error: error.message, code: error.code });
+        }
         if (error instanceof SecretResolutionError) {
             return res.status(error.status).json({ error: error.message });
         }

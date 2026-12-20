@@ -5,12 +5,20 @@ import fetch from 'node-fetch';
 import FormData from 'form-data';
 import express from 'express';
 
-import { getConfigValue, mergeObjectWithYaml, excludeKeysByYaml, trimV1, delay } from '../util.js';
+import { getConfigValue, mergeObjectWithYaml, excludeKeysByYaml, trimV1 } from '../util.js';
 import { redactError, redactText, sanitizeUrl } from '../util/redact.js';
 import { setAdditionalHeaders, setAdditionalHeadersByType } from '../additional-headers.js';
 import { SECRET_KEYS, SecretResolutionError, requireRequestSecret, resolveRequestSecret } from './secrets.js';
 import { AIMLAPI_HEADERS, OPENROUTER_HEADERS, SILICONFLOW_ENDPOINT, ZAI_ENDPOINT, POLLINATIONS_ENDPOINT } from '../constants.js';
 import { assertHttpUpstreamUrl, isInvalidUrlError, resolveEndpointMode, resolveUpstreamEndpoint } from '../util/upstream-endpoint.js';
+import { buildValidatedSubdomainUrl } from '../util/base-url.js';
+import {
+    ProbeError,
+    abortableDelay,
+    assertSavedSecretAllowedForUrl,
+    isAbortError,
+    resolveAlternateTargetUrl,
+} from './backends/model-list-probe-utils.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdOpenaiImage } from '../luker-dispatch/providers/sd/openai-image.js';
 import { resolveSdSecret } from '../luker-dispatch/providers/sd/sd-auth.js';
@@ -21,26 +29,31 @@ const PROXY_CAPTION_APIS = {
     openai: {
         source: 'openai',
         secretKey: SECRET_KEYS.OPENAI,
+        officialOrigin: 'https://api.openai.com',
         getDefaultUrl: () => 'https://api.openai.com/v1',
     },
     xai: {
         source: 'xai',
         secretKey: SECRET_KEYS.XAI,
+        officialOrigin: 'https://api.x.ai',
         getDefaultUrl: () => 'https://api.x.ai/v1',
     },
     mistral: {
         source: 'mistral',
         secretKey: SECRET_KEYS.MISTRALAI,
+        officialOrigin: 'https://api.mistral.ai',
         getDefaultUrl: () => 'https://api.mistral.ai/v1',
     },
     moonshot: {
         source: 'moonshot',
         secretKey: SECRET_KEYS.MOONSHOT,
+        officialOrigin: 'https://api.moonshot.ai',
         getDefaultUrl: () => 'https://api.moonshot.ai/v1',
     },
     zai: {
         source: 'zai',
         secretKey: SECRET_KEYS.ZAI,
+        officialOrigin: 'https://api.z.ai',
         getDefaultUrl: (body) => body?.zai_endpoint === ZAI_ENDPOINT.CODING
             ? 'https://api.z.ai/api/coding/paas/v4'
             : 'https://api.z.ai/api/paas/v4',
@@ -101,6 +114,14 @@ router.post('/caption-image', async (request, response) => {
             }
             key = endpoint.apiKey;
             apiUrl = `${endpoint.url}/chat/completions`;
+            if (endpoint.mode === 'base_url' && key) {
+                await assertSavedSecretAllowedForUrl(request, {
+                    targetUrl: endpoint.rawUrl || endpoint.url,
+                    alternateTargetUrl: resolveAlternateTargetUrl(endpoint.rawUrl, endpoint.url),
+                    officialOrigin: proxyConfig.officialOrigin,
+                    mode: 'cc',
+                });
+            }
         }
 
         const directSecretKey = Object.hasOwn(DIRECT_CAPTION_SECRET_KEYS, api) ? DIRECT_CAPTION_SECRET_KEYS[api] : null;
@@ -230,6 +251,16 @@ router.post('/caption-image', async (request, response) => {
         } else {
             setAdditionalHeaders(request, { headers }, apiUrl);
         }
+
+        if ((request.body.api === 'custom' || ['koboldcpp', 'vllm', 'llamacpp', 'ooba'].includes(request.body.api)) && (key || headers.Authorization)) {
+            const rawServerUrl = String(request.body.server_url || '').trim();
+            await assertSavedSecretAllowedForUrl(request, {
+                targetUrl: rawServerUrl || apiUrl,
+                alternateTargetUrl: resolveAlternateTargetUrl(rawServerUrl, apiUrl),
+                officialOrigin: '',
+                mode: 'cc',
+            });
+        }
         console.debug('Multimodal captioning request', body);
 
         const requestHeaders = {
@@ -261,6 +292,9 @@ router.post('/caption-image', async (request, response) => {
 
         return response.json({ caption });
     } catch (error) {
+        if (error instanceof ProbeError) {
+            return response.status(error.status).json({ error: error.code, message: error.message });
+        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
@@ -575,28 +609,93 @@ router.post('/workers-ai/models/embedding', requireRequestSecret(SECRET_KEYS.WOR
     }
 });
 
-router.post('/generate-image', (request, response) => runLukerDispatch(request, response, {
-    endpoint: 'sd/openai',
-    select: () => dispatchSdOpenaiImage,
-}));
+router.post('/generate-image', async (request, response) => {
+    try {
+        if (!String(request.body?.reverse_proxy || '').trim()) {
+            const rawUrl = String(request.body?.api_url || request.body?.base_url || '').trim();
+            if (rawUrl) {
+                const key = resolveSdSecret(
+                    { body: request.body, user: request.user },
+                    [SECRET_KEYS.OPENAI],
+                    { allowEmpty: true },
+                );
+                if (key) {
+                    await assertSavedSecretAllowedForUrl(request, {
+                        targetUrl: rawUrl,
+                        officialOrigin: 'https://api.openai.com',
+                        mode: 'media',
+                    });
+                }
+            }
+        }
+    } catch (error) {
+        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
+        console.error('OpenAI image secret URL guard failed:', redactError(error));
+        return response.sendStatus(500);
+    }
+    return runLukerDispatch(request, response, {
+        endpoint: 'sd/openai',
+        select: () => dispatchSdOpenaiImage,
+    });
+});
 
 router.post('/generate-video', async (request, response) => {
-    try {
-        const controller = new AbortController();
-        request.socket.removeAllListeners('close');
-        request.socket.on('close', function () {
+    const controller = new AbortController();
+    const onResponseClose = () => {
+        if (!response.writableEnded) {
             controller.abort();
-        });
+        }
+    };
+    response.on('close', onResponseClose);
 
-        const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.OPENAI]);
+    try {
+        const normalizedBody = (!request.body?.reverse_proxy && !request.body?.base_url && request.body?.api_url)
+            ? { ...request.body, base_url: request.body.api_url }
+            : (request.body || {});
+        let endpoint;
+        try {
+            endpoint = resolveUpstreamEndpoint({
+                source: 'openai',
+                body: normalizedBody,
+                defaultUrl: 'https://api.openai.com/v1',
+                readSecret: () => resolveSdSecret(
+                    { body: normalizedBody, user: request.user },
+                    [SECRET_KEYS.OPENAI],
+                    { allowEmpty: true },
+                ),
+            });
+            assertHttpUpstreamUrl(endpoint.url, 'upstream URL');
+        } catch (error) {
+            if (isInvalidUrlError(error)) {
+                return response.status(400).json({ error: 'invalid_url', message: error.message });
+            }
+            throw error;
+        }
+
+        const key = endpoint.apiKey;
+        if (endpoint.mode === 'official' && !key) {
+            return response.status(400).json({ error: 'No API key configured.' });
+        }
+        if (endpoint.mode === 'base_url' && key) {
+            await assertSavedSecretAllowedForUrl(request, {
+                targetUrl: endpoint.rawUrl || endpoint.url,
+                alternateTargetUrl: resolveAlternateTargetUrl(endpoint.rawUrl, endpoint.url),
+                officialOrigin: 'https://api.openai.com',
+                mode: 'media',
+            });
+        }
+        const videosBaseUrl = `${endpoint.url.replace(/\/+$/, '')}/videos`;
+        const authHeaders = key ? { 'Authorization': `Bearer ${key}` } : {};
 
         console.debug('OpenAI video generation request', request.body);
 
-        const videoJobResponse = await fetch('https://api.openai.com/v1/videos', {
+        const videoJobResponse = await fetch(videosBaseUrl, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${key}`,
+                ...authHeaders,
             },
             body: JSON.stringify({
                 prompt: request.body.prompt,
@@ -604,6 +703,7 @@ router.post('/generate-video', async (request, response) => {
                 size: request.body.size || '720x1280',
                 seconds: request.body.seconds || '8',
             }),
+            signal: controller.signal,
         });
 
         if (!videoJobResponse.ok) {
@@ -620,21 +720,19 @@ router.post('/generate-video', async (request, response) => {
             return response.status(500).send('No video job ID returned');
         }
 
-        // Poll for video generation completion
-        for (let attempt = 0; attempt < 30; attempt++) {
-            if (controller.signal.aborted) {
-                console.info('OpenAI video generation aborted by client');
-                return response.status(500).send('Video generation aborted by client');
-            }
+        // Poll until upstream reaches a terminal state or the caller disconnects.
+        let attempt = 0;
+        while (true) {
+            await abortableDelay(5000, controller.signal);
+            attempt += 1;
+            console.debug(`Polling OpenAI video job ${videoJob.id}, attempt ${attempt}`);
 
-            await delay(5000 + attempt * 1000);
-            console.debug(`Polling OpenAI video job ${videoJob.id}, attempt ${attempt + 1}`);
-
-            const pollResponse = await fetch(`https://api.openai.com/v1/videos/${videoJob.id}`, {
+            const pollResponse = await fetch(`${videosBaseUrl}/${encodeURIComponent(videoJob.id)}`, {
                 method: 'GET',
                 headers: {
-                    'Authorization': `Bearer ${key}`,
+                    ...authHeaders,
                 },
+                signal: controller.signal,
             });
 
             if (!pollResponse.ok) {
@@ -647,17 +745,18 @@ router.post('/generate-video', async (request, response) => {
             const pollResult = await pollResponse.json();
             console.debug(`OpenAI video job status: ${pollResult.status}, progress: ${pollResult.progress}`);
 
-            if (pollResult.status === 'failed') {
+            if (pollResult.status === 'failed' || pollResult.status === 'cancelled') {
                 console.warn('OpenAI video generation failed', pollResult);
                 return response.status(500).send('Video generation failed');
             }
 
             if (pollResult.status === 'completed') {
-                const contentResponse = await fetch(`https://api.openai.com/v1/videos/${videoJob.id}/content`, {
+                const contentResponse = await fetch(`${videosBaseUrl}/${encodeURIComponent(videoJob.id)}/content`, {
                     method: 'GET',
                     headers: {
-                        'Authorization': `Bearer ${key}`,
+                        ...authHeaders,
                     },
+                    signal: controller.signal,
                 });
 
                 if (!contentResponse.ok) {
@@ -671,11 +770,22 @@ router.post('/generate-video', async (request, response) => {
             }
         }
     } catch (error) {
+        if (controller.signal.aborted || isAbortError(error)) {
+            if (!response.writableEnded && !response.destroyed) {
+                response.status(499).end();
+            }
+            return;
+        }
+        if (error instanceof ProbeError) {
+            return response.status(error.status).json({ error: error.code, message: error.message });
+        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
         console.error('OpenAI video generation failed', error);
         response.status(500).send('Internal server error');
+    } finally {
+        response.off('close', onResponseClose);
     }
 });
 
@@ -710,6 +820,14 @@ custom.post('/generate-voice', async (request, response) => {
         if (!provider_endpoint) {
             console.warn('No OpenAI-compatible TTS provider endpoint provided');
             return response.sendStatus(400);
+        }
+
+        if (key) {
+            await assertSavedSecretAllowedForUrl(request, {
+                targetUrl: provider_endpoint,
+                officialOrigin: '',
+                mode: 'tts',
+            });
         }
 
         const safeEndpoint = sanitizeUrl(provider_endpoint);
@@ -762,6 +880,9 @@ custom.post('/generate-voice', async (request, response) => {
         response.setHeader('Content-Type', result.headers.get('content-type') || 'audio/mpeg');
         return response.send(Buffer.from(buffer));
     } catch (error) {
+        if (error instanceof ProbeError) {
+            return response.status(error.status).json({ error: error.code, message: error.message });
+        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
@@ -867,10 +988,18 @@ router.post('/chutes/transcribe-audio', async (request, response) => {
             return response.sendStatus(400);
         }
 
+        const apiUrl = buildValidatedSubdomainUrl({
+            subdomain: request.body?.model,
+            suffix: '.chutes.ai',
+            path: '/transcribe',
+            allowMultipleLabels: true,
+            fieldName: 'Chutes model',
+        });
+
         console.info('Processing audio file with Chutes', request.file.path);
         const audioBase64 = fs.readFileSync(request.file.path).toString('base64');
 
-        const result = await fetch(`https://${request.body.model}.chutes.ai/transcribe`, {
+        const result = await fetch(apiUrl, {
             method: 'POST',
             headers: {
                 'Authorization': `Bearer ${key}`,
@@ -899,7 +1028,7 @@ router.post('/chutes/transcribe-audio', async (request, response) => {
         const fullText = data.map(chunk => chunk.text || '').join('').trim();
         return response.json({ text: fullText });
     } catch (error) {
-        if (error instanceof SecretResolutionError) {
+        if (error instanceof SecretResolutionError || error?.status === 400) {
             cleanupUploadedFile(request.file);
             return response.status(error.status).json({ error: error.message });
         }

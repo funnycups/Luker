@@ -175,8 +175,31 @@ describe('Companion, model-listing, caption, video, and transcribe secret_id res
                 res.end(JSON.stringify({ choices: [{ message: { content: 'openrouter caption' } }] }));
                 return;
             }
-            if (url === '/v1/models') {
-                res.end(JSON.stringify({ data: [{ id: 'pixtral-12b', capabilities: { vision: true } }] }));
+            if (url === '/v1/models' || url === '/custom-mistral/models' || url === '/proxy-mistral/models') {
+                res.end(JSON.stringify({
+                    data: [
+                        { id: 'pixtral-large-custom', capabilities: { vision: true } },
+                        { id: 'mistral-small-text', capabilities: { vision: false } },
+                    ],
+                }));
+                return;
+            }
+            if (url === '/v1/language-models' || url === '/custom-xai/language-models' || url === '/proxy-xai/v1/language-models') {
+                res.end(JSON.stringify({
+                    models: [
+                        { id: 'grok-2-vision-custom', input_modalities: ['text', 'image'] },
+                        { id: 'grok-text-only', input_modalities: ['text'] },
+                    ],
+                }));
+                return;
+            }
+            if (url === '/custom-moonshot/models' || url === '/proxy-moonshot/v1/models') {
+                res.end(JSON.stringify({
+                    data: [
+                        { id: 'moonshot-v1-vision-custom', supports_image_in: true },
+                        { id: 'moonshot-v1-8k', supports_image_in: false },
+                    ],
+                }));
                 return;
             }
             if (url === '/v1/messages' && req.method === 'POST') {
@@ -203,6 +226,17 @@ describe('Companion, model-listing, caption, video, and transcribe secret_id res
         seenUploadedPaths = [];
         clearSecrets();
         clearUploads();
+        fs.writeFileSync(path.join(userRoot, 'settings.json'), JSON.stringify({
+            extension_settings: {
+                connectionManager: {
+                    profiles: [
+                        { id: 'p-mistral', 'base-url': `${upstreamBaseUrl}/custom-mistral` },
+                        { id: 'p-xai', 'base-url': `${upstreamBaseUrl}/custom-xai` },
+                        { id: 'p-moonshot', 'base-url': `${upstreamBaseUrl}/custom-moonshot` },
+                    ],
+                },
+            },
+        }), 'utf8');
     });
 
     afterAll(async () => {
@@ -287,6 +321,104 @@ describe('Companion, model-listing, caption, video, and transcribe secret_id res
         expect(missingRes.status).toBe(400);
         expect(missingRes.body).toHaveProperty('error');
         expect(upstreamHits).toHaveLength(0);
+    });
+
+    test('POST /api/backends/chat-completions/multimodal-models/{mistral,xai,moonshot} supports base_url + secret_id, isolates reverse_proxy credentials, and rejects invalid URLs', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.MISTRALAI, 'official-mistral-secret', 'Mistral Official', { activate: true });
+        const mistralAltId = manager.writeSecret(SECRET_KEYS.MISTRALAI, 'alt-mistral-secret', 'Mistral Alt', { activate: false });
+        manager.writeSecret(SECRET_KEYS.XAI, 'official-xai-secret', 'xAI Official', { activate: true });
+        const xaiAltId = manager.writeSecret(SECRET_KEYS.XAI, 'alt-xai-secret', 'xAI Alt', { activate: false });
+        manager.writeSecret(SECRET_KEYS.MOONSHOT, 'official-moonshot-secret', 'Moonshot Official', { activate: true });
+        const moonshotAltId = manager.writeSecret(SECRET_KEYS.MOONSHOT, 'alt-moonshot-secret', 'Moonshot Alt', { activate: false });
+
+        // 1. base_url + explicit non-active secret_id hits custom base_url with the selected secret
+        const mistralBaseRes = await request(makeApp())
+            .post('/api/backends/chat-completions/multimodal-models/mistral')
+            .send({
+                base_url: `${upstreamBaseUrl}/custom-mistral`,
+                secret_id: mistralAltId,
+            });
+        expect(mistralBaseRes.status).toBe(200);
+        expect(mistralBaseRes.body).toEqual(['pixtral-large-custom']);
+        expect(upstreamHits.at(-1)?.url).toBe('/custom-mistral/models');
+        expect(upstreamHits.at(-1)?.headers.authorization).toBe('Bearer alt-mistral-secret');
+
+        const xaiBaseRes = await request(makeApp())
+            .post('/api/backends/chat-completions/multimodal-models/xai')
+            .send({
+                base_url: `${upstreamBaseUrl}/custom-xai`,
+                secret_id: xaiAltId,
+            });
+        expect(xaiBaseRes.status).toBe(200);
+        expect(xaiBaseRes.body).toEqual(['grok-2-vision-custom', 'grok-4-0709']);
+        expect(upstreamHits.at(-1)?.url).toBe('/custom-xai/language-models');
+        expect(upstreamHits.at(-1)?.headers.authorization).toBe('Bearer alt-xai-secret');
+
+        const moonshotBaseRes = await request(makeApp())
+            .post('/api/backends/chat-completions/multimodal-models/moonshot')
+            .send({
+                base_url: `${upstreamBaseUrl}/custom-moonshot`,
+                secret_id: moonshotAltId,
+            });
+        expect(moonshotBaseRes.status).toBe(200);
+        expect(moonshotBaseRes.body).toEqual(['moonshot-v1-vision-custom']);
+        expect(upstreamHits.at(-1)?.url).toBe('/custom-moonshot/models');
+        expect(upstreamHits.at(-1)?.headers.authorization).toBe('Bearer alt-moonshot-secret');
+
+        // 2. reverse_proxy uses proxy_password exclusively and NEVER leaks saved official secrets
+        const mistralProxyRes = await request(makeApp())
+            .post('/api/backends/chat-completions/multimodal-models/mistral')
+            .send({
+                reverse_proxy: `${upstreamBaseUrl}/proxy-mistral`,
+                proxy_password: 'proxy-only-token',
+                secret_id: 'deleted-id-ignored-in-proxy-mode',
+            });
+        expect(mistralProxyRes.status).toBe(200);
+        expect(mistralProxyRes.body).toEqual(['pixtral-large-custom']);
+        expect(upstreamHits.at(-1)?.url).toBe('/proxy-mistral/models');
+        expect(upstreamHits.at(-1)?.headers.authorization).toBe('Bearer proxy-only-token');
+
+        // Passwordless reverse_proxy works even when no official key exists at all
+        clearSecrets();
+        const xaiOpenProxyRes = await request(makeApp())
+            .post('/api/backends/chat-completions/multimodal-models/xai')
+            .send({
+                reverse_proxy: `${upstreamBaseUrl}/proxy-xai/v1`,
+                proxy_password: '',
+            });
+        expect(xaiOpenProxyRes.status).toBe(200);
+        expect(xaiOpenProxyRes.body).toEqual(['grok-2-vision-custom', 'grok-4-0709']);
+        expect(upstreamHits.at(-1)?.url).toBe('/proxy-xai/v1/language-models');
+        expect(upstreamHits.at(-1)?.headers.authorization).toBeUndefined();
+
+        const moonshotProxyRes = await request(makeApp())
+            .post('/api/backends/chat-completions/multimodal-models/moonshot')
+            .send({
+                reverse_proxy: `${upstreamBaseUrl}/proxy-moonshot/v1`,
+                proxy_password: 'moon-proxy-pw',
+            });
+        expect(moonshotProxyRes.status).toBe(200);
+        expect(moonshotProxyRes.body).toEqual(['moonshot-v1-vision-custom']);
+        expect(upstreamHits.at(-1)?.url).toBe('/proxy-moonshot/v1/models');
+        expect(upstreamHits.at(-1)?.headers.authorization).toBe('Bearer moon-proxy-pw');
+
+        // 3. Invalid URLs return 400 invalid_url without hitting upstream
+        const hitsBeforeInvalid = upstreamHits.length;
+        for (const provider of ['mistral', 'xai', 'moonshot']) {
+            const badBase = await request(makeApp())
+                .post(`/api/backends/chat-completions/multimodal-models/${provider}`)
+                .send({ base_url: 'not-a-valid-url' });
+            expect(badBase.status).toBe(400);
+            expect(badBase.body.error).toBe('invalid_url');
+
+            const badProto = await request(makeApp())
+                .post(`/api/backends/chat-completions/multimodal-models/${provider}`)
+                .send({ reverse_proxy: 'ftp://evil.example/v1' });
+            expect(badProto.status).toBe(400);
+            expect(badProto.body.error).toBe('invalid_url');
+        }
+        expect(upstreamHits).toHaveLength(hitsBeforeInvalid);
     });
 
     test('POST /api/openai/caption-image honors non-active secret_id and rejects deleted secret_id for non-proxy openrouter', async () => {

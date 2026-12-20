@@ -3,6 +3,7 @@ import express from 'express';
 
 import { SECRET_KEYS, SecretResolutionError, resolveRequestSecret } from './secrets.js';
 import { assertHttpUpstreamUrl, isInvalidUrlError, resolveEndpointMode, resolveUpstreamEndpoint } from '../util/upstream-endpoint.js';
+import { ProbeError, assertSavedSecretAllowedForUrl, resolveAlternateTargetUrl } from './backends/model-list-probe-utils.js';
 
 export const router = express.Router();
 
@@ -26,6 +27,14 @@ router.post('/caption-image', async (request, response) => {
                 return response.status(400).send({ error: 'invalid_url', message: error.message });
             }
             throw error;
+        }
+        if (endpoint.mode === 'base_url' && endpoint.apiKey) {
+            await assertSavedSecretAllowedForUrl(request, {
+                targetUrl: endpoint.rawUrl || endpoint.url,
+                alternateTargetUrl: resolveAlternateTargetUrl(endpoint.rawUrl, endpoint.url),
+                officialOrigin: 'https://api.anthropic.com',
+                mode: 'cc',
+            });
         }
         const url = `${endpoint.url}/messages`;
         const body = {
@@ -79,6 +88,9 @@ router.post('/caption-image', async (request, response) => {
 
         return response.json({ caption });
     } catch (error) {
+        if (error instanceof ProbeError) {
+            return response.status(error.status).json({ error: error.code, message: error.message });
+        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }

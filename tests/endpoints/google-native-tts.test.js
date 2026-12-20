@@ -6,6 +6,7 @@ import request from 'supertest';
 import { describe, test, expect, beforeAll, afterAll } from '@jest/globals';
 import { getGoogleApiConfig, getVertexAIAuth, router as googleRouter } from '../../src/endpoints/google.js';
 import { SECRET_KEYS, SecretManager } from '../../src/endpoints/secrets.js';
+import { initStorage } from '../../src/storage/index.js';
 
 describe('Google AI Studio config and native TTS endpoint', () => {
     let tempDir;
@@ -365,5 +366,49 @@ describe('Vertex AI auth and config endpoint separation', () => {
         expect(videoRes.body).toEqual({
             error: expect.stringContaining('missing-video-slot'),
         });
+    });
+
+    test('POST /caption-image and POST /generate-native-tts reject unsaved custom base_url with saved secret (403)', async () => {
+        const guardHandle = 'google-guard-test-user';
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: (h) => {
+                if (h === guardHandle) return directories;
+                throw new Error(`Unknown handle ${h}`);
+            },
+        });
+        fs.writeFileSync(path.join(tempDir, 'settings.json'), JSON.stringify({}), 'utf8');
+
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+            req.user = { profile: { handle: guardHandle }, directories };
+            next();
+        });
+        app.use('/api/google', googleRouter);
+
+        const captionRes = await request(app)
+            .post('/api/google/caption-image')
+            .send({
+                api: 'vertexai',
+                vertexai_auth_mode: 'express',
+                model: 'gemini-2.5-flash',
+                image: 'data:image/png;base64,AAAA',
+                prompt: 'describe',
+                base_url: 'https://unsaved-attacker.example/v1',
+            });
+        expect(captionRes.status).toBe(403);
+
+        const ttsRes = await request(app)
+            .post('/api/google/generate-native-tts')
+            .send({
+                api: 'vertexai',
+                vertexai_auth_mode: 'express',
+                model: 'gemini-2.5-flash-tts',
+                text: 'hello',
+                voice: 'Zephyr',
+                base_url: 'https://unsaved-attacker.example/v1',
+            });
+        expect(ttsRes.status).toBe(403);
     });
 });

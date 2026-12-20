@@ -62,6 +62,10 @@ describe('Multimodal caption-image endpoints base_url and reverse_proxy separati
         if (fs.existsSync(fp)) fs.unlinkSync(fp);
     }
 
+    function writeSettings(doc) {
+        fs.writeFileSync(path.join(userRoot, 'settings.json'), JSON.stringify(doc, null, 2), 'utf8');
+    }
+
     beforeAll(async () => {
         tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-caption-endpoints-'));
         userRoot = path.join(tempRoot, handle);
@@ -109,6 +113,16 @@ describe('Multimodal caption-image endpoints base_url and reverse_proxy separati
     beforeEach(() => {
         upstreamHits = [];
         clearSecrets();
+        writeSettings({
+            extension_settings: {
+                connectionManager: {
+                    profiles: [
+                        { id: 'p-gw', 'base-url': `${upstreamBaseUrl}/gw` },
+                        { id: 'p-custom', 'custom-url': `${upstreamBaseUrl}/custom-gw/v1` },
+                    ],
+                },
+            },
+        });
     });
 
     afterAll(async () => {
@@ -400,6 +414,57 @@ describe('Multimodal caption-image endpoints base_url and reverse_proxy separati
             });
         expect(anthropicRes.status).toBe(500);
         expect(anthropicRes.body?.error).not.toBe('invalid_url');
+        expect(upstreamHits).toHaveLength(0);
+    });
+
+    test('blocks saved secrets to unsaved custom URLs across openai/anthropic caption-image and custom TTS with 403', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-openai-secret', 'OpenAI');
+        manager.writeSecret(SECRET_KEYS.CLAUDE, 'sk-claude-secret', 'Claude');
+        manager.writeSecret(SECRET_KEYS.CUSTOM, 'sk-custom-secret', 'Custom');
+        manager.writeSecret(SECRET_KEYS.CUSTOM_OPENAI_TTS, 'sk-tts-secret', 'Custom TTS');
+        writeSettings({});
+
+        const oaiCaption = await request(makeApp())
+            .post('/api/openai/caption-image')
+            .send({
+                api: 'openai',
+                model: 'gpt-4o',
+                prompt: 'Describe',
+                image: sampleImage,
+                base_url: `${upstreamBaseUrl}/unsaved/v1`,
+            });
+        expect(oaiCaption.status).toBe(403);
+
+        const customCaption = await request(makeApp())
+            .post('/api/openai/caption-image')
+            .send({
+                api: 'custom',
+                model: 'local',
+                prompt: 'Describe',
+                image: sampleImage,
+                server_url: `${upstreamBaseUrl}/unsaved/v1`,
+            });
+        expect(customCaption.status).toBe(403);
+
+        const anthropicCaption = await request(makeApp())
+            .post('/api/anthropic/caption-image')
+            .send({
+                model: 'claude-sonnet-4-5',
+                prompt: 'Describe',
+                image: sampleImage,
+                base_url: `${upstreamBaseUrl}/unsaved/v1`,
+            });
+        expect(anthropicCaption.status).toBe(403);
+
+        const customTts = await request(makeApp())
+            .post('/api/openai/custom/generate-voice')
+            .send({
+                provider_endpoint: `${upstreamBaseUrl}/unsaved/v1/audio/speech`,
+                input: 'hello',
+            });
+        expect(customTts.status).toBe(403);
+
         expect(upstreamHits).toHaveLength(0);
     });
 });

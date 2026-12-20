@@ -1,6 +1,14 @@
 import express from 'express';
 import fetch from 'node-fetch';
 import { resolveRequestSecret, SecretResolutionError, SECRET_KEYS } from './secrets.js';
+import { ProbeError, assertSavedSecretAllowedForUrl } from './backends/model-list-probe-utils.js';
+
+const MINIMAX_OFFICIAL_ORIGINS = [
+    'https://api.minimax.io',
+    'https://api.minimaxi.chat',
+    'https://api.minimax.chat',
+    'https://api.minimaxi.com',
+];
 
 export const router = express.Router();
 
@@ -64,6 +72,13 @@ router.post('/generate-voice', async (request, response) => {
         }
 
         const apiUrl = `${apiHost}/v1/t2a_v2`;
+
+        await assertSavedSecretAllowedForUrl(request, {
+            targetUrl: apiHost,
+            alternateTargetUrl: apiUrl,
+            officialOrigin: MINIMAX_OFFICIAL_ORIGINS,
+            mode: 'tts',
+        });
 
         console.debug('MiniMax TTS Request:', {
             url: apiUrl,
@@ -221,6 +236,9 @@ router.post('/generate-voice', async (request, response) => {
             return response.status(500).json({ error: `API Error: ${errorMessage}` });
         }
     } catch (error) {
+        if (error instanceof ProbeError) {
+            return response.status(error.status).json({ error: error.message, code: error.code });
+        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }

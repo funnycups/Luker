@@ -26,6 +26,7 @@ import {
     isInvalidUrlError,
     resolveEndpointMode,
     resolveReverseProxyUrl,
+    resolveUpstreamEndpoint,
     resolveVertexBaseUrl,
 } from '../../util/upstream-endpoint.js';
 import { redactError, redactText, sanitizeUrl } from '../../util/redact.js';
@@ -322,7 +323,16 @@ async function resolveStatusApiKey(request, secretKey, {
             mode: 'cc',
         });
     }
-    return secretKey ? resolveRequestSecret(request, secretKey) : '';
+    const resolvedSecret = secretKey ? resolveRequestSecret(request, secretKey) : '';
+    if (!isDraftProbe && resolvedSecret && targetUrl) {
+        await assertSavedSecretAllowedForUrl(request, {
+            targetUrl,
+            alternateTargetUrl,
+            officialOrigin,
+            mode: 'cc',
+        });
+    }
+    return resolvedSecret;
 }
 
 function resolveStatusEndpoint(sourceKey, body, defaultUrl) {
@@ -838,7 +848,21 @@ router.post('/status', async function (request, statusResponse) {
 
             const region = String(request.body.vertexai_region || 'us-central1');
             try {
-                const { mode, origin } = resolveStatusVertexBaseUrl(request.body, region);
+                const { mode, origin, rawUrl } = resolveStatusVertexBaseUrl(request.body, region);
+                if (mode === 'base_url') {
+                    const authMode = request.body.vertexai_auth_mode || 'express';
+                    const secretKey = authMode === 'full'
+                        ? SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT
+                        : SECRET_KEYS.VERTEXAI;
+                    const savedSecret = resolveRequestSecret(request, secretKey);
+                    if (savedSecret) {
+                        await assertSavedSecretAllowedForUrl(request, {
+                            targetUrl: rawUrl,
+                            officialOrigin: getVertexModelsHost(region),
+                            mode: 'cc',
+                        });
+                    }
+                }
                 const auth = await getVertexAIAuth(request);
                 const { modelsUrl, headers: modelHeaders } = applyVertexModelsAuth({ mode, origin, region, auth });
 
@@ -1393,7 +1417,106 @@ export function selectChatCompletionDispatch(body) {
     return fn;
 }
 
-router.post('/generate', (req, res) => {
+const CHAT_GENERATE_URL_GUARD_CONFIG = Object.freeze({
+    [CHAT_COMPLETION_SOURCES.OPENAI]: { secretKey: SECRET_KEYS.OPENAI, officialOrigin: 'https://api.openai.com', normSource: 'openai' },
+    [CHAT_COMPLETION_SOURCES.CLAUDE]: { secretKey: SECRET_KEYS.CLAUDE, officialOrigin: 'https://api.anthropic.com', normSource: 'claude' },
+    [CHAT_COMPLETION_SOURCES.OPENROUTER]: { secretKey: SECRET_KEYS.OPENROUTER, officialOrigin: 'https://openrouter.ai', normSource: 'openrouter' },
+    [CHAT_COMPLETION_SOURCES.AI21]: { secretKey: SECRET_KEYS.AI21, officialOrigin: 'https://api.ai21.com', normSource: 'ai21' },
+    [CHAT_COMPLETION_SOURCES.MAKERSUITE]: { secretKey: SECRET_KEYS.MAKERSUITE, officialOrigin: 'https://generativelanguage.googleapis.com', normSource: 'makersuite' },
+    [CHAT_COMPLETION_SOURCES.MISTRALAI]: { secretKey: SECRET_KEYS.MISTRALAI, officialOrigin: 'https://api.mistral.ai', normSource: 'mistral' },
+    [CHAT_COMPLETION_SOURCES.COHERE]: { secretKey: SECRET_KEYS.COHERE, officialOrigin: ['https://api.cohere.ai', 'https://api.cohere.com'], normSource: 'cohere' },
+    [CHAT_COMPLETION_SOURCES.PERPLEXITY]: { secretKey: SECRET_KEYS.PERPLEXITY, officialOrigin: 'https://api.perplexity.ai', normSource: 'perplexity' },
+    [CHAT_COMPLETION_SOURCES.GROQ]: { secretKey: SECRET_KEYS.GROQ, officialOrigin: 'https://api.groq.com', normSource: 'groq' },
+    [CHAT_COMPLETION_SOURCES.DEEPSEEK]: { secretKey: SECRET_KEYS.DEEPSEEK, officialOrigin: 'https://api.deepseek.com', normSource: 'deepseek' },
+    [CHAT_COMPLETION_SOURCES.XAI]: { secretKey: SECRET_KEYS.XAI, officialOrigin: 'https://api.x.ai', normSource: 'xai' },
+    [CHAT_COMPLETION_SOURCES.AIMLAPI]: { secretKey: SECRET_KEYS.AIMLAPI, officialOrigin: 'https://api.aimlapi.com', normSource: 'aimlapi' },
+    [CHAT_COMPLETION_SOURCES.CHUTES]: { secretKey: SECRET_KEYS.CHUTES, officialOrigin: ['https://llm.chutes.ai', 'https://api.chutes.ai'], normSource: 'chutes' },
+    [CHAT_COMPLETION_SOURCES.ELECTRONHUB]: { secretKey: SECRET_KEYS.ELECTRONHUB, officialOrigin: 'https://api.electronhub.ai', normSource: 'electronhub' },
+    [CHAT_COMPLETION_SOURCES.NANOGPT]: { secretKey: SECRET_KEYS.NANOGPT, officialOrigin: 'https://nano-gpt.com', normSource: 'nanogpt' },
+    [CHAT_COMPLETION_SOURCES.FIREWORKS]: { secretKey: SECRET_KEYS.FIREWORKS, officialOrigin: 'https://api.fireworks.ai', normSource: 'fireworks' },
+    [CHAT_COMPLETION_SOURCES.MOONSHOT]: { secretKey: SECRET_KEYS.MOONSHOT, officialOrigin: 'https://api.moonshot.ai', normSource: 'moonshot' },
+    [CHAT_COMPLETION_SOURCES.MINIMAX]: { secretKey: SECRET_KEYS.MINIMAX, officialOrigin: ['https://api.minimax.io', 'https://api.minimaxi.com'], normSource: 'minimax' },
+    [CHAT_COMPLETION_SOURCES.POLLINATIONS]: { secretKey: SECRET_KEYS.POLLINATIONS, officialOrigin: 'https://gen.pollinations.ai', normSource: 'pollinations' },
+    [CHAT_COMPLETION_SOURCES.COMETAPI]: { secretKey: SECRET_KEYS.COMETAPI, officialOrigin: 'https://api.cometapi.com', normSource: 'cometapi' },
+    [CHAT_COMPLETION_SOURCES.ZAI]: { secretKey: SECRET_KEYS.ZAI, officialOrigin: ['https://api.z.ai', 'https://open.bigmodel.cn'], normSource: 'zai' },
+    [CHAT_COMPLETION_SOURCES.SILICONFLOW]: { secretKey: SECRET_KEYS.SILICONFLOW, officialOrigin: ['https://api.siliconflow.com', 'https://api.siliconflow.cn'], normSource: 'siliconflow' },
+    [CHAT_COMPLETION_SOURCES.WORKERS_AI]: { secretKey: SECRET_KEYS.WORKERS_AI, officialOrigin: 'https://api.cloudflare.com', normSource: 'workers_ai' },
+});
+
+async function guardChatGenerateSavedSecretUrl(req) {
+    const body = req.body || {};
+    const source = String(body.chat_completion_source || '');
+    if (!source) return;
+
+    let rawUrl = '';
+    let secretKey = '';
+    /** @type {string | string[]} */
+    let officialOrigin = '';
+    let normSource = '';
+
+    if (source === CHAT_COMPLETION_SOURCES.CUSTOM) {
+        rawUrl = String(body.custom_url || '').trim();
+        secretKey = SECRET_KEYS.CUSTOM;
+        normSource = 'custom';
+    } else if (source === CHAT_COMPLETION_SOURCES.OPENAI_RESPONSES) {
+        rawUrl = String(body.responses_url || '').trim();
+        secretKey = SECRET_KEYS.OPENAI_RESPONSES;
+        officialOrigin = 'https://api.openai.com';
+        normSource = 'openai_responses';
+    } else if (source === CHAT_COMPLETION_SOURCES.AZURE_OPENAI) {
+        rawUrl = String(body.azure_base_url || '').trim();
+        secretKey = SECRET_KEYS.AZURE_OPENAI;
+    } else if (source === CHAT_COMPLETION_SOURCES.VERTEXAI) {
+        if (String(body.reverse_proxy || '').trim()) return;
+        rawUrl = String(body.base_url || '').trim();
+        if (!rawUrl) return;
+        const authMode = body.vertexai_auth_mode || 'express';
+        secretKey = authMode === 'full' ? SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT : SECRET_KEYS.VERTEXAI;
+        officialOrigin = getVertexModelsHost(String(body.vertexai_region || 'us-central1'));
+    } else if (Object.hasOwn(CHAT_GENERATE_URL_GUARD_CONFIG, source)) {
+        if (source === CHAT_COMPLETION_SOURCES.POLLINATIONS && body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS) {
+            return;
+        }
+        if (String(body.reverse_proxy || '').trim()) return;
+        rawUrl = String(body.base_url || '').trim();
+        if (!rawUrl) return;
+        ({ secretKey, officialOrigin, normSource } = CHAT_GENERATE_URL_GUARD_CONFIG[source]);
+    } else {
+        return;
+    }
+
+    if (!rawUrl || !secretKey) return;
+
+    const resolvedSecret = resolveRequestSecret(req, secretKey);
+    if (!resolvedSecret) return;
+
+    let normalizedUrl = '';
+    if (normSource) {
+        try {
+            normalizedUrl = normalizeProviderBaseUrl(normSource, rawUrl);
+        } catch {
+            // Let assertSavedSecretAllowedForUrl reject invalid URLs uniformly.
+        }
+    }
+
+    await assertSavedSecretAllowedForUrl(req, {
+        targetUrl: rawUrl,
+        alternateTargetUrl: resolveAlternateTargetUrl(rawUrl, normalizedUrl),
+        officialOrigin,
+        mode: 'cc',
+    });
+}
+
+router.post('/generate', async (req, res) => {
+    try {
+        await guardChatGenerateSavedSecretUrl(req);
+    } catch (error) {
+        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+            return res.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
+        console.error('Chat completion secret URL guard failed:', redactError(error));
+        return res.status(500).json({ error: { code: 'internal_error', message: 'Internal server error.' } });
+    }
     const body = req.body || {};
     const postProcessingType = body.custom_prompt_post_processing;
     // Defer `custom_prompt_post_processing` to a runner hook so plain-text
@@ -1548,18 +1671,42 @@ multimodalModels.post('/chutes', async (req, res) => {
     }
 });
 
+async function resolveMultimodalModelsEndpoint(req, { source, defaultUrl, officialOrigin, secretKey }) {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const endpoint = resolveUpstreamEndpoint({
+        source,
+        body,
+        defaultUrl,
+        readSecret: () => resolveRequestSecret(req, secretKey),
+    });
+    assertHttpUpstreamUrl(endpoint.url, 'upstream URL');
+    if (endpoint.mode === 'base_url' && endpoint.apiKey) {
+        await assertSavedSecretAllowedForUrl(req, {
+            targetUrl: endpoint.rawUrl || endpoint.url,
+            alternateTargetUrl: resolveAlternateTargetUrl(endpoint.rawUrl, endpoint.url),
+            officialOrigin,
+            mode: 'cc',
+        });
+    }
+    return endpoint;
+}
+
 multimodalModels.post('/mistral', async (req, res) => {
     try {
-        const key = resolveRequestSecret(req, SECRET_KEYS.MISTRALAI);
+        const endpoint = await resolveMultimodalModelsEndpoint(req, {
+            source: 'mistral',
+            defaultUrl: API_MISTRAL,
+            officialOrigin: 'https://api.mistral.ai',
+            secretKey: SECRET_KEYS.MISTRALAI,
+        });
+        const key = endpoint.apiKey;
 
-        if (!key) {
+        if (!key && !endpoint.hasCustomUrl) {
             return res.json([]);
         }
 
-        const response = await fetch('https://api.mistral.ai/v1/models', {
-            headers: {
-                'Authorization': `Bearer ${key}`,
-            },
+        const response = await fetch(`${trimTrailingSlash(endpoint.url)}/models`, {
+            headers: key ? { 'Authorization': `Bearer ${key}` } : {},
         });
 
         if (!response.ok) {
@@ -1568,9 +1715,18 @@ multimodalModels.post('/mistral', async (req, res) => {
 
         /** @type {any} */
         const data = await response.json();
-        const multimodalModels = data.data.filter(m => m.capabilities?.vision).map(m => m.id);
+        if (!Array.isArray(data?.data)) {
+            return res.json([]);
+        }
+        const multimodalModels = data.data.filter(m => m?.capabilities?.vision).map(m => m.id);
         return res.json(multimodalModels);
     } catch (error) {
+        if (error instanceof ProbeError) {
+            return res.status(error.status).json({ error: error.code, message: error.message });
+        }
+        if (isInvalidUrlError(error)) {
+            return res.status(400).json({ error: 'invalid_url', message: error.message });
+        }
         if (error instanceof SecretResolutionError) {
             return res.status(error.status).json({ error: error.message });
         }
@@ -1581,17 +1737,21 @@ multimodalModels.post('/mistral', async (req, res) => {
 
 multimodalModels.post('/xai', async (req, res) => {
     try {
-        const key = resolveRequestSecret(req, SECRET_KEYS.XAI);
+        const endpoint = await resolveMultimodalModelsEndpoint(req, {
+            source: 'xai',
+            defaultUrl: API_XAI,
+            officialOrigin: 'https://api.x.ai',
+            secretKey: SECRET_KEYS.XAI,
+        });
+        const key = endpoint.apiKey;
 
-        if (!key) {
+        if (!key && !endpoint.hasCustomUrl) {
             return res.json([]);
         }
 
         // xAI's /models endpoint doesn't return modality info, so we must use /language-models instead
-        const response = await fetch('https://api.x.ai/v1/language-models', {
-            headers: {
-                'Authorization': `Bearer ${key}`,
-            },
+        const response = await fetch(`${trimTrailingSlash(endpoint.url)}/language-models`, {
+            headers: key ? { 'Authorization': `Bearer ${key}` } : {},
         });
 
         if (!response.ok) {
@@ -1600,13 +1760,22 @@ multimodalModels.post('/xai', async (req, res) => {
 
         /** @type {any} */
         const data = await response.json();
-        const multimodalModels = data.models.filter(m => m.input_modalities?.includes('image')).map(m => m.id);
+        if (!Array.isArray(data?.models)) {
+            return res.json([]);
+        }
+        const multimodalModels = data.models.filter(m => m?.input_modalities?.includes('image')).map(m => m.id);
         if (!multimodalModels.includes('grok-4-0709')) {
             // The endpoint says it doesn't support images, but it does
             multimodalModels.push('grok-4-0709');
         }
         return res.json(multimodalModels);
     } catch (error) {
+        if (error instanceof ProbeError) {
+            return res.status(error.status).json({ error: error.code, message: error.message });
+        }
+        if (isInvalidUrlError(error)) {
+            return res.status(400).json({ error: 'invalid_url', message: error.message });
+        }
         if (error instanceof SecretResolutionError) {
             return res.status(error.status).json({ error: error.message });
         }
@@ -1617,16 +1786,20 @@ multimodalModels.post('/xai', async (req, res) => {
 
 multimodalModels.post('/moonshot', async (req, res) => {
     try {
-        const key = resolveRequestSecret(req, SECRET_KEYS.MOONSHOT);
+        const endpoint = await resolveMultimodalModelsEndpoint(req, {
+            source: 'moonshot',
+            defaultUrl: API_MOONSHOT,
+            officialOrigin: 'https://api.moonshot.ai',
+            secretKey: SECRET_KEYS.MOONSHOT,
+        });
+        const key = endpoint.apiKey;
 
-        if (!key) {
+        if (!key && !endpoint.hasCustomUrl) {
             return res.json([]);
         }
 
-        const response = await fetch('https://api.moonshot.ai/v1/models', {
-            headers: {
-                'Authorization': `Bearer ${key}`,
-            },
+        const response = await fetch(`${trimTrailingSlash(endpoint.url)}/models`, {
+            headers: key ? { 'Authorization': `Bearer ${key}` } : {},
         });
 
         if (!response.ok) {
@@ -1635,10 +1808,19 @@ multimodalModels.post('/moonshot', async (req, res) => {
 
         /** @type {any} */
         const data = await response.json();
+        if (!Array.isArray(data?.data)) {
+            return res.json([]);
+        }
 
-        const multimodalModels = data.data.filter(m => m.supports_image_in).map(m => m.id);
+        const multimodalModels = data.data.filter(m => m?.supports_image_in).map(m => m.id);
         return res.json(multimodalModels);
     } catch (error) {
+        if (error instanceof ProbeError) {
+            return res.status(error.status).json({ error: error.code, message: error.message });
+        }
+        if (isInvalidUrlError(error)) {
+            return res.status(400).json({ error: 'invalid_url', message: error.message });
+        }
         if (error instanceof SecretResolutionError) {
             return res.status(error.status).json({ error: error.message });
         }
