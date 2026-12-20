@@ -92,6 +92,7 @@ test('pairing with a protocol 1 peer shows the upgrade message without registeri
         await openLanSyncPanel(pageA);
         const real = new URL((await generatePairingLink(pageA, { label: 'B device', categories: ['worlds'] })).replace('luker-sync://', 'http://'));
         real.searchParams.set('base', `http://127.0.0.1:${stub.address().port}`);
+        real.searchParams.delete('alt');
         await openLanSyncPanel(pageB);
         expect(await acceptPairingLink(pageB, `luker-sync://pair/v1?${real.searchParams.toString()}`, { categories: ['worlds'], localLabel: 'Old device' })).toBe('error');
         await expect(formError(pageB)).toContainText('The peer\'s Luker version is too old. Upgrade it and sync again.');

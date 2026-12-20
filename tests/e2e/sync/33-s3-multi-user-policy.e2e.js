@@ -127,6 +127,7 @@ test('default-off DOM policy rejects private S3 and LAN then revokes existing ow
         // at the accepting owner's connection policy, not a handle mismatch.
         const link = new URL(await generatePairingLink(remote.page, { label: 'Alice owner', categories: ['worlds'] }));
         link.searchParams.set('base', lanProxy.url);
+        link.searchParams.delete('alt');
         const beforeS3 = proxy.requests.length, beforeLan = lanProxy.hits.length;
         await openAddBackend(alice.page, 's3'); await fillS3Form(alice.page, { ...options, endpoint: proxy.endpoint, prefix: 'alice/', label: 'Private cloud' });
         const denied = alice.page.waitForResponse(response => new URL(response.url()).pathname === '/api/sync/v1/backends/s3' && response.request().method() === 'POST');

@@ -1,6 +1,7 @@
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { getLanAddressCandidates } from '../../../src/util.js';
+import http from 'node:http';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,12 +23,35 @@ test('a failed LAN reverse callback keeps the pairing code usable after an IP wh
     const topLan = getLanAddressCandidates(interfaces).find(c => c.tier === 'lan' || c.tier === 'private');
     const address = topLan?.address ?? Object.values(interfaces).flat().find(x => x.family === 'IPv4' && !x.internal)?.address;
     expect(address, JSON.stringify(interfaces)).toBeTruthy();
-    let A, B;
+    let A, B, reverseProxy;
     const contextA = await browser.newContext();
     const contextB = await browser.newContext();
     try {
         A = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'callback-A', extraConfig: { listen: true, securityOverride: true, whitelistMode: false } });
-        B = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'callback-B', extraConfig: { listen: true, securityOverride: true, whitelistMode: true } });
+        // Bind B on IPv6 only so an IPv4 reverse proxy can sit on address:B.port
+        // and inject X-Forwarded-For, exercising the non-bypassed proxy 403 path.
+        B = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'callback-B', extraConfig: { listen: true, securityOverride: true, protocol: { ipv4: false, ipv6: true }, listenAddress: { ipv6: '[::]' }, whitelistMode: true, whitelist: ['127.0.0.1', '::1'], enableForwardedWhitelist: true } });
+        reverseProxy = http.createServer((req, res) => {
+            const upstream = http.request({
+                hostname: '::1',
+                port: B.port,
+                path: req.url,
+                method: req.method,
+                headers: { ...req.headers, 'x-forwarded-for': '203.0.113.10' },
+            }, (upstreamRes) => {
+                res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
+                upstreamRes.pipe(res);
+            });
+            upstream.on('error', (err) => {
+                if (!res.headersSent) res.writeHead(502);
+                res.end(err.message);
+            });
+            req.pipe(upstream);
+        });
+        await new Promise((resolve, reject) => {
+            reverseProxy.once('error', reject);
+            reverseProxy.listen(B.port, address, resolve);
+        });
         const pageA = await contextA.newPage();
         const pageB = await contextB.newPage();
         await awaitMainUI(pageA, A.baseURL);
@@ -54,6 +78,7 @@ test('a failed LAN reverse callback keeps the pairing code usable after an IP wh
         expect(await acceptPairingLink(pageB, link, { categories: ['worlds'], localLabel: 'A callback' })).toBe('success');
         expect(await listPeers(pageB)).toEqual([{ label: 'A callback' }]);
     } finally {
+        if (reverseProxy) await new Promise(resolve => reverseProxy.close(resolve));
         await contextA.close();
         await contextB.close();
     }
@@ -158,7 +183,7 @@ test('paired maintenance rejects symmetric offers with 409 and a later DOM Sync 
         await waitForBackgroundSync(a, { since }); await waitForBackgroundSync(b, { since });
         // Paste an existing paired identity with B's address. Authentication uses the
         // stored sync secret; no pairing code or registry edit is needed.
-        const reverseLink = new URL(link); reverseLink.searchParams.set('base', servers[1].baseURL); reverseLink.searchParams.delete('code');
+        const reverseLink = new URL(link); reverseLink.searchParams.set('base', servers[1].baseURL); reverseLink.searchParams.delete('alt'); reverseLink.searchParams.delete('code');
         expect(await acceptPairingLink(a, reverseLink.toString(), { categories: ['worlds'], localLabel: 'B maintenance', peerAuth: { username: 'fixture-user', password: 'fixture-password' } })).toBe('success');
         for (const page of pages) await setSyncSchedule(page, { idleSeconds: 3600, pollSeconds: 3600 });
         for (const page of pages) await closeAllPopups(page);

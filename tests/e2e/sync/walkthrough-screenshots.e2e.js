@@ -311,7 +311,7 @@ test('LAN pairing, pending lore and resolution images', async ({ browser, resour
         const parsed = new URL(link);
         await scope.capture('03-pair-link-generated', a.page, panel(a.page), async () => {
             await expect(pairingLinkField(a.page)).toHaveValue(link);
-            await expect(panel(a.page).locator('.dw-step').first()).toHaveText('Link generated. "Tablet" was added to the sync list and is waiting for the other device to connect');
+            await expect(panel(a.page).locator('.dw-step').first()).toHaveText('Scan the QR code or enter the pairing words on "Tablet"');
             const select = panel(a.page).locator('select[data-act-change="pair-addr"]');
             await expect(select).toBeVisible();
             const bases = await select.locator('option').evaluateAll(options => options.map(option => option.value));
@@ -323,7 +323,7 @@ test('LAN pairing, pending lore and resolution images', async ({ browser, resour
         await openLanSyncPanel(b.page);
         await fillPairingForm(b.page, link, { categories: CATEGORIES, localLabel: 'Desk' });
         await scope.capture('04-pair-existing-pasted', b.page, panel(b.page), async () => {
-            await expect(panel(b.page).locator('summary.dw-more')).toHaveText('Enter manually / the other device has a login password');
+            await expect(panel(b.page).locator('summary.dw-more')).toHaveText('Advanced: optional name, manual entry, or login password');
             for (const [model, value] of [['top.form.url', parsed.searchParams.get('base')], ['top.form.peerId', parsed.searchParams.get('peer')]]) {
                 await expect(panel(b.page).locator(`[data-model="${model}"]`)).toBeVisible();
                 await expect(panel(b.page).locator(`[data-model="${model}"]`)).toHaveValue(value);

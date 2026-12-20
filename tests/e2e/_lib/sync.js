@@ -36,6 +36,32 @@ export { accountWindow, pageHead } from './account-window.js';
  * personas suite and the sync suite drive the same path. Keep this in
  * sync with that copy if either diverges.
  */
+async function dismissFollowUpOnboarding(page) {
+    const followUpModal = page.locator('.lw-dialog.so-dialog, .lw-dialog.lw-onb-dialog').first();
+    const shown = await followUpModal.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false);
+    if (!shown) return;
+    for (let i = 0; i < 4; i += 1) {
+        const coreDialog = page.locator('.lw-dialog.so-dialog').first();
+        if (!(await coreDialog.isVisible().catch(() => false))) break;
+        await coreDialog.locator('button.lw-btn.is-ghost').first().click();
+        await coreDialog.waitFor({ state: 'detached', timeout: 10_000 });
+    }
+    const quickSetup = page.locator('.lw-dialog.lw-onb-dialog').first();
+    if (await quickSetup.isVisible().catch(() => false)) {
+        const onbSaved = page.waitForResponse(
+            response => {
+                const p = new URL(response.url()).pathname;
+                return (p === '/api/settings/patch' || p === '/api/settings/save')
+                    && response.request().method() === 'POST';
+            },
+            { timeout: 10_000 },
+        );
+        await quickSetup.locator('.lw-onb-foot button.lw-btn.is-ghost').click();
+        await expect(page.locator('.lw-onb-backdrop')).toHaveCount(0, { timeout: 10_000 });
+        expect((await onbSaved).ok()).toBe(true);
+    }
+}
+
 export async function loginAs(page, baseURL, { handle, password }) {
     await page.goto(`${baseURL}/login`);
     // Settle on the login form OR auto-redirect to /.
@@ -75,6 +101,7 @@ export async function loginAs(page, baseURL, { handle, password }) {
     await page.waitForFunction(() => document.getElementById('preloader') === null && !!window.Luker?.getContext
         && performance.getEntriesByName('[init] complete').length > 0, null, { timeout: 60_000 });
     await completeOnboarding(page);
+    await dismissFollowUpOnboarding(page);
 }
 
 /**
@@ -181,11 +208,20 @@ export const pairingLinkField = page => accountWindow(page).locator('.dw-linkbox
  */
 export async function generatePairingLink(page, { label, categories }) {
     await openAddBackend(page, 'pairNew');
-    await accountWindow(page).locator('[data-model="top.label"]').fill(label);
-    await selectCategories(accountWindow(page), categories, 'pairNew');
-    await accountWindow(page).locator('[data-act="pair-gen"]').click();
-    await pairingLinkField(page).waitFor({ state: 'visible', timeout: 10_000 });
-    const link = await pairingLinkField(page).inputValue();
+    const win = accountWindow(page);
+    if (label) await win.locator('[data-model="top.label"]').fill(label);
+    await selectCategories(win, categories, 'pairNew');
+    await win.locator('[data-act="pair-gen"]').click();
+    await win.locator('[data-pair-status]').waitFor({ state: 'visible', timeout: 10_000 });
+    const linkField = pairingLinkField(page);
+    if (!(await linkField.isVisible())) {
+        const more = win.locator('details:has(summary.dw-more)').first();
+        if (await more.count() > 0 && !(await more.evaluate(el => el.open))) {
+            await more.locator('summary.dw-more').click();
+        }
+    }
+    await linkField.waitFor({ state: 'visible', timeout: 10_000 });
+    const link = await linkField.inputValue();
     expect(link).toMatch(/^luker-sync:/);
     return link;
 }
@@ -200,14 +236,14 @@ export async function fillPairingForm(page, link, { categories, localLabel, peer
     await openAddBackend(page, 'pairExist');
     const win = accountWindow(page);
     await win.locator('[data-model="top.form.link"]').fill(link);
-    if (categories) await selectCategories(win, categories, 'pairExist');
-    if (localLabel || peerAuth?.username || peerAuth?.password) {
+    if (categories || localLabel || peerAuth?.username || peerAuth?.password) {
         const more = win.locator('details:has(summary.dw-more)');
         if (!await more.evaluate(el => el.open)) await more.locator('summary.dw-more').click();
-        if (localLabel) await win.locator('[data-model="top.form.label"]').fill(localLabel);
-        if (peerAuth?.username) await win.locator('[data-model="top.form.user"]').fill(peerAuth.username);
-        if (peerAuth?.password) await win.locator('[data-model="top.form.pass"]').fill(peerAuth.password);
     }
+    if (categories) await selectCategories(win, categories, 'pairExist');
+    if (localLabel) await win.locator('[data-model="top.form.label"]').fill(localLabel);
+    if (peerAuth?.username) await win.locator('[data-model="top.form.user"]').fill(peerAuth.username);
+    if (peerAuth?.password) await win.locator('[data-model="top.form.pass"]').fill(peerAuth.password);
 }
 
 /**

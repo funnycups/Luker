@@ -71,6 +71,7 @@ export async function inheritedEpoch(fixture, browser, testInfo, kind) {
         await closeAllPopups(a.page); await openLanSyncPanel(a.page);
         const since = Date.now(), link = new URL(await generatePairingLink(a.page, { label: 'LAN inheritor', categories: options.categories }));
         link.searchParams.set('base', lanProxy.url);
+        link.searchParams.delete('alt');
         expect(await acceptPairingLink(c.page, link.toString(), { localLabel: 'LAN origin', categories: options.categories })).toBe('success');
         await waitForBackgroundSync(a.page, { since }); await waitForBackgroundSync(c.page, { since });
         for (const [d, letter] of [[a, 'X'], [b, 'Y']]) {

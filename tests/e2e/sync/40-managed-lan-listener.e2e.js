@@ -60,6 +60,7 @@ async function getUnusedPort(host) {
 function withReplacedPairBase(link, baseUrl) {
     const parsed = new URL(link.replace(/^luker-sync:\/\//i, 'http://'));
     parsed.searchParams.set('base', baseUrl);
+    parsed.searchParams.delete('alt');
     return `luker-sync://pair/v1?${parsed.searchParams.toString()}`;
 }
 
