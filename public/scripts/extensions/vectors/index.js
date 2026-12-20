@@ -713,10 +713,15 @@ async function createKoboldCppEmbeddings(items, profile) {
     if (!server) {
         throw new Error('KoboldCpp URL missing', { cause: 'api_url_missing' });
     }
+    const secretId = String(profile?.['secret-id'] || '').trim();
     const response = await fetch('/api/backends/kobold/embed', {
         method: 'POST',
         headers: getRequestHeaders(),
-        body: JSON.stringify({ items: items, server }),
+        body: JSON.stringify({
+            items: items,
+            server,
+            ...(secretId ? { secret_id: secretId } : {}),
+        }),
     });
 
     if (response.status === 499) {

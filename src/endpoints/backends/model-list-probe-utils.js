@@ -5,7 +5,8 @@ import { ProxyAgent, proxies } from 'proxy-agent';
 import { getConfigValue } from '../../util.js';
 import { redactError, redactText } from '../../util/redact.js';
 
-export const MAX_MODEL_LIST_BYTES = 10 * 1024 * 1024; // protects Node.js V8 heap from OOM when reading untrusted or misconfigured model catalog responses
+// downstream-limit(transport): cap buffered model catalog response at 10 MiB to prevent Node.js V8 heap OOM on misconfigured or untrusted streams
+export const MAX_MODEL_LIST_BYTES = 10 * 1024 * 1024;
 
 const ENDPOINT_SUFFIXES = [
     '/chat/completions',
@@ -30,6 +31,8 @@ const PROFILE_URL_FIELDS = [
     'custom-url',
     'responses-url',
     'azure-base-url',
+    'server-url',
+    'api-server',
     'apiUrl',
     'baseUrl',
     'proxyUrl',
@@ -37,6 +40,8 @@ const PROFILE_URL_FIELDS = [
     'customUrl',
     'responsesUrl',
     'azureBaseUrl',
+    'serverUrl',
+    'apiServer',
     'api_url',
     'base_url',
     'proxy_url',
@@ -44,6 +49,8 @@ const PROFILE_URL_FIELDS = [
     'custom_url',
     'responses_url',
     'azure_base_url',
+    'server_url',
+    'api_server',
 ];
 
 export class ProbeError extends Error {
@@ -96,6 +103,31 @@ export function isAbortError(error) {
         cursor = cursor.cause;
     }
     return false;
+}
+
+/**
+ * Sleeps for `ms` milliseconds, rejecting immediately with an `AbortError` if
+ * `signal` is already aborted or aborts during the wait.
+ *
+ * @param {number} ms
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
+ */
+export function abortableDelay(ms, signal) {
+    if (signal?.aborted) {
+        return Promise.reject(createAbortError(signal.reason));
+    }
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(createAbortError(signal.reason));
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener?.('abort', onAbort);
+            resolve();
+        }, ms);
+        signal?.addEventListener?.('abort', onAbort, { once: true });
+    });
 }
 
 /**
@@ -550,6 +582,13 @@ function isNormalizedUrlMatch(target, candidate) {
 
 function collectSavedProfileUrls(settings) {
     const urls = [];
+    const pushUrl = (raw) => {
+        const normalized = normalizeUrlParts(raw);
+        if (normalized) {
+            urls.push(normalized);
+        }
+    };
+
     const containers = [
         settings?.extension_settings?.connectionManager?.profiles,
         settings?.extension_settings?.embeddingProfiles,
@@ -563,10 +602,7 @@ function collectSavedProfileUrls(settings) {
         for (const profile of list) {
             if (!profile || typeof profile !== 'object') continue;
             for (const field of PROFILE_URL_FIELDS) {
-                const normalized = normalizeUrlParts(profile[field]);
-                if (normalized) {
-                    urls.push(normalized);
-                }
+                pushUrl(profile[field]);
             }
         }
     }
@@ -579,12 +615,77 @@ function collectSavedProfileUrls(settings) {
         if (!Array.isArray(list)) continue;
         for (const entry of list) {
             if (!entry || typeof entry !== 'object') continue;
-            const normalized = normalizeUrlParts(entry.url);
-            if (normalized) {
-                urls.push(normalized);
+            pushUrl(entry.url);
+        }
+    }
+
+    const oaiSettings = settings?.oai_settings;
+    if (oaiSettings && typeof oaiSettings === 'object') {
+        for (const field of PROFILE_URL_FIELDS) {
+            pushUrl(oaiSettings[field]);
+        }
+        const baseUrlsBySource = oaiSettings.base_urls_by_source;
+        if (baseUrlsBySource && typeof baseUrlsBySource === 'object' && !Array.isArray(baseUrlsBySource)) {
+            for (const rawUrl of Object.values(baseUrlsBySource)) {
+                pushUrl(rawUrl);
             }
         }
     }
+
+    const vectorSettings = settings?.extension_settings?.vectors;
+    if (vectorSettings && typeof vectorSettings === 'object' && !Array.isArray(vectorSettings)) {
+        for (const value of Object.values(vectorSettings)) {
+            if (typeof value === 'string') {
+                pushUrl(value);
+            } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+                for (const nested of Object.values(value)) {
+                    pushUrl(nested);
+                }
+            }
+        }
+    }
+
+    const sdSettings = settings?.extension_settings?.sd;
+    if (sdSettings && typeof sdSettings === 'object' && !Array.isArray(sdSettings)) {
+        for (const [key, value] of Object.entries(sdSettings)) {
+            if (/^horde/i.test(key)) continue;
+            pushUrl(value);
+        }
+    }
+
+    const captionSettings = settings?.extension_settings?.caption;
+    if (captionSettings && typeof captionSettings === 'object') {
+        pushUrl(captionSettings.alt_endpoint_url);
+    }
+
+    const ttsSettings = settings?.extension_settings?.tts;
+    if (ttsSettings && typeof ttsSettings === 'object') {
+        for (const providerSettings of Object.values(ttsSettings)) {
+            if (!providerSettings || typeof providerSettings !== 'object') continue;
+            pushUrl(providerSettings.provider_endpoint);
+            pushUrl(providerSettings.apiHost);
+            pushUrl(providerSettings.endpoint);
+            pushUrl(providerSettings.apiUrl);
+        }
+    }
+
+    const textgenSettings = settings?.textgenerationwebui_settings;
+    if (textgenSettings && typeof textgenSettings === 'object') {
+        pushUrl(textgenSettings.server_url);
+        const serverUrls = textgenSettings.server_urls;
+        if (serverUrls && typeof serverUrls === 'object') {
+            for (const rawUrl of Object.values(serverUrls)) {
+                pushUrl(rawUrl);
+            }
+        }
+    }
+    pushUrl(settings?.api_server_textgenerationwebui);
+
+    const kaiSettings = settings?.kai_settings;
+    if (kaiSettings && typeof kaiSettings === 'object') {
+        pushUrl(kaiSettings.api_server);
+    }
+    pushUrl(settings?.api_server);
 
     return urls;
 }
@@ -598,7 +699,7 @@ function collectSavedProfileUrls(settings) {
  * @param {string} options.targetUrl Effective target URL receiving credentials
  * @param {string} [options.alternateTargetUrl] Optional normalized target URL (only checked when adding a provider base path)
  * @param {string | string[]} [options.officialOrigin] Official provider origin(s)
- * @param {'cc'|'embed'|'rerank'} [options.mode='cc'] Probe mode
+ * @param {'cc'|'embed'|'rerank'|'tts'|'media'} [options.mode='cc'] Probe mode
  * @returns {Promise<void>}
  */
 export async function assertSavedSecretAllowedForUrl(request, { targetUrl, alternateTargetUrl, officialOrigin, mode = 'cc' } = {}) {

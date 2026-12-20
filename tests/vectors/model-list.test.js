@@ -9,6 +9,7 @@
 import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
 
 globalThis.__testSecrets = new Map();
+globalThis.__testSettings = {};
 
 class MockSecretResolutionError extends Error {
     constructor(status = 400, code = 'invalid_secret_id', message = 'Failed to resolve secret.') {
@@ -103,6 +104,12 @@ jest.unstable_mockModule('../../src/endpoints/google.js', () => ({
     },
 }));
 
+jest.unstable_mockModule('../../src/storage/index.js', () => ({
+    getSettingsRepo: () => ({
+        get: async () => globalThis.__testSettings,
+    }),
+}));
+
 jest.unstable_mockModule('../../src/util.js', () => ({
     getConfigValue: (_key, defaultValue) => defaultValue,
     trimTrailingSlash: (value) => String(value ?? '').replace(/\/$/, ''),
@@ -118,6 +125,18 @@ beforeAll(async () => {
 
 beforeEach(() => {
     globalThis.__testSecrets.clear();
+    globalThis.__testSettings = {
+        extension_settings: {
+            connectionManager: {
+                profiles: [
+                    { id: 'oai', 'base-url': 'https://oai-gw.example/v1' },
+                    { id: 'cohere', 'base-url': 'https://cohere-gw.example/v1' },
+                    { id: 'jina', 'base-url': 'https://jina-gw.example/v1' },
+                    { id: 'gw', 'base-url': 'https://gw.local' },
+                ],
+            },
+        },
+    };
 });
 
 function jsonResponse(body, { ok = true, status = 200, statusText = 'OK' } = {}) {
@@ -140,7 +159,7 @@ function makeFetch(handler) {
 }
 
 function makeRequest(body) {
-    return { body, user: { directories: {} } };
+    return { body, user: { profile: { handle: 'test-user' }, directories: {} } };
 }
 
 describe('listModels — OpenAI', () => {
@@ -190,6 +209,110 @@ describe('listModels — OpenAI', () => {
         });
 
         expect(models.map(model => model.id)).toEqual(['BAAI/bge-m3', 'some-chat-model']);
+    });
+
+    test('base_url + secret_id resolves saved secret and disables official name filtering across cloud vector sources', async () => {
+        globalThis.__testSecrets.set('sec-oai-gw', 'sk-oai-gw');
+        globalThis.__testSecrets.set('sec-cohere-gw', 'sk-cohere-gw');
+        globalThis.__testSecrets.set('sec-jina-gw', 'sk-jina-gw');
+
+        const oai = makeFetch(() => jsonResponse({ data: [{ id: 'bge-large-en' }] }));
+        const oaiModels = await mod.listModels({
+            source: 'openai',
+            request: makeRequest({ base_url: 'https://oai-gw.example/v1', secret_id: 'sec-oai-gw' }),
+            fetchImpl: oai.fetchImpl,
+        });
+        expect(oai.calls[0].url).toBe('https://oai-gw.example/v1/models');
+        expect(oai.calls[0].options.headers.Authorization).toBe('Bearer sk-oai-gw');
+        expect(oaiModels).toEqual([{ id: 'bge-large-en' }]);
+
+        const cohere = makeFetch(() => jsonResponse({ models: [{ name: 'embed-v4.0' }] }));
+        const cohereModels = await mod.listModels({
+            source: 'cohere',
+            mode: 'embed',
+            request: makeRequest({ base_url: 'https://cohere-gw.example/v1', secret_id: 'sec-cohere-gw' }),
+            fetchImpl: cohere.fetchImpl,
+        });
+        expect(cohere.calls[0].url).toBe('https://cohere-gw.example/v1/models?endpoint=embed');
+        expect(cohere.calls[0].options.headers.Authorization).toBe('Bearer sk-cohere-gw');
+        expect(cohereModels).toEqual([{ id: 'embed-v4.0', name: 'embed-v4.0' }]);
+
+        const jina = makeFetch(() => jsonResponse({
+            data: [{ id: 'jina-embeddings-v3', name: 'Jina v3', output_modalities: ['embeddings'] }],
+        }));
+        const jinaModels = await mod.listModels({
+            source: 'jina',
+            mode: 'embed',
+            request: makeRequest({ base_url: 'https://jina-gw.example/v1', secret_id: 'sec-jina-gw' }),
+            fetchImpl: jina.fetchImpl,
+        });
+        expect(jina.calls[0].url).toBe('https://jina-gw.example/v1/models');
+        expect(jina.calls[0].options.headers.Authorization).toBe('Bearer sk-jina-gw');
+        expect(jinaModels).toEqual([{ id: 'jina-embeddings-v3', name: 'Jina v3' }]);
+    });
+
+    test('blocks saved secret exfiltration to unsaved base_url on non-draft requests', async () => {
+        globalThis.__testSecrets.set('api_key_openai', 'sk-saved-secret');
+        globalThis.__testSettings = {};
+        const { fetchImpl, calls } = makeFetch(() => jsonResponse({ data: [] }));
+
+        await expect(mod.listModels({
+            source: 'openai',
+            request: makeRequest({ base_url: 'https://attacker.example/v1' }),
+            fetchImpl,
+        })).rejects.toMatchObject({ status: 403, code: 'secret_url_mismatch' });
+        expect(calls).toHaveLength(0);
+    });
+
+    test('supports keyless custom base_url for cohere (/v1/models), chutes, nanogpt, and preserves ollama proxy subpath', async () => {
+        const cohere = makeFetch(() => jsonResponse({ models: [{ name: 'embed-v4.0' }] }));
+        const cohereModels = await mod.listModels({
+            source: 'cohere',
+            mode: 'embed',
+            request: makeRequest({ base_url: 'https://cohere-gw.example' }),
+            fetchImpl: cohere.fetchImpl,
+        });
+        expect(cohere.calls[0].url).toBe('https://cohere-gw.example/v1/models?endpoint=embed');
+        expect(cohere.calls[0].options.headers.Authorization).toBeUndefined();
+        expect(cohereModels).toEqual([{ id: 'embed-v4.0', name: 'embed-v4.0' }]);
+
+        const cohereProxy = makeFetch(() => jsonResponse({ models: [{ name: 'embed-v4.0' }] }));
+        await mod.listModels({
+            source: 'cohere',
+            mode: 'embed',
+            request: makeRequest({ reverse_proxy: 'https://proxy.local/custom/cohere', proxy_password: '' }),
+            fetchImpl: cohereProxy.fetchImpl,
+        });
+        expect(cohereProxy.calls[0].url).toBe('https://proxy.local/custom/cohere/models?endpoint=embed');
+
+        const chutes = makeFetch(() => jsonResponse({ data: [{ id: 'chutes-embed' }] }));
+        const chutesModels = await mod.listModels({
+            source: 'chutes',
+            request: makeRequest({ base_url: 'https://chutes-gw.example/v1' }),
+            fetchImpl: chutes.fetchImpl,
+        });
+        expect(chutes.calls[0].url).toBe('https://chutes-gw.example/v1/models');
+        expect(chutes.calls[0].options.headers.Authorization).toBeUndefined();
+        expect(chutesModels).toEqual([{ id: 'chutes-embed', name: 'chutes-embed' }]);
+
+        const nanogpt = makeFetch(() => jsonResponse({ data: [{ id: 'nano-embed' }] }));
+        const nanoModels = await mod.listModels({
+            source: 'nanogpt',
+            request: makeRequest({ base_url: 'https://nano-gw.example/api' }),
+            fetchImpl: nanogpt.fetchImpl,
+        });
+        expect(nanogpt.calls[0].url).toBe('https://nano-gw.example/api/v1/embedding-models');
+        expect(nanogpt.calls[0].options.headers.Authorization).toBeUndefined();
+        expect(nanoModels).toEqual([{ id: 'nano-embed', name: 'nano-embed' }]);
+
+        const ollama = makeFetch(() => jsonResponse({ models: [{ name: 'nomic-embed-text' }] }));
+        const ollamaModels = await mod.listModels({
+            source: 'ollama',
+            request: makeRequest({ reverse_proxy: 'http://proxy.local/sub/ollama' }),
+            fetchImpl: ollama.fetchImpl,
+        });
+        expect(ollama.calls[0].url).toBe('http://proxy.local/sub/ollama/api/tags');
+        expect(ollamaModels).toEqual([{ id: 'nomic-embed-text' }]);
     });
 });
 

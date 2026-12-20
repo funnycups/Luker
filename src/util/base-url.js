@@ -164,3 +164,65 @@ function stripEndpointSuffix(path) {
     }
     return path;
 }
+
+const SINGLE_DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const MULTI_DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
+/**
+ * Builds an HTTPS URL by interpolating a validated DNS label (or dot-separated
+ * labels) before a fixed trusted domain suffix, then re-validates the parsed
+ * URL to prevent authority/userinfo/host hijacking.
+ *
+ * @param {object} options
+ * @param {unknown} options.subdomain Untrusted subdomain label(s)
+ * @param {string} options.suffix Trusted domain suffix starting with `.` (e.g. `.chutes.ai`)
+ * @param {string} [options.path=''] URL path beginning with `/`
+ * @param {boolean} [options.allowMultipleLabels=false] Allow dot-separated DNS labels
+ * @param {string} [options.fieldName='subdomain'] Field name for 400 error reporting
+ * @returns {string}
+ */
+export function buildValidatedSubdomainUrl({
+    subdomain,
+    suffix,
+    path = '',
+    allowMultipleLabels = false,
+    fieldName = 'subdomain',
+}) {
+    const raw = typeof subdomain === 'string' ? subdomain.trim() : '';
+    const pattern = allowMultipleLabels ? MULTI_DNS_LABEL_RE : SINGLE_DNS_LABEL_RE;
+    if (!raw || !pattern.test(raw)) {
+        throw Object.assign(new Error(`Invalid ${fieldName}.`), {
+            status: 400,
+            code: 'invalid_url',
+        });
+    }
+
+    const candidateUrl = `https://${raw}${suffix}${path}`;
+    let parsed;
+    try {
+        parsed = new URL(candidateUrl);
+    } catch {
+        throw Object.assign(new Error(`Invalid ${fieldName}.`), {
+            status: 400,
+            code: 'invalid_url',
+        });
+    }
+
+    // RFC 1035 limits DNS hostnames to 253 ASCII characters.
+    const expectedSuffix = suffix.toLowerCase();
+    if (
+        parsed.protocol !== 'https:'
+        || !parsed.hostname.toLowerCase().endsWith(expectedSuffix)
+        || parsed.hostname.length > 253
+        || parsed.username !== ''
+        || parsed.password !== ''
+        || parsed.port !== ''
+    ) {
+        throw Object.assign(new Error(`Invalid ${fieldName}.`), {
+            status: 400,
+            code: 'invalid_url',
+        });
+    }
+
+    return parsed.toString().replace(/\/$/, '');
+}

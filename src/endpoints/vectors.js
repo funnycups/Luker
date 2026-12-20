@@ -24,6 +24,7 @@ import { getOllamaVector, getOllamaBatchVector } from '../vectors/ollama-vectors
 import { rerank } from '../vectors/rerank.js';
 import { listModels } from '../vectors/model-list.js';
 import { getCommonCredentials, getSourceSettings } from '../vectors/source-settings.js';
+import { UpstreamVectorError, resolveVectorFetch } from '../vectors/errors.js';
 import {
     startEmbeddingInspection,
     completeEmbeddingInspection,
@@ -32,13 +33,20 @@ import {
     getInspectionAbortSignal,
 } from '../request-inspector.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
+import { assertWritable } from '../storage/read-only-mode.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { redactError } from '../util/redact.js';
-import { parseRequestedSecretId, SecretResolutionError } from './secrets.js';
+import { parseRequestedSecretId, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
 import {
     ProbeError,
+    assertSavedSecretAllowedForUrl,
     createTransientProbeProxyFetch,
     isAbortError,
+    resolveAlternateTargetUrl,
 } from './backends/model-list-probe-utils.js';
+import { normalizeProviderBaseUrl } from '../util/base-url.js';
+import { resolveEndpointMode } from '../util/upstream-endpoint.js';
+import { getVertexModelsHost } from './backends/vertex-models.js';
 
 // Vector sources that never hit an upstream HTTP endpoint from the server:
 //   - transformers  → local xenova/transformers pipeline (in-process inference)
@@ -309,18 +317,21 @@ async function getSavedHashes(directories, collectionId, source, sourceSettings)
  * @param {string} source - The source of the vector
  * @param {Object} sourceSettings - Settings for the source, if it needs any
  * @param {number[]} hashes - The hashes of the items to delete
+ * @param {string | null} [handle] - User handle for sync gate tracking
  */
-async function deleteVectorItems(directories, collectionId, source, sourceSettings, hashes) {
-    const store = await getIndex(directories, collectionId, source, sourceSettings);
-    const items = await store.listItemsByMetadata({ hash: { '$in': hashes } });
+async function deleteVectorItems(directories, collectionId, source, sourceSettings, hashes, handle = null) {
+    await runGatedWrite({ userRoot: directories.root, handle }, async () => {
+        const store = await getIndex(directories, collectionId, source, sourceSettings);
+        const items = await store.listItemsByMetadata({ hash: { '$in': hashes } });
 
-    await store.beginUpdate();
+        await store.beginUpdate();
 
-    for (const item of items) {
-        await store.deleteItem(item.id);
-    }
+        for (const item of items) {
+            await store.deleteItem(item.id);
+        }
 
-    await store.endUpdate();
+        await store.endUpdate();
+    });
 }
 
 /**
@@ -404,32 +415,41 @@ async function multiQueryCollection(directories, collectionIds, source, sourceSe
 }
 
 /**
- * Performs a request to regenerate the index if it is corrupted.
+ * Handles errors thrown by vector index and embedding routes without mutating
+ * or deleting local indexes.
  * @param {import('express').Request} req Express request object
  * @param {import('express').Response} res Express response object
- * @param {Error} error Error object
- * @returns {Promise<any>} Promise
+ * @param {import('express').NextFunction} next Express next callback
+ * @param {any} error Error object
+ * @returns {any}
  */
-async function regenerateCorruptedIndexErrorHandler(req, res, error) {
+function handleVectorEndpointError(req, res, next, error) {
+    if (isForwardedStorageError(error)) {
+        return next(error);
+    }
+    if (error instanceof ProbeError) {
+        return res.status(error.status).json({ error: error.message, code: error.code });
+    }
     if (error instanceof SecretResolutionError) {
         return res.status(error.status).json({ error: error.message });
     }
-    if (error instanceof SyntaxError && !req.query.regenerated) {
-        const collectionId = String(req.body.collectionId);
-        const source = String(req.body.source) || 'transformers';
-        const sourceSettings = getSourceSettings(source, req);
-
-        if (collectionId && source) {
-            const index = await getIndex(req.user.directories, collectionId, source, sourceSettings);
-            const exists = await index.isIndexCreated();
-
-            if (exists) {
-                const path = index.folderPath;
-                console.warn(`Corrupted index detected at ${path}, regenerating...`);
-                await index.deleteIndex();
-                return res.redirect(307, req.originalUrl + '?regenerated=true');
-            }
-        }
+    if (error instanceof UpstreamVectorError) {
+        console.error(redactError(error));
+        return res.status(error.status || 502).json({
+            error: error.message,
+            code: error.code,
+            source: error.source,
+            ...(error.upstreamStatus !== undefined ? { upstreamStatus: error.upstreamStatus } : {}),
+        });
+    }
+    if (error?.status === 400) {
+        return res.status(400).json({ error: error.message || 'Bad request' });
+    }
+    if (error instanceof SyntaxError) {
+        const collectionId = String(req.body?.collectionId || (Array.isArray(req.body?.collectionIds) ? req.body.collectionIds.join(',') : '') || 'unknown');
+        const message = `Vector index corrupted at ${collectionId}: ${error.message}`;
+        console.error(message);
+        return res.status(500).json({ error: message });
     }
 
     console.error(redactError(error));
@@ -452,6 +472,26 @@ function sendInspectionAbortIfNeeded(req, res) {
     return true;
 }
 
+const VECTOR_CLOUD_GUARD_CONFIG = Object.freeze({
+    openai: { secretKey: SECRET_KEYS.OPENAI, officialOrigin: 'https://api.openai.com' },
+    togetherai: { secretKey: SECRET_KEYS.TOGETHERAI, officialOrigin: 'https://api.together.xyz' },
+    mistral: { secretKey: SECRET_KEYS.MISTRALAI, officialOrigin: 'https://api.mistral.ai' },
+    electronhub: { secretKey: SECRET_KEYS.ELECTRONHUB, officialOrigin: 'https://api.electronhub.ai' },
+    openrouter: { secretKey: SECRET_KEYS.OPENROUTER, officialOrigin: 'https://openrouter.ai' },
+    cohere: { secretKey: SECRET_KEYS.COHERE, officialOrigin: ['https://api.cohere.ai', 'https://api.cohere.com'] },
+    jina: { secretKey: SECRET_KEYS.JINA, officialOrigin: 'https://api.jina.ai' },
+    chutes: { secretKey: SECRET_KEYS.CHUTES, officialOrigin: 'https://api.chutes.ai' },
+    nanogpt: { secretKey: SECRET_KEYS.NANOGPT, officialOrigin: 'https://nano-gpt.com' },
+    siliconflow: { secretKey: SECRET_KEYS.SILICONFLOW, officialOrigin: ['https://api.siliconflow.com', 'https://api.siliconflow.cn'] },
+    workers_ai: { secretKey: SECRET_KEYS.WORKERS_AI, officialOrigin: 'https://api.cloudflare.com' },
+    nomicai: { secretKey: SECRET_KEYS.NOMICAI, officialOrigin: 'https://api-atlas.nomic.ai' },
+});
+
+const VECTOR_LOCAL_SECRET_KEYS = Object.freeze({
+    vllm: SECRET_KEYS.VLLM,
+    llamacpp: SECRET_KEYS.LLAMACPP,
+});
+
 function resolveVectorSourceSettings(source, req) {
     const sourceSettings = getSourceSettings(source, req);
     if (!LOCAL_ONLY_SOURCES.has(source) && source !== 'extras' && !sourceSettings.reverseProxy) {
@@ -460,9 +500,102 @@ function resolveVectorSourceSettings(source, req) {
     return sourceSettings;
 }
 
+async function guardVectorSavedSecretUrl(req, source, sourceSettings, mode = 'embed') {
+    if (LOCAL_ONLY_SOURCES.has(source) || source === 'extras' || (mode === 'rerank' && source === 'custom')) {
+        return;
+    }
+
+    if (source === 'palm' || source === 'vertexai') {
+        const ep = resolveEndpointMode(req.body || {});
+        if (ep.mode !== 'base_url') {
+            return;
+        }
+        if (source === 'palm') {
+            const secret = resolveRequestSecret(req, SECRET_KEYS.MAKERSUITE);
+            if (!secret) return;
+            await assertSavedSecretAllowedForUrl(req, {
+                targetUrl: ep.rawUrl,
+                officialOrigin: 'https://generativelanguage.googleapis.com',
+                mode,
+            });
+            return;
+        }
+        const authMode = req.body?.vertexai_auth_mode || 'express';
+        const secretKey = authMode === 'full' ? SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT : SECRET_KEYS.VERTEXAI;
+        const secret = resolveRequestSecret(req, secretKey);
+        if (!secret) return;
+        await assertSavedSecretAllowedForUrl(req, {
+            targetUrl: ep.rawUrl,
+            officialOrigin: getVertexModelsHost(String(req.body?.vertexai_region || 'us-central1')),
+            mode,
+        });
+        return;
+    }
+
+    if (sourceSettings?.reverseProxy) {
+        return;
+    }
+
+    if (Object.hasOwn(VECTOR_LOCAL_SECRET_KEYS, source)) {
+        const rawApiUrl = String(sourceSettings?.apiUrl || req.body?.apiUrl || '').trim();
+        if (!rawApiUrl) return;
+        const secret = resolveRequestSecret(
+            req,
+            VECTOR_LOCAL_SECRET_KEYS[source],
+            sourceSettings?.secretId ? { secretId: sourceSettings.secretId } : {},
+        );
+        if (!secret) return;
+        let normalizedUrl = '';
+        try {
+            normalizedUrl = normalizeProviderBaseUrl(source, rawApiUrl);
+        } catch {
+            // Let assertSavedSecretAllowedForUrl reject invalid URLs uniformly.
+        }
+        await assertSavedSecretAllowedForUrl(req, {
+            targetUrl: rawApiUrl,
+            alternateTargetUrl: resolveAlternateTargetUrl(rawApiUrl, normalizedUrl),
+            officialOrigin: '',
+            mode,
+        });
+        return;
+    }
+
+    if (!Object.hasOwn(VECTOR_CLOUD_GUARD_CONFIG, source)) {
+        return;
+    }
+
+    const rawBaseUrl = String(sourceSettings?.baseUrl || sourceSettings?.base_url || req.body?.base_url || '').trim();
+    if (!rawBaseUrl) {
+        return;
+    }
+
+    const { secretKey, officialOrigin } = VECTOR_CLOUD_GUARD_CONFIG[source];
+    const secret = resolveRequestSecret(
+        req,
+        secretKey,
+        sourceSettings?.secretId ? { secretId: sourceSettings.secretId } : {},
+    );
+    if (!secret) {
+        return;
+    }
+
+    let normalizedUrl = '';
+    try {
+        normalizedUrl = normalizeProviderBaseUrl(source, rawBaseUrl);
+    } catch {
+        // Let assertSavedSecretAllowedForUrl reject invalid URLs uniformly.
+    }
+    await assertSavedSecretAllowedForUrl(req, {
+        targetUrl: rawBaseUrl,
+        alternateTargetUrl: resolveAlternateTargetUrl(rawBaseUrl, normalizedUrl),
+        officialOrigin,
+        mode,
+    });
+}
+
 export const router = express.Router();
 
-router.post('/query', async (req, res) => {
+router.post('/query', async (req, res, next) => {
     const source = String(req.body.source) || 'transformers';
     const inspect = !LOCAL_ONLY_SOURCES.has(source);
     if (inspect) startEmbeddingInspection(req, extractEmbeddingMeta('query', req.body));
@@ -477,6 +610,7 @@ router.post('/query', async (req, res) => {
         const topK = Number(req.body.topK) || 10;
         const threshold = Number(req.body.threshold) || 0.0;
         const sourceSettings = resolveVectorSourceSettings(source, req);
+        await guardVectorSavedSecretUrl(req, source, sourceSettings, 'embed');
         const includeVectors = Boolean(req.body.includeVectors);
 
         const results = await queryCollection(req.user.directories, collectionId, source, sourceSettings, searchText, topK, threshold, includeVectors, inspect ? req : null);
@@ -504,12 +638,12 @@ router.post('/query', async (req, res) => {
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
-        if (inspect) failEmbeddingInspection(req, error?.message || String(error), error instanceof SecretResolutionError ? error.status : 500);
-        return regenerateCorruptedIndexErrorHandler(req, res, error);
+        if (inspect) failEmbeddingInspection(req, error?.message || String(error), error instanceof SecretResolutionError ? error.status : (error?.status || 500));
+        return handleVectorEndpointError(req, res, next, error);
     }
 });
 
-router.post('/query-by-vector', async (req, res) => {
+router.post('/query-by-vector', async (req, res, next) => {
     try {
         if (!req.body.collectionId || !Array.isArray(req.body.vector) || req.body.vector.length === 0) {
             return res.sendStatus(400);
@@ -536,11 +670,11 @@ router.post('/query-by-vector', async (req, res) => {
         const hashes = filtered.map(x => Number(x.item.metadata.hash));
         return res.json({ metadata, hashes });
     } catch (error) {
-        return regenerateCorruptedIndexErrorHandler(req, res, error);
+        return handleVectorEndpointError(req, res, next, error);
     }
 });
 
-router.post('/query-multi', async (req, res) => {
+router.post('/query-multi', async (req, res, next) => {
     const source = String(req.body.source) || 'transformers';
     const inspect = !LOCAL_ONLY_SOURCES.has(source);
     if (inspect) startEmbeddingInspection(req, extractEmbeddingMeta('query-multi', req.body));
@@ -555,6 +689,7 @@ router.post('/query-multi', async (req, res) => {
         const topK = Number(req.body.topK) || 10;
         const threshold = Number(req.body.threshold) || 0.0;
         const sourceSettings = resolveVectorSourceSettings(source, req);
+        await guardVectorSavedSecretUrl(req, source, sourceSettings, 'embed');
 
         const results = await multiQueryCollection(req.user.directories, collectionIds, source, sourceSettings, searchText, topK, threshold, inspect ? req : null);
         if (inspect) {
@@ -588,8 +723,8 @@ router.post('/query-multi', async (req, res) => {
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
-        if (inspect) failEmbeddingInspection(req, error?.message || String(error), error instanceof SecretResolutionError ? error.status : 500);
-        return regenerateCorruptedIndexErrorHandler(req, res, error);
+        if (inspect) failEmbeddingInspection(req, error?.message || String(error), error instanceof SecretResolutionError ? error.status : (error?.status || 500));
+        return handleVectorEndpointError(req, res, next, error);
     }
 });
 
@@ -617,6 +752,7 @@ router.post('/rerank', async (req, res) => {
             apiKey: String(req.body.apiKey || ''),
             ...credentials,
         };
+        await guardVectorSavedSecretUrl(req, source, rerankSettings, 'rerank');
 
         const results = await rerank(source, rerankSettings, query, documents, topK, req.user.directories, req);
         const hits = Array.isArray(results)
@@ -634,9 +770,28 @@ router.post('/rerank', async (req, res) => {
         return res.json(results);
     } catch (error) {
         if (sendInspectionAbortIfNeeded(req, res)) return;
+        if (error instanceof ProbeError) {
+            failEmbeddingInspection(req, error.message, error.status);
+            return res.status(error.status).json({ error: error.message, code: error.code });
+        }
         if (error instanceof SecretResolutionError) {
             failEmbeddingInspection(req, error.message, error.status);
             return res.status(error.status).json({ error: error.message });
+        }
+        if (error?.status === 400) {
+            failEmbeddingInspection(req, error.message, 400);
+            return res.status(400).json({ error: error.message });
+        }
+        if (error instanceof UpstreamVectorError) {
+            const safeError = redactError(error);
+            console.error('Rerank failed:', safeError);
+            failEmbeddingInspection(req, safeError?.message || String(safeError), error.status || 502);
+            return res.status(error.status || 502).json({
+                error: safeError?.message || 'Rerank failed',
+                code: error.code,
+                source: error.source,
+                ...(error.upstreamStatus !== undefined ? { upstreamStatus: error.upstreamStatus } : {}),
+            });
         }
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
@@ -670,10 +825,17 @@ router.post('/models', async (req, res) => {
 
         const mode = req.body?.mode === 'rerank' ? 'rerank' : 'embed';
         let fetchImpl;
-        if (isDraftProbe && req.body?.network_proxy !== undefined && req.body?.network_proxy !== null && String(req.body.network_proxy).trim() !== '') {
-            const proxyBound = createTransientProbeProxyFetch(fetch, req.body.network_proxy);
-            fetchImpl = proxyBound.fetchImpl;
-            proxyCleanup = proxyBound.cleanup;
+        const hasNetworkProxy = req.body?.network_proxy !== undefined
+            && req.body?.network_proxy !== null
+            && String(req.body.network_proxy).trim() !== '';
+        if (hasNetworkProxy) {
+            if (isDraftProbe) {
+                const proxyBound = createTransientProbeProxyFetch(fetch, req.body.network_proxy);
+                fetchImpl = proxyBound.fetchImpl;
+                proxyCleanup = proxyBound.cleanup;
+            } else {
+                fetchImpl = resolveVectorFetch(fetch, req);
+            }
         }
 
         const models = await listModels({
@@ -708,6 +870,9 @@ router.post('/models', async (req, res) => {
         if (error instanceof SecretResolutionError) {
             return res.status(error.status).json({ error: error.message });
         }
+        if (error?.status === 400) {
+            return res.status(400).json({ error: error.message });
+        }
         const safeError = redactError(error);
         console.error('Vector model list failed:', safeError);
         if (req.body?.draft_probe === true) {
@@ -736,6 +901,7 @@ router.post('/test', async (req, res) => {
         }
 
         const sourceSettings = resolveVectorSourceSettings(source, req);
+        await guardVectorSavedSecretUrl(req, source, sourceSettings, 'embed');
         const vector = await getVector(source, sourceSettings, 'test', false, req.user.directories, req);
 
         if (!Array.isArray(vector) || vector.length === 0) {
@@ -747,8 +913,24 @@ router.post('/test', async (req, res) => {
             model: String(sourceSettings.model || ''),
         });
     } catch (error) {
+        if (error instanceof ProbeError) {
+            return res.status(error.status).json({ error: error.message, code: error.code });
+        }
         if (error instanceof SecretResolutionError) {
             return res.status(error.status).json({ error: error.message });
+        }
+        if (error instanceof UpstreamVectorError) {
+            const safeError = redactError(error);
+            console.error('Vector connection test failed:', safeError);
+            return res.status(error.status || 502).json({
+                error: safeError?.message || 'Vector connection test failed',
+                code: error.code,
+                source: error.source,
+                ...(error.upstreamStatus !== undefined ? { upstreamStatus: error.upstreamStatus } : {}),
+            });
+        }
+        if (error?.status === 400) {
+            return res.status(400).json({ error: error.message });
         }
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
@@ -759,11 +941,12 @@ router.post('/test', async (req, res) => {
     }
 });
 
-router.post('/insert', async (req, res) => {
+router.post('/insert', async (req, res, next) => {
     const source = String(req.body.source) || 'transformers';
     const inspect = !LOCAL_ONLY_SOURCES.has(source);
     if (inspect) startEmbeddingInspection(req, extractEmbeddingMeta('insert', req.body));
     try {
+        assertWritable();
         if (!Array.isArray(req.body.items) || !req.body.collectionId) {
             if (inspect) failEmbeddingInspection(req, 'Missing items or collectionId', 400);
             return res.sendStatus(400);
@@ -777,6 +960,7 @@ router.post('/insert', async (req, res) => {
             ...(x.metadata && typeof x.metadata === 'object' && !Array.isArray(x.metadata) ? { metadata: x.metadata } : {}),
         }));
         const sourceSettings = resolveVectorSourceSettings(source, req);
+        await guardVectorSavedSecretUrl(req, source, sourceSettings, 'embed');
 
         const insertResult = await insertVectorItems(req.user.directories, collectionId, source, sourceSettings, items, inspect ? req : null);
         if (inspect) {
@@ -791,12 +975,12 @@ router.post('/insert', async (req, res) => {
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
-        if (inspect) failEmbeddingInspection(req, error?.message || String(error), error instanceof SecretResolutionError ? error.status : 500);
-        return regenerateCorruptedIndexErrorHandler(req, res, error);
+        if (inspect) failEmbeddingInspection(req, error?.message || String(error), isForwardedStorageError(error) ? 503 : (error instanceof SecretResolutionError ? error.status : (error?.status || 500)));
+        return handleVectorEndpointError(req, res, next, error);
     }
 });
 
-router.post('/list', async (req, res) => {
+router.post('/list', async (req, res, next) => {
     try {
         if (!req.body.collectionId) {
             return res.sendStatus(400);
@@ -809,12 +993,13 @@ router.post('/list', async (req, res) => {
         const hashes = await getSavedHashes(req.user.directories, collectionId, source, sourceSettings);
         return res.json(hashes);
     } catch (error) {
-        return regenerateCorruptedIndexErrorHandler(req, res, error);
+        return handleVectorEndpointError(req, res, next, error);
     }
 });
 
-router.post('/delete', async (req, res) => {
+router.post('/delete', async (req, res, next) => {
     try {
+        assertWritable();
         if (!Array.isArray(req.body.hashes) || !req.body.collectionId) {
             return res.sendStatus(400);
         }
@@ -824,50 +1009,62 @@ router.post('/delete', async (req, res) => {
         const source = String(req.body.source) || 'transformers';
         const sourceSettings = getSourceSettings(source, req);
 
-        await deleteVectorItems(req.user.directories, collectionId, source, sourceSettings, hashes);
+        await deleteVectorItems(req.user.directories, collectionId, source, sourceSettings, hashes, req.user?.profile?.handle ?? null);
         return res.sendStatus(200);
     } catch (error) {
-        return regenerateCorruptedIndexErrorHandler(req, res, error);
+        return handleVectorEndpointError(req, res, next, error);
     }
 });
 
-router.post('/purge-all', async (req, res) => {
+router.post('/purge-all', async (req, res, next) => {
     try {
-        for (const source of SOURCES) {
-            const sourcePath = path.join(req.user.directories.vectors, sanitize(source));
-            if (!fs.existsSync(sourcePath)) {
-                continue;
+        assertWritable();
+        await runGatedWrite({ userRoot: req.user.directories.root, handle: req.user?.profile?.handle ?? null }, async () => {
+            for (const source of SOURCES) {
+                const sourcePath = path.join(req.user.directories.vectors, sanitize(source));
+                if (!fs.existsSync(sourcePath)) {
+                    continue;
+                }
+                await fs.promises.rm(sourcePath, { recursive: true });
+                console.info(`Deleted vector source store at ${sourcePath}`);
             }
-            await fs.promises.rm(sourcePath, { recursive: true });
-            console.info(`Deleted vector source store at ${sourcePath}`);
-        }
+        });
 
         return res.sendStatus(200);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error(error);
         return res.sendStatus(500);
     }
 });
 
-router.post('/purge', async (req, res) => {
+router.post('/purge', async (req, res, next) => {
     try {
+        assertWritable();
         if (!req.body.collectionId) {
             return res.sendStatus(400);
         }
 
         const collectionId = String(req.body.collectionId);
 
-        for (const source of SOURCES) {
-            const sourcePath = path.join(req.user.directories.vectors, sanitize(source), sanitize(collectionId));
-            if (!fs.existsSync(sourcePath)) {
-                continue;
+        await runGatedWrite({ userRoot: req.user.directories.root, handle: req.user?.profile?.handle ?? null }, async () => {
+            for (const source of SOURCES) {
+                const sourcePath = path.join(req.user.directories.vectors, sanitize(source), sanitize(collectionId));
+                if (!fs.existsSync(sourcePath)) {
+                    continue;
+                }
+                await fs.promises.rm(sourcePath, { recursive: true });
+                console.info(`Deleted vector index at ${sourcePath}`);
             }
-            await fs.promises.rm(sourcePath, { recursive: true });
-            console.info(`Deleted vector index at ${sourcePath}`);
-        }
+        });
 
         return res.sendStatus(200);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error(error);
         return res.sendStatus(500);
     }

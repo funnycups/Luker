@@ -1654,4 +1654,55 @@ describe('Draft Model-List Probing on /status and /api/vector/models', () => {
         expect(vllmDifferentVersion.status).toBe(403);
         expect(vllmDifferentVersion.body).toMatchObject({ error: true, code: 'secret_url_mismatch' });
     });
+
+    test('vector draft probes with explicit reverse_proxy and proxy_password bypass saved-secret URL guard while empty proxy_password preserves anti-oracle 403', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-saved-openai', 'Saved OpenAI');
+        manager.writeSecret(SECRET_KEYS.COHERE, 'sk-saved-cohere', 'Saved Cohere');
+        writeSettings({});
+
+        upstreamHandler = (req, res) => {
+            res.setHeader('Content-Type', 'application/json');
+            if (req.url === '/api/tags') {
+                res.end(JSON.stringify({ models: [{ name: 'nomic-embed-text' }] }));
+                return;
+            }
+            if (req.url.startsWith('/v1/models?endpoint=')) {
+                res.end(JSON.stringify({ models: [{ name: 'rerank-v3.5' }] }));
+                return;
+            }
+            res.end(JSON.stringify({ data: [{ id: 'custom-embed-1' }] }));
+        };
+
+        const cases = [
+            { source: 'openai', mode: 'embed', reverse_proxy: `${upstreamBaseUrl}/v1`, proxy_password: 'pw-openai' },
+            { source: 'cohere', mode: 'rerank', reverse_proxy: `${upstreamBaseUrl}/v1`, proxy_password: 'pw-cohere' },
+            { source: 'ollama', mode: 'embed', reverse_proxy: upstreamBaseUrl, proxy_password: 'pw-ollama' },
+            { source: 'vllm', mode: 'embed', reverse_proxy: upstreamBaseUrl, proxy_password: 'pw-vllm' },
+            { source: 'custom', mode: 'rerank', reverse_proxy: `${upstreamBaseUrl}/rerank`, proxy_password: 'pw-rerank' },
+        ];
+
+        for (const payload of cases) {
+            upstreamHits = [];
+            const res = await request(makeApp())
+                .post('/api/vector/models')
+                .send({ ...payload, draft_probe: true });
+            expect(res.status).toBe(200);
+            expect(upstreamHits).toHaveLength(1);
+            expect(upstreamHits[0].headers.authorization).toBe(`Bearer ${payload.proxy_password}`);
+        }
+
+        // Without proxy_password (and without draft_no_auth / draft_api_key), unsaved reverse_proxy must still return 403
+        for (const payload of cases) {
+            upstreamHits = [];
+            const withoutPassword = { ...payload };
+            delete withoutPassword.proxy_password;
+            const res = await request(makeApp())
+                .post('/api/vector/models')
+                .send({ ...withoutPassword, draft_probe: true });
+            expect(res.status).toBe(403);
+            expect(res.body).toMatchObject({ error: true, code: 'secret_url_mismatch' });
+            expect(upstreamHits).toHaveLength(0);
+        }
+    });
 });

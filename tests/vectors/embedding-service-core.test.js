@@ -55,12 +55,13 @@ describe('buildRequestBodyFromEmbedProfile — minimal profiles', () => {
 });
 
 describe('buildRequestBodyFromEmbedProfile — credential triplet', () => {
-    test('api-url alone becomes reverse_proxy (no proxy_password without password)', () => {
+    test('cloud api-url without proxy-password becomes base_url even with default active secret (empty secret-id)', () => {
         const body = buildRequestBodyFromEmbedProfile({
             source: 'openai',
             'api-url': 'https://proxy.local',
         });
-        expect(body.reverse_proxy).toBe('https://proxy.local');
+        expect(body.base_url).toBe('https://proxy.local');
+        expect(body).not.toHaveProperty('reverse_proxy');
         expect(body).not.toHaveProperty('proxy_password');
     });
 
@@ -83,13 +84,27 @@ describe('buildRequestBodyFromEmbedProfile — credential triplet', () => {
         expect(body).not.toHaveProperty('proxy_password');
     });
 
-    test('secret-id propagates regardless of api-url', () => {
+    test('secret-id propagates and switches keyless api-url to base_url instead of reverse_proxy', () => {
         expect(buildRequestBodyFromEmbedProfile({ source: 'openai', 'secret-id': 'sec-1' }).secret_id).toBe('sec-1');
-        expect(buildRequestBodyFromEmbedProfile({
+        const baseUrlWithSecret = buildRequestBodyFromEmbedProfile({
             source: 'openai',
             'api-url': 'https://proxy',
             'secret-id': 'sec-2',
-        }).secret_id).toBe('sec-2');
+        });
+        expect(baseUrlWithSecret.base_url).toBe('https://proxy');
+        expect(baseUrlWithSecret.secret_id).toBe('sec-2');
+        expect(baseUrlWithSecret).not.toHaveProperty('reverse_proxy');
+
+        for (const source of ['cohere', 'jina', 'siliconflow', 'togetherai', 'electronhub', 'openrouter']) {
+            const body = buildRequestBodyFromEmbedProfile({
+                source,
+                'api-url': 'https://gw.example/v1',
+                'secret-id': `sec-${source}`,
+            });
+            expect(body.base_url).toBe('https://gw.example/v1');
+            expect(body.secret_id).toBe(`sec-${source}`);
+            expect(body).not.toHaveProperty('reverse_proxy');
+        }
     });
 
     test('whitespace-only triplet fields are dropped', () => {
@@ -104,13 +119,14 @@ describe('buildRequestBodyFromEmbedProfile — credential triplet', () => {
         expect(body).not.toHaveProperty('proxy_password');
     });
 
-    test('empty-string proxy-password is treated as missing (no auth via proxy)', () => {
+    test('empty-string proxy-password on cloud source uses base_url without proxy_password', () => {
         const body = buildRequestBodyFromEmbedProfile({
             source: 'openai',
             'api-url': 'https://proxy',
             'proxy-password': '',
         });
-        expect(body.reverse_proxy).toBe('https://proxy');
+        expect(body.base_url).toBe('https://proxy');
+        expect(body).not.toHaveProperty('reverse_proxy');
         expect(body).not.toHaveProperty('proxy_password');
     });
 });
@@ -478,6 +494,41 @@ describe('buildRequestBodyFromRerankProfile', () => {
         });
         expect(body).not.toHaveProperty('apiUrl');
         expect(body).not.toHaveProperty('apiKey');
+    });
+
+    test('cohere and jina with api-url + secret-id (no proxy-password) emit base_url + secret_id without reverse_proxy', () => {
+        for (const source of ['cohere', 'jina']) {
+            const body = buildRequestBodyFromRerankProfile({
+                source,
+                model: 'rerank-model',
+                'api-url': 'https://rerank-gw.example/v1',
+                'secret-id': `sec-${source}`,
+            });
+            expect(body).toEqual({
+                source,
+                model: 'rerank-model',
+                base_url: 'https://rerank-gw.example/v1',
+                secret_id: `sec-${source}`,
+            });
+            expect(body).not.toHaveProperty('reverse_proxy');
+        }
+    });
+
+    test('cohere and jina with api-url and default active secret (no proxy-password, no secret-id) emit base_url without reverse_proxy', () => {
+        for (const source of ['cohere', 'jina']) {
+            const body = buildRequestBodyFromRerankProfile({
+                source,
+                model: 'rerank-model',
+                'api-url': 'https://rerank-gw.example/v1',
+            });
+            expect(body).toEqual({
+                source,
+                model: 'rerank-model',
+                base_url: 'https://rerank-gw.example/v1',
+            });
+            expect(body).not.toHaveProperty('reverse_proxy');
+            expect(body).not.toHaveProperty('secret_id');
+        }
     });
 
     test('blank model is dropped', () => {

@@ -1,10 +1,14 @@
 import rawFetch from 'node-fetch';
+import urlJoin from 'url-join';
 import { guardAbortedFetch } from '../util/node-fetch.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 import { setAdditionalHeadersByType } from '../additional-headers.js';
 import { TEXTGEN_TYPES } from '../constants.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
+import { normalizeProviderBaseUrl } from '../util/base-url.js';
+import { resolveReverseProxyUrl } from '../util/upstream-endpoint.js';
+import { parseVectorJsonResponse, resolveVectorFetch } from './errors.js';
 
 /**
  * Gets the vector for the given text from Ollama
@@ -25,9 +29,10 @@ export async function getOllamaBatchVector(texts, apiUrl, model, keep, directori
         ? settings.secretId.trim()
         : null;
 
-    const baseUrl = reverseProxy || apiUrl;
-    const url = new URL(baseUrl);
-    url.pathname = '/api/embed';
+    const baseUrl = reverseProxy
+        ? resolveReverseProxyUrl('ollama', reverseProxy)
+        : normalizeProviderBaseUrl('ollama', apiUrl);
+    const url = new URL(urlJoin(baseUrl, '/api/embed'));
 
     const headers = {};
     if (reverseProxy && proxyPassword) {
@@ -46,7 +51,8 @@ export async function getOllamaBatchVector(texts, apiUrl, model, keep, directori
     const authForFingerprint = headers['Authorization'] || '';
     if (request) attachInspectionEndpoint(request, url.toString(), String(authForFingerprint), body);
 
-    const response = await fetch(url, {
+    const fetchImpl = resolveVectorFetch(fetch, request);
+    const response = await fetchImpl(url, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -62,7 +68,7 @@ export async function getOllamaBatchVector(texts, apiUrl, model, keep, directori
     }
 
     /** @type {any} */
-    const data = await response.json();
+    const data = await parseVectorJsonResponse(response, 'ollama');
 
     if (!Array.isArray(data?.embeddings)) {
         throw new Error('API response was not an array');

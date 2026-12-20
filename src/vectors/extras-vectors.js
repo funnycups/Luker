@@ -3,6 +3,7 @@ import { guardAbortedFetch } from '../util/node-fetch.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
+import { parseVectorJsonResponse, resolveVectorFetch } from './errors.js';
 
 /**
  * Gets the vector for the given text from SillyTavern-extras
@@ -61,7 +62,8 @@ async function getExtrasVectorImpl(text, apiUrl, apiKey, request = null) {
     const body = { text };
     if (request) attachInspectionEndpoint(request, url.toString(), apiKey || '', body);
 
-    const response = await fetch(url, {
+    const fetchImpl = resolveVectorFetch(fetch, request);
+    const response = await fetchImpl(url, {
         method: 'POST',
         headers: headers,
         body: JSON.stringify(body),  // The backend accepts {string|string[]} for one or multiple text items, respectively.
@@ -75,7 +77,7 @@ async function getExtrasVectorImpl(text, apiUrl, apiKey, request = null) {
     }
 
     /** @type {any} */
-    const data = await response.json();
+    const data = await parseVectorJsonResponse(response, 'extras');
     const vector = data.embedding;  // `embedding`: number[] (one text item), or number[][] (multiple text items).
 
     return vector;

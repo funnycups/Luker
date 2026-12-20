@@ -9,6 +9,7 @@
 // chat-completion-aligned request body (`reverse_proxy` / `proxy_password` /
 // `secret_id` triplet plus per-provider knobs) before posting to the backend.
 
+import * as scriptModule from '../script.js';
 import { getRequestHeaders } from '../script.js';
 import { extension_settings } from './extensions.js';
 import {
@@ -20,8 +21,6 @@ export {
     buildRequestBodyFromEmbedProfile,
     buildRequestBodyFromRerankProfile,
 };
-
-const VECTOR_REQUEST_TIMEOUT_MS = 120_000;
 
 /**
  * @typedef {object} VectorInsertItem
@@ -56,88 +55,64 @@ function resolveProfile(profileOrId, mode) {
     return list.find(p => p && p.id === profileOrId && String(p.mode || '') === mode) || null;
 }
 
-function abortWithTimeout(externalSignal, timeoutMs = VECTOR_REQUEST_TIMEOUT_MS) {
-    const controller = new AbortController();
-    const timeout = setTimeout(
-        () => controller.abort(new DOMException('Vector request timeout', 'AbortError')),
-        timeoutMs,
-    );
-
-    if (externalSignal?.aborted) {
-        clearTimeout(timeout);
-        controller.abort(externalSignal.reason);
-    } else if (externalSignal) {
-        const onAbort = () => {
-            clearTimeout(timeout);
-            controller.abort(externalSignal.reason);
-        };
-        externalSignal.addEventListener('abort', onAbort, { once: true });
+async function vectorFetch(url, body, signal) {
+    if (!body?.draft_probe && (body?.base_url || body?.apiUrl || body?.reverse_proxy)) {
+        await scriptModule.flushPendingSettingsSave?.();
     }
-
-    return { signal: controller.signal, dispose: () => clearTimeout(timeout) };
-}
-
-async function vectorFetch(url, body, signal, { noTimeout = false } = {}) {
-    const timeoutGuard = noTimeout ? null : abortWithTimeout(signal);
-    const fetchSignal = timeoutGuard ? timeoutGuard.signal : signal;
-    try {
-        const response = await fetch(url, {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify(body),
-            signal: fetchSignal,
-        });
-        if (response.status === 499) {
-            // The request inspector aborted the upstream call. Surface the
-            // same AbortError shape a user-initiated cancel produces so
-            // callers stop instead of treating it as a retriable failure.
-            throw new DOMException('Aborted from request inspector', 'AbortError');
-        }
-        if (!response.ok) {
-            const text = await response.text().catch(() => response.statusText);
-            let detail = text;
-            let parsedError = null;
-            try {
-                const parsed = JSON.parse(text);
-                if (parsed && typeof parsed === 'object') {
-                    parsedError = parsed;
-                    if (typeof parsed.error === 'string' && parsed.error) {
-                        detail = parsed.error;
-                    } else if (parsed.error === true && typeof parsed.message === 'string' && parsed.message) {
-                        detail = parsed.message;
-                    }
+    const response = await fetch(url, {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify(body),
+        signal,
+    });
+    if (response.status === 499) {
+        // The request inspector aborted the upstream call. Surface the
+        // same AbortError shape a user-initiated cancel produces so
+        // callers stop instead of treating it as a retriable failure.
+        throw new DOMException('Aborted from request inspector', 'AbortError');
+    }
+    if (!response.ok) {
+        const text = await response.text().catch(() => response.statusText);
+        let detail = text;
+        let parsedError = null;
+        try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed === 'object') {
+                parsedError = parsed;
+                if (typeof parsed.error === 'string' && parsed.error) {
+                    detail = parsed.error;
+                } else if (parsed.error === true && typeof parsed.message === 'string' && parsed.message) {
+                    detail = parsed.message;
                 }
-            } catch {
-                // Non-JSON error bodies are surfaced verbatim.
             }
-            const err = new Error(`Vector API ${response.status}: ${detail}`);
-            // @ts-ignore — annotate for callers that want to react to 4xx vs 5xx.
-            err.status = response.status;
-            if (parsedError && typeof parsedError.code === 'string' && parsedError.code) {
-                // @ts-ignore — propagate structured backend probe error code.
-                err.code = parsedError.code;
-            }
-            if (parsedError && typeof parsedError.status === 'number') {
-                // @ts-ignore — propagate upstream HTTP status reported by backend probe errors.
-                err.upstreamStatus = parsedError.status;
-            }
-            if (parsedError && typeof parsedError.message === 'string' && parsedError.message) {
-                // @ts-ignore — expose clean backend message without status prefix.
-                err.detail = parsedError.message;
-            }
-            throw err;
+        } catch {
+            // Non-JSON error bodies are surfaced verbatim.
         }
-        const contentType = response.headers.get('content-type') || '';
-        if (response.status === 204) {
-            return null;
+        const err = new Error(`Vector API ${response.status}: ${detail}`);
+        // @ts-ignore — annotate for callers that want to react to 4xx vs 5xx.
+        err.status = response.status;
+        if (parsedError && typeof parsedError.code === 'string' && parsedError.code) {
+            // @ts-ignore — propagate structured backend probe error code.
+            err.code = parsedError.code;
         }
-        if (contentType.includes('json')) {
-            return await response.json();
+        if (parsedError && typeof parsedError.status === 'number') {
+            // @ts-ignore — propagate upstream HTTP status reported by backend probe errors.
+            err.upstreamStatus = parsedError.status;
         }
-        return null;
-    } finally {
-        timeoutGuard?.dispose();
+        if (parsedError && typeof parsedError.message === 'string' && parsedError.message) {
+            // @ts-ignore — expose clean backend message without status prefix.
+            err.detail = parsedError.message;
+        }
+        throw err;
     }
+    const contentType = response.headers.get('content-type') || '';
+    if (response.status === 204) {
+        return null;
+    }
+    if (contentType.includes('json')) {
+        return await response.json();
+    }
+    return null;
 }
 
 /**
@@ -370,7 +345,7 @@ export const EmbeddingService = {
         const response = await vectorFetch('/api/vector/models', {
             ...body,
             mode: mode === 'rerank' ? 'rerank' : 'embed',
-        }, signal, { noTimeout: isDraftProbe });
+        }, signal);
         return Array.isArray(response) ? response : [];
     },
 

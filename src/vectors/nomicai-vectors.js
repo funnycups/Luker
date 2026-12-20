@@ -1,7 +1,9 @@
 import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
-import { SECRET_KEYS, resolveSecretValue } from '../secrets/manager.js';
+import { SECRET_KEYS, parseRequestedSecretId, resolveRequestSecret, resolveSecretValue } from '../secrets/manager.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
+import { resolveReverseProxyUrl } from '../util/upstream-endpoint.js';
+import { parseVectorJsonResponse, resolveVectorFetch } from './errors.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 
@@ -32,34 +34,54 @@ export async function getNomicAIBatchVector(texts, source, directories, sourceSe
 
     const settings = sourceSettings || {};
     const reverseProxy = typeof settings.reverseProxy === 'string' ? settings.reverseProxy.trim() : '';
+    const rawBaseUrl = typeof settings.baseUrl === 'string' && settings.baseUrl.trim()
+        ? settings.baseUrl.trim()
+        : (typeof settings.base_url === 'string' && settings.base_url.trim()
+            ? settings.base_url.trim()
+            : (typeof request?.body?.base_url === 'string' && request.body.base_url.trim()
+                ? request.body.base_url.trim()
+                : ''));
     const proxyPassword = typeof settings.proxyPassword === 'string' ? settings.proxyPassword : '';
-    const secretId = settings.secretId;
 
-    const key = reverseProxy
-        ? proxyPassword
-        : resolveSecretValue({ directories, key: config.secretKey, secretId });
+    let key;
+    if (reverseProxy) {
+        key = proxyPassword;
+    } else {
+        const secretId = settings.secretId || (request ? parseRequestedSecretId(request) : '');
+        key = request?.user?.directories
+            ? resolveRequestSecret(request, config.secretKey, secretId ? { secretId } : {})
+            : resolveSecretValue({ directories, key: config.secretKey, secretId });
+    }
 
-    if (!key) {
+    const hasCustomUrl = Boolean(reverseProxy || rawBaseUrl);
+    if (!key && !hasCustomUrl) {
         console.warn('No API key found');
         throw new Error('No API key found');
     }
 
-    const url = reverseProxy
-        ? reverseProxy.replace(/\/+$/, '')
-        : config.url;
+    let url;
+    if (reverseProxy) {
+        url = resolveReverseProxyUrl(source, reverseProxy);
+    } else if (rawBaseUrl) {
+        const trimmedBase = rawBaseUrl.replace(/\/+$/, '');
+        url = trimmedBase.endsWith('/embedding/text') ? trimmedBase : `${trimmedBase}/embedding/text`;
+    } else {
+        url = config.url;
+    }
 
     const body = {
         texts: texts,
         model: config.model,
     };
 
-    if (request) attachInspectionEndpoint(request, url, key, body);
+    if (request) attachInspectionEndpoint(request, url, key || '', body);
 
-    const response = await fetch(url, {
+    const fetchImpl = resolveVectorFetch(fetch, request);
+    const response = await fetchImpl(url, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${key}`,
+            ...(key ? { Authorization: `Bearer ${key}` } : {}),
         },
         body: JSON.stringify(body),
         signal: getInspectionAbortSignal(request),
@@ -72,7 +94,7 @@ export async function getNomicAIBatchVector(texts, source, directories, sourceSe
     }
 
     /** @type {any} */
-    const data = await response.json();
+    const data = await parseVectorJsonResponse(response, source);
     if (!Array.isArray(data?.embeddings)) {
         console.warn('API response was not an array');
         throw new Error('API response was not an array');

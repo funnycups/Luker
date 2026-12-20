@@ -30,12 +30,17 @@ export function buildRequestBodyFromEmbedProfile(profile) {
         : '';
     const secretId = String(profile['secret-id'] || '').trim();
 
-    // Google sources split between modern base_url (no proxy password) and
-    // legacy reverse_proxy (proxy password present); other sources keep the
-    // existing reverse_proxy triplet unchanged.
-    const isGoogleSource = source === 'palm' || source === 'vertexai';
+    // Cloud sources without a legacy proxy password emit `base_url` (even when
+    // using the default active secret slot where `secretId` is empty) so the
+    // backend resolves the saved credential instead of expecting proxy_password.
+    const isLocalOrExtrasSource = source === 'ollama'
+        || source === 'llamacpp'
+        || source === 'vllm'
+        || source === 'koboldcpp'
+        || source === 'extras';
+    const useBaseUrl = !proxyPassword && !isLocalOrExtrasSource;
     if (apiUrl) {
-        if (isGoogleSource && !proxyPassword) {
+        if (useBaseUrl) {
             body.base_url = apiUrl;
         } else {
             body.reverse_proxy = apiUrl;
@@ -113,8 +118,15 @@ export function buildRequestBodyFromRerankProfile(profile) {
         : '';
     const secretId = String(profile['secret-id'] || '').trim();
 
-    if (apiUrl) body.reverse_proxy = apiUrl;
-    if (apiUrl && proxyPassword) body.proxy_password = proxyPassword;
+    const useBaseUrl = !proxyPassword && source !== 'custom';
+    if (apiUrl) {
+        if (useBaseUrl) {
+            body.base_url = apiUrl;
+        } else {
+            body.reverse_proxy = apiUrl;
+            if (proxyPassword) body.proxy_password = proxyPassword;
+        }
+    }
     if (secretId) body.secret_id = secretId;
 
     // Backward compat with the legacy custom-rerank body fields. The backend

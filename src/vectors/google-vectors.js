@@ -4,6 +4,7 @@ import { guardAbortedFetch } from '../util/node-fetch.js';
 const fetch = guardAbortedFetch(rawFetch);
 import { getGoogleApiConfig } from '../google/api-config.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
+import { parseVectorJsonResponse, resolveVectorFetch } from './errors.js';
 
 /**
  * Gets the vector for the given text from Google AI Studio
@@ -29,7 +30,8 @@ export async function getMakerSuiteBatchVector(texts, model, request) {
     const authForFingerprint = headers?.['x-goog-api-key'] || headers?.['X-goog-api-key'] || headers?.['Authorization'] || '';
     if (request) attachInspectionEndpoint(request, url, String(authForFingerprint), body);
 
-    const response = await fetch(url, {
+    const fetchImpl = resolveVectorFetch(fetch, request);
+    const response = await fetchImpl(url, {
         body: JSON.stringify(body),
         method: 'POST',
         headers: headers,
@@ -43,7 +45,7 @@ export async function getMakerSuiteBatchVector(texts, model, request) {
     }
 
     /** @type {any} */
-    const data = await response.json();
+    const data = await parseVectorJsonResponse(response, 'palm');
     if (!Array.isArray(data?.embeddings)) {
         throw new Error(`${apiName} did not return an array`);
     }
@@ -70,7 +72,8 @@ export async function getVertexBatchVector(texts, model, request) {
     const authForFingerprint = headers?.['Authorization'] || headers?.['x-goog-api-key'] || '';
     if (request) attachInspectionEndpoint(request, url, String(authForFingerprint), body);
 
-    const response = await fetch(url, {
+    const fetchImpl = resolveVectorFetch(fetch, request);
+    const response = await fetchImpl(url, {
         body: JSON.stringify(body),
         method: 'POST',
         headers: headers,
@@ -84,7 +87,7 @@ export async function getVertexBatchVector(texts, model, request) {
     }
 
     /** @type {any} */
-    const data = await response.json();
+    const data = await parseVectorJsonResponse(response, 'vertexai');
     if (!Array.isArray(data?.predictions)) {
         throw new Error(`${apiName} did not return an array`);
     }

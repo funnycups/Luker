@@ -1,8 +1,10 @@
 import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
-import { SECRET_KEYS, resolveSecretValue } from '../secrets/manager.js';
+import { SECRET_KEYS, parseRequestedSecretId, resolveRequestSecret, resolveSecretValue } from '../secrets/manager.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';
+import { resolveReverseProxyUrl } from '../util/upstream-endpoint.js';
+import { parseVectorJsonResponse, resolveVectorFetch } from './errors.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 
@@ -43,11 +45,20 @@ export async function rerank(source, settings, query, documents, topK, directori
     }
 }
 
-function resolveTriplet(settings) {
+function resolveTriplet(settings, request = null) {
     const reverseProxy = typeof settings?.reverseProxy === 'string' ? settings.reverseProxy.trim() : '';
+    const baseUrl = typeof settings?.baseUrl === 'string' && settings.baseUrl.trim()
+        ? settings.baseUrl.trim()
+        : (typeof settings?.base_url === 'string' && settings.base_url.trim()
+            ? settings.base_url.trim()
+            : (typeof request?.body?.base_url === 'string' && request.body.base_url.trim()
+                ? request.body.base_url.trim()
+                : ''));
     const proxyPassword = typeof settings?.proxyPassword === 'string' ? settings.proxyPassword : '';
-    const secretId = settings?.secretId;
-    return { reverseProxy, proxyPassword, secretId };
+    const secretId = reverseProxy
+        ? ''
+        : (settings?.secretId || (request ? parseRequestedSecretId(request) : ''));
+    return { reverseProxy, baseUrl, proxyPassword, secretId };
 }
 
 /**
@@ -55,15 +66,20 @@ function resolveTriplet(settings) {
  * @param {RerankSettings} settings
  */
 async function rerankCohere(settings, query, documents, topK, directories, request = null) {
-    const { reverseProxy, proxyPassword, secretId } = resolveTriplet(settings);
+    const { reverseProxy, baseUrl: customBaseUrl, proxyPassword, secretId } = resolveTriplet(settings, request);
     const key = reverseProxy
         ? proxyPassword
-        : resolveSecretValue({ directories, key: SECRET_KEYS.COHERE, secretId });
-    if (!key) {
+        : (request?.user?.directories
+            ? resolveRequestSecret(request, SECRET_KEYS.COHERE, secretId ? { secretId } : {})
+            : resolveSecretValue({ directories, key: SECRET_KEYS.COHERE, secretId }));
+    const hasCustomUrl = Boolean(reverseProxy || customBaseUrl);
+    if (!key && !hasCustomUrl) {
         throw new Error('No Cohere API key found for reranking');
     }
 
-    const baseUrl = normalizeProviderBaseUrl('cohere', reverseProxy || DEFAULT_COHERE_URL);
+    const baseUrl = reverseProxy
+        ? resolveReverseProxyUrl('cohere', reverseProxy)
+        : normalizeProviderBaseUrl('cohere', customBaseUrl || DEFAULT_COHERE_URL);
     const rerankUrl = `${baseUrl}/rerank`;
     const body = {
         model: settings.model || 'rerank-v3.5',
@@ -72,13 +88,14 @@ async function rerankCohere(settings, query, documents, topK, directories, reque
         top_n: topK,
     };
 
-    if (request) attachInspectionEndpoint(request, rerankUrl, key, body);
+    if (request) attachInspectionEndpoint(request, rerankUrl, key || '', body);
 
-    const response = await fetch(rerankUrl, {
+    const fetchImpl = resolveVectorFetch(fetch, request);
+    const response = await fetchImpl(rerankUrl, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${key}`,
+            ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
         },
         body: JSON.stringify(body),
         signal: getInspectionAbortSignal(request),
@@ -90,7 +107,7 @@ async function rerankCohere(settings, query, documents, topK, directories, reque
         throw new Error(`Cohere rerank failed: ${response.statusText}`);
     }
 
-    const data = await response.json();
+    const data = await parseVectorJsonResponse(response, 'cohere');
     return data.results.map(r => ({
         ...documents[r.index],
         relevance_score: r.relevance_score,
@@ -102,15 +119,20 @@ async function rerankCohere(settings, query, documents, topK, directories, reque
  * @param {RerankSettings} settings
  */
 async function rerankJina(settings, query, documents, topK, directories, request = null) {
-    const { reverseProxy, proxyPassword, secretId } = resolveTriplet(settings);
+    const { reverseProxy, baseUrl: customBaseUrl, proxyPassword, secretId } = resolveTriplet(settings, request);
     const key = reverseProxy
         ? proxyPassword
-        : resolveSecretValue({ directories, key: SECRET_KEYS.JINA, secretId });
-    if (!key) {
+        : (request?.user?.directories
+            ? resolveRequestSecret(request, SECRET_KEYS.JINA, secretId ? { secretId } : {})
+            : resolveSecretValue({ directories, key: SECRET_KEYS.JINA, secretId }));
+    const hasCustomUrl = Boolean(reverseProxy || customBaseUrl);
+    if (!key && !hasCustomUrl) {
         throw new Error('No Jina API key found for reranking');
     }
 
-    const baseUrl = normalizeProviderBaseUrl('jina', reverseProxy || DEFAULT_JINA_URL);
+    const baseUrl = reverseProxy
+        ? resolveReverseProxyUrl('jina', reverseProxy)
+        : normalizeProviderBaseUrl('jina', customBaseUrl || DEFAULT_JINA_URL);
     const rerankUrl = `${baseUrl}/rerank`;
     const body = {
         model: settings.model || 'jina-reranker-v2-base-multilingual',
@@ -119,13 +141,14 @@ async function rerankJina(settings, query, documents, topK, directories, request
         top_n: topK,
     };
 
-    if (request) attachInspectionEndpoint(request, rerankUrl, key, body);
+    if (request) attachInspectionEndpoint(request, rerankUrl, key || '', body);
 
-    const response = await fetch(rerankUrl, {
+    const fetchImpl = resolveVectorFetch(fetch, request);
+    const response = await fetchImpl(rerankUrl, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${key}`,
+            ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
         },
         body: JSON.stringify(body),
         signal: getInspectionAbortSignal(request),
@@ -137,7 +160,7 @@ async function rerankJina(settings, query, documents, topK, directories, request
         throw new Error(`Jina rerank failed: ${response.statusText}`);
     }
 
-    const data = await response.json();
+    const data = await parseVectorJsonResponse(response, 'jina');
     return data.results.map(r => ({
         ...documents[r.index],
         relevance_score: r.relevance_score,
@@ -153,7 +176,9 @@ async function rerankJina(settings, query, documents, topK, directories, request
  */
 async function rerankCustom(settings, query, documents, topK, directories, request = null) {
     const { reverseProxy, proxyPassword } = resolveTriplet(settings);
-    const apiUrl = normalizeProviderBaseUrl('custom_rerank', reverseProxy || settings.apiUrl || '');
+    const apiUrl = reverseProxy
+        ? resolveReverseProxyUrl('custom_rerank', reverseProxy)
+        : normalizeProviderBaseUrl('custom_rerank', settings.apiUrl || '');
     const apiKey = reverseProxy ? proxyPassword : (settings.apiKey || '');
 
     if (!apiUrl) {
@@ -183,7 +208,8 @@ async function rerankCustom(settings, query, documents, topK, directories, reque
 
     if (request) attachInspectionEndpoint(request, url.toString(), apiKey || '', body);
 
-    const response = await fetch(url.toString(), {
+    const fetchImpl = resolveVectorFetch(fetch, request);
+    const response = await fetchImpl(url.toString(), {
         method: 'POST',
         headers: headers,
         body: JSON.stringify(body),
@@ -196,7 +222,7 @@ async function rerankCustom(settings, query, documents, topK, directories, reque
         throw new Error(`Custom rerank failed: ${response.statusText}`);
     }
 
-    const data = await response.json();
+    const data = await parseVectorJsonResponse(response, 'custom');
     return data.results.map(r => ({
         ...documents[r.index],
         relevance_score: r.relevance_score,

@@ -54,7 +54,7 @@ describe('EmbeddingService.listModels draft probe forwarding', () => {
         expect(fetchCalls[0].url).toBe('/api/vector/models');
         expect(JSON.parse(fetchCalls[0].init.body)).toEqual({
             source: 'openai',
-            reverse_proxy: 'http://127.0.0.1:9999/v1',
+            base_url: 'http://127.0.0.1:9999/v1',
             mode: 'embed',
             draft_probe: true,
             draft_api_key: 'sk-draft-embed',
@@ -157,5 +157,52 @@ describe('EmbeddingService.listModels draft probe forwarding', () => {
             draft_probe: true,
             draft_no_auth: true,
         });
+    });
+
+    test('passes caller AbortSignal straight through on insert, query, rerank, and listModels without any setTimeout timer', async () => {
+        const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+        globalThis.fetch = jest.fn(async (url, init) => {
+            fetchCalls.push({ url, init });
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                json: async () => (url.endsWith('/models') || url.endsWith('/rerank') ? [] : { metadata: [], hashes: [] }),
+            };
+        });
+
+        const controller = new AbortController();
+        const embedProfile = { source: 'ollama', 'api-url': 'http://127.0.0.1:11434', model: 'bge-m3' };
+        const rerankProfile = { source: 'custom', 'api-url': 'http://127.0.0.1:11434/rerank', model: 'bge-reranker' };
+
+        await EmbeddingService.insert({
+            profile: embedProfile,
+            collectionId: 'col-1',
+            items: [{ hash: 1, text: 'hello', index: 0 }],
+            signal: controller.signal,
+        });
+        await EmbeddingService.query({
+            profile: embedProfile,
+            collectionId: 'col-1',
+            searchText: 'hello',
+            signal: controller.signal,
+        });
+        await EmbeddingService.rerank({
+            profile: rerankProfile,
+            query: 'hello',
+            documents: [{ text: 'hello' }],
+            signal: controller.signal,
+        });
+        await EmbeddingService.listModels({
+            profile: embedProfile,
+            mode: 'embed',
+            signal: controller.signal,
+        });
+
+        expect(fetchCalls).toHaveLength(4);
+        for (const call of fetchCalls) {
+            expect(call.init.signal === controller.signal).toBe(true);
+        }
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
     });
 });

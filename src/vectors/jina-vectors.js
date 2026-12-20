@@ -1,8 +1,10 @@
 import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
-import { SECRET_KEYS, resolveSecretValue } from '../secrets/manager.js';
+import { SECRET_KEYS, parseRequestedSecretId, resolveRequestSecret, resolveSecretValue } from '../secrets/manager.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';
+import { resolveReverseProxyUrl } from '../util/upstream-endpoint.js';
+import { parseVectorJsonResponse, resolveVectorFetch } from './errors.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 
@@ -22,19 +24,34 @@ const DEFAULT_JINA_URL = 'https://api.jina.ai/v1';
 export async function getJinaBatchVector(texts, isQuery, directories, model, options = {}, sourceSettings = null, request = null) {
     const settings = sourceSettings || {};
     const reverseProxy = typeof settings.reverseProxy === 'string' ? settings.reverseProxy.trim() : '';
+    const rawBaseUrl = typeof settings.baseUrl === 'string' && settings.baseUrl.trim()
+        ? settings.baseUrl.trim()
+        : (typeof settings.base_url === 'string' && settings.base_url.trim()
+            ? settings.base_url.trim()
+            : (typeof request?.body?.base_url === 'string' && request.body.base_url.trim()
+                ? request.body.base_url.trim()
+                : ''));
     const proxyPassword = typeof settings.proxyPassword === 'string' ? settings.proxyPassword : '';
-    const secretId = settings.secretId;
 
-    const key = reverseProxy
-        ? proxyPassword
-        : resolveSecretValue({ directories, key: SECRET_KEYS.JINA, secretId });
+    let key;
+    if (reverseProxy) {
+        key = proxyPassword;
+    } else {
+        const secretId = settings.secretId || (request ? parseRequestedSecretId(request) : '');
+        key = request?.user?.directories
+            ? resolveRequestSecret(request, SECRET_KEYS.JINA, secretId ? { secretId } : {})
+            : resolveSecretValue({ directories, key: SECRET_KEYS.JINA, secretId });
+    }
 
-    if (!key) {
+    const hasCustomUrl = Boolean(reverseProxy || rawBaseUrl);
+    if (!key && !hasCustomUrl) {
         console.warn('No API key found');
         throw new Error('No API key found');
     }
 
-    const baseUrl = normalizeProviderBaseUrl('jina', reverseProxy || DEFAULT_JINA_URL);
+    const baseUrl = reverseProxy
+        ? resolveReverseProxyUrl('jina', reverseProxy)
+        : normalizeProviderBaseUrl('jina', rawBaseUrl || DEFAULT_JINA_URL);
 
     const requestBody = {
         model: model,
@@ -70,13 +87,14 @@ export async function getJinaBatchVector(texts, isQuery, directories, model, opt
     }
 
     const embedUrl = `${baseUrl}/embeddings`;
-    if (request) attachInspectionEndpoint(request, embedUrl, key, requestBody);
+    if (request) attachInspectionEndpoint(request, embedUrl, key || '', requestBody);
 
-    const response = await fetch(embedUrl, {
+    const fetchImpl = resolveVectorFetch(fetch, request);
+    const response = await fetchImpl(embedUrl, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${key}`,
+            ...(key ? { Authorization: `Bearer ${key}` } : {}),
         },
         body: JSON.stringify(requestBody),
         signal: getInspectionAbortSignal(request),
@@ -88,7 +106,7 @@ export async function getJinaBatchVector(texts, isQuery, directories, model, opt
     }
 
     /** @type {any} */
-    const data = await response.json();
+    const data = await parseVectorJsonResponse(response, 'jina');
     if (!Array.isArray(data?.data)) {
         console.warn('API response was not an array');
         throw new Error('API response was not an array');
