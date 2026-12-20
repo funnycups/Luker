@@ -280,6 +280,7 @@
 /* ---- Segmented control ---- */
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .lw-seg {
     display: inline-flex; align-items: center; gap: 2px;
+    max-width: 100%; box-sizing: border-box;
     padding: 3px; border-radius: var(--lw-r);
     background: var(--lw-surface-2); border: 1px solid var(--lw-border);
 }

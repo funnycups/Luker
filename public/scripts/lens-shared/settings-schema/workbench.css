@@ -103,6 +103,7 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+    min-width: 0;
 }
 
 .lss-field {
@@ -173,6 +174,26 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+    max-width: 100%;
+}
+
+.lss-type-segment > .lss-ctl .lw-seg {
+    display: flex;
+    flex-wrap: wrap;
+    width: fit-content;
+    max-width: 100%;
+}
+
+.lss-type-segment > .lss-ctl .lw-seg-btn {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: 24px;
+    padding: 3px 9px;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.3;
 }
 
 .lss-inline > .lss-ctl {
@@ -262,6 +283,18 @@ button.lss-help {
     flex-basis: auto;
 }
 
+.wbench.is-compact .lss-type-segment > .lss-ctl .lw-seg,
+.wbench.is-drawer-side .lss-type-segment > .lss-ctl .lw-seg {
+    width: 100%;
+}
+
+.wbench.is-compact .lss-type-segment > .lss-ctl .lw-seg-btn,
+.wbench.is-drawer-side .lss-type-segment > .lss-ctl .lw-seg-btn {
+    height: auto;
+    min-height: 32px;
+    padding: 5px 10px;
+}
+
 @media (max-width: 720px) {
     .lss-field.lss-inline:not(.lss-type-toggle):not(.lss-type-button) {
         flex-direction: column;
@@ -270,5 +303,15 @@ button.lss-help {
 
     .lss-inline > .lss-ctl {
         flex-basis: auto;
+    }
+
+    .lss-type-segment > .lss-ctl .lw-seg {
+        width: 100%;
+    }
+
+    .lss-type-segment > .lss-ctl .lw-seg-btn {
+        height: auto;
+        min-height: 32px;
+        padding: 5px 10px;
     }
 }

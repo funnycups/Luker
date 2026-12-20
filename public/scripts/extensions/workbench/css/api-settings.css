@@ -9,7 +9,7 @@
 .wbench .wb-api-sec-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .wbench .wb-api-plug-btn,
 .wbench .wb-api-add-toggle { flex: none; }
-.wbench .wb-api-filter-seg { align-self: flex-start; max-width: 100%; }
+.wbench .wb-api-filter-seg { align-self: flex-start; max-width: 100%; flex-wrap: wrap; }
 
 /* Section 1: Quick Assignment + Per-feature overrides */
 .wbench .wb-api-panel {

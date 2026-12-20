@@ -24,7 +24,8 @@
 .wbench .wb-checks { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-left: 6px; }
 .wbench .wb-setrow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 220px); align-items: center; gap: 12px; padding: 10px 12px; border-top: 1px solid var(--wb-border); }
 .wbench .wb-setrow:first-child { border-top: 0; }
-.wbench .wb-setrow > :last-child { justify-self: end; }
+.wbench .wb-setrow > :last-child { justify-self: end; max-width: 100%; }
+.wbench .wb-setrow > .lw-seg { flex-wrap: wrap; max-width: 100%; }
 .wbench .wb-setrow > .lw-select,
 .wbench .wb-setrow > .wb-select { justify-self: stretch; }
 .wbench .wb-setrow-name { font-size: 12.5px; }
@@ -94,13 +95,13 @@
 /* Extension settings page (declarations registered with registerSettings) */
 .wbench .wb-plugin-settings { display: flex; flex-direction: column; gap: 12px; }
 .wbench .wb-ps-list { display: flex; flex-direction: column; gap: 8px; }
-.wbench .wb-ps-card { border: 1px solid var(--wb-border); border-radius: var(--wb-r); background: var(--wb-surface); overflow: hidden; content-visibility: auto; contain-intrinsic-size: auto 48px; }
+.wbench .wb-ps-card { border: 1px solid var(--wb-border); border-radius: var(--wb-r); background: var(--wb-surface); overflow: hidden; min-width: 0; max-width: 100%; content-visibility: auto; contain-intrinsic-size: auto 48px; }
 .wbench .wb-ps-card[open] { border-color: color-mix(in srgb, var(--tone, var(--wb-accent)) 40%, var(--wb-border)); }
 .wbench .wb-ps-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 9px 12px; cursor: pointer; list-style: none; }
 .wbench .wb-ps-head::-webkit-details-marker { display: none; }
 .wbench .wb-ps-icon { display: inline-flex; color: var(--tone, var(--wb-muted)); flex: 0 0 auto; }
 .wbench .wb-ps-title { font-weight: 600; font-size: 13px; flex: 0 0 auto; }
 .wbench .wb-ps-status { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--wb-faint); font-size: 12px; }
-.wbench .wb-ps-body { padding: 0 12px 12px; }
+.wbench .wb-ps-body { padding: 0 12px 12px; min-width: 0; max-width: 100%; }
 .wbench .wb-ps-body:empty { display: none; }
 .wbench .wb-ps-error { color: var(--wb-danger, var(--lw-danger)); font-size: 12px; }

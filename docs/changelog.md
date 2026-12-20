@@ -25,6 +25,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Unified native popup styling with Workbench and migrated What's New, Update Center, onboarding, and Web Search confirmation modals onto the native popup.
 - Fixed redundant startup requests for World Info lists, user avatars, recent chats, and reasoning templates, as well as unintended Quick Reply and settings saves triggered during boot.
 - Fixed server crashes when a generation or upstream request is cancelled before the request is sent.
+- Fixed multi-option segmented controls in Workbench extension settings overflowing narrow mobile containers.
 
 ### Connections & Models
 
