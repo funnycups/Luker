@@ -72,6 +72,8 @@ import {
     initWorldInfo,
     charUpdatePrimaryWorld,
     charSetAuxWorlds,
+    createNewWorldInfo,
+    openWorldInfoEditor,
     flushPendingWorldEntries,
     updateWorldInfoList,
 } from './scripts/world-info.js';
@@ -6513,6 +6515,7 @@ export function callPopup(text, type, inputValue = '', { okButton, rows, wide, w
 
 export async function saveMetadata(options = {}) {
     const withMetadata = (options && typeof options === 'object') ? options.withMetadata : undefined;
+    const throwOnError = Boolean(options && typeof options === 'object' && options.throwOnError);
 
     try {
         // Group metadata failures use the complete writer. Preserve its messages
@@ -6527,14 +6530,23 @@ export async function saveMetadata(options = {}) {
             isChatSaving = true;
 
             const saved = await saveChatMetadataForContext(withMetadata, 0, saveContext);
-            if (!saved && saveContext.kind !== 'group') {
-                await saveChatInternal({ withMetadata, _context: saveContext });
+            if (!saved) {
+                if (saveContext.kind === 'group') {
+                    if (throwOnError) {
+                        throw new Error(t`Group chat metadata could not be saved.`);
+                    }
+                } else {
+                    await saveChatInternal({ withMetadata, _context: saveContext, throwOnError });
+                }
             }
 
             finishActiveChatSaveContext(saveContext);
         });
     } catch (error) {
         console.error('Error saving chat metadata', error);
+        if (throwOnError) {
+            throw error;
+        }
     } finally {
         activeChatSaveContext = null;
         isChatSaving = false;
@@ -6688,6 +6700,10 @@ const characterEditor = createCharacterEditorController({
     getCharaFilename,
     charUpdatePrimaryWorld,
     charSetAuxWorlds,
+    createNewWorldInfo,
+    openWorldInfoEditor,
+    setWorldInfoButtonClass,
+    translate,
     isMobile,
     saveSettingsDebounced,
     favsToHotswap,

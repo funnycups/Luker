@@ -1097,9 +1097,10 @@ export function createChatPersistenceController(host) {
      * @param {object} [options.withMetadata] Additional metadata to save with the chat.
      * @param {number} [options.mesId] The message ID to save the chat up to.
      * @param {boolean} [options.force] Force the saving despite the integrity check result.
+     * @param {boolean} [options.throwOnError] Re-throw write errors after reporting and invalidating snapshots.
      * @returns {Promise<void>}
      */
-    async function saveChatInternal({ chatName, withMetadata, mesId, force = false, _retryAttempt = 0 } = {}) {
+    async function saveChatInternal({ chatName, withMetadata, mesId, force = false, _retryAttempt = 0, throwOnError = false } = {}) {
         const liveChatMetadata = getChatMetadata();
         if (!liveChatMetadata?.integrity) {
             if (isChatTransitionInProgress()) {
@@ -1130,6 +1131,9 @@ export function createChatPersistenceController(host) {
                 t`Chat save aborted`,
                 { timeOut: 15000, preventDuplicates: true },
             );
+            if (throwOnError) {
+                throw new Error('Refusing to save: chat is not fully loaded.');
+            }
             return;
         }
 
@@ -1266,7 +1270,7 @@ export function createChatPersistenceController(host) {
                                     applyServerChatSnapshot(conflictSnapshot.snapshot, metadata);
                                 }
                             }
-                            await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat } });
+                            await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, throwOnError, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat } });
                             return;
                         }
                     }
@@ -1327,7 +1331,7 @@ export function createChatPersistenceController(host) {
                             applyServerChatSnapshot(conflictSnapshot.snapshot, metadata);
                         }
                     }
-                    await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat } });
+                    await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, throwOnError, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat } });
                     return;
                 }
             }
@@ -1349,6 +1353,9 @@ export function createChatPersistenceController(host) {
             if (writeTarget) {
                 invalidateChatWriteSnapshot(writeTarget);
                 consumePendingForceOverwrite(writeTarget);
+            }
+            if (throwOnError) {
+                throw error;
             }
         }
     }

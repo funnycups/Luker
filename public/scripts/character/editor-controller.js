@@ -15,6 +15,7 @@ import {
     resolveCharacterFormEditTarget,
 } from '../lib/character-form-edit.js';
 import { applyPatch as applyJsonPatch } from '../util/fast-json-patch.js';
+import { openCharacterLorebookDialog } from '../world-info/lorebook-binding-dialogs.js';
 
 /**
  * Apply a value at a (possibly dotted) path inside `target`, creating
@@ -166,7 +167,6 @@ export function createCharacterEditorController(host) {
     async function openCharacterWorldPopup() {
         const $ = getJQuery();
         const toastr = getToastr();
-        const OptionCtor = getOption();
         const chid = $('#set_character_world').data('chid');
         const menuType = host.getMenuType();
 
@@ -181,76 +181,43 @@ export function createCharacterEditorController(host) {
         const character = creating ? createSave : characters[chid];
         const fileName = host.getCharaFilename(chid);
         const charName = (creating ? character.name : character?.data?.name) || 'Nameless';
-        const worldId = (creating ? character.world : character?.data?.extensions?.world) || '';
-        const popupWorldNames = [...host.getWorldNames()];
-        const template = $('#character_world_template .character_world').clone();
-        template.find('.character_name').text(charName);
-
-        let primarySelection = 0;
-        async function handlePrimaryWorldSelect() {
-            const selection = ++primarySelection;
-            const selectedValue = $(this).val();
-            const worldIndex = selectedValue !== '' ? Number(selectedValue) : NaN;
-            const name = !isNaN(worldIndex) ? popupWorldNames[worldIndex] : '';
-            let saved = false;
-            try {
-                saved = await host.charUpdatePrimaryWorld(name, character);
-            } catch (error) {
-                console.error('Failed to save character world binding', error);
-            }
-            if (selection !== primarySelection) return;
-            if (!saved) {
-                const acknowledged = (creating ? character.world : character?.data?.extensions?.world) || '';
-                const index = popupWorldNames.indexOf(acknowledged);
-                primarySelect.val(index >= 0 ? String(index) : '');
-                toastr.error(t`The character world book binding could not be confirmed.`);
-            }
-        }
-
-        function handleExtrasWorldSelect(evt) {
-            const el = evt?.currentTarget ?? this;
-            const selectedValues = $(el).val();
-            const selected = Array.isArray(selectedValues) ? selectedValues : [];
-            const currentMenuType = host.getMenuType();
-            if (creating ? currentMenuType !== 'create' : currentMenuType === 'create' || !host.getCharacters().includes(character)) return;
-            const nextList = selected.map(i => popupWorldNames[i]).filter(Boolean);
-            host.charSetAuxWorlds(fileName, nextList);
-        }
-
-        const primarySelect = template.find('.character_world_info_selector');
-        popupWorldNames.forEach((item, i) => {
-            primarySelect.append(new OptionCtor(item, String(i), item === worldId, item === worldId));
-        });
-
-        const extrasSelect = template.find('.character_extra_world_info_selector');
+        const primaryName = (creating ? character.world : character?.data?.extensions?.world) || '';
         const existingCharLore = host.getWorldInfo().charLore?.find((e) => e.name === fileName);
-        popupWorldNames.forEach((item, i) => {
-            const array = (creating ? createSave.extra_books : existingCharLore?.extraBooks);
-            const isSelected = !!array?.includes(item);
-            extrasSelect.append(new OptionCtor(item, String(i), isSelected, isSelected));
-        });
+        const rawExtras = creating ? createSave.extra_books : existingCharLore?.extraBooks;
+        const extraNames = Array.isArray(rawExtras) ? [...rawExtras] : [];
 
-        const PopupCtor = host.Popup;
-        const popup = new PopupCtor(template, host.POPUP_TYPE.TEXT, '', {
-            onOpen: function (dlg) {
-                const popupDialog = $(dlg.dlg);
-
-                primarySelect.on('change', handlePrimaryWorldSelect);
-                extrasSelect.on('change', handleExtrasWorldSelect);
-
-                if (!host.isMobile()) {
-                    extrasSelect.select2({
-                        width: '100%',
-                        placeholder: t`No auxiliary Lorebooks set. Click here to select.`,
-                        allowClear: true,
-                        closeOnSelect: false,
-                        dropdownParent: popupDialog,
-                    });
+        await openCharacterLorebookDialog({
+            chid,
+            character,
+            creating,
+            fileName,
+            charName,
+            primaryName,
+            extraNames,
+            worldNames: [...host.getWorldNames()],
+            getPrimaryName: () => (creating ? character.world : character?.data?.extensions?.world) || '',
+            onUpdatePrimary: async (name) => {
+                const saved = await host.charUpdatePrimaryWorld(name, character);
+                if (saved && creating) {
+                    host.setWorldInfoButtonClass(undefined, Boolean(name && host.getWorldNames().includes(name)));
                 }
+                return saved;
             },
+            onUpdateExtras: (nextList) => {
+                const currentMenuType = host.getMenuType();
+                if (creating ? currentMenuType !== 'create' : currentMenuType === 'create' || !host.getCharacters().includes(character)) {
+                    throw new Error(t`Character selection changed. Reopen the lorebook dialog and try again.`);
+                }
+                host.charSetAuxWorlds(fileName, nextList);
+            },
+            onCreateWorld: (name) => host.createNewWorldInfo(name, { interactive: false }),
+            onOpenEditor: (name) => host.openWorldInfoEditor(name),
+            onRefreshWorldNames: () => [...host.getWorldNames()],
+            translate: host.translate,
+            Popup: host.Popup,
+            POPUP_TYPE: host.POPUP_TYPE,
+            toastr,
         });
-
-        await popup.show();
     }
 
     function openAlternateGreetings() {

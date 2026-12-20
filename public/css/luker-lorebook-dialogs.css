@@ -1,0 +1,267 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Unified styles for character, chat, and persona lorebook binding dialogs. */
+
+.luker-lorebook-dialog,
+.luker-lorebook-badge {
+    --luker-lore-amber: #f4b740;
+    --luker-lore-danger: #ef7d6e;
+}
+
+html[data-theme-luminance="light"] :is(.luker-lorebook-dialog, .luker-lorebook-badge),
+[data-theme="light"] :is(.luker-lorebook-dialog, .luker-lorebook-badge):not([data-theme="dark"]),
+:is(.luker-lorebook-dialog, .luker-lorebook-badge)[data-theme="light"] {
+    --luker-lore-amber: #9a5a00;
+    --luker-lore-danger: #c63d2d;
+}
+
+.luker-lorebook-dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 1em;
+    width: min(44em, 100%);
+    max-width: 100%;
+    text-align: left;
+}
+
+.luker-lorebook-heading {
+    margin: 0;
+    font-size: 1.12em;
+    font-weight: 650;
+}
+
+.luker-lorebook-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65em;
+    padding: 0.85em 0.95em;
+    border: 1px solid color-mix(in oklab, var(--SmartThemeBodyColor) 14%, transparent);
+    border-radius: 8px;
+    background: color-mix(in oklab, var(--SmartThemeBodyColor) 3%, transparent);
+}
+
+.luker-lorebook-section__header {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2em;
+}
+
+.luker-lorebook-section__title {
+    margin: 0;
+    font-size: 0.98em;
+    font-weight: 650;
+}
+
+.luker-lorebook-section__desc {
+    margin: 0;
+    font-size: 0.86em;
+    line-height: 1.4;
+    color: color-mix(in oklab, var(--SmartThemeBodyColor) 68%, transparent);
+}
+
+.luker-lorebook-primary-row {
+    display: flex;
+    align-items: center;
+    gap: 0.55em;
+    flex-wrap: wrap;
+}
+
+.luker-lorebook-primary-select {
+    flex: 1 1 14em;
+    min-width: 0;
+}
+
+.luker-lorebook-primary-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.4em;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+}
+
+.luker-lorebook-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35em;
+    white-space: nowrap;
+}
+
+.luker-lorebook-btn--primary {
+    border-color: color-mix(in oklab, var(--SmartThemeQuoteColor, #3fd0b4) 55%, transparent);
+    background: color-mix(in oklab, var(--SmartThemeQuoteColor, #3fd0b4) 18%, transparent);
+}
+
+.luker-lorebook-btn--danger:hover:not(:disabled) {
+    border-color: color-mix(in oklab, var(--lw-danger, var(--luker-lore-danger)) 60%, transparent);
+    color: var(--lw-danger, var(--luker-lore-danger));
+}
+
+.luker-lorebook-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+}
+
+.luker-lorebook-missing-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+    font-size: 0.84em;
+    color: var(--lw-amber, var(--luker-lore-amber));
+}
+
+.luker-lorebook-missing-note[hidden],
+.luker-lorebook-new-row[hidden],
+.luker-lorebook-new-error[hidden] {
+    display: none !important;
+}
+
+.luker-lorebook-new-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4em;
+    padding-top: 0.55em;
+    border-top: 1px solid color-mix(in oklab, var(--SmartThemeBodyColor) 12%, transparent);
+}
+
+.luker-lorebook-new-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.45em;
+    flex-wrap: wrap;
+}
+
+.luker-lorebook-new-input {
+    flex: 1 1 12em;
+    min-width: 0;
+}
+
+.luker-lorebook-new-error {
+    font-size: 0.84em;
+    color: var(--lw-danger, var(--luker-lore-danger));
+}
+
+.luker-lorebook-add-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+}
+
+.luker-lorebook-add-select {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.luker-lorebook-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4em;
+    max-height: 45vh;
+    overflow-y: auto;
+}
+
+.luker-lorebook-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.7em;
+    padding: 0.5em 0.7em;
+    border: 1px solid color-mix(in oklab, var(--SmartThemeBodyColor) 13%, transparent);
+    border-radius: 6px;
+    background: color-mix(in oklab, var(--SmartThemeBodyColor) 2.5%, transparent);
+}
+
+.luker-lorebook-row.is-missing {
+    border-color: color-mix(in oklab, var(--lw-amber, var(--luker-lore-amber)) 45%, transparent);
+}
+
+.luker-lorebook-row__info {
+    display: flex;
+    align-items: center;
+    gap: 0.45em;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.luker-lorebook-row__name {
+    min-width: 0;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.luker-lorebook-row__actions {
+    display: flex;
+    align-items: center;
+    gap: 0.35em;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+.luker-lorebook-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45em;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.luker-lorebook-option__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.luker-lorebook-option.is-empty {
+    opacity: 0.65;
+}
+
+.luker-lorebook-badge {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    padding: 0.1em 0.45em;
+    border-radius: 4px;
+    font-size: 0.76em;
+    font-weight: 600;
+    line-height: 1.3;
+}
+
+.luker-lorebook-badge.is-missing {
+    background: color-mix(in oklab, var(--lw-amber, var(--luker-lore-amber)) 20%, transparent);
+    color: var(--SmartThemeBodyColor);
+    border: 1px solid color-mix(in oklab, var(--lw-amber, var(--luker-lore-amber)) 45%, transparent);
+}
+
+.luker-lorebook-empty {
+    padding: 0.9em;
+    text-align: center;
+    font-size: 0.9em;
+    color: color-mix(in oklab, var(--SmartThemeBodyColor) 58%, transparent);
+    font-style: italic;
+}
+
+@media (max-width: 720px) {
+    .luker-lorebook-primary-row,
+    .luker-lorebook-row,
+    .luker-lorebook-new-controls {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .luker-lorebook-primary-select,
+    .luker-lorebook-new-input {
+        flex: 0 0 auto;
+        width: 100%;
+    }
+
+    .luker-lorebook-primary-actions,
+    .luker-lorebook-row__actions {
+        justify-content: flex-start;
+    }
+
+    .luker-lorebook-new-controls .luker-lorebook-btn {
+        justify-content: center;
+    }
+}

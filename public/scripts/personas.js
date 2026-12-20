@@ -53,10 +53,10 @@ import {
 import { debounce_timeout } from './constants.js';
 import { FILTER_TYPES, FilterHelper } from './filters.js';
 import { groups, selected_group } from './group-chats.js';
-import { POPUP_RESULT, POPUP_TYPE, Popup, callGenericPopup } from './popup.js';
-import { t } from './i18n.js';
+import { POPUP_RESULT, POPUP_TYPE, Popup } from './popup.js';
+import { t, translate } from './i18n.js';
 import { openWorldInfoEditor, world_names } from './world-info.js';
-import { renderTemplateAsync } from './templates.js';
+import { openPersonaLorebookDialog } from './world-info/lorebook-binding-dialogs.js';
 import { saveMetadataDebounced } from './extensions.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { SlashCommand } from './slash-commands/SlashCommand.js';
@@ -586,9 +586,12 @@ function getEditableDedicatedPersonaContext(personaAvatarId) {
     };
 }
 
-async function updateDedicatedPersonaEntry(personaAvatarId, mutator) {
+async function updateDedicatedPersonaEntry(personaAvatarId, mutator, { throwOnError = false } = {}) {
     const context = getEditableDedicatedPersonaContext(personaAvatarId);
     if (!context) {
+        if (throwOnError) {
+            throw new Error(t`Dedicated persona context is unavailable.`);
+        }
         return false;
     }
 
@@ -601,7 +604,7 @@ async function updateDedicatedPersonaEntry(personaAvatarId, mutator) {
 
     const nextEntries = [...context.entries];
     nextEntries[context.index] = nextEntry;
-    return await setCharacterDedicatedPersonaEntries(context.characterAvatar, nextEntries);
+    return await setCharacterDedicatedPersonaEntries(context.characterAvatar, nextEntries, { throwOnError });
 }
 
 function removePersonaFromGlobalStore(avatarId, { clearCurrentChatLock = false } = {}) {
@@ -860,9 +863,12 @@ function normalizeDedicatedPersonaEntries(entries) {
     return normalized;
 }
 
-export async function setCharacterDedicatedPersonaEntries(characterAvatar, entries, { restoreRemovedToGlobal = true } = {}) {
+export async function setCharacterDedicatedPersonaEntries(characterAvatar, entries, { restoreRemovedToGlobal = true, throwOnError = false } = {}) {
     const character = getCharacterByAvatar(characterAvatar);
     if (!character) {
+        if (throwOnError) {
+            throw new Error(t`Dedicated persona context is unavailable.`);
+        }
         return false;
     }
 
@@ -905,6 +911,9 @@ export async function setCharacterDedicatedPersonaEntries(characterAvatar, entri
     } catch (error) {
         if (error instanceof CharacterWriteError) {
             console.error('Failed to sync dedicated personas to character card', error.status, error.message);
+            if (throwOnError) {
+                throw error;
+            }
             return false;
         }
         throw error;
@@ -2406,40 +2415,46 @@ async function onPersonaLoreButtonClick({ shiftKey, altKey }) {
         return;
     }
 
-    const template = $(await renderTemplateAsync('personaLorebook'));
+    let lastCommittedLorebook = selectedLorebook;
 
-    const worldSelect = template.find('select');
-    template.find('.persona_name').text(personaName);
+    await openPersonaLorebookDialog({
+        personaName,
+        selectedName: selectedLorebook,
+        worldNames: [...world_names],
+        onChangeSelection: async (nextName) => {
+            const isDedicated = isPersonaDedicatedToCurrentCharacter(user_avatar);
+            const hasPersona = Boolean(power_user.personas[user_avatar]);
 
-    for (const worldName of world_names) {
-        const option = document.createElement('option');
-        option.value = worldName;
-        option.innerText = worldName;
-        option.selected = selectedLorebook === worldName;
-        worldSelect.append(option);
-    }
+            power_user.persona_description_lorebook = nextName;
+            if (isDedicated) {
+                try {
+                    await updateDedicatedPersonaEntry(user_avatar, () => ({ lorebook: nextName }), { throwOnError: true });
+                } catch (err) {
+                    power_user.persona_description_lorebook = lastCommittedLorebook;
+                    $('#persona_lore_button').toggleClass('world_set', Boolean(lastCommittedLorebook));
+                    throw err;
+                }
+            } else if (hasPersona) {
+                const object = getOrCreatePersonaDescriptor();
+                object.lorebook = nextName;
+            }
 
-    worldSelect.on('change', async function () {
-        power_user.persona_description_lorebook = String($(this).val());
+            lastCommittedLorebook = nextName;
+            $('#persona_lore_button').toggleClass('world_set', Boolean(nextName));
+            if (!isDedicated) {
+                saveSettingsDebounced();
+            }
 
-        if (isPersonaDedicatedToCurrentCharacter(user_avatar)) {
-            await updateDedicatedPersonaEntry(user_avatar, () => ({ lorebook: power_user.persona_description_lorebook }));
-        } else if (power_user.personas[user_avatar]) {
-            const object = getOrCreatePersonaDescriptor();
-            object.lorebook = power_user.persona_description_lorebook;
-        }
-
-        $('#persona_lore_button').toggleClass('world_set', !!power_user.persona_description_lorebook);
-        if (!isPersonaDedicatedToCurrentCharacter(user_avatar)) {
-            saveSettingsDebounced();
-        }
-
-        if (power_user.personas[user_avatar]) {
-            await eventSource.emit(event_types.PERSONA_UPDATED, user_avatar);
-        }
+            if (hasPersona) {
+                await eventSource.emit(event_types.PERSONA_UPDATED, user_avatar);
+            }
+        },
+        onOpenEditor: (name) => openWorldInfoEditor(name),
+        translate,
+        Popup,
+        POPUP_TYPE,
+        toastr,
     });
-
-    await callGenericPopup(template, POPUP_TYPE.TEXT);
 }
 
 async function onPersonaDescriptionPositionInput() {

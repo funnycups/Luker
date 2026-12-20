@@ -49,6 +49,7 @@
     <link rel="stylesheet" type="text/css" href="css/code-editor.css">
     <link rel="stylesheet" type="text/css" href="css/luker-tabs.css">
     <link rel="stylesheet" type="text/css" href="css/luker-manage-bound-presets.css">
+    <link rel="stylesheet" type="text/css" href="css/luker-lorebook-dialogs.css">
     <link rel="stylesheet" type="text/css" href="scripts/lens-shared/select.css">
     <link rel="stylesheet" type="text/css" href="scripts/lens-shared/tag-input.css">
     <link rel="stylesheet" type="text/css" href="scripts/lens-shared/grouped-preset-select.css">
@@ -7647,41 +7648,6 @@
             </div>
         </div>
         <!-- templates for JS to reuse when needed -->
-        <div id="character_world_template" class="template_element">
-            <div class="character_world range-block flexFlowColumn flex-container">
-                <div class="range-block-title">
-                    <h3>
-                        <span data-i18n="Select a World Info file for">Select a World Info file for</span>
-                        <span class="character_name"></span>:
-                    </h3>
-                </div>
-                <h4 data-i18n="Primary Lorebook">Primary Lorebook</h4>
-                <div class="range-block-counter justifyLeft flex-container flexFlowColumn margin-bot-10px">
-                    <span data-i18n="A selected World Info will be bound to this character as its own Lorebook.">A selected World Info will be bound to this character as its own Lorebook.</span>
-                    <span data-i18n="When generating an AI reply, it will be combined with the entries from a global World Info selector.">When generating an AI reply, it will be combined with the entries from a global World Info selector.</span>
-                    <span data-i18n="Exporting a character would also export the selected Lorebook file embedded in the JSON data.">Exporting a character would also export the selected Lorebook file embedded in the JSON data.</span>
-                </div>
-                <div class="range-block-range wide100p">
-                    <select class="character_world_info_selector wide100p">
-                        <option value="">--- None ---</option>
-                    </select>
-                </div>
-                <div class="range-block-title">
-                    <h4>
-                        <span data-i18n="Additional Lorebooks">Additional Lorebooks</span>
-                    </h4>
-                </div>
-                <div class="range-block-counter justifyLeft flex-container flexFlowColumn margin-bot-10px">
-                    <span data-i18n="Associate one or more auxillary Lorebooks with this character.">Associate one or more auxillary Lorebooks with this character.</span><br>
-                    <span data-i18n="NOTE: These choices are optional and won't be preserved on character export!">NOTE: These choices are optional and won't be preserved on character export!</span>
-                </div>
-                <div class="range-block-range wide100p">
-                    <select class="character_extra_world_info_selector wide100p" multiple>
-                        <option value="" data-i18n="-- World Info not found --">-- World Info not found --</option>
-                    </select>
-                </div>
-            </div>
-        </div>
         <div id="past_chat_template" class="template_element">
             <div class="select_chat_block_wrapper flex-container">
                 <div class="select_chat_block  wide100p flex-container" file_name="">

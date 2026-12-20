@@ -35,6 +35,7 @@ import {
 import { accountStorage } from './util/AccountStorage.js';
 import { getOrCreatePersonaDescriptor, setPersonaDescription, user_avatar } from './personas.js';
 import { destroyLukerSelectsIn, enhanceLukerSelect, refreshOpenLukerSelect, syncLukerSelect } from './lens-shared/select.js';
+import { openChatLorebookDialog } from './world-info/lorebook-binding-dialogs.js';
 import { buildBulkDeleteConfirmBody } from './lens-shared/select-actions.js';
 import { downloadTextFilesAsZip } from './zip-export.js';
 import { enhanceLukerTagInput, destroyLukerTagInput } from './lens-shared/tag-input.js';
@@ -10746,64 +10747,42 @@ export async function assignLorebookToChat(event) {
         return;
     }
 
-    const template = $(await renderTemplateAsync('chatLorebook'));
+    await openChatLorebookDialog({
+        chatId: getCurrentChatId(),
+        selectedNames,
+        worldNames: [...world_names],
+        onChangeSelection: async (nextList) => {
+            const previousSelection = getChatWorldInfoNames(chat_metadata, { onlyExisting: false });
+            const hadMetadataKey = Object.prototype.hasOwnProperty.call(chat_metadata, METADATA_KEY);
+            const previousRaw = chat_metadata[METADATA_KEY];
+            const nextSelection = setChatWorldInfoSelection(nextList);
 
-    const worldSelect = template.find('select');
-    const chatName = template.find('.chat_name');
-    chatName.text(getCurrentChatId());
-    let pendingSelection = [...selectedNames];
+            $('.chat_lorebook_button').toggleClass('world_set', nextSelection.length > 0);
 
-    for (const worldName of world_names) {
-        const option = document.createElement('option');
-        option.value = worldName;
-        option.innerText = worldName;
-        option.selected = selectedNames.includes(worldName);
-        worldSelect.append(option);
-    }
+            if (JSON.stringify(previousSelection) !== JSON.stringify(nextSelection)) {
+                try {
+                    await saveMetadata({ throwOnError: true });
+                } catch (err) {
+                    if (hadMetadataKey) {
+                        chat_metadata[METADATA_KEY] = previousRaw;
+                    } else {
+                        delete chat_metadata[METADATA_KEY];
+                    }
+                    $('.chat_lorebook_button').toggleClass('world_set', getChatWorldInfoNames(chat_metadata).length > 0);
+                    throw err;
+                }
+            }
 
-    worldSelect.on('change', function () {
-        pendingSelection = normalizeArray(
-            Array.isArray($(this).val())
-                ? $(this).val()
-                : [$(this).val()],
-        )
-            .map((worldName) => resolveWorldInfoName(worldName))
-            .filter(Boolean)
-            .filter(onlyUnique);
+            return nextSelection;
+        },
+        onOpenEditor: (name) => openWorldInfoEditor(name),
+        translate,
+        Popup,
+        POPUP_TYPE,
+        toastr,
     });
 
-    try {
-        const popup = new Popup(template, POPUP_TYPE.TEXT, '', {
-            wide: true,
-            allowVerticalScrolling: true,
-            onOpen: (popup) => {
-                if (worldSelect.length && typeof worldSelect.select2 === 'function' && !isMobile()) {
-                    const popupDialog = $(popup.dlg);
-                    worldSelect.select2({
-                        width: '100%',
-                        closeOnSelect: false,
-                        placeholder: t`Select lorebooks...`,
-                        searchInputPlaceholder: t`Search lorebooks...`,
-                        dropdownParent: popupDialog,
-                    });
-                }
-            },
-        });
-        await popup.show();
-    } finally {
-        if (worldSelect.length && typeof worldSelect.select2 === 'function' && worldSelect.hasClass('select2-hidden-accessible')) {
-            worldSelect.select2('destroy');
-        }
-    }
-
-    const previousSelection = getChatWorldInfoNames(chat_metadata, { onlyExisting: false });
-    const nextSelection = setChatWorldInfoSelection(pendingSelection);
-
-    $('.chat_lorebook_button').toggleClass('world_set', nextSelection.length > 0);
-
-    if (JSON.stringify(previousSelection) !== JSON.stringify(nextSelection)) {
-        await saveMetadata();
-    }
+    $('.chat_lorebook_button').toggleClass('world_set', getChatWorldInfoNames(chat_metadata).length > 0);
 }
 
 /**
