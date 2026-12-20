@@ -978,7 +978,7 @@ export function initTextGenSettings() {
         saveSettingsDebounced();
     });
 
-    $('#textgen_type').on('change', function () {
+    $('#textgen_type').on('change', function (_e, data) {
         const type = String($(this).val());
         textgenerationwebui_settings.type = type;
 
@@ -1008,7 +1008,7 @@ export function initTextGenSettings() {
 
         $('#main_api').trigger('change');
 
-        if (!SERVER_INPUTS[type] || textgenerationwebui_settings.server_urls[type]) {
+        if (!data?.skipReconnect && (!SERVER_INPUTS[type] || textgenerationwebui_settings.server_urls[type])) {
             $('#api_button_textgenerationwebui').trigger('click');
         }
 

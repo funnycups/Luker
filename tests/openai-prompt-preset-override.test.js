@@ -2,9 +2,14 @@
 
 import { describe, expect, test } from '@jest/globals';
 import {
+    applyConnectionFieldsToSettingsSnapshot,
+    applyPresetFieldsToSettingsSnapshot,
     buildScopedOpenAISettings,
+    extractConnectionSecretId,
     normalizeGenerationPresetOverrideOptions,
+    resolveActiveConnectionProfileSecretId,
 } from '../public/scripts/lib/openai-prompt-override.js';
+import { stripOpenAIConnectionFieldsFromPreset } from '../public/scripts/lib/openai-preset-fields.js';
 import { CURRENT_PRESET_SENTINEL } from '../public/scripts/lib/builtin-presets.js';
 import { DIRECTOR_PURE_PRESET_BODY } from '../public/scripts/extensions/orchestrator/pure-preset-body.js';
 
@@ -172,5 +177,78 @@ describe('openai-prompt-override', () => {
         expect(settings.prompts[0].content).toBe('NamedPresetPrompt');
         expect(baseSettings.temp_openai).toBe(0.8);
         expect(baseSettings.prompts[0].content).toBe('Base');
+    });
+
+    test('applyConnectionFieldsToSettingsSnapshot preserves secret_id while preset application and stripping exclude secret_id', () => {
+        const snapshot = {
+            chat_completion_source: 'openai',
+            openai_model: 'gpt-4o',
+        };
+        applyConnectionFieldsToSettingsSnapshot(snapshot, {
+            chat_completion_source: 'custom',
+            custom_url: 'https://relay.example/v1',
+            secret_id: 'sec-profile-1',
+        });
+        expect(snapshot.chat_completion_source).toBe('custom');
+        expect(snapshot.custom_url).toBe('https://relay.example/v1');
+        expect(snapshot.secret_id).toBe('sec-profile-1');
+
+        // Preset fields must never copy secret_id onto settings snapshot
+        const presetTarget = { temp_openai: 1 };
+        applyPresetFieldsToSettingsSnapshot(presetTarget, {
+            temperature: 0.4,
+            secret_id: 'sec-should-not-copy',
+        }, { includeConnectionFields: true, includeGenerationFields: true });
+        expect(presetTarget.temp_openai).toBe(0.4);
+        expect(presetTarget).not.toHaveProperty('secret_id');
+
+        // Stripping preset for export removes any leaked secret_id keys
+        const stripped = stripOpenAIConnectionFieldsFromPreset({
+            temperature: 0.7,
+            openai_model: 'gpt-4o',
+            secret_id: 'sec-leaked',
+            'secret-id': 'sec-leaked-kebab',
+        });
+        expect(stripped).toEqual({ temperature: 0.7 });
+
+        // Clearing secret_id explicitly removes it from snapshot
+        applyConnectionFieldsToSettingsSnapshot(snapshot, { secret_id: '' });
+        expect(snapshot).not.toHaveProperty('secret_id');
+    });
+
+    test('extractConnectionSecretId and resolveActiveConnectionProfileSecretId handle apiPresetName and active status checks', () => {
+        expect(extractConnectionSecretId({ secret_id: ' sec-a ' })).toBe('sec-a');
+        expect(extractConnectionSecretId({ 'secret-id': 'sec-b' })).toBe('sec-b');
+        expect(extractConnectionSecretId({ secretId: 'sec-c' })).toBe('sec-c');
+        expect(extractConnectionSecretId(null)).toBe('');
+
+        const connectionManager = {
+            selectedProfile: 'p-custom',
+            profiles: [
+                { id: 'p-custom', mode: 'cc', api: 'custom', 'secret-id': 'sec-custom-1' },
+                { id: 'p-tc', mode: 'tc', api: 'ooba', 'secret-id': 'sec-tc-1' },
+            ],
+        };
+        const resolveSourceFromAlias = (alias) => alias;
+
+        expect(resolveActiveConnectionProfileSecretId({
+            connectionManager,
+            chatCompletionSource: 'custom',
+            resolveSourceFromAlias,
+        })).toBe('sec-custom-1');
+
+        // Source mismatch must not leak active profile's secret into a different provider
+        expect(resolveActiveConnectionProfileSecretId({
+            connectionManager,
+            chatCompletionSource: 'openai',
+            resolveSourceFromAlias,
+        })).toBe('');
+
+        // Non-cc profiles must not be returned for chat-completions status
+        expect(resolveActiveConnectionProfileSecretId({
+            connectionManager: { ...connectionManager, selectedProfile: 'p-tc' },
+            chatCompletionSource: 'custom',
+            resolveSourceFromAlias,
+        })).toBe('');
     });
 });

@@ -87,6 +87,9 @@ export function compactProfile(profile, mode) {
     }
     // Strip provider-specific fields that don't belong to the chosen source
     if (def) {
+        if (!def.secretKey) {
+            delete profile['secret-id'];
+        }
         if (profile.source !== 'jina') {
             delete profile['jina-late-chunking'];
             delete profile['jina-dimensions'];

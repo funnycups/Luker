@@ -86,7 +86,66 @@ export function applyPresetFieldsToSettingsSnapshot(targetSettings, presetSource
 }
 
 /**
+ * Extract a trimmed per-request secret ID from an override or settings object.
+ * Supports `secret_id`, `secret-id`, and `secretId` keys.
+ *
+ * @param {object|null|undefined} source
+ * @returns {string}
+ */
+export function extractConnectionSecretId(source) {
+    if (!source || typeof source !== 'object') {
+        return '';
+    }
+    return String(
+        source.secret_id
+        || source['secret-id']
+        || source.secretId
+        || '',
+    ).trim();
+}
+
+/**
+ * Resolve the active main-chat connection profile's `secret-id` when the
+ * selected `cc` profile matches the current `chatCompletionSource`.
+ *
+ * @param {object} [params]
+ * @param {object|null} [params.connectionManager]
+ * @param {string} [params.chatCompletionSource]
+ * @param {(apiAlias: string) => string} [params.resolveSourceFromAlias]
+ * @returns {string}
+ */
+export function resolveActiveConnectionProfileSecretId({
+    connectionManager = null,
+    chatCompletionSource = '',
+    resolveSourceFromAlias = null,
+} = {}) {
+    const selectedId = String(connectionManager?.selectedProfile || '').trim();
+    const profiles = connectionManager?.profiles;
+    if (!selectedId || !Array.isArray(profiles)) {
+        return '';
+    }
+    const profile = profiles.find(p => p && p.id === selectedId);
+    if (!profile || String(profile.mode || '') !== 'cc') {
+        return '';
+    }
+    const secretId = extractConnectionSecretId(profile);
+    if (!secretId) {
+        return '';
+    }
+    const currentSource = String(chatCompletionSource || '').trim();
+    if (currentSource && typeof resolveSourceFromAlias === 'function') {
+        const profileSource = String(resolveSourceFromAlias(profile.api) || '').trim();
+        if (profileSource && profileSource !== currentSource) {
+            return '';
+        }
+    }
+    return secretId;
+}
+
+/**
  * Apply connection-only field overrides onto a target OpenAI settings snapshot in place.
+ * Also propagates per-request `secret_id` onto the transient settings snapshot without
+ * adding `secret_id` to `settingsToUpdate` (so chat-completion preset exports never include it).
  *
  * @param {object} targetSettings
  * @param {object|null} overrides
@@ -104,6 +163,14 @@ export function applyConnectionFieldsToSettingsSnapshot(targetSettings, override
         }
         const [, settingsKey] = settingsToUpdate[presetKey];
         targetSettings[settingsKey] = structuredClone(rawValue);
+    }
+    if (Object.hasOwn(overrides, 'secret_id') || Object.hasOwn(overrides, 'secret-id') || Object.hasOwn(overrides, 'secretId')) {
+        const secretId = extractConnectionSecretId(overrides);
+        if (secretId) {
+            targetSettings.secret_id = secretId;
+        } else {
+            delete targetSettings.secret_id;
+        }
     }
 }
 

@@ -140,6 +140,8 @@ export function isOpenAIConnectionPresetField(presetKey) {
     return Boolean(settingsToUpdate?.[presetKey]?.[3]);
 }
 
+const NON_PRESET_SECRET_FIELDS = new Set(['secret_id', 'secret-id', 'secretId']);
+
 /**
  * Remove connection/model fields from a chat-completion preset object.
  * @param {object} preset
@@ -148,7 +150,7 @@ export function isOpenAIConnectionPresetField(presetKey) {
 export function stripOpenAIConnectionFieldsFromPreset(preset) {
     const source = preset && typeof preset === 'object' ? structuredClone(preset) : {};
     for (const key of Object.keys(source)) {
-        if (isOpenAIConnectionPresetField(key)) {
+        if (isOpenAIConnectionPresetField(key) || NON_PRESET_SECRET_FIELDS.has(key)) {
             delete source[key];
         }
     }

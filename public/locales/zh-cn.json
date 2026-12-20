@@ -2978,6 +2978,7 @@
     "API set to ${0}, trying to connect..": "API 已切换至 ${0}，重连中……",
     "the current API": "当前的API",
     "Suppress the toast message on connection": "连接时不显示 toast 提示",
+    "Whether to connect to the API after switching": "切换后是否自动连接 API",
     "API to connect to": "要连接的 API",
     "Connect to an API. If no argument is provided, it will return the currently connected API.": "连接到 API。如果没有提供参数，它将返回当前连接的 API。",
     "Available APIs:": "可用的 API：",

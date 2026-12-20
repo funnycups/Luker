@@ -289,6 +289,7 @@ export function initDefaultSlashCommands() {
                 return '';
             }
 
+            const autoConnect = !isFalseBoolean(String(args?.connect ?? 'true'));
             let connectionRequired = false;
 
             if (main_api !== apiConfig.selected) {
@@ -299,25 +300,25 @@ export function initDefaultSlashCommands() {
 
             if (apiConfig.source && oai_settings.chat_completion_source !== apiConfig.source) {
                 $(`#chat_completion_source option[value='${apiConfig.source}']`).prop('selected', true);
-                $('#chat_completion_source').trigger('change');
+                $('#chat_completion_source').trigger('change', [{ skipReconnect: !autoConnect }]);
                 connectionRequired = true;
             }
 
             if (apiConfig.type && textgenerationwebui_settings.type !== apiConfig.type) {
                 $(`#textgen_type option[value='${apiConfig.type}']`).prop('selected', true);
-                $('#textgen_type').trigger('change');
+                $('#textgen_type').trigger('change', [{ skipReconnect: !autoConnect }]);
                 connectionRequired = true;
             }
 
-            if (connectionRequired && apiConfig.button) {
+            if (connectionRequired && autoConnect && apiConfig.button) {
                 $(apiConfig.button).trigger('click');
             }
 
             const quiet = isTrueBoolean(args?.quiet?.toString());
-            const toast = quiet ? jQuery() : toastr.info(t`API set to ${text}, trying to connect..`);
+            const toast = (quiet || !autoConnect) ? jQuery() : toastr.info(t`API set to ${text}, trying to connect..`);
 
             try {
-                if (connectionRequired) {
+                if (connectionRequired && autoConnect) {
                     await waitUntilCondition(() => online_status !== 'no_connection', 5000, 100);
                 }
                 console.log('Connection successful');
@@ -335,6 +336,13 @@ export function initDefaultSlashCommands() {
                 description: t`Suppress the toast message on connection`,
                 typeList: [ARGUMENT_TYPE.BOOLEAN],
                 defaultValue: 'false',
+                enumList: commonEnumProviders.boolean('trueFalse')(),
+            }),
+            SlashCommandNamedArgument.fromProps({
+                name: 'connect',
+                description: t`Whether to connect to the API after switching`,
+                typeList: [ARGUMENT_TYPE.BOOLEAN],
+                defaultValue: 'true',
                 enumList: commonEnumProviders.boolean('trueFalse')(),
             }),
         ],
@@ -6806,7 +6814,7 @@ async function setApiUrlCallback({ api = null, connect = 'true', quiet = 'false'
             return '';
         }
 
-        $('#pollinations_endpoint').val(url).trigger('input');
+        $('#pollinations_endpoint').val(url).trigger('input', [{ skipReconnect: !autoConnect }]);
 
         if (autoConnect) {
             $('#api_button_openai').trigger('click');

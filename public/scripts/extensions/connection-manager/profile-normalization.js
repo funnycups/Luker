@@ -12,11 +12,15 @@ export const CC_COMMANDS = [
     'api',
     // Keep duplicated API application for legacy command sequencing consistency.
     'api',
-    'api-url',
-    'custom-models',
-    'model',
     'proxy',
     'base-url',
+    'custom-include-body',
+    'custom-exclude-body',
+    'custom-include-headers',
+    'api-url',
+    'secret-id',
+    'custom-models',
+    'model',
     'stop-strings',
     'start-reply-with',
     'reasoning-template',
@@ -35,16 +39,13 @@ export const CC_COMMANDS = [
     'openrouter-allow-fallbacks',
     'openrouter-use-fallback',
     'openrouter-middleout',
-    'custom-include-body',
-    'custom-exclude-body',
-    'custom-include-headers',
-    'secret-id',
 ];
 
 export const TC_COMMANDS = [
     'api',
-    'preset',
     'api-url',
+    'secret-id',
+    'preset',
     'model',
     'sysprompt',
     'sysprompt-state',
@@ -55,7 +56,6 @@ export const TC_COMMANDS = [
     'stop-strings',
     'start-reply-with',
     'reasoning-template',
-    'secret-id',
 ];
 
 // Pure-data fields stored on embedding-mode profiles. These are NOT slash commands —

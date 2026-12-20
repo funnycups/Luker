@@ -4584,6 +4584,7 @@
     "Duplicates the currently selected character.": "複製當前選中的角色。",
     "the current API": "當前的API",
     "Suppress the toast message on connection": "連線時不顯示 toast 提示",
+    "Whether to connect to the API after switching": "切換後是否自動連線 API",
     "API to connect to": "要連線的 API",
     "Connect to an API. If no argument is provided, it will return the currently connected API.": "連線到 API。如果沒有提供引數，它將返回當前連線的 API。",
     "Available APIs:": "可用的 API：",

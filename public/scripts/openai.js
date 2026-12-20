@@ -150,7 +150,7 @@ import { t, translate } from './i18n.js';
 import { ToolManager } from './tool-calling.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { AbortReason } from './util/AbortReason.js';
-import { resolveChatCompletionRequestProfile } from './extensions/connection-manager/profile-resolver.js';
+import { resolveChatCompletionRequestProfile, resolveChatSourceFromApiAlias } from './extensions/connection-manager/profile-resolver.js';
 import { COMETAPI_IGNORE_PATTERNS, IGNORE_SYMBOL, MEDIA_DISPLAY, MEDIA_TYPE } from './constants.js';
 import { PRESET_LINKED_LOREBOOK_KEY, maybeDeleteLinkedLorebookForPresetDeletion } from './world-info.js';
 import { showUndoToast } from './undo-toast.js';
@@ -195,7 +195,9 @@ import {
     applyConnectionFieldsToSettingsSnapshot,
     applyPresetFieldsToSettingsSnapshot,
     buildScopedOpenAISettings,
+    extractConnectionSecretId,
     normalizeGenerationPresetOverrideOptions,
+    resolveActiveConnectionProfileSecretId,
 } from './lib/openai-prompt-override.js';
 
 export {
@@ -879,6 +881,8 @@ function getSettingsForRequest({ llmPresetName = '', llmPresetOverride = null, a
             });
         }
     }
+
+    delete settings.secret_id;
 
     if (apiPresetName) {
         const resolved = resolveChatCompletionRequestProfile({
@@ -4649,12 +4653,8 @@ async function sendOpenAIRequest(type, messages, signal, {
         delete requestBody.tools;
         delete requestBody.tool_choice;
     }
-    const requestSecretId = String(
-        apiSettingsOverride?.secret_id
-        || apiSettingsOverride?.['secret-id']
-        || apiSettingsOverride?.secretId
-        || '',
-    ).trim();
+    const requestSecretId = extractConnectionSecretId(apiSettingsOverride)
+        || extractConnectionSecretId(requestSettings);
     if (requestSecretId) {
         requestBody.secret_id = requestSecretId;
     }
@@ -7430,7 +7430,7 @@ function syncReasoningEffortUI() {
     $thoughts.prop('disabled', thinkingOff);
 }
 
-async function getStatusOpen() {
+async function getStatusOpen({ preferActiveSecret = false } = {}) {
     // Arm the readiness promise BEFORE any early-return path below, so that
     // consumers who race us with `whenChatCompletionModelListReady()` between
     // "we entered getStatusOpen" and "we bailed early" don't wait forever.
@@ -7438,13 +7438,13 @@ async function getStatusOpen() {
     beginChatCompletionModelListLoad();
 
     try {
-        return await getStatusOpenInner();
+        return await getStatusOpenInner({ preferActiveSecret });
     } finally {
         settleChatCompletionModelListLoad();
     }
 }
 
-async function getStatusOpenInner() {
+async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
     const noValidateSources = [
         chat_completion_sources.AI21,
         chat_completion_sources.PERPLEXITY,
@@ -7492,6 +7492,17 @@ async function getStatusOpenInner() {
     let data = {
         chat_completion_source: oai_settings.chat_completion_source,
     };
+
+    if (!preferActiveSecret) {
+        const activeProfileSecretId = resolveActiveConnectionProfileSecretId({
+            connectionManager: extension_settings?.connectionManager,
+            chatCompletionSource: oai_settings.chat_completion_source,
+            resolveSourceFromAlias: resolveChatSourceFromApiAlias,
+        });
+        if (activeProfileSecretId) {
+            data.secret_id = activeProfileSecretId;
+        }
+    }
 
     if (oai_settings.base_url && isProxySupportedSource) {
         data.base_url = oai_settings.base_url;
@@ -9472,11 +9483,13 @@ async function onConnectButtonClick(e) {
     }
 
     // Other generic configs
+    let wroteNewSecret = false;
     const config = apiSourceConfig[oai_settings.chat_completion_source];
     if (config) {
         const apiKey = String($(config.selector).val()).trim();
         if (apiKey.length) {
             await writeSecret(config.key, apiKey);
+            wroteNewSecret = true;
         }
 
         if (!secret_state[config.key] && (!config.proxy || !hasCustomEndpoint) && !config.keyless) {
@@ -9487,7 +9500,7 @@ async function onConnectButtonClick(e) {
 
     startStatusLoading();
     saveSettingsDebounced();
-    await getStatusOpen();
+    await getStatusOpen({ preferActiveSecret: wroteNewSecret });
 }
 
 function updateKimiPartialNameVisibility() {
@@ -10742,13 +10755,15 @@ export function initOpenAI() {
         saveSettingsDebounced();
     });
 
-    $('#chat_completion_source').on('change', function () {
+    $('#chat_completion_source').on('change', function (_e, data) {
         cancelStatusCheck('Chat Completion source changed');
         model_list = [];
         oai_settings.chat_completion_source = String($(this).find(':selected').val());
         toggleChatCompletionForms();
         saveSettingsDebounced();
-        reconnectOpenAi();
+        if (!data?.skipReconnect) {
+            reconnectOpenAi();
+        }
         forceCharacterEditorTokenize();
         updateFeatureSupportFlags();
         syncLiveReasoningEffortFromPreset();
@@ -11177,10 +11192,12 @@ export function initOpenAI() {
         oai_settings.zai_endpoint = String($(this).val());
         saveSettingsDebounced();
     });
-    $('#pollinations_endpoint').on('input', function () {
+    $('#pollinations_endpoint').on('input', function (_e, data) {
         oai_settings.pollinations_endpoint = String($(this).val());
         $('#pollinations_key_section').toggle(oai_settings.pollinations_endpoint === POLLINATIONS_ENDPOINT.AUTHENTICATED);
-        reconnectOpenAi();
+        if (!data?.skipReconnect) {
+            reconnectOpenAi();
+        }
         saveSettingsDebounced();
     });
     $('#siliconflow_endpoint').on('input', function () {

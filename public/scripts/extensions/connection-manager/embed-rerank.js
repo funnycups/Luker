@@ -258,7 +258,7 @@ function readSecretsForKey(secretKey) {
     })).filter(item => item.id);
 }
 
-function refreshSecretSelect($select, sourceDef, currentValue) {
+function refreshSecretSelect($select, sourceDef, currentValue, { allowOrphan = false } = {}) {
     $select.empty();
     if (!sourceDef?.secretKey) {
         $select.append('<option value=""></option>');
@@ -274,10 +274,13 @@ function refreshSecretSelect($select, sourceDef, currentValue) {
         $select.append(`<option value="${escapeHtml(item.id)}"${currentValue === item.id ? ' selected' : ''}>${escapeHtml(labelText)}</option>`);
     }
 
-    if (currentValue && !items.some(i => i.id === currentValue)) {
-        // Persist orphan id so the user doesn't lose their reference
+    if (currentValue && items.some(i => i.id === currentValue)) {
+        $select.val(currentValue);
+    } else if (allowOrphan && currentValue) {
+        // Same-source orphan reference on initial open: preserve so user can inspect or replace it.
         $select.append(`<option value="${escapeHtml(currentValue)}" selected>${escapeHtml(currentValue.slice(0, 12))}…</option>`);
-    } else if (!currentValue) {
+        $select.val(currentValue);
+    } else {
         $select.val('');
     }
 }
@@ -360,18 +363,29 @@ export function mountInlineProfileEditor(container, mode, profileId, opts = {}) 
     const $sourceSelect = $form.find('[data-field="source"]');
     const $secretSelect = $form.find('[data-field="secret-id"]');
 
-    const onSourceChange = () => {
+    let activeSourceId = String(profile.source || '');
+    const syncSourceView = (isSourceSwitch) => {
         const sourceId = String($sourceSelect.val() || '');
+        const sourceChanged = isSourceSwitch && sourceId !== activeSourceId;
+        activeSourceId = sourceId;
         const def = mode === EMBED_MODE ? getEmbeddingSourceDef(sourceId) : getRerankSourceDef(sourceId);
         applySourceVisibility($form, mode, sourceId);
-        refreshSecretSelect($secretSelect, def, profile['secret-id'] || '');
+        if (sourceChanged) {
+            // Clear stale cross-source secret reference before saveChanges reads the form.
+            refreshSecretSelect($secretSelect, def, profile['secret-id'] || '', { allowOrphan: false });
+            if (!String($secretSelect.val() || '').trim()) {
+                delete profile['secret-id'];
+            }
+        } else {
+            refreshSecretSelect($secretSelect, def, profile['secret-id'] || '', { allowOrphan: true });
+        }
         const $modelInput = $form.find('[data-field="model"]');
         if (def && !String($modelInput.val() || '').trim() && def.defaultModel) {
             $modelInput.val(def.defaultModel);
         }
     };
-    $sourceSelect.on('change', onSourceChange);
-    onSourceChange();
+    $sourceSelect.on('change', () => syncSourceView(true));
+    syncSourceView(false);
 
     const saveChanges = () => {
         const values = readFormValues($form);

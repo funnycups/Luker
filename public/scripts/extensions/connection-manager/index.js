@@ -596,10 +596,38 @@ async function applyConnectionProfile(profile) {
     spinner.start();
     const errors = [];
 
+    const apiAlias = String(profile.api || '').trim().toLowerCase();
+    const connectButtonSelector = CONNECT_API_MAP?.[apiAlias]?.button
+        || (mode === 'cc' && apiAlias ? '#api_button_openai' : '');
+    const preConnectCommands = mode === 'cc'
+        ? new Set([
+            'api',
+            'proxy',
+            'base-url',
+            'custom-include-body',
+            'custom-exclude-body',
+            'custom-include-headers',
+            'api-url',
+            'secret-id',
+        ])
+        : new Set(['api', 'api-url', 'secret-id']);
+    let connectionTriggered = false;
+    const triggerDeferredConnectOnce = () => {
+        if (connectionTriggered || !connectButtonSelector || errors.length > 0 || spinner.isAborted()) {
+            return;
+        }
+        connectionTriggered = true;
+        $(connectButtonSelector).trigger('click');
+    };
+
     try {
         for (const command of commands) {
             if (spinner.isAborted()) {
                 throw new Error('Profile application aborted');
+            }
+
+            if (!preConnectCommands.has(command)) {
+                triggerDeferredConnectOnce();
             }
 
             if (command === 'proxy' && (Object.hasOwn(profile, 'proxy-url') || Object.hasOwn(profile, 'proxy-password'))) {
@@ -626,14 +654,10 @@ async function applyConnectionProfile(profile) {
             }
             const argument = step.argument;
             try {
-                // The /api command upstream of us triggers #chat_completion_source.change,
-                // which fires an async /status fetch (populates the model dropdown) that
-                // completes independently of this loop's await chain. If we let /model
-                // run before that fetch settles, modelCallback sees a stale (or
-                // datalist-only) option list and — even without Fuse fuzzy fallback —
-                // has to append the model as a custom entry when it's actually a
-                // real, remote model id. Waiting here lets exact-match win and keeps
-                // custom-entry semantics reserved for genuinely unknown ids.
+                // Once all endpoint, header, proxy, and secret commands have
+                // settled, the deferred connect above starts a single clean
+                // /status fetch for the target profile. Wait for it before
+                // /model runs so exact-match sees the target's model list.
                 if (command === 'model' && mode === 'cc') {
                     try {
                         await whenChatCompletionModelListReady();
@@ -648,7 +672,14 @@ async function applyConnectionProfile(profile) {
                 if (!cmdObj || typeof cmdObj.callback !== 'function') {
                     throw new Error(`Missing slash command handler: ${command}`);
                 }
-                const args = getNamedArguments(step.forceEmpty ? { force: 'true' } : {});
+                const extraArgs = {};
+                if (step.forceEmpty) {
+                    extraArgs.force = 'true';
+                }
+                if (command === 'api' || command === 'api-url') {
+                    extraArgs.connect = 'false';
+                }
+                const args = getNamedArguments(extraArgs);
                 await cmdObj.callback(args, argument);
             } catch (error) {
                 if (spinner.isAborted()) {
@@ -658,6 +689,7 @@ async function applyConnectionProfile(profile) {
                 errors.push({ command, error });
             }
         }
+        triggerDeferredConnectOnce();
     } finally {
         spinner.stop();
     }
