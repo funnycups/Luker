@@ -78,11 +78,21 @@ export interface PluginUserDirectories {
 
 /**
  * User owner context accepted by `chats`, `characters`, `trash`, `worldInfo`, `presets`,
- * `themes`, `settings`, `groups`, `secrets`, `skills`, and `sync`.
+ * `themes`, `settings`, `groups`, and `storage`.
  */
 export interface PluginUserOwner {
     handle: string;
     directories?: Partial<PluginUserDirectories> | null;
+    profile?: PublicUserProfile;
+}
+
+/**
+ * User owner context requiring a resolved user `directories.root`, accepted by
+ * `secrets`, `skills.forOwner`, and `sync.runGatedWrite`.
+ */
+export interface PluginRootUserOwner {
+    handle?: string | null;
+    directories: Partial<PluginUserDirectories> & { root: string };
     profile?: PublicUserProfile;
 }
 
@@ -1188,6 +1198,11 @@ export interface PresetWithDoc {
     doc: Record<string, unknown>;
 }
 
+export interface PresetStateRecordRef {
+    name: string;
+    namespace: string;
+}
+
 /**
  * Sync-gated facade for `PresetRepo` (`context.storage.presets`).
  */
@@ -1209,6 +1224,7 @@ export interface ServerPluginPresetsApi {
     list(ownerOrHandle: PluginOwnerOrHandle, apiId: PresetApiId): Promise<PresetListItem[]>;
     listWithDocs(ownerOrHandle: PluginOwnerOrHandle, apiId: PresetApiId): Promise<PresetWithDoc[]>;
     listStateNamespaces(ownerOrHandle: PluginOwnerOrHandle, apiId: PresetApiId, name: string): Promise<string[]>;
+    listStateRecords(ownerOrHandle: PluginOwnerOrHandle, apiId: PresetApiId): Promise<PresetStateRecordRef[]>;
     save(
         ownerOrHandle: PluginOwnerOrHandle,
         apiId: PresetApiId,
@@ -1229,6 +1245,13 @@ export interface ServerPluginPresetsApi {
         namespace: string,
         doc: Record<string, unknown>,
     ): Promise<void>;
+    patchState(
+        ownerOrHandle: PluginOwnerOrHandle,
+        apiId: PresetApiId,
+        name: string,
+        namespace: string,
+        patchOps: JsonPatchOperation[],
+    ): Promise<{ state: Record<string, unknown>; created: boolean; applied: number }>;
     deleteState(
         ownerOrHandle: PluginOwnerOrHandle,
         apiId: PresetApiId,
@@ -1431,17 +1454,50 @@ export interface ServerPluginSecretKeys {
     readonly WORKERS_AI: 'api_key_workers_ai';
 }
 
+export type SecretResolutionErrorCode = 'invalid_secret_id' | 'secret_not_found' | 'secret_missing';
+
+export declare class SecretResolutionError extends Error {
+    status: number;
+    code: SecretResolutionErrorCode;
+    constructor(status?: number, code?: SecretResolutionErrorCode, message?: string);
+}
+
 /**
  * Sync-gated, async API for per-user secrets (`context.secrets`).
  */
 export interface ServerPluginSecretsApi {
     readonly SECRET_KEYS: ServerPluginSecretKeys;
-    read(owner: PluginUserOwner, key: string, id?: string | null): Promise<string>;
-    write(owner: PluginUserOwner, key: string, value: string, label?: string): Promise<string>;
-    delete(owner: PluginUserOwner, key: string, id?: string | null): Promise<void>;
-    rotate(owner: PluginUserOwner, key: string, id: string): Promise<void>;
-    rename(owner: PluginUserOwner, key: string, id: string, label: string): Promise<void>;
-    getState(owner: PluginUserOwner): Promise<Record<string, SecretStateEntry[] | null>>;
+    readonly SecretResolutionError: typeof SecretResolutionError;
+    parseRequestedSecretId(request?: Request | { body?: Record<string, unknown> }): string;
+    resolveSecretValue(params: {
+        directories: Partial<PluginUserDirectories> & { root: string };
+        key: string;
+        secretId?: string | null;
+        fallbackKeys?: string[];
+        required?: boolean;
+    }): string;
+    resolveRequestSecret(
+        request: Request | { user: { directories: Partial<PluginUserDirectories> & { root: string } }; body?: Record<string, unknown> },
+        key: string,
+        options?: {
+            required?: boolean;
+            fallbackKeys?: string[];
+            secretId?: string | null;
+        },
+    ): string;
+    requireRequestSecret(
+        key: string,
+        options?: {
+            fallbackKeys?: string[];
+            missingStatus?: number;
+        },
+    ): RequestHandler;
+    read(owner: PluginRootUserOwner, key: string, id?: string | null): Promise<string>;
+    write(owner: PluginRootUserOwner, key: string, value: string, label?: string): Promise<string>;
+    delete(owner: PluginRootUserOwner, key: string, id?: string | null): Promise<void>;
+    rotate(owner: PluginRootUserOwner, key: string, id: string): Promise<void>;
+    rename(owner: PluginRootUserOwner, key: string, id: string, label: string): Promise<void>;
+    getState(owner: PluginRootUserOwner): Promise<Record<string, SecretStateEntry[] | null>>;
 }
 
 export type SkillOrchPresetMode = 'spec' | 'agenda' | 'loop' | 'director';
@@ -1517,12 +1573,25 @@ export interface SkillSearchResult {
     }>;
 }
 
+export type SkillInspectResult =
+    | { status: 'missing'; entry: null }
+    | { status: 'corrupt'; entry: null; reason: string }
+    | { status: 'valid'; entry: SkillEntry };
+
+export interface ServerPluginSkillRefusalCodes {
+    readonly SHA256_MISMATCH: 'sha256_mismatch';
+    readonly INSTALLED_HASH_MISMATCH: 'installed_hash_mismatch';
+    readonly FILE_EXISTS: 'file_exists';
+    readonly SKILL_EXISTS: 'skill_exists';
+}
+
 /**
  * Sync-gated skill repository for a single user (`context.skills.forOwner(owner)`).
  * Write methods invalidate the user's skill memory index upon completion.
  */
 export interface ServerPluginSkillRepository {
     list(options: { scope: SkillScope | 'all' }): Promise<SkillEntry[]>;
+    inspect(name: string, scope: SkillScope): Promise<SkillInspectResult>;
     get(name: string, scope: SkillScope): Promise<SkillEntry | null>;
     previewInstall(options: { scope: SkillScope; payload: SkillInstallPayload }): Promise<SkillPreviewInstallResult>;
     readFile(options: {
@@ -1597,7 +1666,8 @@ export interface ServerPluginSkillRepository {
  * Per-owner skill repository factory (`context.skills`).
  */
 export interface ServerPluginSkillsApi {
-    forOwner(owner: PluginUserOwner): ServerPluginSkillRepository;
+    readonly SKILL_REFUSAL_CODES: ServerPluginSkillRefusalCodes;
+    forOwner(owner: PluginRootUserOwner): ServerPluginSkillRepository;
 }
 
 /**
@@ -1605,7 +1675,7 @@ export interface ServerPluginSkillsApi {
  */
 export interface ServerPluginSyncApi {
     runGatedWrite<T>(
-        owner: PluginUserOwner,
+        owner: PluginRootUserOwner,
         fn: () => Promise<T>,
         options?: { dirty?: boolean },
     ): Promise<T>;
@@ -1654,7 +1724,9 @@ export type TrashKind =
     | 'group'
     | 'world_info'
     | 'preset'
-    | 'theme';
+    | 'theme'
+    | 'quick_reply'
+    | 'named_doc';
 
 export interface TrashFsMoveSpec {
     from: string;
@@ -1698,7 +1770,13 @@ export type TrashRepoRecordSpec =
         sidecars?: Record<string, Record<string, unknown>>;
     }
     | {
-        kind: 'theme' | 'named_doc' | 'named-doc';
+        kind: 'preset_state';
+        apiId: PresetApiId;
+        name: string;
+        states: Record<string, Record<string, unknown>>;
+    }
+    | {
+        kind: 'theme' | 'quick_reply' | 'named_doc' | 'named-doc';
         bucket?: NamedDocBucket;
         name: string;
         doc?: Record<string, unknown>;
@@ -1815,7 +1893,7 @@ export interface ServerPluginTrashApi {
     commitTrashEntry(owner: PluginUserOwner, tokenId: string): Promise<TrashCommitResult>;
     purgeUserTrash(
         ownerOrRoot: string | PluginUserOwner | { root?: string; directories?: { root?: string } },
-        handle: string,
+        handle?: string,
     ): Promise<void>;
     readonly errors: ServerPluginTrashErrors;
 }
@@ -1989,7 +2067,12 @@ export interface ServerPluginWorldInfoServiceApi {
         owner: PluginUserOwner,
         name: string,
         options?: { expectedVersion?: string; onlyIfUnbound?: boolean; syncGate?: boolean },
-    ): Promise<{ ok: true; deleted: true; name: string }>;
+    ): Promise<{
+        ok: true;
+        deleted: true;
+        name: string;
+        settingsDelta: { operations: JsonPatchOperation[] };
+    }>;
     deleteWorldInfoBatch(
         owner: PluginUserOwner,
         params: {
@@ -2273,6 +2356,13 @@ export declare class ThemeReadOnlyError extends ThemeDomainError {
     );
 }
 
+export declare class ThemeConflictError extends ThemeDomainError {
+    constructor(
+        message?: string,
+        options?: { code?: string; details?: unknown },
+    );
+}
+
 /**
  * Error constructors exposed at `context.themes.errors`.
  */
@@ -2281,6 +2371,7 @@ export interface ServerPluginThemesErrors {
     readonly ThemeValidationError: typeof ThemeValidationError;
     readonly ThemeNotFoundError: typeof ThemeNotFoundError;
     readonly ThemeReadOnlyError: typeof ThemeReadOnlyError;
+    readonly ThemeConflictError: typeof ThemeConflictError;
 }
 
 export interface ThemeDirectoryListing {
@@ -2342,6 +2433,21 @@ export interface ServerPluginThemesServiceApi {
         patch: Record<string, unknown>,
         options?: { source?: 'builtin' | 'user'; syncGate?: boolean },
     ): Promise<{ ok: true; theme: Record<string, unknown> }>;
+    renameTheme(
+        owner: PluginUserOwner,
+        params: {
+            oldName: string;
+            newName: string;
+            source?: 'builtin' | 'user';
+            syncGate?: boolean;
+        },
+    ): Promise<{
+        ok: true;
+        oldName: string;
+        newName: string;
+        name: string;
+        settingsDelta: { operations: JsonPatchOperation[] };
+    }>;
     deleteTheme(
         owner: PluginUserOwner,
         name: string,

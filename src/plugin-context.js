@@ -117,7 +117,16 @@ import {
     savePreset,
     setPresetState,
 } from './presets/service.js';
-import { SECRET_KEYS, SECRETS_FILE, SecretManager } from './secrets/manager.js';
+import {
+    SECRET_KEYS,
+    SECRETS_FILE,
+    SecretManager,
+    SecretResolutionError,
+    parseRequestedSecretId,
+    requireRequestSecret,
+    resolveRequestSecret,
+    resolveSecretValue,
+} from './secrets/manager.js';
 import { HAS_WASM, IS_MOBILE_RUNTIME } from './runtime-capabilities.js';
 import { serverDirectory } from './server-directory.js';
 import { EVENT_NAMES, serverEvents } from './server-events.js';
@@ -139,7 +148,7 @@ import {
     saveSettings,
 } from './settings/service.js';
 import { invalidateSkillMemoryIndex } from './skills/index-invalidation.js';
-import { createSkillRepository } from './skills/repository.js';
+import { SKILL_REFUSAL_CODES, createSkillRepository } from './skills/repository.js';
 import {
     ConflictError,
     InvalidArgumentError,
@@ -167,6 +176,7 @@ import { BUCKET_TO_DIR } from './storage/repositories/named-doc-repo.js';
 import { PRESET_FOLDER_BY_API_ID } from './storage/repositories/preset-repo.js';
 import { runGatedWrite } from './sync/in-progress-gate.js';
 import {
+    ThemeConflictError,
     ThemeDomainError,
     ThemeNotFoundError,
     ThemeReadOnlyError,
@@ -180,6 +190,7 @@ import {
     listThemes,
     loadThemesForSettings,
     patchTheme,
+    renameTheme,
     saveTheme,
 } from './themes/service.js';
 import {
@@ -193,6 +204,7 @@ import {
     purgeUserTrash,
     restoreTrashEntry,
     stageTrashEntry,
+    withOptionalSyncGate,
 } from './trash/service.js';
 import {
     ENABLE_ACCOUNTS,
@@ -251,12 +263,14 @@ const PRESET_READ_METHODS = [
     'list',
     'listWithDocs',
     'listStateNamespaces',
+    'listStateRecords',
 ];
 const PRESET_WRITE_METHODS = [
     'save',
     'delete',
     'patch',
     'setState',
+    'patchState',
     'deleteState',
     'deleteAllStates',
     'renameStates',
@@ -270,6 +284,7 @@ const NAMED_DOC_WRITE_METHODS = ['save', 'delete', 'patch'];
 
 const SKILL_READ_METHODS = [
     'list',
+    'inspect',
     'get',
     'previewInstall',
     'readFile',
@@ -351,6 +366,7 @@ const THEME_ERRORS = Object.freeze({
     ThemeValidationError,
     ThemeNotFoundError,
     ThemeReadOnlyError,
+    ThemeConflictError,
 });
 
 const SETTINGS_ERRORS = Object.freeze({
@@ -432,13 +448,8 @@ const CHARACTERS_API = Object.freeze({
 
 const TRASH_API = Object.freeze({
     stageTrashEntry(owner, spec, { syncGate = true } = {}) {
-        const userRoot = owner?.directories?.root;
-        if (syncGate !== false && typeof userRoot === 'string' && userRoot.trim().length > 0) {
-            const handle = String(owner?.handle ?? owner?.profile?.handle ?? '').trim() || null;
-            const hasFsMoves = Array.isArray(spec?.fsMoves) && spec.fsMoves.length > 0;
-            return runGatedWrite({ userRoot, handle }, () => stageTrashEntry(owner, spec), { dirty: hasFsMoves });
-        }
-        return stageTrashEntry(owner, spec);
+        const hasFsMoves = Array.isArray(spec?.fsMoves) && spec.fsMoves.length > 0;
+        return withOptionalSyncGate(owner, syncGate, () => stageTrashEntry(owner, spec), { dirty: hasFsMoves });
     },
     restoreTrashEntry,
     commitTrashEntry,
@@ -493,6 +504,7 @@ const THEMES_API = Object.freeze({
     loadThemesForSettings,
     saveTheme,
     patchTheme,
+    renameTheme,
     deleteTheme,
     deleteThemesBatch,
     errors: THEME_ERRORS,
@@ -863,6 +875,11 @@ export function createPluginContext({ host, pluginInfo, pluginDir = null, regist
 
     const secrets = Object.freeze({
         SECRET_KEYS: FROZEN_SECRET_KEYS,
+        SecretResolutionError,
+        parseRequestedSecretId,
+        resolveSecretValue,
+        resolveRequestSecret,
+        requireRequestSecret,
         async read(owner, key, id = null) {
             assertOwnerRoot(owner, 'secrets.read');
             return new SecretManager(owner.directories).readSecret(key, id);
@@ -886,7 +903,8 @@ export function createPluginContext({ host, pluginInfo, pluginDir = null, regist
         async getState(owner) {
             const { userRoot } = assertOwnerRoot(owner, 'secrets.getState');
             const secretsFilePath = path.join(userRoot, SECRETS_FILE);
-            if (!fs.existsSync(secretsFilePath)) {
+            const exists = await fs.promises.access(secretsFilePath).then(() => true, () => false);
+            if (!exists) {
                 return buildEmptySecretStateMap();
             }
             return new SecretManager(owner.directories).getSecretState();
@@ -894,6 +912,7 @@ export function createPluginContext({ host, pluginInfo, pluginDir = null, regist
     });
 
     const skills = Object.freeze({
+        SKILL_REFUSAL_CODES,
         forOwner(owner) {
             const { userRoot, handle } = assertOwnerRoot(owner, 'skills.forOwner');
             const repo = createSkillRepository(userRoot);

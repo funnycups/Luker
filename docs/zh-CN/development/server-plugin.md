@@ -277,12 +277,12 @@ export async function init(router, context) {
 | `context.trash` | 短期可恢复回收站与撤销服务，包含 `stageTrashEntry`、`restoreTrashEntry`、`commitTrashEntry`、`purgeUserTrash` 与 `errors` |
 | `context.worldInfo` | 世界书领域服务与 `errors`，支持引用锁、原子重命名、批量删除撤销与设置引用清理 |
 | `context.presets` | 预设领域服务与 `errors`，支持默认模板查询与原地恢复、状态管理、技能作用域联动与原子重命名或批量删除 |
-| `context.themes` | 主题领域服务与 `errors`，支持内置主题只读保护、设置装配与批量删除撤销 |
+| `context.themes` | 主题领域服务与 `errors`，支持内置主题只读保护、原子重命名、设置装配与批量删除撤销 |
 | `context.settings` | 筛选后的设置领域服务与 `errors`，涵盖读取、初始化、保存、补丁、重置、响应装配与快照管理 |
 | `context.groups` | 群组领域服务与 `errors`，支持群聊原子注册、导入、转换与可撤销删除 |
 | `context.storage` | 延迟解析、带同步写锁的仓储接口，包含 `worldInfo`、`groups`、`presets`、`settings`、`namedDocs`、`pluginState` 与 `errors` |
-| `context.secrets` | 异步且带同步写锁的用户级密钥接口，包含 `SECRET_KEYS` 与读写管理方法 |
-| `context.skills` | 按用户返回的技能仓储工厂 `forOwner(owner)` |
+| `context.secrets` | 异步且带同步写锁的用户级密钥管理、严格密钥解析辅助方法与 `SECRET_KEYS` |
+| `context.skills` | 按用户返回的技能仓储工厂 `forOwner(owner)` 与拒绝错误码常量 `SKILL_REFUSAL_CODES` |
 | `context.sync` | 直接调用 `runGatedWrite(owner, fn, options?)` |
 
 ### `context.host`、`context.plugin`、`context.config` 与 `context.events`
@@ -318,7 +318,7 @@ export async function init(router, context) {
 
 ### `context.chats` 与 `context.characters`
 
-两者均封装了无 Express 依赖的领域服务，首参统一接收 `PluginUserOwner` 对象 `{ handle, directories? }`。写操作默认启用 `syncGate: true`，自动协调文件锁、世界书引用检查、备份调度与缓存更新。
+两者均封装了无 Express 依赖的领域服务，首参统一接收 `PluginUserOwner` 对象 `{ handle, directories? }`。省略 `directories` 时会依据 `handle` 自动解析用户目录与根目录，确保 `syncGate: true` 始终进入 `runGatedWrite` 并触发脏数据通知，同时自动协调文件锁、世界书引用检查、备份调度与缓存更新。
 
 - `context.chats`：包含 `resolveChatTarget`、`getChat`、`getChatSummary`、`searchChats`、`getRecentChats`、`exportChat`、`getChatState`、`getChatStateBatch`、`saveChat`、`appendMessages`、`patchMessages`、`updateMetadata`、`patchMetadata`、`mergeChats`、`splitChat`、`renameChat`、`renameChatAtomic`、`renameCharacterChats`、`deleteChat`、`deleteChatAtomic`、`deleteGroupAtomic`、`listGroupChats`、`branchChatAtomic`、`convertSoloChatToGroup`、`importCharacterChats`、`importGroupChat`、`patchChatState`、`setChatState`、`deleteChatState`，以及 `errors` 下的 `ChatIntegrityConflictError`、`ChatPatchValidationError`、`ChatPatchConflictError`、`ChatValidationError`、`classifyChatPatchError`。
 - `context.characters`：包含 `resolveUniqueCharacterName`、`writeCharacterCard`、`getCharactersSnapshot`、`getCharacter`、`getCharacterResourceView`、`getCharacterRuntimeMeta`、`getCharacterSnapshot`、`listCharacterChats`、`getCharacterState`、`getCharacterStateBatch`、`exportCharacter`、`createCharacter`、`renameCharacter`、`renameCharacterAtomic`、`patchCharacter`、`editCharacter`、`editCharacterAvatar`、`editCharacterAttribute`、`mergeCharacterAttributes`、`bulkMergeCharacterAttributes`、`deleteCharacter`、`deleteCharactersBatch`、`duplicateCharacter`、`batchDuplicateCharacters`、`importCharacter`、`setCharacterState`、`patchCharacterState`、`deleteCharacterState`，以及 `errors` 下的 `CharacterDomainError`、`CharacterValidationError`、`CharacterNotFoundError`、`CharacterInvalidResourceError`、`CharacterForbiddenError`。
@@ -330,25 +330,25 @@ export async function init(router, context) {
 - `stageTrashEntry(owner, spec, options?)`：将用户根目录内的文件移入用户回收站暂存目录，并写入包含仓库记录与设置回滚规则的清单；默认启用 `syncGate: true`，仅在 `spec.fsMoves` 非空时向同步写锁发送脏数据通知。
 - `restoreTrashEntry(owner, tokenId, options?)`：在冲突预检通过后按依赖顺序恢复暂存的文件、仓库记录、聊天状态、群组成员与设置项，并清空已恢复的回收站条目；默认启用 `syncGate: true`。
 - `commitTrashEntry(owner, tokenId)`：彻底删除指定的回收站暂存目录，对重复调用或已清理的令牌保持幂等。
-- `purgeUserTrash(ownerOrRoot, handle)`：清理指定用户的所有已暂存回收站条目。
+- `purgeUserTrash(ownerOrRoot, handle?)`：清理目标用户的所有已暂存回收站条目。
 - `errors`：暴露 `TrashError`、`TrashNotFoundError`、`TrashValidationError` 与 `TrashConflictError`。
 
 ### `context.worldInfo`、`context.presets`、`context.themes`、`context.settings` 与 `context.groups`
 
-上述命名空间均暴露不依赖 Express 的领域服务，首参统一接收 `PluginUserOwner` 对象 `{ handle, directories? }`。写操作默认启用 `syncGate: true`，在存储处于只读锁定时报错 `StorageReadOnlyError`，并与 HTTP 接口保持行为一致：
+上述命名空间均暴露不依赖 Express 的领域服务，首参统一接收 `PluginUserOwner` 对象 `{ handle, directories? }`。写操作默认启用 `syncGate: true`，省略 `directories` 时依据 `handle` 自动解析用户根目录，在存储处于只读锁定时报错 `StorageReadOnlyError`，并与 HTTP 接口保持行为一致：
 
 - `context.worldInfo`：
   - 方法：`normalizeWorldInfoFile`、`sanitizeImportedWorldInfoFilename`、`findMatchingWorldInfoFilename`、`listWorldInfo`、`listWorldInfoWithMetadata`、`getWorldInfoListWithMetadata`、`getWorldInfo`、`getWorldInfoBatch`、`saveWorldInfo`、`patchWorldInfo`、`importWorldInfo`、`renameWorldInfo`、`deleteWorldInfo`、`deleteWorldInfoBatch`。
-  - 行为：读取时自动规范化旧版结构，仅在实际回写修复结果时获取同步写锁；`renameWorldInfo` 协调角色绑定、设置引用、当前聊天元数据与失败回滚，`deleteWorldInfoBatch` 校验角色绑定、清理设置引用、暂存回收站撤销记录并在失败时回滚；`getWorldInfoListWithMetadata` 为 `listWorldInfoWithMetadata` 的别名。
+  - 行为：读取时自动规范化旧版结构，仅在实际回写修复结果时获取同步写锁；`renameWorldInfo` 协调角色绑定、设置引用、当前聊天元数据与失败回滚，`deleteWorldInfo` 与 `deleteWorldInfoBatch` 均在复合世界书锁内同步清理匹配的设置引用，`deleteWorldInfoBatch` 同时支持暂存回收站撤销记录与失败回滚；`getWorldInfoListWithMetadata` 为 `listWorldInfoWithMetadata` 的别名。
   - `errors`：`WorldInfoDomainError`、`WorldInfoValidationError`、`WorldInfoNotFoundError`、`WorldInfoConflictError`、`WorldInfoBoundError`。
 - `context.presets`：
   - 方法：`listPresets`、`getPreset`、`getPresetEnvelope`、`getPresetExtension`、`savePreset`、`patchPreset`、`renamePreset`、`deletePreset`、`deletePresetsBatch`、`getDefaultPreset`、`restoreDefaultPreset`、`getPresetState`、`setPresetState`、`patchPresetState`、`deletePresetState`、`deleteAllPresetStates`、`renamePresetStates`、`listPresetStateNamespaces`。
   - 行为：`deletePreset`、`renamePreset` 与 `deletePresetsBatch` 会联动处理独占技能作用域并更新设置引用；`patchPresetState` 在单次仓储事务内完成；`restoreDefaultPreset` 原地覆盖默认预设文档，保留预设状态、技能作用域与分组归属。
   - `errors`：`PresetDomainError`、`PresetValidationError`、`PresetNotFoundError`、`PresetConflictError`。
 - `context.themes`：
-  - 方法：`getThemeDirectory`、`listThemes`、`getTheme`、`loadThemesForSettings`、`saveTheme`、`patchTheme`、`deleteTheme`、`deleteThemesBatch`。
-  - 行为：使用 `ThemeReadOnlyError` 保护内置主题不被修改或删除，在写入用户主题前剔除服务端内部管理字段，自动执行旧版主题迁移，并在批量删除时清理对应的 `power_user.theme_overrides` 项。
-  - `errors`：`ThemeDomainError`、`ThemeValidationError`、`ThemeNotFoundError`、`ThemeReadOnlyError`。
+  - 方法：`getThemeDirectory`、`listThemes`、`getTheme`、`loadThemesForSettings`、`saveTheme`、`patchTheme`、`renameTheme`、`deleteTheme`、`deleteThemesBatch`。
+  - 行为：使用 `ThemeReadOnlyError` 保护内置主题，在写入用户主题前剔除服务端内部管理字段并自动执行旧版主题迁移；`renameTheme` 原子重命名用户主题并级联更新 `power_user.theme`、`power_user.theme_overrides` 以及界面与角色主题绑定，遇到目标名称冲突时报错 `ThemeConflictError` 并在中途失败时回滚；`deleteThemesBatch` 在批量删除时清理对应的 `power_user.theme_overrides` 项。
+  - `errors`：`ThemeDomainError`、`ThemeValidationError`、`ThemeNotFoundError`、`ThemeReadOnlyError`、`ThemeConflictError`。
 - `context.settings`：
   - 方法：`getSettings`、`loadOrInitializeSettings`、`saveSettings`、`patchSettings`、`resetSettings`、`buildSettingsResponse`、`listSettingsSnapshots`、`makeSettingsSnapshot`、`loadSettingsSnapshot`、`restoreSettingsSnapshot`。
   - 行为：`loadOrInitializeSettings` 与 `patchSettings` 在同步写锁内为缺失设置的账户自动初始化文档，保存与补丁会调度防抖备份，`resetSettings` 在所有存储引擎上统一重置为默认设置，并提供磁盘快照管理。进程生命周期与内部 HTTP 辅助函数 `initSettingsBackups`、`flushSettingsBackups`、`getSettingsBackupFilePrefix`、`getRequestCompressionConfig` 与 `loadOrInitializeSettingsReadEntry` 不暴露于插件上下文。
@@ -365,17 +365,17 @@ export async function init(router, context) {
   - 各仓储方法均在调用时延迟解析底层仓储，首参支持传入 `PluginUserOwner` 对象或 `handle` 字符串，所有写方法在存在用户根目录时自动经 `runGatedWrite` 保护：
     - `worldInfo`：读方法 `get`、`read`、`getVersion`、`exists`、`captureIdentity`、`list`、`listNames`、`resolveName`；写方法 `save`、`delete`、`patch`
     - `groups`：读方法 `get`、`list`、`listWithChatStats`；写方法 `save`、`delete`
-    - `presets`：读方法 `get`、`read`、`exists`、`getState`、`list`、`listWithDocs`、`listStateNamespaces`；写方法 `save`、`delete`、`patch`、`setState`、`deleteState`、`deleteAllStates`、`renameStates`；常量 `PRESET_FOLDER_BY_API_ID`
+    - `presets`：读方法 `get`、`read`、`exists`、`getState`、`list`、`listWithDocs`、`listStateNamespaces`、`listStateRecords`；写方法 `save`、`delete`、`patch`、`setState`、`patchState`、`deleteState`、`deleteAllStates`、`renameStates`；常量 `PRESET_FOLDER_BY_API_ID`
     - `settings`：读方法 `get`、`read`、`getField`、`getFieldType`；写方法 `save`、`patch`
     - `namedDocs`：读方法 `get`、`read`、`list`、`listWithDocs`；写方法 `save`、`delete`、`patch`；常量 `BUCKET_TO_DIR`
     - `pluginState`：基于 `namedDocs` 的 `'globalStates'` 桶封装的插件状态接口，命名空间锁定为 `plugin.${id}` 与 `plugin.${id}.${subKey}`，提供 `get(ownerOrHandle, subKey?)`、`save(ownerOrHandle, doc, subKey?)`、`patch(ownerOrHandle, ops, subKey?)`、`delete(ownerOrHandle, subKey?)`、`listKeys(ownerOrHandle)`
     - `errors`：`ConflictError`、`NotFoundError`、`PatchTestFailedError`、`PatchMissingParentError`、`UnsupportedPatchOpError`、`UnsafePatchPathError`、`StorageReadOnlyError`、`InvalidArgumentError`、`RestoreDumpInvalidError`、`UnreadableResourceError`
 - `context.secrets`：
-  - 暴露 `SECRET_KEYS` 与全部异步方法 `read(owner, key, id?)`、`write(owner, key, value, label?)`、`delete(owner, key, id?)`、`rotate(owner, key, id)`、`rename(owner, key, id, label)`、`getState(owner)`。所有方法均要求 `owner.directories.root` 为非空字符串，写操作受 `runGatedWrite` 保护。当 `secrets.json` 尚未创建时，`getState` 直接返回全 `null` 脱敏映射且不向磁盘写入空文件。
+  - 暴露 `SECRET_KEYS`、`SecretResolutionError`、严格密钥解析辅助方法 `parseRequestedSecretId(request)`、`resolveSecretValue({ directories, key, secretId?, fallbackKeys?, required? })`、`resolveRequestSecret(request, key, options?)` 与 Express 中间件 `requireRequestSecret(key, options?)`，以及异步存储方法 `read(owner, key, id?)`、`write(owner, key, value, label?)`、`delete(owner, key, id?)`、`rotate(owner, key, id)`、`rename(owner, key, id, label)`、`getState(owner)`。异步存储方法均要求 `owner.directories.root` 为非空字符串，写操作受 `runGatedWrite` 保护。`getState` 通过 `fs.promises.access` 异步探测 `secrets.json` 是否存在，文件缺失时直接返回全 `null` 脱敏映射且不在磁盘创建空文件。
 - `context.skills`：
-  - `forOwner(owner)` 校验 `owner.directories.root` 后返回冻结的技能仓储对象，包含读方法 `list`、`get`、`previewInstall`、`readFile`、`listFiles`、`listFileStats`、`search` 与带同步写锁的写方法 `install`、`delete`、`rename`、`moveScope`、`writeFile`、`editFile`、`deleteFile`、`renameFile`、`deleteScope`、`renameScope`、`copyScope`；写操作成功后自动刷新对应用户的技能内存索引。
+  - 暴露拒绝错误码常量 `SKILL_REFUSAL_CODES` 与 `forOwner(owner)`。`forOwner(owner)` 校验 `owner.directories.root` 后返回冻结的技能仓储对象，包含读方法 `list`、`inspect`、`get`、`previewInstall`、`readFile`、`listFiles`、`listFileStats`、`search` 与带同步写锁的写方法 `install`、`delete`、`rename`、`moveScope`、`writeFile`、`editFile`、`deleteFile`、`renameFile`、`deleteScope`、`renameScope`、`copyScope`；写操作成功后自动刷新对应用户的技能内存索引。
 - `context.sync`：
-  - `runGatedWrite(owner, fn, options?)` 在用户级读写同步锁下执行自定义写入回调，并在成功时触发脏数据通知，传入 `{ dirty: false }` 可跳过脏数据通知。
+  - `runGatedWrite(owner, fn, options?)` 校验 `owner.directories.root` 后在用户级读写同步锁下执行自定义写入回调，并在成功时触发脏数据通知，传入 `{ dirty: false }` 可跳过脏数据通知。
 
 ### TypeScript 与 JSDoc 类型声明
 

@@ -19,13 +19,13 @@ import * as presetErrors from '../src/presets/errors.js';
 import * as presetService from '../src/presets/service.js';
 import { serverDirectory } from '../src/server-directory.js';
 import { EVENT_NAMES, serverEvents } from '../src/server-events.js';
-import { setupPrivateEndpoints } from '../src/server-startup.js';
+import { setupPrivateEndpoints } from '../src/server/private-endpoints.js';
 import * as settingsErrors from '../src/settings/errors.js';
 import * as settingsService from '../src/settings/service.js';
 import { getStorageEngine, initStorage, isStorageInitialized, setReadOnly } from '../src/storage/index.js';
 import { BUCKET_TO_DIR } from '../src/storage/repositories/named-doc-repo.js';
 import { PRESET_FOLDER_BY_API_ID } from '../src/storage/repositories/preset-repo.js';
-import { setDirtyListener } from '../src/sync/in-progress-gate.js';
+import { acquireWriter, setDirtyListener } from '../src/sync/in-progress-gate.js';
 import * as themeErrors from '../src/themes/errors.js';
 import * as themeService from '../src/themes/service.js';
 import * as trashErrors from '../src/trash/errors.js';
@@ -186,6 +186,7 @@ const EXPECTED_THEME_METHODS = [
     'loadThemesForSettings',
     'saveTheme',
     'patchTheme',
+    'renameTheme',
     'deleteTheme',
     'deleteThemesBatch',
 ];
@@ -195,6 +196,7 @@ const EXPECTED_THEME_ERRORS = [
     'ThemeValidationError',
     'ThemeNotFoundError',
     'ThemeReadOnlyError',
+    'ThemeConflictError',
 ];
 
 const EXPECTED_SETTINGS_METHODS = [
@@ -957,14 +959,25 @@ describe.each([
         expect((await context.storage.presets.get(handle, 'openai', 'DefaultPlus')).temp).toBe(0.9);
         await context.storage.presets.setState(owner, 'openai', 'DefaultPlus', 'ns-1', { step: 2 });
         expect(await context.storage.presets.getState(handle, 'openai', 'DefaultPlus', 'ns-1')).toEqual({ step: 2 });
+        const patchedPresetState = await context.storage.presets.patchState(
+            owner,
+            'openai',
+            'DefaultPlus',
+            'ns-1',
+            [{ op: 'replace', path: '/step', value: 5 }],
+        );
+        expect(patchedPresetState).toEqual({ state: { step: 5 }, created: false, applied: 1 });
         expect(await context.storage.presets.listStateNamespaces(owner, 'openai', 'DefaultPlus')).toEqual(['ns-1']);
+        expect(await context.storage.presets.listStateRecords(handle, 'openai')).toEqual([
+            { name: 'DefaultPlus', namespace: 'ns-1' },
+        ]);
         await context.storage.presets.renameStates(owner, 'openai', 'DefaultPlus', 'RenamedPreset');
-        expect(await context.storage.presets.getState(owner, 'openai', 'RenamedPreset', 'ns-1')).toEqual({ step: 2 });
+        expect(await context.storage.presets.getState(owner, 'openai', 'RenamedPreset', 'ns-1')).toEqual({ step: 5 });
         await context.storage.presets.deleteState(owner, 'openai', 'RenamedPreset', 'ns-1');
         await context.storage.presets.setState(owner, 'openai', 'RenamedPreset', 'ns-2', { step: 3 });
         expect(await context.storage.presets.deleteAllStates(owner, 'openai', 'RenamedPreset')).toBe(1);
         await context.storage.presets.delete(owner, 'openai', 'DefaultPlus');
-        expect(dirtyEvents.length).toBe(dirtyBeforePresets + 8);
+        expect(dirtyEvents.length).toBe(dirtyBeforePresets + 9);
 
         // Settings (2 write methods -> +2 dirty events)
         const dirtyBeforeSettings = dirtyEvents.length;
@@ -1105,15 +1118,30 @@ describe.each([
             await expect(context.secrets.rename(/** @type {any} */ (badOwner), SECRET_KEYS.OPENAI, 'id-1', 'lbl')).rejects.toThrow(TypeError);
         }
 
-        // getState returns all-null SecretStateMap without creating secrets.json
+        // getState returns all-null SecretStateMap without creating secrets.json or calling blocking fs.existsSync
+        const existsSyncSpy = jest.spyOn(fs, 'existsSync');
         const emptyStatePromise = context.secrets.getState(owner);
         expect(emptyStatePromise).toBeInstanceOf(Promise);
         const emptyState = await emptyStatePromise;
+        expect(existsSyncSpy).not.toHaveBeenCalled();
+        existsSyncSpy.mockRestore();
         expect(fs.existsSync(secretsPath)).toBe(false);
         expect(SECRET_KEYS._MIGRATED in emptyState).toBe(false);
         expect(emptyState[SECRET_KEYS.OPENAI]).toBeNull();
         expect(Object.values(emptyState).every(val => val === null)).toBe(true);
         expect(dirtyEvents).toHaveLength(0);
+
+        expect(typeof context.secrets.SecretResolutionError).toBe('function');
+        expect(typeof context.secrets.resolveSecretValue).toBe('function');
+        expect(typeof context.secrets.resolveRequestSecret).toBe('function');
+        expect(typeof context.secrets.requireRequestSecret).toBe('function');
+        expect(typeof context.secrets.parseRequestedSecretId).toBe('function');
+        expect(context.secrets.parseRequestedSecretId({ body: { secret_id: '  sec-1  ' } })).toBe('sec-1');
+        expect(() => context.secrets.resolveSecretValue({
+            directories,
+            key: SECRET_KEYS.OPENAI,
+            required: true,
+        })).toThrow(context.secrets.SecretResolutionError);
 
         const readEmptyPromise = context.secrets.read(owner, SECRET_KEYS.OPENAI);
         expect(readEmptyPromise).toBeInstanceOf(Promise);
@@ -1128,6 +1156,24 @@ describe.each([
 
         expect(await context.secrets.read(owner, SECRET_KEYS.OPENAI)).toBe('sk-second-654321');
         expect(await context.secrets.read(owner, SECRET_KEYS.OPENAI, id1)).toBe('sk-first-123456');
+        expect(context.secrets.resolveSecretValue({
+            directories,
+            key: SECRET_KEYS.OPENAI,
+            secretId: id1,
+            required: true,
+        })).toBe('sk-first-123456');
+        expect(context.secrets.resolveRequestSecret(
+            { user: { directories }, body: { secret_id: id2 } },
+            SECRET_KEYS.OPENAI,
+            { required: true },
+        )).toBe('sk-second-654321');
+        const mwReq = { user: { directories }, body: { secret_id: id1 } };
+        let mwNextCalled = false;
+        context.secrets.requireRequestSecret(SECRET_KEYS.OPENAI)(mwReq, {}, () => {
+            mwNextCalled = true;
+        });
+        expect(mwNextCalled).toBe(true);
+        expect(mwReq.resolvedSecret).toBe('sk-first-123456');
         expect(await context.secrets.read(owner, 'custom_plugin_token')).toBe('tok-xyz-12345678');
 
         await context.secrets.rotate(owner, SECRET_KEYS.OPENAI, id1);
@@ -1171,12 +1217,20 @@ describe.each([
 
         const skillRepo = context.skills.forOwner(skillOwner);
         expect(Object.isFrozen(skillRepo)).toBe(true);
+        expect(Object.isFrozen(context.skills.SKILL_REFUSAL_CODES)).toBe(true);
+        expect(context.skills.SKILL_REFUSAL_CODES).toEqual({
+            SHA256_MISMATCH: 'sha256_mismatch',
+            INSTALLED_HASH_MISMATCH: 'installed_hash_mismatch',
+            FILE_EXISTS: 'file_exists',
+            SKILL_EXISTS: 'skill_exists',
+        });
 
         const readdirSpy = jest.spyOn(fs.promises, 'readdir');
         const globalScope = { kind: 'global' };
 
         // Read methods do not trigger dirtyListener.
         expect(await skillRepo.list({ scope: 'all' })).toEqual([]);
+        expect(await skillRepo.inspect('alpha-skill', globalScope)).toEqual({ status: 'missing', entry: null });
         const preview = await skillRepo.previewInstall({ scope: globalScope, payload: makeSkillPayload('alpha-skill') });
         expect(preview.conflict).toBe('new');
         expect(dirtyEvents).toHaveLength(0);
@@ -1189,6 +1243,10 @@ describe.each([
         expect(readdirSpy).toHaveBeenCalledWith(path.join(directories.root, 'skills', 'global'));
 
         // More read methods (no dirty)
+        expect((await skillRepo.inspect('alpha-skill', globalScope))).toMatchObject({
+            status: 'valid',
+            entry: expect.objectContaining({ name: 'alpha-skill' }),
+        });
         expect((await skillRepo.get('alpha-skill', globalScope)).name).toBe('alpha-skill');
         expect((await skillRepo.readFile({ scope: globalScope, name: 'alpha-skill' })).content).toContain('Sample skill body');
         expect(await skillRepo.listFiles({ scope: globalScope, name: 'alpha-skill' })).toHaveLength(1);
@@ -1406,8 +1464,9 @@ describe.each([
         expect(Object.keys(context.themes.errors).sort()).toEqual(Object.keys(themeErrors).sort());
         expect(Object.keys(context.themes.errors).sort()).toEqual([...EXPECTED_THEME_ERRORS].sort());
 
-        const { ThemeDomainError, ThemeReadOnlyError } = context.themes.errors;
+        const { ThemeDomainError, ThemeReadOnlyError, ThemeConflictError } = context.themes.errors;
         expect(new ThemeReadOnlyError()).toBeInstanceOf(ThemeDomainError);
+        expect(new ThemeConflictError()).toBeInstanceOf(ThemeDomainError);
 
         const dir = await context.themes.getThemeDirectory(owner);
         expect(Array.isArray(dir.builtin)).toBe(true);
@@ -1432,14 +1491,29 @@ describe.each([
         expect(patched.theme.main_text_color).toBe('#fff');
         expect(dirtyEvents.length).toBe(dirtyBefore + 2);
 
-        await context.settings.saveSettings(owner, { power_user: { theme_overrides: { 'Velvet Dusk': { blur: 4 } } } });
-        const batchDeleted = await context.themes.deleteThemesBatch(owner, { names: ['Velvet Dusk'], undoable: true });
-        expect(typeof batchDeleted.undoToken).toBe('string');
-        expect((await context.settings.getSettings(owner)).power_user.theme_overrides['Velvet Dusk']).toBeUndefined();
-        await context.trash.restoreTrashEntry(owner, batchDeleted.undoToken);
-        expect((await context.themes.getTheme(owner, 'Velvet Dusk')).main_text_color).toBe('#fff');
+        const renamedTheme = await context.themes.renameTheme(owner, {
+            oldName: 'Velvet Dusk',
+            newName: 'Velvet Dawn',
+        });
+        expect(renamedTheme).toMatchObject({
+            ok: true,
+            oldName: 'Velvet Dusk',
+            newName: 'Velvet Dawn',
+            name: 'Velvet Dawn',
+        });
+        expect(dirtyEvents.length).toBe(dirtyBefore + 3);
+        await expect(
+            context.themes.renameTheme(owner, { oldName: 'Velvet Dawn', newName: 'Quiet Dusk' }),
+        ).rejects.toBeInstanceOf(ThemeConflictError);
 
-        await context.themes.deleteTheme(owner, 'Velvet Dusk');
+        await context.settings.saveSettings(owner, { power_user: { theme_overrides: { 'Velvet Dawn': { blur: 4 } } } });
+        const batchDeleted = await context.themes.deleteThemesBatch(owner, { names: ['Velvet Dawn'], undoable: true });
+        expect(typeof batchDeleted.undoToken).toBe('string');
+        expect((await context.settings.getSettings(owner)).power_user.theme_overrides['Velvet Dawn']).toBeUndefined();
+        await context.trash.restoreTrashEntry(owner, batchDeleted.undoToken);
+        expect((await context.themes.getTheme(owner, 'Velvet Dawn')).main_text_color).toBe('#fff');
+
+        await context.themes.deleteTheme(owner, 'Velvet Dawn');
         await context.themes.deleteTheme(owner, 'Quiet Dusk');
 
         const { StorageReadOnlyError } = context.storage.errors;
@@ -1568,5 +1642,58 @@ describe.each([
         const { StorageReadOnlyError } = context.storage.errors;
         setReadOnly(true);
         await expect(context.groups.createGroup(owner, { name: 'RoGroup' })).rejects.toBeInstanceOf(StorageReadOnlyError);
+    });
+
+    test('handle-only owner ({ handle } without directories) enters runGatedWrite and notifies dirtyListener across all 8 domain services', async () => {
+        const handleOnlyOwner = { handle };
+
+        const assertGatedAndDirty = async (label, runOp, { expectDirty = true } = {}) => {
+            const dirtyBefore = dirtyEvents.length;
+            const releaseWriter = await acquireWriter(directories.root);
+            let completedWhileWriterHeld = false;
+            const pending = Promise.resolve().then(runOp).then((res) => {
+                completedWhileWriterHeld = true;
+                return res;
+            });
+            await new Promise((r) => setTimeout(r, 25));
+            expect(completedWhileWriterHeld).toBe(false);
+            releaseWriter();
+            const result = await pending;
+            expect(dirtyEvents.length).toBe(expectDirty ? dirtyBefore + 1 : dirtyBefore);
+            return result;
+        };
+
+        await assertGatedAndDirty('settings', () =>
+            context.settings.saveSettings(handleOnlyOwner, { theme: 'HandleGateTheme', power_user: {} }));
+        await assertGatedAndDirty('worldInfo', () =>
+            context.worldInfo.saveWorldInfo(handleOnlyOwner, 'HandleGateBook', { entries: {} }));
+        await assertGatedAndDirty('presets', () =>
+            context.presets.savePreset(handleOnlyOwner, 'openai', 'HandleGatePreset', { temperature: 0.7 }));
+        await assertGatedAndDirty('themes', () =>
+            context.themes.saveTheme(handleOnlyOwner, { name: 'HandleGateUserTheme', main_text_color: '#ddd' }));
+        await assertGatedAndDirty('groups', () =>
+            context.groups.createGroup(handleOnlyOwner, { name: 'HandleGateGroup', members: [] }));
+        await assertGatedAndDirty('chats', () =>
+            context.chats.saveChat(handleOnlyOwner, { charDir: 'HandleHero', name: 'gate-chat' }, {
+                chatData: [
+                    { user_name: 'User', character_name: 'HandleHero', chat_metadata: {} },
+                    { name: 'HandleHero', is_user: false, mes: 'Hi.' },
+                ],
+            }));
+        await assertGatedAndDirty('characters', () =>
+            context.characters.createCharacter(handleOnlyOwner, {
+                body: { ch_name: 'HandleHero', description: 'handle-only character' },
+            }));
+
+        const stageFile = path.join(directories.themes, 'HandleTrashStage.json');
+        fs.writeFileSync(stageFile, JSON.stringify({ name: 'HandleTrashStage' }));
+        const staged = await assertGatedAndDirty('trash.stageTrashEntry', () =>
+            context.trash.stageTrashEntry(handleOnlyOwner, {
+                kind: 'theme',
+                fsMoves: [{ from: stageFile, kind: 'theme_file' }],
+            }));
+        await assertGatedAndDirty('trash.restoreTrashEntry', () =>
+            context.trash.restoreTrashEntry(handleOnlyOwner, staged.tokenId));
+        expect(fs.existsSync(stageFile)).toBe(true);
     });
 });
