@@ -161,17 +161,14 @@ const SECRET_KEY_BY_API_TYPE = {
  * @param {object} ctx DispatchContext
  * @param {string} apiType TEXTGEN_TYPES value
  * @param {string} apiServer raw api_server (used for host-based overrides)
- * @param {string|null} secretId optional secret_id (currently unused —
- *     legacy setAdditionalHeaders forwards it but no api_type actually
- *     branches on it; forwarded here for parity).
  * @returns {object} headers dict
  */
-function buildHeaders(ctx, apiType, apiServer, secretId) {
+function buildHeaders(ctx, apiType, apiServer) {
     /** @type {any} */
     const headers = { 'Content-Type': 'application/json' };
     const secretKey = SECRET_KEY_BY_API_TYPE[apiType];
     const apiKey = secretKey
-        ? (ctx.secrets.read(secretKey, { secretId }) || '')
+        ? (ctx.secrets.read(secretKey) || '')
         : '';
     const { authHeaders, baseHeaders } = providerHeaderShape(apiType, apiKey);
     Object.assign(headers, baseHeaders, authHeaders);
@@ -280,13 +277,12 @@ function buildUpstreamBody(apiType, body) {
  *
  * @param {object} ctx DispatchContext
  * @param {string} baseUrl already trimV1'd base URL
- * @param {string|null} secretId
  * @returns {Promise<void>}
  */
-async function fireKoboldCppAbort(ctx, baseUrl, secretId) {
+async function fireKoboldCppAbort(ctx, baseUrl) {
     try {
         console.info('Aborting Kobold generation...');
-        const headers = buildHeaders(ctx, TEXTGEN_TYPES.KOBOLDCPP, baseUrl, secretId);
+        const headers = buildHeaders(ctx, TEXTGEN_TYPES.KOBOLDCPP, baseUrl);
         const abortResponse = await ctx.fetch(`${baseUrl}/api/extra/abort`, {
             method: 'POST',
             headers,
@@ -389,12 +385,11 @@ export async function dispatchTextCompletions(ctx) {
         const baseUrl = trimV1(apiServer);
         const url = baseUrl + suffix;
 
-        const secretId = body.secret_id ?? null;
         const secretKey = SECRET_KEY_BY_API_TYPE[apiType];
         const apiKey = secretKey
-            ? (ctx.secrets.read(secretKey, { secretId }) || '')
+            ? (ctx.secrets.read(secretKey) || '')
             : '';
-        const headers = buildHeaders(ctx, apiType, apiServer, secretId);
+        const headers = buildHeaders(ctx, apiType, apiServer);
         const upstreamBody = buildUpstreamBody(apiType, body);
 
         console.debug(body);
@@ -416,7 +411,7 @@ export async function dispatchTextCompletions(ctx) {
             const onAbort = () => {
                 // Fire-and-forget; we don't want abort side-effects to
                 // block the dispatch error path.
-                void fireKoboldCppAbort(ctx, baseUrl, secretId);
+                void fireKoboldCppAbort(ctx, baseUrl);
             };
             if (ctx.signal.aborted) {
                 onAbort();
@@ -425,7 +420,7 @@ export async function dispatchTextCompletions(ctx) {
             }
             if (typeof ctx.onRequestClose === 'function') {
                 disposeCloseHook = ctx.onRequestClose(() => {
-                    void fireKoboldCppAbort(ctx, baseUrl, secretId);
+                    void fireKoboldCppAbort(ctx, baseUrl);
                     try { ctx.abort?.(); } catch { /* ignore */ }
                 });
             }
@@ -504,7 +499,7 @@ export async function dispatchTextCompletions(ctx) {
             try { disposeCloseHook?.(); } catch { /* ignore */ }
         }
     } catch (err) {
-        try { ctx.inspection.fail(err); } catch { /* inspection best-effort */ }
+        try { ctx.inspection.fail(err, Number.isInteger(err?.status) ? err.status : 500); } catch { /* inspection best-effort */ }
         console.error('Endpoint error:', err);
         ctx.emit.error(err);
     }

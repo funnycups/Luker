@@ -12,7 +12,7 @@ import { guardAbortedFetch } from '../util/node-fetch.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 
-import { SECRET_KEYS, readProviderSecret, readSecret } from '../secrets/manager.js';
+import { SECRET_KEYS, SecretResolutionError, parseRequestedSecretId, resolveRequestSecret } from '../secrets/manager.js';
 import { getCommonCredentials } from './source-settings.js';
 import { getConfigValue, trimV1 } from '../util.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';
@@ -79,7 +79,7 @@ async function resolveKey(request, secretKey, credentials, probeContext, { targe
     if (credentials.reverseProxy) {
         return credentials.proxyPassword;
     }
-    return readSecret(request.user.directories, secretKey, credentials.secretId || null) || '';
+    return resolveRequestSecret(request, secretKey);
 }
 
 /**
@@ -445,7 +445,7 @@ async function listMakerSuite(request, fetchImpl, probeContext) {
                 mode: probeContext.mode,
             });
         }
-        apiKey = readProviderSecret(request, SECRET_KEYS.MAKERSUITE) || '';
+        apiKey = resolveRequestSecret(request, SECRET_KEYS.MAKERSUITE);
     }
 
     if (!apiKey && !ep.hasCustomUrl) {
@@ -523,6 +523,9 @@ async function listVertexAi(request, fetchImpl, probeContext) {
             } catch (err) {
                 if (probeContext.signal?.aborted || isAbortError(err)) {
                     throw err;
+                }
+                if (err instanceof SecretResolutionError) {
+                    throw new ProbeError(err.status, err.code, err.message);
                 }
                 throw new ProbeError(400, 'missing_api_key', err?.message || 'Vertex AI authentication is missing.');
             }
@@ -604,10 +607,12 @@ async function listOpenAICompatibleServer(request, credentials, type, fetchImpl,
                 mode: probeContext.mode,
             });
         }
-        if (credentials.reverseProxy && credentials.proxyPassword) {
-            headers['Authorization'] = `Bearer ${credentials.proxyPassword}`;
+        if (credentials.reverseProxy) {
+            if (credentials.proxyPassword) {
+                headers['Authorization'] = `Bearer ${credentials.proxyPassword}`;
+            }
         } else {
-            setAdditionalHeadersByType(headers, type, base, request.user.directories, credentials.secretId || null);
+            setAdditionalHeadersByType(headers, type, base, request.user.directories, parseRequestedSecretId(request));
         }
     }
     const data = await fetchJson(`${trimV1(base)}/v1/models`, { headers, fetchImpl, probeContext });
@@ -712,6 +717,9 @@ export async function listModels({ source, mode = 'embed', request, fetchImpl = 
         }
     } catch (error) {
         if (isDraftProbe) {
+            if (error instanceof SecretResolutionError) {
+                throw new ProbeError(error.status, error.code, error.message);
+            }
             throw classifyProbeError(error, signal);
         }
         throw error;

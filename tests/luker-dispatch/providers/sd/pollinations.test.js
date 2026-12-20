@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { jest } from '@jest/globals';
 import { dispatchSdPollinations } from '../../../../src/luker-dispatch/providers/sd/pollinations.js';
+import { SecretResolutionError } from '../../../../src/secrets/manager.js';
 
 function fakeCtx({ body = {}, onFetch, secret = 'sk-poll-x', signal } = {}) {
     const emitted = [];
@@ -22,7 +23,14 @@ function fakeCtx({ body = {}, onFetch, secret = 'sk-poll-x', signal } = {}) {
         fetch: onFetch || jest.fn(async () => new Response(Buffer.from([1, 2, 3, 4]), {
             status: 200, headers: { 'content-type': 'image/png' },
         })),
-        secrets: { read: jest.fn(() => secret) },
+        secrets: {
+            read: jest.fn((key, opts) => {
+                if (!secret && opts?.required) {
+                    throw new SecretResolutionError(400, 'secret_missing', `No API key configured for ${key}.`);
+                }
+                return secret;
+            }),
+        },
         generation: {
             startJob: jest.fn(() => null),
             appendEvent: jest.fn(),

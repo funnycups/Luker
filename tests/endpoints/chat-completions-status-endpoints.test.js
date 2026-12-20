@@ -421,4 +421,96 @@ describe('POST /api/backends/chat-completions/status endpoint separation', () =>
         expect(upstreamHits).toHaveLength(2);
         expect(upstreamHits[1].url).toBe('/gw/v1beta/models?pageSize=1000');
     });
+
+    test('rejects deleted secret_id with HTTP 400 on both normal and draft_probe status requests', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-openai-active', 'OpenAI Active', { activate: true });
+        const deletedId = manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-openai-deleted', 'OpenAI Deleted', { activate: false });
+        manager.deleteSecret(SECRET_KEYS.OPENAI, deletedId);
+
+        const normalRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'openai',
+                base_url: `${upstreamBaseUrl}/gw/v1`,
+                secret_id: deletedId,
+            });
+
+        expect(normalRes.status).toBe(400);
+        expect(normalRes.body).toMatchObject({ error: true });
+        expect(upstreamHits).toHaveLength(0);
+
+        const settingsPath = path.join(userRoot, 'settings.json');
+        fs.writeFileSync(settingsPath, JSON.stringify({
+            extension_settings: {
+                connectionManager: {
+                    profiles: [{ base_url: `${upstreamBaseUrl}/gw/v1` }],
+                },
+            },
+        }), 'utf8');
+        try {
+            const draftRes = await request(makeApp())
+                .post('/api/backends/chat-completions/status')
+                .send({
+                    chat_completion_source: 'openai',
+                    draft_probe: true,
+                    base_url: `${upstreamBaseUrl}/gw/v1`,
+                    secret_id: deletedId,
+                });
+
+            expect(draftRes.status).toBe(400);
+            expect(draftRes.body).toMatchObject({ error: true, code: 'secret_not_found' });
+            expect(upstreamHits).toHaveLength(0);
+        } finally {
+            if (fs.existsSync(settingsPath)) fs.unlinkSync(settingsPath);
+        }
+    });
+
+    test('vertexai rejects deleted secret_id with HTTP 400 on both normal and draft_probe status requests', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.VERTEXAI, 'vx-active', 'Vertex Active', { activate: true });
+        const deletedId = manager.writeSecret(SECRET_KEYS.VERTEXAI, 'vx-deleted', 'Vertex Deleted', { activate: false });
+        manager.deleteSecret(SECRET_KEYS.VERTEXAI, deletedId);
+
+        const normalRes = await request(makeApp())
+            .post('/api/backends/chat-completions/status')
+            .send({
+                chat_completion_source: 'vertexai',
+                vertexai_auth_mode: 'express',
+                vertexai_region: 'us-central1',
+                base_url: `${upstreamBaseUrl}/gw/v1`,
+                secret_id: deletedId,
+            });
+
+        expect(normalRes.status).toBe(400);
+        expect(normalRes.body).toMatchObject({ error: true });
+        expect(upstreamHits).toHaveLength(0);
+
+        const settingsPath = path.join(userRoot, 'settings.json');
+        fs.writeFileSync(settingsPath, JSON.stringify({
+            extension_settings: {
+                connectionManager: {
+                    profiles: [{ base_url: `${upstreamBaseUrl}/gw/v1` }],
+                },
+            },
+        }), 'utf8');
+        try {
+            const draftRes = await request(makeApp())
+                .post('/api/backends/chat-completions/status')
+                .send({
+                    chat_completion_source: 'vertexai',
+                    vertexai_auth_mode: 'express',
+                    vertexai_region: 'us-central1',
+                    draft_probe: true,
+                    base_url: `${upstreamBaseUrl}/gw/v1`,
+                    secret_id: deletedId,
+                });
+
+            expect(draftRes.status).toBe(400);
+            expect(draftRes.body).toMatchObject({ error: true, code: 'secret_not_found' });
+            expect(upstreamHits).toHaveLength(0);
+        } finally {
+            if (fs.existsSync(settingsPath)) fs.unlinkSync(settingsPath);
+        }
+    });
 });

@@ -4,8 +4,8 @@ import { WebSocketServer } from 'ws';
 const fetchMock = jest.fn();
 jest.unstable_mockModule('node-fetch', () => ({ default: fetchMock }));
 jest.unstable_mockModule('../src/endpoints/secrets.js', () => ({
-    readSecret: jest.fn(),
-    getRequestedSecretId: jest.fn(),
+    requireRequestSecret: () => (_req, _res, next) => next(),
+    SecretResolutionError: class SecretResolutionError extends Error {},
     SECRET_KEYS: {},
 }));
 

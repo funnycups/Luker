@@ -1,11 +1,11 @@
 import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
-
-const fetch = guardAbortedFetch(rawFetch);
-import { SECRET_KEYS, readSecret } from '../secrets/manager.js';
+import { SECRET_KEYS, resolveSecretValue } from '../secrets/manager.js';
 import { OPENROUTER_HEADERS } from '../constants.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 
 const SOURCES = {
     'togetherai': {
@@ -99,13 +99,11 @@ export async function getOpenAIBatchVector(texts, source, directories, model = '
         : null;
     const reverseProxy = typeof settings.reverseProxy === 'string' ? settings.reverseProxy.trim() : '';
     const proxyPassword = typeof settings.proxyPassword === 'string' ? settings.proxyPassword : '';
-    const secretId = typeof settings.secretId === 'string' && settings.secretId.trim()
-        ? settings.secretId.trim()
-        : null;
+    const secretId = settings.secretId;
 
     const key = reverseProxy
         ? proxyPassword
-        : readSecret(directories, config.secretKey, secretId);
+        : resolveSecretValue({ directories, key: config.secretKey, secretId });
 
     if (!key) {
         console.warn('No API key found');

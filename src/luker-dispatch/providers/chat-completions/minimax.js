@@ -33,7 +33,7 @@ export async function dispatchMinimax(ctx) {
     const apiUrl = body.minimax_endpoint === MINIMAX_ENDPOINT.CN
         ? API_MINIMAX_CN : API_MINIMAX;
 
-    const apiKey = ctx.secrets.read(SECRET_KEYS.MINIMAX, { secretId: body.secret_id }) || '';
+    const apiKey = ctx.secrets.read(SECRET_KEYS.MINIMAX) || '';
 
     if (!apiKey) {
         console.warn('MiniMax key is missing.');

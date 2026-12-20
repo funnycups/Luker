@@ -28,6 +28,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Connections & Models
 
+- Added support for selecting a saved API key per request across backend status, credits, model listing, captioning, media, and search endpoints, rejecting missing or deleted key IDs instead of falling back to the active key.
 - Changed the default API to Chat Completion with Custom (OpenAI-compatible) as the default source.
 - Separated legacy reverse proxy routing from Base URL routing, preserving existing proxy paths, proxy credentials, and unmigrated connection profiles.
 - Fixed Vertex AI and Image Captioning Base URL routing and enabled keyless Base URL connection checks.

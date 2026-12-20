@@ -219,6 +219,30 @@ describe('Multimodal caption-image endpoints base_url and reverse_proxy separati
         expect(upstreamHits[0].headers.authorization).toBe('Bearer rp-password');
     });
 
+    test.each([false, '   '])('openai reverse_proxy ignores stale invalid secret_id (%p) even with api_type set', async (staleSecretId) => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-openai-official', 'OpenAI');
+        manager.writeSecret(SECRET_KEYS.OPENROUTER, 'sk-openrouter-official', 'OpenRouter');
+
+        const res = await request(makeApp())
+            .post('/api/openai/caption-image')
+            .send({
+                api: 'openai',
+                api_type: 'openrouter',
+                model: 'gpt-4o',
+                prompt: 'Describe image',
+                image: sampleImage,
+                reverse_proxy: `${upstreamBaseUrl}/legacy`,
+                proxy_password: 'rp-password',
+                secret_id: staleSecretId,
+            });
+
+        expect(res.status).toBe(200);
+        expect(upstreamHits).toHaveLength(1);
+        expect(upstreamHits[0].url).toBe('/legacy/v1/chat/completions');
+        expect(upstreamHits[0].headers.authorization).toBe('Bearer rp-password');
+    });
+
     test('anthropic base_url routes to /gw/v1/messages with saved Claude secret and ignores stale proxy_password', async () => {
         const manager = new SecretManager(dirs);
         manager.writeSecret(SECRET_KEYS.CLAUDE, 'sk-claude-saved', 'Claude');
@@ -348,7 +372,7 @@ describe('Multimodal caption-image endpoints base_url and reverse_proxy separati
         expect(upstreamHits).toHaveLength(0);
     });
 
-    test('unexpected TypeError in readProviderSecret is not misclassified as invalid_url', async () => {
+    test('unexpected TypeError in resolveRequestSecret is not misclassified as invalid_url', async () => {
         const brokenApp = express();
         brokenApp.use(express.json());
         brokenApp.use('/api/openai', openaiRouter);

@@ -103,7 +103,10 @@ router.post('/caption-image', async (request, response) => {
         return response.json({ caption });
     } catch (error) {
         console.error(error);
-        response.status(500).send('Internal server error');
+        if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 600) {
+            return response.status(error.status).json({ error: error.message });
+        }
+        return response.status(500).send('Internal server error');
     }
 });
 
@@ -405,6 +408,9 @@ router.post('/generate-video', async (request, response) => {
         return response.status(500).send('Video generation timed out');
     } catch (error) {
         console.error('Google Video generation failed:', error);
+        if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 600) {
+            return response.status(error.status).json({ error: error.message });
+        }
         return response.sendStatus(500);
     }
 });

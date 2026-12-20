@@ -6,6 +6,7 @@ import {
 } from '../../constants.js';
 import { trimV1 } from '../../util.js';
 import { setAdditionalHeaders } from '../../additional-headers.js';
+import { SecretResolutionError } from '../secrets.js';
 import { createHash } from 'node:crypto';
 import { runLukerDispatch } from '../../luker-dispatch/runner.js';
 import { dispatchTextCompletions } from '../../luker-dispatch/providers/text-completions/dispatch.js';
@@ -142,6 +143,9 @@ router.post('/status', async function (request, response) {
 
         return response.send({ result, data: data.data });
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         return response.sendStatus(500);
     }
@@ -180,6 +184,9 @@ router.post('/props', async function (request, response) {
         console.debug(`Model properties: ${JSON.stringify(props)}`);
         return response.send(props);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         return response.sendStatus(500);
     }
@@ -398,6 +405,9 @@ tabby.post('/download', async function (request, response) {
 
         return response.send({ ok: true });
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         return response.sendStatus(500);
     }

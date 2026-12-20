@@ -1,10 +1,10 @@
 import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
-
-const fetch = guardAbortedFetch(rawFetch);
-import { SECRET_KEYS, readSecret } from '../secrets/manager.js';
+import { SECRET_KEYS, resolveSecretValue } from '../secrets/manager.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 
 const DEFAULT_COHERE_URL = 'https://api.cohere.ai/v2';
 const DEFAULT_JINA_URL = 'https://api.jina.ai/v1';
@@ -46,9 +46,7 @@ export async function rerank(source, settings, query, documents, topK, directori
 function resolveTriplet(settings) {
     const reverseProxy = typeof settings?.reverseProxy === 'string' ? settings.reverseProxy.trim() : '';
     const proxyPassword = typeof settings?.proxyPassword === 'string' ? settings.proxyPassword : '';
-    const secretId = typeof settings?.secretId === 'string' && settings.secretId.trim()
-        ? settings.secretId.trim()
-        : null;
+    const secretId = settings?.secretId;
     return { reverseProxy, proxyPassword, secretId };
 }
 
@@ -60,7 +58,7 @@ async function rerankCohere(settings, query, documents, topK, directories, reque
     const { reverseProxy, proxyPassword, secretId } = resolveTriplet(settings);
     const key = reverseProxy
         ? proxyPassword
-        : readSecret(directories, SECRET_KEYS.COHERE, secretId);
+        : resolveSecretValue({ directories, key: SECRET_KEYS.COHERE, secretId });
     if (!key) {
         throw new Error('No Cohere API key found for reranking');
     }
@@ -107,7 +105,7 @@ async function rerankJina(settings, query, documents, topK, directories, request
     const { reverseProxy, proxyPassword, secretId } = resolveTriplet(settings);
     const key = reverseProxy
         ? proxyPassword
-        : readSecret(directories, SECRET_KEYS.JINA, secretId);
+        : resolveSecretValue({ directories, key: SECRET_KEYS.JINA, secretId });
     if (!key) {
         throw new Error('No Jina API key found for reranking');
     }

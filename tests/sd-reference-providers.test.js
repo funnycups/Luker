@@ -5,7 +5,7 @@ import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import fetch from 'node-fetch';
 
-import { SECRET_KEYS, writeSecret } from '../src/endpoints/secrets.js';
+import { resolveRequestSecret, SECRET_KEYS, writeSecret } from '../src/endpoints/secrets.js';
 import { dispatchSdGoogleImage } from '../src/luker-dispatch/providers/sd/google-image.js';
 import { dispatchSdChatImage } from '../src/luker-dispatch/providers/sd/chat-image.js';
 import { dispatchSdOpenaiImage } from '../src/luker-dispatch/providers/sd/openai-image.js';
@@ -29,10 +29,7 @@ function makeTestCtx({ directories, body }) {
         fetch,
         secrets: {
             read(key, opts) {
-                if (opts && Object.hasOwn(opts, 'secretId')) {
-                    return null;
-                }
-                return null;
+                return resolveRequestSecret({ body, user: { directories } }, key, opts);
             },
         },
         inspection: {

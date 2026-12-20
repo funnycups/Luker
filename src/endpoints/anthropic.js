@@ -1,7 +1,7 @@
 import fetch from 'node-fetch';
 import express from 'express';
 
-import { SECRET_KEYS, readProviderSecret } from './secrets.js';
+import { SECRET_KEYS, SecretResolutionError, resolveRequestSecret } from './secrets.js';
 import { assertHttpUpstreamUrl, isInvalidUrlError, resolveEndpointMode, resolveUpstreamEndpoint } from '../util/upstream-endpoint.js';
 
 export const router = express.Router();
@@ -11,7 +11,7 @@ router.post('/caption-image', async (request, response) => {
         const mimeType = request.body.image.split(';')[0].split(':')[1];
         const base64Data = request.body.image.split(',')[1];
         const { mode } = resolveEndpointMode(request.body);
-        const savedSecret = mode === 'reverse_proxy' ? '' : readProviderSecret(request, SECRET_KEYS.CLAUDE);
+        const savedSecret = mode === 'reverse_proxy' ? '' : resolveRequestSecret(request, SECRET_KEYS.CLAUDE);
         let endpoint;
         try {
             endpoint = resolveUpstreamEndpoint({
@@ -79,6 +79,9 @@ router.post('/caption-image', async (request, response) => {
 
         return response.json({ caption });
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         response.status(500).send('Internal server error');
     }

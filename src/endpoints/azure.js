@@ -1,18 +1,14 @@
 import fetch from 'node-fetch';
 import { Router } from 'express';
 
-import { readSecret, SECRET_KEYS } from './secrets.js';
+import { requireRequestSecret, SECRET_KEYS } from './secrets.js';
 
 export const router = Router();
+router.use(requireRequestSecret(SECRET_KEYS.AZURE_TTS, { missingStatus: 403 }));
 
 router.post('/list', async (req, res) => {
     try {
-        const key = readSecret(req.user.directories, SECRET_KEYS.AZURE_TTS);
-
-        if (!key) {
-            console.warn('Azure TTS API Key not set');
-            return res.sendStatus(403);
-        }
+        const key = req.resolvedSecret;
 
         const region = req.body.region;
 
@@ -45,12 +41,7 @@ router.post('/list', async (req, res) => {
 
 router.post('/generate', async (req, res) => {
     try {
-        const key = readSecret(req.user.directories, SECRET_KEYS.AZURE_TTS);
-
-        if (!key) {
-            console.warn('Azure TTS API Key not set');
-            return res.sendStatus(403);
-        }
+        const key = req.resolvedSecret;
 
         const { text, voice, region } = req.body;
         if (!text || !voice || !region) {

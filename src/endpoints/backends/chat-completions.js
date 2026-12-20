@@ -36,7 +36,7 @@ import {
     PROMPT_PROCESSING_TYPE,
 } from '../../prompt-converters.js';
 
-import { readSecret, SECRET_KEYS, readProviderSecret } from '../secrets.js';
+import { SECRET_KEYS, SecretResolutionError, resolveRequestSecret } from '../secrets.js';
 import {
     getTokenizerModel,
     getSentencepiceTokenizer,
@@ -318,7 +318,7 @@ async function resolveStatusApiKey(request, secretKey, {
             mode: 'cc',
         });
     }
-    return secretKey ? (readProviderSecret(request, secretKey) || '') : '';
+    return secretKey ? resolveRequestSecret(request, secretKey) : '';
 }
 
 function resolveStatusEndpoint(sourceKey, body, defaultUrl) {
@@ -591,7 +591,7 @@ router.post('/status', async function (request, statusResponse) {
                 ? ''
                 : (isDraftProbe && draftApiKey
                     ? draftApiKey
-                    : (isAnonymous ? 'anonymous' : readSecret(request.user.directories, SECRET_KEYS.POLLINATIONS, request.body.secret_id)));
+                    : (isAnonymous ? 'anonymous' : resolveRequestSecret(request, SECRET_KEYS.POLLINATIONS)));
             headers = {};
         } else if (source === CHAT_COMPLETION_SOURCES.GROQ) {
             apiUrl = API_GROQ;
@@ -605,7 +605,7 @@ router.post('/status', async function (request, statusResponse) {
                 throw new ProbeError(400, 'unsupported_source', 'This provider is temporarily disabled.');
             }
             apiUrl = API_COMETAPI;
-            apiKey = readProviderSecret(request, SECRET_KEYS.COMETAPI);
+            apiKey = resolveRequestSecret(request, SECRET_KEYS.COMETAPI);
             headers = {};
             throw new Error('This provider is temporarily disabled.');
         } else if (source === CHAT_COMPLETION_SOURCES.MOONSHOT) {
@@ -814,6 +814,9 @@ router.post('/status', async function (request, statusResponse) {
                         if (abortController.signal.aborted || isAbortError(err)) {
                             throw err;
                         }
+                        if (err instanceof SecretResolutionError) {
+                            throw new ProbeError(err.status, err.code, err.message);
+                        }
                         throw new ProbeError(400, 'missing_api_key', redactText(err?.message || 'Vertex AI authentication is missing.'));
                     }
                     ({ modelsUrl, headers: modelHeaders } = applyVertexModelsAuth({ mode, origin, region, auth }));
@@ -839,7 +842,7 @@ router.post('/status', async function (request, statusResponse) {
                 console.info('Available Vertex AI models:', models.map(m => m.id));
                 return statusResponse.send({ data: models });
             } catch (error) {
-                if (error instanceof ProbeError) {
+                if (error instanceof ProbeError || error instanceof SecretResolutionError) {
                     throw error;
                 }
                 if (error instanceof VertexModelsHttpError) {
@@ -1033,7 +1036,7 @@ router.post('/status', async function (request, statusResponse) {
                 ? ''
                 : (isDraftProbe && draftApiKey
                     ? draftApiKey
-                    : readSecret(request.user.directories, SECRET_KEYS.WORKERS_AI, request.body.secret_id));
+                    : resolveRequestSecret(request, SECRET_KEYS.WORKERS_AI));
 
             if (!apiKey) {
                 if (isDraftProbe) {
@@ -1199,6 +1202,17 @@ router.post('/status', async function (request, statusResponse) {
             statusResponse.send({ error: true, data: { data: [] } });
         }
     } catch (e) {
+        if (e instanceof SecretResolutionError) {
+            if (isDraftProbe) {
+                const probeError = new ProbeError(400, e.code, e.message);
+                return statusResponse.status(probeError.status).json({
+                    error: true,
+                    code: probeError.code,
+                    message: probeError.message,
+                });
+            }
+            return statusResponse.status(400).send({ error: true, message: e.message });
+        }
         if (isDraftProbe || e instanceof ProbeError) {
             if (isDraftProbe && (abortController.signal.aborted || statusResponse.writableEnded || statusResponse.destroyed || isAbortError(e))) {
                 if (!statusResponse.writableEnded && !statusResponse.destroyed) {
@@ -1493,7 +1507,7 @@ multimodalModels.post('/electronhub', async (_req, res) => {
 
 multimodalModels.post('/chutes', async (req, res) => {
     try {
-        const key = readSecret(req.user.directories, SECRET_KEYS.CHUTES);
+        const key = resolveRequestSecret(req, SECRET_KEYS.CHUTES);
 
         if (!key) {
             return res.json([]);
@@ -1517,6 +1531,9 @@ multimodalModels.post('/chutes', async (req, res) => {
             .map(m => m.id);
         return res.json(multimodalModels);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return res.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         return res.sendStatus(500);
     }
@@ -1524,7 +1541,7 @@ multimodalModels.post('/chutes', async (req, res) => {
 
 multimodalModels.post('/mistral', async (req, res) => {
     try {
-        const key = readSecret(req.user.directories, SECRET_KEYS.MISTRALAI);
+        const key = resolveRequestSecret(req, SECRET_KEYS.MISTRALAI);
 
         if (!key) {
             return res.json([]);
@@ -1545,6 +1562,9 @@ multimodalModels.post('/mistral', async (req, res) => {
         const multimodalModels = data.data.filter(m => m.capabilities?.vision).map(m => m.id);
         return res.json(multimodalModels);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return res.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         return res.sendStatus(500);
     }
@@ -1552,7 +1572,7 @@ multimodalModels.post('/mistral', async (req, res) => {
 
 multimodalModels.post('/xai', async (req, res) => {
     try {
-        const key = readSecret(req.user.directories, SECRET_KEYS.XAI);
+        const key = resolveRequestSecret(req, SECRET_KEYS.XAI);
 
         if (!key) {
             return res.json([]);
@@ -1578,6 +1598,9 @@ multimodalModels.post('/xai', async (req, res) => {
         }
         return res.json(multimodalModels);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return res.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         return res.sendStatus(500);
     }
@@ -1585,7 +1608,7 @@ multimodalModels.post('/xai', async (req, res) => {
 
 multimodalModels.post('/moonshot', async (req, res) => {
     try {
-        const key = readSecret(req.user.directories, SECRET_KEYS.MOONSHOT);
+        const key = resolveRequestSecret(req, SECRET_KEYS.MOONSHOT);
 
         if (!key) {
             return res.json([]);
@@ -1607,6 +1630,9 @@ multimodalModels.post('/moonshot', async (req, res) => {
         const multimodalModels = data.data.filter(m => m.supports_image_in).map(m => m.id);
         return res.json(multimodalModels);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return res.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         return res.sendStatus(500);
     }
@@ -1614,7 +1640,7 @@ multimodalModels.post('/moonshot', async (req, res) => {
 
 multimodalModels.post('/workers_ai', async (req, res) => {
     try {
-        const key = readSecret(req.user.directories, SECRET_KEYS.WORKERS_AI);
+        const key = resolveRequestSecret(req, SECRET_KEYS.WORKERS_AI);
         const accountId = String(req.body.workers_ai_account_id || '').trim();
 
         if (!key || !accountId) {
@@ -1640,6 +1666,9 @@ multimodalModels.post('/workers_ai', async (req, res) => {
             : [];
         return res.json(models);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return res.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         return res.sendStatus(500);
     }

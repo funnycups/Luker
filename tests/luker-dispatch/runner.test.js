@@ -866,6 +866,139 @@ describe('runLukerDispatch', () => {
         if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
     });
 
+    test('pre-head SecretResolutionError thrown by dispatch becomes non-retryable HTTP 400 response', async () => {
+        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
+        const { findEntry } = await import('../../src/request-inspector.js');
+        const { SecretResolutionError } = await import('../../src/secrets/manager.js');
+        const req = fakeRequest({ requestId: 'prehead-secret-throw-1', body: { chat_completion_source: 'claude', model: 'claude-3' } });
+        const res = fakeResponse();
+        await runLukerDispatch(req, res, {
+            endpoint: 'chat-completions',
+            select: () => async (ctx) => {
+                ctx.inspection.start();
+                throw new SecretResolutionError(400, 'secret_not_found', 'Secret "missing-id" was not found for api_key_claude.');
+            },
+        });
+        await new Promise(r => setTimeout(r, 20));
+        const job = getTaskByRequestId('prehead-secret-throw-1', 'alice');
+        expect(job).not.toBeNull();
+        expect(job.status).toBe('failed');
+        expect(job.events.map(e => e.data?.kind)).toEqual(['head', 'chunk', 'meta', 'end']);
+        expect(job.events[0].data.data).toEqual({
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+        });
+        const payload = JSON.parse(new TextDecoder().decode(job.events[1].data.data));
+        expect(payload).toEqual({
+            error: {
+                code: 'secret_not_found',
+                message: 'Secret "missing-id" was not found for api_key_claude.',
+                non_retryable: true,
+            },
+        });
+        expect(findEntry(req)?.httpStatus).toBe(400);
+    });
+
+    test('pre-head SecretResolutionError emitted via ctx.emit.error becomes non-retryable HTTP 400 response', async () => {
+        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
+        const { findEntry } = await import('../../src/request-inspector.js');
+        const { SecretResolutionError } = await import('../../src/secrets/manager.js');
+        const req = fakeRequest({ requestId: 'prehead-secret-emit-1', body: { chat_completion_source: 'claude', model: 'claude-3' } });
+        const res = fakeResponse();
+        await runLukerDispatch(req, res, {
+            endpoint: 'chat-completions',
+            select: () => async (ctx) => {
+                ctx.inspection.start();
+                ctx.emit.error(new SecretResolutionError(400, 'invalid_secret_id', 'secret_id must be a string.'));
+            },
+        });
+        await new Promise(r => setTimeout(r, 20));
+        const job = getTaskByRequestId('prehead-secret-emit-1', 'alice');
+        expect(job).not.toBeNull();
+        expect(job.status).toBe('failed');
+        expect(job.events.map(e => e.data?.kind)).toEqual(['head', 'chunk', 'meta', 'end']);
+        expect(job.events[0].data.data).toEqual({
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+        });
+        const payload = JSON.parse(new TextDecoder().decode(job.events[1].data.data));
+        expect(payload).toEqual({
+            error: {
+                code: 'invalid_secret_id',
+                message: 'secret_id must be a string.',
+                non_retryable: true,
+            },
+        });
+        expect(findEntry(req)?.httpStatus).toBe(400);
+    });
+
+    test('legacy reverse_proxy request with non-string secret_id is not rejected before dispatch runs', async () => {
+        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
+        const req = fakeRequest({
+            requestId: 'revproxy-noise-secret-1',
+            body: {
+                chat_completion_source: 'claude',
+                model: 'claude-3',
+                reverse_proxy: 'https://proxy.example/v1',
+                proxy_password: 'pw',
+                secret_id: 12345,
+            },
+        });
+        const res = fakeResponse();
+        await runLukerDispatch(req, res, {
+            endpoint: 'chat-completions',
+            select: () => async (ctx) => {
+                ctx.emit.head({ status: 200, headers: { 'content-type': 'application/json' } });
+                ctx.emit.chunk(new TextEncoder().encode('{"ok":true}'));
+                ctx.emit.end();
+            },
+        });
+        expect(res.state.statusCode).toBe(200);
+        await new Promise(r => setTimeout(r, 20));
+        const job = getTaskByRequestId('revproxy-noise-secret-1', 'alice');
+        expect(job).not.toBeNull();
+        expect(job.events[0].data.data.status).toBe(200);
+        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
+    });
+
+    test('post-end guard ignores duplicate error emit or throw after pre-head 4xx translation', async () => {
+        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
+        const { SecretResolutionError } = await import('../../src/secrets/manager.js');
+        const req = fakeRequest({ requestId: 'post-end-guard-1', body: { chat_completion_source: 'claude', model: 'claude-3' } });
+        const res = fakeResponse();
+        await runLukerDispatch(req, res, {
+            endpoint: 'chat-completions',
+            select: () => async (ctx) => {
+                ctx.inspection.start();
+                ctx.emit.error(new SecretResolutionError(400, 'invalid_secret_id', 'secret_id must be a string.'));
+                ctx.emit.error(new Error('late secondary error'));
+                throw new Error('late thrown error');
+            },
+        });
+        await new Promise(r => setTimeout(r, 20));
+        const job = getTaskByRequestId('post-end-guard-1', 'alice');
+        expect(job).not.toBeNull();
+        expect(job.status).toBe('failed');
+        expect(job.events.map(e => e.data?.kind)).toEqual(['head', 'chunk', 'meta', 'end']);
+    });
+
+    test('non-prehead ctx.emit.error status propagates to request inspector', async () => {
+        const { findEntry } = await import('../../src/request-inspector.js');
+        const req = fakeRequest({ requestId: 'non-prehead-status-1', body: { chat_completion_source: 'claude', model: 'claude-3', stream: true } });
+        const res = fakeResponse();
+        await runLukerDispatch(req, res, {
+            endpoint: 'chat-completions',
+            select: () => async (ctx) => {
+                ctx.inspection.start();
+                ctx.emit.head({ status: 200, headers: { 'content-type': 'text/event-stream' } });
+                const err = Object.assign(new Error('upstream unavailable'), { status: 503 });
+                ctx.emit.error(err);
+            },
+        });
+        await new Promise(r => setTimeout(r, 20));
+        expect(findEntry(req)?.httpStatus).toBe(503);
+    });
+
     test('short-circuits before invoking dispatchFn when aborted before setImmediate fires', async () => {
         const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
         const req = fakeRequest({ requestId: 'pre-aborted-before-dispatch-1', body: { model: 'gpt-4o', stream: true } });

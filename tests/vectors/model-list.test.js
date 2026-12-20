@@ -10,6 +10,51 @@ import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globa
 
 globalThis.__testSecrets = new Map();
 
+class MockSecretResolutionError extends Error {
+    constructor(status = 400, code = 'invalid_secret_id', message = 'Failed to resolve secret.') {
+        super(message);
+        this.name = 'SecretResolutionError';
+        this.status = status;
+        this.code = code;
+    }
+}
+
+function mockResolveSecretValue({ key, secretId = '', required = false }) {
+    if (secretId === undefined || secretId === null || secretId === '') {
+        const value = globalThis.__testSecrets.get(key) || '';
+        if (!value && required) {
+            throw new MockSecretResolutionError(400, 'secret_missing', `No API key configured for ${key}.`);
+        }
+        return value;
+    }
+    if (typeof secretId !== 'string' || !secretId.trim()) {
+        throw new MockSecretResolutionError(400, 'invalid_secret_id', 'Invalid secret_id.');
+    }
+    const trimmed = secretId.trim();
+    const value = globalThis.__testSecrets.get(trimmed) || '';
+    if (!value) {
+        throw new MockSecretResolutionError(400, 'secret_not_found', `Secret "${trimmed}" was not found for ${key}.`);
+    }
+    return value;
+}
+
+function mockParseRequestedSecretId(request) {
+    const body = request?.body;
+    if (!body || typeof body !== 'object') {
+        return '';
+    }
+    const raw = Object.hasOwn(body, 'secret_id') && body.secret_id !== undefined
+        ? body.secret_id
+        : body.secretId;
+    if (raw === undefined || raw === null || raw === '') {
+        return '';
+    }
+    if (typeof raw !== 'string' || !raw.trim()) {
+        throw new MockSecretResolutionError(400, 'invalid_secret_id', 'Invalid secret_id.');
+    }
+    return raw.trim();
+}
+
 jest.unstable_mockModule('../../src/secrets/manager.js', () => ({
     SECRET_KEYS: {
         OPENAI: 'api_key_openai',
@@ -25,8 +70,15 @@ jest.unstable_mockModule('../../src/secrets/manager.js', () => ({
         MAKERSUITE: 'api_key_makersuite',
         VERTEXAI: 'api_key_vertexai',
     },
-    readSecret: (_directories, key, id) => globalThis.__testSecrets.get(id || key) || '',
-    readProviderSecret: (_request, key) => globalThis.__testSecrets.get(key) || '',
+    SecretResolutionError: MockSecretResolutionError,
+    parseRequestedSecretId: mockParseRequestedSecretId,
+    resolveSecretValue: mockResolveSecretValue,
+    resolveRequestSecret: (request, key, options = {}) => {
+        const secretId = Object.hasOwn(options, 'secretId')
+            ? options.secretId
+            : mockParseRequestedSecretId(request);
+        return mockResolveSecretValue({ key, secretId, required: options.required });
+    },
 }));
 
 jest.unstable_mockModule('../../src/endpoints/google.js', () => ({

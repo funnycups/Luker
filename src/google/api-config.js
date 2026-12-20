@@ -5,7 +5,12 @@ import { guardAbortedFetch } from '../util/node-fetch.js';
 
 const fetch = guardAbortedFetch(rawFetch);
 
-import { getRequestedSecretId, readProviderSecret, readSecret, SECRET_KEYS } from '../secrets/manager.js';
+import {
+    parseRequestedSecretId,
+    resolveRequestSecret,
+    SECRET_KEYS,
+    SecretResolutionError,
+} from '../secrets/manager.js';
 import { GEMINI_SAFETY, VERTEX_SAFETY } from '../constants.js';
 import { getConfigValue } from '../util/config.js';
 import { trimTrailingSlash } from '../util/primitives.js';
@@ -32,7 +37,7 @@ export async function getVertexAIAuth(request, { signal } = {}) {
     }
 
     if (authMode === 'express') {
-        const apiKey = readProviderSecret(request, SECRET_KEYS.VERTEXAI);
+        const apiKey = resolveRequestSecret(request, SECRET_KEYS.VERTEXAI);
         if (apiKey) {
             return {
                 authHeader: `Bearer ${apiKey}`,
@@ -50,7 +55,7 @@ export async function getVertexAIAuth(request, { signal } = {}) {
         throw new Error('API key is required for Vertex AI Express mode');
     } else if (authMode === 'full') {
         // Get service account JSON from backend storage
-        const serviceAccountJson = readProviderSecret(request, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
+        const serviceAccountJson = resolveRequestSecret(request, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
 
         if (serviceAccountJson) {
             try {
@@ -205,7 +210,7 @@ export async function getGoogleApiConfig(request, model, endpoint = 'generateCon
             let projectId = authProjectId;
             if (!projectId) {
                 // Fallback when getVertexAIAuth is stubbed without projectId
-                const serviceAccountJson = readProviderSecret(request, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
+                const serviceAccountJson = resolveRequestSecret(request, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
                 if (!serviceAccountJson) {
                     throw new Error('Vertex AI Service Account JSON is missing.');
                 }
@@ -229,29 +234,18 @@ export async function getGoogleApiConfig(request, model, endpoint = 'generateCon
             defaultUrl: API_MAKERSUITE,
             readSecret: () => {
                 const strictSecretId = Boolean(request.body.strict_secret_id);
-                if (strictSecretId) {
-                    const requestedSecretId = getRequestedSecretId(request);
-                    if (requestedSecretId) {
-                        const requestedKey = readSecret(request.user.directories, SECRET_KEYS.MAKERSUITE, requestedSecretId);
-                        if (!requestedKey) {
-                            const error = /** @type {Error & { status?: number }} */ (
-                                new Error(`API key for connection profile secret_id "${requestedSecretId}" was not found.`)
-                            );
-                            error.status = 400;
-                            throw error;
-                        }
-                        return requestedKey;
-                    }
+                const requestedSecretId = parseRequestedSecretId(request);
+                if (strictSecretId && !requestedSecretId) {
                     if (mode === 'official') {
-                        const error = /** @type {Error & { status?: number }} */ (
-                            new Error('API key for the selected connection profile is missing.')
+                        throw new SecretResolutionError(
+                            400,
+                            'secret_missing',
+                            'API key for the selected connection profile is missing.',
                         );
-                        error.status = 400;
-                        throw error;
                     }
                     return '';
                 }
-                return readProviderSecret(request, SECRET_KEYS.MAKERSUITE) || '';
+                return resolveRequestSecret(request, SECRET_KEYS.MAKERSUITE);
             },
         });
         const apiUrl = trimTrailingSlash(endpointConfig.url);

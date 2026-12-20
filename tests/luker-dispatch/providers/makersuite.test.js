@@ -10,7 +10,8 @@ import {
     isParsedTurnEmpty,
     parseProtocolResponse,
 } from '../../../public/scripts/lib/protocol-parser/index.js';
-import { SECRET_KEYS, SecretManager } from '../../../src/endpoints/secrets.js';
+import { SECRET_KEYS, SecretManager, SecretResolutionError } from '../../../src/endpoints/secrets.js';
+import { createDispatchContext } from '../../../src/luker-dispatch/context.js';
 
 const tokenFetch = jest.fn(async () => ({
     ok: true,
@@ -1171,6 +1172,139 @@ describe('dispatchMakerSuite', () => {
             );
             expect(String(url)).not.toContain('key=');
             expect(String(url)).not.toContain('stale');
+        });
+
+        test('MakerSuite with strict_secret_id false rejects deleted secret_id with 400 instead of falling back', async () => {
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-makersuite-strict-'));
+            try {
+                const directories = { root: tmpDir, backups: tmpDir };
+                new SecretManager(directories).writeSecret(SECRET_KEYS.MAKERSUITE, 'active-studio-key', 'Active');
+                const emitted = [];
+                const fetchSpy = jest.fn();
+                const ctx = {
+                    ...createDispatchContext({
+                        request: {
+                            body: {
+                                chat_completion_source: 'makersuite',
+                                model: 'gemini-2.5-flash',
+                                messages: [{ role: 'user', content: 'hi' }],
+                                strict_secret_id: false,
+                                secret_id: 'deleted-studio-id',
+                            },
+                            user: { handle: 'alice', directories, profile: { handle: 'alice' } },
+                            headers: {},
+                        },
+                        abortController: new AbortController(),
+                        onEmit: (event) => emitted.push(event),
+                    }),
+                    fetch: fetchSpy,
+                };
+                ctx.inspection.fail = jest.fn();
+
+                await dispatchMakerSuite(ctx);
+
+                expect(fetchSpy).not.toHaveBeenCalled();
+                const errEvent = emitted.find(e => e.kind === 'error');
+                expect(errEvent).toBeDefined();
+                expect(errEvent.data.status).toBe(400);
+                expect(errEvent.data.code).toBe('secret_not_found');
+                expect(errEvent.data.message).toContain('deleted-studio-id');
+                expect(errEvent.data.message).not.toContain('upstream URL invalid');
+                expect(ctx.inspection.fail).toHaveBeenCalledWith(expect.any(SecretResolutionError), 400);
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
+        });
+
+        test('Vertex AI Express and Full reject deleted secret_id with 400 instead of falling back', async () => {
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-vertex-strict-'));
+            try {
+                const directories = { root: tmpDir, backups: tmpDir };
+                const manager = new SecretManager(directories);
+                manager.writeSecret(SECRET_KEYS.VERTEXAI, 'active-vertex-key', 'Active Vertex');
+                manager.writeSecret(
+                    SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT,
+                    JSON.stringify({ project_id: 'proj-active', client_email: 'a@b.c', private_key: 'unused' }),
+                    'Active SA',
+                );
+
+                for (const authMode of ['express', 'full']) {
+                    const emitted = [];
+                    const fetchSpy = jest.fn();
+                    const ctx = {
+                        ...createDispatchContext({
+                            request: {
+                                body: {
+                                    chat_completion_source: 'vertexai',
+                                    vertexai_auth_mode: authMode,
+                                    model: 'gemini-2.5-pro',
+                                    messages: [{ role: 'user', content: 'hi' }],
+                                    secret_id: 'deleted-vertex-id',
+                                },
+                                user: { handle: 'alice', directories, profile: { handle: 'alice' } },
+                                headers: {},
+                            },
+                            abortController: new AbortController(),
+                            onEmit: (event) => emitted.push(event),
+                        }),
+                        fetch: fetchSpy,
+                    };
+                    ctx.inspection.fail = jest.fn();
+
+                    await dispatchMakerSuite(ctx);
+
+                    expect(fetchSpy).not.toHaveBeenCalled();
+                    const errEvent = emitted.find(e => e.kind === 'error');
+                    expect(errEvent).toBeDefined();
+                    expect(errEvent.data.status).toBe(400);
+                    expect(errEvent.data.code).toBe('secret_not_found');
+                    expect(errEvent.data.message).toContain('deleted-vertex-id');
+                    expect(ctx.inspection.fail).toHaveBeenCalledWith(expect.any(SecretResolutionError), 400);
+                }
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
+        });
+
+        test('Vertex AI reverse_proxy with stale secret_id succeeds using proxy_password', async () => {
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-vertex-proxy-stale-'));
+            try {
+                const directories = { root: tmpDir, backups: tmpDir };
+                new SecretManager(directories).writeSecret(SECRET_KEYS.VERTEXAI, 'active-vertex-key', 'Active Vertex');
+                const emitted = [];
+                const fetchSpy = jest.fn(async () => new Response(JSON.stringify({
+                    candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+                }), { status: 200, headers: { 'content-type': 'application/json' } }));
+                const ctx = {
+                    ...createDispatchContext({
+                        request: {
+                            body: {
+                                chat_completion_source: 'vertexai',
+                                vertexai_auth_mode: 'express',
+                                model: 'gemini-2.5-pro',
+                                messages: [{ role: 'user', content: 'hi' }],
+                                reverse_proxy: 'https://vertex-proxy.example/custom/v1',
+                                proxy_password: 'vp-pw',
+                                secret_id: 'stale-vertex-id',
+                            },
+                            user: { handle: 'alice', directories, profile: { handle: 'alice' } },
+                            headers: {},
+                        },
+                        abortController: new AbortController(),
+                        onEmit: (event) => emitted.push(event),
+                    }),
+                    fetch: fetchSpy,
+                };
+
+                await dispatchMakerSuite(ctx);
+
+                expect(fetchSpy).toHaveBeenCalledTimes(1);
+                expect(fetchSpy.mock.calls[0][1].headers.Authorization).toBe('Bearer vp-pw');
+                expect(emitted.find(e => e.kind === 'error')).toBeUndefined();
+                expect(emitted.find(e => e.kind === 'head')?.data.status).toBe(200);
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
         });
 
         test('Vertex full mode forwards ctx.signal to token exchange and records abort instead of 400 fail', async () => {

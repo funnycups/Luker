@@ -181,7 +181,7 @@ export function handleProviderDispatchError(ctx, err, label) {
         }
     } else {
         try {
-            ctx.inspection.fail(safeErr, 500);
+            ctx.inspection.fail(safeErr, Number.isInteger(safeErr?.status) ? safeErr.status : 500);
         } catch (inspectionErr) {
             console.error(`[${label}] Failed to record failed request inspection state:`, inspectionErr);
         }

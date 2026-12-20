@@ -4,7 +4,12 @@ import { Buffer } from 'node:buffer';
 import FormData from 'form-data';
 import mime from 'mime-types';
 
-import { readSecret, SECRET_KEYS } from '../../../secrets/manager.js';
+import {
+    parseRequestedSecretId,
+    resolveRequestSecret,
+    SECRET_KEYS,
+    SecretResolutionError,
+} from '../../../secrets/manager.js';
 
 const CHAT_CANDIDATE_SECRET_KEYS = Object.freeze([
     SECRET_KEYS.CUSTOM,
@@ -34,41 +39,28 @@ const CHAT_CANDIDATE_SECRET_KEYS = Object.freeze([
  * when an explicit `secret_id` was requested by a bound Connection Profile.
  */
 export function resolveSdSecret(ctx, primaryKeys, { allowEmpty = false, includeAllChatKeys = false } = {}) {
-    const keys = Array.isArray(primaryKeys) ? primaryKeys : [primaryKeys];
-    const directories = ctx?.user?.directories;
-    const explicitSecretId = String(ctx?.body?.secret_id || '').trim();
-
-    if (explicitSecretId) {
-        const searchList = [...new Set([
-            ...keys,
-            SECRET_KEYS.CUSTOM,
-            ...(includeAllChatKeys ? CHAT_CANDIDATE_SECRET_KEYS : []),
-        ].filter(Boolean))];
-
-        for (const key of searchList) {
-            const viaCtx = ctx?.secrets?.read?.(key, { secretId: explicitSecretId });
-            if (viaCtx) return String(viaCtx);
-            if (directories?.root) {
-                const viaDisk = readSecret(directories, key, explicitSecretId);
-                if (viaDisk) return String(viaDisk);
-            }
+    const keys = [...new Set((Array.isArray(primaryKeys) ? primaryKeys : [primaryKeys]).filter(Boolean))];
+    if (keys.length === 0) {
+        if (allowEmpty) {
+            return '';
         }
-        throw new Error(`API key for connection profile secret_id "${explicitSecretId}" was not found.`);
+        throw new SecretResolutionError(400, 'secret_missing', 'No API key configured.');
     }
 
-    for (const key of keys.filter(Boolean)) {
-        const viaCtx = ctx?.secrets?.read?.(key);
-        if (viaCtx) return String(viaCtx);
-        if (directories?.root) {
-            const viaDisk = readSecret(directories, key);
-            if (viaDisk) return String(viaDisk);
-        }
+    const explicitSecretId = parseRequestedSecretId(ctx);
+    const fallbackKeys = [...new Set(
+        explicitSecretId
+            ? [...keys.slice(1), SECRET_KEYS.CUSTOM, ...(includeAllChatKeys ? CHAT_CANDIDATE_SECRET_KEYS : [])]
+            : keys.slice(1),
+    )].filter(k => k && k !== keys[0]);
+    const options = { fallbackKeys, required: !allowEmpty };
+
+    if (typeof ctx?.secrets?.read === 'function') {
+        const value = ctx.secrets.read(keys[0], options);
+        return String(value || '');
     }
 
-    if (allowEmpty) {
-        return '';
-    }
-    throw new Error(`API key not found (${keys.join(', ')}).`);
+    return resolveRequestSecret(ctx, keys[0], options);
 }
 
 export function formatReferenceCaption(ref) {

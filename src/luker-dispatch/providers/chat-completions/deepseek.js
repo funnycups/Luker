@@ -15,7 +15,7 @@ import {
     getPromptNames,
     stripNonChatReplayFields,
 } from '../../../prompt-converters.js';
-import { resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
+import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
@@ -49,9 +49,14 @@ export async function dispatchDeepSeek(ctx) {
         });
         new URL(endpoint.url);
     } catch (parseErr) {
-        const err = new Error(`DeepSeek upstream URL invalid: ${parseErr?.message || parseErr}`);
-        ctx.inspection.fail(err, 400);
-        ctx.emit.error(err);
+        if (isInvalidUrlError(parseErr)) {
+            const err = new Error(`DeepSeek upstream URL invalid: ${parseErr?.message || parseErr}`);
+            ctx.inspection.fail(err, 400);
+            ctx.emit.error(err);
+            return;
+        }
+        ctx.inspection.fail(parseErr, Number.isInteger(parseErr?.status) ? parseErr.status : 400);
+        ctx.emit.error(parseErr);
         return;
     }
 

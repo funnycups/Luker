@@ -4,7 +4,7 @@ import { load } from 'cheerio';
 import ipRegex from 'ip-regex';
 
 import { decode } from 'html-entities';
-import { readSecret, SECRET_KEYS } from './secrets.js';
+import { resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
 import { trimV1 } from '../util.js';
 import { redactError, redactText } from '../util/redact.js';
 import { setAdditionalHeaders } from '../additional-headers.js';
@@ -638,19 +638,13 @@ const SEARCH_ADAPTERS = {
     },
     brave: {
         async execute(ctx) {
-            const apiKey = readSecret(ctx.directories, SECRET_KEYS.BRAVE_SEARCH);
-            if (!apiKey) {
-                throw new HttpError(400, 'No Brave Search key found');
-            }
+            const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.BRAVE_SEARCH, { required: true });
             return { raw: null, results: await fetchBraveResults({ ...ctx, apiKey }) };
         },
     },
     tavily: {
         async execute(ctx) {
-            const apiKey = readSecret(ctx.directories, SECRET_KEYS.TAVILY);
-            if (!apiKey) {
-                throw new HttpError(400, 'No Tavily key found');
-            }
+            const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.TAVILY, { required: true });
             const { url, init } = buildTavilyRequest({ ...ctx, apiKey });
             const raw = await fetchProviderJson(url, init, 'Tavily');
             return { raw, results: normalizeTavilyResults(raw, ctx.maxResults) };
@@ -658,10 +652,7 @@ const SEARCH_ADAPTERS = {
     },
     exa: {
         async execute(ctx) {
-            const apiKey = readSecret(ctx.directories, SECRET_KEYS.EXA);
-            if (!apiKey) {
-                throw new HttpError(400, 'No Exa key found');
-            }
+            const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.EXA, { required: true });
             const { url, init } = buildExaRequest({ ...ctx, apiKey });
             const raw = await fetchProviderJson(url, init, 'Exa');
             return { raw, results: normalizeExaResults(raw, ctx.maxResults) };
@@ -669,10 +660,7 @@ const SEARCH_ADAPTERS = {
     },
     serper: {
         async execute(ctx) {
-            const apiKey = readSecret(ctx.directories, SECRET_KEYS.SERPER);
-            if (!apiKey) {
-                throw new HttpError(400, 'No Serper key found');
-            }
+            const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.SERPER, { required: true });
             const { url, init } = buildSerperRequest({ ...ctx, apiKey });
             const raw = await fetchProviderJson(url, init, 'Serper');
             return { raw, results: normalizeSerperResults(raw, ctx.maxResults, ctx.options?.resultType || 'web') };
@@ -680,10 +668,7 @@ const SEARCH_ADAPTERS = {
     },
     serpapi: {
         async execute(ctx) {
-            const apiKey = readSecret(ctx.directories, SECRET_KEYS.SERPAPI);
-            if (!apiKey) {
-                throw new HttpError(400, 'No SerpApi key found');
-            }
+            const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.SERPAPI, { required: true });
             const { url, init } = buildSerpapiRequest({ ...ctx, apiKey });
             const raw = await fetchProviderJson(url, init, 'SerpApi');
             return { raw, results: normalizeSerpapiResults(raw, ctx.maxResults, ctx.options?.resultType || 'web') };
@@ -691,10 +676,7 @@ const SEARCH_ADAPTERS = {
     },
     zai: {
         async execute(ctx) {
-            const apiKey = readSecret(ctx.directories, SECRET_KEYS.ZAI_SEARCH);
-            if (!apiKey) {
-                throw new HttpError(400, 'No Z.AI Search key found');
-            }
+            const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.ZAI_SEARCH, { required: true });
             const { url, init } = buildZaiRequest({ ...ctx, apiKey });
             const raw = await fetchProviderJson(url, init, 'Z.AI');
             return { raw, results: normalizeZaiResults(raw, ctx.maxResults) };
@@ -702,10 +684,7 @@ const SEARCH_ADAPTERS = {
     },
     deepseek: {
         async execute(ctx) {
-            const apiKey = readSecret(ctx.directories, SECRET_KEYS.DEEPSEEK_SEARCH);
-            if (!apiKey) {
-                throw new HttpError(400, 'No DeepSeek Search key found');
-            }
+            const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.DEEPSEEK_SEARCH, { required: true });
             const { url, init } = buildDeepseekRequest({ ...ctx, apiKey });
             const raw = await fetchProviderJson(url, init, 'DeepSeek Search');
             return { raw: null, results: normalizeDeepseekResults(raw, ctx.maxResults) };
@@ -928,6 +907,7 @@ function buildSearchContext(request, { query, provider, raw = false }) {
         region: String(body.region || '').trim(),
         options: body.options && typeof body.options === 'object' ? body.options : {},
         directories: request.user?.directories,
+        request,
         raw,
         hasExplicitMaxResults: body.max_results != null || body.maxResults != null,
     };
@@ -1136,6 +1116,9 @@ router.post('/koboldcpp', async (request, response) => {
         console.debug('KoboldCpp search response', data);
         return response.json(data);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         return response.sendStatus(500);
     }
@@ -1426,19 +1409,13 @@ const IMAGE_SEARCH_ADAPTERS = {
     },
     brave: {
         async execute(ctx) {
-            const apiKey = readSecret(ctx.directories, SECRET_KEYS.BRAVE_SEARCH, ctx.secretId);
-            if (!apiKey) {
-                throw new HttpError(400, 'No Brave Search key found');
-            }
+            const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.BRAVE_SEARCH, { required: true });
             return await fetchBraveImageResults({ ...ctx, apiKey });
         },
     },
     tavily: {
         async execute(ctx) {
-            const apiKey = readSecret(ctx.directories, SECRET_KEYS.TAVILY, ctx.secretId);
-            if (!apiKey) {
-                throw new HttpError(400, 'No Tavily key found');
-            }
+            const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.TAVILY, { required: true });
             const { url, init } = buildTavilyRequest({
                 ...ctx,
                 apiKey,
@@ -1461,10 +1438,7 @@ const IMAGE_SEARCH_ADAPTERS = {
     },
     serper: {
         async execute(ctx) {
-            const apiKey = readSecret(ctx.directories, SECRET_KEYS.SERPER, ctx.secretId);
-            if (!apiKey) {
-                throw new HttpError(400, 'No Serper key found');
-            }
+            const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.SERPER, { required: true });
             const { url, init } = buildSerperRequest({
                 ...ctx,
                 apiKey,
@@ -1484,10 +1458,7 @@ const IMAGE_SEARCH_ADAPTERS = {
     },
     serpapi: {
         async execute(ctx) {
-            const apiKey = readSecret(ctx.directories, SECRET_KEYS.SERPAPI, ctx.secretId);
-            if (!apiKey) {
-                throw new HttpError(400, 'No SerpApi key found');
-            }
+            const apiKey = resolveRequestSecret(ctx.request, SECRET_KEYS.SERPAPI, { required: true });
             const reqSpec = buildSerpapiRequest({ ...ctx, apiKey });
             const parsedUrl = new URL(reqSpec.url);
             parsedUrl.searchParams.set('engine', 'google_images');
@@ -1653,7 +1624,6 @@ router.post('/images', async (request, response) => {
         }
 
         const ctx = buildSearchContext(request, { query, provider });
-        ctx.secretId = String(request.body?.secret_id || request.body?.secretId || '').trim() || undefined;
         if (request.body?.baseUrl && !ctx.options.baseUrl) {
             ctx.options = { ...ctx.options, baseUrl: String(request.body.baseUrl).trim() };
         }

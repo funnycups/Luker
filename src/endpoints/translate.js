@@ -4,7 +4,7 @@ import { translate as bingTranslate } from 'bing-translate-api';
 import urlJoin from 'url-join';
 import { Translator } from 'google-translate-api-x';
 
-import { readSecret, SECRET_KEYS } from './secrets.js';
+import { requireRequestSecret, resolveRequestSecret, SecretResolutionError, SECRET_KEYS } from './secrets.js';
 import { getConfigValue, uuidv4 } from '../util.js';
 
 const DEEPLX_URL_DEFAULT = 'http://127.0.0.1:1188/translate';
@@ -15,8 +15,8 @@ export const router = express.Router();
 
 router.post('/libre', async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.LIBRE);
-        const url = readSecret(request.user.directories, SECRET_KEYS.LIBRE_URL);
+        const key = resolveRequestSecret(request, SECRET_KEYS.LIBRE);
+        const url = resolveRequestSecret(request, SECRET_KEYS.LIBRE_URL, { secretId: null });
 
         if (!url) {
             console.warn('LibreTranslate URL is not configured.');
@@ -68,6 +68,9 @@ router.post('/libre', async (request, response) => {
 
         return response.send(json.translatedText);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error('Translation error: ' + error.message);
         return response.sendStatus(500);
     }
@@ -158,7 +161,7 @@ router.post('/yandex', async (request, response) => {
 
 router.post('/lingva', async (request, response) => {
     try {
-        const secretUrl = readSecret(request.user.directories, SECRET_KEYS.LINGVA_URL);
+        const secretUrl = resolveRequestSecret(request, SECRET_KEYS.LINGVA_URL);
         const baseUrl = secretUrl || LINGVA_DEFAULT;
 
         if (!secretUrl && baseUrl === LINGVA_DEFAULT) {
@@ -195,19 +198,17 @@ router.post('/lingva', async (request, response) => {
         console.debug('Translated text: ' + data.translation);
         return response.send(data.translation);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error('Translation error', error);
         return response.sendStatus(500);
     }
 });
 
-router.post('/deepl', async (request, response) => {
+router.post('/deepl', requireRequestSecret(SECRET_KEYS.DEEPL), async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.DEEPL);
-
-        if (!key) {
-            console.warn('DeepL key is not configured.');
-            return response.sendStatus(400);
-        }
+        const key = request.resolvedSecret;
 
         if (request.body.lang === 'zh-CN' || request.body.lang === 'zh-TW') {
             request.body.lang = 'ZH';
@@ -264,7 +265,7 @@ router.post('/deepl', async (request, response) => {
 
 router.post('/onering', async (request, response) => {
     try {
-        const secretUrl = readSecret(request.user.directories, SECRET_KEYS.ONERING_URL);
+        const secretUrl = resolveRequestSecret(request, SECRET_KEYS.ONERING_URL);
         const url = secretUrl || ONERING_URL_DEFAULT;
 
         if (!url) {
@@ -314,6 +315,9 @@ router.post('/onering', async (request, response) => {
 
         return response.send(data.result);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error('Translation error: ' + error.message);
         return response.sendStatus(500);
     }
@@ -321,7 +325,7 @@ router.post('/onering', async (request, response) => {
 
 router.post('/deeplx', async (request, response) => {
     try {
-        const secretUrl = readSecret(request.user.directories, SECRET_KEYS.DEEPLX_URL);
+        const secretUrl = resolveRequestSecret(request, SECRET_KEYS.DEEPLX_URL);
         const url = secretUrl || DEEPLX_URL_DEFAULT;
 
         if (!url) {
@@ -370,6 +374,9 @@ router.post('/deeplx', async (request, response) => {
 
         return response.send(json.data);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error('DeepLX translation error: ' + error.message);
         return response.sendStatus(500);
     }

@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import fetch from 'node-fetch';
 import express from 'express';
 
-import { readSecret, SECRET_KEYS } from './secrets.js';
+import { requireRequestSecret, SECRET_KEYS } from './secrets.js';
 import { readAllChunks, trimTrailingSlash } from '../util.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchNovelAI } from '../luker-dispatch/providers/novelai.js';
@@ -14,14 +14,9 @@ const IMAGE_NOVELAI = 'https://image.novelai.net';
 
 export const router = express.Router();
 
-router.post('/status', async function (req, res) {
+router.post('/status', requireRequestSecret(SECRET_KEYS.NOVEL), async function (req, res) {
     if (!req.body) return res.sendStatus(400);
-    const api_key_novel = readSecret(req.user.directories, SECRET_KEYS.NOVEL);
-
-    if (!api_key_novel) {
-        console.warn('NovelAI Access Token is missing.');
-        return res.sendStatus(400);
-    }
+    const api_key_novel = req.resolvedSecret;
 
     try {
         const baseHost = trimTrailingSlash(String(req.body.novel_url || IMAGE_NOVELAI).trim()) || IMAGE_NOVELAI;
@@ -73,13 +68,8 @@ router.post('/import-vibe', async (req, res) => {
     }
 });
 
-router.post('/generate-voice', async (request, response) => {
-    const token = readSecret(request.user.directories, SECRET_KEYS.NOVEL);
-
-    if (!token) {
-        console.error('NovelAI Access Token is missing.');
-        return response.sendStatus(400);
-    }
+router.post('/generate-voice', requireRequestSecret(SECRET_KEYS.NOVEL), async (request, response) => {
+    const token = request.resolvedSecret;
 
     const text = request.body.text;
     const voice = request.body.voice;

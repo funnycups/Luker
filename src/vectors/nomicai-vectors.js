@@ -1,9 +1,9 @@
 import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
+import { SECRET_KEYS, resolveSecretValue } from '../secrets/manager.js';
+import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
 
 const fetch = guardAbortedFetch(rawFetch);
-import { SECRET_KEYS, readSecret } from '../secrets/manager.js';
-import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
 
 const SOURCES = {
     'nomicai': {
@@ -33,13 +33,11 @@ export async function getNomicAIBatchVector(texts, source, directories, sourceSe
     const settings = sourceSettings || {};
     const reverseProxy = typeof settings.reverseProxy === 'string' ? settings.reverseProxy.trim() : '';
     const proxyPassword = typeof settings.proxyPassword === 'string' ? settings.proxyPassword : '';
-    const secretId = typeof settings.secretId === 'string' && settings.secretId.trim()
-        ? settings.secretId.trim()
-        : null;
+    const secretId = settings.secretId;
 
     const key = reverseProxy
         ? proxyPassword
-        : readSecret(directories, config.secretKey, secretId);
+        : resolveSecretValue({ directories, key: config.secretKey, secretId });
 
     if (!key) {
         console.warn('No API key found');

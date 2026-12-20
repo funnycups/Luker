@@ -8,7 +8,9 @@ jest.unstable_mockModule('../src/transformers.js', () => ({
     sendLocalInferenceUnavailable: jest.fn(),
 }));
 jest.unstable_mockModule('../src/endpoints/secrets.js', () => ({
-    readSecret: jest.fn(),
+    requireRequestSecret: jest.fn(() => (_req, _res, next) => next()),
+    resolveRequestSecret: jest.fn(() => ''),
+    SecretResolutionError: class SecretResolutionError extends Error {},
     SECRET_KEYS: {},
 }));
 

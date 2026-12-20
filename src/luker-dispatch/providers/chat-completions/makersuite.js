@@ -48,6 +48,7 @@ import {
     relayUpstreamResponse,
 } from './upstream-relay.js';
 import {
+    isInvalidUrlError,
     resolveUpstreamEndpoint,
     resolveVertexBaseUrl,
 } from '../../../util/upstream-endpoint.js';
@@ -96,9 +97,14 @@ export async function dispatchMakerSuite(ctx) {
             vertexEndpoint = resolveVertexBaseUrl(body, vertexRegion, getVertexApiHost);
             new URL(vertexEndpoint.origin);
         } catch (parseErr) {
-            const err = new Error(`${apiName} upstream URL invalid: ${parseErr?.message || parseErr}`);
-            ctx.inspection.fail(err, 400);
-            ctx.emit.error(err);
+            if (isInvalidUrlError(parseErr)) {
+                const err = new Error(`${apiName} upstream URL invalid: ${parseErr?.message || parseErr}`);
+                ctx.inspection.fail(err, 400);
+                ctx.emit.error(err);
+                return;
+            }
+            ctx.inspection.fail(parseErr, Number.isInteger(parseErr?.status) ? parseErr.status : 400);
+            ctx.emit.error(parseErr);
             return;
         }
         apiUrl = vertexEndpoint.origin.replace(/\/$/, '');
@@ -116,9 +122,8 @@ export async function dispatchMakerSuite(ctx) {
                 return;
             }
             console.warn(`${apiName} authentication failed: ${authErr.message}`);
-            const err = new Error(authErr.message);
-            ctx.inspection.fail(err, 400);
-            ctx.emit.error(err);
+            ctx.inspection.fail(authErr, Number.isInteger(authErr?.status) ? authErr.status : 400);
+            ctx.emit.error(authErr);
             return;
         }
         if (ctx.signal?.aborted) {
@@ -136,9 +141,14 @@ export async function dispatchMakerSuite(ctx) {
             });
             new URL(endpoint.url);
         } catch (parseErr) {
-            const err = new Error(`${apiName} upstream URL invalid: ${parseErr?.message || parseErr}`);
-            ctx.inspection.fail(err, 400);
-            ctx.emit.error(err);
+            if (isInvalidUrlError(parseErr)) {
+                const err = new Error(`${apiName} upstream URL invalid: ${parseErr?.message || parseErr}`);
+                ctx.inspection.fail(err, 400);
+                ctx.emit.error(err);
+                return;
+            }
+            ctx.inspection.fail(parseErr, Number.isInteger(parseErr?.status) ? parseErr.status : 400);
+            ctx.emit.error(parseErr);
             return;
         }
         apiUrl = endpoint.url.replace(/\/$/, '');

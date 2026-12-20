@@ -6,6 +6,7 @@ import { guardAbortedFetch } from '../../util/node-fetch.js';
 const fetch = guardAbortedFetch(rawFetch);
 
 import { setAdditionalHeaders, setAdditionalHeadersByType } from '../../additional-headers.js';
+import { parseRequestedSecretId, SecretResolutionError } from '../secrets.js';
 import { TEXTGEN_TYPES } from '../../constants.js';
 import { runLukerDispatch } from '../../luker-dispatch/runner.js';
 import { dispatchKobold } from '../../luker-dispatch/providers/kobold.js';
@@ -43,7 +44,14 @@ router.post('/status', async function (request, response) {
         headers: { 'Content-Type': 'application/json' },
     };
 
-    setAdditionalHeaders(request, args, api_server);
+    try {
+        setAdditionalHeaders(request, args, api_server);
+    } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
+        throw error;
+    }
 
     const result = {};
 
@@ -79,6 +87,17 @@ router.post('/status', async function (request, response) {
     response.send(result);
 });
 
+function unlinkIfExists(filePath) {
+    if (!filePath) return;
+    try {
+        fs.unlinkSync(filePath);
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            console.warn('Failed to remove uploaded audio file:', filePath, error);
+        }
+    }
+}
+
 router.post('/transcribe-audio', async function (request, response) {
     try {
         const server = request.body.server;
@@ -95,11 +114,11 @@ router.post('/transcribe-audio', async function (request, response) {
 
         console.debug('Transcribing audio with KoboldCpp', server);
 
+        const headers = {};
+        setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories, parseRequestedSecretId(request));
+
         const fileBase64 = fs.readFileSync(request.file.path).toString('base64');
         fs.unlinkSync(request.file.path);
-
-        const headers = {};
-        setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories);
 
         const url = new URL(server);
         url.pathname = '/api/extra/transcribe';
@@ -125,6 +144,10 @@ router.post('/transcribe-audio', async function (request, response) {
         console.debug('KoboldCpp transcription response', data);
         return response.json(data);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            unlinkIfExists(request.file?.path);
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error('KoboldCpp transcription failed', error);
         response.status(500).send('Internal server error');
     }
@@ -142,7 +165,7 @@ router.post('/embed', async function (request, response) {
         }
 
         const headers = {};
-        setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories);
+        setAdditionalHeadersByType(headers, TEXTGEN_TYPES.KOBOLDCPP, server, request.user.directories, parseRequestedSecretId(request));
 
         const embeddingsUrl = new URL(server);
         embeddingsUrl.pathname = '/api/extra/embeddings';
@@ -177,6 +200,10 @@ router.post('/embed', async function (request, response) {
         });
         return response.json({ model, embeddings });
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            failEmbeddingInspection(request, error.message, error.status);
+            return response.status(error.status).json({ error: error.message });
+        }
         if (getInspectionAbortSignal(request)?.aborted) {
             return response.status(499).json({ error: 'aborted' });
         }

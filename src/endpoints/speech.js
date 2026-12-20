@@ -7,7 +7,7 @@ import FormData from 'form-data';
 import mime from 'mime-types';
 import { getPipeline, isLocalInferenceUnavailable, sendLocalInferenceUnavailable } from '../transformers.js';
 import { forwardFetchResponse } from '../util.js';
-import { readSecret, SECRET_KEYS } from './secrets.js';
+import { requireRequestSecret, resolveRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
 
 export const router = express.Router();
 
@@ -120,13 +120,9 @@ pollinations.post('/voices', async (req, res) => {
     }
 });
 
-pollinations.post('/generate', async (req, res) => {
+pollinations.post('/generate', requireRequestSecret(SECRET_KEYS.POLLINATIONS), async (req, res) => {
     try {
-        const key = readSecret(req.user.directories, SECRET_KEYS.POLLINATIONS);
-        if (!key) {
-            console.warn('No API key saved for Pollinations TTS.');
-            return res.sendStatus(400);
-        }
+        const key = req.resolvedSecret;
 
         const text = req.body.text;
         const model = req.body.model || 'openai-audio';
@@ -180,15 +176,22 @@ pollinations.post('/generate', async (req, res) => {
 
 router.use('/pollinations', pollinations);
 
+function unlinkIfExists(filePath) {
+    if (!filePath) return;
+    try {
+        fs.unlinkSync(filePath);
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            console.warn('Failed to remove uploaded audio file:', filePath, error);
+        }
+    }
+}
+
 const elevenlabs = express.Router();
 
-elevenlabs.post('/voices', async (req, res) => {
+elevenlabs.post('/voices', requireRequestSecret(SECRET_KEYS.ELEVENLABS), async (req, res) => {
     try {
-        const apiKey = readSecret(req.user.directories, SECRET_KEYS.ELEVENLABS);
-        if (!apiKey) {
-            console.warn('ElevenLabs API key not found');
-            return res.sendStatus(400);
-        }
+        const apiKey = req.resolvedSecret;
 
         const response = await fetch('https://api.elevenlabs.io/v1/voices', {
             headers: {
@@ -210,13 +213,9 @@ elevenlabs.post('/voices', async (req, res) => {
     }
 });
 
-elevenlabs.post('/voice-settings', async (req, res) => {
+elevenlabs.post('/voice-settings', requireRequestSecret(SECRET_KEYS.ELEVENLABS), async (req, res) => {
     try {
-        const apiKey = readSecret(req.user.directories, SECRET_KEYS.ELEVENLABS);
-        if (!apiKey) {
-            console.warn('ElevenLabs API key not found');
-            return res.sendStatus(400);
-        }
+        const apiKey = req.resolvedSecret;
 
         const response = await fetch('https://api.elevenlabs.io/v1/voices/settings/default', {
             headers: {
@@ -237,13 +236,9 @@ elevenlabs.post('/voice-settings', async (req, res) => {
     }
 });
 
-elevenlabs.post('/synthesize', async (req, res) => {
+elevenlabs.post('/synthesize', requireRequestSecret(SECRET_KEYS.ELEVENLABS), async (req, res) => {
     try {
-        const apiKey = readSecret(req.user.directories, SECRET_KEYS.ELEVENLABS);
-        if (!apiKey) {
-            console.warn('ElevenLabs API key not found');
-            return res.sendStatus(400);
-        }
+        const apiKey = req.resolvedSecret;
 
         const { voiceId, request } = req.body;
 
@@ -277,13 +272,9 @@ elevenlabs.post('/synthesize', async (req, res) => {
     }
 });
 
-elevenlabs.post('/history', async (req, res) => {
+elevenlabs.post('/history', requireRequestSecret(SECRET_KEYS.ELEVENLABS), async (req, res) => {
     try {
-        const apiKey = readSecret(req.user.directories, SECRET_KEYS.ELEVENLABS);
-        if (!apiKey) {
-            console.warn('ElevenLabs API key not found');
-            return res.sendStatus(400);
-        }
+        const apiKey = req.resolvedSecret;
 
         const response = await fetch('https://api.elevenlabs.io/v1/history', {
             headers: {
@@ -305,13 +296,9 @@ elevenlabs.post('/history', async (req, res) => {
     }
 });
 
-elevenlabs.post('/history-audio', async (req, res) => {
+elevenlabs.post('/history-audio', requireRequestSecret(SECRET_KEYS.ELEVENLABS), async (req, res) => {
     try {
-        const apiKey = readSecret(req.user.directories, SECRET_KEYS.ELEVENLABS);
-        if (!apiKey) {
-            console.warn('ElevenLabs API key not found');
-            return res.sendStatus(400);
-        }
+        const apiKey = req.resolvedSecret;
 
         const { historyItemId } = req.body;
         if (!historyItemId) {
@@ -341,13 +328,9 @@ elevenlabs.post('/history-audio', async (req, res) => {
     }
 });
 
-elevenlabs.post('/voices/add', async (req, res) => {
+elevenlabs.post('/voices/add', requireRequestSecret(SECRET_KEYS.ELEVENLABS), async (req, res) => {
     try {
-        const apiKey = readSecret(req.user.directories, SECRET_KEYS.ELEVENLABS);
-        if (!apiKey) {
-            console.warn('ElevenLabs API key not found');
-            return res.sendStatus(400);
-        }
+        const apiKey = req.resolvedSecret;
 
         const { name, description, labels, files } = req.body;
 
@@ -395,11 +378,7 @@ elevenlabs.post('/voices/add', async (req, res) => {
 
 elevenlabs.post('/recognize', async (req, res) => {
     try {
-        const apiKey = readSecret(req.user.directories, SECRET_KEYS.ELEVENLABS);
-        if (!apiKey) {
-            console.warn('ElevenLabs API key not found');
-            return res.sendStatus(400);
-        }
+        const apiKey = resolveRequestSecret(req, SECRET_KEYS.ELEVENLABS, { required: true });
 
         if (!req.file) {
             console.warn('No audio file found');
@@ -430,6 +409,10 @@ elevenlabs.post('/recognize', async (req, res) => {
         console.debug('ElevenLabs speech recognition response:', responseJson);
         return res.json(responseJson);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            unlinkIfExists(req.file?.path);
+            return res.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         return res.sendStatus(500);
     }

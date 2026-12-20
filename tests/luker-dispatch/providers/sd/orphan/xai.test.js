@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { jest } from '@jest/globals';
 import { dispatchSdXai } from '../../../../../src/luker-dispatch/providers/sd/xai.js';
+import { SecretResolutionError } from '../../../../../src/secrets/manager.js';
 
 function fakeCtx({ body = {}, onFetch, secret = 'xai-key', signal, respData } = {}) {
     const emitted = [];
@@ -10,7 +11,14 @@ function fakeCtx({ body = {}, onFetch, secret = 'xai-key', signal, respData } = 
         user: { handle: 'u', directories: {}, profile: { handle: 'u' } },
         signal: signal || ac.signal,
         fetch: onFetch || jest.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: respData || 'ZmFrZQ==' }] }), { status: 200, headers: { 'content-type': 'application/json' } })),
-        secrets: { read: jest.fn(() => secret) },
+        secrets: {
+            read: jest.fn((key, opts) => {
+                if (!secret && opts?.required) {
+                    throw new SecretResolutionError(400, 'secret_missing', `No API key configured for ${key}.`);
+                }
+                return secret;
+            }),
+        },
         generation: { startJob: jest.fn(() => null), appendEvent: jest.fn(), hasActiveKeepAliveJob: jest.fn(() => false) },
         inspection: {
             start: jest.fn(), attach: jest.fn(), fail: jest.fn(),

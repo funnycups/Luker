@@ -516,33 +516,153 @@ export function getAllSecrets(directories) {
 }
 
 /**
- * Resolves the secret id requested by the caller from an incoming request.
- * Accepts either snake_case `secret_id` or camelCase `secretId`.
- * @param {import('express').Request} request
- * @returns {string} Trimmed secret id, or empty string if absent.
+ * Error thrown when a request or store-level secret lookup fails strict validation or lookup.
  */
-export function getRequestedSecretId(request) {
-    const raw = request?.body?.secret_id ?? request?.body?.secretId ?? '';
-    return typeof raw === 'string' ? raw.trim() : '';
+export class SecretResolutionError extends Error {
+    /**
+     * @param {number} [status=400] HTTP status code
+     * @param {'invalid_secret_id' | 'secret_not_found' | 'secret_missing'} [code='invalid_secret_id'] Machine-readable error code
+     * @param {string} [message='Failed to resolve secret.'] Actionable error message without secret values
+     */
+    constructor(status = 400, code = 'invalid_secret_id', message = 'Failed to resolve secret.') {
+        super(message);
+        this.name = 'SecretResolutionError';
+        this.status = status;
+        this.code = code;
+    }
 }
 
 /**
- * Reads a provider secret, honoring an optional `secret_id` from the request body.
- * Falls back to the active secret for the given key if the requested id is missing
- * or cannot be resolved.
- * @param {import('express').Request} request
- * @param {string} key SECRET_KEYS entry to look up
- * @returns {string} The resolved secret value, or empty string when none is stored.
+ * Validates an explicit secret id value without coercing non-strings or blank strings.
+ * @param {unknown} raw
+ * @returns {string} Trimmed secret id, or empty string when absent (`undefined`, `null`, `''`).
  */
-export function readProviderSecret(request, key) {
-    const secretId = getRequestedSecretId(request);
-    if (secretId) {
-        const requested = readSecret(request.user.directories, key, secretId);
-        if (requested) {
-            return requested;
+function validateExplicitSecretId(raw) {
+    if (raw === undefined || raw === null || raw === '') {
+        return '';
+    }
+    if (typeof raw !== 'string') {
+        throw new SecretResolutionError(400, 'invalid_secret_id', 'secret_id must be a string.');
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        throw new SecretResolutionError(400, 'invalid_secret_id', 'secret_id must not be blank.');
+    }
+    return trimmed;
+}
+
+/**
+ * Extracts and validates the requested secret id from an incoming request body.
+ * Prefers `secret_id` over `secretId` when defined as an own property.
+ * @param {import('express').Request | undefined} request
+ * @returns {string} Trimmed secret id, or empty string when omitted, null, or empty.
+ */
+export function parseRequestedSecretId(request) {
+    const body = request?.body;
+    if (!body || typeof body !== 'object') {
+        return '';
+    }
+    if (Object.hasOwn(body, 'secret_id') && body.secret_id !== undefined) {
+        return validateExplicitSecretId(body.secret_id);
+    }
+    if (Object.hasOwn(body, 'secretId') && body.secretId !== undefined) {
+        return validateExplicitSecretId(body.secretId);
+    }
+    return '';
+}
+
+/**
+ * Strictly resolves a secret value from user storage without falling back to the active
+ * secret when an explicit `secretId` is supplied.
+ * @param {object} params
+ * @param {import('../users.js').UserDirectoryList} params.directories User directories
+ * @param {string} params.key Primary SECRET_KEYS entry
+ * @param {string | null} [params.secretId=''] Optional explicit secret id
+ * @param {string[]} [params.fallbackKeys=[]] Additional SECRET_KEYS entries to check in order
+ * @param {boolean} [params.required=false] Throw `secret_missing` when active lookup finds nothing
+ * @returns {string} Resolved secret value, or empty string when not required and absent
+ */
+export function resolveSecretValue({ directories, key, secretId = '', fallbackKeys = [], required = false }) {
+    const normalizedSecretId = validateExplicitSecretId(secretId);
+    const keys = [...new Set([key, ...fallbackKeys].filter(Boolean))];
+
+    if (normalizedSecretId) {
+        for (const candidateKey of keys) {
+            const value = readSecret(directories, candidateKey, normalizedSecretId);
+            if (value) {
+                return value;
+            }
+        }
+        throw new SecretResolutionError(
+            400,
+            'secret_not_found',
+            `Secret "${normalizedSecretId}" was not found for ${keys.join(', ')}.`,
+        );
+    }
+
+    for (const candidateKey of keys) {
+        const value = readSecret(directories, candidateKey);
+        if (value) {
+            return value;
         }
     }
-    return readSecret(request.user.directories, key);
+
+    if (required) {
+        throw new SecretResolutionError(
+            400,
+            'secret_missing',
+            `No API key configured for ${keys.join(', ')}.`,
+        );
+    }
+
+    return '';
+}
+
+/**
+ * Resolves a secret for an Express request using strict `secret_id` semantics.
+ * @param {import('express').Request} request
+ * @param {string} key Primary SECRET_KEYS entry
+ * @param {object} [options]
+ * @param {boolean} [options.required=false] Throw `secret_missing` when active lookup finds nothing
+ * @param {string[]} [options.fallbackKeys=[]] Additional SECRET_KEYS entries to check in order
+ * @param {string | null} [options.secretId] Explicit override; passing `null`, `undefined`, or `''` reads the active secret
+ * @returns {string} Resolved secret value, or empty string when not required and absent
+ */
+export function resolveRequestSecret(request, key, options = {}) {
+    const { required = false, fallbackKeys = [] } = options;
+    const directories = request.user.directories;
+    const secretId = Object.hasOwn(options, 'secretId')
+        ? validateExplicitSecretId(options.secretId)
+        : parseRequestedSecretId(request);
+
+    return resolveSecretValue({ directories, key, secretId, fallbackKeys, required });
+}
+
+/**
+ * Express middleware that requires and attaches a strictly resolved secret to `req.resolvedSecret`.
+ * @param {string} key Primary SECRET_KEYS entry
+ * @param {object} [options]
+ * @param {string[]} [options.fallbackKeys=[]] Additional SECRET_KEYS entries to check in order
+ * @param {number} [options.missingStatus] Optional HTTP status override applied only for `secret_missing`
+ * @returns {import('express').RequestHandler}
+ */
+export function requireRequestSecret(key, options = {}) {
+    const { fallbackKeys = [], missingStatus } = options;
+    return (req, res, next) => {
+        try {
+            req.resolvedSecret = resolveRequestSecret(req, key, { required: true, fallbackKeys });
+            return next();
+        } catch (error) {
+            if (error instanceof SecretResolutionError) {
+                const status = error.code === 'secret_missing' && missingStatus !== undefined
+                    ? missingStatus
+                    : error.status;
+                console.warn(`Secret resolution rejected for ${key}: ${error.message}`);
+                return res.status(status).json({ error: error.message });
+            }
+            throw error;
+        }
+    };
 }
 
 /**

@@ -3,7 +3,7 @@ import { dispatchLog as console } from './logging.js';
 import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
 import { createProxyBoundFetch, createRequestProxyAgent } from '../request-proxy.js';
-import { readSecret, getRequestedSecretId } from '../secrets/manager.js';
+import { resolveRequestSecret } from '../secrets/manager.js';
 import { redactText } from '../util/redact.js';
 import {
     startInspection,
@@ -148,31 +148,15 @@ export function createDispatchContext({ request, abortController, onEmit, onClos
         },
 
         secrets: {
-            // Mirror legacy readProviderSecret(request, key) semantics:
-            //   - if body.secret_id is set AND resolves to a stored secret,
-            //     use it (connection profile / preset picked a specific
-            //     credential slot)
-            //   - otherwise fall back to the active secret for the key
-            // Callers passing an explicit `secretId` opt into a raw lookup
-            // (no fallback to active), matching legacy
-            // readSecret(dirs, key, id) callers (MINIMAX, POLLINATIONS,
-            // WORKERS_AI in chat-completions.js).
-            //
-            // BEFORE this fix, ctx.secrets.read(KEY) called readSecret
-            // without an id and always returned the active secret —
-            // ignoring body.secret_id — so users who selected a non-active
-            // connection profile got authenticated against the wrong key.
+            // Strictly resolve via resolveRequestSecret: explicit `body.secret_id`
+            // (or `opts.secretId`) throws SecretResolutionError(400) when invalid
+            // or not found, never silently falling back to the active secret.
             read(key, opts) {
-                const directories = request.user?.directories;
-                if (opts && Object.prototype.hasOwnProperty.call(opts, 'secretId')) {
-                    return readSecret(directories, key, opts.secretId);
-                }
-                const secretId = getRequestedSecretId(request);
-                if (secretId) {
-                    const requested = readSecret(directories, key, secretId);
-                    if (requested) return requested;
-                }
-                return readSecret(directories, key);
+                return resolveRequestSecret(request, key, {
+                    fallbackKeys: opts?.fallbackKeys,
+                    required: opts?.required,
+                    ...(opts && Object.hasOwn(opts, 'secretId') ? { secretId: opts.secretId } : {}),
+                });
             },
         },
 
@@ -248,7 +232,14 @@ export function createDispatchContext({ request, abortController, onEmit, onClos
                         })());
                     if (causeStr) full = `${message}: ${causeStr}`;
                 }
-                safeEmit({ kind: 'error', data: { message: redactText(full) } });
+                safeEmit({
+                    kind: 'error',
+                    data: {
+                        message: redactText(full),
+                        ...(Number.isInteger(err?.status) ? { status: err.status } : {}),
+                        ...(typeof err?.code === 'string' && err.code ? { code: err.code } : {}),
+                    },
+                });
             },
             // Emit out-of-band Luker metadata (generation_id, persisted, status,
             // plain-text function-call results) over the dedicated WS `meta`

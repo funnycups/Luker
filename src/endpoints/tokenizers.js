@@ -13,6 +13,7 @@ import { SentencePieceProcessor } from '@agnai/sentencepiece-js';
 
 import { TEXTGEN_TYPES } from '../constants.js';
 import { setAdditionalHeaders } from '../additional-headers.js';
+import { SecretResolutionError } from './secrets.js';
 import { getConfigValue, isValidUrl, trimV1 } from '../util.js';
 import { createTiktokenTokenizerForEncoding, getTiktokenEncodingName } from '../tiktoken-adapter.js';
 
@@ -1151,6 +1152,9 @@ router.post('/remote/textgenerationwebui/encode', async function (request, respo
 
         return response.send({ count, ids });
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         return response.send({ error: true });
     }

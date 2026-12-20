@@ -12,7 +12,7 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
-import { resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
+import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 
 const API_MISTRAL = 'https://api.mistral.ai/v1';
 
@@ -38,9 +38,14 @@ export async function dispatchMistralAI(ctx) {
         });
         new URL(endpoint.url);
     } catch (parseErr) {
-        const err = new Error(`MistralAI upstream URL invalid: ${parseErr?.message || parseErr}`);
-        ctx.inspection.fail(err, 400);
-        ctx.emit.error(err);
+        if (isInvalidUrlError(parseErr)) {
+            const err = new Error(`MistralAI upstream URL invalid: ${parseErr?.message || parseErr}`);
+            ctx.inspection.fail(err, 400);
+            ctx.emit.error(err);
+            return;
+        }
+        ctx.inspection.fail(parseErr, Number.isInteger(parseErr?.status) ? parseErr.status : 400);
+        ctx.emit.error(parseErr);
         return;
     }
 

@@ -7,12 +7,13 @@ import express from 'express';
 
 import { getConfigValue, mergeObjectWithYaml, excludeKeysByYaml, trimV1, delay } from '../util.js';
 import { redactError, redactText, sanitizeUrl } from '../util/redact.js';
-import { setAdditionalHeaders } from '../additional-headers.js';
-import { readSecret, SECRET_KEYS, readProviderSecret } from './secrets.js';
+import { setAdditionalHeaders, setAdditionalHeadersByType } from '../additional-headers.js';
+import { SECRET_KEYS, SecretResolutionError, requireRequestSecret, resolveRequestSecret } from './secrets.js';
 import { AIMLAPI_HEADERS, OPENROUTER_HEADERS, SILICONFLOW_ENDPOINT, ZAI_ENDPOINT, POLLINATIONS_ENDPOINT } from '../constants.js';
 import { assertHttpUpstreamUrl, isInvalidUrlError, resolveEndpointMode, resolveUpstreamEndpoint } from '../util/upstream-endpoint.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdOpenaiImage } from '../luker-dispatch/providers/sd/openai-image.js';
+import { resolveSdSecret } from '../luker-dispatch/providers/sd/sd-auth.js';
 
 export const router = express.Router();
 
@@ -46,6 +47,30 @@ const PROXY_CAPTION_APIS = {
     },
 };
 
+const DIRECT_CAPTION_SECRET_KEYS = Object.freeze({
+    custom: SECRET_KEYS.CUSTOM,
+    openrouter: SECRET_KEYS.OPENROUTER,
+    ooba: SECRET_KEYS.OOBA,
+    koboldcpp: SECRET_KEYS.KOBOLDCPP,
+    llamacpp: SECRET_KEYS.LLAMACPP,
+    vllm: SECRET_KEYS.VLLM,
+    aimlapi: SECRET_KEYS.AIMLAPI,
+    groq: SECRET_KEYS.GROQ,
+    cohere: SECRET_KEYS.COHERE,
+    nanogpt: SECRET_KEYS.NANOGPT,
+    chutes: SECRET_KEYS.CHUTES,
+    electronhub: SECRET_KEYS.ELECTRONHUB,
+    pollinations: SECRET_KEYS.POLLINATIONS,
+    workers_ai: SECRET_KEYS.WORKERS_AI,
+});
+
+function cleanupUploadedFile(file) {
+    if (!file?.path) return;
+    try {
+        fs.unlinkSync(file.path);
+    } catch { /* best-effort temp file cleanup */ }
+}
+
 router.post('/caption-image', async (request, response) => {
     try {
         let key = '';
@@ -59,7 +84,7 @@ router.post('/caption-image', async (request, response) => {
         if (proxyConfig) {
             const { mode } = resolveEndpointMode(request.body);
             const defaultUrl = proxyConfig.getDefaultUrl(request.body);
-            const savedSecret = mode === 'reverse_proxy' ? '' : readProviderSecret(request, proxyConfig.secretKey);
+            const savedSecret = mode === 'reverse_proxy' ? '' : resolveRequestSecret(request, proxyConfig.secretKey);
             try {
                 endpoint = resolveUpstreamEndpoint({
                     source: proxyConfig.source,
@@ -78,69 +103,27 @@ router.post('/caption-image', async (request, response) => {
             apiUrl = `${endpoint.url}/chat/completions`;
         }
 
-        if (request.body.api === 'custom') {
-            key = readSecret(request.user.directories, SECRET_KEYS.CUSTOM);
+        const directSecretKey = Object.hasOwn(DIRECT_CAPTION_SECRET_KEYS, api) ? DIRECT_CAPTION_SECRET_KEYS[api] : null;
+        if (directSecretKey) {
+            const isAnonymousPollinations = api === 'pollinations' && request.body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS;
+            key = isAnonymousPollinations ? 'anonymous' : resolveRequestSecret(request, directSecretKey);
+        }
+
+        if (api === 'custom') {
             mergeObjectWithYaml(bodyParams, request.body.custom_include_body);
             mergeObjectWithYaml(headers, request.body.custom_include_headers);
         }
 
-        if (request.body.api === 'openrouter') {
-            key = readSecret(request.user.directories, SECRET_KEYS.OPENROUTER);
-        }
-
-        if (request.body.api === 'ooba') {
-            key = readSecret(request.user.directories, SECRET_KEYS.OOBA);
+        if (api === 'ooba') {
             bodyParams.temperature = 0.1;
         }
 
-        if (request.body.api === 'koboldcpp') {
-            key = readSecret(request.user.directories, SECRET_KEYS.KOBOLDCPP);
-        }
-
-        if (request.body.api === 'llamacpp') {
-            key = readSecret(request.user.directories, SECRET_KEYS.LLAMACPP);
-        }
-
-        if (request.body.api === 'vllm') {
-            key = readSecret(request.user.directories, SECRET_KEYS.VLLM);
-        }
-
-        if (request.body.api === 'aimlapi') {
-            key = readSecret(request.user.directories, SECRET_KEYS.AIMLAPI);
-        }
-
-        if (request.body.api === 'groq') {
-            key = readSecret(request.user.directories, SECRET_KEYS.GROQ);
-        }
-
-        if (request.body.api === 'cohere') {
-            key = readSecret(request.user.directories, SECRET_KEYS.COHERE);
-        }
-
-        if (request.body.api === 'nanogpt') {
-            key = readSecret(request.user.directories, SECRET_KEYS.NANOGPT);
-        }
-
-        if (request.body.api === 'chutes') {
-            key = readSecret(request.user.directories, SECRET_KEYS.CHUTES);
-        }
-
-        if (request.body.api === 'electronhub') {
-            key = readSecret(request.user.directories, SECRET_KEYS.ELECTRONHUB);
-        }
-
-        if (request.body.api === 'zai') {
+        if (api === 'zai') {
             bodyParams.max_tokens = 4096; // default is 1024
         }
 
-        if (request.body.api === 'pollinations') {
-            const isAnonymous = request.body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS;
-            key = isAnonymous ? 'anonymous' : readSecret(request.user.directories, SECRET_KEYS.POLLINATIONS);
+        if (api === 'pollinations') {
             bodyParams.seed = Math.floor(Math.random() * Math.pow(2, 32));
-        }
-
-        if (request.body.api === 'workers_ai') {
-            key = readSecret(request.user.directories, SECRET_KEYS.WORKERS_AI);
         }
 
         const noKeyTypes = ['custom', 'ooba', 'koboldcpp', 'vllm', 'llamacpp'];
@@ -242,7 +225,11 @@ router.post('/caption-image', async (request, response) => {
             apiUrl = `${trimV1(request.body.server_url)}/v1/chat/completions`;
         }
 
-        setAdditionalHeaders(request, { headers }, apiUrl);
+        if (endpoint?.mode === 'reverse_proxy') {
+            setAdditionalHeadersByType(headers, null, apiUrl, request.user.directories, null);
+        } else {
+            setAdditionalHeaders(request, { headers }, apiUrl);
+        }
         console.debug('Multimodal captioning request', body);
 
         const requestHeaders = {
@@ -274,19 +261,17 @@ router.post('/caption-image', async (request, response) => {
 
         return response.json({ caption });
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         response.status(500).send('Internal server error');
     }
 });
 
-router.post('/generate-voice', async (request, response) => {
+router.post('/generate-voice', requireRequestSecret(SECRET_KEYS.OPENAI), async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.OPENAI);
-
-        if (!key) {
-            console.warn('No OpenAI key found');
-            return response.sendStatus(400);
-        }
+        const key = request.resolvedSecret;
 
         const requestBody = {
             input: request.body.text,
@@ -327,14 +312,9 @@ router.post('/generate-voice', async (request, response) => {
 });
 
 // ElectronHub TTS proxy
-router.post('/electronhub/generate-voice', async (request, response) => {
+router.post('/electronhub/generate-voice', requireRequestSecret(SECRET_KEYS.ELECTRONHUB), async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.ELECTRONHUB);
-
-        if (!key) {
-            console.warn('No ElectronHub key found');
-            return response.sendStatus(400);
-        }
+        const key = request.resolvedSecret;
 
         const requestBody = {
             input: request.body.input,
@@ -393,14 +373,9 @@ router.post('/electronhub/generate-voice', async (request, response) => {
 });
 
 // ElectronHub model list
-router.post('/electronhub/models', async (request, response) => {
+router.post('/electronhub/models', requireRequestSecret(SECRET_KEYS.ELECTRONHUB), async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.ELECTRONHUB);
-
-        if (!key) {
-            console.warn('No ElectronHub key found');
-            return response.sendStatus(400);
-        }
+        const key = request.resolvedSecret;
 
         const result = await fetch('https://api.electronhub.ai/v1/models', {
             method: 'GET',
@@ -425,14 +400,9 @@ router.post('/electronhub/models', async (request, response) => {
 });
 
 // Chutes TTS
-router.post('/chutes/generate-voice', async (request, response) => {
+router.post('/chutes/generate-voice', requireRequestSecret(SECRET_KEYS.CHUTES), async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.CHUTES);
-
-        if (!key) {
-            console.warn('No Chutes key found');
-            return response.sendStatus(400);
-        }
+        const key = request.resolvedSecret;
 
         const requestBody = {
             text: request.body.input,
@@ -467,14 +437,9 @@ router.post('/chutes/generate-voice', async (request, response) => {
     }
 });
 
-router.post('/chutes/models/embedding', async (request, response) => {
+router.post('/chutes/models/embedding', requireRequestSecret(SECRET_KEYS.CHUTES), async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.CHUTES);
-
-        if (!key) {
-            console.warn('No Chutes key found');
-            return response.sendStatus(400);
-        }
+        const key = request.resolvedSecret;
 
         const result = await fetch('https://api.chutes.ai/chutes/?template=embedding&include_public=true&limit=999', {
             method: 'GET',
@@ -503,14 +468,9 @@ router.post('/chutes/models/embedding', async (request, response) => {
     }
 });
 
-router.post('/nanogpt/models/embedding', async (request, response) => {
+router.post('/nanogpt/models/embedding', requireRequestSecret(SECRET_KEYS.NANOGPT), async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.NANOGPT);
-
-        if (!key) {
-            console.warn('No NanoGPT key found');
-            return response.sendStatus(400);
-        }
+        const key = request.resolvedSecret;
 
         const result = await fetch('https://nano-gpt.com/api/v1/embedding-models', {
             method: 'GET',
@@ -540,14 +500,9 @@ router.post('/nanogpt/models/embedding', async (request, response) => {
     }
 });
 
-router.post('/siliconflow/models/embedding', async (request, response) => {
+router.post('/siliconflow/models/embedding', requireRequestSecret(SECRET_KEYS.SILICONFLOW), async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.SILICONFLOW);
-
-        if (!key) {
-            console.warn('No SiliconFlow key found');
-            return response.sendStatus(400);
-        }
+        const key = request.resolvedSecret;
 
         const apiUrl = request.body.siliconflow_endpoint === SILICONFLOW_ENDPOINT.CN
             ? 'https://api.siliconflow.cn/v1/models?type=text&sub_type=embedding'
@@ -581,14 +536,9 @@ router.post('/siliconflow/models/embedding', async (request, response) => {
     }
 });
 
-router.post('/workers-ai/models/embedding', async (request, response) => {
+router.post('/workers-ai/models/embedding', requireRequestSecret(SECRET_KEYS.WORKERS_AI), async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.WORKERS_AI);
-
-        if (!key) {
-            console.warn('No Workers AI key found');
-            return response.sendStatus(400);
-        }
+        const key = request.resolvedSecret;
 
         const accountId = String(request.body.workers_ai_account_id || '').trim();
         if (!accountId) {
@@ -638,12 +588,7 @@ router.post('/generate-video', async (request, response) => {
             controller.abort();
         });
 
-        const key = readSecret(request.user.directories, SECRET_KEYS.OPENAI);
-
-        if (!key) {
-            console.warn('No OpenAI key found');
-            return response.sendStatus(400);
-        }
+        const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.OPENAI]);
 
         console.debug('OpenAI video generation request', request.body);
 
@@ -726,6 +671,9 @@ router.post('/generate-video', async (request, response) => {
             }
         }
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error('OpenAI video generation failed', error);
         response.status(500).send('Internal server error');
     }
@@ -757,7 +705,7 @@ custom.post('/generate-voice', async (request, response) => {
     const requestBody = buildOpenAiCompatibleTtsRequestBody(request.body);
 
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.CUSTOM_OPENAI_TTS);
+        const key = resolveRequestSecret(request, SECRET_KEYS.CUSTOM_OPENAI_TTS, { required: false });
 
         if (!provider_endpoint) {
             console.warn('No OpenAI-compatible TTS provider endpoint provided');
@@ -814,6 +762,9 @@ custom.post('/generate-voice', async (request, response) => {
         response.setHeader('Content-Type', result.headers.get('content-type') || 'audio/mpeg');
         return response.send(Buffer.from(buffer));
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         const safeError = redactError(error);
         console.error('OpenAI-compatible TTS generation failed', {
             provider_endpoint: sanitizeUrl(provider_endpoint),
@@ -837,12 +788,7 @@ router.use('/custom', custom);
 function createTranscribeHandler({ secretKey, apiUrl, providerName }) {
     return async (request, response) => {
         try {
-            const key = readSecret(request.user.directories, secretKey);
-
-            if (!key) {
-                console.warn(`No ${providerName} key found`);
-                return response.sendStatus(400);
-            }
+            const key = resolveRequestSecret(request, secretKey, { required: true });
 
             if (!request.file) {
                 console.warn('No audio file found');
@@ -878,6 +824,10 @@ function createTranscribeHandler({ secretKey, apiUrl, providerName }) {
             console.debug(`${providerName} transcription response`, data);
             return response.json(data);
         } catch (error) {
+            if (error instanceof SecretResolutionError) {
+                cleanupUploadedFile(request.file);
+                return response.status(error.status).json({ error: error.message });
+            }
             console.error(`${providerName} transcription failed`, error);
             response.status(500).send('Internal server error');
         }
@@ -910,12 +860,7 @@ router.post('/zai/transcribe-audio', createTranscribeHandler({
 
 router.post('/chutes/transcribe-audio', async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.CHUTES);
-
-        if (!key) {
-            console.warn('No Chutes key found');
-            return response.sendStatus(400);
-        }
+        const key = resolveRequestSecret(request, SECRET_KEYS.CHUTES, { required: true });
 
         if (!request.file) {
             console.warn('No audio file found');
@@ -954,6 +899,10 @@ router.post('/chutes/transcribe-audio', async (request, response) => {
         const fullText = data.map(chunk => chunk.text || '').join('').trim();
         return response.json({ text: fullText });
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            cleanupUploadedFile(request.file);
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error('Chutes transcription failed', error);
         response.status(500).send('Internal server error');
     }

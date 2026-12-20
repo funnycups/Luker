@@ -11,7 +11,7 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import urlJoin from 'url-join';
 
 import { delay, getBasicAuthHeader, isValidUrl } from '../util.js';
-import { readSecret, SECRET_KEYS } from './secrets.js';
+import { requireRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdWebui } from '../luker-dispatch/providers/sd/webui.js';
@@ -668,14 +668,9 @@ comfy.post('/generate', (req, res) => runLukerDispatch(req, res, {
 
 const comfyRunPod = express.Router();
 
-comfyRunPod.post('/ping', async (request, response) => {
+comfyRunPod.post('/ping', requireRequestSecret(SECRET_KEYS.COMFY_RUNPOD), async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.COMFY_RUNPOD);
-
-        if (!key) {
-            console.warn('RunPod key not found.');
-            return response.sendStatus(400);
-        }
+        const key = request.resolvedSecret;
 
         const url = new URL(urlJoin(request.body.url, '/health'));
 
@@ -706,14 +701,9 @@ comfyRunPod.post('/generate', (req, res) => runLukerDispatch(req, res, {
 
 const together = express.Router();
 
-together.post('/models', async (request, response) => {
+together.post('/models', requireRequestSecret(SECRET_KEYS.TOGETHERAI), async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.TOGETHERAI);
-
-        if (!key) {
-            console.warn('TogetherAI key not found.');
-            return response.sendStatus(400);
-        }
+        const key = request.resolvedSecret;
 
         const modelsResponse = await fetch('https://api.together.xyz/api/models', {
             method: 'GET',
@@ -1182,18 +1172,13 @@ zai.post('/generate', (req, res) => runLukerDispatch(req, res, {
 
 zai.post('/generate-video', async (request, response) => {
     try {
+        const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.ZAI]);
+
         const controller = new AbortController();
         request.socket.removeAllListeners('close');
         request.socket.on('close', function () {
             controller.abort();
         });
-
-        const key = readSecret(request.user.directories, SECRET_KEYS.ZAI);
-
-        if (!key) {
-            console.warn('Z.AI key not found.');
-            return response.sendStatus(400);
-        }
 
         console.debug('Z.AI video request:', request.body);
 
@@ -1278,6 +1263,9 @@ zai.post('/generate-video', async (request, response) => {
         console.warn('Z.AI video was not available after multiple attempts.');
         return response.sendStatus(500);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error(error);
         return response.sendStatus(500);
     }
@@ -1285,14 +1273,9 @@ zai.post('/generate-video', async (request, response) => {
 
 const workersai = express.Router();
 
-workersai.post('/models', async (request, response) => {
+workersai.post('/models', requireRequestSecret(SECRET_KEYS.WORKERS_AI), async (request, response) => {
     try {
-        const key = readSecret(request.user.directories, SECRET_KEYS.WORKERS_AI);
-
-        if (!key) {
-            console.warn('Cloudflare Workers AI API key not found.');
-            return response.sendStatus(400);
-        }
+        const key = request.resolvedSecret;
 
         const accountId = String(request.body.account_id || '').trim();
         if (!accountId) {

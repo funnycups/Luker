@@ -263,4 +263,107 @@ describe('Vertex AI auth and config endpoint separation', () => {
         expect(cfg.headers).not.toHaveProperty('Authorization');
         expect(cfg.headers).not.toHaveProperty('x-goog-api-key');
     });
+
+    test('MakerSuite strict_secret_id false rejects deleted secret_id with 400', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-ms-strict-false-'));
+        try {
+            const dirs = { root: tmpDir, backups: tmpDir };
+            new SecretManager(dirs).writeSecret(SECRET_KEYS.MAKERSUITE, 'active-ms-key', 'Active');
+            await expect(getGoogleApiConfig(
+                makeReq({ api: 'makersuite', strict_secret_id: false, secret_id: 'deleted-ms-id' }, dirs),
+                'gemini-2.5-flash',
+            )).rejects.toMatchObject({
+                status: 400,
+                code: 'secret_not_found',
+                message: expect.stringContaining('deleted-ms-id'),
+            });
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('Vertex AI Express and Full reject deleted secret_id with 400 instead of falling back', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-vertex-deleted-'));
+        try {
+            const dirs = { root: tmpDir, backups: tmpDir };
+            const manager = new SecretManager(dirs);
+            manager.writeSecret(SECRET_KEYS.VERTEXAI, 'active-vertex-key', 'Active Vertex');
+            manager.writeSecret(
+                SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT,
+                JSON.stringify({ project_id: 'proj-active', client_email: 'a@b.c', private_key: 'unused' }),
+                'Active SA',
+            );
+
+            await expect(getVertexAIAuth(
+                makeReq({ api: 'vertexai', vertexai_auth_mode: 'express', secret_id: 'deleted-v-express' }, dirs),
+            )).rejects.toMatchObject({
+                status: 400,
+                code: 'secret_not_found',
+                message: expect.stringContaining('deleted-v-express'),
+            });
+
+            await expect(getVertexAIAuth(
+                makeReq({ api: 'vertexai', vertexai_auth_mode: 'full', secret_id: 'deleted-v-full' }, dirs),
+            )).rejects.toMatchObject({
+                status: 400,
+                code: 'secret_not_found',
+                message: expect.stringContaining('deleted-v-full'),
+            });
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    test('Vertex AI reverse_proxy with stale secret_id succeeds using proxy_password', async () => {
+        const auth = await getVertexAIAuth(makeReq({
+            api: 'vertexai',
+            vertexai_auth_mode: 'express',
+            reverse_proxy: 'https://vproxy.example/gw',
+            proxy_password: 'vp-stale-ok',
+            secret_id: 'deleted-stale-id',
+        }));
+        expect(auth).toMatchObject({
+            authType: 'proxy',
+            authHeader: 'Bearer vp-stale-ok',
+        });
+    });
+
+    test('POST /caption-image and POST /generate-video return 400 when bound secret_id is missing', async () => {
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+            req.user = { directories };
+            next();
+        });
+        app.use('/api/google', googleRouter);
+
+        const captionRes = await request(app)
+            .post('/api/google/caption-image')
+            .send({
+                api: 'vertexai',
+                vertexai_auth_mode: 'express',
+                model: 'gemini-2.5-flash',
+                image: 'data:image/png;base64,AAAA',
+                prompt: 'describe',
+                secret_id: 'missing-caption-slot',
+            });
+        expect(captionRes.status).toBe(400);
+        expect(captionRes.body).toEqual({
+            error: expect.stringContaining('missing-caption-slot'),
+        });
+
+        const videoRes = await request(app)
+            .post('/api/google/generate-video')
+            .send({
+                api: 'vertexai',
+                vertexai_auth_mode: 'express',
+                model: 'veo-3.1-generate-preview',
+                prompt: 'a wave',
+                secret_id: 'missing-video-slot',
+            });
+        expect(videoRes.status).toBe(400);
+        expect(videoRes.body).toEqual({
+            error: expect.stringContaining('missing-video-slot'),
+        });
+    });
 });

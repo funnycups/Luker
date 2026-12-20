@@ -33,6 +33,7 @@ import {
 } from '../request-inspector.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { redactError } from '../util/redact.js';
+import { parseRequestedSecretId, SecretResolutionError } from './secrets.js';
 import {
     ProbeError,
     createTransientProbeProxyFetch,
@@ -410,6 +411,9 @@ async function multiQueryCollection(directories, collectionIds, source, sourceSe
  * @returns {Promise<any>} Promise
  */
 async function regenerateCorruptedIndexErrorHandler(req, res, error) {
+    if (error instanceof SecretResolutionError) {
+        return res.status(error.status).json({ error: error.message });
+    }
     if (error instanceof SyntaxError && !req.query.regenerated) {
         const collectionId = String(req.body.collectionId);
         const source = String(req.body.source) || 'transformers';
@@ -448,6 +452,14 @@ function sendInspectionAbortIfNeeded(req, res) {
     return true;
 }
 
+function resolveVectorSourceSettings(source, req) {
+    const sourceSettings = getSourceSettings(source, req);
+    if (!LOCAL_ONLY_SOURCES.has(source) && source !== 'extras' && !sourceSettings.reverseProxy) {
+        sourceSettings.secretId = parseRequestedSecretId(req);
+    }
+    return sourceSettings;
+}
+
 export const router = express.Router();
 
 router.post('/query', async (req, res) => {
@@ -464,7 +476,7 @@ router.post('/query', async (req, res) => {
         const searchText = String(req.body.searchText);
         const topK = Number(req.body.topK) || 10;
         const threshold = Number(req.body.threshold) || 0.0;
-        const sourceSettings = getSourceSettings(source, req);
+        const sourceSettings = resolveVectorSourceSettings(source, req);
         const includeVectors = Boolean(req.body.includeVectors);
 
         const results = await queryCollection(req.user.directories, collectionId, source, sourceSettings, searchText, topK, threshold, includeVectors, inspect ? req : null);
@@ -492,7 +504,7 @@ router.post('/query', async (req, res) => {
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
-        if (inspect) failEmbeddingInspection(req, error?.message || String(error), 500);
+        if (inspect) failEmbeddingInspection(req, error?.message || String(error), error instanceof SecretResolutionError ? error.status : 500);
         return regenerateCorruptedIndexErrorHandler(req, res, error);
     }
 });
@@ -542,7 +554,7 @@ router.post('/query-multi', async (req, res) => {
         const searchText = String(req.body.searchText);
         const topK = Number(req.body.topK) || 10;
         const threshold = Number(req.body.threshold) || 0.0;
-        const sourceSettings = getSourceSettings(source, req);
+        const sourceSettings = resolveVectorSourceSettings(source, req);
 
         const results = await multiQueryCollection(req.user.directories, collectionIds, source, sourceSettings, searchText, topK, threshold, inspect ? req : null);
         if (inspect) {
@@ -576,7 +588,7 @@ router.post('/query-multi', async (req, res) => {
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
-        if (inspect) failEmbeddingInspection(req, error?.message || String(error), 500);
+        if (inspect) failEmbeddingInspection(req, error?.message || String(error), error instanceof SecretResolutionError ? error.status : 500);
         return regenerateCorruptedIndexErrorHandler(req, res, error);
     }
 });
@@ -596,6 +608,9 @@ router.post('/rerank', async (req, res) => {
         const topK = Number(req.body.topK) || 5;
         const source = String(req.body.source) || 'cohere';
         const credentials = getCommonCredentials(req);
+        if (source !== 'custom' && !credentials.reverseProxy) {
+            credentials.secretId = parseRequestedSecretId(req);
+        }
         const rerankSettings = {
             model: String(req.body.model || ''),
             apiUrl: String(req.body.apiUrl || ''),
@@ -619,6 +634,10 @@ router.post('/rerank', async (req, res) => {
         return res.json(results);
     } catch (error) {
         if (sendInspectionAbortIfNeeded(req, res)) return;
+        if (error instanceof SecretResolutionError) {
+            failEmbeddingInspection(req, error.message, error.status);
+            return res.status(error.status).json({ error: error.message });
+        }
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
@@ -686,6 +705,9 @@ router.post('/models', async (req, res) => {
                 message: error.message,
             });
         }
+        if (error instanceof SecretResolutionError) {
+            return res.status(error.status).json({ error: error.message });
+        }
         const safeError = redactError(error);
         console.error('Vector model list failed:', safeError);
         if (req.body?.draft_probe === true) {
@@ -713,7 +735,7 @@ router.post('/test', async (req, res) => {
             return res.status(400).json({ error: 'This source computes embeddings in the browser. Test it from the profile editor.' });
         }
 
-        const sourceSettings = getSourceSettings(source, req);
+        const sourceSettings = resolveVectorSourceSettings(source, req);
         const vector = await getVector(source, sourceSettings, 'test', false, req.user.directories, req);
 
         if (!Array.isArray(vector) || vector.length === 0) {
@@ -725,6 +747,9 @@ router.post('/test', async (req, res) => {
             model: String(sourceSettings.model || ''),
         });
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return res.status(error.status).json({ error: error.message });
+        }
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
@@ -751,7 +776,7 @@ router.post('/insert', async (req, res) => {
             index: x.index,
             ...(x.metadata && typeof x.metadata === 'object' && !Array.isArray(x.metadata) ? { metadata: x.metadata } : {}),
         }));
-        const sourceSettings = getSourceSettings(source, req);
+        const sourceSettings = resolveVectorSourceSettings(source, req);
 
         const insertResult = await insertVectorItems(req.user.directories, collectionId, source, sourceSettings, items, inspect ? req : null);
         if (inspect) {
@@ -766,7 +791,7 @@ router.post('/insert', async (req, res) => {
         if (isLocalInferenceUnavailable(error)) {
             return sendLocalInferenceUnavailable(res, error);
         }
-        if (inspect) failEmbeddingInspection(req, error?.message || String(error), 500);
+        if (inspect) failEmbeddingInspection(req, error?.message || String(error), error instanceof SecretResolutionError ? error.status : 500);
         return regenerateCorruptedIndexErrorHandler(req, res, error);
     }
 });

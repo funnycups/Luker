@@ -7,7 +7,7 @@ import { Buffer } from 'node:buffer';
 import fetch from 'node-fetch';
 
 import { Jimp, JimpMime } from '../src/jimp.js';
-import { SECRET_KEYS, writeSecret } from '../src/endpoints/secrets.js';
+import { resolveRequestSecret, SECRET_KEYS, writeSecret } from '../src/endpoints/secrets.js';
 import {
     bucketImageForNovelV5DirectorRef,
     buildNovelGenerationPayload,
@@ -125,7 +125,9 @@ function makeDispatchCtx({ directories, body, controllers }) {
         user: { handle: 'default-user', directories, profile: { handle: 'default-user' } },
         signal: controller.signal,
         fetch,
-        secrets: { read: () => null },
+        secrets: {
+            read: (key, opts) => resolveRequestSecret({ body, user: { directories } }, key, opts),
+        },
         inspection: {
             startImage() {},
             attach() {},

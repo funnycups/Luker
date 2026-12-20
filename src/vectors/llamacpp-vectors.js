@@ -22,16 +22,17 @@ export async function getLlamaCppBatchVector(texts, apiUrl, directories, sourceS
     const settings = sourceSettings || {};
     const reverseProxy = typeof settings.reverseProxy === 'string' ? settings.reverseProxy.trim() : '';
     const proxyPassword = typeof settings.proxyPassword === 'string' ? settings.proxyPassword : '';
-    const secretId = typeof settings.secretId === 'string' && settings.secretId.trim()
-        ? settings.secretId.trim()
-        : null;
+    const secretId = settings.secretId;
 
     const baseUrl = normalizeProviderBaseUrl('llamacpp', reverseProxy || apiUrl);
     const url = new URL(urlJoin(trimV1(baseUrl), '/v1/embeddings'));
 
     const headers = {};
-    if (reverseProxy && proxyPassword) {
-        headers['Authorization'] = `Bearer ${proxyPassword}`;
+    if (reverseProxy) {
+        if (proxyPassword) {
+            headers['Authorization'] = `Bearer ${proxyPassword}`;
+        }
+        setAdditionalHeadersByType(headers, null, baseUrl, directories, null);
     } else {
         setAdditionalHeadersByType(headers, TEXTGEN_TYPES.LLAMACPP, baseUrl, directories, secretId);
     }

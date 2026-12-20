@@ -1,10 +1,10 @@
 import rawFetch from 'node-fetch';
 import { guardAbortedFetch } from '../util/node-fetch.js';
-
-const fetch = guardAbortedFetch(rawFetch);
-import { SECRET_KEYS, readSecret } from '../secrets/manager.js';
+import { SECRET_KEYS, resolveSecretValue } from '../secrets/manager.js';
 import { attachInspectionEndpoint, getInspectionAbortSignal } from '../request-inspector.js';
 import { normalizeProviderBaseUrl } from '../util/base-url.js';
+
+const fetch = guardAbortedFetch(rawFetch);
 
 const DEFAULT_COHERE_URL = 'https://api.cohere.ai/v2';
 
@@ -22,13 +22,11 @@ export async function getCohereBatchVector(texts, isQuery, directories, model, s
     const settings = sourceSettings || {};
     const reverseProxy = typeof settings.reverseProxy === 'string' ? settings.reverseProxy.trim() : '';
     const proxyPassword = typeof settings.proxyPassword === 'string' ? settings.proxyPassword : '';
-    const secretId = typeof settings.secretId === 'string' && settings.secretId.trim()
-        ? settings.secretId.trim()
-        : null;
+    const secretId = settings.secretId;
 
     const key = reverseProxy
         ? proxyPassword
-        : readSecret(directories, SECRET_KEYS.COHERE, secretId);
+        : resolveSecretValue({ directories, key: SECRET_KEYS.COHERE, secretId });
 
     if (!key) {
         console.warn('No API key found');

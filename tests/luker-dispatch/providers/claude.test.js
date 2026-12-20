@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { jest } from '@jest/globals';
+import { createDispatchContext } from '../../../src/luker-dispatch/context.js';
 import { dispatchClaude } from '../../../src/luker-dispatch/providers/chat-completions/claude.js';
+import { SECRET_KEYS, SecretManager, SecretResolutionError } from '../../../src/secrets/manager.js';
 
 /**
  * Build a fake DispatchContext matching src/luker-dispatch/context.js shape.
@@ -875,6 +880,94 @@ describe('dispatchClaude', () => {
             }
             expect(otherTool.eager_input_streaming).toBeUndefined();
             expect(sent).not.toHaveProperty('luker_streaming_tool_reply');
+        });
+    });
+
+    describe('strict secret_id resolution', () => {
+        test('propagates SecretResolutionError (400) for deleted secret_id without misclassifying as invalid URL or calling upstream', async () => {
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-claude-secret-'));
+            try {
+                const directories = { root: tmpDir, backups: tmpDir };
+                new SecretManager(directories).writeSecret(SECRET_KEYS.CLAUDE, 'sk-active-claude', 'Active');
+                const emitted = [];
+                const ac = new AbortController();
+                const fetchSpy = jest.fn();
+                const ctx = {
+                    ...createDispatchContext({
+                        request: {
+                            body: {
+                                model: 'claude-3-5-sonnet-20241022',
+                                messages: [{ role: 'user', content: 'hi' }],
+                                max_tokens: 64,
+                                secret_id: 'deleted-claude-id',
+                            },
+                            user: { handle: 'alice', directories, profile: { handle: 'alice' } },
+                            headers: {},
+                        },
+                        abortController: ac,
+                        onEmit: (event) => emitted.push(event),
+                    }),
+                    fetch: fetchSpy,
+                };
+                ctx.inspection.fail = jest.fn();
+
+                await dispatchClaude(ctx);
+
+                expect(fetchSpy).not.toHaveBeenCalled();
+                const errEvent = emitted.find(e => e.kind === 'error');
+                expect(errEvent).toBeDefined();
+                expect(errEvent.data.status).toBe(400);
+                expect(errEvent.data.code).toBe('secret_not_found');
+                expect(errEvent.data.message).toContain('deleted-claude-id');
+                expect(errEvent.data.message).not.toContain('upstream URL invalid');
+                expect(ctx.inspection.fail).toHaveBeenCalledWith(expect.any(SecretResolutionError), 400);
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
+        });
+
+        test('reverse_proxy with proxy_password succeeds even when a deleted secret_id lingers in body', async () => {
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-claude-proxy-secret-'));
+            try {
+                const directories = { root: tmpDir, backups: tmpDir };
+                new SecretManager(directories).writeSecret(SECRET_KEYS.CLAUDE, 'sk-active-claude', 'Active');
+                const emitted = [];
+                const ac = new AbortController();
+                const fetchSpy = jest.fn(async () => new Response(JSON.stringify({
+                    id: 'msg_proxy',
+                    type: 'message',
+                    role: 'assistant',
+                    content: [{ type: 'text', text: 'proxy ok' }],
+                }), { status: 200, headers: { 'content-type': 'application/json' } }));
+                const ctx = {
+                    ...createDispatchContext({
+                        request: {
+                            body: {
+                                model: 'claude-3-5-sonnet-20241022',
+                                messages: [{ role: 'user', content: 'hi' }],
+                                max_tokens: 64,
+                                reverse_proxy: 'https://proxy.example/v1',
+                                proxy_password: 'proxy-pw',
+                                secret_id: 'deleted-claude-id',
+                            },
+                            user: { handle: 'alice', directories, profile: { handle: 'alice' } },
+                            headers: {},
+                        },
+                        abortController: ac,
+                        onEmit: (event) => emitted.push(event),
+                    }),
+                    fetch: fetchSpy,
+                };
+
+                await dispatchClaude(ctx);
+
+                expect(fetchSpy).toHaveBeenCalledTimes(1);
+                expect(fetchSpy.mock.calls[0][1].headers['x-api-key']).toBe('proxy-pw');
+                expect(emitted.find(e => e.kind === 'error')).toBeUndefined();
+                expect(emitted.find(e => e.kind === 'head')?.data.status).toBe(200);
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
         });
     });
 });

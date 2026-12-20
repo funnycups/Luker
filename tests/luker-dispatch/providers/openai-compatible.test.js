@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { jest } from '@jest/globals';
+import { createDispatchContext } from '../../../src/luker-dispatch/context.js';
 import { dispatchOpenAICompatible } from '../../../src/luker-dispatch/providers/chat-completions/openai-compatible.js';
+import { SECRET_KEYS, SecretManager, SecretResolutionError } from '../../../src/secrets/manager.js';
 import { CHAT_COMPLETION_SOURCES } from '../../../src/constants.js';
 
 /**
@@ -728,7 +733,7 @@ describe('dispatchOpenAICompatible', () => {
             expect(parsed.billing_mode).toBe('paygo');
         });
 
-        test('POLLINATIONS (uses readSecret with secret_id)', async () => {
+        test('POLLINATIONS reads SECRET_KEYS.POLLINATIONS via ctx.secrets.read without manual secretId option', async () => {
             const ctx = fakeCtx({
                 body: {
                     chat_completion_source: CHAT_COMPLETION_SOURCES.POLLINATIONS,
@@ -740,11 +745,96 @@ describe('dispatchOpenAICompatible', () => {
             const [url, init] = ctx.fetch.mock.calls[0];
             expect(String(url)).toBe('https://gen.pollinations.ai/v1/chat/completions');
             expect(init.headers['Authorization']).toBe('Bearer pk-secret');
-            // Verify secret_id was forwarded to secrets.read.
-            expect(ctx.secrets.read).toHaveBeenCalledWith(
-                expect.any(String),
-                expect.objectContaining({ secretId: 'user-scoped-id' }),
-            );
+            expect(ctx.secrets.read).toHaveBeenCalledWith(SECRET_KEYS.POLLINATIONS);
+        });
+
+        test('POLLINATIONS and WORKERS_AI resolve non-active secret_id strictly via real DispatchContext', async () => {
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-oai-compat-secret-'));
+            try {
+                const directories = { root: tmpDir, backups: tmpDir };
+                const manager = new SecretManager(directories);
+                const nonActivePollId = manager.writeSecret(SECRET_KEYS.POLLINATIONS, 'poll-slot-one', 'Poll One');
+                manager.writeSecret(SECRET_KEYS.POLLINATIONS, 'poll-slot-active', 'Poll Active');
+                const nonActiveWorkersId = manager.writeSecret(SECRET_KEYS.WORKERS_AI, 'workers-slot-one', 'Workers One');
+                manager.writeSecret(SECRET_KEYS.WORKERS_AI, 'workers-slot-active', 'Workers Active');
+
+                const pollFetch = jest.fn(async () => new Response(JSON.stringify({
+                    id: 'p1', choices: [{ message: { role: 'assistant', content: 'ok' } }],
+                }), { status: 200, headers: { 'content-type': 'application/json' } }));
+                const pollCtx = {
+                    ...createDispatchContext({
+                        request: {
+                            body: {
+                                chat_completion_source: CHAT_COMPLETION_SOURCES.POLLINATIONS,
+                                model: 'openai',
+                                messages: [{ role: 'user', content: 'hi' }],
+                                secret_id: nonActivePollId,
+                            },
+                            user: { handle: 'alice', directories, profile: { handle: 'alice' } },
+                            headers: {},
+                        },
+                        abortController: new AbortController(),
+                        onEmit: () => {},
+                    }),
+                    fetch: pollFetch,
+                };
+                await dispatchOpenAICompatible(pollCtx);
+                expect(pollFetch.mock.calls[0][1].headers.Authorization).toBe('Bearer poll-slot-one');
+
+                const workersFetch = jest.fn(async () => new Response(JSON.stringify({
+                    id: 'w1', choices: [{ message: { role: 'assistant', content: 'ok' } }],
+                }), { status: 200, headers: { 'content-type': 'application/json' } }));
+                const workersCtx = {
+                    ...createDispatchContext({
+                        request: {
+                            body: {
+                                chat_completion_source: CHAT_COMPLETION_SOURCES.WORKERS_AI,
+                                workers_ai_account_id: 'acct-1',
+                                model: '@cf/meta/llama-3',
+                                messages: [{ role: 'user', content: 'hi' }],
+                                secret_id: nonActiveWorkersId,
+                            },
+                            user: { handle: 'alice', directories, profile: { handle: 'alice' } },
+                            headers: {},
+                        },
+                        abortController: new AbortController(),
+                        onEmit: () => {},
+                    }),
+                    fetch: workersFetch,
+                };
+                await dispatchOpenAICompatible(workersCtx);
+                expect(workersFetch.mock.calls[0][1].headers.Authorization).toBe('Bearer workers-slot-one');
+
+                const missingEmitted = [];
+                const missingFetch = jest.fn();
+                const missingCtx = {
+                    ...createDispatchContext({
+                        request: {
+                            body: {
+                                chat_completion_source: CHAT_COMPLETION_SOURCES.POLLINATIONS,
+                                model: 'openai',
+                                messages: [{ role: 'user', content: 'hi' }],
+                                secret_id: 'deleted-poll-id',
+                            },
+                            user: { handle: 'alice', directories, profile: { handle: 'alice' } },
+                            headers: {},
+                        },
+                        abortController: new AbortController(),
+                        onEmit: (event) => missingEmitted.push(event),
+                    }),
+                    fetch: missingFetch,
+                };
+                missingCtx.inspection.fail = jest.fn();
+                await dispatchOpenAICompatible(missingCtx);
+                expect(missingFetch).not.toHaveBeenCalled();
+                expect(missingEmitted.find(e => e.kind === 'error')?.data).toMatchObject({
+                    status: 400,
+                    code: 'secret_not_found',
+                });
+                expect(missingCtx.inspection.fail).toHaveBeenCalledWith(expect.any(SecretResolutionError), 400);
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
         });
 
         test('MOONSHOT (reverse_proxy honored with proxy_password)', async () => {

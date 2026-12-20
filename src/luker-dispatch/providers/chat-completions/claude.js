@@ -39,7 +39,7 @@ import {
     normalizeStreamingToolReplyConfig,
     resolveSchemaPropertyAtPath,
 } from '../../../../public/scripts/lib/streaming-tool-reply.js';
-import { resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
+import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 
 const API_CLAUDE = 'https://api.anthropic.com/v1';
 
@@ -66,9 +66,14 @@ export async function dispatchClaude(ctx) {
         });
         parsedApiUrl = new URL(endpoint.url);
     } catch (parseErr) {
-        const err = new Error(`Claude upstream URL invalid: ${parseErr?.message || parseErr}`);
-        ctx.inspection.fail(err, 400);
-        ctx.emit.error(err);
+        if (isInvalidUrlError(parseErr)) {
+            const err = new Error(`Claude upstream URL invalid: ${parseErr?.message || parseErr}`);
+            ctx.inspection.fail(err, 400);
+            ctx.emit.error(err);
+            return;
+        }
+        ctx.inspection.fail(parseErr, Number.isInteger(parseErr?.status) ? parseErr.status : 400);
+        ctx.emit.error(parseErr);
         return;
     }
 

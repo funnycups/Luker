@@ -1,7 +1,7 @@
 import fetch from 'node-fetch';
 import { Router } from 'express';
 
-import { readSecret, SECRET_KEYS } from './secrets.js';
+import { resolveRequestSecret, SecretResolutionError, SECRET_KEYS } from './secrets.js';
 
 export const router = Router();
 
@@ -14,8 +14,8 @@ router.post('/generate-voice', async (req, res) => {
             provider_endpoint = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional';
         }
 
-        const appId = readSecret(req.user.directories, SECRET_KEYS.VOLCENGINE_APP_ID);
-        const accessKey = readSecret(req.user.directories, SECRET_KEYS.VOLCENGINE_ACCESS_KEY);
+        const appId = resolveRequestSecret(req, SECRET_KEYS.VOLCENGINE_APP_ID, { secretId: null });
+        const accessKey = resolveRequestSecret(req, SECRET_KEYS.VOLCENGINE_ACCESS_KEY);
 
         if (!appId || !accessKey) {
             console.warn('Volcengine generate-voice request missing required parameters appId or accessKey');
@@ -130,6 +130,9 @@ router.post('/generate-voice', async (req, res) => {
         res.set('Content-Type', 'audio/mpeg');
         res.status(200).send(finalAudioData);
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return res.status(error.status).json({ error: error.message });
+        }
         console.error('Volcengine generate-voice fetch failed', error);
         res.status(500).send(`TTS Generation Failed: ${error}`);
     }

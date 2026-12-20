@@ -1,6 +1,6 @@
 import express from 'express';
 import fetch from 'node-fetch';
-import { readSecret, SECRET_KEYS } from './secrets.js';
+import { resolveRequestSecret, SecretResolutionError, SECRET_KEYS } from './secrets.js';
 
 export const router = express.Router();
 
@@ -32,7 +32,7 @@ router.post('/generate-voice', async (request, response) => {
             language,
         } = request.body;
 
-        const apiKey = readSecret(request.user.directories, SECRET_KEYS.MINIMAX);
+        const apiKey = resolveRequestSecret(request, SECRET_KEYS.MINIMAX);
 
         // Validate required parameters
         if (!text || !voiceId || !apiKey) {
@@ -221,6 +221,9 @@ router.post('/generate-voice', async (request, response) => {
             return response.status(500).json({ error: `API Error: ${errorMessage}` });
         }
     } catch (error) {
+        if (error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: error.message });
+        }
         console.error('MiniMax TTS generation failed:', error);
         return response.status(500).json({ error: 'Internal server error' });
     }

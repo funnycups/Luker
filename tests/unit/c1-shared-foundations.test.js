@@ -319,8 +319,11 @@ describe('C1 shared storage foundations', () => {
             'deleteSecret',
             'readSecretState',
             'getAllSecrets',
-            'readProviderSecret',
-            'getRequestedSecretId',
+            'SecretResolutionError',
+            'parseRequestedSecretId',
+            'resolveSecretValue',
+            'resolveRequestSecret',
+            'requireRequestSecret',
             'migrateFlatSecrets',
         ]) {
             expect(secretsEndpoint[name]).toBe(secretsMod[name]);

@@ -31,7 +31,7 @@ import {
 } from '../../../util.js';
 import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
 import { createFetchAbortError } from '../../../util/node-fetch.js';
-import { resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
+import { isInvalidUrlError, resolveUpstreamEndpoint } from '../../../util/upstream-endpoint.js';
 import {
     addAssistantPrefix,
     addOpenRouterSignatures,
@@ -224,6 +224,9 @@ function resolveProxyCapableEndpoint(source, body, defaultUrl, secretKey, ctx) {
         });
         new URL(endpoint.url);
     } catch (parseErr) {
+        if (!isInvalidUrlError(parseErr)) {
+            throw parseErr;
+        }
         const err = /** @type {Error & { status?: number }} */ (
             new Error(`${source} upstream URL invalid: ${parseErr?.message || parseErr}`)
         );
@@ -500,13 +503,12 @@ async function resolveNanogpt(ctx) {
     return { apiUrl, apiKey, headers, bodyParams };
 }
 
-/** POLLINATIONS (uses explicit secret_id lookup) */
+/** POLLINATIONS */
 async function resolvePollinations(ctx) {
     const body = ctx.body;
     const isAnonymous = body.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS;
     const apiUrl = isAnonymous ? API_POLLINATIONS_ANON : API_POLLINATIONS;
-    const secretId = typeof body.secret_id === 'string' ? body.secret_id : undefined;
-    const apiKey = isAnonymous ? 'anonymous' : ctx.secrets.read(SECRET_KEYS.POLLINATIONS, { secretId });
+    const apiKey = isAnonymous ? 'anonymous' : ctx.secrets.read(SECRET_KEYS.POLLINATIONS);
     const headers = {};
     /** @type {any} */
     const bodyParams = {
@@ -657,12 +659,11 @@ async function resolveSiliconflow(ctx) {
 
 /**
  * WORKERS_AI
- * Uses explicit secret_id lookup and constructs a per-account URL.
+ * Constructs a per-account URL.
  */
 async function resolveWorkersai(ctx) {
     const body = ctx.body;
-    const secretId = typeof body.secret_id === 'string' ? body.secret_id : undefined;
-    const apiKey = ctx.secrets.read(SECRET_KEYS.WORKERS_AI, { secretId });
+    const apiKey = ctx.secrets.read(SECRET_KEYS.WORKERS_AI);
     const accountId = String(body.workers_ai_account_id || '').trim();
     if (!accountId) {
         throw new Error('Cloudflare Workers AI Account ID is missing.');

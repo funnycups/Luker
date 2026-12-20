@@ -1,6 +1,6 @@
 import express from 'express';
 import fetch from 'node-fetch';
-import { readSecret, SECRET_KEYS } from './secrets.js';
+import { requireRequestSecret, SECRET_KEYS } from './secrets.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdOpenrouterImage } from '../luker-dispatch/providers/sd/openrouter-image.js';
 import { normalizeModelsUrl, resolveSdSecret } from '../luker-dispatch/providers/sd/sd-auth.js';
@@ -128,14 +128,9 @@ router.post('/models/image', async (req, res) => {
     }
 });
 
-router.post('/credits', async (req, res) => {
+router.post('/credits', requireRequestSecret(SECRET_KEYS.OPENROUTER), async (req, res) => {
     try {
-        const key = readSecret(req.user.directories, SECRET_KEYS.OPENROUTER);
-
-        if (!key) {
-            console.warn('OpenRouter API key not found');
-            return res.sendStatus(400);
-        }
+        const key = req.resolvedSecret;
 
         const response = await fetch(`${API_OPENROUTER}/credits`, {
             method: 'GET',

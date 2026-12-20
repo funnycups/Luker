@@ -308,7 +308,9 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
         }
         let dispatchSawError = false;
         let dispatchErrorMessage = '';
+        let dispatchErrorStatus = 500;
         let endEmitted = false;
+        let headEmitted = false;
         let upstreamHeadStatus = 200;
         let effectiveIsStream = Boolean(request.body?.stream || request.body?.streaming);
         job._isStream = effectiveIsStream;
@@ -355,6 +357,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
             },
             onEmit: (rawEvent) => {
                 if (isSupersededAttempt()) return;
+                if (endEmitted) return;
                 const event = normalizeDispatchHeadEvent(rawEvent, { endpoint, isStream: effectiveIsStream });
                 if (event?.kind === 'end') {
                     // Defer appending the terminal `end` envelope until the
@@ -375,11 +378,51 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                     flushBufferedNonStreamChunks(null);
                     dispatchSawError = true;
                     dispatchErrorMessage = String(event.data?.message || 'Dispatch error');
+                    if (!headEmitted && Number.isInteger(event.data?.status) && event.data.status >= 400 && event.data.status < 500) {
+                        // Translate pre-head 4xx errors into a non-retryable HTTP response frame
+                        // sequence so WS delivery surfaces the real client status instead of 502.
+                        dispatchErrorStatus = event.data.status;
+                        upstreamHeadStatus = event.data.status;
+                        headEmitted = true;
+                        const errBody = JSON.stringify({
+                            error: {
+                                code: event.data.code || 'client_error',
+                                message: dispatchErrorMessage,
+                                non_retryable: true,
+                            },
+                        });
+                        appendGenerationEvent(job, {
+                            kind: 'head',
+                            data: { status: event.data.status, headers: { 'content-type': 'application/json' } },
+                        });
+                        appendGenerationEvent(job, {
+                            kind: 'chunk',
+                            data: new TextEncoder().encode(errBody),
+                        });
+                        failGenerationJob(job, dispatchErrorMessage);
+                        appendGenerationEvent(job, {
+                            kind: 'meta',
+                            data: {
+                                generation_id: job.id,
+                                persisted: false,
+                                status: job.status,
+                            },
+                        });
+                        if (!endEmitted) {
+                            endEmitted = true;
+                            appendGenerationEvent(job, { kind: 'end', data: null });
+                        }
+                        return;
+                    }
+                    if (Number.isInteger(event.data?.status) && event.data.status >= 400 && event.data.status < 600) {
+                        dispatchErrorStatus = event.data.status;
+                    }
                     appendGenerationEvent(job, event);
                     failGenerationJob(job, dispatchErrorMessage);
                     return;
                 }
                 if (event?.kind === 'head') {
+                    headEmitted = true;
                     upstreamHeadStatus = Number(event.data?.status ?? 200);
                     const headContentType = String(event.data?.headers?.['content-type'] || '').toLowerCase();
                     if (endpoint === 'chat-completions'
@@ -529,9 +572,9 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
                         if (abortController.signal.aborted) {
                             ctx.inspection.abort();
                         } else if (entry.type === 'image') {
-                            ctx.inspection.failImage(new Error(dispatchErrorMessage || 'Dispatch error'), 500);
+                            ctx.inspection.failImage(new Error(dispatchErrorMessage || 'Dispatch error'), dispatchErrorStatus);
                         } else {
-                            ctx.inspection.fail(new Error(dispatchErrorMessage || 'Dispatch error'), 500);
+                            ctx.inspection.fail(new Error(dispatchErrorMessage || 'Dispatch error'), dispatchErrorStatus);
                         }
                     }
                 } catch (err) {
@@ -875,18 +918,16 @@ export async function runLukerDispatch(request, response, { endpoint, select, po
             try {
                 const entry = findEntry(request);
                 if (entry && entry.status === 'running') {
+                    const httpStatus = Number.isInteger(safeErr?.status) ? safeErr.status : 500;
                     if (safeErr?.name === 'AbortError' || abortController.signal.aborted) {
                         ctx.inspection.abort();
                     } else if (entry.type === 'image') {
-                        ctx.inspection.failImage(safeErr, 500);
+                        ctx.inspection.failImage(safeErr, httpStatus);
                     } else {
-                        // Explicit 500: an unhandled dispatch throw is not an
-                        // upstream 4xx (those go through the dispatch's own
-                        // !resp.ok branch which sets httpStatus to the real
-                        // upstream code). Route through ctx.inspection.fail so
-                        // dispatches that override the inspection facade (tests)
-                        // see the same call site.
-                        ctx.inspection.fail(safeErr, 500);
+                        // Preserve explicit client status (e.g. SecretResolutionError 400);
+                        // default unhandled dispatch throws to 500 so the inspector UI
+                        // never renders a blank status column.
+                        ctx.inspection.fail(safeErr, httpStatus);
                     }
                 }
             } catch (e) { console.warn('[Runner] inspection.fail threw:', e); }
