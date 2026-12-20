@@ -606,7 +606,7 @@ export function ensureSettings() {
     const ragDefaultPerTypeKRaw = Number(extension_settings[MODULE_NAME].ragDefaultPerTypeK);
     extension_settings[MODULE_NAME].ragDefaultPerTypeK = Math.max(
         0,
-        Math.min(50, Math.floor(Number.isFinite(ragDefaultPerTypeKRaw) ? ragDefaultPerTypeKRaw : defaultSettings.ragDefaultPerTypeK)),
+        Math.floor(Number.isFinite(ragDefaultPerTypeKRaw) ? ragDefaultPerTypeKRaw : defaultSettings.ragDefaultPerTypeK),
     );
     extension_settings[MODULE_NAME].nodeTypeSchema = normalizeNodeTypeSchema(extension_settings[MODULE_NAME].nodeTypeSchema);
 
@@ -5399,7 +5399,7 @@ async function buildExtractionCrawlGraph(context, store, settings, schema, messa
                     if (asOfNeighbors.length === 0) {
                         error = `not_found: node_id "${id}" has no matching neighbors.`;
                     } else {
-                        result = asOfNeighbors.slice(0, Math.max(1, Math.min(20, Number(args.limit) || 10))).map(item => ({ // cap-ok: neighbor briefs feed the crawl prompt verbatim; bounded rows keep one tool result inside typical tool-output context limits
+                        result = asOfNeighbors.slice(0, Math.max(1, Math.floor(Number(args.limit) || 10))).map(item => ({
                             id: item?.node?.id, type: item?.node?.type, title: item?.node?.title,
                             edge_type: item?.edge_type, direction: item?.direction,
                         }));
@@ -5413,7 +5413,7 @@ async function buildExtractionCrawlGraph(context, store, settings, schema, messa
                 } else if (readKeys.has(`search:${query.toLowerCase()}`)) {
                     error = 'already_read: this exact query was searched earlier; refer to crawl_observations.';
                 } else {
-                    const hits = readApi.keywordSearch({ query, types: args.types, k: Math.max(1, Math.min(20, Number(args.limit) || 10)) }); // cap-ok: search hits feed the crawl prompt verbatim; bounded rows keep one tool result inside typical tool-output context limits
+                    const hits = readApi.keywordSearch({ query, types: args.types, k: Math.max(1, Math.floor(Number(args.limit) || 10)) });
                     const asOfHits = Array.from(hits || []).filter(isAsOfNode);
                     if (asOfHits.length === 0) {
                         error = 'not_found: no nodes match this query. Try different keywords or proceed without it.';
@@ -9653,8 +9653,7 @@ const MEMORY_SETTING_RULES = {
     vectorTopK: { read: (v) => clampInt(v, 5, 100, 20), recall: true },
     hybridMaxResults: { read: (v) => clampInt(v, 3, 50, 15), recall: true },
     ragDefaultPerTypeK: {
-        // cap-ok: bounded by hybridMaxResults ceiling (50) in RAG retrieval
-        read: (v) => Math.max(0, Math.min(50, Math.floor(Number.isFinite(Number(v)) ? Number(v) : defaultSettings.ragDefaultPerTypeK))),
+        read: (v) => Math.max(0, Math.floor(Number.isFinite(Number(v)) ? Number(v) : defaultSettings.ragDefaultPerTypeK)),
         recall: true,
     },
     embeddingProfileId: { read: (v) => String(v || ''), recall: true },

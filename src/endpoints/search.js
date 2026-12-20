@@ -892,8 +892,8 @@ async function extractTranscript(videoPageBody, lang) {
     return transcriptText;
 }
 
-function clampMaxResults(value) {
-    return Math.max(1, Math.min(20, Math.floor(Number(value ?? 8) || 8))); // cap-ok: results feed the model's search-result context block; 20 rows keeps one search inside typical tool-output context limits
+function normalizeMaxResults(value) {
+    return Math.max(1, Math.floor(Number(value ?? 8) || 8));
 }
 
 function buildSearchContext(request, { query, provider, raw = false }) {
@@ -901,7 +901,7 @@ function buildSearchContext(request, { query, provider, raw = false }) {
     return {
         provider,
         query,
-        maxResults: clampMaxResults(body.max_results ?? body.maxResults ?? 8),
+        maxResults: normalizeMaxResults(body.max_results ?? body.maxResults ?? 8),
         safeSearch: String(body.safe_search ?? body.safeSearch ?? 'moderate').trim().toLowerCase(),
         timeRange: String(body.time_range ?? body.timeRange ?? '').trim().toLowerCase(),
         region: String(body.region || '').trim(),
@@ -1077,7 +1077,7 @@ router.post('/tavily', async (request, response) => {
         }
         const ctx = buildSearchContext(request, { query, provider: 'tavily', raw: true });
         ctx.options = { ...ctx.options, includeAnswer: true, includeImages: Boolean(request.body.include_images) };
-        ctx.maxResults = clampMaxResults(request.body.max_results ?? request.body.maxResults ?? 10);
+        ctx.maxResults = normalizeMaxResults(request.body.max_results ?? request.body.maxResults ?? 10);
         const { raw } = await SEARCH_ADAPTERS.tavily.execute(ctx);
         return response.json(raw);
     } catch (error) {

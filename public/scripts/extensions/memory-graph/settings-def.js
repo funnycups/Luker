@@ -542,7 +542,7 @@ export const MEMORY_SETTINGS_DEF = Object.freeze({
                 ...RECALL_ADV_FIELDS.map(advancedField).map(f => (f.key === 'recallMaxIterations' ? { ...f, visibleWhen: s => !isRag(s) } : f)),
                 { key: 'vectorTopK', type: 'number', label: T('Vector pre-filter Top-K'), min: 5, max: 100, visibleWhen: isRag },
                 { key: 'hybridMaxResults', type: 'number', label: T('Max recall results'), min: 3, max: 50, visibleWhen: isRag },
-                { key: 'ragDefaultPerTypeK', type: 'number', label: T('Default per-type quota'), min: 0, max: 50, visibleWhen: isRag },
+                { key: 'ragDefaultPerTypeK', type: 'number', label: T('Default per-type quota'), min: 0, visibleWhen: isRag },
                 {
                     key: 'recallInjectPosition',
                     type: 'select',

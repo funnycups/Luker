@@ -1148,7 +1148,7 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 if (!text && !hasConstant && !hasEnabled) {
                     return { ok: false, error: 'Provide at least one of: text, constant, enabled.' };
                 }
-                const limit = Math.max(1, Math.min(50, Number(args.limit) || 20)); // cap-ok: bounds the rows returned to the model so one tool result stays inside tool-output context limits
+                const limit = Math.max(1, Math.floor(Number(args.limit) || 20));
                 const entries = data.entries && typeof data.entries === 'object' ? data.entries : {};
                 const hits = [];
                 for (const [uidStr, entry] of Object.entries(entries)) {

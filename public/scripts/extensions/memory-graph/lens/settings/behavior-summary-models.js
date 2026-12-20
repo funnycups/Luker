@@ -487,7 +487,7 @@ export function buildMgRecallSectionModel({ values = {}, advanced = {}, options 
         const embeddingProfileId = String(values?.embeddingProfileId || '').trim();
         const vectorTopK = safeInt(values?.vectorTopK, 20, { min: 5, max: 100 });
         const hybridMaxResults = safeInt(values?.hybridMaxResults, 15, { min: 3, max: 50 });
-        const ragDefaultPerTypeK = safeInt(values?.ragDefaultPerTypeK, 3, { min: 0, max: 50 });
+        const ragDefaultPerTypeK = safeInt(values?.ragDefaultPerTypeK, 3, { min: 0 });
         const useRerank = Boolean(values?.ragUseRerank);
         const rerankProfileId = String(values?.rerankProfileId || '').trim();
         const useRewrite = Boolean(values?.ragUseQueryRewrite);

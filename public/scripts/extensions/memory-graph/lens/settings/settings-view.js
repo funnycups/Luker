@@ -543,7 +543,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
                     pick('embeddingProfileId', i18n('Embedding profile'), embeddingProfileOptions()),
                     number('vectorTopK', i18n('Vector pre-filter Top-K'), 5, 100),
                     number('hybridMaxResults', i18n('Max recall results'), 3, 50),
-                    number('ragDefaultPerTypeK', i18n('Default per-type quota'), 0, 50)) : null,
+                    number('ragDefaultPerTypeK', i18n('Default per-type quota'), 0)) : null,
                 rag ? toggle('ragUseRerank', i18n('Enable rerank')) : null,
                 rag && values.ragUseRerank ? pick('rerankProfileId', i18n('Rerank profile'), rerankProfileOptions()) : null,
                 rag ? toggle('ragUseQueryRewrite', i18n('Enable query rewrite (extra LLM call)')) : null,

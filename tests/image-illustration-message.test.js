@@ -19,9 +19,11 @@ test('builds an image tag with data id and width', () => {
     expect(html).toContain('&quot;smile&quot;');
 });
 
-test('builds a failed placeholder', () => {
-    expect(buildFailedTag({ id: 'ill_1', prompt: 'x', error: 'boom' }))
-        .toContain('data-illustration-id="ill_1"');
+test('builds a failed placeholder without truncating long prompts', () => {
+    const longPrompt = 'cinematic lantern-lit harbor under monsoon rain with detailed rigging and reflections across wet stone';
+    const html = buildFailedTag({ id: 'ill_1', prompt: longPrompt, error: 'boom' });
+    expect(html).toContain('data-illustration-id="ill_1"');
+    expect(html).toContain(longPrompt);
 });
 
 test('strips only illustration markup', () => {

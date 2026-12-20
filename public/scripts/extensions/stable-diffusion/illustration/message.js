@@ -130,8 +130,7 @@ export function buildImageTag({ id, imageUrl, prompt, width }) {
 }
 
 export function buildFailedTag({ id, prompt, error, label = 'Image generation failed' }) {
-    const preview = String(prompt || '').slice(0, 60); // cap-ok: compact inline failure badge inside chat bubble; full prompt stays on record
-    const text = `${label}: ${preview}`;
+    const text = `${label}: ${String(prompt || '')}`;
     return `<span class="${ILLUSTRATION_FAILED_CLASS}" ${ILLUSTRATION_ATTRIBUTE}="${escapeHtml(id)}" `
         + `title="${escapeHtml(error)}">${escapeHtml(text)}</span>`;
 }
