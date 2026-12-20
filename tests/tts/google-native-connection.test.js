@@ -4,6 +4,7 @@ import {
     isMakerSuiteConnectionProfile,
     listGoogleNativeTtsConnectionProfiles,
     resolveGoogleNativeTtsConnection,
+    resolveGoogleNativeTtsVertexFields,
 } from '../../public/scripts/extensions/tts/google-native-connection.js';
 
 describe('google-native-connection', () => {
@@ -141,21 +142,153 @@ describe('google-native-connection', () => {
             strict_secret_id: false,
         });
 
-        const legacyGlobal = resolveGoogleNativeTtsConnection({
+        const foreignProxyGlobal = resolveGoogleNativeTtsConnection({
             profileName: '',
             profiles: sampleProfiles,
             oaiSettings: {
                 chat_completion_source: 'openai',
-                reverse_proxy: 'https://legacy-global.example',
-                proxy_password: 'pw',
+                reverse_proxy: 'https://openai-proxy.example',
+                proxy_password: 'openai-secret-password',
             },
         });
-        expect(legacyGlobal.requestFields).toEqual({
-            reverse_proxy: 'https://legacy-global.example',
-            proxy_password: 'pw',
+        expect(foreignProxyGlobal.requestFields).toEqual({
+            reverse_proxy: '',
+            proxy_password: '',
             base_url: '',
             secret_id: '',
             strict_secret_id: false,
+        });
+
+        const matchingMakerSuiteProxyGlobal = resolveGoogleNativeTtsConnection({
+            profileName: '',
+            profiles: sampleProfiles,
+            oaiSettings: {
+                chat_completion_source: 'makersuite',
+                reverse_proxy: 'https://gemini-proxy.example',
+                proxy_password: 'gemini-pw',
+            },
+        });
+        expect(matchingMakerSuiteProxyGlobal.requestFields).toEqual({
+            reverse_proxy: 'https://gemini-proxy.example',
+            proxy_password: 'gemini-pw',
+            base_url: '',
+            secret_id: '',
+            strict_secret_id: false,
+        });
+
+        const matchingVertexGlobal = resolveGoogleNativeTtsConnection({
+            profileName: '',
+            apiType: 'vertexai',
+            profiles: sampleProfiles,
+            oaiSettings: {
+                chat_completion_source: 'vertexai',
+                reverse_proxy: 'https://vertex-proxy.example',
+                proxy_password: 'vertex-pw',
+            },
+        });
+        expect(matchingVertexGlobal.requestFields).toEqual({
+            reverse_proxy: 'https://vertex-proxy.example',
+            proxy_password: 'vertex-pw',
+            base_url: '',
+            secret_id: '',
+            strict_secret_id: false,
+        });
+    });
+
+    test('global mode forwards active matching profile secret_id with strict_secret_id=true when non-proxied', () => {
+        const profilesWithIds = [
+            { id: 'p-ms', name: 'MakerSuite Main', mode: 'cc', api: 'makersuite', 'secret-id': 'sec-ms-active' },
+            { id: 'p-oai', name: 'OpenAI Main', mode: 'cc', api: 'openai', 'secret-id': 'sec-oai-active' },
+        ];
+
+        const matched = resolveGoogleNativeTtsConnection({
+            profileName: '',
+            profiles: profilesWithIds,
+            selectedProfile: 'p-ms',
+            oaiSettings: {
+                chat_completion_source: 'makersuite',
+                base_url: 'https://gemini-gw.example/v1beta',
+                reverse_proxy: '',
+                proxy_password: '',
+            },
+        });
+        expect(matched.hasBoundSecret).toBe(true);
+        expect(matched.requestFields).toEqual({
+            reverse_proxy: '',
+            proxy_password: '',
+            base_url: 'https://gemini-gw.example/v1beta',
+            secret_id: 'sec-ms-active',
+            strict_secret_id: true,
+        });
+
+        const mismatched = resolveGoogleNativeTtsConnection({
+            profileName: '',
+            profiles: profilesWithIds,
+            selectedProfile: 'p-oai',
+            oaiSettings: {
+                chat_completion_source: 'openai',
+                base_url: 'https://oai-gw.example/v1',
+                reverse_proxy: '',
+                proxy_password: '',
+            },
+        });
+        expect(mismatched.hasBoundSecret).toBe(false);
+        expect(mismatched.requestFields).toEqual({
+            reverse_proxy: '',
+            proxy_password: '',
+            base_url: '',
+            secret_id: '',
+            strict_secret_id: false,
+        });
+    });
+
+    test('resolveGoogleNativeTtsVertexFields reads bound profile vertexai-* fields instead of global oai_settings', () => {
+        const globalOai = {
+            vertexai_auth_mode: 'full',
+            vertexai_region: 'europe-west4',
+            vertexai_express_project_id: 'global-proj',
+        };
+        const profiles = [
+            {
+                name: 'Vertex Bound',
+                mode: 'cc',
+                api: 'vertexai',
+                'api-url': 'asia-northeast1',
+                'vertexai-auth-mode': 'express',
+                'vertexai-express-project-id': 'profile-proj',
+            },
+            {
+                name: 'MakerSuite Bound',
+                mode: 'cc',
+                api: 'makersuite',
+                'secret-id': 'sec-ms',
+            },
+        ];
+
+        expect(resolveGoogleNativeTtsVertexFields({
+            profileName: '',
+            profiles,
+            oaiSettings: globalOai,
+        })).toEqual(globalOai);
+
+        expect(resolveGoogleNativeTtsVertexFields({
+            profileName: 'Vertex Bound',
+            profiles,
+            oaiSettings: globalOai,
+        })).toEqual({
+            vertexai_auth_mode: 'express',
+            vertexai_region: 'asia-northeast1',
+            vertexai_express_project_id: 'profile-proj',
+        });
+
+        expect(resolveGoogleNativeTtsVertexFields({
+            profileName: 'MakerSuite Bound',
+            profiles,
+            oaiSettings: globalOai,
+        })).toEqual({
+            vertexai_auth_mode: 'express',
+            vertexai_region: 'us-central1',
+            vertexai_express_project_id: '',
         });
     });
 
@@ -222,6 +355,35 @@ describe('google-native-connection', () => {
         expect(fromSnapshot.requestFields).toEqual({
             reverse_proxy: 'https://legacy.example/custom',
             proxy_password: 'legacy-secret-password',
+            base_url: '',
+            secret_id: '',
+            strict_secret_id: true,
+        });
+
+        const withNoneSentinelAndResidualSecret = resolveGoogleNativeTtsConnection({
+            profileName: 'None Sentinel Proxy',
+            profiles: [
+                {
+                    name: 'None Sentinel Proxy',
+                    mode: 'cc',
+                    api: 'makersuite',
+                    proxy: 'None',
+                    'proxy-url': 'https://inline-tts-proxy.example/v1beta',
+                    'proxy-password': 'inline-tts-password',
+                    'base-url': 'https://stale-base.example/v1beta',
+                    'secret-id': 'sec-official-must-not-leak',
+                },
+            ],
+            proxies: [
+                { name: 'None', url: '', password: '' },
+                ...sampleProxies,
+            ],
+        });
+        expect(withNoneSentinelAndResidualSecret.hasBoundSecret).toBe(true);
+        expect(withNoneSentinelAndResidualSecret.endpointHost).toBe('inline-tts-proxy.example');
+        expect(withNoneSentinelAndResidualSecret.requestFields).toEqual({
+            reverse_proxy: 'https://inline-tts-proxy.example/v1beta',
+            proxy_password: 'inline-tts-password',
             base_url: '',
             secret_id: '',
             strict_secret_id: true,

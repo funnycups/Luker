@@ -109,13 +109,16 @@ export function createRunView(app) {
         });
         exportBtn.dataset.sdRole = 'export-run';
 
-        const diagBtn = button(i18n('Diagnose with AI'), () => diagnoseRun(activeRun), {
-            small: true,
-            primary: activeRun.status === 'error' || activeRun.status === 'failed',
-            iconName: 'target',
-            renderIcon: icon,
-        });
-        diagBtn.dataset.sdRole = 'diagnose-run';
+        const hasWorkbench = Boolean(getWorkbenchApi(app.getContext())?.open);
+        const diagBtn = hasWorkbench
+            ? button(i18n('Diagnose with AI'), () => diagnoseRun(activeRun), {
+                small: true,
+                primary: activeRun.status === 'error' || activeRun.status === 'failed',
+                iconName: 'target',
+                renderIcon: icon,
+            })
+            : null;
+        if (diagBtn) diagBtn.dataset.sdRole = 'diagnose-run';
 
         const detailPane = h('div', { class: 'sdlens-runs-detail' },
             h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },

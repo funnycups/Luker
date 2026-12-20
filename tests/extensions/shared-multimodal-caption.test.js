@@ -9,9 +9,14 @@ const settings = {
         alt_endpoint_enabled: false,
         alt_endpoint_url: '',
     },
+    connectionManager: {
+        selectedProfile: null,
+        profiles: [],
+    },
 };
 
 const oaiSettings = {
+    chat_completion_source: 'openai',
     reverse_proxy: '',
     proxy_password: '',
     base_url: '',
@@ -56,6 +61,8 @@ jest.unstable_mockModule('../../public/scripts/secrets.js', () => ({
         VERTEXAI: 'api_key_vertexai',
         VERTEXAI_SERVICE_ACCOUNT: 'api_key_vertexai_sa',
         MISTRALAI: 'api_key_mistralai',
+        MOONSHOT: 'api_key_moonshot',
+        ZAI: 'api_key_zai',
     },
     secret_state: secretState,
 }));
@@ -93,10 +100,18 @@ describe('getMultimodalCaption endpoint validation', () => {
         settings.caption.multimodal_api = 'openai';
         settings.caption.multimodal_model = 'gpt-4o-mini';
         settings.caption.allow_reverse_proxy = true;
+        settings.connectionManager.selectedProfile = null;
+        settings.connectionManager.profiles = [];
+        oaiSettings.chat_completion_source = 'openai';
         oaiSettings.reverse_proxy = '';
         oaiSettings.proxy_password = '';
         oaiSettings.base_url = '';
         secretState.api_key_openai = true;
+        delete secretState.api_key_claude;
+        delete secretState.api_key_makersuite;
+        delete secretState.api_key_mistralai;
+        delete secretState.api_key_moonshot;
+        delete secretState.api_key_zai;
 
         fetchMock = jest.fn(async () => ({
             ok: true,
@@ -155,5 +170,90 @@ describe('getMultimodalCaption endpoint validation', () => {
         await expect(getMultimodalCaption(SAMPLE_IMAGE, 'Describe'))
             .rejects.toThrow('Invalid Base URL configured.');
         expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    test('allows moonshot and zai captioning via reverse_proxy or base_url when main chat uses the same provider', async () => {
+        for (const api of ['moonshot', 'zai']) {
+            settings.caption.multimodal_api = api;
+            oaiSettings.chat_completion_source = api;
+            oaiSettings.reverse_proxy = 'https://proxy.example/v1';
+            oaiSettings.proxy_password = 'pw';
+            oaiSettings.base_url = '';
+
+            await expect(getMultimodalCaption(SAMPLE_IMAGE, 'Describe')).resolves.toBe('A scenic sunset.');
+            const proxiedBody = JSON.parse(fetchMock.mock.calls.at(-1)[1].body);
+            expect(proxiedBody.reverse_proxy).toBe('https://proxy.example/v1');
+            expect(proxiedBody).not.toHaveProperty('secret_id');
+        }
+
+        // Non-proxied matching main Connection Profile forwards secret_id
+        settings.caption.multimodal_api = 'moonshot';
+        oaiSettings.chat_completion_source = 'moonshot';
+        secretState.api_key_moonshot = true;
+        oaiSettings.reverse_proxy = '';
+        oaiSettings.proxy_password = '';
+        oaiSettings.base_url = 'https://kimi-gw.example/v1';
+        settings.connectionManager.selectedProfile = 'p-moon';
+        settings.connectionManager.profiles = [
+            { id: 'p-moon', mode: 'cc', name: 'Moonshot Main', api: 'moonshot', 'secret-id': 'sec-moon-1' },
+        ];
+
+        await getMultimodalCaption(SAMPLE_IMAGE, 'Describe');
+        const moonBody = JSON.parse(fetchMock.mock.calls.at(-1)[1].body);
+        expect(moonBody.base_url).toBe('https://kimi-gw.example/v1');
+        expect(moonBody.secret_id).toBe('sec-moon-1');
+
+        // Mismatched main chat provider does not leak base_url, reverse_proxy, proxy_password, or secret_id
+        settings.caption.multimodal_api = 'google';
+        secretState.api_key_makersuite = true;
+        oaiSettings.chat_completion_source = 'moonshot';
+        oaiSettings.reverse_proxy = 'https://moonshot-proxy.example/v1';
+        oaiSettings.proxy_password = 'moon-proxy-secret';
+        oaiSettings.base_url = 'https://moonshot-base.example/v1';
+        await getMultimodalCaption(SAMPLE_IMAGE, 'Describe');
+        const googleBody = JSON.parse(fetchMock.mock.calls.at(-1)[1].body);
+        expect(googleBody.reverse_proxy).toBe('');
+        expect(googleBody.proxy_password).toBe('');
+        expect(googleBody).not.toHaveProperty('base_url');
+        expect(googleBody).not.toHaveProperty('secret_id');
+    });
+
+    test('matches canonical aliases (anthropic<->claude, google<->makersuite, mistral<->mistralai) and blocks cross-provider endpoint bleed', async () => {
+        const pairs = [
+            ['anthropic', 'claude', 'api_key_claude', 'sec-claude-1'],
+            ['google', 'makersuite', 'api_key_makersuite', 'sec-google-1'],
+            ['mistral', 'mistralai', 'api_key_mistralai', 'sec-mistral-1'],
+        ];
+
+        for (const [captionApi, chatSource, secretKey, secretId] of pairs) {
+            settings.caption.multimodal_api = captionApi;
+            oaiSettings.chat_completion_source = chatSource;
+            oaiSettings.reverse_proxy = '';
+            oaiSettings.proxy_password = '';
+            oaiSettings.base_url = `https://${chatSource}.example/v1`;
+            secretState[secretKey] = true;
+            settings.connectionManager.selectedProfile = `p-${chatSource}`;
+            settings.connectionManager.profiles = [
+                { id: `p-${chatSource}`, mode: 'cc', name: chatSource, api: chatSource, 'secret-id': secretId },
+            ];
+
+            await getMultimodalCaption(SAMPLE_IMAGE, 'Describe');
+            const sameProviderBody = JSON.parse(fetchMock.mock.calls.at(-1)[1].body);
+            expect(sameProviderBody.base_url).toBe(`https://${chatSource}.example/v1`);
+            expect(sameProviderBody.secret_id).toBe(secretId);
+
+            // Switch main chat to openai with malformed/foreign endpoints — must NOT throw or leak
+            oaiSettings.chat_completion_source = 'openai';
+            oaiSettings.reverse_proxy = 'https://openai-proxy.example/v1';
+            oaiSettings.proxy_password = 'oai-secret-password';
+            oaiSettings.base_url = 'https://openai-base.example/v1';
+
+            await getMultimodalCaption(SAMPLE_IMAGE, 'Describe');
+            const crossProviderBody = JSON.parse(fetchMock.mock.calls.at(-1)[1].body);
+            expect(crossProviderBody.reverse_proxy).toBe('');
+            expect(crossProviderBody.proxy_password).toBe('');
+            expect(crossProviderBody).not.toHaveProperty('base_url');
+            expect(crossProviderBody).not.toHaveProperty('secret_id');
+        }
     });
 });

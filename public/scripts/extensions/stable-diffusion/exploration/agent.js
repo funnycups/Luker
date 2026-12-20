@@ -16,8 +16,6 @@ import {
     executeExplorationToolCall,
 } from './tools.js';
 
-const VISUAL_PREVIEW_MAX_EDGE_PX = 512; // downscales local reference preview sent to multimodal LLM inspection to keep vision token cost low
-
 /**
  * Resolves paired `{ apiPresetName, llmPresetName }` for the exploration agent.
  * Inherits `preset.llm` as a pair ONLY when `preset.explorationLlm` sets neither field,
@@ -46,22 +44,6 @@ export async function defaultLoadVisualPreviewDataUrl(imagePath, context) {
         throw new Error(`Failed to load preview image ${imagePath} (${res.status}).`);
     }
     const blob = await res.blob();
-
-    if (typeof document !== 'undefined' && typeof createImageBitmap === 'function') {
-        const bitmap = await createImageBitmap(blob);
-        try {
-            const scale = Math.min(1, VISUAL_PREVIEW_MAX_EDGE_PX / Math.max(bitmap.width || 1, bitmap.height || 1));
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-            canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-            const ctx2d = canvas.getContext('2d');
-            ctx2d.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-            return canvas.toDataURL('image/jpeg', 0.82);
-        } finally {
-            bitmap.close?.();
-        }
-    }
-
     const arrayBuf = await blob.arrayBuffer();
     const bytes = new Uint8Array(arrayBuf);
     let binary = '';

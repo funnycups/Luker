@@ -6,6 +6,7 @@ import { isValidUrl } from '../../utils.js';
 import {
     listGoogleNativeTtsConnectionProfiles,
     resolveGoogleNativeTtsConnection,
+    resolveGoogleNativeTtsVertexFields,
 } from './google-native-connection.js';
 import { getPreviewString, saveTtsProviderSettings } from './index.js';
 
@@ -72,6 +73,10 @@ export class GoogleNativeTtsProvider {
     getConnectionProfiles() {
         const profiles = getContext()?.connectionProfiles?.list?.();
         return Array.isArray(profiles) ? profiles : [];
+    }
+
+    getSelectedConnectionProfileId() {
+        return String(getContext()?.extensionSettings?.connectionManager?.selectedProfile || '').trim();
     }
 
     renderConnectionProfileSelect() {
@@ -264,6 +269,8 @@ export class GoogleNativeTtsProvider {
             profiles: this.getConnectionProfiles(),
             proxies,
             oaiSettings: oai_settings,
+            apiType: this.settings?.apiType,
+            selectedProfile: this.getSelectedConnectionProfileId(),
             isValidUrl,
         });
     }
@@ -306,6 +313,12 @@ export class GoogleNativeTtsProvider {
     async fetchNativeTtsGeneration(text, voiceId) {
         console.info(`Generating native Google TTS for voice_id ${voiceId}`);
 
+        const vertexFields = resolveGoogleNativeTtsVertexFields({
+            profileName: this.settings?.connectionProfile,
+            profiles: this.getConnectionProfiles(),
+            oaiSettings: oai_settings,
+        });
+
         const response = await fetch('/api/google/generate-native-tts', {
             method: 'POST',
             headers: getRequestHeaders(),
@@ -315,9 +328,7 @@ export class GoogleNativeTtsProvider {
                 model: this.settings.model,
                 api: this.settings.apiType,
                 ...this.buildConnectionFields(),
-                vertexai_auth_mode: oai_settings.vertexai_auth_mode,
-                vertexai_region: oai_settings.vertexai_region,
-                vertexai_express_project_id: oai_settings.vertexai_express_project_id,
+                ...vertexFields,
             }),
         });
 

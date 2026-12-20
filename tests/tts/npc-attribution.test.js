@@ -13,6 +13,7 @@
  */
 
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
 jest.unstable_mockModule('../../public/script.js', () => ({
     saveSettingsDebounced: jest.fn(),
@@ -66,7 +67,6 @@ const {
     getTtsConnectionOptions,
     getTtsPresetOptions,
     parseAndCacheAttribution,
-    resetFloorStateInstanceForTesting,
 } = await import('../../public/scripts/extensions/tts/npc-attribution.js');
 const { extension_settings } = await import('../../public/scripts/extensions.js');
 const { saveSettingsDebounced } = await import('../../public/script.js');
@@ -90,7 +90,7 @@ function makeFakeFloorState() {
 
 function makeContext({ chat, providerName = 'Stub', generateTask = null } = {}) {
     const fs = makeFakeFloorState();
-    return {
+    const ctx = {
         chat,
         createFloorState: async () => fs,
         _fs: fs,
@@ -101,12 +101,13 @@ function makeContext({ chat, providerName = 'Stub', generateTask = null } = {}) 
         characters: [{ name: 'Seraphina' }, { name: 'Marta' }],
         groups: [],
     };
+    ctx.resolveTaskAi = createTestResolveTaskAi(() => ({ ...ctx, extensionSettings: extension_settings }));
+    return ctx;
 }
 
 beforeEach(() => {
     extension_settings.tts = { npcAttributionEnabled: true, npcAttributionRetryMax: 2, npcAttributionApiPresetName: '', npcAttributionPresetName: '', currentProvider: 'Stub' };
     extension_settings.tts.Stub = { voiceMap: { Seraphina: 'StubVoice' } };
-    resetFloorStateInstanceForTesting();
     jest.clearAllMocks();
 });
 

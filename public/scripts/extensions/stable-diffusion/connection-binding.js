@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { resolveLegacyProxyEntry } from '../connection-manager/profile-normalization.js';
+
 const COMPATIBLE_PROFILE_APIS_BY_SOURCE = Object.freeze({
     google: new Set(['makersuite', 'vertexai']),
     openai: new Set(['openai', 'custom']),
@@ -125,15 +127,14 @@ function extractProfileEndpointUrl(profile) {
     const profileApi = String(profile?.api || '').trim().toLowerCase();
     const apiUrl = String(profile?.['api-url'] || '').trim();
     const baseUrl = String(profile?.['base-url'] || '').trim();
-    const proxyUrl = String(profile?.['proxy-url'] || '').trim();
 
     if (URL_API_URL_SOURCES.has(profileApi)) {
-        return apiUrl || baseUrl || proxyUrl;
+        return apiUrl || baseUrl;
     }
     if (NON_URL_API_URL_SOURCES.has(profileApi)) {
-        return baseUrl || proxyUrl;
+        return baseUrl;
     }
-    return baseUrl || proxyUrl || (isHttpUrl(apiUrl) ? apiUrl : '');
+    return baseUrl || (isHttpUrl(apiUrl) ? apiUrl : '');
 }
 
 /**
@@ -152,6 +153,8 @@ export function resolveSdConnectionBinding(sd = {}, context = null) {
             profileName: '',
             secretId: '',
             apiUrl: '',
+            reverseProxy: '',
+            proxyPassword: '',
             networkProxy: '',
             googleApi: '',
         };
@@ -170,8 +173,14 @@ export function resolveSdConnectionBinding(sd = {}, context = null) {
         throw new Error(`Connection profile "${profileName}" (api: ${found.api || 'unknown'}) is not compatible with image source "${source}".`);
     }
 
-    const secretId = String(found['secret-id'] || '').trim();
-    if (!secretId && !KEYLESS_ALLOWED_SOURCES.has(source)) {
+    const proxyPresets = Array.isArray(context?.proxies) ? context.proxies : null;
+    const legacyProxy = resolveLegacyProxyEntry(found, proxyPresets);
+    const reverseProxy = String(legacyProxy.url || '').trim();
+    const useLegacyReverseProxy = Boolean(reverseProxy);
+    const proxyPassword = useLegacyReverseProxy ? String(legacyProxy.password || '') : '';
+    const secretId = useLegacyReverseProxy ? '' : String(found['secret-id'] || '').trim();
+
+    if (!useLegacyReverseProxy && !secretId && !KEYLESS_ALLOWED_SOURCES.has(source)) {
         throw new Error(`Connection profile "${profileName}" has no saved API key (secret_id is empty).`);
     }
 
@@ -184,9 +193,45 @@ export function resolveSdConnectionBinding(sd = {}, context = null) {
         mode: 'profile',
         profileName,
         secretId,
-        apiUrl: extractProfileEndpointUrl(found),
+        apiUrl: useLegacyReverseProxy ? '' : extractProfileEndpointUrl(found),
+        reverseProxy,
+        proxyPassword,
         networkProxy: String(found['network-proxy'] || '').trim(),
         googleApi,
+    };
+}
+
+/**
+ * Resolve Vertex AI parameters for Google image/video generation.
+ * When bound to a Vertex AI connection profile, reads that profile's
+ * `vertexai-*` fields (and `api-url` region) instead of global `oai_settings`.
+ */
+export function resolveSdVertexAiFields(sd = {}, context = null, oaiSettings = {}) {
+    const source = String(sd?.source || '').trim();
+    const profileName = source === 'google' ? String(sd?.connection_profile || '').trim() : '';
+    if (!profileName) {
+        return {
+            vertexai_auth_mode: oaiSettings?.vertexai_auth_mode,
+            vertexai_region: oaiSettings?.vertexai_region,
+            vertexai_express_project_id: oaiSettings?.vertexai_express_project_id,
+        };
+    }
+
+    const profiles = context?.connectionProfiles?.list?.() || [];
+    const found = Array.isArray(profiles)
+        ? profiles.find(profile => String(profile?.name || '').trim() === profileName)
+        : null;
+    const isVertexProfile = String(found?.api || '').trim().toLowerCase() === 'vertexai';
+    const region = String(
+        found?.['vertexai-region']
+        ?? (isVertexProfile ? found?.['api-url'] : '')
+        ?? '',
+    ).trim();
+
+    return {
+        vertexai_auth_mode: String(found?.['vertexai-auth-mode'] ?? '').trim() || 'express',
+        vertexai_region: region || 'us-central1',
+        vertexai_express_project_id: String(found?.['vertexai-express-project-id'] ?? '').trim(),
     };
 }
 

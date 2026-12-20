@@ -3,6 +3,7 @@ import {
     DIRECT_SECRET_KEY_BY_SOURCE,
     listCompatibleConnectionProfiles,
     resolveSdConnectionBinding,
+    resolveSdVertexAiFields,
     validateBoundProfileForModelRefresh,
 } from '../public/scripts/extensions/stable-diffusion/connection-binding.js';
 import {
@@ -93,6 +94,8 @@ describe('sd connection binding and preset isolation', () => {
             profileName: '',
             secretId: '',
             apiUrl: '',
+            reverseProxy: '',
+            proxyPassword: '',
             networkProxy: '',
             googleApi: '',
         });
@@ -114,10 +117,98 @@ describe('sd connection binding and preset isolation', () => {
             profileName: 'Gemini Proxy',
             secretId: 'sec-gemini-1',
             apiUrl: 'https://gemini.proxy.example',
+            reverseProxy: '',
+            proxyPassword: '',
             networkProxy: 'http://127.0.0.1:7890',
             googleApi: 'makersuite',
         });
         expect(sd.model).toBe('gemini-3-pro-image');
+    });
+
+    test('resolves unmigrated legacy reverse_proxy profiles (preset, inline, and None sentinel) while stripping residual secret-id', () => {
+        const legacyProfiles = [
+            {
+                id: 'lp-preset',
+                name: 'OpenAI Legacy Preset',
+                mode: 'cc',
+                api: 'openai',
+                proxy: 'Shared Proxy',
+                'secret-id': 'sec-official-must-not-leak',
+                'base-url': 'https://stale-base.example/v1',
+            },
+            {
+                id: 'lp-none-sentinel',
+                name: 'Google Legacy Inline With None',
+                mode: 'cc',
+                api: 'makersuite',
+                proxy: 'None',
+                'proxy-url': 'https://inline-gemini-proxy.example',
+                'proxy-password': 'inline-proxy-pw',
+                'secret-id': 'sec-google-official-must-not-leak',
+            },
+            {
+                id: 'lp-keyless',
+                name: 'OpenAI Keyless Reverse Proxy',
+                mode: 'cc',
+                api: 'openai',
+                'proxy-url': 'https://keyless-sd-proxy.example/v1',
+                'proxy-password': '',
+                'secret-id': '',
+            },
+        ];
+        const proxies = [
+            { name: 'None', url: '', password: '' },
+            { name: 'Shared Proxy', url: 'https://preset-sd-proxy.example/v1', password: 'preset-sd-pw' },
+        ];
+        const ctx = {
+            connectionProfiles: { list: () => legacyProfiles },
+            proxies,
+        };
+
+        const fromPreset = resolveSdConnectionBinding(
+            { source: 'openai', connection_profile: 'OpenAI Legacy Preset' },
+            ctx,
+        );
+        expect(fromPreset).toEqual({
+            mode: 'profile',
+            profileName: 'OpenAI Legacy Preset',
+            secretId: '',
+            apiUrl: '',
+            reverseProxy: 'https://preset-sd-proxy.example/v1',
+            proxyPassword: 'preset-sd-pw',
+            networkProxy: '',
+            googleApi: '',
+        });
+
+        const fromNoneSentinel = resolveSdConnectionBinding(
+            { source: 'google', connection_profile: 'Google Legacy Inline With None' },
+            ctx,
+        );
+        expect(fromNoneSentinel).toEqual({
+            mode: 'profile',
+            profileName: 'Google Legacy Inline With None',
+            secretId: '',
+            apiUrl: '',
+            reverseProxy: 'https://inline-gemini-proxy.example',
+            proxyPassword: 'inline-proxy-pw',
+            networkProxy: '',
+            googleApi: 'makersuite',
+        });
+
+        const keylessProxy = resolveSdConnectionBinding(
+            { source: 'openai', connection_profile: 'OpenAI Keyless Reverse Proxy' },
+            ctx,
+        );
+        expect(keylessProxy).toEqual({
+            mode: 'profile',
+            profileName: 'OpenAI Keyless Reverse Proxy',
+            secretId: '',
+            apiUrl: '',
+            reverseProxy: 'https://keyless-sd-proxy.example/v1',
+            proxyPassword: '',
+            networkProxy: '',
+            googleApi: '',
+        });
     });
 
     test('throws explicit errors when selected connection_profile is missing, incompatible, or lacks secret_id', () => {
@@ -326,6 +417,48 @@ describe('sd connection binding and preset isolation', () => {
             character_reference_mode: 'text_only',
             style_references_enabled: false,
             img2img_enabled: false,
+        });
+    });
+
+    test('resolveSdVertexAiFields uses bound Vertex AI profile fields instead of global oai_settings', () => {
+        const globalOai = {
+            vertexai_auth_mode: 'full',
+            vertexai_region: 'europe-west4',
+            vertexai_express_project_id: 'global-project',
+        };
+        const profiles = [
+            {
+                id: 'v1',
+                name: 'Vertex Prod',
+                mode: 'cc',
+                api: 'vertexai',
+                'api-url': 'asia-northeast1',
+                'vertexai-auth-mode': 'express',
+                'vertexai-express-project-id': 'vertex-profile-proj',
+                'secret-id': 'sec-v1',
+            },
+            {
+                id: 'm1',
+                name: 'MakerSuite Direct',
+                mode: 'cc',
+                api: 'makersuite',
+                'secret-id': 'sec-m1',
+            },
+        ];
+        const ctx = { connectionProfiles: { list: () => profiles } };
+
+        expect(resolveSdVertexAiFields({ source: 'google', connection_profile: '' }, ctx, globalOai)).toEqual(globalOai);
+
+        expect(resolveSdVertexAiFields({ source: 'google', connection_profile: 'Vertex Prod' }, ctx, globalOai)).toEqual({
+            vertexai_auth_mode: 'express',
+            vertexai_region: 'asia-northeast1',
+            vertexai_express_project_id: 'vertex-profile-proj',
+        });
+
+        expect(resolveSdVertexAiFields({ source: 'google', connection_profile: 'MakerSuite Direct' }, ctx, globalOai)).toEqual({
+            vertexai_auth_mode: 'express',
+            vertexai_region: 'us-central1',
+            vertexai_express_project_id: '',
         });
     });
 });

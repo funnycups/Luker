@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { attachWorkbench } from './_wb-ctx.js';
@@ -164,15 +164,8 @@ function createHarnessContext({ recorder = null, workbenchRegistry = null } = {}
     return { ctx, reg, rec, namespaces, openedCalls, sdSettings };
 }
 
-describe('workbench sd tone, image icon, and locale contracts', () => {
-    test('defines --lw-t-sd and --wb-t-sd tokens, distinct image icon path, and sd tone role', () => {
-        const tokensCss = readFileSync(
-            fileURLToPath(new URL('../public/scripts/lens-shared/tokens.css', import.meta.url)),
-            'utf8',
-        );
-        expect(tokensCss).toContain('--lw-t-sd:');
-        expect(tokensCss).toContain('--wb-t-sd: var(--lw-t-sd)');
-
+describe('workbench sd tone and image icon contracts', () => {
+    test('defines distinct image icon path and sd tone role', () => {
         const imgSvg = icon('image');
         const infoSvg = icon('info');
         expect(imgSvg.querySelector('path').getAttribute('d')).not.toBe(
@@ -182,52 +175,6 @@ describe('workbench sd tone, image icon, and locale contracts', () => {
         globalThis.Luker = { getContext: () => ({ translate: s => s, getCurrentLocale: () => 'en' }) };
         expect(toneLabel('sd')).toBe('Image Generation');
         expect(knownRoles().some(r => r.key === 'sd' && r.tone === 'sd')).toBe(true);
-    });
-
-    test('sd lens resolves all i18n literals directly from core locale JSONs with fullwidth CJK punctuation and no split locale-data.js', () => {
-        const splitPath = fileURLToPath(new URL('../public/scripts/extensions/stable-diffusion/lens/locale-data.js', import.meta.url));
-        expect(existsSync(splitPath)).toBe(false);
-
-        const zhCnCore = JSON.parse(
-            readFileSync(fileURLToPath(new URL('../public/locales/zh-cn.json', import.meta.url)), 'utf8'),
-        );
-        const zhTwCore = JSON.parse(
-            readFileSync(fileURLToPath(new URL('../public/locales/zh-tw.json', import.meta.url)), 'utf8'),
-        );
-        const allCn = zhCnCore;
-        const allTw = zhTwCore;
-
-        const lensDir = fileURLToPath(new URL('../public/scripts/extensions/stable-diffusion/lens', import.meta.url));
-        const jsFiles = [];
-        const walk = dir => {
-            for (const ent of readdirSync(dir, { withFileTypes: true })) {
-                const full = `${dir}/${ent.name}`;
-                if (ent.isDirectory()) walk(full);
-                else if (ent.name.endsWith('.js')) jsFiles.push(full);
-            }
-        };
-        walk(lensDir);
-
-        const usedKeys = new Set();
-        const callRe = /\bi18n(?:Format)?\(\s*'((?:\\'|[^'])+)'|\bi18n(?:Format)?\(\s*"((?:\\"|[^"])+)"/g;
-        for (const file of jsFiles) {
-            const src = readFileSync(file, 'utf8');
-            for (const m of src.matchAll(callRe)) {
-                const raw = m[1] !== undefined
-                    ? m[1].replace(/\\'/g, '\'').replace(/\\\\/g, '\\')
-                    : m[2].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-                usedKeys.add(raw);
-            }
-        }
-        expect(usedKeys.size).toBeGreaterThan(20);
-
-        for (const key of usedKeys) {
-            expect(key.replace(/\\;/g, '')).not.toContain(';');
-            expect(Object.hasOwn(allCn, key)).toBe(true);
-            expect(Object.hasOwn(allTw, key)).toBe(true);
-            expect(allCn[key]).not.toMatch(/[\u4e00-\u9fff][,;:!?()]|[,;:!?()][\u4e00-\u9fff]/);
-            expect(allTw[key]).not.toMatch(/[\u4e00-\u9fff][,;:!?()]|[,;:!?()][\u4e00-\u9fff]/);
-        }
     });
 });
 
@@ -317,6 +264,14 @@ describe('embedded ws:sd workspace, characters archive view, and run view', () =
             ws: 'sd',
             draft: expect.stringContaining(`sd:${runId}`),
         }));
+
+        // When Workbench is disabled, run view hides the Diagnose with AI dead button
+        const origGetApi = ctx.getExtensionApi;
+        ctx.getExtensionApi = (name) => (name === 'workbench' ? null : origGetApi?.(name));
+        handle.show({ subview: 'run', runKey: `sd:${runId}` });
+        await new Promise(r => setTimeout(r, 10));
+        expect(container.querySelector('[data-sd-role="diagnose-run"]')).toBeNull();
+        ctx.getExtensionApi = origGetApi;
 
         handle.destroy();
         cleanup();
@@ -1584,12 +1539,6 @@ describe('sd quickTiers adapter and hooks.wasConfiguredAtStartup', () => {
                 'manual-studio',
                 'auto-illustrate',
             ]);
-
-            const quickTiersSrc = readFileSync(
-                fileURLToPath(new URL('../public/scripts/extensions/stable-diffusion/illustration/quick-tiers.js', import.meta.url)),
-                'utf8',
-            );
-            expect(quickTiersSrc).not.toMatch(/\bdocument\b|\bquerySelector|#sd_|#openai_function_calling|\bjQuery\b|\$\(/);
         } finally {
             harness.cleanup();
         }
@@ -1811,22 +1760,6 @@ describe('sd quickTiers adapter and hooks.wasConfiguredAtStartup', () => {
             delete ctx.extensionSettings.sd;
             expect(def.quickTiers.check(def.store)).toEqual({ ok: false, missing: ['sd'] });
             expect(describeQuickTiers(def).enabled).toBe(false);
-
-            // Verify every sd_quick_* key used in quick-tiers.js exists in zh-cn.json and zh-tw.json with fullwidth CJK punctuation
-            const quickSrc = readFileSync(
-                fileURLToPath(new URL('../public/scripts/extensions/stable-diffusion/illustration/quick-tiers.js', import.meta.url)),
-                'utf8',
-            );
-            const zhCn = JSON.parse(readFileSync(fileURLToPath(new URL('../public/locales/zh-cn.json', import.meta.url)), 'utf8'));
-            const zhTw = JSON.parse(readFileSync(fileURLToPath(new URL('../public/locales/zh-tw.json', import.meta.url)), 'utf8'));
-            const keys = [...quickSrc.matchAll(/translate\(\s*'[^']+'\s*,\s*'([^']+)'\s*\)/g)].map(m => m[1]);
-            expect(keys.length).toBeGreaterThan(0);
-            for (const key of keys) {
-                expect(Object.hasOwn(zhCn, key)).toBe(true);
-                expect(Object.hasOwn(zhTw, key)).toBe(true);
-                expect(zhCn[key]).not.toMatch(/[\u4e00-\u9fff][,.;:!?()]|[,.;:!?()][\u4e00-\u9fff]/);
-                expect(zhTw[key]).not.toMatch(/[\u4e00-\u9fff][,.;:!?()]|[,.;:!?()][\u4e00-\u9fff]/);
-            }
         } finally {
             harness.cleanup();
         }

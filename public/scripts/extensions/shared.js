@@ -12,9 +12,45 @@ import { getProfileRequestTimeoutMs } from './connection-manager/request-timeout
 import { getProfileNetworkProxy } from './connection-manager/network-proxy.js';
 import {
     resolveApiUrlSettingsOverrides,
+    resolveChatSourceFromAlias,
     resolveProviderConnectionSettingsOverrides,
 } from '../lib/connection-field-registry.js';
+import { resolveActiveConnectionProfileSecretId } from '../lib/openai-prompt-override.js';
 import { resolveChatProfileKnobs, resolveLegacyProxyEntry } from './connection-manager/profile-normalization.js';
+
+const CAPTION_API_TO_CHAT_SOURCE = Object.freeze({
+    openai: 'openai',
+    anthropic: 'claude',
+    claude: 'claude',
+    google: 'makersuite',
+    makersuite: 'makersuite',
+    vertexai: 'vertexai',
+    mistral: 'mistralai',
+    mistralai: 'mistralai',
+    xai: 'xai',
+    zai: 'zai',
+    moonshot: 'moonshot',
+    custom: 'custom',
+    openrouter: 'openrouter',
+    groq: 'groq',
+    cohere: 'cohere',
+    aimlapi: 'aimlapi',
+    nanogpt: 'nanogpt',
+    electronhub: 'electronhub',
+    chutes: 'chutes',
+    pollinations: 'pollinations',
+    workers_ai: 'workers_ai',
+});
+
+function resolveCaptionChatCompletionSource(api) {
+    const normalized = String(api || '').trim().toLowerCase();
+    if (!normalized) {
+        return '';
+    }
+    return CAPTION_API_TO_CHAT_SOURCE[normalized]
+        || resolveChatSourceFromAlias(normalized, { connectApiMap: CONNECT_API_MAP })
+        || normalized;
+}
 
 /**
  * Generates a caption for an image using a multimodal model.
@@ -23,9 +59,14 @@ import { resolveChatProfileKnobs, resolveLegacyProxyEntry } from './connection-m
  * @returns {Promise<string>} Generated caption
  */
 export async function getMultimodalCaption(base64Img, prompt) {
+    const captionApi = extension_settings.caption.multimodal_api || 'openai';
+    const captionChatSource = resolveCaptionChatCompletionSource(captionApi);
+    const mainChatSource = resolveCaptionChatCompletionSource(oai_settings?.chat_completion_source);
+    const isSameProviderAsMainChat = Boolean(captionChatSource && mainChatSource && captionChatSource === mainChatSource);
+
     const isProxyCapableApi = ['openai', 'anthropic', 'google', 'mistral', 'vertexai', 'xai', 'zai', 'moonshot']
-        .includes(extension_settings.caption.multimodal_api);
-    const allowCustomEndpoint = isProxyCapableApi && extension_settings.caption.allow_reverse_proxy;
+        .includes(captionApi);
+    const allowCustomEndpoint = isProxyCapableApi && Boolean(extension_settings.caption.allow_reverse_proxy) && isSameProviderAsMainChat;
     const hasReverseProxy = Boolean(String(oai_settings.reverse_proxy || '').trim());
     const hasBaseUrl = Boolean(String(oai_settings.base_url || '').trim());
     if (allowCustomEndpoint && hasReverseProxy && !isValidUrl(oai_settings.reverse_proxy)) {
@@ -41,18 +82,18 @@ export async function getMultimodalCaption(base64Img, prompt) {
 
     // OpenRouter has a payload limit of ~2MB. Google is 4MB, but we love democracy.
     // Ooba requires all images to be JPEGs. Koboldcpp just asked nicely.
-    const isOllama = extension_settings.caption.multimodal_api === 'ollama';
-    const isLlamaCpp = extension_settings.caption.multimodal_api === 'llamacpp';
-    const isCustom = extension_settings.caption.multimodal_api === 'custom';
-    const isOoba = extension_settings.caption.multimodal_api === 'ooba';
-    const isKoboldCpp = extension_settings.caption.multimodal_api === 'koboldcpp';
-    const isVllm = extension_settings.caption.multimodal_api === 'vllm';
+    const isOllama = captionApi === 'ollama';
+    const isLlamaCpp = captionApi === 'llamacpp';
+    const isCustom = captionApi === 'custom';
+    const isOoba = captionApi === 'ooba';
+    const isKoboldCpp = captionApi === 'koboldcpp';
+    const isVllm = captionApi === 'vllm';
     const base64Bytes = base64Img.length * 0.75;
     const compressionLimit = 2 * 1024 * 1024;
     const safeMimeTypes = ['image/jpeg', 'image/png', 'image/webp'];
     const mimeType = base64Img?.split(';')?.[0]?.split(':')?.[1] || 'image/jpeg';
     const isImage = mimeType.startsWith('image/');
-    const thumbnailNeeded = ['google', 'openrouter', 'mistral', 'groq', 'vertexai'].includes(extension_settings.caption.multimodal_api);
+    const thumbnailNeeded = ['google', 'openrouter', 'mistral', 'groq', 'vertexai'].includes(captionApi);
     if ((isImage && thumbnailNeeded && base64Bytes > compressionLimit) || isOoba || isKoboldCpp) {
         const maxSide = 2048;
         base64Img = await createThumbnail(base64Img, maxSide, maxSide);
@@ -66,6 +107,13 @@ export async function getMultimodalCaption(base64Img, prompt) {
     const proxyUrl = useReverseProxy ? oai_settings.reverse_proxy : '';
     const proxyPassword = useReverseProxy ? oai_settings.proxy_password : '';
     const baseUrl = useBaseUrl ? oai_settings.base_url : '';
+    const activeSecretId = isSameProviderAsMainChat && !useReverseProxy
+        ? resolveActiveConnectionProfileSecretId({
+            connectionManager: extension_settings?.connectionManager,
+            chatCompletionSource: captionChatSource,
+            resolveSourceFromAlias: resolveCaptionChatCompletionSource,
+        })
+        : '';
 
     const requestBody = {
         image: base64Img,
@@ -73,7 +121,8 @@ export async function getMultimodalCaption(base64Img, prompt) {
         reverse_proxy: proxyUrl,
         proxy_password: proxyPassword,
         ...(baseUrl ? { base_url: baseUrl } : {}),
-        api: extension_settings.caption.multimodal_api || 'openai',
+        ...(activeSecretId ? { secret_id: activeSecretId } : {}),
+        api: captionApi,
         model: extension_settings.caption.multimodal_model || 'gpt-4-turbo',
     };
 
@@ -287,7 +336,7 @@ function throwIfInvalidModel(useReverseProxy) {
         throw new Error('AI/ML API key is not set.');
     }
 
-    if (multimodalApi === 'moonshot' && !secret_state[SECRET_KEYS.MOONSHOT]) {
+    if (multimodalApi === 'moonshot' && !secret_state[SECRET_KEYS.MOONSHOT] && !useReverseProxy) {
         throw new Error('Moonshot AI API key is not set.');
     }
 
@@ -303,7 +352,7 @@ function throwIfInvalidModel(useReverseProxy) {
         throw new Error('Chutes API key is not set.');
     }
 
-    if (multimodalApi === 'zai' && !secret_state[SECRET_KEYS.ZAI]) {
+    if (multimodalApi === 'zai' && !secret_state[SECRET_KEYS.ZAI] && !useReverseProxy) {
         throw new Error('Z.AI API key is not set.');
     }
 

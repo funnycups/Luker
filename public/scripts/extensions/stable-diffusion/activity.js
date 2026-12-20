@@ -5,6 +5,7 @@
  */
 import { createRunStore, createRunPanel } from '/scripts/run-panel/index.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
+import { openWorkspaceInPopup } from '../../lens-shared/workspace-popup.js';
 
 export const IMAGE_ACTIVITY_MODE = 'image';
 
@@ -256,12 +257,35 @@ export function attachImageActivityDock(store, context = globalThis.Luker?.getCo
             };
         },
         onInspect: (runKey) => {
-            void getWorkbenchApi(context)?.open?.({ ws: 'sd', subview: 'run', runKey });
+            const wb = getWorkbenchApi(context);
+            if (typeof wb?.open === 'function') {
+                void wb.open({ ws: 'sd', subview: 'run', runKey });
+                return;
+            }
+            void import('./lens/index.js')
+                .then(({ getSdWorkspace }) => {
+                    const workspace = getSdWorkspace?.();
+                    if (workspace) {
+                        openWorkspaceInPopup(workspace, {
+                            opts: { subview: 'run', runKey },
+                            title: workspace.title || 'Image Generation',
+                        });
+                    }
+                })
+                .catch((err) => {
+                    console.error('[sd/activity] failed to open run inspector popup:', err);
+                    globalThis.toastr?.error?.(String(err?.message || err));
+                });
         },
-        onDiagnose: (runKey) => {
-            const draft = buildSdDiagnoseDraft(runKey, context);
-            void getWorkbenchApi(context)?.open?.({ page: 'ai', ws: 'sd', draft });
-        },
+        canDiagnose: () => Boolean(getWorkbenchApi(context)?.open),
+        onDiagnose: getWorkbenchApi(context)?.open
+            ? (runKey) => {
+                const wb = getWorkbenchApi(context);
+                if (typeof wb?.open !== 'function') return;
+                const draft = buildSdDiagnoseDraft(runKey, context);
+                void wb.open({ page: 'ai', ws: 'sd', draft });
+            }
+            : null,
     });
     return true;
 }

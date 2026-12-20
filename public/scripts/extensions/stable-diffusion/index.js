@@ -1,4 +1,5 @@
 import { Popper } from '../../../lib.js';
+import * as scriptModule from '../../../script.js';
 import {
     animation_duration,
     appendMediaToMessage,
@@ -100,6 +101,7 @@ import {
     isProfileCompatibleWithSource,
     listCompatibleConnectionProfiles,
     resolveSdConnectionBinding,
+    resolveSdVertexAiFields,
     validateBoundProfileForModelRefresh,
 } from './connection-binding.js';
 import { createSdGenerationTracker } from './generation-tracking.js';
@@ -2802,6 +2804,7 @@ async function loadComfySamplers() {
 let loadModelsSeq = 0;
 
 async function loadModels() {
+    await scriptModule.flushPendingSettingsSave?.();
     const seq = ++loadModelsSeq;
     let models = [];
     let profileValid = true;
@@ -3054,6 +3057,8 @@ function getProfileTransportFields() {
     const binding = resolveSdConnectionBinding(extension_settings.sd, getContext());
     return {
         api_url: binding.apiUrl || undefined,
+        reverse_proxy: binding.reverseProxy || undefined,
+        proxy_password: binding.reverseProxy ? binding.proxyPassword : undefined,
         secret_id: binding.secretId || undefined,
         network_proxy: binding.networkProxy || undefined,
     };
@@ -3984,6 +3989,8 @@ async function generatePicture(initiator, args, trigger, message, callback) {
         console.log('Trigger word empty, aborting');
         return;
     }
+
+    await scriptModule.flushPendingSettingsSave?.();
 
     try {
         resolveSdConnectionBinding(extension_settings.sd, getContext());
@@ -5697,31 +5704,32 @@ async function generateFalaiImage(prompt, negativePrompt, signal, extraOptions =
  * @returns {Promise<{format: string, data: string}>} A promise that resolves when the image generation and processing are complete.
  */
 async function generateGoogleImage(prompt, negativePrompt, signal, extraOptions = {}) {
-    const binding = resolveSdConnectionBinding(extension_settings.sd, getContext());
+    const context = getContext();
+    const binding = resolveSdConnectionBinding(extension_settings.sd, context);
+    const vertexAiFields = resolveSdVertexAiFields(extension_settings.sd, context, oai_settings);
     const effectiveGoogleApi = binding.googleApi || extension_settings.sd.google_api || 'makersuite';
     const isVeo = /^veo-/.test(extension_settings.sd.model);
 
     if (isVeo) {
         const aspectRatio = extension_settings.sd.width / extension_settings.sd.height;
-        const maxPromptLength = 3000; // 1024 tokens approx.
         const videoResult = await fetch('/api/google/generate-video', {
             method: 'POST',
             headers: generationRequestHeaders(extraOptions),
             signal: signal,
             body: JSON.stringify({
-                prompt: prompt.slice(0, maxPromptLength),
+                prompt: prompt,
                 aspect_ratio: extraOptions.aspectRatio || (aspectRatio >= 1 ? '16:9' : '9:16'),
                 seconds: extension_settings.sd.google_duration,
                 negative_prompt: negativePrompt,
                 model: extension_settings.sd.model,
                 api: effectiveGoogleApi,
                 api_url: binding.apiUrl || undefined,
+                reverse_proxy: binding.reverseProxy || undefined,
+                proxy_password: binding.reverseProxy ? binding.proxyPassword : undefined,
                 secret_id: binding.secretId || undefined,
                 network_proxy: binding.networkProxy || undefined,
                 seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
-                vertexai_auth_mode: oai_settings.vertexai_auth_mode,
-                vertexai_region: oai_settings.vertexai_region,
-                vertexai_express_project_id: oai_settings.vertexai_express_project_id,
+                ...vertexAiFields,
             }),
         });
 
@@ -5746,13 +5754,13 @@ async function generateGoogleImage(prompt, negativePrompt, signal, extraOptions 
             enhance: extension_settings.sd.google_enhance,
             api: effectiveGoogleApi,
             api_url: binding.apiUrl || undefined,
+            reverse_proxy: binding.reverseProxy || undefined,
+            proxy_password: binding.reverseProxy ? binding.proxyPassword : undefined,
             secret_id: binding.secretId || undefined,
             network_proxy: binding.networkProxy || undefined,
             references: Array.isArray(extraOptions.references) && extraOptions.references.length > 0 ? extraOptions.references : undefined,
             seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
-            vertexai_auth_mode: oai_settings.vertexai_auth_mode,
-            vertexai_region: oai_settings.vertexai_region,
-            vertexai_express_project_id: oai_settings.vertexai_express_project_id,
+            ...vertexAiFields,
         }),
     });
 
@@ -5767,7 +5775,9 @@ async function generateGoogleImage(prompt, negativePrompt, signal, extraOptions 
 
 async function generateChatImage(prompt, negativePrompt, signal, extraOptions = {}) {
     const binding = resolveSdConnectionBinding(extension_settings.sd, getContext());
-    const apiUrl = binding.mode === 'profile' ? binding.apiUrl : String(extension_settings.sd.chat_image_url || '').trim();
+    const apiUrl = binding.mode === 'profile'
+        ? (binding.reverseProxy || binding.apiUrl)
+        : String(extension_settings.sd.chat_image_url || '').trim();
     const result = await fetch('/api/sd/chat-image/generate', {
         method: 'POST',
         headers: generationRequestHeaders(extraOptions),
@@ -5776,7 +5786,9 @@ async function generateChatImage(prompt, negativePrompt, signal, extraOptions = 
             prompt,
             negative_prompt: negativePrompt || undefined,
             model: extension_settings.sd.model,
-            api_url: apiUrl || undefined,
+            api_url: binding.reverseProxy ? undefined : (apiUrl || undefined),
+            reverse_proxy: binding.reverseProxy || undefined,
+            proxy_password: binding.reverseProxy ? binding.proxyPassword : undefined,
             secret_id: binding.secretId || undefined,
             network_proxy: binding.networkProxy || undefined,
             aspect_ratio: extraOptions.aspectRatio || undefined,
@@ -6285,18 +6297,23 @@ async function loadChatImageModels() {
             ? [{ value: extension_settings.sd.model, text: extension_settings.sd.model }]
             : [];
     }
-    const apiUrl = binding.mode === 'profile' ? binding.apiUrl : String(extension_settings.sd.chat_image_url || '').trim();
+    const apiUrl = binding.mode === 'profile'
+        ? (binding.reverseProxy || binding.apiUrl)
+        : String(extension_settings.sd.chat_image_url || '').trim();
     if (!apiUrl) {
         return extension_settings.sd.model
             ? [{ value: extension_settings.sd.model, text: extension_settings.sd.model }]
             : [];
     }
     try {
+        await scriptModule.flushPendingSettingsSave?.();
         const response = await fetch('/api/sd/chat-image/models', {
             method: 'POST',
             headers: getRequestHeaders(),
             body: JSON.stringify({
                 api_url: apiUrl,
+                reverse_proxy: binding.reverseProxy || undefined,
+                proxy_password: binding.reverseProxy ? binding.proxyPassword : undefined,
                 secret_id: binding.secretId || undefined,
                 network_proxy: binding.networkProxy || undefined,
             }),

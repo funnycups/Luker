@@ -11,7 +11,7 @@
 import { extension_settings, getContext } from '../../extensions.js';
 import { saveSettingsDebounced } from '../../../script.js';
 import { getStringHash } from '../../utils.js';
-import { BUILTIN_PRESET_IDS, resolvePluginPresetRef } from '../../lib/builtin-presets.js';
+import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
 import {
     renderConnectionProfileOptions as renderSharedConnectionProfileOptions,
     renderPluginOpenAIPresetOptions,
@@ -54,26 +54,27 @@ function buildUserPrompt(context, attributionMap, message) {
     ].join('\n\n');
 }
 
-let floorStatePromise = null;
+const floorStateByFactory = new WeakMap();
 const inFlightParses = new Set();
 const warnedMessages = new Set();
 
 export async function getFloorStateInstance(context) {
-    if (!floorStatePromise) {
-        if (typeof context?.createFloorState !== 'function') {
-            throw new Error('[tts] createFloorState API is unavailable in extension context.');
-        }
-        floorStatePromise = context.createFloorState({ namespace: STATE_NAMESPACE })
+    const factory = context?.createFloorState;
+    if (typeof factory !== 'function') {
+        throw new Error('[tts] createFloorState API is unavailable in extension context.');
+    }
+    let promise = floorStateByFactory.get(factory);
+    if (!promise) {
+        promise = Promise.resolve(factory.call(context, { namespace: STATE_NAMESPACE }))
             .catch((err) => {
-                floorStatePromise = null;
+                if (floorStateByFactory.get(factory) === promise) {
+                    floorStateByFactory.delete(factory);
+                }
                 throw err;
             });
+        floorStateByFactory.set(factory, promise);
     }
-    return floorStatePromise;
-}
-
-export function resetFloorStateInstanceForTesting() {
-    floorStatePromise = null;
+    return promise;
 }
 
 export async function loadAttributionMap(context) {
@@ -231,34 +232,17 @@ export async function ensureNpcVoiceMapEntries(providerName, names) {
     return added;
 }
 
-function resolveTtsPresetRef(context, rawValue) {
-    const resolve = context?.presets?.builtins?.resolvePluginPreset;
-    if (typeof resolve === 'function') {
-        return resolve(rawValue, { defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly });
-    }
-    return resolvePluginPresetRef(rawValue, { defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly });
-}
-
 function resolveTtsTaskAi(context, ownConnection = '', ownPreset = '') {
     const conn = String(ownConnection || '').trim();
     const pre = String(ownPreset || '').trim();
-    if (typeof context?.resolveTaskAi === 'function') {
-        const resolved = context.resolveTaskAi({
-            role: 'auxiliary',
-            ownConnection: conn,
-            ownPreset: pre,
-        });
-        return {
-            apiPresetName: String(resolved?.apiPresetName || '').trim(),
-            llmPresetName: String(resolved?.llmPresetName ?? '').trim(),
-        };
-    }
-    const cmState = context?.getExtensionApi?.('connection-manager')?.getState?.() || {};
-    const auxProfile = String(cmState.auxiliaryProfile || '').trim();
-    const auxPreset = String(cmState.auxiliaryPreset || '').trim();
+    const resolved = context.resolveTaskAi({
+        role: 'auxiliary',
+        ownConnection: conn,
+        ownPreset: pre,
+    });
     return {
-        apiPresetName: conn || auxProfile || '',
-        llmPresetName: resolveTtsPresetRef(context, pre || auxPreset),
+        apiPresetName: String(resolved?.apiPresetName || '').trim(),
+        llmPresetName: String(resolved?.llmPresetName ?? '').trim(),
     };
 }
 

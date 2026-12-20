@@ -1,6 +1,6 @@
 import { ensureImageFormatSupported, getBase64Async, getFileExtension, isTrueBoolean, saveBase64AsFile } from '../../utils.js';
 import { getContext, extension_settings, renderExtensionTemplateAsync } from '../../extensions.js';
-import { appendMediaToMessage, chat_metadata, eventSource, event_types, getRequestHeaders, saveChatConditional, saveSettingsDebounced, substituteParams } from '../../../script.js';
+import { appendMediaToMessage, chat_metadata, CONNECT_API_MAP, eventSource, event_types, getRequestHeaders, saveChatConditional, saveSettingsDebounced, substituteParams } from '../../../script.js';
 import { getMessageTimeStamp } from '../../RossAscends-mods.js';
 import { SECRET_KEYS, secret_state } from '../../secrets.js';
 import { oai_settings, POLLINATIONS_ENDPOINT } from '../../openai.js';
@@ -13,6 +13,8 @@ import { commonEnumProviders } from '../../slash-commands/SlashCommandCommonEnum
 import { callGenericPopup, Popup, POPUP_TYPE } from '../../popup.js';
 import { debounce_timeout, MEDIA_DISPLAY, MEDIA_SOURCE, MEDIA_TYPE, SCROLL_BEHAVIOR } from '../../constants.js';
 import { initializePromptDefaults, requireStoredPrompt } from '../../lib/prompt-values.js';
+import { resolveChatSourceFromAlias } from '../../lib/connection-field-registry.js';
+import { resolveActiveConnectionProfileSecretId } from '../../lib/openai-prompt-override.js';
 import { t } from '../../i18n.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
 import { buildCaptionSummaryModel } from './behavior-summary-model.js';
@@ -513,6 +515,71 @@ export async function init() {
         $('#caption_container').append(html);
     }
 
+    const CAPTION_API_TO_CHAT_SOURCE = Object.freeze({
+        openai: 'openai',
+        anthropic: 'claude',
+        claude: 'claude',
+        google: 'makersuite',
+        makersuite: 'makersuite',
+        vertexai: 'vertexai',
+        mistral: 'mistralai',
+        mistralai: 'mistralai',
+        xai: 'xai',
+        zai: 'zai',
+        moonshot: 'moonshot',
+        custom: 'custom',
+        openrouter: 'openrouter',
+        groq: 'groq',
+        cohere: 'cohere',
+        aimlapi: 'aimlapi',
+        nanogpt: 'nanogpt',
+        electronhub: 'electronhub',
+        chutes: 'chutes',
+        pollinations: 'pollinations',
+        workers_ai: 'workers_ai',
+    });
+
+    function resolveCaptionChatCompletionSource(api) {
+        const normalized = String(api || '').trim().toLowerCase();
+        if (!normalized) {
+            return '';
+        }
+        return CAPTION_API_TO_CHAT_SOURCE[normalized]
+            || resolveChatSourceFromAlias(normalized, { connectApiMap: CONNECT_API_MAP })
+            || normalized;
+    }
+
+    function buildMultimodalEndpointParams(api) {
+        const chatSource = resolveCaptionChatCompletionSource(api);
+        const mainChatSource = resolveCaptionChatCompletionSource(oai_settings?.chat_completion_source);
+        const isSameProviderAsMainChat = Boolean(chatSource && mainChatSource && chatSource === mainChatSource);
+        if (!isSameProviderAsMainChat) {
+            return {};
+        }
+
+        const allowCustomEndpoint = Boolean(extension_settings.caption?.allow_reverse_proxy);
+        const reverseProxy = String(oai_settings?.reverse_proxy || '').trim();
+        const baseUrl = String(oai_settings?.base_url || '').trim();
+        const useReverseProxy = allowCustomEndpoint && Boolean(reverseProxy);
+        const useBaseUrl = allowCustomEndpoint && !useReverseProxy && Boolean(baseUrl);
+        const activeSecretId = !useReverseProxy
+            ? resolveActiveConnectionProfileSecretId({
+                connectionManager: extension_settings?.connectionManager,
+                chatCompletionSource: chatSource,
+                resolveSourceFromAlias: resolveCaptionChatCompletionSource,
+            })
+            : '';
+
+        return {
+            ...(useReverseProxy ? {
+                reverse_proxy: reverseProxy,
+                proxy_password: String(oai_settings?.proxy_password || ''),
+            } : {}),
+            ...(useBaseUrl ? { base_url: baseUrl } : {}),
+            ...(activeSecretId ? { secret_id: activeSecretId } : {}),
+        };
+    }
+
     async function addRemoteEndpointModels() {
         async function processEndpoint(api, url, additionalParams = {}) {
             const dropdown = document.getElementById('caption_multimodal_model');
@@ -552,9 +619,9 @@ export async function init() {
         await processEndpoint('nanogpt', '/api/backends/chat-completions/multimodal-models/nanogpt');
         await processEndpoint('chutes', '/api/backends/chat-completions/multimodal-models/chutes');
         await processEndpoint('electronhub', '/api/backends/chat-completions/multimodal-models/electronhub');
-        await processEndpoint('mistral', '/api/backends/chat-completions/multimodal-models/mistral');
-        await processEndpoint('xai', '/api/backends/chat-completions/multimodal-models/xai');
-        await processEndpoint('moonshot', '/api/backends/chat-completions/multimodal-models/moonshot');
+        await processEndpoint('mistral', '/api/backends/chat-completions/multimodal-models/mistral', buildMultimodalEndpointParams('mistral'));
+        await processEndpoint('xai', '/api/backends/chat-completions/multimodal-models/xai', buildMultimodalEndpointParams('xai'));
+        await processEndpoint('moonshot', '/api/backends/chat-completions/multimodal-models/moonshot', buildMultimodalEndpointParams('moonshot'));
         await processEndpoint('workers_ai', '/api/backends/chat-completions/multimodal-models/workers_ai', { workers_ai_account_id: oai_settings.workers_ai_account_id });
     }
 
@@ -592,8 +659,9 @@ export async function init() {
         extension_settings.caption.template = String($('#caption_template').val());
         saveSettingsDebounced();
     });
-    $('#caption_allow_reverse_proxy').on('input', () => {
+    $('#caption_allow_reverse_proxy').on('input', async () => {
         extension_settings.caption.allow_reverse_proxy = $('#caption_allow_reverse_proxy').prop('checked');
+        await switchMultimodalBlocks();
         saveSettingsDebounced();
     });
     $('#caption_prompt_ask').on('input', () => {

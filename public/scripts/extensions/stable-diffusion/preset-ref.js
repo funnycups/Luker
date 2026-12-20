@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { BUILTIN_PRESET_IDS, resolvePluginPresetRef } from '../../lib/builtin-presets.js';
+import { resolveTaskAiOptions } from '../../lens-shared/model/task-ai-assignment.js';
 
 export function resolveSdPluginPresetRef(rawValue, context = null) {
     const resolve = context?.presets?.builtins?.resolvePluginPreset;
@@ -16,29 +17,16 @@ export function resolveIllustrationLlmPreset(preset = {}, context = null) {
 
 /**
  * Resolves connection and completion preset for SD auxiliary LLM tasks
- * through `context.resolveTaskAi({ role: 'auxiliary', ... })`.
- * Falls back to `connection-manager` state only when `context.resolveTaskAi`
- * is absent in minimal unit-test mocks.
+ * through the platform task AI hierarchy.
  */
 export function resolveSdTaskAi(context = null, ownConnection = '', ownPreset = '') {
-    const conn = String(ownConnection || '').trim();
-    const pre = String(ownPreset || '').trim();
-    if (typeof context?.resolveTaskAi === 'function') {
-        const resolved = context.resolveTaskAi({
-            role: 'auxiliary',
-            ownConnection: conn,
-            ownPreset: pre,
-        });
-        return {
-            apiPresetName: String(resolved?.apiPresetName || '').trim(),
-            llmPresetName: String(resolved?.llmPresetName ?? '').trim(),
-        };
-    }
-    const cmState = context?.getExtensionApi?.('connection-manager')?.getState?.() || {};
-    const auxProfile = String(cmState.auxiliaryProfile || '').trim();
-    const auxPreset = String(cmState.auxiliaryPreset || '').trim();
+    const resolved = resolveTaskAiOptions({
+        role: 'auxiliary',
+        ownConnection: String(ownConnection || '').trim(),
+        ownPreset: String(ownPreset || '').trim(),
+    }, context);
     return {
-        apiPresetName: conn || auxProfile || '',
-        llmPresetName: resolveSdPluginPresetRef(pre || auxPreset, context),
+        apiPresetName: resolved.apiPresetName,
+        llmPresetName: resolved.llmPresetName,
     };
 }
