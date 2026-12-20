@@ -309,7 +309,7 @@
 .wbench .wb-pill.is-dragging { cursor: grabbing; filter: brightness(1.1); }
 
 /* Host toastr notifications must stay visible above the Workbench window. */
-body:has(.wbench .wb-win:not([hidden])) #toast-container { z-index: 2147483000; }
+body.wb-win-open #toast-container { z-index: 2147483000; }
 
 /* 原生顶栏图标与角色卡/世界书「AI 帮改」直达按钮样式（与原生 .drawer 保持同权等分，兼容 390px 窄屏） */
 #top-settings-holder .wb-topbar-drawer {

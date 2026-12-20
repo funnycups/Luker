@@ -35,6 +35,34 @@ const SNAP_MS = 480;
 const CLICK_SUPPRESS_MS = 400;
 const SHEET_DISMISS_DY = 110;
 const EASE_OUT_SPRING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+/** @type {WeakMap<Element, Set<Element>>} */
+const openWorkbenchWindows = new WeakMap();
+
+function syncWorkbenchWindowOpenClass(docBody, winEl, isOpen) {
+    if (!docBody?.classList) return;
+    let set = openWorkbenchWindows.get(docBody);
+    if (set) {
+        for (const el of set) {
+            if (!el.isConnected && el !== winEl) set.delete(el);
+        }
+    }
+    if (isOpen) {
+        if (!set) {
+            set = new Set();
+            openWorkbenchWindows.set(docBody, set);
+        }
+        set.add(winEl);
+        if (!docBody.classList.contains('wb-win-open')) {
+            docBody.classList.add('wb-win-open');
+        }
+    } else if (set) {
+        set.delete(winEl);
+        if (set.size === 0) {
+            openWorkbenchWindows.delete(docBody);
+            docBody.classList.remove('wb-win-open');
+        }
+    }
+}
 
 function isEditableTarget(target) {
     if (!target || typeof target !== 'object') return false;
@@ -298,6 +326,14 @@ export function createWindow({
         }
     }
 
+    function syncBodyOpenState() {
+        syncWorkbenchWindowOpenClass(
+            layer.ownerDocument?.body || globalThis.document?.body,
+            win,
+            !destroyed && layer.isConnected && !win.hidden,
+        );
+    }
+
     function apply({ keepVisibleForExit = false } = {}) {
         if (destroyed) return;
         const prevCompact = compact;
@@ -309,6 +345,7 @@ export function createWindow({
             win.hidden = collapsed;
             scrim.hidden = collapsed || !compact;
         }
+        syncBodyOpenState();
         const pillWasHidden = pill.hidden;
         pill.hidden = !collapsed || !pillVisible();
         if (pill.hidden) {
@@ -954,6 +991,7 @@ export function createWindow({
                 if (mySeq === animSeq && collapsed) {
                     win.hidden = true;
                     scrim.hidden = true;
+                    syncBodyOpenState();
                     winAnim = null;
                     scrimAnim = null;
                     fit.refresh();
@@ -1086,6 +1124,7 @@ export function createWindow({
         destroy() {
             if (destroyed) return;
             destroyed = true;
+            syncBodyOpenState();
             cancelActiveGestures();
             cancelAnimations();
             clearIdleTimer();

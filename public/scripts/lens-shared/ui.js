@@ -324,6 +324,29 @@ const FOCUSABLE_SELECTOR = [
 ].join(', ');
 
 const activeModalStack = [];
+/** @type {WeakMap<Element, Set<Element>>} */
+const bodyDialogBackdrops = new WeakMap();
+
+function syncBodyDialogOpenClass(docBody, backdrop, isOpen) {
+    if (!docBody?.classList) return;
+    let set = bodyDialogBackdrops.get(docBody);
+    if (isOpen) {
+        if (!set) {
+            set = new Set();
+            bodyDialogBackdrops.set(docBody, set);
+        }
+        set.add(backdrop);
+        if (!docBody.classList.contains('lw-dialog-open')) {
+            docBody.classList.add('lw-dialog-open');
+        }
+    } else if (set) {
+        set.delete(backdrop);
+        if (set.size === 0) {
+            bodyDialogBackdrops.delete(docBody);
+            docBody.classList.remove('lw-dialog-open');
+        }
+    }
+}
 
 function normalizeDialogCall(hostOrOptions, maybeOptions) {
     const hasHost = hostOrOptions instanceof Node;
@@ -405,7 +428,13 @@ function attachModalLifecycle({
         ownerDialog.addEventListener('close', onOwnerDialogClose);
     }
 
-    const isViewportAnchoredHost = host === (doc?.body || globalThis.document?.body) || host?.tagName === 'DIALOG';
+    const docBody = doc?.body || globalThis.document?.body;
+    const isBodyHost = Boolean(docBody && host === docBody);
+    if (isBodyHost) {
+        syncBodyDialogOpenClass(docBody, backdrop, true);
+    }
+
+    const isViewportAnchoredHost = isBodyHost || host?.tagName === 'DIALOG';
     if (isViewportAnchoredHost) {
         backdrop.style.position = 'fixed';
         viewportFit = fitToViewport(backdrop, { resetAnimation: false });
@@ -432,6 +461,9 @@ function attachModalLifecycle({
         if (ownerDialog) {
             ownerDialog.removeEventListener('cancel', onOwnerDialogCancel, true);
             ownerDialog.removeEventListener('close', onOwnerDialogClose);
+        }
+        if (isBodyHost) {
+            syncBodyDialogOpenClass(docBody, backdrop, false);
         }
         viewportFit?.destroy();
         viewportFit = null;

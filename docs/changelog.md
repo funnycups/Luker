@@ -31,6 +31,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Completed missing Simplified and Traditional Chinese translations for Memory Graph, Orchestrator, and Web Search settings in Workbench.
 - Fixed regular chat saves clearing pending generation replay buffers, multi-turn auto-continues and long tool calls colliding with server fallback persistence, and reconnects racing with in-flight persistence.
 - Fixed generation cancellations before request dispatch not reaching the server, cancellations during persistence disagreeing with disk state, retried jobs receiving stale frames from prior attempts, and validation errors or evicted jobs triggering retry loops.
+- Fixed interface lag during frequent UI and settings updates while Workbench or confirmation dialogs are open.
 
 ### Connections & Models
 

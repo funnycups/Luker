@@ -408,7 +408,7 @@ dialog > .lw-dialog-backdrop.lw-surface {
     height: var(--doc-height, 100dvh);
     z-index: 2147482000;
 }
-body:has(> .lw-dialog-backdrop) #toast-container {
+body.lw-dialog-open #toast-container {
     z-index: 2147483000;
 }
 :is(.lw-surface, .wbench, .mlens, .olens, .rpdock) .lw-dialog {
