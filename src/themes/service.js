@@ -1,10 +1,10 @@
 import { InvalidArgumentError, NotFoundError } from '../storage/errors.js';
-import { getNamedDocRepo, getSettingsRepo } from '../storage/index.js';
+import { getNamedDocRepo, getSettingsRepo, getStorageEngine } from '../storage/index.js';
 import { cloneJsonRecord, encodeJsonPointerSegment, isPlainRecord } from '../storage/json-utils.js';
 import { assertSafeRepoName } from '../storage/name-validation.js';
 import { assertWritable } from '../storage/read-only-mode.js';
-import { runGatedWrite } from '../sync/in-progress-gate.js';
-import { rollbackStagedTrashEntry, stageTrashEntry } from '../trash/service.js';
+import { withCompositeWorldMutation } from '../storage/world-reference-coordination.js';
+import { rollbackStagedTrashEntry, stageTrashEntry, withOptionalSyncGate } from '../trash/service.js';
 import {
     getBuiltinTheme,
     isBuiltinThemeName,
@@ -13,6 +13,7 @@ import {
     stripInternalThemeFields,
 } from './builtin-themes.js';
 import {
+    ThemeConflictError,
     ThemeNotFoundError,
     ThemeReadOnlyError,
     ThemeValidationError,
@@ -28,15 +29,6 @@ function resolveOwner(owner) {
         handle,
         directories: owner?.directories ?? null,
     };
-}
-
-async function withOptionalSyncGate(owner, syncGate, fn) {
-    const userRoot = owner?.directories?.root;
-    if (syncGate !== false && typeof userRoot === 'string' && userRoot.length > 0) {
-        const handle = String(owner?.handle || '').trim() || null;
-        return runGatedWrite({ userRoot, handle }, fn);
-    }
-    return fn();
 }
 
 function hasDirtyInternalThemeFields(doc) {
@@ -151,7 +143,16 @@ export async function getTheme(owner, name, { source = '', includeEnvelope = fal
     }
 
     await ensureLegacyThemesMigrated(handle, directories?.root);
-    const result = await getNamedDocRepo().read(handle, 'themes', themeName);
+    let result;
+    try {
+        result = await getNamedDocRepo().read(handle, 'themes', themeName);
+    } catch (error) {
+        if (error instanceof InvalidArgumentError) {
+            result = { exists: false, valid: false, value: null, cacheEntry: null };
+        } else {
+            throw error;
+        }
+    }
     if (result.exists) {
         if (!result.valid) {
             const detail = result.detail || 'Document is not valid JSON.';
@@ -319,15 +320,16 @@ export async function saveTheme(owner, doc, { syncGate = true } = {}) {
     }
     const repo = getNamedDocRepo();
     const cleanDoc = stripInternalThemeFields(doc);
-    await withOptionalSyncGate(resolvedOwner, syncGate, async () => {
-        if (isBuiltinThemeName(safeName)) {
-            const existingUser = await repo.read(resolvedOwner.handle, 'themes', safeName);
-            if (!existingUser.exists) {
-                throw new ThemeReadOnlyError('Built-in themes are read-only and cannot be overwritten.');
+    await withOptionalSyncGate(resolvedOwner, syncGate, () =>
+        withCompositeWorldMutation(getStorageEngine(), resolvedOwner.handle, [], async () => {
+            if (isBuiltinThemeName(safeName)) {
+                const existingUser = await repo.read(resolvedOwner.handle, 'themes', safeName);
+                if (!existingUser.exists) {
+                    throw new ThemeReadOnlyError('Built-in themes are read-only and cannot be overwritten.');
+                }
             }
-        }
-        await repo.save(resolvedOwner.handle, 'themes', safeName, cleanDoc);
-    });
+            await repo.save(resolvedOwner.handle, 'themes', safeName, cleanDoc);
+        }));
     return { ok: true, name: safeName, theme: cleanDoc };
 }
 
@@ -354,35 +356,239 @@ export async function patchTheme(owner, name, patch, { source = undefined, syncG
     const repo = getNamedDocRepo();
     const sanitizedPatch = stripInternalThemeFields(patch);
     delete sanitizedPatch.name;
-    const updated = await withOptionalSyncGate(resolvedOwner, syncGate, async () => {
-        const readResult = await repo.read(resolvedOwner.handle, 'themes', safeName);
-        if (!readResult.exists) {
-            if (isBuiltinThemeName(safeName)) {
-                throw new ThemeReadOnlyError('Built-in themes are read-only and cannot be modified.');
+    const updated = await withOptionalSyncGate(resolvedOwner, syncGate, () =>
+        withCompositeWorldMutation(getStorageEngine(), resolvedOwner.handle, [], async () => {
+            const readResult = await repo.read(resolvedOwner.handle, 'themes', safeName);
+            if (!readResult.exists) {
+                if (isBuiltinThemeName(safeName)) {
+                    throw new ThemeReadOnlyError('Built-in themes are read-only and cannot be modified.');
+                }
+                throw new ThemeNotFoundError('Theme not found.');
             }
-            throw new ThemeNotFoundError('Theme not found.');
-        }
-        if (!readResult.valid || !isPlainRecord(readResult.value)) {
-            throw new ThemeValidationError(readResult.detail || 'Theme document is not valid JSON.', {
-                code: 'invalid_resource',
-                status: 422,
-            });
-        }
-        const merged = { ...stripInternalThemeFields(readResult.value) };
-        for (const [key, value] of Object.entries(sanitizedPatch)) {
-            if (value === null || value === undefined) {
-                delete merged[key];
-            } else {
-                merged[key] = value;
+            if (!readResult.valid || !isPlainRecord(readResult.value)) {
+                throw new ThemeValidationError(readResult.detail || 'Theme document is not valid JSON.', {
+                    code: 'invalid_resource',
+                    status: 422,
+                });
             }
-        }
-        if (typeof merged.name !== 'string' || !merged.name) {
-            merged.name = safeName;
-        }
-        await repo.save(resolvedOwner.handle, 'themes', safeName, merged);
-        return merged;
-    });
+            const merged = { ...stripInternalThemeFields(readResult.value) };
+            for (const [key, value] of Object.entries(sanitizedPatch)) {
+                if (value === null || value === undefined) {
+                    delete merged[key];
+                } else {
+                    merged[key] = value;
+                }
+            }
+            if (typeof merged.name !== 'string' || !merged.name) {
+                merged.name = safeName;
+            }
+            await repo.save(resolvedOwner.handle, 'themes', safeName, merged);
+            return merged;
+        }));
     return { ok: true, theme: updated };
+}
+
+function collectThemeBindingMapOps(ops, basePath, mapObj, oldName, newName) {
+    if (!isPlainRecord(mapObj)) {
+        return;
+    }
+    for (const [key, entry] of Object.entries(mapObj)) {
+        const entryPath = `${basePath}/${encodeJsonPointerSegment(key)}`;
+        if (typeof entry === 'string') {
+            if (entry === oldName) {
+                ops.push({ op: 'replace', path: entryPath, value: newName });
+            }
+        } else if (isPlainRecord(entry) && entry.theme === oldName) {
+            ops.push({ op: 'replace', path: `${entryPath}/theme`, value: newName });
+        }
+    }
+}
+
+function buildThemeRenameSettingsOps(liveSettings, oldName, newName) {
+    if (!isPlainRecord(liveSettings)) {
+        return [];
+    }
+    const ops = [];
+    const powerUser = liveSettings.power_user;
+    if (isPlainRecord(powerUser)) {
+        if (powerUser.theme === oldName) {
+            if (powerUser.theme_source !== 'builtin') {
+                ops.push({ op: 'replace', path: '/power_user/theme', value: newName });
+            }
+            if (Object.prototype.hasOwnProperty.call(powerUser, 'theme_source')) {
+                ops.push({ op: 'remove', path: '/power_user/theme_source' });
+            }
+        }
+
+        if (powerUser.ui_theme === oldName) {
+            ops.push({ op: 'replace', path: '/power_user/ui_theme', value: newName });
+        }
+        collectThemeBindingMapOps(ops, '/power_user/char_themes', powerUser.char_themes, oldName, newName);
+        collectThemeBindingMapOps(ops, '/power_user/character_themes', powerUser.character_themes, oldName, newName);
+
+        const overrides = powerUser.theme_overrides;
+        if (isPlainRecord(overrides)) {
+            const hasOldOverride = Object.prototype.hasOwnProperty.call(overrides, oldName);
+            const builtinDisambigKey = `builtin:${oldName}`;
+            const hasBuiltinDisambig = isBuiltinThemeName(oldName)
+                && Object.prototype.hasOwnProperty.call(overrides, builtinDisambigKey);
+
+            if (hasOldOverride) {
+                const newPtr = `/power_user/theme_overrides/${encodeJsonPointerSegment(newName)}`;
+                const opKind = Object.prototype.hasOwnProperty.call(overrides, newName) ? 'replace' : 'add';
+                ops.push({
+                    op: opKind,
+                    path: newPtr,
+                    value: cloneJsonRecord(overrides[oldName]),
+                });
+                const oldPtr = `/power_user/theme_overrides/${encodeJsonPointerSegment(oldName)}`;
+                if (hasBuiltinDisambig) {
+                    ops.push({
+                        op: 'replace',
+                        path: oldPtr,
+                        value: cloneJsonRecord(overrides[builtinDisambigKey]),
+                    });
+                    ops.push({
+                        op: 'remove',
+                        path: `/power_user/theme_overrides/${encodeJsonPointerSegment(builtinDisambigKey)}`,
+                    });
+                } else {
+                    ops.push({ op: 'remove', path: oldPtr });
+                }
+            } else if (hasBuiltinDisambig) {
+                ops.push({
+                    op: 'add',
+                    path: `/power_user/theme_overrides/${encodeJsonPointerSegment(oldName)}`,
+                    value: cloneJsonRecord(overrides[builtinDisambigKey]),
+                });
+                ops.push({
+                    op: 'remove',
+                    path: `/power_user/theme_overrides/${encodeJsonPointerSegment(builtinDisambigKey)}`,
+                });
+            }
+        }
+    }
+
+    const extSettings = liveSettings.extension_settings;
+    if (isPlainRecord(extSettings)) {
+        for (const extKey of ['cthemes', 'char_themes', 'character_themes', 'ui_themes']) {
+            const extObj = extSettings[extKey];
+            if (!isPlainRecord(extObj)) {
+                continue;
+            }
+            const extPath = `/extension_settings/${encodeJsonPointerSegment(extKey)}`;
+            if (extObj.theme === oldName) {
+                ops.push({ op: 'replace', path: `${extPath}/theme`, value: newName });
+            }
+            collectThemeBindingMapOps(ops, extPath, extObj, oldName, newName);
+        }
+    }
+
+    return ops;
+}
+
+/**
+ * Atomically renames a user theme, rejecting built-in theme renames and target
+ * collisions, while cascading `SettingsRepo` theme selection, overrides, and
+ * UI/character theme bindings with LIFO rollback on fault.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {{ oldName: string, newName: string, source?: string, syncGate?: boolean }} params
+ * @returns {Promise<{ ok: true, oldName: string, newName: string, name: string, settingsDelta: { operations: Array<object> } }>}
+ */
+export async function renameTheme(owner, {
+    oldName,
+    newName,
+    source = undefined,
+    syncGate = true,
+} = {}) {
+    assertWritable();
+    const resolvedOwner = resolveOwner(owner);
+    if (source === 'builtin') {
+        throw new ThemeReadOnlyError('Built-in themes are read-only and cannot be renamed.');
+    }
+    const safeOldName = assertSafeThemeLookupName(oldName);
+    const safeNewName = assertSafeThemeRepoName(newName);
+
+    const { handle } = resolvedOwner;
+    await ensureLegacyThemesMigrated(handle, resolvedOwner.directories?.root);
+
+    const repo = getNamedDocRepo();
+    const settingsRepo = getSettingsRepo();
+
+    return withOptionalSyncGate(resolvedOwner, syncGate, () =>
+        withCompositeWorldMutation(getStorageEngine(), handle, [], async () => {
+            const oldRead = await repo.read(handle, 'themes', safeOldName);
+            if (!oldRead.exists) {
+                if (isBuiltinThemeName(safeOldName)) {
+                    throw new ThemeReadOnlyError('Built-in themes are read-only and cannot be renamed.');
+                }
+                throw new ThemeNotFoundError('Theme not found.', { details: { name: safeOldName } });
+            }
+            if (!oldRead.valid || !isPlainRecord(oldRead.value)) {
+                throw new ThemeValidationError(oldRead.detail || 'Theme document is not valid JSON.', {
+                    code: 'invalid_resource',
+                    status: 422,
+                });
+            }
+
+            const canonicalOldName = oldRead.canonical || safeOldName;
+            if (canonicalOldName === safeNewName) {
+                throw new ThemeValidationError('New theme name must be different from old name.');
+            }
+
+            if (isBuiltinThemeName(safeNewName)) {
+                throw new ThemeConflictError(`Theme '${safeNewName}' is reserved by a built-in theme.`, {
+                    code: 'rename_target_exists',
+                    details: { name: safeNewName, source: 'builtin' },
+                });
+            }
+            const targetRead = await repo.read(handle, 'themes', safeNewName);
+            if (targetRead.exists) {
+                throw new ThemeConflictError(`Target theme '${safeNewName}' already exists.`, {
+                    code: 'rename_target_exists',
+                    details: { name: safeNewName },
+                });
+            }
+
+            const nextDoc = {
+                ...stripInternalThemeFields(cloneJsonRecord(oldRead.value)),
+                name: safeNewName,
+            };
+
+            const rollbacks = [];
+            let settingsOps = [];
+            try {
+                await repo.save(handle, 'themes', safeNewName, nextDoc);
+                rollbacks.push(() => repo.delete(handle, 'themes', safeNewName));
+
+                const liveSettings = (await settingsRepo.get(handle)) ?? null;
+                settingsOps = buildThemeRenameSettingsOps(liveSettings, canonicalOldName, safeNewName);
+                if (settingsOps.length > 0) {
+                    const prevSettingsSnapshot = cloneJsonRecord(liveSettings);
+                    await settingsRepo.patch(handle, settingsOps);
+                    rollbacks.push(() => settingsRepo.save(handle, prevSettingsSnapshot));
+                }
+
+                await repo.delete(handle, 'themes', canonicalOldName, { strict: true });
+            } catch (err) {
+                for (let i = rollbacks.length - 1; i >= 0; i--) {
+                    try {
+                        await rollbacks[i]();
+                    } catch (rollbackErr) {
+                        console.error('[themes] failed to roll back atomic rename step:', rollbackErr);
+                    }
+                }
+                throw err;
+            }
+
+            return {
+                ok: true,
+                oldName: canonicalOldName,
+                newName: safeNewName,
+                name: safeNewName,
+                settingsDelta: { operations: settingsOps },
+            };
+        }));
 }
 
 /**
@@ -405,15 +611,16 @@ export async function deleteTheme(owner, name, { source = undefined, syncGate = 
     }
     const repo = getNamedDocRepo();
     try {
-        await withOptionalSyncGate(resolvedOwner, syncGate, async () => {
-            if (isBuiltinThemeName(safeName)) {
-                const existingUser = await repo.read(resolvedOwner.handle, 'themes', safeName);
-                if (!existingUser.exists) {
-                    throw new ThemeReadOnlyError('Built-in themes are read-only and cannot be deleted.');
+        await withOptionalSyncGate(resolvedOwner, syncGate, () =>
+            withCompositeWorldMutation(getStorageEngine(), resolvedOwner.handle, [], async () => {
+                if (isBuiltinThemeName(safeName)) {
+                    const existingUser = await repo.read(resolvedOwner.handle, 'themes', safeName);
+                    if (!existingUser.exists) {
+                        throw new ThemeReadOnlyError('Built-in themes are read-only and cannot be deleted.');
+                    }
                 }
-            }
-            await repo.delete(resolvedOwner.handle, 'themes', safeName, { strict: true });
-        });
+                await repo.delete(resolvedOwner.handle, 'themes', safeName, { strict: true });
+            }));
     } catch (err) {
         if (err instanceof NotFoundError) {
             throw new ThemeNotFoundError('Theme not found.', { details: { name: safeName } });
@@ -466,120 +673,121 @@ export async function deleteThemesBatch(owner, {
     const repo = getNamedDocRepo();
     const settingsRepo = getSettingsRepo();
 
-    return withOptionalSyncGate(resolvedOwner, syncGate, async () => {
-        const resolvedThemes = [];
-        const failed = [];
+    return withOptionalSyncGate(resolvedOwner, syncGate, () =>
+        withCompositeWorldMutation(getStorageEngine(), handle, [], async () => {
+            const resolvedThemes = [];
+            const failed = [];
 
-        for (const name of requestedNames) {
-            const readResult = await repo.read(handle, 'themes', name);
-            if (!readResult.exists) {
-                if (isBuiltinThemeName(name)) {
-                    throw new ThemeReadOnlyError('Built-in themes are read-only and cannot be deleted.');
-                }
-                if (requestedNames.length === 1) {
-                    throw new ThemeNotFoundError('Theme not found.', { details: { name } });
-                }
-                failed.push({ name, code: 'not_found', error: 'Theme not found.' });
-                continue;
-            }
-            if (!readResult.valid || !isPlainRecord(readResult.value)) {
-                if (undoable !== false) {
-                    failed.push({
-                        name,
-                        code: 'invalid_resource',
-                        error: readResult.detail || 'Theme document is not valid JSON.',
-                    });
+            for (const name of requestedNames) {
+                const readResult = await repo.read(handle, 'themes', name);
+                if (!readResult.exists) {
+                    if (isBuiltinThemeName(name)) {
+                        throw new ThemeReadOnlyError('Built-in themes are read-only and cannot be deleted.');
+                    }
+                    if (requestedNames.length === 1) {
+                        throw new ThemeNotFoundError('Theme not found.', { details: { name } });
+                    }
+                    failed.push({ name, code: 'not_found', error: 'Theme not found.' });
                     continue;
                 }
+                if (!readResult.valid || !isPlainRecord(readResult.value)) {
+                    if (undoable !== false) {
+                        failed.push({
+                            name,
+                            code: 'invalid_resource',
+                            error: readResult.detail || 'Theme document is not valid JSON.',
+                        });
+                        continue;
+                    }
+                }
+                const doc = readResult.valid && isPlainRecord(readResult.value)
+                    ? stripInternalThemeFields(cloneJsonRecord(readResult.value))
+                    : null;
+                if (doc && (typeof doc.name !== 'string' || !doc.name)) {
+                    doc.name = name;
+                }
+                resolvedThemes.push({ name, doc });
             }
-            const doc = readResult.valid && isPlainRecord(readResult.value)
-                ? stripInternalThemeFields(cloneJsonRecord(readResult.value))
-                : null;
-            if (doc && (typeof doc.name !== 'string' || !doc.name)) {
-                doc.name = name;
-            }
-            resolvedThemes.push({ name, doc });
-        }
 
-        if (resolvedThemes.length === 0) {
+            if (resolvedThemes.length === 0) {
+                return {
+                    ok: true,
+                    undoToken: null,
+                    expiresAt: null,
+                    deleted: [],
+                    failed,
+                    settingsDelta: { operations: [] },
+                };
+            }
+
+            const liveSettings = (await settingsRepo.get(handle)) ?? null;
+            const themeOverrides = liveSettings?.power_user?.theme_overrides;
+            const settingsOps = [];
+            const settingsRollback = [];
+            if (isPlainRecord(themeOverrides)) {
+                for (const theme of resolvedThemes) {
+                    if (Object.prototype.hasOwnProperty.call(themeOverrides, theme.name)) {
+                        const pointer = `/power_user/theme_overrides/${encodeJsonPointerSegment(theme.name)}`;
+                        settingsOps.push({ op: 'remove', path: pointer });
+                        settingsRollback.push({
+                            type: 'map_entry',
+                            path: '/power_user/theme_overrides',
+                            key: theme.name,
+                            value: cloneJsonRecord(themeOverrides[theme.name]),
+                        });
+                    }
+                }
+            }
+
+            let staged = null;
+            if (undoable !== false) {
+                staged = await stageTrashEntry(resolvedOwner, {
+                    kind: 'theme',
+                    repoRecords: resolvedThemes.map((t) => ({
+                        kind: 'theme',
+                        bucket: 'themes',
+                        name: t.name,
+                        doc: t.doc,
+                    })),
+                    settingsRollback,
+                    summary: { names: resolvedThemes.map((t) => t.name) },
+                });
+            }
+
+            const repoRollbacks = [];
+            try {
+                for (const theme of resolvedThemes) {
+                    await repo.delete(handle, 'themes', theme.name, { strict: true });
+                    if (theme.doc) {
+                        repoRollbacks.push(() => repo.save(handle, 'themes', theme.name, theme.doc));
+                    }
+                }
+                if (settingsOps.length > 0) {
+                    const prevSettingsSnapshot = cloneJsonRecord(liveSettings);
+                    await settingsRepo.patch(handle, settingsOps);
+                    repoRollbacks.push(() => settingsRepo.save(handle, prevSettingsSnapshot));
+                }
+            } catch (err) {
+                for (let i = repoRollbacks.length - 1; i >= 0; i--) {
+                    try {
+                        await repoRollbacks[i]();
+                    } catch (rollbackErr) {
+                        console.error('[themes] failed to roll back batch delete step:', rollbackErr);
+                    }
+                }
+                if (staged) {
+                    await rollbackStagedTrashEntry(resolvedOwner, staged);
+                }
+                throw err;
+            }
+
             return {
                 ok: true,
-                undoToken: null,
-                expiresAt: null,
-                deleted: [],
+                undoToken: staged?.tokenId ?? null,
+                expiresAt: staged?.expiresAt ?? null,
+                deleted: resolvedThemes.map((t) => t.name),
                 failed,
-                settingsDelta: { operations: [] },
+                settingsDelta: { operations: settingsOps },
             };
-        }
-
-        const liveSettings = (await settingsRepo.get(handle)) ?? null;
-        const themeOverrides = liveSettings?.power_user?.theme_overrides;
-        const settingsOps = [];
-        const settingsRollback = [];
-        if (isPlainRecord(themeOverrides)) {
-            for (const theme of resolvedThemes) {
-                if (Object.prototype.hasOwnProperty.call(themeOverrides, theme.name)) {
-                    const pointer = `/power_user/theme_overrides/${encodeJsonPointerSegment(theme.name)}`;
-                    settingsOps.push({ op: 'remove', path: pointer });
-                    settingsRollback.push({
-                        type: 'map_entry',
-                        path: '/power_user/theme_overrides',
-                        key: theme.name,
-                        value: cloneJsonRecord(themeOverrides[theme.name]),
-                    });
-                }
-            }
-        }
-
-        let staged = null;
-        if (undoable !== false) {
-            staged = await stageTrashEntry(resolvedOwner, {
-                kind: 'theme',
-                repoRecords: resolvedThemes.map((t) => ({
-                    kind: 'theme',
-                    bucket: 'themes',
-                    name: t.name,
-                    doc: t.doc,
-                })),
-                settingsRollback,
-                summary: { names: resolvedThemes.map((t) => t.name) },
-            });
-        }
-
-        const repoRollbacks = [];
-        try {
-            for (const theme of resolvedThemes) {
-                await repo.delete(handle, 'themes', theme.name, { strict: true });
-                if (theme.doc) {
-                    repoRollbacks.push(() => repo.save(handle, 'themes', theme.name, theme.doc));
-                }
-            }
-            if (settingsOps.length > 0) {
-                const prevSettingsSnapshot = cloneJsonRecord(liveSettings);
-                await settingsRepo.patch(handle, settingsOps);
-                repoRollbacks.push(() => settingsRepo.save(handle, prevSettingsSnapshot));
-            }
-        } catch (err) {
-            for (let i = repoRollbacks.length - 1; i >= 0; i--) {
-                try {
-                    await repoRollbacks[i]();
-                } catch (rollbackErr) {
-                    console.error('[themes] failed to roll back batch delete step:', rollbackErr);
-                }
-            }
-            if (staged) {
-                await rollbackStagedTrashEntry(resolvedOwner, staged);
-            }
-            throw err;
-        }
-
-        return {
-            ok: true,
-            undoToken: staged?.tokenId ?? null,
-            expiresAt: staged?.expiresAt ?? null,
-            deleted: resolvedThemes.map((t) => t.name),
-            failed,
-            settingsDelta: { operations: settingsOps },
-        };
-    });
+        }));
 }

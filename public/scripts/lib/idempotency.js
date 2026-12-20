@@ -47,7 +47,8 @@ function assertValidIdempotencyKey(key) {
 
 /**
  * Clones `baseHeaders` into a plain header map with `X-Idempotency-Key` set.
- * Reuses an existing valid header key when `key` is omitted, or generates a new key.
+ * Always mints a fresh key unless an explicit `key` argument is provided,
+ * ignoring any stale `X-Idempotency-Key` left on `baseHeaders`.
  *
  * @param {Record<string, string> | Headers | null | undefined} [baseHeaders]
  * @param {string | null | undefined} [key]
@@ -56,12 +57,10 @@ function assertValidIdempotencyKey(key) {
 export function createIdempotencyHeaders(baseHeaders = {}, key = undefined) {
     /** @type {Record<string, string>} */
     const headers = {};
-    let existingHeaderKey;
 
     if (typeof Headers !== 'undefined' && baseHeaders instanceof Headers) {
         baseHeaders.forEach((value, name) => {
             if (name.toLowerCase() === 'x-idempotency-key') {
-                existingHeaderKey = value;
                 return;
             }
             headers[name] = value;
@@ -69,7 +68,6 @@ export function createIdempotencyHeaders(baseHeaders = {}, key = undefined) {
     } else if (baseHeaders && typeof baseHeaders === 'object') {
         for (const [name, value] of Object.entries(baseHeaders)) {
             if (name.toLowerCase() === 'x-idempotency-key') {
-                existingHeaderKey = value;
                 continue;
             }
             if (value !== undefined) {
@@ -78,18 +76,9 @@ export function createIdempotencyHeaders(baseHeaders = {}, key = undefined) {
         }
     }
 
-    let resolvedKey;
-    if (key !== undefined && key !== null) {
-        resolvedKey = assertValidIdempotencyKey(key);
-    } else if (
-        existingHeaderKey !== undefined
-        && existingHeaderKey !== null
-        && String(existingHeaderKey).trim() !== ''
-    ) {
-        resolvedKey = assertValidIdempotencyKey(String(existingHeaderKey));
-    } else {
-        resolvedKey = generateIdempotencyKey();
-    }
+    const resolvedKey = (key !== undefined && key !== null)
+        ? assertValidIdempotencyKey(key)
+        : generateIdempotencyKey();
 
     headers[IDEMPOTENCY_HEADER_NAME] = resolvedKey;
     return headers;

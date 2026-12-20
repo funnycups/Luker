@@ -8,9 +8,12 @@ import { createGuardedHttpAgents, isProhibitedAddress, resolveAndValidatePublicH
 import { createRequestProxyAgent, resolveProxyForUrl } from '../request-proxy.js';
 import { redactError, sanitizeUrl } from '../util/redact.js';
 
-export const MAX_PRESET_BYTES = 2 * 1024 * 1024; // protects Node.js V8 heap from unbounded remote downloads before JSON.parse
-export const MAX_REDIRECTS = 3; // bounds HTTP redirect hop expansion against upstream redirect loops
-export const MAX_JSON_DEPTH = 32; // guards recursive downstream preset serializers against V8 stack overflow
+// downstream-limit(transport): caps untrusted remote HTTP download buffer at 2 MiB before Node.js JSON.parse to protect V8 heap
+export const MAX_PRESET_BYTES = 2 * 1024 * 1024;
+// downstream-limit(protocol): bounds HTTP 3xx redirect hops per preset import against upstream redirect loops
+export const MAX_REDIRECTS = 3;
+// downstream-limit(hardware): bounds recursive JSON preset validation depth to prevent V8 JS call-stack overflow
+export const MAX_JSON_DEPTH = 32;
 
 const GITHUB_BLOB_HOSTS = new Set(['github.com', 'www.github.com']);
 const GITHUB_BLOB_PATH_RE = /^\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/;

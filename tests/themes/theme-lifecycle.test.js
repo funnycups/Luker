@@ -11,7 +11,6 @@ import {
     THEME_PALETTE_CURRENT_NAME_ID,
     THEME_PALETTE_ROW_ID,
     THEME_PALETTE_STRIP_ID,
-    __resetThemePalettesForTests,
     getStoredThemePalettePreference,
     initThemePalettes,
     rebindActiveThemePaletteKey,
@@ -23,13 +22,18 @@ import {
     THEME_APPEARANCE_BADGE_ID,
     THEME_APPEARANCE_DRAWER_ID,
     THEME_APPEARANCE_PANEL_ID,
-    __resetThemeAppearanceForTests,
     initThemeAppearance,
     rebindActiveThemeAppearanceKey,
     resetThemeAppearance,
     syncThemeAppearance,
 } from '../../public/scripts/theme-appearance.js';
-import { createThemeLifecycle } from '../../public/scripts/theme-lifecycle.js';
+import {
+    commitThemeTrashWithErrorReport,
+    createThemeLifecycle,
+    mountThemeRenameButton,
+    syncThemeRenameButtonState,
+} from '../../public/scripts/theme-lifecycle.js';
+import { destroyLukerSelect, enhanceLukerSelect } from '../../public/scripts/lens-shared/select.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const LENS_THEME = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'default/content/themes/Lens.json'), 'utf8'));
@@ -37,7 +41,14 @@ const LENS_THEME = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'default/cont
 function mountThemeDom() {
     document.body.innerHTML = `
         <div id="UI-presets-block">
-            <select id="themes"></select>
+            <div class="flex-container flexnowrap alignitemscenter wide100p">
+                <select id="themes"></select>
+                <div id="ui-preset-update-button" class="menu_button margin0"></div>
+                <div id="ui-preset-save-button" class="menu_button margin0"></div>
+            </div>
+            <div class="luker-us-theme-file-actions">
+                <div id="ui-preset-delete-button" class="menu_button menu_button_icon margin0"></div>
+            </div>
             <div id="${THEME_PALETTE_ROW_ID}" class="theme-palette-row" hidden>
                 <div class="theme-palette-row-header">
                     <span class="theme-palette-row-label">Theme palette</span>
@@ -70,6 +81,8 @@ function createHarness({
     initialDrafts = {},
     initialPalettePrefs = {},
     deleteStatusByName = {},
+    renameStatusByName = {},
+    commitTrashStatus = null,
     applyThemeFailNames = new Set(),
 } = {}) {
     const serverUserStore = new Map(userDocs.map((doc) => [doc.name, JSON.parse(JSON.stringify(doc))]));
@@ -177,6 +190,10 @@ function createHarness({
     });
     const reconcileServerSettingsDelta = jest.fn((operations = []) => {
         for (const op of operations) {
+            if (op?.path === '/power_user/theme' && (op.op === 'add' || op.op === 'replace')) {
+                powerUser.theme = String(op.value ?? '');
+                continue;
+            }
             if (!op?.path?.startsWith('/power_user/theme_overrides/')) {
                 continue;
             }
@@ -322,7 +339,61 @@ function createHarness({
             });
         }
 
+        if (url === '/api/themes/rename') {
+            const { oldName, newName } = body;
+            const forcedStatus = renameStatusByName[oldName] || renameStatusByName[newName];
+            if (forcedStatus) {
+                return errJson({
+                    error: forcedStatus === 503 ? 'Storage is currently read-only.' : `Forced rename error ${forcedStatus}`,
+                    code: forcedStatus === 503 ? 'storage_read_only' : 'rename_failed',
+                }, forcedStatus);
+            }
+            if (!serverUserStore.has(oldName)) {
+                if (serverBuiltinStore.has(oldName)) {
+                    return errJson({ error: 'Built-in themes are read-only.', code: 'builtin_theme_readonly' }, 403);
+                }
+                return errJson({ error: 'Theme not found.', code: 'not_found' }, 404);
+            }
+            if (serverUserStore.has(newName) || serverBuiltinStore.has(newName)) {
+                return errJson({ error: 'Theme with that name already exists.', code: 'conflict' }, 409);
+            }
+
+            const existingDoc = JSON.parse(JSON.stringify(serverUserStore.get(oldName)));
+            serverUserStore.delete(oldName);
+            existingDoc.name = newName;
+            serverUserStore.set(newName, existingDoc);
+
+            const operations = [];
+            if (serverSettings.power_user.theme === oldName) {
+                serverSettings.power_user.theme = newName;
+                operations.push({ op: 'replace', path: '/power_user/theme', value: newName });
+            }
+            if (Object.prototype.hasOwnProperty.call(serverSettings.power_user.theme_overrides || {}, oldName)) {
+                const prevVal = serverSettings.power_user.theme_overrides[oldName];
+                delete serverSettings.power_user.theme_overrides[oldName];
+                serverSettings.power_user.theme_overrides[newName] = prevVal;
+                operations.push(
+                    { op: 'remove', path: `/power_user/theme_overrides/${encodePointer(oldName)}` },
+                    { op: 'add', path: `/power_user/theme_overrides/${encodePointer(newName)}`, value: prevVal },
+                );
+            }
+
+            return okJson({
+                ok: true,
+                oldName,
+                newName,
+                name: newName,
+                settingsDelta: operations,
+            });
+        }
+
         if (url === '/api/trash/commit') {
+            if (commitTrashStatus) {
+                return errJson({
+                    error: commitTrashStatus === 503 ? 'Storage is currently read-only.' : `Commit failed ${commitTrashStatus}`,
+                    code: commitTrashStatus === 503 ? 'storage_read_only' : 'trash_request_failed',
+                }, commitTrashStatus);
+            }
             const existed = serverTrashStore.delete(body.tokenId);
             return okJson({ ok: true, alreadyPurged: !existed });
         }
@@ -387,23 +458,51 @@ function createHarness({
 
 describe('Theme lifecycle: list, atomic delete-batch, collision migration, and trash undo', () => {
     beforeEach(() => {
-        __resetThemePalettesForTests();
-        __resetThemeAppearanceForTests();
+        const mediaQueryList = { matches: true, addEventListener: () => {}, removeEventListener: () => {} };
+        Object.defineProperty(window, 'matchMedia', {
+            writable: true,
+            configurable: true,
+            value: () => mediaQueryList,
+        });
+        initThemePalettes({
+            onPaletteChange: null,
+            translate: null,
+            readSavedMode: null,
+            writeSavedMode: null,
+        });
+        syncThemePalettes('', null, { notify: false });
+        initThemeAppearance({
+            getOverride: null,
+            patchOverride: null,
+            onUiFontChange: null,
+            translate: null,
+        });
+        syncThemeAppearance('');
         localStorage.clear();
         document.documentElement.className = '';
         document.documentElement.style.cssText = '';
         delete document.documentElement.dataset.themePalette;
-        Object.defineProperty(window, 'matchMedia', {
-            writable: true,
-            configurable: true,
-            value: () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} }),
-        });
         mountThemeDom();
     });
 
     afterEach(() => {
-        __resetThemePalettesForTests();
-        __resetThemeAppearanceForTests();
+        for (const selectEl of document.querySelectorAll('select')) {
+            destroyLukerSelect(selectEl);
+        }
+        initThemePalettes({
+            onPaletteChange: null,
+            translate: null,
+            readSavedMode: null,
+            writeSavedMode: null,
+        });
+        syncThemePalettes('', null, { notify: false });
+        initThemeAppearance({
+            getOverride: null,
+            patchOverride: null,
+            onUiFontChange: null,
+            translate: null,
+        });
+        syncThemeAppearance('');
         localStorage.clear();
     });
 
@@ -762,5 +861,165 @@ describe('Theme lifecycle: list, atomic delete-batch, collision migration, and t
         } finally {
             consoleErrorSpy.mockRestore();
         }
+    });
+
+    test('renameUserTheme atomically renames active and inactive user themes via POST /api/themes/rename, migrates overrides/drafts/palettes, and syncs #themes luker-select', async () => {
+        const h = createHarness({
+            builtinDocs: [{ ...LENS_THEME, name: 'Lens' }],
+            userDocs: [
+                { name: 'Harbor', custom_css: '/* harbor css */' },
+                { name: 'Sunset', custom_css: '/* sunset css */' },
+            ],
+            initialActive: { name: 'Harbor', source: 'user' },
+            initialOverrides: {
+                Harbor: { ui_font: { preset: 'sys-serif' }, palette: 'dusk' },
+                Sunset: { ui_font: { preset: 'sys-mono' } },
+            },
+            initialDrafts: {
+                Harbor: { baseHash: 'h1', draftCss: '/* unsaved harbor */', updatedAt: 10 },
+            },
+            initialPalettePrefs: {
+                Harbor: 'dusk',
+            },
+        });
+        h.setPendingDraftKey('Harbor');
+
+        // Populate and enhance #themes to verify DOM option update + syncLukerSelect trigger sync
+        const selectEl = /** @type {HTMLSelectElement} */ (document.getElementById('themes'));
+        for (const entry of h.themeManager.listThemeEntries()) {
+            const opt = document.createElement('option');
+            opt.value = h.themeManager.getThemeKey(entry.name, entry.source);
+            opt.dataset.themeName = entry.name;
+            opt.dataset.themeSource = entry.source;
+            opt.textContent = entry.name;
+            opt.selected = entry.name === 'Harbor';
+            selectEl.appendChild(opt);
+        }
+        enhanceLukerSelect(selectEl);
+        expect(document.querySelector('.luker-select-trigger')?.textContent).toContain('Harbor');
+
+        const result = await h.lifecycle.renameUserTheme('Harbor', 'Harbor Pro');
+
+        expect(result).toEqual({
+            renamed: true,
+            oldName: 'Harbor',
+            newName: 'Harbor Pro',
+            name: 'Harbor Pro',
+            wasActive: true,
+            activeTheme: {
+                name: 'Harbor Pro',
+                source: 'user',
+                builtin: false,
+                key: 'Harbor Pro',
+                active: true,
+            },
+        });
+
+        const [url, init] = h.fetchFn.mock.calls[0];
+        expect(url).toBe('/api/themes/rename');
+        expect(init.headers['X-Idempotency-Key']).toEqual(expect.any(String));
+        expect(JSON.parse(init.body)).toEqual({ oldName: 'Harbor', newName: 'Harbor Pro' });
+        expect(h.flushPendingSettingsSave).toHaveBeenCalled();
+        expect(h.reconcileServerSettingsDelta).toHaveBeenCalledWith(expect.any(Array));
+
+        expect(h.themeManager.hasUserTheme('Harbor')).toBe(false);
+        expect(h.themeManager.hasUserTheme('Harbor Pro')).toBe(true);
+        expect(h.themeManager.getCachedTheme('Harbor Pro', 'user')?.custom_css).toBe('/* harbor css */');
+        expect(h.powerUser.theme).toBe('Harbor Pro');
+        expect(h.powerUser.theme_overrides['Harbor']).toBeUndefined();
+        expect(h.powerUser.theme_overrides['Harbor Pro']).toEqual({ ui_font: { preset: 'sys-serif' }, palette: 'dusk' });
+        expect(h.cssDrafts.has('Harbor')).toBe(false);
+        expect(h.cssDrafts.get('Harbor Pro')?.draftCss).toBe('/* unsaved harbor */');
+        expect(h.getPendingDraftKey()).toBeNull();
+        expect(JSON.parse(localStorage.getItem(THEME_PALETTES_STORAGE_KEY))['Harbor Pro']).toBe('dusk');
+
+        expect(h.renderSelect).toHaveBeenCalledWith('Harbor Pro', 'user');
+        expect(selectEl.value).toBe('Harbor Pro');
+        expect(Array.from(selectEl.options).map((o) => o.value)).toContain('Harbor Pro');
+        expect(Array.from(selectEl.options).map((o) => o.value)).not.toContain('Harbor');
+        expect(document.querySelector('.luker-select-trigger')?.textContent).toContain('Harbor Pro');
+
+        // Also rename inactive user theme without switching active theme
+        const inactiveRes = await h.lifecycle.renameUserTheme('Sunset', 'Twilight');
+        expect(inactiveRes.wasActive).toBe(false);
+        expect(h.powerUser.theme).toBe('Harbor Pro');
+        expect(h.themeManager.hasUserTheme('Twilight')).toBe(true);
+        expect(h.themeManager.hasUserTheme('Sunset')).toBe(false);
+    });
+
+    test('renameUserTheme rejects built-in system themes and preserves local state on 409/503 server errors', async () => {
+        const h = createHarness({
+            builtinDocs: [{ ...LENS_THEME, name: 'Lens' }],
+            userDocs: [
+                { name: 'Harbor', custom_css: '/* h */' },
+                { name: 'TakenName', custom_css: '/* t */' },
+            ],
+            initialActive: { name: 'Harbor', source: 'user' },
+            initialOverrides: { Harbor: { ui_font: { preset: 'sys-serif' } } },
+            renameStatusByName: { ReadOnlyTarget: 503 },
+        });
+
+        await expect(h.lifecycle.renameUserTheme('', 'Valid')).rejects.toMatchObject({ code: 'invalid_args', status: 400 });
+        await expect(h.lifecycle.renameUserTheme('Harbor', '   ')).rejects.toMatchObject({ code: 'invalid_args', status: 400 });
+        await expect(h.lifecycle.renameUserTheme('Lens', 'Lens Custom')).rejects.toMatchObject({
+            code: 'builtin_theme_readonly',
+            status: 403,
+        });
+        expect(h.fetchFn).not.toHaveBeenCalled();
+
+        await expect(h.lifecycle.renameUserTheme('Harbor', 'TakenName')).rejects.toMatchObject({ status: 409 });
+        await expect(h.lifecycle.renameUserTheme('Harbor', 'ReadOnlyTarget')).rejects.toMatchObject({
+            code: 'storage_read_only',
+            status: 503,
+        });
+
+        expect(h.themeManager.hasUserTheme('Harbor')).toBe(true);
+        expect(h.powerUser.theme).toBe('Harbor');
+        expect(h.powerUser.theme_overrides.Harbor).toEqual({ ui_font: { preset: 'sys-serif' } });
+    });
+
+    test('mountThemeRenameButton mounts button next to theme bar, disables it for built-in themes, and commitThemeTrashWithErrorReport surfaces commit failures', async () => {
+        const onRename = jest.fn();
+        const btn = mountThemeRenameButton({
+            doc: document,
+            title: 'Rename',
+            onRename,
+        });
+
+        expect(btn).not.toBeNull();
+        expect(document.getElementById('ui-preset-rename-button')).toBe(btn);
+        expect(btn.getAttribute('data-i18n')).toBe('[title]Rename');
+
+        // Disabled when built-in theme is active
+        syncThemeRenameButtonState({ editable: false, doc: document });
+        expect(btn.classList.contains('disabled')).toBe(true);
+        expect(btn.getAttribute('aria-disabled')).toBe('true');
+        btn.click();
+        expect(onRename).not.toHaveBeenCalled();
+
+        // Enabled when user theme is active
+        syncThemeRenameButtonState({ editable: true, doc: document });
+        expect(btn.classList.contains('disabled')).toBe(false);
+        expect(btn.getAttribute('aria-disabled')).toBe('false');
+        btn.click();
+        expect(onRename).toHaveBeenCalledTimes(1);
+
+        // Trash commit errors are logged with console.error and surfaced via toastr.error instead of swallowed
+        const h = createHarness({
+            userDocs: [{ name: 'Harbor', custom_css: '/* h */' }],
+            commitTrashStatus: 503,
+        });
+        const batch = await h.lifecycle.deleteUserThemes(['Harbor'], { undoable: true });
+        const mockToastr = { error: jest.fn() };
+        const mockLogger = { error: jest.fn() };
+
+        await commitThemeTrashWithErrorReport(h.lifecycle, batch.undoToken, {
+            toastrImpl: mockToastr,
+            readOnlyMessage: 'Storage is currently read-only.',
+            logger: mockLogger,
+        });
+
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
+        expect(mockToastr.error).toHaveBeenCalledWith('Storage is currently read-only.');
     });
 });

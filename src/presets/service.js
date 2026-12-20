@@ -11,13 +11,13 @@ import {
     UnsafePatchPathError,
     UnsupportedPatchOpError,
 } from '../storage/errors.js';
-import { getPresetRepo, getSettingsRepo } from '../storage/index.js';
+import { getPresetRepo, getSettingsRepo, getStorageEngine } from '../storage/index.js';
 import { cloneJsonRecord, encodeJsonPointerSegment, isPlainRecord } from '../storage/json-utils.js';
 import { assertSafeRepoName } from '../storage/name-validation.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { PRESET_FOLDER_BY_API_ID } from '../storage/repositories/preset-repo.js';
-import { runGatedWrite } from '../sync/in-progress-gate.js';
-import { rollbackStagedTrashEntry, stageTrashEntry } from '../trash/service.js';
+import { withCompositeWorldMutation } from '../storage/world-reference-coordination.js';
+import { rollbackStagedTrashEntry, stageTrashEntry, withOptionalSyncGate } from '../trash/service.js';
 import sanitize from 'sanitize-filename';
 import {
     PresetConflictError,
@@ -41,15 +41,6 @@ function resolveOwner(owner) {
         handle,
         directories: owner?.directories ?? null,
     };
-}
-
-async function withOptionalSyncGate(owner, syncGate, fn) {
-    const userRoot = owner?.directories?.root;
-    if (syncGate !== false && typeof userRoot === 'string' && userRoot.length > 0) {
-        const handle = String(owner?.handle || '').trim() || null;
-        return runGatedWrite({ userRoot, handle }, fn);
-    }
-    return fn();
 }
 
 function assertValidApiId(apiId) {
@@ -79,12 +70,21 @@ function assertSanitizedPresetName(raw, message = 'Expected a valid preset name.
     return name;
 }
 
+// downstream-limit(storage): SQL `preset_states.namespace` VARCHAR(128) column and POSIX 255-byte `<preset>.state.<namespace>.json` filename budget
+const PRESET_STATE_NAMESPACE_CHAR_BUDGET = 96;
+
 function normalizePresetStateNamespace(namespace) {
     const raw = String(namespace || '').trim().toLowerCase();
     if (!raw) {
         return '';
     }
-    return raw.replace(/[^a-z0-9._-]/g, '_').slice(0, 96);
+    const normalized = raw.replace(/[^a-z0-9._-]/g, '_');
+    if (normalized.length > PRESET_STATE_NAMESPACE_CHAR_BUDGET) {
+        throw new PresetValidationError(
+            `Preset state namespace exceeds maximum length of ${PRESET_STATE_NAMESPACE_CHAR_BUDGET} characters.`,
+        );
+    }
+    return normalized;
 }
 
 function assertPresetStateNamespace(namespace) {
@@ -569,126 +569,127 @@ export async function renamePreset(owner, { apiId, oldName, newName, syncGate = 
     const presetRepo = getPresetRepo();
     const settingsRepo = getSettingsRepo();
 
-    return withOptionalSyncGate(resolvedOwner, syncGate, async () => {
-        const oldRead = await presetRepo.read(handle, validApiId, safeOldName);
-        if (!oldRead.exists) {
-            throw new PresetNotFoundError('Preset not found.', { details: { apiId: validApiId, name: safeOldName } });
-        }
-        if (!oldRead.valid || !isPlainRecord(oldRead.value)) {
-            throw new PresetValidationError(oldRead.detail || 'Preset document is not valid JSON.', {
-                code: 'invalid_resource',
-                status: 422,
-            });
-        }
-
-        if (await presetRepo.exists(handle, validApiId, safeNewName)) {
-            throw new PresetConflictError('Rename target already exists.', {
-                code: 'rename_target_exists',
-                details: { apiId: validApiId, name: safeNewName },
-            });
-        }
-
-        const stateNamespaces = await presetRepo.listStateNamespaces(handle, validApiId, safeOldName);
-        const capturedStates = {};
-        for (const ns of stateNamespaces) {
-            if ((await presetRepo.getState(handle, validApiId, safeNewName, ns)) != null) {
-                throw new PresetConflictError('Preset state rename collision.', {
-                    code: 'preset_state_rename_collision',
-                    details: { newName: safeNewName, namespace: ns },
+    return withOptionalSyncGate(resolvedOwner, syncGate, () =>
+        withCompositeWorldMutation(getStorageEngine(), handle, [], async () => {
+            const oldRead = await presetRepo.read(handle, validApiId, safeOldName);
+            if (!oldRead.exists) {
+                throw new PresetNotFoundError('Preset not found.', { details: { apiId: validApiId, name: safeOldName } });
+            }
+            if (!oldRead.valid || !isPlainRecord(oldRead.value)) {
+                throw new PresetValidationError(oldRead.detail || 'Preset document is not valid JSON.', {
+                    code: 'invalid_resource',
+                    status: 422,
                 });
             }
-            const stateDoc = await presetRepo.getState(handle, validApiId, safeOldName, ns);
-            if (stateDoc !== null && stateDoc !== undefined) {
-                capturedStates[ns] = cloneJsonRecord(stateDoc);
-            }
-        }
 
-        const oldSkillScope = await inspectUserSkillScope(userRoot, { kind: 'preset', name: safeOldName });
-        const newSkillScope = await inspectUserSkillScope(userRoot, { kind: 'preset', name: safeNewName });
-        let shouldMoveSkills = false;
-        if (oldSkillScope.exists && newSkillScope.dir) {
-            const shared = await isPresetNameSharedInOtherDirKeys(presetRepo, handle, validApiId, safeOldName);
-            if (!shared) {
-                if (newSkillScope.exists) {
-                    throw new PresetConflictError('Rename target already exists.', {
-                        code: 'rename_target_exists',
-                        details: { target: newSkillScope.dir },
+            if (await presetRepo.exists(handle, validApiId, safeNewName)) {
+                throw new PresetConflictError('Rename target already exists.', {
+                    code: 'rename_target_exists',
+                    details: { apiId: validApiId, name: safeNewName },
+                });
+            }
+
+            const stateNamespaces = await presetRepo.listStateNamespaces(handle, validApiId, safeOldName);
+            const capturedStates = {};
+            for (const ns of stateNamespaces) {
+                if ((await presetRepo.getState(handle, validApiId, safeNewName, ns)) != null) {
+                    throw new PresetConflictError('Preset state rename collision.', {
+                        code: 'preset_state_rename_collision',
+                        details: { newName: safeNewName, namespace: ns },
                     });
                 }
-                shouldMoveSkills = true;
-            }
-        }
-
-        const nextDoc = cloneJsonRecord(oldRead.value);
-        if (Object.prototype.hasOwnProperty.call(nextDoc, 'name') || Object.hasOwn(ADVANCED_FORMATTING_SELECTION_KEY, validApiId)) {
-            nextDoc.name = safeNewName;
-        }
-
-        const rollbacks = [];
-        let renamedStates = 0;
-        let movedSkills = false;
-        let settingsOps = [];
-
-        try {
-            await presetRepo.save(handle, validApiId, safeNewName, nextDoc);
-            rollbacks.push(() => presetRepo.delete(handle, validApiId, safeNewName));
-
-            if (stateNamespaces.length > 0) {
-                renamedStates = await presetRepo.renameStates(handle, validApiId, safeOldName, safeNewName);
-                rollbacks.push(async () => {
-                    await presetRepo.deleteAllStates(handle, validApiId, safeNewName);
-                    for (const [ns, stateDoc] of Object.entries(capturedStates)) {
-                        await presetRepo.setState(handle, validApiId, safeOldName, ns, stateDoc);
-                    }
-                });
-            }
-
-            if (shouldMoveSkills && oldSkillScope.skillsRepo) {
-                await oldSkillScope.skillsRepo.renameScope({ kind: 'preset', name: safeOldName }, safeNewName);
-                movedSkills = true;
-                rollbacks.push(async () => {
-                    const currentNewScope = await inspectUserSkillScope(userRoot, { kind: 'preset', name: safeNewName });
-                    const currentOldScope = await inspectUserSkillScope(userRoot, { kind: 'preset', name: safeOldName });
-                    if (currentNewScope.exists && !currentOldScope.exists && currentNewScope.skillsRepo) {
-                        await currentNewScope.skillsRepo.renameScope({ kind: 'preset', name: safeNewName }, safeOldName);
-                    }
-                });
-            }
-
-            const liveSettings = (await settingsRepo.get(handle)) ?? null;
-            settingsOps = buildPresetRenameSettingsOps(liveSettings, validApiId, safeOldName, safeNewName);
-            if (settingsOps.length > 0) {
-                const prevSettingsSnapshot = cloneJsonRecord(liveSettings);
-                await settingsRepo.patch(handle, settingsOps);
-                rollbacks.push(() => settingsRepo.save(handle, prevSettingsSnapshot));
-            }
-
-            await presetRepo.delete(handle, validApiId, safeOldName);
-        } catch (err) {
-            for (let i = rollbacks.length - 1; i >= 0; i--) {
-                try {
-                    await rollbacks[i]();
-                } catch (rollbackErr) {
-                    console.error('[presets] failed to roll back atomic rename step:', rollbackErr);
+                const stateDoc = await presetRepo.getState(handle, validApiId, safeOldName, ns);
+                if (stateDoc !== null && stateDoc !== undefined) {
+                    capturedStates[ns] = cloneJsonRecord(stateDoc);
                 }
             }
-            throw err;
-        }
 
-        if (movedSkills) {
-            invalidateSkillMemoryIndex(handle);
-        }
+            const oldSkillScope = await inspectUserSkillScope(userRoot, { kind: 'preset', name: safeOldName });
+            const newSkillScope = await inspectUserSkillScope(userRoot, { kind: 'preset', name: safeNewName });
+            let shouldMoveSkills = false;
+            if (oldSkillScope.exists && newSkillScope.dir) {
+                const shared = await isPresetNameSharedInOtherDirKeys(presetRepo, handle, validApiId, safeOldName);
+                if (!shared) {
+                    if (newSkillScope.exists) {
+                        throw new PresetConflictError('Rename target already exists.', {
+                            code: 'rename_target_exists',
+                            details: { target: newSkillScope.dir },
+                        });
+                    }
+                    shouldMoveSkills = true;
+                }
+            }
 
-        return {
-            ok: true,
-            apiId: validApiId,
-            oldName: safeOldName,
-            newName: safeNewName,
-            renamedStates,
-            movedSkills,
-            settingsDelta: { operations: settingsOps },
-        };
-    });
+            const nextDoc = cloneJsonRecord(oldRead.value);
+            if (Object.prototype.hasOwnProperty.call(nextDoc, 'name') || Object.hasOwn(ADVANCED_FORMATTING_SELECTION_KEY, validApiId)) {
+                nextDoc.name = safeNewName;
+            }
+
+            const rollbacks = [];
+            let renamedStates = 0;
+            let movedSkills = false;
+            let settingsOps = [];
+
+            try {
+                await presetRepo.save(handle, validApiId, safeNewName, nextDoc);
+                rollbacks.push(() => presetRepo.delete(handle, validApiId, safeNewName));
+
+                if (stateNamespaces.length > 0) {
+                    renamedStates = await presetRepo.renameStates(handle, validApiId, safeOldName, safeNewName);
+                    rollbacks.push(async () => {
+                        await presetRepo.deleteAllStates(handle, validApiId, safeNewName);
+                        for (const [ns, stateDoc] of Object.entries(capturedStates)) {
+                            await presetRepo.setState(handle, validApiId, safeOldName, ns, stateDoc);
+                        }
+                    });
+                }
+
+                if (shouldMoveSkills && oldSkillScope.skillsRepo) {
+                    await oldSkillScope.skillsRepo.renameScope({ kind: 'preset', name: safeOldName }, safeNewName);
+                    movedSkills = true;
+                    rollbacks.push(async () => {
+                        const currentNewScope = await inspectUserSkillScope(userRoot, { kind: 'preset', name: safeNewName });
+                        const currentOldScope = await inspectUserSkillScope(userRoot, { kind: 'preset', name: safeOldName });
+                        if (currentNewScope.exists && !currentOldScope.exists && currentNewScope.skillsRepo) {
+                            await currentNewScope.skillsRepo.renameScope({ kind: 'preset', name: safeNewName }, safeOldName);
+                        }
+                    });
+                }
+
+                const liveSettings = (await settingsRepo.get(handle)) ?? null;
+                settingsOps = buildPresetRenameSettingsOps(liveSettings, validApiId, safeOldName, safeNewName);
+                if (settingsOps.length > 0) {
+                    const prevSettingsSnapshot = cloneJsonRecord(liveSettings);
+                    await settingsRepo.patch(handle, settingsOps);
+                    rollbacks.push(() => settingsRepo.save(handle, prevSettingsSnapshot));
+                }
+
+                await presetRepo.delete(handle, validApiId, safeOldName);
+            } catch (err) {
+                for (let i = rollbacks.length - 1; i >= 0; i--) {
+                    try {
+                        await rollbacks[i]();
+                    } catch (rollbackErr) {
+                        console.error('[presets] failed to roll back atomic rename step:', rollbackErr);
+                    }
+                }
+                throw err;
+            }
+
+            if (movedSkills) {
+                invalidateSkillMemoryIndex(handle);
+            }
+
+            return {
+                ok: true,
+                apiId: validApiId,
+                oldName: safeOldName,
+                newName: safeNewName,
+                renamedStates,
+                movedSkills,
+                settingsDelta: { operations: settingsOps },
+            };
+        }));
 }
 
 /**
@@ -764,146 +765,147 @@ export async function deletePresetsBatch(owner, { apiId, names, undoable = true,
     const presetRepo = getPresetRepo();
     const settingsRepo = getSettingsRepo();
 
-    return withOptionalSyncGate(resolvedOwner, syncGate, async () => {
-        const resolvedPresets = [];
-        const failed = [];
-        const fsMoves = [];
-        const skillNamesToDelete = [];
+    return withOptionalSyncGate(resolvedOwner, syncGate, () =>
+        withCompositeWorldMutation(getStorageEngine(), handle, [], async () => {
+            const resolvedPresets = [];
+            const failed = [];
+            const fsMoves = [];
+            const skillNamesToDelete = [];
 
-        for (const name of requestedNames) {
-            const readRes = await presetRepo.read(handle, validApiId, name);
-            if (!readRes.exists) {
-                if (requestedNames.length === 1) {
-                    throw new PresetNotFoundError('Preset not found.', { details: { apiId: validApiId, name } });
-                }
-                failed.push({ name, code: 'not_found', error: 'Preset does not exist.' });
-                continue;
-            }
-            if (!readRes.valid || !isPlainRecord(readRes.value)) {
-                if (undoable !== false) {
-                    failed.push({ name, code: 'invalid_resource', error: readRes.detail || 'Preset document is not valid JSON.' });
+            for (const name of requestedNames) {
+                const readRes = await presetRepo.read(handle, validApiId, name);
+                if (!readRes.exists) {
+                    if (requestedNames.length === 1) {
+                        throw new PresetNotFoundError('Preset not found.', { details: { apiId: validApiId, name } });
+                    }
+                    failed.push({ name, code: 'not_found', error: 'Preset does not exist.' });
                     continue;
                 }
-            }
-
-            const namespaces = await presetRepo.listStateNamespaces(handle, validApiId, name);
-            const states = {};
-            for (const ns of namespaces) {
-                const stateDoc = await presetRepo.getState(handle, validApiId, name, ns);
-                if (stateDoc !== null && stateDoc !== undefined) {
-                    states[ns] = cloneJsonRecord(stateDoc);
+                if (!readRes.valid || !isPlainRecord(readRes.value)) {
+                    if (undoable !== false) {
+                        failed.push({ name, code: 'invalid_resource', error: readRes.detail || 'Preset document is not valid JSON.' });
+                        continue;
+                    }
                 }
-            }
 
-            const skillScope = await inspectUserSkillScope(userRoot, { kind: 'preset', name });
-            if (skillScope.exists) {
-                const shared = await isPresetNameSharedInOtherDirKeys(presetRepo, handle, validApiId, name);
-                if (!shared) {
-                    fsMoves.push({ from: skillScope.dir, kind: 'skill_dir', skillScope: true });
-                    skillNamesToDelete.push({ name, skillsRepo: skillScope.skillsRepo });
+                const namespaces = await presetRepo.listStateNamespaces(handle, validApiId, name);
+                const states = {};
+                for (const ns of namespaces) {
+                    const stateDoc = await presetRepo.getState(handle, validApiId, name, ns);
+                    if (stateDoc !== null && stateDoc !== undefined) {
+                        states[ns] = cloneJsonRecord(stateDoc);
+                    }
                 }
+
+                const skillScope = await inspectUserSkillScope(userRoot, { kind: 'preset', name });
+                if (skillScope.exists) {
+                    const shared = await isPresetNameSharedInOtherDirKeys(presetRepo, handle, validApiId, name);
+                    if (!shared) {
+                        fsMoves.push({ from: skillScope.dir, kind: 'skill_dir', skillScope: true });
+                        skillNamesToDelete.push({ name, skillsRepo: skillScope.skillsRepo });
+                    }
+                }
+
+                resolvedPresets.push({
+                    name,
+                    doc: readRes.valid && isPlainRecord(readRes.value) ? cloneJsonRecord(readRes.value) : null,
+                    states,
+                });
             }
 
-            resolvedPresets.push({
-                name,
-                doc: readRes.valid && isPlainRecord(readRes.value) ? cloneJsonRecord(readRes.value) : null,
-                states,
-            });
-        }
+            if (resolvedPresets.length === 0) {
+                return {
+                    ok: true,
+                    apiId: validApiId,
+                    undoToken: null,
+                    expiresAt: null,
+                    deleted: [],
+                    failed,
+                    settingsDelta: { operations: [] },
+                };
+            }
 
-        if (resolvedPresets.length === 0) {
+            const deletedNames = resolvedPresets.map((item) => item.name);
+            const deletedNameSet = new Set(deletedNames);
+            const liveSettings = (await settingsRepo.get(handle)) ?? null;
+            const { operations: settingsOps, rollbackRules: settingsRollback } = buildPresetDeleteSettingsPlan(
+                liveSettings,
+                validApiId,
+                deletedNameSet,
+            );
+
+            let staged = null;
+            if (undoable !== false) {
+                staged = await stageTrashEntry(resolvedOwner, {
+                    kind: 'preset',
+                    fsMoves,
+                    repoRecords: resolvedPresets.map((item) => ({
+                        kind: 'preset',
+                        apiId: validApiId,
+                        name: item.name,
+                        doc: item.doc,
+                        states: item.states,
+                    })),
+                    settingsRollback,
+                    summary: { apiId: validApiId, names: deletedNames },
+                });
+            }
+
+            const repoRollbacks = [];
+            try {
+                for (const item of resolvedPresets) {
+                    await presetRepo.delete(handle, validApiId, item.name);
+                    if (item.doc) {
+                        repoRollbacks.push(async () => {
+                            await presetRepo.save(handle, validApiId, item.name, item.doc);
+                            for (const [ns, stateDoc] of Object.entries(item.states || {})) {
+                                await presetRepo.setState(handle, validApiId, item.name, ns, stateDoc);
+                            }
+                        });
+                    }
+                }
+
+                if (settingsOps.length > 0) {
+                    const prevSettingsSnapshot = cloneJsonRecord(liveSettings);
+                    await settingsRepo.patch(handle, settingsOps);
+                    repoRollbacks.push(() => settingsRepo.save(handle, prevSettingsSnapshot));
+                }
+
+                if (undoable === false) {
+                    for (const target of skillNamesToDelete) {
+                        if (target.skillsRepo) {
+                            await target.skillsRepo.deleteScope({ kind: 'preset', name: target.name });
+                        }
+                    }
+                }
+            } catch (err) {
+                for (let i = repoRollbacks.length - 1; i >= 0; i--) {
+                    try {
+                        await repoRollbacks[i]();
+                    } catch (rollbackErr) {
+                        console.error('[presets] failed to roll back batch delete step:', rollbackErr);
+                    }
+                }
+                if (staged) {
+                    await rollbackStagedTrashEntry(resolvedOwner, staged);
+                }
+                throw err;
+            }
+
+            if (fsMoves.length > 0) {
+                invalidateSkillMemoryIndex(handle);
+            }
+
             return {
                 ok: true,
                 apiId: validApiId,
-                undoToken: null,
-                expiresAt: null,
-                deleted: [],
+                undoToken: staged?.tokenId ?? null,
+                expiresAt: staged?.expiresAt ?? null,
+                deleted: deletedNames,
                 failed,
-                settingsDelta: { operations: [] },
+                settingsDelta: { operations: settingsOps },
             };
-        }
-
-        const deletedNames = resolvedPresets.map((item) => item.name);
-        const deletedNameSet = new Set(deletedNames);
-        const liveSettings = (await settingsRepo.get(handle)) ?? null;
-        const { operations: settingsOps, rollbackRules: settingsRollback } = buildPresetDeleteSettingsPlan(
-            liveSettings,
-            validApiId,
-            deletedNameSet,
-        );
-
-        let staged = null;
-        if (undoable !== false) {
-            staged = await stageTrashEntry(resolvedOwner, {
-                kind: 'preset',
-                fsMoves,
-                repoRecords: resolvedPresets.map((item) => ({
-                    kind: 'preset',
-                    apiId: validApiId,
-                    name: item.name,
-                    doc: item.doc,
-                    states: item.states,
-                })),
-                settingsRollback,
-                summary: { apiId: validApiId, names: deletedNames },
-            });
-        }
-
-        const repoRollbacks = [];
-        try {
-            for (const item of resolvedPresets) {
-                await presetRepo.delete(handle, validApiId, item.name);
-                if (item.doc) {
-                    repoRollbacks.push(async () => {
-                        await presetRepo.save(handle, validApiId, item.name, item.doc);
-                        for (const [ns, stateDoc] of Object.entries(item.states || {})) {
-                            await presetRepo.setState(handle, validApiId, item.name, ns, stateDoc);
-                        }
-                    });
-                }
-            }
-
-            if (settingsOps.length > 0) {
-                const prevSettingsSnapshot = cloneJsonRecord(liveSettings);
-                await settingsRepo.patch(handle, settingsOps);
-                repoRollbacks.push(() => settingsRepo.save(handle, prevSettingsSnapshot));
-            }
-
-            if (undoable === false) {
-                for (const target of skillNamesToDelete) {
-                    if (target.skillsRepo) {
-                        await target.skillsRepo.deleteScope({ kind: 'preset', name: target.name });
-                    }
-                }
-            }
-        } catch (err) {
-            for (let i = repoRollbacks.length - 1; i >= 0; i--) {
-                try {
-                    await repoRollbacks[i]();
-                } catch (rollbackErr) {
-                    console.error('[presets] failed to roll back batch delete step:', rollbackErr);
-                }
-            }
-            if (staged) {
-                await rollbackStagedTrashEntry(resolvedOwner, staged);
-            }
-            throw err;
-        }
-
-        if (fsMoves.length > 0) {
-            invalidateSkillMemoryIndex(handle);
-        }
-
-        return {
-            ok: true,
-            apiId: validApiId,
-            undoToken: staged?.tokenId ?? null,
-            expiresAt: staged?.expiresAt ?? null,
-            deleted: deletedNames,
-            failed,
-            settingsDelta: { operations: settingsOps },
-        };
-    });
+        }));
 }
 
 /**

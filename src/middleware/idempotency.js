@@ -1,19 +1,34 @@
 import { Buffer } from 'node:buffer';
+import crypto from 'node:crypto';
+import bodyParser from 'body-parser';
+import { ByteBoundedLruMap, estimateHeapBytes } from '../util/byte-budget.js';
 
 export const IDEMPOTENCY_HEADER = 'x-idempotency-key';
 export const DEFAULT_IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
 
+// downstream-limit(hardware): 32 MiB cap protects Node V8 old-space heap on desktop and mobile runtimes across 10-minute idempotency retention windows
+export const DEFAULT_IDEMPOTENCY_MAX_BYTES = 32 * 1024 * 1024;
+
+// downstream-limit(protocol): matches the authenticated 500mb body-parser limit in `src/server/create-app.js`
+const AUTHENTICATED_BODY_LIMIT = '500mb';
+
 const DEFAULT_SWEEP_INTERVAL_MS = 60 * 1000;
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,128}$/;
 
-/** @type {Set<Map<string, any>>} */
+const jsonBodyParser = bodyParser.json({ limit: AUTHENTICATED_BODY_LIMIT });
+const urlencodedBodyParser = bodyParser.urlencoded({ extended: true, limit: AUTHENTICATED_BODY_LIMIT });
+
+/** @type {Set<{ inFlight: Map<string, any>, completed: ByteBoundedLruMap }>} */
 const activeStores = new Set();
 
 function normalizePath(req) {
-    const raw = req.originalUrl
-        ? String(req.originalUrl)
-        : `${req.baseUrl || ''}${req.path || ''}`;
-    return raw.split('?')[0];
+    if (req.originalUrl) {
+        return String(req.originalUrl);
+    }
+    if (req.url) {
+        return `${req.baseUrl || ''}${req.url}`;
+    }
+    return `${req.baseUrl || ''}${req.path || ''}`;
 }
 
 function normalizeContentType(headerValue) {
@@ -27,6 +42,126 @@ function normalizeContentType(headerValue) {
         return String(headerValue);
     }
     return null;
+}
+
+function extractMimeEssence(contentType) {
+    if (typeof contentType !== 'string') {
+        return '';
+    }
+    const semiIndex = contentType.indexOf(';');
+    return (semiIndex === -1 ? contentType : contentType.slice(0, semiIndex)).trim().toLowerCase();
+}
+
+function hasTransferPayload(req) {
+    const te = req.headers?.['transfer-encoding'];
+    if (te !== undefined && String(te).trim() !== '') {
+        return true;
+    }
+    const cl = req.headers?.['content-length'];
+    if (cl !== undefined && Number(cl) > 0) {
+        return true;
+    }
+    return false;
+}
+
+function isPlainEmptyObject(value) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value) || Buffer.isBuffer(value)) {
+        return false;
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+        return false;
+    }
+    return Object.keys(value).length === 0;
+}
+
+function canonicalJsonSerialize(value) {
+    if (value === null || value === undefined) {
+        return 'null';
+    }
+    if (typeof value !== 'object') {
+        return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+        const items = value.map(item => (item === undefined ? 'null' : canonicalJsonSerialize(item)));
+        return `[${items.join(',')}]`;
+    }
+    if (Buffer.isBuffer(value)) {
+        return JSON.stringify({ $buf: value.toString('base64') });
+    }
+    const keys = Object.keys(value).sort();
+    const parts = [];
+    for (const key of keys) {
+        const propVal = value[key];
+        if (propVal === undefined) {
+            continue;
+        }
+        parts.push(`${JSON.stringify(key)}:${canonicalJsonSerialize(propVal)}`);
+    }
+    return `{${parts.join(',')}}`;
+}
+
+function runBodyParser(parser, req, res) {
+    return new Promise((resolve, reject) => {
+        parser(req, res, (err) => {
+            if (err) {
+                reject(err);
+            } else {
+                resolve();
+            }
+        });
+    });
+}
+
+async function ensureStructuredBodyParsed(req, res) {
+    if (req.body !== undefined || req._body === true || typeof req.on !== 'function') {
+        return;
+    }
+    const mime = extractMimeEssence(normalizeContentType(req.headers?.['content-type']));
+    if (mime === 'application/json' || (mime.startsWith('application/') && mime.endsWith('+json'))) {
+        await runBodyParser(jsonBodyParser, req, res);
+    } else if (mime === 'application/x-www-form-urlencoded') {
+        await runBodyParser(urlencodedBodyParser, req, res);
+    }
+}
+
+function computePayloadFingerprint(req) {
+    const mime = extractMimeEssence(normalizeContentType(req.headers?.['content-type']));
+    if (mime.startsWith('multipart/')) {
+        return null;
+    }
+    const hasPayload = hasTransferPayload(req);
+    if (req.body === undefined && !req._body && hasPayload) {
+        return null;
+    }
+    if (!hasPayload && (req.body === undefined || isPlainEmptyObject(req.body))) {
+        return crypto.createHash('sha256').update('empty').digest('hex');
+    }
+    if (Buffer.isBuffer(req.body)) {
+        return crypto.createHash('sha256').update('buf:').update(req.body).digest('hex');
+    }
+    if (typeof req.body === 'string') {
+        return crypto.createHash('sha256').update('str:').update(req.body, 'utf8').digest('hex');
+    }
+    if (req.body !== undefined) {
+        return crypto.createHash('sha256').update('json:').update(canonicalJsonSerialize(req.body), 'utf8').digest('hex');
+    }
+    return crypto.createHash('sha256').update('empty').digest('hex');
+}
+
+function isPayloadMismatch(existingHash, incomingHash) {
+    return existingHash !== null
+        && existingHash !== undefined
+        && incomingHash !== null
+        && incomingHash !== undefined
+        && existingHash !== incomingHash;
+}
+
+function sendPayloadMismatch(res) {
+    return res.status(422).json({
+        code: 'idempotency_key_payload_mismatch',
+        error: 'X-Idempotency-Key was already used with a different request payload.',
+    });
 }
 
 function toBufferChunk(chunk, encoding) {
@@ -68,7 +203,10 @@ function sendSnapshot(res, snapshot) {
 
 function isCacheableStatus(status) {
     return ((status >= 200 && status < 300) || (status >= 400 && status < 500))
+        && status !== 408
+        && status !== 409
         && status !== 413
+        && status !== 423
         && status !== 429;
 }
 
@@ -84,9 +222,14 @@ export function clearIdempotencyStoreForHandle(handle) {
     }
 
     for (const store of activeStores) {
-        for (const [key, entry] of store.entries()) {
+        for (const [key, entry] of [...store.inFlight.entries()]) {
             if (entry.handle === handle) {
-                store.delete(key);
+                store.inFlight.delete(key);
+            }
+        }
+        for (const [key, entry] of [...store.completed.entries()]) {
+            if (entry.handle === handle) {
+                store.completed.delete(key);
             }
         }
     }
@@ -94,25 +237,28 @@ export function clearIdempotencyStoreForHandle(handle) {
 
 /**
  * Creates Express middleware that coalesces concurrent duplicate requests and
- * replays cached 2xx/4xx responses keyed by `(handle, method, path, X-Idempotency-Key)`.
+ * replays cached 2xx/4xx responses keyed by `(handle, method, pathWithQuery, X-Idempotency-Key)`.
  * Requests without `X-Idempotency-Key` pass straight through.
  *
- * @param {{ ttlMs?: number, now?: () => number }} [options]
+ * @param {{ ttlMs?: number, maxBytes?: number, now?: () => number }} [options]
  * @returns {import('express').RequestHandler & { dispose: () => void }}
  */
 export function createIdempotencyMiddleware({
     ttlMs = DEFAULT_IDEMPOTENCY_TTL_MS,
+    maxBytes = DEFAULT_IDEMPOTENCY_MAX_BYTES,
     now = () => Date.now(),
 } = {}) {
     /** @type {Map<string, any>} */
-    const store = new Map();
-    activeStores.add(store);
+    const inFlight = new Map();
+    const completed = new ByteBoundedLruMap(maxBytes);
+    const storeRecord = { inFlight, completed };
+    activeStores.add(storeRecord);
 
     const sweepTimer = setInterval(() => {
         const currentTime = now();
-        for (const [key, entry] of store.entries()) {
-            if (entry.state === 'completed' && currentTime >= entry.expiresAt) {
-                store.delete(key);
+        for (const [key, entry] of [...completed.entries()]) {
+            if (currentTime >= entry.expiresAt) {
+                completed.delete(key);
             }
         }
     }, DEFAULT_SWEEP_INTERVAL_MS);
@@ -134,6 +280,13 @@ export function createIdempotencyMiddleware({
             });
         }
 
+        try {
+            await ensureStructuredBodyParsed(req, res);
+        } catch (parseErr) {
+            return next(parseErr);
+        }
+
+        const payloadHash = computePayloadFingerprint(req);
         const handle = String(req.user?.profile?.handle || '');
         const method = String(req.method || 'GET').toUpperCase();
         const requestPath = normalizePath(req);
@@ -141,32 +294,41 @@ export function createIdempotencyMiddleware({
 
         while (true) {
             const currentTime = now();
-            const existing = store.get(compositeKey);
+            const existingCompleted = completed.peek(compositeKey);
 
-            if (existing) {
-                if (existing.state === 'completed') {
-                    if (currentTime >= existing.expiresAt) {
-                        store.delete(compositeKey);
-                    } else {
-                        return sendSnapshot(res, existing.snapshot);
+            if (existingCompleted) {
+                if (currentTime >= existingCompleted.expiresAt) {
+                    completed.delete(compositeKey);
+                } else {
+                    if (isPayloadMismatch(existingCompleted.payloadHash, payloadHash)) {
+                        return sendPayloadMismatch(res);
                     }
-                } else if (existing.state === 'in_flight') {
-                    let onWaiterClose;
-                    const closedEarly = new Promise((resolve) => {
-                        onWaiterClose = () => resolve({ kind: 'waiter_closed' });
-                        res.once('close', onWaiterClose);
-                    });
-                    const outcome = await Promise.race([existing.promise, closedEarly]);
-                    res.off('close', onWaiterClose);
-
-                    if (outcome.kind === 'waiter_closed' || res.writableEnded || res.destroyed) {
-                        return;
-                    }
-                    if (outcome.kind === 'aborted') {
-                        continue;
-                    }
-                    return sendSnapshot(res, outcome.snapshot);
+                    // Promote entry to MRU on valid replay.
+                    completed.get(compositeKey);
+                    return sendSnapshot(res, existingCompleted.snapshot);
                 }
+            }
+
+            const existingFlight = inFlight.get(compositeKey);
+            if (existingFlight) {
+                if (isPayloadMismatch(existingFlight.payloadHash, payloadHash)) {
+                    return sendPayloadMismatch(res);
+                }
+                let onWaiterClose;
+                const closedEarly = new Promise((resolve) => {
+                    onWaiterClose = () => resolve({ kind: 'waiter_closed' });
+                    res.once('close', onWaiterClose);
+                });
+                const outcome = await Promise.race([existingFlight.promise, closedEarly]);
+                res.off('close', onWaiterClose);
+
+                if (outcome.kind === 'waiter_closed' || res.writableEnded || res.destroyed) {
+                    return;
+                }
+                if (outcome.kind === 'aborted') {
+                    continue;
+                }
+                return sendSnapshot(res, outcome.snapshot);
             }
 
             let resolveFlight;
@@ -176,9 +338,10 @@ export function createIdempotencyMiddleware({
             const entry = {
                 state: 'in_flight',
                 handle,
+                payloadHash,
                 promise: flightPromise,
             };
-            store.set(compositeKey, entry);
+            inFlight.set(compositeKey, entry);
 
             let settled = false;
             const settle = (outcome) => {
@@ -205,8 +368,8 @@ export function createIdempotencyMiddleware({
                     return;
                 }
                 restoreResponseMethods();
-                if (store.get(compositeKey) === entry) {
-                    store.delete(compositeKey);
+                if (inFlight.get(compositeKey) === entry) {
+                    inFlight.delete(compositeKey);
                 }
                 settle({ kind: 'aborted', snapshot: null });
             };
@@ -257,16 +420,18 @@ export function createIdempotencyMiddleware({
 
                     const result = origEnd.apply(this, arguments);
 
-                    if (store.get(compositeKey) === entry) {
+                    if (inFlight.get(compositeKey) === entry) {
+                        inFlight.delete(compositeKey);
                         if (cacheable) {
-                            store.set(compositeKey, {
+                            const completedEntry = {
                                 state: 'completed',
                                 handle,
+                                payloadHash,
                                 snapshot,
                                 expiresAt: now() + ttlMs,
-                            });
-                        } else {
-                            store.delete(compositeKey);
+                            };
+                            const estimatedSize = estimateHeapBytes(compositeKey) + estimateHeapBytes(completedEntry);
+                            completed.set(compositeKey, completedEntry, estimatedSize);
                         }
                     }
 
@@ -286,8 +451,9 @@ export function createIdempotencyMiddleware({
 
     idempotencyMiddleware.dispose = () => {
         clearInterval(sweepTimer);
-        store.clear();
-        activeStores.delete(store);
+        inFlight.clear();
+        completed.clear();
+        activeStores.delete(storeRecord);
     };
 
     return idempotencyMiddleware;

@@ -40,7 +40,6 @@ const UNSAFE_CSS_VALUE_PATTERN = /[;{}@\\]|url\s*\(|expression\s*\(|javascript:/
  * @property {ThemePaletteAutoConfig} [auto] Optional system color-scheme mapping.
  */
 
-let isInitialized = false;
 let activeThemeKey = '';
 /** @type {ThemePalettesConfig|null} */
 let activeConfig = null;
@@ -729,56 +728,41 @@ export function syncThemePalettes(themeKey, rawPalettes, { legacyThemeName, noti
 
 /**
  * Initializes the theme palette controller and listens for system color-scheme changes.
+ * Passing `null` explicitly clears a previously registered callback; omitting a key preserves it.
  * @param {object} [options]
- * @param {(palette: ThemePaletteItem|null, mode: string|null) => void} [options.onPaletteChange]
- * @param {(text: string) => string} [options.translate]
- * @param {(themeKey: string) => string|null|undefined} [options.readSavedMode]
- * @param {(themeKey: string, mode: string|null) => void} [options.writeSavedMode]
+ * @param {((palette: ThemePaletteItem|null, mode: string|null) => void) | null} [options.onPaletteChange]
+ * @param {((text: string) => string) | null} [options.translate]
+ * @param {((themeKey: string) => string|null|undefined) | null} [options.readSavedMode]
+ * @param {((themeKey: string, mode: string|null) => void) | null} [options.writeSavedMode]
  */
 export function initThemePalettes({ onPaletteChange, translate, readSavedMode, writeSavedMode } = {}) {
-    if (typeof onPaletteChange === 'function') {
-        onPaletteChangeCallback = onPaletteChange;
+    if (onPaletteChange !== undefined) {
+        onPaletteChangeCallback = typeof onPaletteChange === 'function' ? onPaletteChange : null;
     }
-    if (typeof translate === 'function') {
-        translateCallback = translate;
+    if (translate !== undefined) {
+        translateCallback = typeof translate === 'function' ? translate : null;
     }
-    if (typeof readSavedMode === 'function') {
-        readSavedModeCallback = readSavedMode;
+    if (readSavedMode !== undefined) {
+        readSavedModeCallback = typeof readSavedMode === 'function' ? readSavedMode : null;
     }
-    if (typeof writeSavedMode === 'function') {
-        writeSavedModeCallback = writeSavedMode;
+    if (writeSavedMode !== undefined) {
+        writeSavedModeCallback = typeof writeSavedMode === 'function' ? writeSavedMode : null;
     }
-    if (!isInitialized && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-        darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
-        schemeChangeListener = () => {
-            if (activeConfig?.auto && activeMode === 'auto') {
-                applyThemePalette('auto', { notify: true });
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        const nextQuery = window.matchMedia('(prefers-color-scheme: dark)');
+        if (nextQuery !== darkQuery) {
+            if (darkQuery && schemeChangeListener && typeof darkQuery.removeEventListener === 'function') {
+                darkQuery.removeEventListener('change', schemeChangeListener);
             }
-        };
-        if (typeof darkQuery.addEventListener === 'function') {
-            darkQuery.addEventListener('change', schemeChangeListener);
+            darkQuery = nextQuery;
+            schemeChangeListener = () => {
+                if (activeConfig?.auto && activeMode === 'auto') {
+                    applyThemePalette('auto', { notify: true });
+                }
+            };
+            if (darkQuery && typeof darkQuery.addEventListener === 'function') {
+                darkQuery.addEventListener('change', schemeChangeListener);
+            }
         }
-        isInitialized = true;
     }
-}
-
-/**
- * Resets internal module state for unit test isolation.
- */
-export function __resetThemePalettesForTests() {
-    if (darkQuery && schemeChangeListener && typeof darkQuery.removeEventListener === 'function') {
-        darkQuery.removeEventListener('change', schemeChangeListener);
-    }
-    isInitialized = false;
-    activeThemeKey = '';
-    activeConfig = null;
-    activePalette = null;
-    activeMode = null;
-    darkQuery = null;
-    schemeChangeListener = null;
-    onPaletteChangeCallback = null;
-    translateCallback = null;
-    readSavedModeCallback = null;
-    writeSavedModeCallback = null;
-    boundStripContainers = new WeakSet();
 }

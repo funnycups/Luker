@@ -67,3 +67,19 @@ export class ThemeReadOnlyError extends ThemeDomainError {
         super('ThemeReadOnlyError', message, { code, status: 403, details });
     }
 }
+
+/**
+ * Raised when a theme mutation conflicts with an existing user or built-in theme.
+ */
+export class ThemeConflictError extends ThemeDomainError {
+    /**
+     * @param {string} [message='Theme conflict.']
+     * @param {object} [options]
+     * @param {string} [options.code='rename_target_exists']
+     * @param {*} [options.details]
+     */
+    constructor(message = 'Theme conflict.', options = {}) {
+        const { code = 'rename_target_exists', details } = options || {};
+        super('ThemeConflictError', message, { code, status: 409, details });
+    }
+}

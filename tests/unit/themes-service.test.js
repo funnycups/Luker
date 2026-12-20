@@ -1,16 +1,21 @@
 import fs from 'node:fs';
 
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
+import request from 'supertest';
 
 import { testWithResources } from '../harness/jest.js';
 import { makeEndpointHarness } from '../storage/harness/endpoint-harness.js';
-import { getNamedDocRepo, getSettingsRepo, setReadOnly } from '../../src/storage/index.js';
+import { storageErrorHandler } from '../../src/middleware/storage-errors.js';
+import { getNamedDocRepo, getSettingsRepo, getStorageEngine, setReadOnly } from '../../src/storage/index.js';
+import { applyJsonPatch } from '../../src/storage/repositories/json-patch.js';
+import { isCompositeWorldMutationActive } from '../../src/storage/world-reference-coordination.js';
 import { acquireWriter, getGateState, setDirtyListener } from '../../src/sync/in-progress-gate.js';
 import { resolveUserTrashRoot, restoreTrashEntry } from '../../src/trash/service.js';
 import { getBuiltinTheme, listBuiltinThemeNames } from '../../src/themes/builtin-themes.js';
 import { ensureLegacyThemesMigrated, invalidateLegacyThemeMigration } from '../../src/themes/theme-migration.js';
 import * as themesEndpoint from '../../src/endpoints/themes.js';
 import {
+    ThemeConflictError,
     ThemeDomainError,
     ThemeNotFoundError,
     ThemeReadOnlyError,
@@ -24,6 +29,7 @@ import {
     listThemes,
     loadThemesForSettings,
     patchTheme,
+    renameTheme,
     saveTheme,
 } from '../../src/themes/service.js';
 
@@ -370,5 +376,146 @@ describe('themes domain service', () => {
         releaseDeleteWriter();
 
         await expect(pendingDelete).rejects.toBeInstanceOf(ThemeReadOnlyError);
+    });
+
+    testWithResources('serializes concurrent theme writes via withCompositeWorldMutation and supports atomic renameTheme + POST /api/themes/rename', async (scope) => {
+        const h = await makeEndpointHarness({
+            scope,
+            mode: 'sqlite',
+            mount: (app) => {
+                app.use('/api/themes', themesEndpoint.router);
+                app.use(storageErrorHandler);
+            },
+        });
+        const owner = ownerOf(h);
+        const engine = getStorageEngine();
+        const repo = getNamedDocRepo();
+        const settingsRepo = getSettingsRepo();
+        const builtinName = listBuiltinThemeNames()[0];
+
+        expect(new ThemeConflictError('exists')).toBeInstanceOf(ThemeDomainError);
+        expect(new ThemeConflictError('exists').status).toBe(409);
+
+        await saveTheme(owner, { name: 'ConcurrentTheme', main_text_color: '#111111', blur_strength: 2 });
+
+        // Concurrent patchTheme calls on distinct fields serialize without losing either update.
+        let sawComposite = false;
+        const origRead = repo.read.bind(repo);
+        const readSpy = jest.spyOn(repo, 'read').mockImplementation(async (...args) => {
+            if (args[1] === 'themes' && args[2] === 'ConcurrentTheme') {
+                sawComposite = isCompositeWorldMutationActive(engine, h.handle);
+            }
+            return origRead(...args);
+        });
+
+        await Promise.all([
+            patchTheme(owner, 'ConcurrentTheme', { font_scale: 1.2 }),
+            patchTheme(owner, 'ConcurrentTheme', { shadow_width: 4 }),
+        ]);
+        readSpy.mockRestore();
+        expect(sawComposite).toBe(true);
+        expect(await getTheme(owner, 'ConcurrentTheme')).toEqual({
+            name: 'ConcurrentTheme',
+            main_text_color: '#111111',
+            blur_strength: 2,
+            font_scale: 1.2,
+            shadow_width: 4,
+        });
+
+        await saveTheme(owner, { name: 'OtherUserTheme', main_text_color: '#333333' });
+
+        // Built-in theme rename rejected with ThemeReadOnlyError / 403
+        await expect(renameTheme(owner, { oldName: builtinName, newName: 'AttemptedCopy' }))
+            .rejects.toBeInstanceOf(ThemeReadOnlyError);
+        await request(h.server)
+            .post('/api/themes/rename')
+            .send({ oldName: builtinName, newName: 'AttemptedCopy' })
+            .expect(403);
+
+        // Missing source theme rejected with ThemeNotFoundError / 404
+        await expect(renameTheme(owner, { oldName: 'NoSuchTheme', newName: 'Anything' }))
+            .rejects.toBeInstanceOf(ThemeNotFoundError);
+        await request(h.server)
+            .post('/api/themes/rename')
+            .send({ oldName: 'NoSuchTheme', newName: 'Anything' })
+            .expect(404);
+
+        // Collision with existing user theme or reserved built-in theme rejected with ThemeConflictError / 409
+        await expect(renameTheme(owner, { oldName: 'ConcurrentTheme', newName: 'OtherUserTheme' }))
+            .rejects.toBeInstanceOf(ThemeConflictError);
+        await request(h.server)
+            .post('/api/themes/rename')
+            .send({ oldName: 'ConcurrentTheme', newName: 'OtherUserTheme' })
+            .expect(409);
+        await request(h.server)
+            .post('/api/themes/rename')
+            .send({ oldName: 'ConcurrentTheme', newName: builtinName })
+            .expect(409);
+
+        const initialSettings = {
+            power_user: {
+                theme: 'ConcurrentTheme',
+                theme_source: 'user',
+                ui_theme: 'ConcurrentTheme',
+                char_themes: {
+                    'Alice.png': 'ConcurrentTheme',
+                    'Bob.png': 'OtherUserTheme',
+                },
+                theme_overrides: {
+                    ConcurrentTheme: { custom_css: 'body { color: cyan; }' },
+                    OtherUserTheme: { custom_css: 'body { color: lime; }' },
+                },
+            },
+        };
+        await settingsRepo.save(h.handle, initialSettings);
+
+        // Fault injection on delete rolls back new theme doc and settings patch
+        const origDelete = repo.delete.bind(repo);
+        const delSpy = jest.spyOn(repo, 'delete').mockImplementationOnce(async () => {
+            throw new Error('simulated theme delete fault');
+        });
+        await expect(renameTheme(owner, { oldName: 'ConcurrentTheme', newName: 'RenamedTheme' }))
+            .rejects.toThrow('simulated theme delete fault');
+        delSpy.mockRestore();
+        expect(await repo.get(h.handle, 'themes', 'RenamedTheme')).toBeNull();
+        expect(await repo.get(h.handle, 'themes', 'ConcurrentTheme')).not.toBeNull();
+        expect((await settingsRepo.get(h.handle)).power_user.theme).toBe('ConcurrentTheme');
+
+        // HTTP POST /api/themes/rename succeeds atomically and returns settingsDelta
+        const renameHttpRes = await request(h.server)
+            .post('/api/themes/rename')
+            .send({ oldName: 'ConcurrentTheme', newName: 'RenamedTheme' })
+            .expect(200);
+        expect(renameHttpRes.body).toEqual({
+            ok: true,
+            oldName: 'ConcurrentTheme',
+            newName: 'RenamedTheme',
+            name: 'RenamedTheme',
+            settingsDelta: { operations: expect.any(Array) },
+        });
+
+        expect(await repo.get(h.handle, 'themes', 'ConcurrentTheme')).toBeNull();
+        expect(await repo.get(h.handle, 'themes', 'RenamedTheme')).toEqual({
+            name: 'RenamedTheme',
+            main_text_color: '#111111',
+            blur_strength: 2,
+            font_scale: 1.2,
+            shadow_width: 4,
+        });
+
+        const liveSettings = await settingsRepo.get(h.handle);
+        expect(liveSettings.power_user.theme).toBe('RenamedTheme');
+        expect(liveSettings.power_user.theme_source).toBeUndefined();
+        expect(liveSettings.power_user.ui_theme).toBe('RenamedTheme');
+        expect(liveSettings.power_user.char_themes).toEqual({
+            'Alice.png': 'RenamedTheme',
+            'Bob.png': 'OtherUserTheme',
+        });
+        expect(liveSettings.power_user.theme_overrides).toEqual({
+            RenamedTheme: { custom_css: 'body { color: cyan; }' },
+            OtherUserTheme: { custom_css: 'body { color: lime; }' },
+        });
+        expect(applyJsonPatch(initialSettings, renameHttpRes.body.settingsDelta.operations)).toEqual(liveSettings);
+        void origDelete;
     });
 });

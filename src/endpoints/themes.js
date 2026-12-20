@@ -4,7 +4,9 @@ import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.
 import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { ConflictError, StorageReadOnlyError } from '../storage/errors.js';
 import { isPlainRecord } from '../storage/json-utils.js';
+import { isGatedPath } from '../sync/in-progress-gate.js';
 import {
+    ThemeConflictError,
     ThemeDomainError,
     ThemeNotFoundError,
     ThemeReadOnlyError,
@@ -15,6 +17,7 @@ import {
     deleteThemesBatch,
     getTheme,
     getThemeDirectory as getThemeDirectoryForOwner,
+    renameTheme,
     saveTheme,
     patchTheme,
 } from '../themes/service.js';
@@ -157,6 +160,56 @@ router.post('/patch', async (request, response, next) => {
             return next(err);
         }
         console.error('Error patching theme:', err);
+        return response.sendStatus(500);
+    }
+});
+
+function shouldGateThemeRoute(request) {
+    const reqPath = request.originalUrl
+        ? String(request.originalUrl).split('?')[0]
+        : `${request.baseUrl || ''}${request.path || ''}`;
+    return !isGatedPath(reqPath);
+}
+
+router.post('/rename', async (request, response, next) => {
+    try {
+        if (!isPlainRecord(request.body)) {
+            return response.status(400).send({ error: 'Request body must be a JSON object.' });
+        }
+        const result = await renameTheme(ownerFromRequest(request), {
+            oldName: request.body.oldName,
+            newName: request.body.newName,
+            source: request.body.source,
+            syncGate: shouldGateThemeRoute(request),
+        });
+        return response.status(200).send(result);
+    } catch (err) {
+        if (err instanceof StorageReadOnlyError) {
+            return response.status(503).send({ error: 'storage_read_only', message: err.message });
+        }
+        if (err instanceof ThemeReadOnlyError) {
+            return response.status(403).send({ error: err.message, code: err.code });
+        }
+        if (err instanceof ThemeNotFoundError) {
+            return response.status(404).send({ error: err.message, code: err.code });
+        }
+        if (err instanceof ThemeConflictError || err instanceof ConflictError) {
+            return response.status(409).send({
+                code: err.code || 'rename_target_exists',
+                ...(err.details !== undefined ? { details: err.details } : {}),
+                error: err.message,
+            });
+        }
+        if (err instanceof ThemeValidationError) {
+            return response.status(err.status || 400).send({
+                code: err.code || 'invalid_args',
+                error: err.message,
+            });
+        }
+        if (isForwardedStorageError(err)) {
+            return next(err);
+        }
+        console.error('Error renaming theme:', err);
         return response.sendStatus(500);
     }
 });

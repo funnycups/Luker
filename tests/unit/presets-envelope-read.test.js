@@ -242,6 +242,23 @@ describe.each(ENDPOINT_HARNESSES)('presets envelope and extension HTTP contract 
             .expect(404)
             .expect(({ body }) => expect(body.code).toBe('not_found'));
     });
+
+    test('POST /api/presets/state/get-batch rejects namespaces longer than 96 characters with 400 instead of silently truncating', async () => {
+        const prefix = 'a'.repeat(96);
+        await getPresetRepo().save(harness.handle, 'openai', 'Sample', { temperature: 0.7 });
+        await getPresetRepo().setState(harness.handle, 'openai', 'Sample', prefix, { marker: 'truncated-target' });
+
+        const res = await request(harness.server)
+            .post('/api/presets/state/get-batch')
+            .send({
+                apiId: 'openai',
+                name: 'Sample',
+                namespaces: [`${prefix}x`],
+            })
+            .expect(400);
+
+        expect(String(res.body?.error || '')).toMatch(/96/);
+    });
 });
 
 describe('presets envelope invalid JSON handling on fs', () => {

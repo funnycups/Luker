@@ -8,7 +8,6 @@ import {
     THEME_APPEARANCE_DRAWER_ID,
     THEME_APPEARANCE_PANEL_ID,
     THEME_APPEARANCE_RESET_BTN_ID,
-    __resetThemeAppearanceForTests,
     hasActiveAppearanceOverride,
     initThemeAppearance,
     normalizeFontOverride,
@@ -54,13 +53,25 @@ function createOverrideStore(initial = {}) {
 
 describe('Per-theme UI font, reading font, and reading typography overrides', () => {
     beforeEach(() => {
-        __resetThemeAppearanceForTests();
+        initThemeAppearance({
+            getOverride: null,
+            patchOverride: null,
+            onUiFontChange: null,
+            translate: null,
+        });
+        syncThemeAppearance('');
         document.documentElement.style.cssText = '';
         mountAppearanceDrawer();
     });
 
     afterEach(() => {
-        __resetThemeAppearanceForTests();
+        initThemeAppearance({
+            getOverride: null,
+            patchOverride: null,
+            onUiFontChange: null,
+            translate: null,
+        });
+        syncThemeAppearance('');
         document.documentElement.style.cssText = '';
     });
 

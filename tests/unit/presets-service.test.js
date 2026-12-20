@@ -8,6 +8,7 @@ import { testWithResources } from '../harness/jest.js';
 import { makeEndpointHarness } from '../storage/harness/endpoint-harness.js';
 import { setSkillMemoryIndexInvalidator } from '../../src/skills/index-invalidation.js';
 import { getPresetRepo, getSettingsRepo, getStorageEngine, setReadOnly } from '../../src/storage/index.js';
+import { isCompositeWorldMutationActive, withCompositeWorldMutation } from '../../src/storage/world-reference-coordination.js';
 import { acquireWriter, getGateState, setDirtyListener } from '../../src/sync/in-progress-gate.js';
 import { router as presetsRouter } from '../../src/endpoints/presets.js';
 import {
@@ -316,5 +317,86 @@ describe('presets domain service', () => {
         expect(batchRes.deleted).toEqual(['Beta']);
         expect((await listPresets(owner, 'openai')).names).toEqual([]);
         expect(dirty.length).toBeGreaterThanOrEqual(4);
+    });
+
+    testWithResources('rejects preset state namespaces exceeding 96 characters instead of silently truncating and serializes renamePreset and deletePresetsBatch in withCompositeWorldMutation', async (scope) => {
+        const h = await makeEndpointHarness({ scope, mode: 'sqlite', mount: () => {} });
+        const owner = ownerOf(h);
+        const engine = getStorageEngine();
+        const settingsRepo = getSettingsRepo();
+
+        await savePreset(owner, 'openai', 'NsPreset', { temperature: 0.7 });
+        const valid96 = 'a'.repeat(96);
+        const over96A = `${'a'.repeat(96)}_suffix_one`;
+        const over96B = `${'a'.repeat(96)}_suffix_two`;
+
+        await setPresetState(owner, 'openai', 'NsPreset', valid96, { exact: 96 });
+        expect(await getPresetState(owner, 'openai', 'NsPreset', valid96)).toEqual({ exact: 96 });
+
+        await expect(setPresetState(owner, 'openai', 'NsPreset', over96A, { bad: 1 }))
+            .rejects.toBeInstanceOf(PresetValidationError);
+        await expect(getPresetState(owner, 'openai', 'NsPreset', over96B))
+            .rejects.toBeInstanceOf(PresetValidationError);
+        await expect(patchPresetState(owner, 'openai', 'NsPreset', over96A, [{ op: 'add', path: '/x', value: 1 }]))
+            .rejects.toBeInstanceOf(PresetValidationError);
+        await expect(deletePresetState(owner, 'openai', 'NsPreset', over96A))
+            .rejects.toBeInstanceOf(PresetValidationError);
+
+        // Verify renamePreset and deletePresetsBatch run inside withCompositeWorldMutation
+        await savePreset(owner, 'openai', 'LockA', { temperature: 0.5 });
+        await savePreset(owner, 'openai', 'LockB', { temperature: 0.6 });
+        await settingsRepo.save(h.handle, {
+            oai_settings: { preset_settings_openai: 'LockA' },
+            power_user: {
+                preset_groups: {
+                    openai: [{ id: 'g1', name: 'Main', presets: ['LockA', 'LockB'] }],
+                },
+            },
+        });
+
+        let releaseHold;
+        const holdEntered = new Promise((resolve) => { releaseHold = resolve; });
+        let finishHold;
+        const holdGate = new Promise((resolve) => { finishHold = resolve; });
+
+        const holdPromise = withCompositeWorldMutation(engine, h.handle, [], async () => {
+            releaseHold();
+            await holdGate;
+        });
+        await holdEntered;
+
+        let renameSettled = false;
+        let renameObservedComposite = false;
+        const origSettingsGet = settingsRepo.get.bind(settingsRepo);
+        const getSpy = jest.spyOn(settingsRepo, 'get').mockImplementation(async (...args) => {
+            renameObservedComposite = isCompositeWorldMutationActive(engine, h.handle);
+            return origSettingsGet(...args);
+        });
+
+        const pendingRename = renamePreset(owner, {
+            apiId: 'openai',
+            oldName: 'LockA',
+            newName: 'LockARenamed',
+        }).then((res) => {
+            renameSettled = true;
+            return res;
+        });
+
+        await tick();
+        await tick();
+        expect(renameSettled).toBe(false);
+        finishHold();
+        await holdPromise;
+        await pendingRename;
+        expect(renameObservedComposite).toBe(true);
+
+        renameObservedComposite = false;
+        await deletePresetsBatch(owner, { apiId: 'openai', names: ['LockB'], undoable: false });
+        expect(renameObservedComposite).toBe(true);
+        getSpy.mockRestore();
+
+        const finalSettings = await settingsRepo.get(h.handle);
+        expect(finalSettings.oai_settings.preset_settings_openai).toBe('LockARenamed');
+        expect(finalSettings.power_user.preset_groups.openai[0].presets).toEqual(['LockARenamed']);
     });
 });

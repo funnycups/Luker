@@ -349,7 +349,7 @@ router.post('/state/get-batch', async function (request, response) {
     try {
         const rawNamespaces = Array.isArray(request.body?.namespaces) ? request.body.namespaces : [];
         const namespaces = [...new Set(rawNamespaces
-            .map((ns) => String(ns || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_').slice(0, 96))
+            .map((ns) => String(ns || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_'))
             .filter(Boolean))];
         if (!namespaces.length) {
             return response.status(400).send({ error: 'Expected body.namespaces array.' });

@@ -506,7 +506,7 @@ let registeredThemeSyncHookUnregister = null;
  * or any file under `themes/`. Strictly zero I/O (runs inside sync locks).
  * @returns {() => void} Unregister function
  */
-export function registerThemeMigrationSyncHooks() {
+function registerThemeMigrationSyncHooks() {
     if (registeredThemeSyncHookUnregister) {
         return registeredThemeSyncHookUnregister;
     }

@@ -25,6 +25,8 @@ import { router as themesRouter } from '../src/endpoints/themes.js';
 import { router as quickRepliesRouter } from '../src/endpoints/quick-replies.js';
 import { router as movingUIRouter } from '../src/endpoints/moving-ui.js';
 import { router as charactersRouter } from '../src/endpoints/characters.js';
+import { router as imagesRouter } from '../src/endpoints/images.js';
+import { router as assetsRouter } from '../src/endpoints/assets.js';
 import { diskCache } from '../src/characters/cache.js';
 import { write as writeCardChunk } from '../src/character-card-parser.js';
 
@@ -95,8 +97,8 @@ describe('idempotency middleware', () => {
         }
     });
 
-    function buildIdempotentApp({ ttlMs, now, routes } = {}) {
-        const mw = createIdempotencyMiddleware({ ttlMs, now });
+    function buildIdempotentApp({ ttlMs, maxBytes, now, routes } = {}) {
+        const mw = createIdempotencyMiddleware({ ttlMs, maxBytes, now });
         cleanups.push(() => mw.dispose?.());
 
         const app = express();
@@ -253,10 +255,10 @@ describe('idempotency middleware', () => {
         }
     });
 
-    test('replays sequential retries for 2xx and 4xx responses without re-running the handler (including delete retry)', async () => {
+    test('replays sequential retries for 2xx and deterministic 4xx responses while isolating query strings', async () => {
         const deletedEntities = new Set(['Alice.png']);
         let deleteCalls = 0;
-        let conflictCalls = 0;
+        let notFoundCalls = 0;
 
         const app = buildIdempotentApp({
             routes: (a) => {
@@ -267,11 +269,11 @@ describe('idempotency middleware', () => {
                         return res.status(404).json({ code: 'not_found', error: 'Already deleted' });
                     }
                     deletedEntities.delete(target);
-                    return res.status(200).json({ ok: true, deleted: [{ avatar: target }] });
+                    return res.status(200).json({ ok: true, deleted: [{ avatar: target }], query: req.query });
                 });
-                a.post('/api/trash/restore', (_req, res) => {
-                    conflictCalls += 1;
-                    return res.status(409).json({ code: 'restore_collision', conflicts: ['Alice.png'] });
+                a.post('/api/missing-item', (_req, res) => {
+                    notFoundCalls += 1;
+                    return res.status(404).json({ code: 'not_found', item: 'Alice.png' });
                 });
                 a.post('/api/no-content', (_req, res) => {
                     res.sendStatus(204);
@@ -296,12 +298,12 @@ describe('idempotency middleware', () => {
 
         const deleteKey = 'delete-retry-key-1';
         const firstDelete = await request(app)
-            .post('/api/characters/delete-batch')
+            .post('/api/characters/delete-batch?scope=primary')
             .set('X-Idempotency-Key', deleteKey)
             .send({ avatars: ['Alice.png'] })
             .expect(200);
         const retryDelete = await request(app)
-            .post('/api/characters/delete-batch?retry=1')
+            .post('/api/characters/delete-batch?scope=primary')
             .set('X-Idempotency-Key', deleteKey)
             .send({ avatars: ['Alice.png'] })
             .expect(200);
@@ -310,21 +312,30 @@ describe('idempotency middleware', () => {
         expect(retryDelete.body).toEqual(firstDelete.body);
         expect(retryDelete.headers['content-type']).toBe(firstDelete.headers['content-type']);
 
-        const conflictKey = 'restore-conflict-key-1';
-        const firstConflict = await request(app)
-            .post('/api/trash/restore')
-            .set('X-Idempotency-Key', conflictKey)
-            .send({ tokenId: 't1' })
-            .expect(409);
-        const retryConflict = await request(app)
-            .post('/api/trash/restore')
-            .set('X-Idempotency-Key', conflictKey)
-            .send({ tokenId: 't1' })
-            .expect(409);
+        // A distinct query string does not collide with the cached `?scope=primary` snapshot.
+        const distinctQueryRes = await request(app)
+            .post('/api/characters/delete-batch?scope=secondary')
+            .set('X-Idempotency-Key', deleteKey)
+            .send({ avatars: ['Alice.png'] })
+            .expect(404);
+        expect(deleteCalls).toBe(2);
+        expect(distinctQueryRes.body.code).toBe('not_found');
 
-        expect(conflictCalls).toBe(1);
-        expect(retryConflict.body).toEqual(firstConflict.body);
-        expect(retryConflict.headers['content-type']).toBe(firstConflict.headers['content-type']);
+        const missingKey = 'missing-404-key-1';
+        const firstMissing = await request(app)
+            .post('/api/missing-item')
+            .set('X-Idempotency-Key', missingKey)
+            .send({ id: 'x1' })
+            .expect(404);
+        const retryMissing = await request(app)
+            .post('/api/missing-item')
+            .set('X-Idempotency-Key', missingKey)
+            .send({ id: 'x1' })
+            .expect(404);
+
+        expect(notFoundCalls).toBe(1);
+        expect(retryMissing.body).toEqual(firstMissing.body);
+        expect(retryMissing.headers['content-type']).toBe(firstMissing.headers['content-type']);
 
         const noContent1 = await request(app).post('/api/no-content').set('X-Idempotency-Key', 'nocontent-1').expect(204);
         const noContent2 = await request(app).post('/api/no-content').set('X-Idempotency-Key', 'nocontent-1').expect(204);
@@ -521,7 +532,7 @@ describe('idempotency middleware', () => {
         expect(aliceCleared.body.calls).toBe(6);
     });
 
-    test.each([413, 429])('does not cache %i transient guard rejections so retries re-execute after recovery', async (guardStatus) => {
+    test.each([408, 409, 413, 423, 429])('does not cache %i transient rejections so retries re-execute after recovery', async (guardStatus) => {
         let attempt = 0;
         const app = buildIdempotentApp({
             routes: (a) => {
@@ -550,6 +561,177 @@ describe('idempotency middleware', () => {
             .expect(200);
         expect(retry.body).toEqual({ ok: true, attempt: 2 });
         expect(attempt).toBe(2);
+    });
+
+    test('rejects reused key with mismatched JSON or urlencoded payload with 422 idempotency_key_payload_mismatch without breaking multipart uploads in createServerApp', async () => {
+        const defaultConfigPath = fileURLToPath(new URL('../default/config.yaml', import.meta.url));
+        if (!getConfigFilePath()) {
+            setConfigFilePath(defaultConfigPath);
+        }
+        const tempDataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-idemp-mismatch-'));
+        cleanups.push(() => fs.rmSync(tempDataRoot, { recursive: true, force: true }));
+
+        let jsonCalls = 0;
+        let formCalls = 0;
+        let uploadCalls = 0;
+        let releaseSlow;
+        const slowEntered = new Promise(resolve => { releaseSlow = resolve; });
+        let finishSlow;
+        const slowGate = new Promise(resolve => { finishSlow = resolve; });
+
+        const prevWarn = console.warn;
+        console.warn = () => {};
+        const factory = await createServerApp({
+            cliArgs: {
+                dataRoot: tempDataRoot,
+                listen: false,
+                basicAuthMode: false,
+                whitelistMode: false,
+                disableCsrf: true,
+                enableCorsProxy: false,
+            },
+            dataRoot: tempDataRoot,
+            configureLanListener: false,
+            mountPrivateEndpoints: true,
+            setupPrivateEndpointsImpl: (a) => {
+                a.post('/api/test/json-echo', (req, res) => {
+                    jsonCalls += 1;
+                    res.status(200).json({ calls: jsonCalls, body: req.body });
+                });
+                a.post('/api/test/form-echo', (req, res) => {
+                    formCalls += 1;
+                    res.status(200).json({ calls: formCalls, body: req.body });
+                });
+                a.post('/api/test/slow-json', async (req, res) => {
+                    releaseSlow();
+                    await slowGate;
+                    res.status(200).json({ ok: true, body: req.body });
+                });
+                a.post('/api/test/upload-file', (req, res) => {
+                    uploadCalls += 1;
+                    const size = req.file ? fs.statSync(req.file.path).size : 0;
+                    if (req.file?.path) {
+                        fs.rmSync(req.file.path, { force: true });
+                    }
+                    res.status(200).json({ uploadCalls, originalname: req.file?.originalname || '', size, field: req.body?.label || '' });
+                });
+            },
+        }).finally(() => {
+            console.warn = prevWarn;
+        });
+        cleanups.push(() => factory.dispose());
+
+        // 1. JSON completed replay with identical payload (even different key insertion order) succeeds; different payload returns 422.
+        const firstJson = await request(factory.app)
+            .post('/api/test/json-echo')
+            .set('X-Idempotency-Key', 'json-key-1')
+            .send({ a: 1, b: 2 })
+            .expect(200);
+        expect(firstJson.body).toEqual({ calls: 1, body: { a: 1, b: 2 } });
+
+        const replaySameJson = await request(factory.app)
+            .post('/api/test/json-echo')
+            .set('X-Idempotency-Key', 'json-key-1')
+            .set('Content-Type', 'application/json')
+            .send('{"b":2,"a":1}')
+            .expect(200);
+        expect(replaySameJson.body).toEqual(firstJson.body);
+        expect(jsonCalls).toBe(1);
+
+        const mismatchJson = await request(factory.app)
+            .post('/api/test/json-echo')
+            .set('X-Idempotency-Key', 'json-key-1')
+            .send({ a: 1, b: 999 })
+            .expect(422);
+        expect(mismatchJson.body).toEqual({
+            code: 'idempotency_key_payload_mismatch',
+            error: expect.any(String),
+        });
+        expect(jsonCalls).toBe(1);
+
+        // 2. Urlencoded form completed replay & payload mismatch.
+        await request(factory.app)
+            .post('/api/test/form-echo')
+            .set('X-Idempotency-Key', 'form-key-1')
+            .type('form')
+            .send({ target: 'alpha' })
+            .expect(200);
+        const formMismatch = await request(factory.app)
+            .post('/api/test/form-echo')
+            .set('X-Idempotency-Key', 'form-key-1')
+            .type('form')
+            .send({ target: 'beta' })
+            .expect(422);
+        expect(formMismatch.body.code).toBe('idempotency_key_payload_mismatch');
+        expect(formCalls).toBe(1);
+
+        // 3. Concurrent in-flight payload mismatch returns 422 without disturbing the leader.
+        const { server, port, close } = await listenOnLoopback(factory.app);
+        cleanups.push(close);
+        const leaderReq = request(server)
+            .post('/api/test/slow-json')
+            .set('X-Idempotency-Key', 'inflight-key-1')
+            .send({ target: 'leader' })
+            .then(r => r);
+        await slowEntered;
+
+        const inflightMismatch = await request(`http://127.0.0.1:${port}`)
+            .post('/api/test/slow-json')
+            .set('X-Idempotency-Key', 'inflight-key-1')
+            .send({ target: 'intruder' })
+            .expect(422);
+        expect(inflightMismatch.body.code).toBe('idempotency_key_payload_mismatch');
+
+        finishSlow();
+        const leaderRes = await leaderReq;
+        expect(leaderRes.status).toBe(200);
+        expect(leaderRes.body).toEqual({ ok: true, body: { target: 'leader' } });
+
+        // 4. Multipart upload stream reaches multer intact without stream consumption corruption.
+        const up1 = await request(factory.app)
+            .post('/api/test/upload-file')
+            .set('X-Idempotency-Key', 'multipart-key-1')
+            .field('label', 'card')
+            .attach('avatar', Buffer.from('hello-multipart-bytes', 'utf8'), 'card.png')
+            .expect(200);
+        expect(up1.body).toEqual({
+            uploadCalls: 1,
+            originalname: 'card.png',
+            size: Buffer.byteLength('hello-multipart-bytes'),
+            field: 'card',
+        });
+    });
+
+    test('evicts oldest completed snapshots by LRU byte budget while keeping MRU snapshots cached', async () => {
+        let calls = 0;
+        const app = buildIdempotentApp({
+            maxBytes: 2400,
+            routes: (a) => {
+                a.post('/api/test/blob', (req, res) => {
+                    calls += 1;
+                    res.status(200).json({ calls, pad: 'x'.repeat(450), tag: req.body?.tag });
+                });
+            },
+        });
+
+        await request(app).post('/api/test/blob').set('X-Idempotency-Key', 'lru-k1').send({ tag: '1' }).expect(200);
+        await request(app).post('/api/test/blob').set('X-Idempotency-Key', 'lru-k2').send({ tag: '2' }).expect(200);
+        expect(calls).toBe(2);
+
+        // Touch lru-k1 so lru-k2 becomes least-recently-used.
+        const touchK1 = await request(app).post('/api/test/blob').set('X-Idempotency-Key', 'lru-k1').send({ tag: '1' }).expect(200);
+        expect(touchK1.body.calls).toBe(1);
+        expect(calls).toBe(2);
+
+        // Inserting lru-k3 exceeds the 1800-byte budget and evicts lru-k2 (oldest) while keeping lru-k1.
+        await request(app).post('/api/test/blob').set('X-Idempotency-Key', 'lru-k3').send({ tag: '3' }).expect(200);
+        expect(calls).toBe(3);
+
+        const k1StillCached = await request(app).post('/api/test/blob').set('X-Idempotency-Key', 'lru-k1').send({ tag: '1' }).expect(200);
+        expect(k1StillCached.body.calls).toBe(1);
+
+        const k2Evicted = await request(app).post('/api/test/blob').set('X-Idempotency-Key', 'lru-k2').send({ tag: '2' }).expect(200);
+        expect(k2Evicted.body.calls).toBe(4);
     });
 
     test('cached 2xx replay succeeds under over-quota guard and triggers zero sync dirty notifications; createServerApp mounts idempotency first', async () => {
@@ -716,6 +898,8 @@ describe('StorageReadOnlyError propagation across write endpoints', () => {
         app.use('/api/quick-replies', quickRepliesRouter);
         app.use('/api/moving-ui', movingUIRouter);
         app.use('/api/characters', charactersRouter);
+        app.use('/api/images', imagesRouter);
+        app.use('/api/assets', assetsRouter);
         app.use(storageErrorHandler);
         return app;
     }
@@ -850,6 +1034,89 @@ describe('StorageReadOnlyError propagation across write endpoints', () => {
             status: 503,
             error: 'storage_read_only',
         });
+    });
+
+    test('images and assets routes enforce assertWritable on writes, skip lazy mkdir on reads when read-only, and block symlink escapes in /api/images/delete', async () => {
+        const app = buildEndpointApp();
+        const userImagesDir = path.join(tempRoot, 'user/images');
+        const assetsDir = path.join(tempRoot, 'assets');
+
+        // Seed regular file and symlink attacks for POST /api/images/delete
+        const outsideSecret = path.join(tempRoot, 'outside-secret.png');
+        fs.writeFileSync(outsideSecret, 'outside-secret-data');
+
+        const outsideDir = path.join(tempRoot, 'outside-dir');
+        fs.mkdirSync(outsideDir, { recursive: true });
+        const outsideNestedFile = path.join(outsideDir, 'nested-secret.png');
+        fs.writeFileSync(outsideNestedFile, 'nested-outside-data');
+
+        fs.mkdirSync(path.join(userImagesDir, 'Alice'), { recursive: true });
+        const legitImage = path.join(userImagesDir, 'Alice', 'legit.png');
+        fs.writeFileSync(legitImage, 'legit-image');
+
+        const directSymlink = path.join(userImagesDir, 'direct-escape.png');
+        fs.symlinkSync(outsideSecret, directSymlink);
+
+        const dirSymlink = path.join(userImagesDir, 'escaped-folder');
+        fs.symlinkSync(outsideDir, dirSymlink);
+
+        // Direct symlink must be rejected with 400 and never unlink target
+        await request(app)
+            .post('/api/images/delete')
+            .send({ path: 'user/images/direct-escape.png' })
+            .expect(400);
+        expect(fs.existsSync(outsideSecret)).toBe(true);
+
+        // Regular file reached via symlinked parent directory inside user/images must be rejected with 400
+        await request(app)
+            .post('/api/images/delete')
+            .send({ path: 'user/images/escaped-folder/nested-secret.png' })
+            .expect(400);
+        expect(fs.existsSync(outsideNestedFile)).toBe(true);
+
+        // Genuine regular file inside user/images deletes cleanly with 200
+        await request(app)
+            .post('/api/images/delete')
+            .send({ path: 'user/images/Alice/legit.png' })
+            .expect(200);
+        expect(fs.existsSync(legitImage)).toBe(false);
+
+        // Remove userImages and asset category subdirectories to verify read-only mode does NOT lazily create them
+        fs.rmSync(userImagesDir, { recursive: true, force: true });
+        fs.rmSync(assetsDir, { recursive: true, force: true });
+        fs.mkdirSync(assetsDir, { recursive: true });
+
+        setReadOnly(true);
+
+        const mediaWriteCases = [
+            ['/api/images/upload', { image: Buffer.from('x').toString('base64'), format: 'png', ch_name: 'Alice' }],
+            ['/api/images/delete', { path: 'user/images/Alice/any.png' }],
+            ['/api/images/copy', { paths: ['user/images/Alice/any.png'] }],
+            ['/api/images/delete-batch', { paths: ['user/images/_ai_attachments/any.png'] }],
+            ['/api/assets/download', { url: 'https://127.0.0.1/bgm.mp3', category: 'bgm', filename: 'bgm.mp3' }],
+            ['/api/assets/delete', { category: 'bgm', filename: 'bgm.mp3' }],
+        ];
+
+        for (const [routePath, payload] of mediaWriteCases) {
+            const res = await request(app).post(routePath).send(payload);
+            expect({ routePath, status: res.status, error: res.body?.error }).toEqual({
+                routePath,
+                status: 503,
+                error: 'storage_read_only',
+            });
+        }
+
+        const listRes = await request(app).post('/api/images/list').send({ folder: 'NewGalleryFolder' }).expect(200);
+        expect(listRes.body).toEqual([]);
+        expect(fs.existsSync(path.join(userImagesDir, 'NewGalleryFolder'))).toBe(false);
+
+        const foldersRes = await request(app).post('/api/images/folders').send({}).expect(200);
+        expect(foldersRes.body).toEqual([]);
+        expect(fs.existsSync(userImagesDir)).toBe(false);
+
+        const assetsGetRes = await request(app).post('/api/assets/get').send({}).expect(200);
+        expect(assetsGetRes.body).toEqual({});
+        expect(fs.existsSync(path.join(assetsDir, 'bgm'))).toBe(false);
     });
 });
 

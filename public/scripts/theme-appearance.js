@@ -1024,11 +1024,12 @@ function ensurePanelRendered() {
 
 /**
  * Configures callbacks for the theme appearance controller.
+ * Passing `null` explicitly clears a previously registered callback; omitting a key preserves it.
  * @param {object} [options]
- * @param {(themeKey: string) => Record<string, any> | null | undefined} [options.getOverride]
- * @param {(themeKey: string, patch: Record<string, any>) => void} [options.patchOverride]
- * @param {() => void} [options.onUiFontChange]
- * @param {(text: string, key?: string | null) => string} [options.translate]
+ * @param {((themeKey: string) => Record<string, any> | null | undefined) | null} [options.getOverride]
+ * @param {((themeKey: string, patch: Record<string, any>) => void) | null} [options.patchOverride]
+ * @param {(() => void) | null} [options.onUiFontChange]
+ * @param {((text: string, key?: string | null) => string) | null} [options.translate]
  */
 export function initThemeAppearance({
     getOverride,
@@ -1036,10 +1037,18 @@ export function initThemeAppearance({
     onUiFontChange,
     translate,
 } = {}) {
-    if (typeof getOverride === 'function') getOverrideCallback = getOverride;
-    if (typeof patchOverride === 'function') patchOverrideCallback = patchOverride;
-    if (typeof onUiFontChange === 'function') onUiFontChangeCallback = onUiFontChange;
-    if (typeof translate === 'function') translateCallback = translate;
+    if (getOverride !== undefined) {
+        getOverrideCallback = typeof getOverride === 'function' ? getOverride : null;
+    }
+    if (patchOverride !== undefined) {
+        patchOverrideCallback = typeof patchOverride === 'function' ? patchOverride : null;
+    }
+    if (onUiFontChange !== undefined) {
+        onUiFontChangeCallback = typeof onUiFontChange === 'function' ? onUiFontChange : null;
+    }
+    if (translate !== undefined) {
+        translateCallback = typeof translate === 'function' ? translate : null;
+    }
 }
 
 /**
@@ -1205,20 +1214,4 @@ export function hasActiveAppearanceOverride(themeKey = activeThemeKey) {
         || serializeFontOverride(readingFont, 'inherit')
         || buildSparseTypographyPayload(typo),
     );
-}
-
-/**
- * Resets internal module state and clears injected root attributes/variables for tests.
- */
-export function __resetThemeAppearanceForTests() {
-    clearAppearanceDom();
-    activeThemeKey = '';
-    activeUiFont = { preset: 'theme', custom_family: '' };
-    activeReadingFont = { preset: 'inherit', custom_family: '' };
-    activeTypography = normalizeTypographyOverride(null);
-    getOverrideCallback = null;
-    patchOverrideCallback = null;
-    onUiFontChangeCallback = null;
-    translateCallback = null;
-    boundPanels = new WeakSet();
 }

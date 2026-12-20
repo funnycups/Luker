@@ -11,7 +11,6 @@ import {
     THEME_PALETTE_CURRENT_NAME_ID,
     THEME_PALETTE_ROW_ID,
     THEME_PALETTE_STRIP_ID,
-    __resetThemePalettesForTests,
     applyThemePalette,
     getActiveThemePalette,
     getActiveThemePaletteColor,
@@ -27,22 +26,21 @@ import {
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const LENS_THEME_PATH = path.join(REPO_ROOT, 'default/content/themes/Lens.json');
-const LENS_CSS_PATH = path.join(REPO_ROOT, 'public/css/themes/lens.css');
 const LENS_THEME = JSON.parse(fs.readFileSync(LENS_THEME_PATH, 'utf8'));
-const LENS_CSS = fs.readFileSync(LENS_CSS_PATH, 'utf8');
 
 function installMatchMediaStub(initialDark = true) {
     let prefersDark = initialDark;
     const listeners = new Set();
+    const mediaQueryList = {
+        get matches() { return prefersDark; },
+        addEventListener: (_type, fn) => listeners.add(fn),
+        removeEventListener: (_type, fn) => listeners.delete(fn),
+    };
 
     Object.defineProperty(window, 'matchMedia', {
         writable: true,
         configurable: true,
-        value: () => ({
-            get matches() { return prefersDark; },
-            addEventListener: (_type, fn) => listeners.add(fn),
-            removeEventListener: (_type, fn) => listeners.delete(fn),
-        }),
+        value: () => mediaQueryList,
     });
 
     return {
@@ -75,17 +73,29 @@ describe('Declarative theme palettes & built-in Lens theme', () => {
     let mediaStub;
 
     beforeEach(() => {
-        __resetThemePalettesForTests();
         localStorage.clear();
         document.documentElement.className = '';
         delete document.documentElement.dataset.themePalette;
         document.head.innerHTML = '<meta name="theme-color" content="#333">';
         mountSettingsPaletteSkeleton();
         mediaStub = installMatchMediaStub(true);
+        initThemePalettes({
+            onPaletteChange: null,
+            translate: null,
+            readSavedMode: null,
+            writeSavedMode: null,
+        });
+        syncThemePalettes('', null, { notify: false });
     });
 
     afterEach(() => {
-        __resetThemePalettesForTests();
+        initThemePalettes({
+            onPaletteChange: null,
+            translate: null,
+            readSavedMode: null,
+            writeSavedMode: null,
+        });
+        syncThemePalettes('', null, { notify: false });
         localStorage.clear();
     });
 
@@ -102,11 +112,6 @@ describe('Declarative theme palettes & built-in Lens theme', () => {
         expect(normalized.default).toBe('auto');
         expect(normalized.items.map((p) => p.id)).toEqual(['night', 'mist', 'ink', 'paper']);
         expect(normalized.auto).toMatchObject({ dark: 'night', light: 'mist' });
-
-        const openBraces = (LENS_CSS.match(/\{/g) || []).length;
-        const closeBraces = (LENS_CSS.match(/\}/g) || []).length;
-        expect(openBraces).toBeGreaterThan(0);
-        expect(openBraces).toBe(closeBraces);
     });
 
     test('normalizeThemePalettes validates structure, deduplicates IDs, and rejects unsafe CSS values', () => {

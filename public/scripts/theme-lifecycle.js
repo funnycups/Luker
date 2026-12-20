@@ -1,6 +1,19 @@
+import { syncLukerSelect } from './lens-shared/select.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { invalidateThemeResourceReads } from './named-resource-read.js';
+
+export const THEME_RENAME_BUTTON_ID = 'ui-preset-rename-button';
+
+function extractSettingsDeltaOperations(settingsDelta) {
+    if (Array.isArray(settingsDelta)) {
+        return settingsDelta;
+    }
+    if (Array.isArray(settingsDelta?.operations)) {
+        return settingsDelta.operations;
+    }
+    return [];
+}
 
 function isPlainObject(value) {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -22,7 +35,7 @@ function createThemeError(message, { code = 'delete_failed', status = undefined,
     return error;
 }
 
-async function parseErrorResponse(response, fallbackMessage) {
+async function parseErrorResponse(response, fallbackMessage, fallbackCode = 'delete_failed') {
     let payload = null;
     if (typeof response?.text === 'function') {
         try {
@@ -50,11 +63,13 @@ async function parseErrorResponse(response, fallbackMessage) {
         ? 'storage_read_only'
         : status === 403
             ? 'builtin_theme_readonly'
-            : status === 404
-                ? 'not_found'
-                : status === 400
-                    ? 'invalid_args'
-                    : 'delete_failed';
+            : status === 409
+                ? 'conflict'
+                : status === 404
+                    ? 'not_found'
+                    : status === 400
+                        ? 'invalid_args'
+                        : fallbackCode;
     const code = typeof payload?.code === 'string' && payload.code
         ? payload.code
         : (payload?.error === 'storage_read_only' ? 'storage_read_only' : defaultCode);
@@ -311,7 +326,7 @@ export function createThemeLifecycle({
         }
 
         const payload = await response.json();
-        reconcileServerSettingsDelta(payload.settingsDelta?.operations || []);
+        reconcileServerSettingsDelta(extractSettingsDeltaOperations(payload.settingsDelta));
 
         const removed = Array.isArray(payload.deleted) ? payload.deleted : [];
         const failed = Array.isArray(payload.failed)
@@ -415,7 +430,7 @@ export function createThemeLifecycle({
             getRequestHeaders,
             fetchImpl: fetchFn,
         });
-        reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
+        reconcileServerSettingsDelta(extractSettingsDeltaOperations(restoreResult.settingsDelta));
         invalidateThemeReads();
 
         const restoredRecords = Array.isArray(restoreResult.restored?.repoRecords)
@@ -458,6 +473,205 @@ export function createThemeLifecycle({
     }
 
     /**
+     * Atomically renames a user theme via `POST /api/themes/rename`, reconciling
+     * server settings deltas and migrating in-memory caches, overrides, CSS
+     * drafts, palette preferences, collision keys, and the `#themes` select.
+     *
+     * @param {string} oldName
+     * @param {string} newName
+     */
+    async function renameUserTheme(oldName, newName) {
+        const trimmedOld = typeof oldName === 'string' ? oldName.trim() : '';
+        const trimmedNew = typeof newName === 'string' ? newName.trim() : '';
+        if (!trimmedOld || !trimmedNew) {
+            throw createThemeError('Theme name must be a non-empty string.', { code: 'invalid_args', status: 400 });
+        }
+
+        if (!themeManager.hasUserTheme(trimmedOld) && themeManager.hasBuiltinTheme(trimmedOld)) {
+            throw createThemeError(`Built-in theme "${trimmedOld}" is read-only and cannot be renamed.`, {
+                code: 'builtin_theme_readonly',
+                status: 403,
+            });
+        }
+
+        const activeBefore = themeManager.getActiveTheme();
+        const wasActiveUser = activeBefore
+            ? (activeBefore.source === 'user' && activeBefore.name === trimmedOld)
+            : (powerUser.theme === trimmedOld && powerUser.theme_source !== 'builtin');
+
+        if (trimmedOld === trimmedNew) {
+            return {
+                renamed: false,
+                oldName: trimmedOld,
+                newName: trimmedOld,
+                name: trimmedOld,
+                wasActive: wasActiveUser,
+                activeTheme: getActiveTheme(),
+            };
+        }
+
+        const hadOldCollision = themeManager.hasNameCollision(trimmedOld);
+        const oldUserKey = themeManager.getThemeKey(trimmedOld, 'user');
+        const cachedBefore = themeManager.getCachedTheme(trimmedOld, 'user');
+        const hadSessionCssDraft = Boolean(wasActiveUser && themeManager.hasUnsavedCustomCssDraft());
+        const sessionDraftCss = hadSessionCssDraft ? powerUser.custom_css : null;
+        const savedLocalDraft = readCssDraft(oldUserKey);
+        const savedPalettePref = readPalettePref(oldUserKey);
+
+        const headers = createIdempotencyHeaders(getRequestHeaders());
+        await flushPendingSettingsSave();
+
+        const response = await fetchFn('/api/themes/rename', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ oldName: trimmedOld, newName: trimmedNew }),
+        });
+
+        if (!response.ok) {
+            throw await parseErrorResponse(response, 'Failed to rename theme.', 'rename_failed');
+        }
+
+        const payload = await response.json();
+        const resolvedNewName = typeof payload?.newName === 'string' && payload.newName
+            ? payload.newName
+            : (typeof payload?.name === 'string' && payload.name ? payload.name : trimmedNew);
+
+        reconcileServerSettingsDelta(extractSettingsDeltaOperations(payload?.settingsDelta));
+        invalidateThemeReads();
+
+        let settingsChanged = false;
+        const willIntroduceNewCollision = themeManager.hasBuiltinTheme(resolvedNewName)
+            && !themeManager.hasUserTheme(resolvedNewName);
+        if (willIntroduceNewCollision) {
+            if (isPlainObject(powerUser.theme_overrides) && isPlainObject(powerUser.theme_overrides[resolvedNewName])) {
+                powerUser.theme_overrides[`builtin:${resolvedNewName}`] = powerUser.theme_overrides[resolvedNewName];
+                delete powerUser.theme_overrides[resolvedNewName];
+                settingsChanged = true;
+            }
+            const existingBuiltinPalette = readPalettePref(resolvedNewName);
+            if (existingBuiltinPalette !== null) {
+                setPalettePref(`builtin:${resolvedNewName}`, existingBuiltinPalette);
+                setPalettePref(resolvedNewName, null);
+            }
+        }
+
+        clearCssDraft(oldUserKey);
+        clearPendingCssDraft(oldUserKey);
+        themeManager.removeDeletedTheme(trimmedOld, 'user');
+
+        const baseDoc = isPlainObject(payload?.theme)
+            ? payload.theme
+            : (cachedBefore ? cloneJson(cachedBefore) : null);
+        if (baseDoc) {
+            themeManager.registerSavedTheme({ ...baseDoc, name: resolvedNewName });
+        } else {
+            const loaded = await themeManager.ensureThemeLoaded(resolvedNewName, {
+                source: 'user',
+                forceRefresh: true,
+            });
+            if (!loaded) {
+                themeManager.registerSavedTheme({ name: resolvedNewName, custom_css: '' });
+            }
+        }
+
+        if (isPlainObject(savedLocalDraft)) {
+            writeCssDraft(resolvedNewName, cloneJson(savedLocalDraft));
+        }
+
+        if (isPlainObject(powerUser.theme_overrides)) {
+            if (Object.prototype.hasOwnProperty.call(powerUser.theme_overrides, oldUserKey)) {
+                if (!Object.prototype.hasOwnProperty.call(powerUser.theme_overrides, resolvedNewName)) {
+                    powerUser.theme_overrides[resolvedNewName] = powerUser.theme_overrides[oldUserKey];
+                }
+                delete powerUser.theme_overrides[oldUserKey];
+                settingsChanged = true;
+            }
+            if (hadOldCollision) {
+                const builtinOldOverrideKey = `builtin:${trimmedOld}`;
+                if (isPlainObject(powerUser.theme_overrides[builtinOldOverrideKey])) {
+                    powerUser.theme_overrides[trimmedOld] = powerUser.theme_overrides[builtinOldOverrideKey];
+                    delete powerUser.theme_overrides[builtinOldOverrideKey];
+                    settingsChanged = true;
+                }
+            }
+        }
+
+        cleanupPalettePref(
+            oldUserKey,
+            hadOldCollision ? { migrateFromKey: `builtin:${trimmedOld}`, migrateToKey: trimmedOld } : {},
+        );
+        if (typeof savedPalettePref === 'string' && savedPalettePref) {
+            setPalettePref(resolvedNewName, savedPalettePref);
+        }
+
+        if (wasActiveUser) {
+            const nextDoc = themeManager.getCachedTheme(resolvedNewName, 'user')
+                || await themeManager.ensureThemeLoaded(resolvedNewName, { source: 'user' });
+            if (nextDoc) {
+                themeManager.setActiveTheme(nextDoc);
+            }
+            if (hadSessionCssDraft && sessionDraftCss !== null) {
+                themeManager.setCustomCssDraft(sessionDraftCss, { notify: false });
+            }
+            if (powerUser.theme !== resolvedNewName) {
+                powerUser.theme = resolvedNewName;
+                settingsChanged = true;
+            }
+            if (syncThemeSourceSetting(resolvedNewName, 'user')) {
+                settingsChanged = true;
+            }
+            rebindActiveThemeKeys(themeManager.getThemeKey(resolvedNewName, 'user'));
+        } else if (activeBefore && activeBefore.source === 'builtin') {
+            if (activeBefore.name === trimmedOld || activeBefore.name === resolvedNewName) {
+                if (syncThemeSourceSetting(activeBefore.name, 'builtin')) {
+                    settingsChanged = true;
+                }
+                rebindActiveThemeKeys(themeManager.getThemeKey(activeBefore.name, 'builtin'));
+            }
+        }
+
+        const activeAfter = themeManager.getActiveTheme();
+        renderSelect(powerUser.theme, activeAfter?.source ?? powerUser.theme_source);
+
+        const selectEl = typeof document !== 'undefined' ? document.getElementById('themes') : null;
+        if (selectEl && 'options' in selectEl) {
+            const htmlSelect = /** @type {HTMLSelectElement} */ (selectEl);
+            const newOptionValue = themeManager.getThemeKey(resolvedNewName, 'user');
+            const matchingOption = Array.from(htmlSelect.options).find((opt) => (
+                (opt.dataset?.themeName === trimmedOld && (!opt.dataset?.themeSource || opt.dataset.themeSource === 'user'))
+                || opt.value === oldUserKey
+            ));
+            if (matchingOption) {
+                matchingOption.value = newOptionValue;
+                if (matchingOption.dataset) {
+                    matchingOption.dataset.themeName = resolvedNewName;
+                    matchingOption.dataset.themeSource = 'user';
+                }
+                matchingOption.textContent = themeManager.hasNameCollision(resolvedNewName)
+                    ? `${resolvedNewName} (User)`
+                    : resolvedNewName;
+            }
+            if (wasActiveUser) {
+                htmlSelect.value = newOptionValue;
+            }
+            syncLukerSelect(htmlSelect);
+        }
+
+        if (settingsChanged) {
+            saveSettings();
+        }
+
+        return {
+            renamed: true,
+            oldName: trimmedOld,
+            newName: resolvedNewName,
+            name: resolvedNewName,
+            wasActive: wasActiveUser,
+            activeTheme: getActiveTheme(),
+        };
+    }
+
+    /**
      * Permanently commits (purges) a staged theme trash token.
      *
      * @param {string} tokenId
@@ -472,9 +686,110 @@ export function createThemeLifecycle({
     return {
         listThemes,
         getActiveTheme,
+        renameUserTheme,
         deleteUserTheme,
         deleteUserThemes,
         restoreDeletedThemes,
         commitDeletedThemes,
     };
+}
+
+/**
+ * Mounts the user-theme rename button next to the theme action bar idempotently.
+ *
+ * @param {{ doc?: Document | null, title?: string, onRename?: () => void }} [options]
+ * @returns {HTMLElement | null}
+ */
+export function mountThemeRenameButton({
+    doc = typeof document !== 'undefined' ? document : null,
+    title = 'Rename',
+    onRename,
+} = {}) {
+    if (!doc || typeof doc.getElementById !== 'function') {
+        return null;
+    }
+    let button = doc.getElementById(THEME_RENAME_BUTTON_ID);
+    if (!button) {
+        const updateBtn = doc.getElementById('ui-preset-update-button');
+        const deleteBtn = doc.getElementById('ui-preset-delete-button');
+        const anchor = updateBtn || deleteBtn;
+        if (!anchor || !anchor.parentElement) {
+            return null;
+        }
+        button = doc.createElement('div');
+        button.id = THEME_RENAME_BUTTON_ID;
+        button.className = updateBtn ? 'menu_button margin0' : 'menu_button menu_button_icon margin0';
+        button.setAttribute('data-i18n', '[title]Rename');
+        button.title = String(title || 'Rename');
+        button.setAttribute('aria-label', String(title || 'Rename'));
+
+        const icon = doc.createElement('i');
+        icon.className = 'fa-solid fa-pencil';
+        button.appendChild(icon);
+
+        anchor.parentElement.insertBefore(button, anchor);
+    }
+
+    if (typeof onRename === 'function' && !button.dataset.renameBound) {
+        button.dataset.renameBound = 'true';
+        button.addEventListener('click', (event) => {
+            if (button.classList.contains('disabled') || button.getAttribute('aria-disabled') === 'true') {
+                event.preventDefault();
+                return;
+            }
+            onRename();
+        });
+    }
+
+    return button;
+}
+
+/**
+ * Synchronizes the disabled/aria-disabled state of the theme rename button.
+ *
+ * @param {{ editable: boolean, doc?: Document | null }} options
+ */
+export function syncThemeRenameButtonState({
+    editable,
+    doc = typeof document !== 'undefined' ? document : null,
+}) {
+    const button = doc?.getElementById?.(THEME_RENAME_BUTTON_ID);
+    if (!button) {
+        return;
+    }
+    const disabled = !editable;
+    button.classList.toggle('disabled', disabled);
+    button.setAttribute('aria-disabled', String(disabled));
+}
+
+/**
+ * Commits a staged theme trash token and surfaces any server/storage error
+ * explicitly via `console.error` and `toastr.error` instead of swallowing it.
+ *
+ * @param {{ commitDeletedThemes: (tokenId: string) => Promise<any> }} lifecycle
+ * @param {string} tokenId
+ * @param {{ toastrImpl?: { error?: (msg: string) => void }, readOnlyMessage?: string, logger?: { error?: (...args: any[]) => void } }} [options]
+ */
+export async function commitThemeTrashWithErrorReport(
+    lifecycle,
+    tokenId,
+    {
+        toastrImpl = globalThis.toastr,
+        readOnlyMessage = 'Storage is currently read-only.',
+        logger = console,
+    } = {},
+) {
+    try {
+        return await lifecycle.commitDeletedThemes(tokenId);
+    } catch (error) {
+        logger?.error?.('Failed to commit deleted theme trash token:', error);
+        if (toastrImpl && typeof toastrImpl.error === 'function') {
+            if (error?.status === 503 || error?.code === 'storage_read_only') {
+                toastrImpl.error(readOnlyMessage);
+            } else {
+                toastrImpl.error(String(error?.message || error));
+            }
+        }
+        return null;
+    }
 }
