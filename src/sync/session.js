@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 
 import { Cache } from '../util.js';
+import { formatShortToken, SHORT_TOKEN_MAX } from '../../public/scripts/util/lan-pair-code.js';
 
 /**
  * Token TTL for an active LAN-sync session.
@@ -32,6 +33,12 @@ export const PEER_SECRET_HEADER = 'X-Sync-Peer-Secret';
 export const PAIR_CODE_HEADER = 'X-Sync-Pair-Code';
 
 /**
+ * Header carrying a one-time 25-bit short pairing token derived from a
+ * pairing word code on the FIRST cross-server `/session/offer` call.
+ */
+export const PAIR_SHORT_TOKEN_HEADER = 'X-Sync-Pair-Short-Token';
+
+/**
  * Pairing codes live as long as the pairing link is documented to be
  * valid. Unlike sync session tokens, they are single-use: the first
  * successful `/session/offer` consumes the code and returns the durable
@@ -39,7 +46,11 @@ export const PAIR_CODE_HEADER = 'X-Sync-Pair-Code';
  */
 export const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
 
+export const MAX_SHORT_TOKEN_ATTEMPTS = 5; // cap-ok: cryptographic online brute-force bound (5 / 2^25 < 1.5e-7) against 25-bit one-time short tokens
+
 const PAIRING_CODES = new Cache(PAIR_CODE_TTL_MS);
+const SHORT_PAIRING_TOKENS = new Cache(PAIR_CODE_TTL_MS);
+const LOCKED_SHORT_TOKENS = new Cache(PAIR_CODE_TTL_MS);
 
 const SESSIONS = new Cache(SYNC_SESSION_TTL_MS);
 const TOKEN_PATTERN = /^[a-f0-9]{64}$/i;
@@ -132,6 +143,45 @@ export function closeSyncSessionsFor({ userRoot, peerId }) {
 }
 
 /**
+ * Mint one-time pairing credentials bound to (handle, peerId).
+ *
+ * When `includeShortToken` is true (default), mints a linked 256-bit pairCode
+ * and 25-bit shortToken pointing to the same mutable record so consuming or
+ * revoking either invalidates both, while locking the short token on failed
+ * guesses leaves the high-entropy pairCode intact. When false, mints and
+ * registers only the 256-bit pairCode and returns `shortToken: null`.
+ *
+ * @param {{ handle: string, peerId: string }} payload
+ * @param {{ includeShortToken?: boolean }} [options]
+ * @returns {{ pairCode: string, shortToken: string | null }}
+ */
+export function createPairingCredentials(payload, { includeShortToken = true } = {}) {
+    if (!payload?.handle || !payload?.peerId) {
+        throw new Error('createPairingCredentials requires handle and peerId');
+    }
+    const pairCode = crypto.randomBytes(32).toString('hex');
+    let shortToken = null;
+    if (includeShortToken) {
+        do {
+            shortToken = formatShortToken(crypto.randomInt(0, SHORT_TOKEN_MAX + 1));
+        } while (!shortToken || SHORT_PAIRING_TOKENS.get(shortToken) || LOCKED_SHORT_TOKENS.get(shortToken));
+    }
+
+    const record = {
+        ...payload,
+        pairCode,
+        shortToken,
+        createdAt: Date.now(),
+        failedAttempts: 0,
+    };
+    PAIRING_CODES.set(pairCode, record);
+    if (shortToken) {
+        SHORT_PAIRING_TOKENS.set(shortToken, record);
+    }
+    return { pairCode, shortToken };
+}
+
+/**
  * Mint a one-time pairing code bound to (handle, peerId).
  *
  * The code travels in the pairing link. The accepting device presents it
@@ -144,12 +194,7 @@ export function closeSyncSessionsFor({ userRoot, peerId }) {
  * @returns {string}
  */
 export function createPairingCode(payload) {
-    if (!payload?.handle || !payload?.peerId) {
-        throw new Error('createPairingCode requires handle and peerId');
-    }
-    const code = crypto.randomBytes(32).toString('hex');
-    PAIRING_CODES.set(code, { ...payload, createdAt: Date.now() });
-    return code;
+    return createPairingCredentials(payload, { includeShortToken: false }).pairCode;
 }
 
 /**
@@ -162,7 +207,7 @@ export function createPairingCode(payload) {
  *
  * @param {string} code
  * @param {{ handle: string, peerId: string }} binding
- * @returns {{ handle: string, peerId: string, createdAt: number } | null}
+ * @returns {{ handle: string, peerId: string, pairCode: string, shortToken: string, createdAt: number } | null}
  */
 export function consumePairingCode(code, binding) {
     const normalized = normalizeToken(code);
@@ -173,11 +218,13 @@ export function consumePairingCode(code, binding) {
     // creation time keeps it within the lifetime of its link.
     if (Date.now() - payload.createdAt >= PAIR_CODE_TTL_MS) {
         PAIRING_CODES.remove(normalized);
+        if (payload.shortToken) SHORT_PAIRING_TOKENS.remove(payload.shortToken);
         return null;
     }
     if (!binding?.peerId || payload.peerId !== binding.peerId) return null;
     if (!binding?.handle || payload.handle !== binding.handle) return null;
     PAIRING_CODES.remove(normalized);
+    if (payload.shortToken) SHORT_PAIRING_TOKENS.remove(payload.shortToken);
     return payload;
 }
 
@@ -187,16 +234,132 @@ export function consumePairingCode(code, binding) {
  * and still expires when its link does.
  *
  * @param {string} code
- * @param {{ handle: string, peerId: string, createdAt: number }} payload the value `consumePairingCode` returned
+ * @param {{ handle: string, peerId: string, pairCode?: string, shortToken?: string, createdAt: number }} payload the value `consumePairingCode` returned
  */
 export function restorePairingCode(code, payload) {
     const normalized = normalizeToken(code);
     if (!normalized || !payload) return;
     PAIRING_CODES.set(normalized, payload);
+    if (payload.shortToken && !isShortTokenLocked(payload.shortToken)) {
+        const shortToken = formatShortToken(payload.shortToken);
+        if (shortToken) SHORT_PAIRING_TOKENS.set(shortToken, payload);
+    }
 }
 
 /**
- * Invalidate every unconsumed pairing code bound to (handle, peerId).
+ * Look up an active, non-expired short pairing token without consuming it.
+ *
+ * @param {unknown} shortToken
+ * @returns {{ handle: string, peerId: string, pairCode: string, shortToken: string, createdAt: number } | null}
+ */
+function lookupValidShortToken(shortToken) {
+    const normalized = formatShortToken(shortToken);
+    if (!normalized) return null;
+    const record = SHORT_PAIRING_TOKENS.get(normalized);
+    if (!record) return null;
+    if (Date.now() - record.createdAt >= PAIR_CODE_TTL_MS) {
+        SHORT_PAIRING_TOKENS.remove(normalized);
+        if (record.pairCode) PAIRING_CODES.remove(record.pairCode);
+        return null;
+    }
+    return record;
+}
+
+/**
+ * Look up the binding for a short pairing token without consuming it.
+ * Used for pre-consumption checks such as `412 HANDLE_MISMATCH`.
+ *
+ * @param {string} shortToken
+ * @returns {{ handle: string, peerId: string, pairCode: string, shortToken: string, createdAt: number } | null}
+ */
+export function peekShortPairingToken(shortToken) {
+    return lookupValidShortToken(shortToken);
+}
+
+/**
+ * Verify and consume a one-time short pairing token, invalidating its
+ * linked 256-bit pairing code as well.
+ *
+ * @param {string} shortToken
+ * @returns {{ handle: string, peerId: string, pairCode: string, shortToken: string, createdAt: number } | null}
+ */
+export function consumeShortPairingToken(shortToken) {
+    const record = lookupValidShortToken(shortToken);
+    if (!record) return null;
+    SHORT_PAIRING_TOKENS.remove(record.shortToken);
+    if (record.pairCode) PAIRING_CODES.remove(record.pairCode);
+    return record;
+}
+
+/**
+ * Restore a previously consumed short pairing token and its linked
+ * pairing code, unless expired or locked.
+ *
+ * @param {{ handle: string, peerId: string, pairCode: string, shortToken: string, createdAt: number }} payload
+ */
+export function restoreShortPairingToken(payload) {
+    if (!payload) return;
+    const shortToken = formatShortToken(payload.shortToken);
+    if (!shortToken) return;
+    if (!Number.isFinite(payload.createdAt) || Date.now() - payload.createdAt >= PAIR_CODE_TTL_MS) return;
+    if (isShortTokenLocked(shortToken)) return;
+    SHORT_PAIRING_TOKENS.set(shortToken, payload);
+    const pairCode = normalizeToken(payload.pairCode);
+    if (pairCode) PAIRING_CODES.set(pairCode, payload);
+}
+
+/**
+ * Record a failed short-token pairing attempt across all active short
+ * tokens. Any token reaching `MAX_SHORT_TOKEN_ATTEMPTS` is revoked and
+ * recorded in `LOCKED_SHORT_TOKENS` for `PAIR_CODE_TTL_MS`, while its
+ * linked 256-bit pairing code remains valid.
+ *
+ * @returns {{ lockedPeerIds: string[] }}
+ */
+export function recordFailedShortTokenAttempt() {
+    const now = Date.now();
+    const lockedPeerIds = [];
+    const lockedSet = new Set();
+    for (const [token, entry] of SHORT_PAIRING_TOKENS.cache) {
+        const record = entry?.value;
+        if (!record || entry.expiry <= now || now - record.createdAt >= PAIR_CODE_TTL_MS) {
+            SHORT_PAIRING_TOKENS.remove(token);
+            if (record?.pairCode) PAIRING_CODES.remove(record.pairCode);
+            continue;
+        }
+        record.failedAttempts = (record.failedAttempts ?? 0) + 1;
+        if (record.failedAttempts >= MAX_SHORT_TOKEN_ATTEMPTS) {
+            SHORT_PAIRING_TOKENS.remove(token);
+            LOCKED_SHORT_TOKENS.set(token, {
+                handle: record.handle,
+                peerId: record.peerId,
+                createdAt: record.createdAt,
+                lockedAt: now,
+            });
+            if (record.peerId && !lockedSet.has(record.peerId)) {
+                lockedSet.add(record.peerId);
+                lockedPeerIds.push(record.peerId);
+            }
+        }
+    }
+    return { lockedPeerIds };
+}
+
+/**
+ * Return whether a short pairing token is currently locked due to too
+ * many failed attempts within its lockout window.
+ *
+ * @param {string} shortToken
+ * @returns {boolean}
+ */
+export function isShortTokenLocked(shortToken) {
+    const normalized = formatShortToken(shortToken);
+    if (!normalized) return false;
+    return Boolean(LOCKED_SHORT_TOKENS.get(normalized));
+}
+
+/**
+ * Invalidate every unconsumed pairing code and short token bound to (handle, peerId).
  *
  * @param {{ handle: string, peerId: string }} args
  * @returns {number}
@@ -207,7 +370,13 @@ export function revokePairingCodesFor({ handle, peerId } = {}) {
     for (const [code, entry] of PAIRING_CODES.cache) {
         if (entry.value?.handle === handle && entry.value?.peerId === peerId) {
             PAIRING_CODES.remove(code);
+            if (entry.value.shortToken) SHORT_PAIRING_TOKENS.remove(entry.value.shortToken);
             removed++;
+        }
+    }
+    for (const [token, entry] of SHORT_PAIRING_TOKENS.cache) {
+        if (entry.value?.handle === handle && entry.value?.peerId === peerId) {
+            SHORT_PAIRING_TOKENS.remove(token);
         }
     }
     return removed;

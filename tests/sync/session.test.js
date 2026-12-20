@@ -5,13 +5,22 @@ import {
     consumeSyncSession,
     closeSyncSession,
     closeSyncSessionsFor,
+    createPairingCredentials,
     createPairingCode,
     consumePairingCode,
     restorePairingCode,
+    consumeShortPairingToken,
+    peekShortPairingToken,
+    restoreShortPairingToken,
+    recordFailedShortTokenAttempt,
+    isShortTokenLocked,
     revokePairingCodesFor,
     SYNC_SESSION_TTL_MS,
     PAIR_CODE_TTL_MS,
+    PAIR_SHORT_TOKEN_HEADER,
+    MAX_SHORT_TOKEN_ATTEMPTS,
 } from '../../src/sync/session.js';
+import { SHORT_TOKEN_MAX, parseShortToken } from '../../public/scripts/util/lan-pair-code.js';
 
 describe('sync session tokens', () => {
     const userRoot = os.tmpdir();
@@ -161,5 +170,194 @@ describe('one-time pairing codes', () => {
         expect(consumePairingCode(c2, { handle: 'carol', peerId: 'carol@phone' })).toBeNull();
         expect(consumePairingCode(otherPeer, { handle: 'carol', peerId: 'carol@tablet' })).not.toBeNull();
         expect(consumePairingCode(otherUser, { handle: 'dave', peerId: 'carol@phone' })).not.toBeNull();
+    });
+});
+
+describe('short pairing tokens & attempt lockout', () => {
+    test('exports expected short-token constants', () => {
+        expect(PAIR_SHORT_TOKEN_HEADER).toBe('X-Sync-Pair-Short-Token');
+        expect(MAX_SHORT_TOKEN_ATTEMPTS).toBe(5);
+    });
+
+    test('createPairingCredentials returns 64-hex pairCode and valid 7-char hex shortToken', () => {
+        const creds = createPairingCredentials({ handle: 'alice', peerId: 'alice@phone' });
+        expect(creds.pairCode).toMatch(/^[a-f0-9]{64}$/);
+        expect(creds.shortToken).toMatch(/^[0-9a-f]{7}$/);
+        const parsed = parseShortToken(creds.shortToken);
+        expect(parsed).toBeGreaterThanOrEqual(0);
+        expect(parsed).toBeLessThanOrEqual(SHORT_TOKEN_MAX);
+        revokePairingCodesFor({ handle: 'alice', peerId: 'alice@phone' });
+    });
+
+    test('createPairingCredentials with includeShortToken false omits shortToken and registers only pairCode', () => {
+        const binding = { handle: 'alice', peerId: 'alice@public-only' };
+        const creds = createPairingCredentials(binding, { includeShortToken: false });
+        expect(creds.pairCode).toMatch(/^[a-f0-9]{64}$/);
+        expect(creds.shortToken).toBeNull();
+        for (let i = 0; i < MAX_SHORT_TOKEN_ATTEMPTS; i++) {
+            expect(recordFailedShortTokenAttempt().lockedPeerIds).not.toContain(binding.peerId);
+        }
+        expect(consumePairingCode(creds.pairCode, binding)).toEqual(expect.objectContaining({
+            handle: binding.handle,
+            peerId: binding.peerId,
+            shortToken: null,
+        }));
+    });
+
+    test('createPairingCredentials refuses payload missing handle or peerId', () => {
+        expect(() => createPairingCredentials({ peerId: 'alice@phone' })).toThrow(/handle/);
+        expect(() => createPairingCredentials({ handle: 'alice' })).toThrow(/peerId/);
+    });
+
+    test('peekShortPairingToken returns binding without consuming', () => {
+        const binding = { handle: 'alice', peerId: 'alice@phone' };
+        const { pairCode, shortToken } = createPairingCredentials(binding);
+        const peeked = peekShortPairingToken(shortToken.toUpperCase());
+        expect(peeked).toEqual(expect.objectContaining({
+            handle: 'alice',
+            peerId: 'alice@phone',
+            pairCode,
+            shortToken,
+            createdAt: expect.any(Number),
+        }));
+        expect(consumeShortPairingToken(shortToken)).toEqual(expect.objectContaining({
+            handle: 'alice',
+            peerId: 'alice@phone',
+            pairCode,
+            shortToken,
+        }));
+    });
+
+    test('peekShortPairingToken and consumeShortPairingToken return null for unknown or malformed tokens', () => {
+        expect(peekShortPairingToken('not-hex')).toBeNull();
+        expect(peekShortPairingToken('2000000')).toBeNull();
+        expect(peekShortPairingToken('')).toBeNull();
+        expect(peekShortPairingToken(null)).toBeNull();
+        expect(consumeShortPairingToken('not-hex')).toBeNull();
+        expect(consumeShortPairingToken('2000000')).toBeNull();
+        expect(consumeShortPairingToken('')).toBeNull();
+        expect(consumeShortPairingToken(null)).toBeNull();
+    });
+
+    test('consuming shortToken invalidates pairCode, and restoreShortPairingToken restores both', () => {
+        const binding = { handle: 'alice', peerId: 'alice@phone' };
+        const { pairCode, shortToken } = createPairingCredentials(binding);
+
+        const consumed = consumeShortPairingToken(shortToken);
+        expect(consumed).toEqual(expect.objectContaining({
+            handle: 'alice',
+            peerId: 'alice@phone',
+            pairCode,
+            shortToken,
+        }));
+        expect(consumeShortPairingToken(shortToken)).toBeNull();
+        expect(consumePairingCode(pairCode, binding)).toBeNull();
+
+        restoreShortPairingToken(consumed);
+        expect(peekShortPairingToken(shortToken)).toEqual(expect.objectContaining({ pairCode, shortToken }));
+        expect(consumePairingCode(pairCode, binding)).toEqual(expect.objectContaining({ pairCode, shortToken }));
+        expect(consumeShortPairingToken(shortToken)).toBeNull();
+    });
+
+    test('consuming pairCode invalidates shortToken, and restorePairingCode restores both', () => {
+        const binding = { handle: 'alice', peerId: 'alice@phone' };
+        const { pairCode, shortToken } = createPairingCredentials(binding);
+
+        const consumed = consumePairingCode(pairCode, binding);
+        expect(consumed).not.toBeNull();
+        expect(peekShortPairingToken(shortToken)).toBeNull();
+        expect(consumeShortPairingToken(shortToken)).toBeNull();
+
+        restorePairingCode(pairCode, consumed);
+        expect(consumeShortPairingToken(shortToken)).toEqual(expect.objectContaining({ pairCode, shortToken }));
+    });
+
+    test('revokePairingCodesFor revokes both pairCode and shortToken', () => {
+        const { pairCode, shortToken } = createPairingCredentials({ handle: 'erin', peerId: 'erin@phone' });
+        const other = createPairingCredentials({ handle: 'erin', peerId: 'erin@tablet' });
+
+        expect(revokePairingCodesFor({ handle: 'erin', peerId: 'erin@phone' })).toBe(1);
+        expect(peekShortPairingToken(shortToken)).toBeNull();
+        expect(consumeShortPairingToken(shortToken)).toBeNull();
+        expect(consumePairingCode(pairCode, { handle: 'erin', peerId: 'erin@phone' })).toBeNull();
+        expect(peekShortPairingToken(other.shortToken)).not.toBeNull();
+        revokePairingCodesFor({ handle: 'erin', peerId: 'erin@tablet' });
+    });
+
+    test('shortToken expires after PAIR_CODE_TTL_MS', () => {
+        const start = 8_000_000;
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+        try {
+            const binding = { handle: 'frank', peerId: 'frank@phone' };
+            const { pairCode, shortToken } = createPairingCredentials(binding);
+            clock.mockReturnValue(start + PAIR_CODE_TTL_MS);
+            expect(peekShortPairingToken(shortToken)).toBeNull();
+            expect(consumeShortPairingToken(shortToken)).toBeNull();
+            expect(consumePairingCode(pairCode, binding)).toBeNull();
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    test('locks shortToken on 5th failed attempt while keeping 256-bit pairCode valid', () => {
+        const start = 10_000_000;
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+        try {
+            const binding = { handle: 'grace', peerId: 'grace@phone' };
+            const { pairCode, shortToken } = createPairingCredentials(binding);
+
+            for (let i = 0; i < MAX_SHORT_TOKEN_ATTEMPTS - 1; i++) {
+                expect(recordFailedShortTokenAttempt()).toEqual({ lockedPeerIds: [] });
+                expect(isShortTokenLocked(shortToken)).toBe(false);
+                expect(peekShortPairingToken(shortToken)).not.toBeNull();
+            }
+
+            expect(recordFailedShortTokenAttempt()).toEqual({ lockedPeerIds: ['grace@phone'] });
+            expect(isShortTokenLocked(shortToken)).toBe(true);
+            expect(isShortTokenLocked(shortToken.toUpperCase())).toBe(true);
+            expect(peekShortPairingToken(shortToken)).toBeNull();
+            expect(consumeShortPairingToken(shortToken)).toBeNull();
+
+            // Locked shortToken cannot be restored, and pairCode remains usable.
+            restoreShortPairingToken({ handle: 'grace', peerId: 'grace@phone', pairCode, shortToken, createdAt: start });
+            expect(peekShortPairingToken(shortToken)).toBeNull();
+            expect(consumePairingCode(pairCode, binding)).toEqual(expect.objectContaining({
+                handle: 'grace',
+                peerId: 'grace@phone',
+                pairCode,
+                shortToken,
+            }));
+
+            clock.mockReturnValue(start + PAIR_CODE_TTL_MS - 1);
+            expect(isShortTokenLocked(shortToken)).toBe(true);
+            clock.mockReturnValue(start + PAIR_CODE_TTL_MS + 1);
+            expect(isShortTokenLocked(shortToken)).toBe(false);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    test('tracks failed attempts independently across active pairing credentials', () => {
+        const first = createPairingCredentials({ handle: 'heidi', peerId: 'heidi@phone' });
+        for (let i = 0; i < 3; i++) {
+            expect(recordFailedShortTokenAttempt()).toEqual({ lockedPeerIds: [] });
+        }
+
+        const second = createPairingCredentials({ handle: 'ivan', peerId: 'ivan@laptop' });
+        expect(recordFailedShortTokenAttempt()).toEqual({ lockedPeerIds: [] });
+        expect(recordFailedShortTokenAttempt()).toEqual({ lockedPeerIds: ['heidi@phone'] });
+
+        expect(isShortTokenLocked(first.shortToken)).toBe(true);
+        expect(isShortTokenLocked(second.shortToken)).toBe(false);
+        expect(consumeShortPairingToken(second.shortToken)).not.toBeNull();
+
+        revokePairingCodesFor({ handle: 'heidi', peerId: 'heidi@phone' });
+    });
+
+    test('isShortTokenLocked returns false for malformed or unknown tokens', () => {
+        expect(isShortTokenLocked('bad')).toBe(false);
+        expect(isShortTokenLocked('')).toBe(false);
+        expect(isShortTokenLocked(null)).toBe(false);
+        expect(isShortTokenLocked('0000000')).toBe(false);
     });
 });
