@@ -23,7 +23,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v5
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -41,9 +41,11 @@ jobs:
       - name: Check plugin import boundaries
         run: npm run lint:plugin-imports
 
-      - name: Warn on newly-added arbitrary caps in PR diff
+      - name: Check newly-added arbitrary caps in PR diff
         if: github.event_name == 'pull_request'
-        run: node scripts/check-arbitrary-caps.js --base HEAD^1 --warn-only
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || 'HEAD^1' }}
+        run: node scripts/check-arbitrary-caps.js --base "$PR_BASE_SHA"
 
   run-tests:
     name: ✅ Run Unit & Local Storage Tests on PR

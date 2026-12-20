@@ -8,14 +8,18 @@
  *   node scripts/check-arbitrary-caps.js --staged
  *   node scripts/check-arbitrary-caps.js --base <ref> [--warn-only]
  *
- * Flags newly-added diff lines that hard-code a magic upper bound
- * (Math.min against a literal, MAX_* constants set to a literal,
- * ternary clamps against a literal, or HTML <input max="N">).
+ * Flags newly-added diff lines that hard-code an arbitrary upper bound or
+ * wall-clock timeout:
+ *   - Math.min(..., <literal or constant arithmetic expr>)
+ *   - MAX_* or *_{MAX,LIMIT,CAP,CEILING} constants set to a literal/arithmetic expr
+ *   - AbortSignal.timeout(<literal or constant arithmetic expr>)
+ *   - Ternary clamps against a literal
+ *   - HTML <input max="N">
  *
- * No inline comment escape hatch is supported: either remove the cap when
- * no concrete downstream constraint requires it, or bypass the local
- * pre-commit hook intentionally with `git commit --no-verify` when a real
- * protocol, storage, transport, hardware, or UI layout limit applies.
+ * When a concrete downstream constraint (protocol, storage, transport,
+ * hardware, or UI layout) mandates the bound, document the specific downstream
+ * failure point on the same line or the immediately preceding added comment
+ * line using `downstream-limit(<category>): <concrete failure point>`.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -36,33 +40,61 @@ const IGNORE_PATHS = [
 
 const SCAN_EXTENSIONS = ['.js', '.mjs', '.cjs', '.ts', '.html', '.htm', '.vue'];
 
+const MAX_CONST_DECL_RE = /\b(?:const|let|var)\s+(?:MAX_[A-Z0-9_]+|[A-Z0-9_]+_(?:MAX|LIMIT|CAP|CEILING))\s*=\s*([^;]+)/;
+
+const DOWNSTREAM_DIRECTIVE_RE = /\bdownstream-limit(?:\s*\(\s*(?:protocol|storage|transport|hardware|ui-layout)\s*\))?\s*:\s*(.+)/i;
+
+const VAGUE_RATIONALE_PATTERNS = [
+    /^(?:to\s+)?(?:prevent|avoid|stop|guard\s+against|for|keep|limit|cap)?\s*(?:being\s+)?(?:too\s+(?:large|big|many|long|slow|much|heavy|high)|over(?:flow|load)|performance(?:\s+issues?)?|safety(?:\s+(?:cap|limit|bound))?|oom|timeout|abuse|spam|reasonable|sanity(?:\s+check)?)(?:\s+(?:payloads?|items?|inputs?|values?|requests?|results?|data|rendering|loops?|files?|size|count))?[\s.!]*$/i,
+    /^(?:为了?)?(?:防止|避免|以免|限制|控制)?\s*(?:数据|内容|结果|请求|输入|数量|体积|渲染|文件|列表)?(?:太[大长多慢高久]|过大|过多|过长|过慢|超限|卡顿|性能(?:问题)?|安全(?:上限|限制)?)[\s。！!]*$/,
+];
+
 const RULES = [
     {
         id: 'math-min-literal',
         pattern: /\bMath\.min\s*\(/,
         applies: (filePath) => /\.(m|c)?[jt]s$/.test(filePath),
         reason: 'Math.min(..., <literal>) hard-codes an upper bound. Remove the cap unless a concrete downstream limit (protocol, storage, transport, hardware, or UI layout) requires it.',
-        check: (line) => {
-            for (const args of extractMathMinArgs(line)) {
-                if (hasBareIntegerArg(args)) return true;
+        check: (code) => {
+            for (const args of extractCallArgs(code, 'Math.min')) {
+                if (hasConstantCapArg(args)) return true;
             }
             return false;
         },
     },
     {
         id: 'max-const-literal',
-        pattern: /\b(?:const|let|var)\s+MAX_[A-Z0-9_]+\s*=\s*(\d[\d_]*)\b(?!\s*[.eE])/,
+        pattern: MAX_CONST_DECL_RE,
         applies: (filePath) => /\.(m|c)?[jt]s$/.test(filePath),
-        reason: 'MAX_<NAME> = <literal> declares a hard ceiling. Remove the cap unless a concrete downstream limit requires it.',
-        skipIf: (match) => {
-            const lit = Number(String(match[1]).replace(/_/g, ''));
-            return !Number.isFinite(lit) || lit <= 1;
+        reason: 'Constant upper-bound declaration sets a hard ceiling. Remove the cap unless a concrete downstream limit requires it.',
+        check: (code) => {
+            const stripped = stripJsComments(code);
+            const match = MAX_CONST_DECL_RE.exec(stripped);
+            if (!match) return false;
+            const rhs = extractAssignmentRhs(match[1]);
+            const val = evaluateNumericLiteralExpr(rhs);
+            return val !== null && Number.isInteger(val) && val >= 2;
+        },
+    },
+    {
+        id: 'abort-signal-timeout',
+        pattern: /\bAbortSignal\.timeout\s*\(/,
+        applies: (filePath) => /\.(m|c)?[jt]s$/.test(filePath),
+        reason: 'AbortSignal.timeout(<literal>) enforces a hard wall-clock timeout. Propagate an explicit caller/user AbortSignal instead unless a concrete external protocol deadline requires it.',
+        check: (code) => {
+            for (const args of extractCallArgs(code, 'AbortSignal.timeout')) {
+                const topArgs = splitTopLevelArgs(args);
+                if (topArgs.length === 0) continue;
+                const val = evaluateNumericLiteralExpr(topArgs[0]);
+                if (val !== null && val > 0) return true;
+            }
+            return false;
         },
     },
     {
         id: 'html-input-max',
         pattern: /<input\b[^>]*\bmax\s*=\s*["'](\d+)["'][^>]*>/i,
-        applies: (filePath) => /\.html?$/.test(filePath),
+        applies: (filePath) => /\.(?:html?|vue)$/.test(filePath),
         reason: '<input max="N"> pins a UI ceiling. Remove the max attribute unless a concrete downstream limit requires it.',
         skipIf: (match) => {
             const lit = Number(match[1]);
@@ -85,36 +117,357 @@ function isScanned(filePath) {
     return SCAN_EXTENSIONS.some(ext => filePath.endsWith(ext));
 }
 
-function isCommentOnlyJsLine(line) {
-    return /^\s*(?:\/\/|\/\*|\*)/.test(line);
+function isJsLikeFile(filePath) {
+    return /\.(m|c)?[jt]s$/.test(filePath);
+}
+
+function isCommentOnlyLine(filePath, line) {
+    const trimmed = line.trim();
+    if (!trimmed) return false;
+    if (isJsLikeFile(filePath)) {
+        return /^(?:\/\/|\/\*|\*)/.test(trimmed);
+    }
+    return /^<!--[\s\S]*-->$/.test(trimmed);
 }
 
 /**
- * Extract every top-level `Math.min(...)` argument list on a line using
- * balanced parentheses so nested calls like `Math.min(Math.max(x, 1), 10)`
- * expose `10` as a top-level argument.
+ * Strip JS line and block comments while preserving string literals.
  *
- * @param {string} line
+ * @param {string} source
+ * @returns {string}
+ */
+function stripJsComments(source) {
+    let out = '';
+    let i = 0;
+    while (i < source.length) {
+        const ch = source[i];
+        const next = source[i + 1];
+        if (ch === '\'' || ch === '"' || ch === '`') {
+            const quote = ch;
+            out += ch;
+            i++;
+            while (i < source.length) {
+                const c = source[i];
+                out += c;
+                i++;
+                if (c === '\\' && i < source.length) {
+                    out += source[i];
+                    i++;
+                } else if (c === quote) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if (ch === '/' && next === '/') {
+            while (i < source.length && source[i] !== '\n') i++;
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            i += 2;
+            while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+                if (source[i] === '\n') out += '\n';
+                i++;
+            }
+            i += 2;
+            continue;
+        }
+        out += ch;
+        i++;
+    }
+    return out;
+}
+
+/**
+ * Extract all comments from a JS or HTML snippet.
+ *
+ * @param {string} filePath
+ * @param {string} text
  * @returns {string[]}
  */
-function extractMathMinArgs(line) {
+function extractComments(filePath, text) {
+    const comments = [];
+    if (isJsLikeFile(filePath)) {
+        let i = 0;
+        while (i < text.length) {
+            const ch = text[i];
+            const next = text[i + 1];
+            if (ch === '\'' || ch === '"' || ch === '`') {
+                const quote = ch;
+                i++;
+                while (i < text.length) {
+                    if (text[i] === '\\') {
+                        i += 2;
+                    } else if (text[i] === quote) {
+                        i++;
+                        break;
+                    } else {
+                        i++;
+                    }
+                }
+                continue;
+            }
+            if (ch === '/' && next === '/') {
+                const start = i + 2;
+                while (i < text.length && text[i] !== '\n') i++;
+                comments.push(text.slice(start, i).trim());
+                continue;
+            }
+            if (ch === '/' && next === '*') {
+                const start = i + 2;
+                i += 2;
+                while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+                comments.push(text.slice(start, i).trim());
+                i += 2;
+                continue;
+            }
+            i++;
+        }
+    } else {
+        const htmlCommentRe = /<!--([\s\S]*?)-->/g;
+        let m;
+        while ((m = htmlCommentRe.exec(text)) !== null) {
+            comments.push(m[1].trim());
+        }
+    }
+    return comments;
+}
+
+/**
+ * Return true when any comment in `comments` documents a concrete downstream
+ * constraint via `downstream-limit(...): <specific failure point>`.
+ *
+ * @param {string[]} comments
+ * @returns {boolean}
+ */
+export function hasValidDownstreamJustification(comments) {
+    for (const raw of comments) {
+        for (const line of raw.split('\n')) {
+            const cleaned = line.replace(/^\s*\*\s?/, '').trim();
+            const match = DOWNSTREAM_DIRECTIVE_RE.exec(cleaned);
+            if (!match) continue;
+            const detail = match[1].replace(/\s*(?:\*\/|-->)\s*$/, '').trim();
+            if (detail.replace(/\s+/g, '').length < 10) continue;
+            if (VAGUE_RATIONALE_PATTERNS.some(re => re.test(detail))) continue;
+            return true;
+        }
+    }
+    return false;
+}
+
+function extractAssignmentRhs(rawRhs) {
+    let depth = 0;
+    let out = '';
+    for (let i = 0; i < rawRhs.length; i++) {
+        const ch = rawRhs[i];
+        if (ch === '(') {
+            depth++;
+            out += ch;
+        } else if (ch === ')') {
+            if (depth === 0) break;
+            depth--;
+            out += ch;
+        } else if (ch === ',' && depth === 0) {
+            break;
+        } else {
+            out += ch;
+        }
+    }
+    return out.trim();
+}
+
+/**
+ * Safely evaluate a pure numeric literal or constant arithmetic/bitwise-shift
+ * expression (`1 * 1024 * 1024`, `1 << 20`, `64 * 1024`, `50_000`, `0x1000`).
+ * Returns `null` whenever identifiers, property accesses, calls, or invalid
+ * tokens appear.
+ *
+ * @param {string} rawExpr
+ * @returns {number | null}
+ */
+export function evaluateNumericLiteralExpr(rawExpr) {
+    const cleaned = stripJsComments(String(rawExpr ?? '')).trim();
+    if (!cleaned) return null;
+
+    const tokens = [];
+    let hasNumber = false;
+    let i = 0;
+    const numRe = /^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?)/;
+
+    while (i < cleaned.length) {
+        if (/\s/.test(cleaned[i])) {
+            i++;
+            continue;
+        }
+        const rest = cleaned.slice(i);
+        const numMatch = numRe.exec(rest);
+        if (numMatch) {
+            const rawNum = numMatch[0];
+            const after = rest[rawNum.length] || '';
+            if (/[A-Za-z_$]/.test(after)) return null;
+            const numVal = Number(rawNum.replace(/_/g, ''));
+            if (!Number.isFinite(numVal)) return null;
+            tokens.push({ type: 'num', value: numVal });
+            hasNumber = true;
+            i += rawNum.length;
+            continue;
+        }
+        if (rest.startsWith('>>>')) {
+            tokens.push({ type: 'op', value: '>>>' });
+            i += 3;
+            continue;
+        }
+        if (rest.startsWith('<<') || rest.startsWith('>>') || rest.startsWith('**')) {
+            tokens.push({ type: 'op', value: rest.slice(0, 2) });
+            i += 2;
+            continue;
+        }
+        const ch = cleaned[i];
+        if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '%') {
+            tokens.push({ type: 'op', value: ch });
+            i++;
+            continue;
+        }
+        if (ch === '(' || ch === ')') {
+            tokens.push({ type: ch, value: ch });
+            i++;
+            continue;
+        }
+        return null;
+    }
+
+    if (!hasNumber || tokens.length === 0) return null;
+
+    let pos = 0;
+
+    function parseShift() {
+        let left = parseAddSub();
+        if (left === null) return null;
+        while (pos < tokens.length && tokens[pos].type === 'op' && (
+            tokens[pos].value === '<<' || tokens[pos].value === '>>' || tokens[pos].value === '>>>'
+        )) {
+            const op = tokens[pos++].value;
+            const right = parseAddSub();
+            if (right === null) return null;
+            if (op === '<<') left = left * (2 ** right);
+            else if (op === '>>') left = left >> right;
+            else left = left >>> right;
+        }
+        return left;
+    }
+
+    function parseAddSub() {
+        let left = parseMulDiv();
+        if (left === null) return null;
+        while (pos < tokens.length && tokens[pos].type === 'op' && (tokens[pos].value === '+' || tokens[pos].value === '-')) {
+            const op = tokens[pos++].value;
+            const right = parseMulDiv();
+            if (right === null) return null;
+            left = op === '+' ? left + right : left - right;
+        }
+        return left;
+    }
+
+    function parseMulDiv() {
+        let left = parseExp();
+        if (left === null) return null;
+        while (pos < tokens.length && tokens[pos].type === 'op' && (
+            tokens[pos].value === '*' || tokens[pos].value === '/' || tokens[pos].value === '%'
+        )) {
+            const op = tokens[pos++].value;
+            const right = parseExp();
+            if (right === null || ((op === '/' || op === '%') && right === 0)) return null;
+            if (op === '*') left = left * right;
+            else if (op === '/') left = left / right;
+            else left = left % right;
+        }
+        return left;
+    }
+
+    function parseExp() {
+        const base = parseUnary();
+        if (base === null) return null;
+        if (pos < tokens.length && tokens[pos].type === 'op' && tokens[pos].value === '**') {
+            pos++;
+            const exp = parseExp();
+            if (exp === null) return null;
+            return base ** exp;
+        }
+        return base;
+    }
+
+    function parseUnary() {
+        if (pos < tokens.length && tokens[pos].type === 'op' && (tokens[pos].value === '+' || tokens[pos].value === '-')) {
+            const op = tokens[pos++].value;
+            const operand = parseUnary();
+            if (operand === null) return null;
+            return op === '-' ? -operand : operand;
+        }
+        return parsePrimary();
+    }
+
+    function parsePrimary() {
+        if (pos >= tokens.length) return null;
+        const tok = tokens[pos];
+        if (tok.type === 'num') {
+            pos++;
+            return tok.value;
+        }
+        if (tok.type === '(') {
+            pos++;
+            const inner = parseShift();
+            if (inner === null || pos >= tokens.length || tokens[pos].type !== ')') return null;
+            pos++;
+            return inner;
+        }
+        return null;
+    }
+
+    const result = parseShift();
+    if (result === null || pos !== tokens.length || !Number.isFinite(result)) {
+        return null;
+    }
+    return result;
+}
+
+/**
+ * Extract every top-level `<callee>(...)` argument list using balanced
+ * parentheses so nested and multi-line calls are handled accurately.
+ *
+ * @param {string} source
+ * @param {string} callee
+ * @returns {string[]}
+ */
+function extractCallArgs(source, callee) {
+    const code = stripJsComments(source);
     const results = [];
     let i = 0;
-    while (i < line.length) {
-        const idx = line.indexOf('Math.min', i);
+    while (i < code.length) {
+        const idx = code.indexOf(callee, i);
         if (idx === -1) break;
-        const before = idx === 0 ? '' : line[idx - 1];
-        if (/[A-Za-z0-9_$]/.test(before)) { i = idx + 8; continue; }
-        let j = idx + 8;
-        while (j < line.length && /\s/.test(line[j])) j++;
-        if (line[j] !== '(') { i = idx + 8; continue; }
+        const before = idx === 0 ? '' : code[idx - 1];
+        if (/[A-Za-z0-9_$.]/.test(before)) { i = idx + callee.length; continue; }
+        let j = idx + callee.length;
+        while (j < code.length && /\s/.test(code[j])) j++;
+        if (code[j] !== '(') { i = idx + callee.length; continue; }
         let depth = 0;
         const start = j + 1;
-        for (; j < line.length; j++) {
-            if (line[j] === '(') depth++;
-            else if (line[j] === ')') {
+        for (; j < code.length; j++) {
+            const ch = code[j];
+            if (ch === '\'' || ch === '"' || ch === '`') {
+                const quote = ch;
+                j++;
+                while (j < code.length) {
+                    if (code[j] === '\\') j += 2;
+                    else if (code[j] === quote) break;
+                    else j++;
+                }
+                continue;
+            }
+            if (ch === '(') depth++;
+            else if (ch === ')') {
                 depth--;
-                if (depth === 0) { results.push(line.slice(start, j)); j++; break; }
+                if (depth === 0) { results.push(code.slice(start, j)); j++; break; }
             }
         }
         if (depth !== 0) break;
@@ -123,59 +476,113 @@ function extractMathMinArgs(line) {
     return results;
 }
 
-/**
- * Return true when any top-level comma-separated argument is a bare integer
- * literal >= 2.
- *
- * @param {string} args
- * @returns {boolean}
- */
-function hasBareIntegerArg(args) {
+function splitTopLevelArgs(args) {
     const parts = [];
     let depth = 0;
     let cur = '';
-    for (const ch of args) {
-        if (ch === '(') {
+    for (let i = 0; i < args.length; i++) {
+        const ch = args[i];
+        if (ch === '\'' || ch === '"' || ch === '`') {
+            const quote = ch;
+            cur += ch;
+            i++;
+            while (i < args.length) {
+                cur += args[i];
+                if (args[i] === '\\' && i + 1 < args.length) {
+                    i++;
+                    cur += args[i];
+                } else if (args[i] === quote) {
+                    break;
+                }
+                i++;
+            }
+            continue;
+        }
+        if (ch === '(' || ch === '[' || ch === '{') {
             depth++;
             cur += ch;
-        } else if (ch === ')') {
+        } else if (ch === ')' || ch === ']' || ch === '}') {
             depth--;
             cur += ch;
         } else if (ch === ',' && depth === 0) {
-            parts.push(cur);
+            if (cur.trim()) parts.push(cur.trim());
             cur = '';
         } else {
             cur += ch;
         }
     }
-    if (cur) parts.push(cur);
-    for (const p of parts) {
-        if (/^\s*\d+\s*$/.test(p) && Number(p.trim()) >= 2) return true;
+    if (cur.trim()) parts.push(cur.trim());
+    return parts;
+}
+
+function hasConstantCapArg(args) {
+    for (const p of splitTopLevelArgs(args)) {
+        const val = evaluateNumericLiteralExpr(p);
+        if (val !== null && Number.isInteger(val) && val >= 2) return true;
     }
     return false;
 }
 
 /**
- * Check a single added line against all applicable rules.
+ * Check a single added statement/line against all applicable rules.
  *
  * @param {string} filePath
  * @param {string} content
+ * @param {string[]} [precedingComments]
  * @returns {{ ruleId: string, reason: string } | null}
  */
-export function checkAddedLine(filePath, content) {
+export function checkAddedLine(filePath, content, precedingComments = []) {
     if (isIgnored(filePath) || !isScanned(filePath)) return null;
-    const isJs = /\.(m|c)?[jt]s$/.test(filePath);
-    if (isJs && isCommentOnlyJsLine(content)) return null;
+    if (isCommentOnlyLine(filePath, content)) return null;
+
+    const inlineComments = extractComments(filePath, content);
+    if (hasValidDownstreamJustification([...precedingComments, ...inlineComments])) {
+        return null;
+    }
+
+    const codeToMatch = isJsLikeFile(filePath) ? stripJsComments(content) : content;
 
     for (const rule of RULES) {
         if (!rule.applies(filePath)) continue;
-        const match = rule.pattern.exec(content);
+        const match = rule.pattern.exec(codeToMatch);
         if (!match) continue;
         if (rule.skipIf && rule.skipIf(match)) continue;
-        if (rule.check && !rule.check(content)) continue;
+        if (rule.check && !rule.check(codeToMatch)) continue;
         return { ruleId: rule.id, reason: rule.reason };
     }
     return null;
+}
+
+function needsContinuation(filePath, combinedContent) {
+    if (isJsLikeFile(filePath)) {
+        const stripped = stripJsComments(combinedContent);
+        let parenDepth = 0;
+        for (let i = 0; i < stripped.length; i++) {
+            const ch = stripped[i];
+            if (ch === '\'' || ch === '"' || ch === '`') {
+                const quote = ch;
+                i++;
+                while (i < stripped.length) {
+                    if (stripped[i] === '\\') i += 2;
+                    else if (stripped[i] === quote) break;
+                    else i++;
+                }
+                continue;
+            }
+            if (ch === '(') parenDepth++;
+            else if (ch === ')') parenDepth--;
+        }
+        if (parenDepth > 0) return true;
+        if (/\b(?:const|let|var)\s+(?:MAX_[A-Z0-9_]+|[A-Z0-9_]+_(?:MAX|LIMIT|CAP|CEILING))\s*=\s*$/.test(stripped)) {
+            return true;
+        }
+        return false;
+    }
+    const lastInputIdx = combinedContent.toLowerCase().lastIndexOf('<input');
+    if (lastInputIdx !== -1 && combinedContent.indexOf('>', lastInputIdx) === -1) {
+        return true;
+    }
+    return false;
 }
 
 /**
@@ -212,19 +619,70 @@ export function parseAddedDiffLines(diffText) {
 }
 
 /**
- * Scan unified `-U0` diff text and return all violations.
+ * Scan unified `-U0` diff text, merging contiguous unclosed multi-line
+ * expressions and pairing immediately-preceding added comments with their
+ * target statement.
  *
  * @param {string} diffText
  * @returns {Array<{ file: string, line: number, ruleId: string, reason: string }>}
  */
 export function scanDiff(diffText) {
     const violations = [];
-    for (const { file, line, content } of parseAddedDiffLines(diffText)) {
-        const hit = checkAddedLine(file, content);
-        if (hit) {
-            violations.push({ file, line, ruleId: hit.ruleId, reason: hit.reason });
+    const added = parseAddedDiffLines(diffText);
+    let idx = 0;
+    let currentFile = null;
+    let lastCommentLine = -1;
+    let precedingComments = [];
+
+    while (idx < added.length) {
+        const entry = added[idx];
+        if (entry.file !== currentFile) {
+            currentFile = entry.file;
+            lastCommentLine = -1;
+            precedingComments = [];
         }
+
+        if (!entry.content.trim()) {
+            precedingComments = [];
+            lastCommentLine = -1;
+            idx++;
+            continue;
+        }
+
+        if (isCommentOnlyLine(entry.file, entry.content)) {
+            if (lastCommentLine !== entry.line - 1) {
+                precedingComments = [];
+            }
+            precedingComments.push(...extractComments(entry.file, entry.content));
+            lastCommentLine = entry.line;
+            idx++;
+            continue;
+        }
+
+        const activePreceding = lastCommentLine === entry.line - 1 ? precedingComments : [];
+        precedingComments = [];
+        lastCommentLine = -1;
+
+        let combined = entry.content;
+        let endLine = entry.line;
+        while (
+            needsContinuation(entry.file, combined)
+            && idx + 1 < added.length
+            && added[idx + 1].file === entry.file
+            && added[idx + 1].line === endLine + 1
+        ) {
+            idx++;
+            endLine = added[idx].line;
+            combined += '\n' + added[idx].content;
+        }
+
+        const hit = checkAddedLine(entry.file, combined, activePreceding);
+        if (hit) {
+            violations.push({ file: entry.file, line: entry.line, ruleId: hit.ruleId, reason: hit.reason });
+        }
+        idx++;
     }
+
     return violations;
 }
 
@@ -267,10 +725,11 @@ function reportViolations(violations, { warnOnly = false } = {}) {
     console.error(`
 How to resolve:
   1. Remove the cap when no real downstream constraint requires it.
-  2. If a concrete downstream constraint requires the constant (protocol,
-     storage, transport, hardware, or UI layout limit), skip the local hook
-     intentionally with "git commit --no-verify" instead of adding inline
-     bypass comments.
+  2. When a concrete protocol, storage, transport, hardware, or UI layout
+     limit requires the bound, document the specific downstream failure point
+     on the same line or the immediately preceding added comment line:
+       // downstream-limit(protocol|storage|transport|hardware|ui-layout): <concrete failure point>
+     (or <!-- downstream-limit(...): <concrete failure point> --> in HTML).
 `);
     process.exit(1);
 }
