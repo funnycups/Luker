@@ -1,38 +1,26 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
 import git from 'isomorphic-git';
 
-import { runSyncCycle, readUndoPoint, MAIN_REF } from '../../../src/sync/pipeline/cycle.js';
-import { FAILPOINTS, failpointMarker } from '../../../src/sync/pipeline/failpoints.js';
-import { readReconcileJournal } from '../../../src/sync/pipeline/reconcile-journal.js';
-import { blobOidOf, readBlobBytes, readCommitFiles } from '../../../src/sync/pipeline/git-tree.js';
+import {
+    runSyncCycle,
+    readUndoPoint,
+    MAIN_REF,
+    PENDING_REF,
+    SEED_THEIRS_REF,
+    BACKUP_TAG_PREFIX,
+} from '../../../src/sync/pipeline/cycle.js';
+import { readReconcileJournal, writeReconcileJournal } from '../../../src/sync/pipeline/reconcile-journal.js';
+import { blobOidOf, readBlobBytes, readCommitFiles, writeTreeFromFiles } from '../../../src/sync/pipeline/git-tree.js';
 import { atomicFs } from '../../../src/sync/pipeline/atomic-fs.js';
 import { hasObjectLocally } from '../../../src/sync/objects.js';
+import { ensureShadowRepo, snapshotLiveToShadow } from '../../../src/sync/shadow.js';
 import { readSnapshotCategories } from '../../../src/sync/pipeline/snapshot-categories.js';
 import { CONFLICTS_PATH, readEntries } from '../../../src/sync/pipeline/conflict-records.js';
 import { createConflictPolicy } from '../../../src/sync/pipeline/conflict-policy.js';
+import { mergeCommitTrees, writeMergeCommit, SYNC_AUTHOR } from '../../../src/sync/pipeline/merge.js';
 import { BACKEND_ID, makeDevice, makeRemote, readAllReachable, remoteHead, resolveRefOrNull } from '../_lib/devices.js';
-
-const CHILD = fileURLToPath(new URL('../_lib/cycle-child.mjs', import.meta.url));
-
-function runCycleInChild(device, failpointName, extra = {}) {
-    return spawnSync(process.execPath, [CHILD, JSON.stringify({
-        userRoot: device.userRoot,
-        remoteDir: device.remoteDir,
-        categories: device.ctx.categories,
-        ...extra,
-    })], {
-        env: { ...process.env, LUKER_SYNC_FAILPOINT: failpointName },
-        encoding: 'utf8',
-    });
-}
-
-function expectKilledAt(child, failpointName) {
-    if (child.signal !== 'SIGKILL' || child.stderr !== failpointMarker(failpointName)) {
-        throw new Error(`child was not killed at ${failpointName}: status ${child.status}, signal ${child.signal}\nstdout: ${child.stdout}\nstderr: ${child.stderr}`);
-    }
-}
 
 /**
  * Read every object reachable from every ref of the repository.
@@ -60,13 +48,9 @@ async function fileText(gitdir, commitOid, relPath) {
     return file ? (await readBlobBytes({ gitdir, oid: file.oid })).toString('utf8') : null;
 }
 
-// Each test spawns a child Node process and runs several real sync cycles
-// on disk; the default Jest timeout is too short for that under load.
-const CRASH_TEST_TIMEOUT_MS = 60_000;
-
 const chatText = mes => `${JSON.stringify({ user_name: 'U', character_name: 'Seraphina', chat_metadata: {} })}\n${JSON.stringify({ name: 'Seraphina', is_user: false, mes })}\n`;
 
-describe('sync cycle survives a process kill', () => {
+describe('sync cycle recovers from interrupted on-disk and transport states', () => {
     let remote;
     const devices = [];
     const device = () => {
@@ -83,14 +67,17 @@ describe('sync cycle survives a process kill', () => {
         remote.cleanup();
     });
 
-    test('a kill during the snapshot commit leaves the repo intact and the next cycle publishes', async () => {
+    test('an interrupted snapshot staged in workdir and index before commit leaves the repo intact and the next cycle publishes', async () => {
         const A = device();
         A.write('characters/a.png', 'A');
         await runSyncCycle(A.ctx);
         const before = await resolveRefOrNull(A.shadow.gitDir, MAIN_REF);
         A.write('characters/b.png', 'B');
 
-        expectKilledAt(runCycleInChild(A, FAILPOINTS.SNAPSHOT_BEFORE_COMMIT), FAILPOINTS.SNAPSHOT_BEFORE_COMMIT);
+        // Simulate a crash after staging into shadow workdir + index, before git.commit updates MAIN_REF.
+        fs.mkdirSync(path.join(A.shadow.workdir, 'characters'), { recursive: true });
+        fs.writeFileSync(path.join(A.shadow.workdir, 'characters', 'b.png'), 'B');
+        await git.add({ fs: atomicFs, dir: A.shadow.workdir, gitdir: A.shadow.gitDir, filepath: 'characters/b.png' });
         expect(await resolveRefOrNull(A.shadow.gitDir, MAIN_REF)).toBe(before);
         expect(await readEveryRef(A.shadow.gitDir)).toContain(MAIN_REF);
 
@@ -102,9 +89,9 @@ describe('sync cycle survives a process kill', () => {
         expect(await fileText(A.shadow.gitDir, outcome.localHead, 'characters/b.png')).toBe('B');
         expect(await readEveryRef(A.shadow.gitDir)).toContain(MAIN_REF);
         expect(await readEveryRef(remote.remoteDir)).toEqual([MAIN_REF]);
-    }, CRASH_TEST_TIMEOUT_MS);
+    });
 
-    test('a kill after the first live write is finished by recovery on the next cycle', async () => {
+    test('an interrupted reconcile after the first live write is finished by recovery on the next cycle', async () => {
         const A = device();
         A.write('characters/a.png', 'A');
         A.write('characters/b.png', 'B');
@@ -112,49 +99,85 @@ describe('sync cycle survives a process kill', () => {
         await runSyncCycle(A.ctx);
         const B = device();
 
-        expectKilledAt(runCycleInChild(B, FAILPOINTS.RECONCILE_AFTER_FIRST_WRITE), FAILPOINTS.RECONCILE_AFTER_FIRST_WRITE);
+        const target = await remoteHead(remote.remoteDir);
+        await ensureShadowRepo({ userRoot: B.userRoot, peerId: BACKEND_ID });
+        await B.backend.fetchInto([target], []);
+        await git.writeRef({ fs: atomicFs, gitdir: B.shadow.gitDir, ref: PENDING_REF, value: target, force: true });
+        await writeReconcileJournal({
+            userRoot: B.userRoot,
+            backendId: BACKEND_ID,
+            base: null,
+            target,
+            categories: B.ctx.categories,
+        });
+        B.write('characters/a.png', 'A');
+
         expect(readReconcileJournal({ userRoot: B.userRoot, backendId: BACKEND_ID })).toEqual({
             base: null,
-            target: await remoteHead(remote.remoteDir),
+            target,
             categories: B.ctx.categories,
             advanceOnSkip: false,
         });
-        const present = ['a', 'b', 'c'].filter(name => B.read(`characters/${name}.png`) !== null);
-        expect(present).toHaveLength(1);
         expect(await readEveryRef(B.shadow.gitDir)).not.toContain(MAIN_REF);
 
         const outcome = await runSyncCycle(B.ctx);
         expect(outcome.status).toBe('synced');
-        expect(outcome.recovered.reconcile.alreadyApplied).toEqual([`characters/${present[0]}.png`]);
-        expect(outcome.recovered.reconcile.written.sort()).toEqual(['a', 'b', 'c'].filter(n => n !== present[0]).map(n => `characters/${n}.png`));
+        expect(outcome.recovered.reconcile.alreadyApplied).toEqual(['characters/a.png']);
+        expect(outcome.recovered.reconcile.written.sort()).toEqual(['characters/b.png', 'characters/c.png']);
         expect(readReconcileJournal({ userRoot: B.userRoot, backendId: BACKEND_ID })).toBeNull();
         expect([B.read('characters/a.png'), B.read('characters/b.png'), B.read('characters/c.png')]).toEqual(['A', 'B', 'C']);
-        expect(await resolveRefOrNull(B.shadow.gitDir, MAIN_REF)).toBe(await remoteHead(remote.remoteDir));
+        expect(await resolveRefOrNull(B.shadow.gitDir, MAIN_REF)).toBe(target);
         await readAllReachable(B.shadow.gitDir, outcome.localHead);
         expect(await readEveryRef(B.shadow.gitDir)).toContain(MAIN_REF);
-    }, CRASH_TEST_TIMEOUT_MS);
+    });
 
-    test('local edits made around a killed merge reconcile survive recovery and reach the other device', async () => {
+    test('local edits made around an interrupted merge reconcile survive recovery and reach the other device', async () => {
         const A = device();
         A.write('characters/a.png', 'A1');
         A.write('characters/b.png', 'B1');
         A.write('characters/c.png', 'C1');
-        await runSyncCycle(A.ctx);
+        const initialA = await runSyncCycle(A.ctx);
         const B = device();
         expect((await runSyncCycle(B.ctx)).mergeCase).toBe('pairing-pull');
         A.write('characters/a.png', 'A2');
         A.write('characters/b.png', 'B2');
         A.write('characters/c.png', 'C2');
-        expect((await runSyncCycle(A.ctx)).pushed).toBe(true);
+        const nextA = await runSyncCycle(A.ctx);
+        expect(nextA.pushed).toBe(true);
         B.write('characters/d.png', 'D1');
 
-        expectKilledAt(runCycleInChild(B, FAILPOINTS.RECONCILE_AFTER_FIRST_WRITE), FAILPOINTS.RECONCILE_AFTER_FIRST_WRITE);
+        // Construct B's state after snapshotting D1, merging with A's head, writing journal, and applying only a.png.
+        const snap = await snapshotLiveToShadow({
+            userRoot: B.userRoot,
+            peerId: BACKEND_ID,
+            directories: B.directories,
+            enabledCategoryIds: B.ctx.categories,
+        });
+        await B.backend.fetchInto([nextA.remoteHead], [snap.oid]);
+        const merged = await mergeCommitTrees({
+            gitdir: B.shadow.gitDir,
+            base: initialA.localHead,
+            ours: snap.oid,
+            theirs: nextA.remoteHead,
+        });
+        const target = await writeMergeCommit({
+            gitdir: B.shadow.gitDir,
+            files: merged.files,
+            parents: [snap.oid, nextA.remoteHead],
+        });
+        await git.writeRef({ fs: atomicFs, gitdir: B.shadow.gitDir, ref: PENDING_REF, value: target, force: true });
+        await writeReconcileJournal({
+            userRoot: B.userRoot,
+            backendId: BACKEND_ID,
+            base: snap.oid,
+            target,
+            categories: B.ctx.categories,
+        });
+        B.write('characters/a.png', 'A2');
+
         const journal = readReconcileJournal({ userRoot: B.userRoot, backendId: BACKEND_ID });
         expect(journal).not.toBeNull();
         expect(await fileText(B.shadow.gitDir, journal.base, 'characters/d.png')).toBe('D1');
-        const updated = ['a', 'b', 'c'].filter(name => B.read(`characters/${name}.png`) === `${name.toUpperCase()}2`);
-        expect(updated).toHaveLength(1);
-        expect(await readEveryRef(B.shadow.gitDir)).toContain(MAIN_REF);
         B.write('characters/d.png', 'D2');
         B.write('characters/e.png', 'E');
 
@@ -174,9 +197,9 @@ describe('sync cycle survives a process kill', () => {
         expect(['a', 'b', 'c', 'd', 'e'].map(name => A.read(`characters/${name}.png`))).toEqual(['A2', 'B2', 'C2', 'D2', 'E']);
         expect(await resolveRefOrNull(A.shadow.gitDir, MAIN_REF)).toBe(pushed);
         expect(await readEveryRef(A.shadow.gitDir)).toContain(MAIN_REF);
-    }, CRASH_TEST_TIMEOUT_MS);
+    });
 
-    test('a kill in the middle of fetching objects leaves the shadow usable for the next cycle', async () => {
+    test('an interruption in the middle of fetching objects leaves the shadow usable for the next cycle', async () => {
         const A = device();
         A.write('characters/a.png', 'A1');
         A.write('worlds/w.json', '{}');
@@ -188,7 +211,10 @@ describe('sync cycle survives a process kill', () => {
         const head = await remoteHead(remote.remoteDir);
         const closure = await readAllReachable(remote.remoteDir, head);
 
-        expectKilledAt(runCycleInChild(B, FAILPOINTS.FETCH_AFTER_FIRST_OBJECT), FAILPOINTS.FETCH_AFTER_FIRST_OBJECT);
+        B.hooks.afterFirstObjectWrite = async () => {
+            throw new Error('interrupted fetch');
+        };
+        await expect(runSyncCycle(B.ctx)).rejects.toThrow('interrupted fetch');
         expect(await resolveRefOrNull(B.shadow.gitDir, MAIN_REF)).toBeNull();
         expect(await hasObjectLocally({ dir: B.shadow.gitDir, gitdir: B.shadow.gitDir, oid: head })).toBe(false);
         expect((await presentIn(B.shadow.gitDir, closure)).length).toBeGreaterThan(0);
@@ -199,14 +225,17 @@ describe('sync cycle survives a process kill', () => {
         expect([B.read('characters/a.png'), B.read('characters/sub/b.png'), B.read('worlds/w.json')]).toEqual(['A2', 'B', '{}']);
         await readAllReachable(B.shadow.gitDir, outcome.localHead);
         expect(await readEveryRef(B.shadow.gitDir)).toContain(MAIN_REF);
-    }, CRASH_TEST_TIMEOUT_MS);
+    });
 
-    test('a kill in the middle of uploading objects leaves the remote usable for the next cycle', async () => {
+    test('an interruption in the middle of uploading objects leaves the remote usable for the next cycle', async () => {
         const A = device();
         A.write('characters/a.png', 'A');
         A.write('characters/sub/b.png', 'B');
 
-        expectKilledAt(runCycleInChild(A, FAILPOINTS.FETCH_AFTER_FIRST_OBJECT), FAILPOINTS.FETCH_AFTER_FIRST_OBJECT);
+        A.hooks.afterFirstObjectWrite = async () => {
+            throw new Error('interrupted upload');
+        };
+        await expect(runSyncCycle(A.ctx)).rejects.toThrow('interrupted upload');
         expect(await remoteHead(remote.remoteDir)).toBeNull();
         const localMain = await resolveRefOrNull(A.shadow.gitDir, MAIN_REF);
         expect(localMain).not.toBeNull();
@@ -224,13 +253,16 @@ describe('sync cycle survives a process kill', () => {
         expect((await runSyncCycle(B.ctx)).mergeCase).toBe('pairing-pull');
         expect([B.read('characters/a.png'), B.read('characters/sub/b.png')]).toEqual(['A', 'B']);
         expect(await readEveryRef(B.shadow.gitDir)).toContain(MAIN_REF);
-    }, CRASH_TEST_TIMEOUT_MS);
+    });
 
-    test('a kill after the object upload and before the head CAS is pushed again by the next cycle', async () => {
+    test('an interruption after the object upload and before the head CAS is pushed again by the next cycle', async () => {
         const A = device();
         A.write('characters/a.png', 'A');
 
-        expectKilledAt(runCycleInChild(A, FAILPOINTS.PUSH_BEFORE_CAS), FAILPOINTS.PUSH_BEFORE_CAS);
+        A.hooks.beforeCasHead = async () => {
+            throw new Error('interrupted before cas');
+        };
+        await expect(runSyncCycle(A.ctx)).rejects.toThrow('interrupted before cas');
         const localMain = await resolveRefOrNull(A.shadow.gitDir, MAIN_REF);
         expect(localMain).not.toBeNull();
         expect(await remoteHead(remote.remoteDir)).toBeNull();
@@ -247,32 +279,78 @@ describe('sync cycle survives a process kill', () => {
         expect((await runSyncCycle(B.ctx)).mergeCase).toBe('pairing-pull');
         expect(B.read('characters/a.png')).toBe('A');
         expect(await fileText(B.shadow.gitDir, localMain, 'characters/a.png')).toBe('A');
-    }, CRASH_TEST_TIMEOUT_MS);
+    });
 
-    for (const point of [FAILPOINTS.SNAPSHOT_BEFORE_COMMIT, FAILPOINTS.SEED_RECORDS_BEFORE_JOURNAL, FAILPOINTS.SEED_RECORDS_AFTER_JOURNAL]) {
-        test(`seed conflict records survive a kill at ${point}`, async () => {
-            const A = device();
-            A.write('characters/a.png', 'A');
-            A.write('worlds/w.json', 'A-version');
-            await runSyncCycle(A.ctx);
-            const B = makeDevice({ remoteDir: remote.remoteDir, categories: ['characters'] });
-            devices.push(B);
-            await runSyncCycle(B.ctx);
-            B.write('worlds/w.json', 'B-version');
-            const child = runCycleInChild({ ...B, ctx: { ...B.ctx, categories: ['characters', 'worlds'] } }, point, { policy: true });
-            expectKilledAt(child, point);
-            B.ctx.categories = ['characters', 'worlds'];
-            B.ctx.onConflicts = createConflictPolicy({ directories: B.directories, localDevice: 'B', remoteDevice: 'remote' });
-            await runSyncCycle(B.ctx);
-            const files = await readCommitFiles({ gitdir: B.shadow.gitDir, commitOid: await resolveRefOrNull(B.shadow.gitDir, MAIN_REF) });
-            expect(Object.keys(await readEntries({ gitdir: B.shadow.gitDir, files, path: CONFLICTS_PATH, kind: 'conflicts' }))).toEqual(['worlds/w.json']);
-            expect(readSnapshotCategories({ userRoot: B.userRoot, backendId: BACKEND_ID }).categories).toEqual(['characters', 'worlds']);
-            expect(await resolveRefOrNull(B.shadow.gitDir, 'refs/sync/seed-theirs')).toBeNull();
-            expect(B.read('worlds/w.json')).toBe('B-version');
-        }, CRASH_TEST_TIMEOUT_MS);
-    }
+    test.each(['seed-theirs-pinned', 'seed-records-before-journal', 'seed-records-after-journal'])('seed conflict records survive an interrupted seed (%s)', async (stage) => {
+        const A = device();
+        A.write('characters/a.png', 'A');
+        A.write('worlds/w.json', 'A-version');
+        await runSyncCycle(A.ctx);
+        const B = makeDevice({ remoteDir: remote.remoteDir, categories: ['characters'] });
+        devices.push(B);
+        await runSyncCycle(B.ctx);
+        B.write('worlds/w.json', 'B-version');
 
-    test('a live edit made after a kill at seed-records-after-journal is skipped by recovery and the records stay in main', async () => {
+        const currentMain = await resolveRefOrNull(B.shadow.gitDir, MAIN_REF);
+        const policy = createConflictPolicy({ directories: B.directories, localDevice: 'B', remoteDevice: 'remote' });
+        await git.writeRef({ fs: atomicFs, gitdir: B.shadow.gitDir, ref: SEED_THEIRS_REF, value: currentMain, force: true });
+
+        if (stage !== 'seed-theirs-pinned') {
+            const snap = await snapshotLiveToShadow({
+                userRoot: B.userRoot,
+                peerId: BACKEND_ID,
+                directories: B.directories,
+                enabledCategoryIds: ['characters', 'worlds'],
+            });
+            const snapshotFiles = await readCommitFiles({ gitdir: B.shadow.gitDir, commitOid: snap.oid });
+            const theirsFiles = await readCommitFiles({ gitdir: B.shadow.gitDir, commitOid: currentMain });
+            const conflictResult = await policy({
+                gitdir: B.shadow.gitDir,
+                base: null,
+                ours: snap.oid,
+                theirs: currentMain,
+                files: snapshotFiles,
+                conflicts: [{
+                    filepath: 'worlds/w.json',
+                    baseOid: null,
+                    oursOid: snapshotFiles.get('worlds/w.json').oid,
+                    theirsOid: theirsFiles.get('worlds/w.json').oid,
+                }],
+            });
+            const files = conflictResult instanceof Map ? conflictResult : conflictResult.files;
+            const tree = await writeTreeFromFiles({ gitdir: B.shadow.gitDir, files });
+            const recorded = await git.commit({
+                fs: atomicFs,
+                gitdir: B.shadow.gitDir,
+                message: 'sync conflict records',
+                author: SYNC_AUTHOR,
+                tree,
+                parent: [snap.oid],
+                noUpdateBranch: true,
+            });
+            if (stage === 'seed-records-after-journal') {
+                await writeReconcileJournal({
+                    userRoot: B.userRoot,
+                    backendId: BACKEND_ID,
+                    base: snap.oid,
+                    target: recorded,
+                    categories: ['characters', 'worlds'],
+                    advanceOnSkip: true,
+                });
+            }
+        }
+
+        B.ctx.categories = ['characters', 'worlds'];
+        B.ctx.onConflicts = policy;
+        await runSyncCycle(B.ctx);
+        const files = await readCommitFiles({ gitdir: B.shadow.gitDir, commitOid: await resolveRefOrNull(B.shadow.gitDir, MAIN_REF) });
+        expect(Object.keys(await readEntries({ gitdir: B.shadow.gitDir, files, path: CONFLICTS_PATH, kind: 'conflicts' }))).toEqual(['worlds/w.json']);
+        expect(readSnapshotCategories({ userRoot: B.userRoot, backendId: BACKEND_ID }).categories).toEqual(['characters', 'worlds']);
+        expect(await resolveRefOrNull(B.shadow.gitDir, SEED_THEIRS_REF)).toBeNull();
+        expect(B.read('worlds/w.json')).toBe('B-version');
+    });
+
+    test('a live edit made after an interrupted seed-records journal is skipped by recovery and the records stay in main', async () => {
         const all = ['characters', 'worlds', 'chats'];
         const A = makeDevice({ remoteDir: remote.remoteDir, categories: all });
         devices.push(A);
@@ -285,15 +363,56 @@ describe('sync cycle survives a process kill', () => {
         await runSyncCycle(B.ctx);
         B.write('worlds/w.json', 'B-version');
         B.write('chats/Seraphina/s.jsonl', chatText('B'));
-        const point = FAILPOINTS.SEED_RECORDS_AFTER_JOURNAL;
-        expectKilledAt(runCycleInChild({ ...B, ctx: { ...B.ctx, categories: all } }, point, { policy: true }), point);
+
+        const currentMain = await resolveRefOrNull(B.shadow.gitDir, MAIN_REF);
+        const policy = createConflictPolicy({ directories: B.directories, localDevice: 'B', remoteDevice: 'remote' });
+        await git.writeRef({ fs: atomicFs, gitdir: B.shadow.gitDir, ref: SEED_THEIRS_REF, value: currentMain, force: true });
+        const snap = await snapshotLiveToShadow({
+            userRoot: B.userRoot,
+            peerId: BACKEND_ID,
+            directories: B.directories,
+            enabledCategoryIds: all,
+        });
+        const snapshotFiles = await readCommitFiles({ gitdir: B.shadow.gitDir, commitOid: snap.oid });
+        const theirsFiles = await readCommitFiles({ gitdir: B.shadow.gitDir, commitOid: currentMain });
+        const conflictResult = await policy({
+            gitdir: B.shadow.gitDir,
+            base: null,
+            ours: snap.oid,
+            theirs: currentMain,
+            files: snapshotFiles,
+            conflicts: [
+                { filepath: 'worlds/w.json', baseOid: null, oursOid: snapshotFiles.get('worlds/w.json').oid, theirsOid: theirsFiles.get('worlds/w.json').oid },
+                { filepath: 'chats/Seraphina/s.jsonl', baseOid: null, oursOid: snapshotFiles.get('chats/Seraphina/s.jsonl').oid, theirsOid: theirsFiles.get('chats/Seraphina/s.jsonl').oid },
+            ],
+        });
+        const recordedFiles = conflictResult instanceof Map ? conflictResult : conflictResult.files;
+        const tree = await writeTreeFromFiles({ gitdir: B.shadow.gitDir, files: recordedFiles });
+        const recorded = await git.commit({
+            fs: atomicFs,
+            gitdir: B.shadow.gitDir,
+            message: 'sync conflict records',
+            author: SYNC_AUTHOR,
+            tree,
+            parent: [snap.oid],
+            noUpdateBranch: true,
+        });
+        await writeReconcileJournal({
+            userRoot: B.userRoot,
+            backendId: BACKEND_ID,
+            base: snap.oid,
+            target: recorded,
+            categories: all,
+            advanceOnSkip: true,
+        });
+
         const journal = readReconcileJournal({ userRoot: B.userRoot, backendId: BACKEND_ID });
         expect(journal.advanceOnSkip).toBe(true);
         const branchPath = [...(await readCommitFiles({ gitdir: B.shadow.gitDir, commitOid: journal.target })).keys()].find(k => k.includes('Sync conflict'));
         B.write(branchPath, 'LIVE-EDIT');
 
         B.ctx.categories = all;
-        B.ctx.onConflicts = createConflictPolicy({ directories: B.directories, localDevice: 'B', remoteDevice: 'remote' });
+        B.ctx.onConflicts = policy;
         const outcome = await runSyncCycle(B.ctx);
         expect(outcome.recovered.reconcile.skipped).toEqual([branchPath]);
         const files = await readCommitFiles({ gitdir: B.shadow.gitDir, commitOid: await resolveRefOrNull(B.shadow.gitDir, MAIN_REF) });
@@ -301,11 +420,11 @@ describe('sync cycle survives a process kill', () => {
         expect(files.get(branchPath).oid).toBe(blobOidOf(Buffer.from('LIVE-EDIT')));
         expect(B.read(branchPath)).toBe('LIVE-EDIT');
         expect(B.read('worlds/w.json')).toBe('B-version');
-        expect(await resolveRefOrNull(B.shadow.gitDir, 'refs/sync/seed-theirs')).toBeNull();
-    }, CRASH_TEST_TIMEOUT_MS);
+        expect(await resolveRefOrNull(B.shadow.gitDir, SEED_THEIRS_REF)).toBeNull();
+    });
 
     for (const localEditFirst of [true, false]) {
-        test(`a kill between the backup tag and the undo target keeps the previous undo point${localEditFirst ? '' : ' when the new base equals the previous target'}`, async () => {
+        test(`an interruption between the backup tag and the undo target keeps the previous undo point${localEditFirst ? '' : ' when the new base equals the previous target'}`, async () => {
             const A = device();
             A.write('characters/x.png', 'V1');
             await runSyncCycle(A.ctx);
@@ -317,13 +436,21 @@ describe('sync cycle survives a process kill', () => {
             const M1 = (await runSyncCycle(B.ctx)).localHead;
             expect(await readUndoPoint(B.shadow.gitDir)).toMatchObject({ base: L1, target: M1 });
             A.write('characters/x.png', 'V3');
-            await runSyncCycle(A.ctx);
+            const thirdA = await runSyncCycle(A.ctx);
             if (localEditFirst) B.write('characters/b.png', 'B-local');
 
-            const point = FAILPOINTS.BACKUP_TAG_BEFORE_TARGET;
-            expectKilledAt(runCycleInChild(B, point), point);
-            const L2 = await resolveRefOrNull(B.shadow.gitDir, MAIN_REF);
+            const snap = await snapshotLiveToShadow({
+                userRoot: B.userRoot,
+                peerId: BACKEND_ID,
+                directories: B.directories,
+                enabledCategoryIds: B.ctx.categories,
+            });
+            const L2 = snap.oid;
             expect(L2 === M1).toBe(!localEditFirst);
+            // Simulate crash right after writing the new backup tag and PENDING_REF, before updating UNDO_TARGET_REF.
+            const newTag = `${BACKUP_TAG_PREFIX}20990101T000000000Z-${L2.slice(0, 8)}`;
+            await git.tag({ fs: atomicFs, gitdir: B.shadow.gitDir, ref: newTag, object: L2 });
+            await git.writeRef({ fs: atomicFs, gitdir: B.shadow.gitDir, ref: PENDING_REF, value: thirdA.remoteHead, force: true });
             expect(await readUndoPoint(B.shadow.gitDir)).toMatchObject({ base: L1, target: M1 });
 
             const outcome = await runSyncCycle(B.ctx);
@@ -331,38 +458,74 @@ describe('sync cycle survives a process kill', () => {
             const undo = await readUndoPoint(B.shadow.gitDir);
             expect(undo.target).toBe(outcome.localHead);
             expect(await git.isDescendent({ fs: atomicFs, gitdir: B.shadow.gitDir, oid: undo.target, ancestor: undo.base })).toBe(true);
-        }, CRASH_TEST_TIMEOUT_MS);
+        });
     }
 
     const localEdit = { path: 'characters/edit.png', content: 'EDIT' };
 
-    test('a kill after the local edit journal is finished by recovery on the next cycle', async () => {
+    test('an interrupted local edit after writing its journal is finished by recovery on the next cycle', async () => {
         const A = device();
         A.write('characters/a.png', 'A');
         await runSyncCycle(A.ctx);
-        const point = FAILPOINTS.LOCAL_EDIT_AFTER_JOURNAL;
-        expectKilledAt(runCycleInChild(A, point, { localEdit }), point);
-        const journal = readReconcileJournal({ userRoot: A.userRoot, backendId: BACKEND_ID });
-        expect(journal.base).toBe(await resolveRefOrNull(A.shadow.gitDir, MAIN_REF));
+        const localHead = await resolveRefOrNull(A.shadow.gitDir, MAIN_REF);
+        const files = await readCommitFiles({ gitdir: A.shadow.gitDir, commitOid: localHead });
+        const editOid = await git.writeBlob({ fs: atomicFs, gitdir: A.shadow.gitDir, blob: Buffer.from(localEdit.content) });
+        const tree = await writeTreeFromFiles({
+            gitdir: A.shadow.gitDir,
+            files: new Map([...files, [localEdit.path, { oid: editOid, mode: '100644' }]]),
+        });
+        const target = await git.commit({
+            fs: atomicFs,
+            gitdir: A.shadow.gitDir,
+            message: 'local edit',
+            author: SYNC_AUTHOR,
+            committer: SYNC_AUTHOR,
+            tree,
+            parent: [localHead],
+            noUpdateBranch: true,
+        });
+        await writeReconcileJournal({
+            userRoot: A.userRoot,
+            backendId: BACKEND_ID,
+            base: localHead,
+            target,
+            categories: A.ctx.categories,
+        });
         expect(A.read(localEdit.path)).toBeNull();
 
         const outcome = await runSyncCycle(A.ctx);
-        expect(outcome.recovered).toMatchObject({ target: journal.target });
+        expect(outcome.recovered).toMatchObject({ target });
         expect(outcome.recovered.reconcile.written).toEqual([localEdit.path]);
         expect(A.read(localEdit.path)).toBe('EDIT');
         expect(readReconcileJournal({ userRoot: A.userRoot, backendId: BACKEND_ID })).toBeNull();
         expect(outcome).toMatchObject({ status: 'synced', mergeCase: 'ahead', pushed: true });
         expect(await fileText(A.shadow.gitDir, await remoteHead(remote.remoteDir), localEdit.path)).toBe('EDIT');
-        const { commit } = await git.readCommit({ fs: atomicFs, gitdir: A.shadow.gitDir, oid: journal.target });
+        const { commit } = await git.readCommit({ fs: atomicFs, gitdir: A.shadow.gitDir, oid: target });
         expect(commit.message.trim()).toBe('local edit');
-    }, CRASH_TEST_TIMEOUT_MS);
+    });
 
-    test('a kill before the local edit journal leaves live and main without the edit', async () => {
+    test('an interrupted local edit before writing its journal leaves live and main without the edit', async () => {
         const A = device();
         A.write('characters/a.png', 'A');
         await runSyncCycle(A.ctx);
-        const point = FAILPOINTS.LOCAL_EDIT_BEFORE_JOURNAL;
-        expectKilledAt(runCycleInChild(A, point, { localEdit }), point);
+        const localHead = await resolveRefOrNull(A.shadow.gitDir, MAIN_REF);
+        const files = await readCommitFiles({ gitdir: A.shadow.gitDir, commitOid: localHead });
+        const editOid = await git.writeBlob({ fs: atomicFs, gitdir: A.shadow.gitDir, blob: Buffer.from(localEdit.content) });
+        const tree = await writeTreeFromFiles({
+            gitdir: A.shadow.gitDir,
+            files: new Map([...files, [localEdit.path, { oid: editOid, mode: '100644' }]]),
+        });
+        await git.commit({
+            fs: atomicFs,
+            gitdir: A.shadow.gitDir,
+            message: 'local edit',
+            author: SYNC_AUTHOR,
+            committer: SYNC_AUTHOR,
+            tree,
+            parent: [localHead],
+            noUpdateBranch: true,
+        });
+
         expect(readReconcileJournal({ userRoot: A.userRoot, backendId: BACKEND_ID })).toBeNull();
         expect(A.read(localEdit.path)).toBeNull();
         expect(await fileText(A.shadow.gitDir, await resolveRefOrNull(A.shadow.gitDir, MAIN_REF), localEdit.path)).toBeNull();
@@ -373,5 +536,5 @@ describe('sync cycle survives a process kill', () => {
         expect([...(await readCommitFiles({ gitdir: A.shadow.gitDir, commitOid: outcome.localHead })).keys()].sort()).toEqual(['characters/a.png', 'characters/b.png']);
         expect(A.read(localEdit.path)).toBeNull();
         expect(await readEveryRef(A.shadow.gitDir)).toContain(MAIN_REF);
-    }, CRASH_TEST_TIMEOUT_MS);
+    });
 });

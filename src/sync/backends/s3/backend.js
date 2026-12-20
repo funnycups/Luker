@@ -11,7 +11,6 @@ import { assertSafeProjectionPath } from '../../materialize.js';
 import { hasCompleteClosure, listObjectsChildrenFirst } from '../../objects.js';
 import { atomicFs } from '../../pipeline/atomic-fs.js';
 import { syncError } from '../../errors.js';
-import { failpoint, FAILPOINTS } from '../../pipeline/failpoints.js';
 
 const fail = code => { throw syncError(code, code); };
 async function consume(result) {
@@ -132,9 +131,6 @@ export class S3Backend {
             if (stage) {
                 await this.lease.assertAlive();
                 const source = fs.createReadStream(stage);
-                // Observe only after the SDK resumes its source. Installing a
-                // data listener before consumption would start flowing early.
-                source.once('resume', () => source.once('data', () => failpoint(FAILPOINTS.S3_UPLOAD_AFTER_FIRST_CHUNK)));
                 await this.transport.put(`packs/${prepared.name}`, source, { contentLength: prepared.size, ifNoneMatch: '*' });
             }
             await this.lease.assertAlive();

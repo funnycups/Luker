@@ -62,23 +62,46 @@ export class DirectoryBackend {
     }
 
     async fetchInto(want, _have) {
+        let sawScan = false;
+        const withLocal = async (fn) => {
+            const result = await fn();
+            if (!sawScan) {
+                sawScan = true;
+            } else {
+                await this.runHook('afterFirstObjectWrite');
+            }
+            return result;
+        };
         for (const headOid of want) {
+            sawScan = false;
             await fetchMissingObjects({
                 dir: this.local.workdir,
                 gitdir: this.local.gitDir,
                 headOid,
                 fetchObject: oid => readObjectForWire({ dir: this.remoteDir, gitdir: this.remoteDir, oid }),
+                withLocal,
             });
         }
     }
 
     async pushObjects(localHead, _remoteHead) {
         await this.runHook('beforePushObjects');
+        let sawScan = false;
+        const withLocal = async (fn) => {
+            const result = await fn();
+            if (!sawScan) {
+                sawScan = true;
+            } else {
+                await this.runHook('afterFirstObjectWrite');
+            }
+            return result;
+        };
         await fetchMissingObjects({
             dir: this.remoteDir,
             gitdir: this.remoteDir,
             headOid: localHead,
             fetchObject: oid => readObjectForWire({ dir: this.local.workdir, gitdir: this.local.gitDir, oid }),
+            withLocal,
         });
     }
 

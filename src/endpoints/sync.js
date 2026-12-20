@@ -20,7 +20,6 @@ import git from 'isomorphic-git';
 import { hasCompleteClosure, readObjectForWire, writeObjectFromWireStream } from '../sync/objects.js';
 import { getShadowPaths } from '../sync/shadow.js';
 import { syncError } from '../sync/errors.js';
-import { pausepoint, PAUSEPOINTS } from '../sync/pipeline/failpoints.js';
 import {
     createSyncSession,
     closeSyncSession,
@@ -601,7 +600,6 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
             if (!OID_PATTERN.test(newOid)) {
                 return response.status(400).json({ error: 'Invalid newOid' });
             }
-            await pausepoint(PAUSEPOINTS.SESSION_REF_BEFORE_LOCK);
             // A removal queued on the lock ahead of this section deletes the
             // shadow, so the checks run again inside it.
             const swap = await syncService.withShadowLock(userRoot, peerId, async () => {
@@ -703,9 +701,7 @@ export function createSyncProtocolRouter({ userStore = defaultUserStore, network
             const userRoot = user.directories.root;
             const owner = ownerFromUser(user, userStore);
             syncService.rememberOwner(owner);
-            await pausepoint(PAUSEPOINTS.OFFER_BEFORE_ADMISSION, userRoot);
             return await syncService.withIncomingOfferOperation(owner, resolvedPeerId, async lease => {
-                await pausepoint(PAUSEPOINTS.OFFER_AFTER_ADMISSION, userRoot);
                 const picked = pickCallbackBaseUrl({ callback: request.body?.callback, remoteAddress: request.socket.remoteAddress });
                 const entry = (await readRegistry({ userRoot })).backends[resolvedPeerId];
                 if (!entry?.lan) return forgotten();
@@ -1182,6 +1178,37 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
                 if (holdOutcome !== null || abortController.signal.aborted) return;
             }
 
+            // A pairing link used again after a pairing that already succeeded
+            // has no live code left; the stored secret then authenticates
+            // instead. Prepare local offer metadata before contacting any peer
+            // so a local failure aborts without outbound requests; refresh
+            // callback URLs if a multi-candidate probe subsequently binds a
+            // managed listener hold.
+            let offerHeaders;
+            let offerPayload;
+            let acceptanceIdentity = remotePeerId ? syncService.captureBackendIdentity(owner, remotePeerId) : null;
+            let existingAcceptance = false;
+            try {
+                const registry = await readRegistry({ userRoot: owner.userRoot });
+                acceptanceIdentity?.assertAlive();
+                existingAcceptance = remotePeerId ? Boolean(registry.backends[remotePeerId]) : false;
+                const storedSecret = remotePeerId ? registry.backends[remotePeerId]?.lan?.syncSecret : '';
+                const credential = storedSecret
+                    ? { [PEER_SECRET_HEADER]: storedSecret }
+                    : (pairCode ? { [PAIR_CODE_HEADER]: pairCode } : (pairShortToken ? { [PAIR_SHORT_TOKEN_HEADER]: pairShortToken } : {}));
+                offerPayload = {
+                    label: resolveDeviceLabel(registry, owner),
+                    protocol: LAN_PROTOCOL,
+                    callback: owner.selfCallback(),
+                    ...(remotePeerId ? { peerId: remotePeerId } : {}),
+                    ...(pairShortToken ? { handle: expectedHandle } : {}),
+                };
+                offerHeaders = { ...basicAuth, 'Content-Type': 'application/json', ...credential };
+            } catch (e) {
+                console.error('[sync] pair/accept could not prepare the offer', e);
+                return sendIfOpen(500, { error: String(e?.message || e), code: 'SYNC_FAILED' });
+            }
+
             if (abortController.signal.aborted) return;
             const probeResult = await selectHealthyCandidate({
                 fetchPeer,
@@ -1204,39 +1231,22 @@ export function createSyncAdminRouter({ userStore = defaultUserStore, network, l
             if (!acceptHold && nonSelfCandidates.length > 1) {
                 const holdOutcome = await ensureAcceptHold(selectedBaseUrl);
                 if (holdOutcome !== null || abortController.signal.aborted) return;
+                if (acceptHold) {
+                    try {
+                        acceptanceIdentity?.assertAlive();
+                        offerPayload.callback = owner.selfCallback();
+                    } catch (e) {
+                        console.error('[sync] pair/accept could not prepare the offer', e);
+                        return sendIfOpen(500, { error: String(e?.message || e), code: 'SYNC_FAILED' });
+                    }
+                }
             }
 
-            // A pairing link used again after a pairing that already succeeded
-            // has no live code left; the stored secret then authenticates
-            // instead. Build the offer payload after any accept hold binds so
-            // callback.baseUrls advertises the managed listener endpoint.
-            let offerRequest;
-            let acceptanceIdentity = remotePeerId ? syncService.captureBackendIdentity(owner, remotePeerId) : null;
-            let existingAcceptance = false;
-            try {
-                const registry = await readRegistry({ userRoot: owner.userRoot });
-                acceptanceIdentity?.assertAlive();
-                existingAcceptance = remotePeerId ? Boolean(registry.backends[remotePeerId]) : false;
-                const storedSecret = remotePeerId ? registry.backends[remotePeerId]?.lan?.syncSecret : '';
-                const credential = storedSecret
-                    ? { [PEER_SECRET_HEADER]: storedSecret }
-                    : (pairCode ? { [PAIR_CODE_HEADER]: pairCode } : (pairShortToken ? { [PAIR_SHORT_TOKEN_HEADER]: pairShortToken } : {}));
-                const offerPayload = {
-                    label: resolveDeviceLabel(registry, owner),
-                    protocol: LAN_PROTOCOL,
-                    callback: owner.selfCallback(),
-                    ...(remotePeerId ? { peerId: remotePeerId } : {}),
-                    ...(pairShortToken ? { handle: expectedHandle } : {}),
-                };
-                offerRequest = {
-                    method: 'POST',
-                    headers: { ...basicAuth, 'Content-Type': 'application/json', ...credential },
-                    body: JSON.stringify(offerPayload),
-                };
-            } catch (e) {
-                console.error('[sync] pair/accept could not prepare the offer', e);
-                return sendIfOpen(500, { error: String(e?.message || e), code: 'SYNC_FAILED' });
-            }
+            const offerRequest = {
+                method: 'POST',
+                headers: offerHeaders,
+                body: JSON.stringify(offerPayload),
+            };
 
             let offer;
             try {

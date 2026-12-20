@@ -13,7 +13,7 @@ import { deviceLabelForCommit } from './commit-provenance.js';
 import { buildPresetIdentityView } from '../preset-projection.js';
 
 /** @typedef {import('./git-tree.js').TreeFile} TreeFile */
-/** @typedef {import('../conflicts.js').ConflictEntry} ConflictEntry */
+/** @typedef {import('./merge.js').ConflictEntry} ConflictEntry */
 
 /**
  * @callback OnConflictsHook

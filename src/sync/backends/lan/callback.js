@@ -39,7 +39,8 @@ export const LAN_PROTOCOL = 2;
 
 const CALLBACK_SCHEMES = ['http', 'https'];
 const TCP_PORT_MIN = 1;
-const TCP_PORT_MAX = 65535; // the TCP port number range
+// downstream-limit(protocol): RFC 9293 TCP 16-bit unsigned port field ceiling is 65535
+const TCP_PORT_MAX = 65535;
 
 /**
  * @typedef {{ scheme: string, port: number, baseUrls: string[] }} SyncCallback

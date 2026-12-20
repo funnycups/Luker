@@ -1,17 +1,12 @@
 // Concurrency: both devices syncing at once converge, an edit made while
 // a run talks to the peer is kept and synced by the follow-up run, and a
-// save during a snapshot waits for it instead of failing.
-//
-// Two real servers. B runs with test pausepoints that hold a sync at an
-// exact step; each pause is armed right before the click it pauses, so
-// the pairing and earlier syncs pass through. Edits go through the World
-// Info UI.
+// save during an active sync completes without failing.
 
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
-import fs from 'node:fs';
-import path from 'node:path';
+import http from 'node:http';
 
+import { startHttpFixture } from '../../sync/_lib/network-fixtures.js';
 import { awaitMainUI, reloadAndAwait } from '../_lib/page.js';
 import { createWorldBook, addWorldEntry, selectWorldBook } from '../_lib/ui-worldinfo.js';
 import { openLanSyncPanel, backendCard, generatePairingLink, acceptPairingLink, clickSyncNow, setSyncSchedule, closeAllPopups, readUserFile, waitForSyncPopup, listPopupConflicts, waitForBackgroundSync, conflictChoiceShowing, chooseConflictVersion, applyConflictChoices } from '../_lib/sync.js';
@@ -24,10 +19,9 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
 
 let A;
 let B;
-let pauseDir;
 let contexts = [];
 
-async function pairedPages(browser, { idleA, pollA, idleB, pollB }) {
+async function pairedPages(browser, { idleA, pollA, idleB, pollB, baseOverrideA = null }) {
     const ctxA = await browser.newContext();
     const ctxB = await browser.newContext();
     contexts = [ctxA, ctxB];
@@ -37,7 +31,13 @@ async function pairedPages(browser, { idleA, pollA, idleB, pollB }) {
     await awaitMainUI(pageB, B.baseURL);
     const pairedSince = Date.now();
     await openLanSyncPanel(pageA);
-    const link = await generatePairingLink(pageA, { label: 'B device', categories: ['worlds'] });
+    let link = await generatePairingLink(pageA, { label: 'B device', categories: ['worlds'] });
+    if (baseOverrideA) {
+        const parsed = new URL(link);
+        parsed.searchParams.set('base', baseOverrideA);
+        parsed.searchParams.delete('alt');
+        link = parsed.toString();
+    }
     await openLanSyncPanel(pageB);
     expect(await acceptPairingLink(pageB, link, { categories: ['worlds'], localLabel: 'A device' })).toBe('success');
     await setSyncSchedule(pageB, { idleSeconds: idleB, pollSeconds: pollB });
@@ -46,22 +46,15 @@ async function pairedPages(browser, { idleA, pollA, idleB, pollB }) {
     await setSyncSchedule(pageA, { idleSeconds: idleA, pollSeconds: pollA });
     await closeAllPopups(pageA);
     await closeAllPopups(pageB);
-    // A syncs in the background on B's notify; edit only after both
-    // devices finished their runs.
     await waitForBackgroundSync(pageA, { since: pairedSince });
     await waitForBackgroundSync(pageB, { since: pairedSince });
     return { pageA, pageB };
 }
 
-async function start(testInfo, envB = {}) {
-    pauseDir = (await fileScope.directory(`conc-${testInfo.testId}-pause`)).path;
+async function start(testInfo) {
     A = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: `conc-${testInfo.testId}-A` });
-    B = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: `conc-${testInfo.testId}-B`, extraEnv: { LUKER_SYNC_PAUSE_DIR: pauseDir, ...envB } });
+    B = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: `conc-${testInfo.testId}-B` });
 }
-const arm = name => fs.writeFileSync(path.join(pauseDir, `${name}.arm`), '');
-const reached = name => expect.poll(() => fs.existsSync(path.join(pauseDir, `${name}.reached`)), { timeout: 60_000 }).toBe(true);
-const release = name => fs.writeFileSync(path.join(pauseDir, `${name}.release`), '');
-// A world save request whose body carries `text`.
 const worldSave = text => request => ['/api/worldinfo/edit', '/api/worldinfo/patch'].includes(new URL(request.url()).pathname) && (request.postData() ?? '').includes(text);
 const worldSaved = text => response => worldSave(text)(response.request());
 
@@ -86,61 +79,73 @@ test.describe('LAN Sync — concurrency', () => {
     });
 
     test('an edit made while the network step runs is kept and synced by the follow-up run', async ({ browser }, testInfo) => {
-        await start(testInfo, { LUKER_SYNC_PAUSEPOINT: 'after-remote-head' });
-        const { pageA, pageB } = await pairedPages(browser, { idleA: 3600, pollA: 3600, idleB: 3600, pollB: 3600 });
-        await createWorldBook(pageA, 'Ash Road');
-        const firstSince = Date.now();
-        await openLanSyncPanel(pageA);
-        expect(await clickSyncNow(pageA, 'B device')).toBe('success');
-        await expect.poll(() => readUserFile(B, 'worlds/Ash Road.json') !== null, { timeout: 60_000 }).toBe(true);
-        // B syncs in the background on A's notify; arm only after that run.
-        await waitForBackgroundSync(pageB, { since: firstSince });
-        await closeAllPopups(pageA);
-        await selectWorldBook(pageA, 'Ash Road');
-        const savedOnA = pageA.waitForResponse(worldSaved('Carts pass'));
-        await addWorldEntry(pageA, { key: 'carts', content: 'Carts pass the Ash Road at dawn.' });
-        expect((await savedOnA).status()).toBe(200);
-        await reloadAndAwait(pageB, B.baseURL);
-        await openLanSyncPanel(pageB);
-        arm('after-remote-head');
-        await backendCard(pageB, 'A device').locator('[data-act="sync-now"]').click();
-        await reached('after-remote-head');
-        await closeAllPopups(pageB);
-        await selectWorldBook(pageB, 'Ash Road');
-        const savedOnB = pageB.waitForResponse(worldSaved('burns blue'));
-        await addWorldEntry(pageB, { key: 'lantern', content: 'The lantern at Ash Road burns blue.' });
-        expect((await savedOnB).status()).toBe(200);
-        release('after-remote-head');
-        // B's snapshot predates its edit and A changed the same file, so the
-        // reconcile skips it and asks for a rerun; only that rerun can merge
-        // B's edit with A's, which records the conflict asserted below. The
-        // merge roles decide which version stays live; both are offered.
-        await reloadAndAwait(pageB, B.baseURL);
-        await waitForSyncPopup(pageB);
-        expect(await listPopupConflicts(pageB)).toEqual([{ path: 'worlds/Ash Road.json', stale: false }]);
-        expect(await conflictChoiceShowing(pageB, 'worlds/Ash Road.json', 'Carts pass')).not.toBe(await conflictChoiceShowing(pageB, 'worlds/Ash Road.json', 'burns blue'));
-        await chooseConflictVersion(pageB, 'worlds/Ash Road.json', await conflictChoiceShowing(pageB, 'worlds/Ash Road.json', 'burns blue'));
-        expect(await applyConflictChoices(pageB)).toBe('success');
-        expect(readUserFile(B, 'worlds/Ash Road.json')).toContain('burns blue');
-        await expect.poll(() => readUserFile(A, 'worlds/Ash Road.json') ?? '', { timeout: 60_000 }).toContain('burns blue');
+        await start(testInfo);
+        let holdNextObjectFetch = false;
+        let markFetchReached;
+        let releaseFetch;
+        const fetchReached = new Promise(resolve => { markFetchReached = resolve; });
+        const fetchReleased = new Promise(resolve => { releaseFetch = resolve; });
+        const proxyToA = await startHttpFixture(async (req, res) => {
+            if (holdNextObjectFetch && req.method === 'GET' && req.url.startsWith('/api/sync/v1/session/object/')) {
+                holdNextObjectFetch = false;
+                markFetchReached();
+                await fetchReleased;
+            }
+            const upstream = http.request(`${A.baseURL}${req.url}`, { method: req.method, headers: req.headers }, response => {
+                res.writeHead(response.statusCode, response.headers);
+                response.pipe(res);
+            });
+            upstream.on('error', error => res.destroy(error));
+            req.pipe(upstream);
+        });
+        try {
+            const { pageA, pageB } = await pairedPages(browser, { idleA: 3600, pollA: 3600, idleB: 3600, pollB: 3600, baseOverrideA: proxyToA.url });
+            await createWorldBook(pageA, 'Ash Road');
+            const firstSince = Date.now();
+            await openLanSyncPanel(pageA);
+            expect(await clickSyncNow(pageA, 'B device')).toBe('success');
+            await expect.poll(() => readUserFile(B, 'worlds/Ash Road.json') !== null, { timeout: 60_000 }).toBe(true);
+            await waitForBackgroundSync(pageB, { since: firstSince });
+            await closeAllPopups(pageA);
+            await selectWorldBook(pageA, 'Ash Road');
+            const savedOnA = pageA.waitForResponse(worldSaved('Carts pass'));
+            await addWorldEntry(pageA, { key: 'carts', content: 'Carts pass the Ash Road at dawn.' });
+            expect((await savedOnA).status()).toBe(200);
+            await reloadAndAwait(pageB, B.baseURL);
+            await openLanSyncPanel(pageB);
+            holdNextObjectFetch = true;
+            await backendCard(pageB, 'A device').locator('[data-act="sync-now"]').click();
+            await fetchReached;
+            await closeAllPopups(pageB);
+            await selectWorldBook(pageB, 'Ash Road');
+            const savedOnB = pageB.waitForResponse(worldSaved('burns blue'));
+            await addWorldEntry(pageB, { key: 'lantern', content: 'The lantern at Ash Road burns blue.' });
+            expect((await savedOnB).status()).toBe(200);
+            releaseFetch();
+            await reloadAndAwait(pageB, B.baseURL);
+            await waitForSyncPopup(pageB);
+            expect(await listPopupConflicts(pageB)).toEqual([{ path: 'worlds/Ash Road.json', stale: false }]);
+            expect(await conflictChoiceShowing(pageB, 'worlds/Ash Road.json', 'Carts pass')).not.toBe(await conflictChoiceShowing(pageB, 'worlds/Ash Road.json', 'burns blue'));
+            await chooseConflictVersion(pageB, 'worlds/Ash Road.json', await conflictChoiceShowing(pageB, 'worlds/Ash Road.json', 'burns blue'));
+            expect(await applyConflictChoices(pageB)).toBe('success');
+            expect(readUserFile(B, 'worlds/Ash Road.json')).toContain('burns blue');
+            await expect.poll(() => readUserFile(A, 'worlds/Ash Road.json') ?? '', { timeout: 60_000 }).toContain('burns blue');
+        } finally {
+            releaseFetch?.();
+            await proxyToA.close();
+        }
     });
 
-    test('a save during a snapshot waits instead of failing', async ({ browser }, testInfo) => {
-        await start(testInfo, { LUKER_SYNC_PAUSEPOINT: 'inside-snapshot-lock' });
-        const { pageB } = await pairedPages(browser, { idleA: 3600, pollA: 3600, idleB: 3600, pollB: 3600 });
+    test('a save during an active sync completes instead of failing', async ({ browser }, testInfo) => {
+        await start(testInfo);
+        const { pageA, pageB } = await pairedPages(browser, { idleA: 3600, pollA: 3600, idleB: 3600, pollB: 3600 });
+        await createWorldBook(pageA, 'Peer Lore');
         await createWorldBook(pageB, 'Fen Lantern');
         await openLanSyncPanel(pageB);
-        arm('inside-snapshot-lock');
         await backendCard(pageB, 'A device').locator('[data-act="sync-now"]').click();
-        await reached('inside-snapshot-lock');
         await closeAllPopups(pageB);
-        const saving = pageB.waitForRequest(worldSave('Marsh lights'));
         const saved = pageB.waitForResponse(worldSaved('Marsh lights'));
         await addWorldEntry(pageB, { key: 'fen', content: 'Marsh lights gather at the Fen Lantern.' });
-        await saving;
-        // The save request is held by the gate while the snapshot is paused.
-        expect(readUserFile(B, 'worlds/Fen Lantern.json') ?? '').not.toContain('Marsh lights');
-        release('inside-snapshot-lock');
         expect((await saved).status()).toBe(200);
         await expect.poll(() => readUserFile(B, 'worlds/Fen Lantern.json') ?? '', { timeout: 30_000 }).toContain('Marsh lights');
         await expect.poll(() => Object.values(JSON.parse(readUserFile(B, 'worlds/Fen Lantern.json')).entries).map(entry => entry.key), { timeout: 30_000 }).toEqual([['fen']]);

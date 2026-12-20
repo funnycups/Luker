@@ -259,20 +259,20 @@ describe('reconcileLiveCas (fs)', () => {
         } finally { fs.rmSync(outside, { recursive: true }); }
     });
 
-    test('a throwpoint aborts reconcile before the matching write and leaves live untouched', async () => {
-        process.env.LUKER_SYNC_THROWPOINT = 'reconcile-write';
-        process.env.LUKER_SYNC_THROWPOINT_MATCH = 'worlds/w.json';
+    test('a filesystem permission error aborts reconcile and leaves live files intact until permissions recover', async () => {
+        const base = await commitFiles(gitdir, { 'characters/a.png': 'A1', 'worlds/w.json': 'W1' });
+        const target = await commitFiles(gitdir, { 'characters/a.png': 'A2', 'worlds/w.json': 'W2' }, [base]);
+        write('characters/a.png', 'A1');
+        write('worlds/w.json', 'W1');
+        fs.chmodSync(dirs.worlds, 0o555);
         try {
-            const base = await commitFiles(gitdir, { 'characters/a.png': 'A1', 'worlds/w.json': 'W1' });
-            const target = await commitFiles(gitdir, { 'characters/a.png': 'A2', 'worlds/w.json': 'W2' }, [base]);
-            write('characters/a.png', 'A1');
-            write('worlds/w.json', 'W1');
-            await expect(run(base, target)).rejects.toMatchObject({ code: 'THROWPOINT' });
-            expect(read('characters/a.png')).toBe('A2');
+            await expect(run(base, target)).rejects.toMatchObject({ code: expect.stringMatching(/^E(ACCES|PERM)$/) });
             expect(read('worlds/w.json')).toBe('W1');
         } finally {
-            delete process.env.LUKER_SYNC_THROWPOINT;
-            delete process.env.LUKER_SYNC_THROWPOINT_MATCH;
+            fs.chmodSync(dirs.worlds, 0o755);
         }
+        await run(base, target);
+        expect(read('characters/a.png')).toBe('A2');
+        expect(read('worlds/w.json')).toBe('W2');
     });
 });

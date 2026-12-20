@@ -24,6 +24,41 @@ import { runAfterReconcile, runBeforeSnapshot } from './sync-hooks.js';
 
 const MS_PER_SECOND = 1000;
 
+const LIVE_APPLY_MERGE_CASES = new Set([
+    'pairing-pull',
+    'fast-forward',
+    'merged',
+    'merged-unrelated',
+]);
+
+function didApplyLiveChanges(outcome, conflicts = 0) {
+    if (!outcome) return false;
+    if (LIVE_APPLY_MERGE_CASES.has(outcome.mergeCase)) return true;
+    if (conflicts > 0) return true;
+    return (outcome.reconcile?.written?.length ?? 0) > 0
+        || (outcome.reconcile?.deleted?.length ?? 0) > 0
+        || (outcome.seeded?.written?.length ?? 0) > 0
+        || (outcome.seeded?.deleted?.length ?? 0) > 0
+        || (outcome.recovered?.reconcile?.written?.length ?? 0) > 0
+        || (outcome.recovered?.reconcile?.deleted?.length ?? 0) > 0;
+}
+
+function mergeStepOutcomes(priorOutcome, priorConflicts, nextOutcome, nextConflicts) {
+    if (!nextOutcome) return priorOutcome;
+    if (!priorOutcome) return nextOutcome;
+    if (
+        (nextOutcome.mergeCase === 'equal' || nextOutcome.mergeCase === 'ahead')
+        && !didApplyLiveChanges(nextOutcome, nextConflicts)
+        && didApplyLiveChanges(priorOutcome, priorConflicts)
+    ) {
+        const preservedMergeCase = LIVE_APPLY_MERGE_CASES.has(priorOutcome.mergeCase)
+            ? priorOutcome.mergeCase
+            : 'merged';
+        return { ...nextOutcome, mergeCase: preservedMergeCase };
+    }
+    return nextOutcome;
+}
+
 /**
  * Run sync cycles per backend of each user. A trigger during a run of the
  * same backend coalesces into one follow-up run; backends run
@@ -322,14 +357,14 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
             await lease.assertAlive();
             const state = stateOf(owner.userRoot, backendId);
             let conflicts = continuation?.conflicts ?? 0;
-            let last = continuation?.last ?? { outcome: null, stalled: null };
+            let last = continuation?.last ?? { outcome: null, stalled: null, conflicts: 0 };
             let stepKind = continuation?.stepKind ?? 'incoming';
             const incoming = makeIncomingBackend(owner, backendId, entry);
             if (incoming && stepKind === 'incoming') {
                 const step = await settle({ ...ctx, backend: incoming }, state, continuation?.progress, network);
                 if (step.kind === 'yielded') return { kind: 'yielded', continuation: { stepKind, conflicts, last, progress: step.progress } };
                 conflicts += step.conflicts;
-                last = { outcome: step.outcome, stalled: step.stalled };
+                last = { outcome: step.outcome, stalled: step.stalled, conflicts: step.conflicts };
             }
             if (network) {
                 if (stepKind === 'incoming' && controlled(state)) return { kind: 'yielded', continuation: { stepKind: 'network', conflicts, last } };
@@ -339,11 +374,15 @@ export function createScheduler({ makeBackend, makeIncomingBackend, listOwners, 
                 try {
                     const step = await settle({ ...ctx, backend }, state, continuation?.stepKind === 'network' ? continuation.progress : undefined);
                     if (step.kind === 'yielded') return { kind: 'yielded', continuation: { stepKind, conflicts, last, progress: step.progress } };
+                    const mergedOutcome = mergeStepOutcomes(last.outcome, last.conflicts ?? conflicts, step.outcome, step.conflicts);
                     conflicts += step.conflicts;
-                    last = { outcome: step.outcome, stalled: step.stalled ?? last.stalled };
+                    last = { outcome: mergedOutcome, stalled: step.stalled ?? last.stalled, conflicts };
                 } finally {
                     if (typeof backend.close === 'function') await backend.close();
                 }
+                await lease.assertAlive();
+                await recordLastSync({ userRoot: owner.userRoot, backendId, assertAlive: recordingIdentity.assertAlive, success: { head: last.outcome?.localHead ?? null, mergeCase: last.outcome?.mergeCase ?? null, stalled: last.stalled } });
+            } else if (didApplyLiveChanges(last.outcome, conflicts)) {
                 await lease.assertAlive();
                 await recordLastSync({ userRoot: owner.userRoot, backendId, assertAlive: recordingIdentity.assertAlive, success: { head: last.outcome?.localHead ?? null, mergeCase: last.outcome?.mergeCase ?? null, stalled: last.stalled } });
             }

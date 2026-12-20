@@ -23,7 +23,7 @@ import { orderLocalHead } from '../_lib/merge-roles.js';
 import { withNestedDirs } from '../_lib/nested-dirs.js';
 import { syncService } from '../../../src/sync/sync-service.js';
 import { upsertLanBackend, updateRegistry } from '../../../src/sync/state.js';
-import { PAUSEPOINTS } from '../../../src/sync/pipeline/failpoints.js';
+import { registerSyncHooks } from '../../../src/sync/pipeline/sync-hooks.js';
 import { reviewedChoice, reviewedChoices } from '../_lib/conflict-choices.js';
 
 const oid = content => blobOidOf(Buffer.from(content));
@@ -518,35 +518,38 @@ describe('local sync operations', () => {
     });
 
     test('admitted undo counts its ref cleanup while maintenance is pending', async () => {
-        expect(PAUSEPOINTS.UNDO_BEFORE_CLEANUP).toBe('undo-before-cleanup');
         const A = device(); A.write('worlds/w.json', 'before'); await runSyncCycle(A.ctx);
         const B = device(); await runSyncCycle(B.ctx);
         A.write('worlds/w.json', 'after'); await runSyncCycle(A.ctx); await runSyncCycle(B.ctx);
         await upsertLanBackend({ userRoot: B.userRoot, backendId: BACKEND_ID, label: 'remote', categories: B.ctx.categories });
         const owner = { ...B.ctx, userRoot: B.userRoot, getEngine: () => B.ctx.engine };
-        const name = PAUSEPOINTS.UNDO_BEFORE_CLEANUP;
-        const dir = path.join(B.userRoot, 'barriers'); fs.mkdirSync(dir);
-        process.env.LUKER_SYNC_PAUSEPOINT = name; process.env.LUKER_SYNC_PAUSE_DIR = dir;
-        fs.writeFileSync(path.join(dir, `${name}.arm`), '');
+        let releaseHook;
+        let markReached;
+        const arrived = new Promise(resolve => { markReached = resolve; });
+        const held = new Promise(resolve => { releaseHook = resolve; });
+        const unregister = registerSyncHooks({
+            afterReconcile: async (hookOwner) => {
+                if (hookOwner.userRoot === B.userRoot) {
+                    markReached();
+                    await held;
+                }
+            },
+        });
         try {
-            const arrived = new Promise(resolve => {
-                const watcher = fs.watch(dir);
-                const check = () => { if (fs.existsSync(path.join(dir, `${name}.reached`))) { watcher.close(); resolve(); } };
-                watcher.on('change', check); check();
-            });
             const undo = syncService.withLocalMutationContexts(owner, [BACKEND_ID], contexts => undoLastSync(contexts.get(BACKEND_ID)));
             await arrived;
             let maintained = false;
             const maintenance = syncService.withBackendMaintenance(owner, BACKEND_ID, async () => { maintained = true; });
             expect(maintained).toBe(false);
-            fs.writeFileSync(path.join(dir, `${name}.release`), '');
+            releaseHook();
             expect(await undo).toMatchObject({ committed: true, reverted: ['worlds/w.json'] });
             await maintenance;
+            expect(maintained).toBe(true);
             expect(B.read('worlds/w.json')).toBe('before');
             await expect(syncService.withLocalMutationContexts(owner, [BACKEND_ID], contexts => undoLastSync(contexts.get(BACKEND_ID)))).rejects.toMatchObject({ code: 'NO_BACKUP_TAG' });
         } finally {
-            delete process.env.LUKER_SYNC_PAUSEPOINT; delete process.env.LUKER_SYNC_PAUSE_DIR;
-            fs.writeFileSync(path.join(dir, `${name}.release`), '');
+            releaseHook?.();
+            unregister();
         }
     });
 

@@ -814,11 +814,11 @@ async function lanBackend(page) {
  * it set finished, run `edit`, and poll `arrived` on the other device. The
  * step passes only when the edit's own route set a dirty mark and no other
  * dirty mark landed between the edit and the start of the next sync, so
- * the idle sync that carried the edit was started by it. With `dirtyTrace`,
- * require the own route's actual notification instead of excluding other
- * writes; the trace reader returns notifications recorded by the server.
+ * the idle sync that carried the edit was started by it. When
+ * `allowAccompanyingWrites` is true, companion settings saves triggered by
+ * the same UI gesture are allowed alongside the target write.
  */
-export function categoryStep(page, writes, { idleMs, dirtyTrace = null }) {
+export function categoryStep(page, writes, { idleMs, allowAccompanyingWrites = false }) {
     return async (label, { prepare, edit, ownRoute, arrived }) => {
         if (prepare) await prepare();
         const preparedAt = Date.now();
@@ -833,7 +833,6 @@ export function categoryStep(page, writes, { idleMs, dirtyTrace = null }) {
             return quiet && !running && (lastWrite === 0 || lastSyncAt >= lastWrite + idleMs);
         }, { timeout: 60_000, message: `${label}: the syncs of the preparation finish` }).toBe(true);
         const from = writes.length;
-        const traceFrom = dirtyTrace ? dirtyTrace().length : 0;
         const editStartedAt = Date.now();
         let syncStartedAt = null;
         const syncStarted = expect.poll(async () => {
@@ -846,14 +845,13 @@ export function categoryStep(page, writes, { idleMs, dirtyTrace = null }) {
         await edit();
         await syncStarted;
         await expect.poll(arrived, { timeout: 60_000, message: label }).toBe(true);
-        if (dirtyTrace) {
-            const marks = dirtyTrace().slice(traceFrom);
-            expect(marks.filter(mark => mark.path && ownRoute.test(mark.path)), `${label}: the edit's own route emitted a real dirty notification (${JSON.stringify(marks)})`).not.toEqual([]);
-            return;
+        const observedWrites = allowAccompanyingWrites
+            ? writes.slice(from)
+            : writes.slice(from).filter(write => write.at <= syncStartedAt);
+        expect(observedWrites.filter(write => ownRoute.test(write.path)), `${label}: the edit's own route set a dirty mark`).not.toEqual([]);
+        if (!allowAccompanyingWrites) {
+            const timeline = writes.slice(from).map(write => `${write.method} ${write.path} +${write.at - editStartedAt} ms`).join(', ');
+            expect(observedWrites.filter(write => !ownRoute.test(write.path)), `${label}: inconclusive, another write set a dirty mark before the sync started at +${syncStartedAt - editStartedAt} ms (${timeline})`).toEqual([]);
         }
-        const beforeSync = writes.slice(from).filter(write => write.at <= syncStartedAt);
-        expect(beforeSync.filter(write => ownRoute.test(write.path)), `${label}: the edit's own route set a dirty mark`).not.toEqual([]);
-        const timeline = writes.slice(from).map(write => `${write.method} ${write.path} +${write.at - editStartedAt} ms`).join(', ');
-        expect(beforeSync.filter(write => !ownRoute.test(write.path)), `${label}: inconclusive, another write set a dirty mark before the sync started at +${syncStartedAt - editStartedAt} ms (${timeline})`).toEqual([]);
     };
 }

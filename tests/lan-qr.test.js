@@ -679,7 +679,7 @@ describe('DataPages and createSyncSource pairing redesign', () => {
         await new Promise(resolve => setTimeout(resolve, 15));
         expect(root.querySelector('.dw-qr-viewfinder')).not.toBeNull();
 
-        win.onClick({ target: { closest: (sel) => (sel === '[data-act="tab"]' ? { dataset: { act: 'tab', tab: 'settings' } } : sel === '[data-act]' ? { dataset: { act: 'tab', tab: 'settings' } } : null) } });
+        await win.onClick({ target: { closest: (sel) => (sel === '[data-act="tab"]' ? { dataset: { act: 'tab', tab: 'settings' } } : sel === '[data-act]' ? { dataset: { act: 'tab', tab: 'settings' } } : null) } });
         expect(cam.tracks[0].stop).toHaveBeenCalledTimes(1);
         expect(cam.tracks[1].stop).toHaveBeenCalledTimes(1);
 

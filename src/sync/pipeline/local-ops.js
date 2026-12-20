@@ -9,7 +9,6 @@ import { CONFLICTS_PATH, NOTICES_PATH, readEntries, writeEntries } from './confl
 import { clearUndoPoint, commitLocalEdit, readUndoPoint } from './cycle.js';
 import { readBlobBytes, readCommitFiles } from './git-tree.js';
 import { conflictRecordVersion, readPendingState } from './pending-status.js';
-import { pausepoint, PAUSEPOINTS } from './failpoints.js';
 import { buildPresetIdentityView, resolvePresetChoicePath } from '../preset-projection.js';
 
 /** @typedef {Omit<import('./cycle.js').CycleContext, 'backend'>} LocalContext */
@@ -89,7 +88,6 @@ export async function applyConflictChoices(ctxByBackend, choices) {
     if (invalid) throw syncError('INVALID_CHOICE', `unknown conflict choice ${JSON.stringify(invalid?.choice)}`);
     if (!isConflictChoiceList(choices)) throw syncError('INVALID_CHOICES', 'Conflict choices require the displayed record and current-version evidence. Refresh pending records before choosing.');
     const { conflicts, errors: readErrors, conflictSources } = await readPendingState(ctxByBackend);
-    await pausepoint(PAUSEPOINTS.CONFLICT_CHOICES_AFTER_READ);
     const results = [];
     for (const { path: relPath, choice, review } of choices) {
         const entry = conflicts.find(c => c.path === relPath);
@@ -292,7 +290,6 @@ export async function undoLastSync(ctx) {
         return { files: next, message: `undo sync ${point.tag}` };
     });
     if (result.committed) {
-        await pausepoint(PAUSEPOINTS.UNDO_BEFORE_CLEANUP);
         // A sync that reconciled after this undo committed has its own undo point.
         await lockShadow(async () => {
             const current = await readUndoPoint(gitdirOf(ctx));

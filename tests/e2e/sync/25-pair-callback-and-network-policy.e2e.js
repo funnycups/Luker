@@ -10,6 +10,7 @@ import { openLanSyncPanel, generatePairingLink, acceptPairingLink, listPeers, lo
 import { accountWindow, formError } from '../_lib/account-window.js';
 import { createWorldBook } from '../_lib/ui-worldinfo.js';
 import { onboardS3Page, awaitS3Page } from '../_lib/sync-s3.js';
+import { startHttpFixture } from '../../sync/_lib/network-fixtures.js';
 
 let fileScope;
 
@@ -154,19 +155,38 @@ test('nonadmin default policy refuses pairing and the administrator switch permi
 test('paired maintenance rejects symmetric offers with 409 and a later DOM Sync now converges', async ({ browser }) => {
     // Budget covers two real server boots, browser pairing and transport barriers.
     test.setTimeout(240_000);
-    const root = (await fileScope.directory('maintenance-dom')).path;
-    const name = 'offer-before-admission';
     const contexts = [];
     const servers = [];
-    const folders = [];
+    const proxies = [];
+    let holdOffers = false;
+    const offerGates = [0, 1].map(() => {
+        let enter, release;
+        return {
+            reached: new Promise(r => { enter = r; }),
+            released: new Promise(r => { release = r; }),
+            enter: () => enter(),
+            release: () => release(),
+        };
+    });
     const owned = [];
     const failures = [];
     try {
-        for (const side of ['A', 'B']) {
-            const pauseRoot = path.join(root, side);
-            const folder = path.join(pauseRoot, 'default-user'); fs.mkdirSync(folder, { recursive: true }); folders.push(folder);
-            const server = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: `maintenance-${side}`, onboarding: true, extraEnv: { LUKER_SYNC_PAUSEPOINT: name, LUKER_SYNC_PAUSE_DIR: pauseRoot } });
+        for (const [index, side] of ['A', 'B'].entries()) {
+            const server = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: `maintenance-${side}`, onboarding: true });
             servers.push(server);
+            const proxy = await startHttpFixture(async (req, res) => {
+                if (holdOffers && req.method === 'POST' && req.url.endsWith('/api/sync/v1/session/offer')) {
+                    offerGates[index].enter();
+                    await offerGates[index].released;
+                }
+                const upstream = http.request(`${server.baseURL}${req.url}`, { method: req.method, headers: req.headers }, response => {
+                    res.writeHead(response.statusCode, response.headers);
+                    response.pipe(res);
+                });
+                upstream.on('error', err => res.destroy(err));
+                req.pipe(upstream);
+            });
+            proxies.push(proxy);
         }
         const pages = [];
         for (const server of servers) {
@@ -176,14 +196,17 @@ test('paired maintenance rejects symmetric offers with 409 and a later DOM Sync 
         const [a, b] = pages;
         const since = Date.now();
         await openLanSyncPanel(a);
-        const link = await generatePairingLink(a, { label: 'B maintenance', categories: ['worlds'] });
+        const rawLink = await generatePairingLink(a, { label: 'B maintenance', categories: ['worlds'] });
+        const linkToA = new URL(rawLink);
+        linkToA.searchParams.set('base', proxies[0].url);
+        linkToA.searchParams.delete('alt');
         await openLanSyncPanel(b);
         // Stored outgoing HTTP credentials expose the real "Clear saved account" menu entry.
-        expect(await acceptPairingLink(b, link, { categories: ['worlds'], localLabel: 'A maintenance', peerAuth: { username: 'fixture-user', password: 'fixture-password' } })).toBe('success');
+        expect(await acceptPairingLink(b, linkToA.toString(), { categories: ['worlds'], localLabel: 'A maintenance', peerAuth: { username: 'fixture-user', password: 'fixture-password' } })).toBe('success');
         await waitForBackgroundSync(a, { since }); await waitForBackgroundSync(b, { since });
-        // Paste an existing paired identity with B's address. Authentication uses the
+        // Paste an existing paired identity with B's proxy address. Authentication uses the
         // stored sync secret; no pairing code or registry edit is needed.
-        const reverseLink = new URL(link); reverseLink.searchParams.set('base', servers[1].baseURL); reverseLink.searchParams.delete('alt'); reverseLink.searchParams.delete('code');
+        const reverseLink = new URL(rawLink); reverseLink.searchParams.set('base', proxies[1].url); reverseLink.searchParams.delete('alt'); reverseLink.searchParams.delete('code');
         expect(await acceptPairingLink(a, reverseLink.toString(), { categories: ['worlds'], localLabel: 'B maintenance', peerAuth: { username: 'fixture-user', password: 'fixture-password' } })).toBe('success');
         for (const page of pages) await setSyncSchedule(page, { idleSeconds: 3600, pollSeconds: 3600 });
         for (const page of pages) await closeAllPopups(page);
@@ -199,11 +222,12 @@ test('paired maintenance rejects symmetric offers with 409 and a later DOM Sync 
             await openLanSyncPanel(control); maintenancePages.push(control);
         }
         const maintenanceRows = maintenancePages.map((page, i) => backendCard(page, i ? 'A maintenance' : 'B maintenance'));
-        for (const folder of folders) fs.writeFileSync(path.join(folder, `${name}.arm`), '');
+        holdOffers = true;
         const responses = pages.map(page => page.waitForResponse(r => /\/backends\/[^/]+\/sync$/.test(new URL(r.url()).pathname)));
         owned.push(Promise.allSettled(responses));
         await Promise.all(rows.map(row => row.locator('[data-act="sync-now"]').click()));
-        await Promise.all(folders.map(folder => expect.poll(() => fs.existsSync(path.join(folder, `${name}.reached`))).toBe(true)));
+        await Promise.all(offerGates.map(gate => gate.reached));
+        holdOffers = false;
         for (const row of rows) await expect(row).toHaveClass(/\blocked\b/);
         for (const row of maintenanceRows) await expect(row).not.toHaveClass(/\blocked\b/);
         const settings = maintenancePages.map(page => page.waitForResponse(r => r.request().method() === 'DELETE' && new URL(r.url()).pathname.endsWith('/auth')));
@@ -214,7 +238,7 @@ test('paired maintenance rejects symmetric offers with 409 and a later DOM Sync 
             await row.locator('.dw-menu [data-act="clear-auth"]').click();
         }));
         await Promise.all(requests);
-        for (const folder of folders) fs.writeFileSync(path.join(folder, `${name}.release`), '');
+        for (const gate of offerGates) gate.release();
         for (const response of await Promise.all(responses)) {
             expect(response.status()).toBe(409); expect(await response.json()).toMatchObject({ ok: false, code: 'SYNC_BACKEND_MAINTENANCE' });
         }
@@ -234,7 +258,9 @@ test('paired maintenance rejects symmetric offers with 409 and a later DOM Sync 
     } catch (error) {
         failures.push(error);
     } finally {
-        for (const folder of folders) fs.writeFileSync(path.join(folder, `${name}.release`), '');
+        holdOffers = false;
+        for (const gate of offerGates) gate.release();
+        await Promise.allSettled(proxies.map(p => p.close()));
         const closed = await Promise.allSettled(contexts.map(context => context.close()));
         await Promise.all(owned);
         failures.push(...closed.filter(result => result.status === 'rejected').map(result => result.reason));

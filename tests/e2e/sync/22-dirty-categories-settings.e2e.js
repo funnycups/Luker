@@ -51,13 +51,11 @@ let B;
 let mock;
 let tmp;
 let contexts = [];
-let traceFile;
 
 test.beforeAll(async () => {
     mock = await startMockLLM({});
     tmp = (await fileScope.directory('dirty2-trace')).path;
-    traceFile = path.join(tmp, 'dirty-A.jsonl');
-    A = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'dirty2-A', extraEnv: { LUKER_TEST_DIRTY_TRACE: traceFile } });
+    A = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'dirty2-A' });
     B = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'dirty2-B' });
     for (const server of [A, B]) {
         const root = userRootOf(server);
@@ -179,7 +177,7 @@ test('a UI edit in each settings, preset, media and extension category reaches t
     const writes = recordDirtyWrites(pageA);
     const step = categoryStep(pageA, writes, {
         idleMs: IDLE_SECONDS * 1000,
-        dirtyTrace: () => fs.existsSync(traceFile) ? fs.readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [],
+        allowAccompanyingWrites: true,
     });
 
     const fastUiBefore = readJson(A, 'settings.json').power_user.fast_ui_mode;

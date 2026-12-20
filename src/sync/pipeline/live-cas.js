@@ -14,7 +14,6 @@ import {
 } from '../materialize.js';
 import { withReadOnlyBypass } from '../../storage/read-only-mode.js';
 import { readCommitEntries, isRejectedPath, readBlobBytes, blobOidOf, resolveTreePathUnder, SYNC_METADATA_DIR } from './git-tree.js';
-import { failpoint, FAILPOINTS, throwpoint, THROWPOINTS } from './failpoints.js';
 import { isChatPublicationArtifactPath, isStagingEntryName } from '../staging.js';
 import { assertConfinedPath } from '../../storage/path-confinement.js';
 import { assertDistinctFsDestinations } from './path-identity.js';
@@ -146,18 +145,12 @@ export async function reconcileLiveCas({ gitdir, directories, handle, categories
         else fsChanges.push(change);
     }
 
-    let applied = false;
-    const markApplied = () => {
-        if (applied) return;
-        applied = true;
-        failpoint(FAILPOINTS.RECONCILE_AFTER_FIRST_WRITE);
-    };
     const ordered = [...fsChanges.filter(c => c.targetOid === null), ...fsChanges.filter(c => c.targetOid !== null)];
     for (const change of ordered) {
-        await applyFsChange({ change, gitdir, directories, report, markApplied });
+        await applyFsChange({ change, gitdir, directories, report });
     }
     if (sqlChanges.length > 0) {
-        await applySqlChanges({ changes: sqlChanges, gitdir, directories, handle, engine, report, markApplied, presetInventories });
+        await applySqlChanges({ changes: sqlChanges, gitdir, directories, handle, engine, report, presetInventories });
     }
     return report;
 }
@@ -197,7 +190,7 @@ async function pruneEmptyParents(dir, stopAt) {
     }
 }
 
-async function applyFsChange({ change, gitdir, directories, report, markApplied }) {
+async function applyFsChange({ change, gitdir, directories, report }) {
     const { relPath, baseOid, targetOid, owner } = change;
     let absPath;
     try {
@@ -227,12 +220,10 @@ async function applyFsChange({ change, gitdir, directories, report, markApplied 
         report.skipped.push(relPath);
         return;
     }
-    throwpoint(THROWPOINTS.RECONCILE_WRITE, relPath);
     if (targetOid === null) {
         await fs.promises.unlink(absPath);
         if (owner.kind === 'directory') await pruneEmptyParents(path.dirname(absPath), owner.absolutePath);
         report.deleted.push(relPath);
-        markApplied();
         return;
     }
     try {
@@ -247,7 +238,6 @@ async function applyFsChange({ change, gitdir, directories, report, markApplied 
         throw error;
     }
     report.written.push(relPath);
-    markApplied();
 }
 
 function compareSqlApplyOrder(a, b) {
@@ -257,7 +247,7 @@ function compareSqlApplyOrder(a, b) {
     return isWrite(a) === 0 ? depth(b) - depth(a) : depth(a) - depth(b);
 }
 
-async function applySqlChanges({ changes, gitdir, directories, handle, engine, report, markApplied, presetInventories }) {
+async function applySqlChanges({ changes, gitdir, directories, handle, engine, report, presetInventories }) {
     const planned = [];
     for (const change of changes) {
         const record = describeSqlRecordPath(directories, change.relPath);
@@ -310,7 +300,6 @@ async function applySqlChanges({ changes, gitdir, directories, handle, engine, r
                 local.skipped.push(p.relPath);
                 continue;
             }
-            throwpoint(THROWPOINTS.RECONCILE_WRITE, p.relPath);
             try {
                 if (engine.kind === 'fs' && p.targetValue !== null) {
                     assertConfinedPath({ boundary: directories.root, absolutePath: physical });
@@ -330,5 +319,4 @@ async function applySqlChanges({ changes, gitdir, directories, handle, engine, r
         return local;
     }));
     for (const key of Object.keys(outcome)) report[key].push(...outcome[key]);
-    if (outcome.written.length + outcome.deleted.length > 0) markApplied();
 }

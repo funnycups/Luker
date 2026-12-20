@@ -17,16 +17,12 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
 });
 
 const WORLD = 'Ember Ward';
-const THROW_ENV = { LUKER_SYNC_THROWPOINT: 'reconcile-write', LUKER_SYNC_THROWPOINT_MATCH: `worlds/${WORLD}.json` };
 let A;
 let B;
 
 test.beforeAll(async () => {
-    A = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'reconcile-fail-A', extraEnv: THROW_ENV });
+    A = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'reconcile-fail-A' });
     B = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: 'reconcile-fail-B' });
-});
-
-test.afterAll(async () => {
 });
 
 async function mainHas(server, rel) {
@@ -47,6 +43,7 @@ async function mainHas(server, rel) {
 test('a failed peer reconcile leaves main and live without the pushed file until it succeeds', async ({ browser }) => {
     const ctxA = await browser.newContext();
     const ctxB = await browser.newContext();
+    const worldsDirA = path.join(userRootOf(A), 'worlds');
     try {
         const pageA = await ctxA.newPage();
         const pageB = await ctxB.newPage();
@@ -58,22 +55,27 @@ test('a failed peer reconcile leaves main and live without the pushed file until
         expect(await acceptPairingLink(pageB, link, { categories: ['worlds'], localLabel: 'A device' })).toBe('success');
         await closeAllPopups(pageB);
 
+        fs.mkdirSync(worldsDirA, { recursive: true });
+        fs.chmodSync(worldsDirA, 0o555);
+
         await createWorldBook(pageB, WORLD);
         await openLanSyncPanel(pageB);
         expect(await clickSyncNow(pageB, 'A device')).toBe('success');
 
         const statePath = path.join(userRootOf(A), '.sync', 'state.json');
-        await expect.poll(() => JSON.parse(fs.readFileSync(statePath, 'utf8')).backends[backendIdOf(A)].lastSync.error?.code, { timeout: 30_000 }).toBe('THROWPOINT');
+        await expect.poll(() => JSON.parse(fs.readFileSync(statePath, 'utf8')).backends[backendIdOf(A)].lastSync.error?.code, { timeout: 30_000 }).toMatch(/^E(ACCES|PERM)$/);
         expect(readUserFile(A, `worlds/${WORLD}.json`)).toBeNull();
         expect(await mainHas(A, `worlds/${WORLD}.json`)).toBe(false);
         await closeAllPopups(pageA);
         await openLanSyncPanel(pageA);
-        await expect(backendCard(pageA, 'B device').locator('.dw-card-note.bad')).toContainText('luker-sync-throwpoint');
+        await expect(backendCard(pageA, 'B device').locator('.dw-card-note.bad')).toBeVisible();
 
-        await A.restart({ extraEnv: { LUKER_SYNC_THROWPOINT: '', LUKER_SYNC_THROWPOINT_MATCH: '' } });
+        fs.chmodSync(worldsDirA, 0o755);
+        await A.restart();
         await expect.poll(() => readUserFile(A, `worlds/${WORLD}.json`) !== null, { timeout: 60_000 }).toBe(true);
         await expect.poll(() => mainHas(A, `worlds/${WORLD}.json`), { timeout: 60_000, message: 'recovery advances main after applying live data' }).toBe(true);
     } finally {
+        try { fs.chmodSync(worldsDirA, 0o755); } catch { /* ignore */ }
         await ctxA.close();
         await ctxB.close();
     }

@@ -112,6 +112,40 @@ describe('group document merge', () => {
         const merged = mergeGroupDocuments({}, { b: 1, a: 1 }, { c: 1, a: 1, b: 1 });
         expect(Object.keys(merged.value)).toEqual(['b', 'a', 'c']);
     });
+
+    test('normalizes second-precision timestamps so newer second-scale side beats older millisecond-scale side', () => {
+        const olderMs = 1_760_000_100_000;
+        const newerSec = 1_760_000_200;
+        const earlierMs = 1_750_000_000_000;
+        const laterSec = 1_755_000_000;
+
+        const merged = mergeGroupDocuments(
+            group({ chats: ['gc1'] }),
+            group({
+                chat_id: 'gc-old',
+                chats: ['gc1', 'gc-old'],
+                chat_size: 111,
+                date_last_chat: olderMs,
+                date_added: earlierMs,
+                create_date: new Date(earlierMs).toISOString(),
+            }),
+            group({
+                chat_id: 'gc-new',
+                chats: ['gc1', 'gc-new'],
+                chat_size: 222,
+                date_last_chat: newerSec,
+                date_added: laterSec,
+                create_date: new Date(laterSec * 1000).toISOString(),
+            }),
+        );
+
+        expect(merged.conflicted).toBe(false);
+        expect(merged.value.chat_id).toBe('gc-new');
+        expect(merged.value.chat_size).toBe(222);
+        expect(merged.value.date_last_chat).toBe(newerSec * 1000);
+        expect(merged.value.date_added).toBe(earlierMs);
+        expect(merged.value.create_date).toBe(new Date(earlierMs).toISOString());
+    });
 });
 
 describe('character card merge', () => {
@@ -208,5 +242,20 @@ describe('character card merge', () => {
 
     test('a side without card data is not merged', () => {
         expect(mergeCharacterCards(png(card()), Buffer.from('not a png'), png(card()))).toBeNull();
+    });
+
+    test('normalizes second-precision card date_last_chat so newer second-scale chat beats older millisecond-scale chat', () => {
+        const olderMs = 1_760_000_100_000;
+        const newerSec = 1_760_000_200;
+        const merged = mergeCharacterCards(
+            png(card()),
+            png(card({ chat: 'Old Ms Chat', date_last_chat: olderMs })),
+            png(card({ chat: 'New Sec Chat', date_last_chat: newerSec })),
+        );
+        expect(merged.conflicted).toBe(false);
+        expect(cardOf(merged.bytes)).toMatchObject({
+            chat: 'New Sec Chat',
+            date_last_chat: newerSec * 1000,
+        });
     });
 });

@@ -51,9 +51,9 @@ export function highBitPackSignature(fixture) {
     return { ...fixture, pack, index: seal(indexPayload) };
 }
 
-export function startPackChild({ root, endpoint, settings, head, failpoint, key, keyId, jitless = process.execArgv.includes('--jitless') }) {
+export function startPackChild({ root, endpoint, settings, head, key, keyId, jitless = process.execArgv.includes('--jitless') }) {
     const child = spawn(process.execPath, [...(jitless ? ['--jitless'] : []), fileURLToPath(new URL('./s3-pack-child.mjs', import.meta.url))], {
-        env: { ...process.env, LUKER_SYNC_FAILPOINT: failpoint ?? '', LUKER_PACK_CHILD: JSON.stringify({ root, settings: { ...settings, endpoint }, head, key: key.toString('base64'), keyId }) },
+        env: { ...process.env, LUKER_PACK_CHILD: JSON.stringify({ root, settings: { ...settings, endpoint }, head, key: key.toString('base64'), keyId }) },
         stdio: ['ignore', 'ignore', 'pipe'],
     });
     const stderr = [];

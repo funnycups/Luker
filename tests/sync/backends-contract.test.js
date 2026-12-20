@@ -1,18 +1,13 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { assertRemoteBackend, assertRemoteHead, assertCasResult, REMOTE_BACKEND_KINDS } from '../../src/sync/backends/contract.js';
 import { ensureShadowRepo } from '../../src/sync/shadow.js';
 import { childOidsOfWireObject, hasObjectLocally, readObjectForWire } from '../../src/sync/objects.js';
-import { FAILPOINTS, failpointMarker } from '../../src/sync/pipeline/failpoints.js';
 import { DirectoryBackend, initDirectoryRemote } from './_lib/directory-backend.js';
 import { commitFiles } from './_lib/commits.js';
-
-const PUSH_CHILD = fileURLToPath(new URL('./_lib/directory-push-child.mjs', import.meta.url));
 
 function looseObjectOids(gitdir) {
     const objectsDir = path.join(gitdir, 'objects');
@@ -117,17 +112,21 @@ describe('DirectoryBackend', () => {
         expect(typeof hooks.beforeCasHead).toBe('function');
     });
 
-    test('a push killed after its first object leaves only complete sub-graphs in the remote', async () => {
+    test('a push interrupted after its first object leaves only complete sub-graphs in the remote', async () => {
         const { gitDir } = await ensureShadowRepo({ userRoot, peerId: 'remote' });
         const c1 = await commitFiles(gitDir, { 'characters/a.png': 'A', 'characters/b.png': 'B', 'worlds/w.json': '{}' });
 
-        const result = spawnSync(process.execPath, [PUSH_CHILD, remoteDir, userRoot, c1], {
-            env: { ...process.env, LUKER_SYNC_FAILPOINT: FAILPOINTS.FETCH_AFTER_FIRST_OBJECT },
-            encoding: 'utf8',
+        const interrupted = new DirectoryBackend({
+            id: 'remote',
+            remoteDir,
+            userRoot,
+            hooks: {
+                afterFirstObjectWrite: async () => {
+                    throw new Error('simulated transport disconnect');
+                },
+            },
         });
-        expect(result.stderr).toBe(failpointMarker(FAILPOINTS.FETCH_AFTER_FIRST_OBJECT));
-        expect(result.signal).toBe('SIGKILL');
-        expect(result.stdout).toBe('');
+        await expect(interrupted.pushObjects(c1, null)).rejects.toThrow('simulated transport disconnect');
 
         const present = looseObjectOids(remoteDir);
         expect(present).toHaveLength(1);

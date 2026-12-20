@@ -9,9 +9,11 @@
 
 import DiffMatchPatch from 'diff-match-patch';
 
-export const MAX_CELL_CHARS = 4000; // one wrapped value cell in the conflict popup; the mobile WebView stalls on multi-megabyte wrapped text, so longer values continue page by page
+// downstream-limit(ui-layout): page size per conflict popup cell; longer values paginate cleanly so mobile WebView avoids multi-MB text layout stalls
+export const MAX_CELL_CHARS = 4000;
 
-export const MAX_LINE_ROWS = 200; // one line-diff page in the popup; more rows overflow the mobile WebView's layout budget and the next page is one click away
+// downstream-limit(ui-layout): page size per conflict line-diff view; remaining rows paginate so mobile WebView stays within GPU layer height cap
+export const MAX_LINE_ROWS = 200;
 
 /** Unchanged lines kept on each side of a changed block. */
 export const TEXT_CONTEXT_LINES = 3;

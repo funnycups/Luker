@@ -11,7 +11,7 @@ import { ensureShadowRepo, getShadowPaths } from '../../../src/sync/shadow.js';
 import { listObjectsChildrenFirst, readObjectForWire } from '../../../src/sync/objects.js';
 import { incomingRefFor } from '../../../src/sync/backends/lan/incoming.js';
 import { atomicFs } from '../../../src/sync/pipeline/atomic-fs.js';
-import { PAUSEPOINTS } from '../../../src/sync/pipeline/failpoints.js';
+import { registerSyncHooks } from '../../../src/sync/pipeline/sync-hooks.js';
 import { syncService } from '../../../src/sync/sync-service.js';
 import { createSyncSession } from '../../../src/sync/session.js';
 import { commitFiles } from '../_lib/commits.js';
@@ -93,52 +93,65 @@ describe('incoming-ref protocol', () => {
     });
 
     test('removing a backend during an offer waits for its local step and stays removed', async () => {
-        const pauseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-remove-pause-'));
-        process.env.LUKER_SYNC_PAUSEPOINT = 'after-snapshot';
-        process.env.LUKER_SYNC_PAUSE_DIR = pauseDir;
+        let releaseHook;
+        let markReached;
+        const reached = new Promise(resolve => { markReached = resolve; });
+        const held = new Promise(resolve => { releaseHook = resolve; });
+        let armed = true;
+        const unregister = registerSyncHooks({
+            beforeSnapshot: async (owner) => {
+                if (armed && owner.userRoot === A.userRoot) {
+                    armed = false;
+                    markReached();
+                    await held;
+                }
+            },
+        });
         try {
             A.write('worlds/w.json', '{}');
-            fs.writeFileSync(path.join(pauseDir, 'after-snapshot.arm'), '');
             const offer = A.offer({ peerId: PEER, label: 'Phone', protocol: 2 }, { secret: SECRET });
-            await until(() => fs.existsSync(path.join(pauseDir, 'after-snapshot.reached')));
+            await reached;
             const { peerDir } = getShadowPaths({ userRoot: A.userRoot, peerId: PEER });
             const removal = syncService.removeBackend(A.owner, PEER);
             // Gives a removal that does not wait for the local step time to delete the directory.
             await new Promise(resolve => setTimeout(resolve, 200));
             expect(fs.existsSync(peerDir)).toBe(true);
             expect((await A.call('GET', '/session/manifest', { headers: auth() })).status).toBe(401);
-            fs.writeFileSync(path.join(pauseDir, 'after-snapshot.release'), '');
+            releaseHook();
             await removal;
             expect((await offer).status).not.toBe(200);
             expect(fs.existsSync(peerDir)).toBe(false);
             expect((await readRegistry({ userRoot: A.userRoot })).backends[PEER]).toBeUndefined();
         } finally {
-            delete process.env.LUKER_SYNC_PAUSEPOINT;
-            delete process.env.LUKER_SYNC_PAUSE_DIR;
-            fs.rmSync(pauseDir, { recursive: true, force: true });
+            armed = false;
+            releaseHook?.();
+            unregister();
         }
     });
 
-    test('a ref move that waited while its backend was removed recreates nothing', async () => {
+    test('a ref move that streamed its body while its backend was removed recreates nothing', async () => {
         const head = await commitFiles(source, { 'worlds/w.json': '{}' });
         await pushObjects(head);
         const { peerDir } = getShadowPaths({ userRoot: A.userRoot, peerId: PEER });
-        const pauseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-ref-pause-'));
-        process.env.LUKER_SYNC_PAUSEPOINT = PAUSEPOINTS.SESSION_REF_BEFORE_LOCK;
-        process.env.LUKER_SYNC_PAUSE_DIR = pauseDir;
-        try {
-            fs.writeFileSync(path.join(pauseDir, `${PAUSEPOINTS.SESSION_REF_BEFORE_LOCK}.arm`), '');
-            const moved = ref(incomingRefFor(PEER), ZERO, head);
-            await until(() => fs.existsSync(path.join(pauseDir, `${PAUSEPOINTS.SESSION_REF_BEFORE_LOCK}.reached`)));
-            await syncService.removeBackend(A.owner, PEER);
-            fs.writeFileSync(path.join(pauseDir, `${PAUSEPOINTS.SESSION_REF_BEFORE_LOCK}.release`), '');
-            expect(await moved).toMatchObject({ status: 404, body: { code: 'PEER_FORGOTTEN' } });
-            expect(fs.existsSync(peerDir)).toBe(false);
-        } finally {
-            delete process.env.LUKER_SYNC_PAUSEPOINT;
-            delete process.env.LUKER_SYNC_PAUSE_DIR;
-            fs.rmSync(pauseDir, { recursive: true, force: true });
-        }
+        const payload = Buffer.from(JSON.stringify({ ref: incomingRefFor(PEER), expectedOid: ZERO, newOid: head }), 'utf8');
+        const req = http.request(`${A.baseUrl}/api/sync/v1/session/ref`, {
+            method: 'POST',
+            headers: auth({ 'Content-Type': 'application/json', 'Content-Length': payload.length }),
+        });
+        const answered = new Promise((resolve, reject) => {
+            req.on('response', res => {
+                const chunks = [];
+                res.on('data', chunk => chunks.push(chunk));
+                res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
+            });
+            req.on('error', reject);
+        });
+        req.write(payload.subarray(0, 12));
+        await new Promise(resolve => setTimeout(resolve, 50));
+        await syncService.removeBackend(A.owner, PEER);
+        req.end(payload.subarray(12));
+        expect(await answered).toMatchObject({ status: 404, body: { code: 'PEER_FORGOTTEN' } });
+        expect(fs.existsSync(peerDir)).toBe(false);
     });
 
     test('an object upload that streamed while its backend was removed recreates nothing', async () => {

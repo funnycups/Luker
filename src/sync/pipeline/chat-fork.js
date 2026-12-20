@@ -11,9 +11,12 @@ import { readBlobBytes } from './git-tree.js';
 /** @typedef {import('./git-tree.js').TreeFile} TreeFile */
 /** @typedef {import('./conflict-records.js').ForkNotice} ForkNotice */
 
-export const MAX_CHAT_NAME_CHARS = 128; // SQL `chats.name VARCHAR(128)`, `src/storage/engines/mysql-schema.js:8-13`
-export const MAX_CHAT_NAME_BYTES = 128; // `MAX_NAME_LEN` byte limit `assertSafeRepoName` enforces on save, `src/storage/name-validation.js`
-export const MAX_FILE_NAME_BYTES = 255; // file name limit of ext4, APFS and NTFS
+// downstream-limit(storage): SQL chats.name VARCHAR(128) column width in src/storage/engines/mysql-schema.js
+export const MAX_CHAT_NAME_CHARS = 128;
+// downstream-limit(storage): MAX_NAME_LEN byte limit enforced by assertSafeRepoName in src/storage/name-validation.js
+export const MAX_CHAT_NAME_BYTES = 128;
+// downstream-limit(storage): POSIX ext4, APFS, and NTFS 255-byte single filename component limit
+export const MAX_FILE_NAME_BYTES = 255;
 
 /**
  * @typedef {object} ChatLayout
@@ -38,7 +41,8 @@ export const MAX_FILE_NAME_BYTES = 255; // file name limit of ext4, APFS and NTF
  * tree does not shorten the branch name; its companion is skipped when its
  * file name cannot fit.
  */
-const MAX_CHAT_STATE_NAMESPACE_BYTES = 96; // namespace length `normalizeChatStateNamespace` keeps, `src/endpoints/chats.js`
+// downstream-limit(storage): 96-byte namespace ceiling from normalizeChatStateNamespace keeps combined companion filename within 255-byte FS limit
+const MAX_CHAT_STATE_NAMESPACE_BYTES = 96;
 
 /**
  * `CHAT_SYNC_NAMESPACE` of `src/endpoints/chats.js`. Its companion holds

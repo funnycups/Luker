@@ -24,7 +24,6 @@ import { materializeUserDataIntoWorkdir, buildSnapshotPlan, subRecordParentPath,
 import { withWriterLock } from '../in-progress-gate.js';
 import { assertRemoteBackend, assertRemoteHead, assertCasResult } from '../backends/contract.js';
 import { atomicFs, sweepStaleAtomicTemps } from './atomic-fs.js';
-import { failpoint, FAILPOINTS, pausepoint, PAUSEPOINTS } from './failpoints.js';
 import { findMergeBaseOrNull, mergeCommitTrees, writeMergeCommit, SYNC_AUTHOR } from './merge.js';
 import { reconcileLiveCas, emptyReconcileReport } from './live-cas.js';
 import { readCommitFiles, writeTreeFromFiles } from './git-tree.js';
@@ -40,7 +39,7 @@ export const SEED_THEIRS_REF = 'refs/sync/seed-theirs';
 export const UNDO_TARGET_REF = 'refs/sync/backup-target';
 
 /** @typedef {import('./git-tree.js').TreeFile} TreeFile */
-/** @typedef {import('../conflicts.js').ConflictEntry} ConflictEntry */
+/** @typedef {import('./merge.js').ConflictEntry} ConflictEntry */
 /** @typedef {import('./live-cas.js').ReconcileReport} ReconcileReport */
 /** @typedef {import('../backends/contract.js').RemoteBackend} RemoteBackend */
 
@@ -126,7 +125,6 @@ async function tagBackup(gitdir, base, target) {
         name = backupTagName(base);
         await git.tag({ fs: atomicFs, gitdir, ref: name, object: base });
     }
-    failpoint(FAILPOINTS.BACKUP_TAG_BEFORE_TARGET);
     await git.writeRef({ fs: atomicFs, gitdir, ref: UNDO_TARGET_REF, value: target, force: true });
     // Undo reads only the newest tag and its target; every older tagged
     // commit is an ancestor of main, so dropping its tag loses no history,
@@ -368,7 +366,6 @@ async function snapshotStep(ctx, shadow) {
         gitdir, referenceOids: [main, currentMain],
     });
     const snapshotPlan = buildSnapshotPlan({ engine, directories, categories, workdir: shadow.workdir });
-    await pausepoint(PAUSEPOINTS.INSIDE_SNAPSHOT_LOCK);
     const snapshot = await snapshotLiveToShadow({ userRoot, peerId: backendId, ...snapshotPlan, deviceLabel: await ctx.getDeviceLabel?.() });
     const syncedAt = { ...record?.syncedAt };
     if (snapshot.oid) for (const id of categories) syncedAt[id] = snapshot.oid;
@@ -405,9 +402,7 @@ async function snapshotStep(ctx, shadow) {
     // else references them: a skipped path holds a newer live edit, which
     // the next snapshot commits over the records as a local edit.
     const recorded = await git.commit({ fs: atomicFs, gitdir, message: 'sync conflict records', author: SYNC_AUTHOR, tree, parent: [snapshot.oid], noUpdateBranch: true });
-    failpoint(FAILPOINTS.SEED_RECORDS_BEFORE_JOURNAL);
     await writeReconcileJournal({ userRoot, backendId, base: snapshot.oid, target: recorded, categories, advanceOnSkip: true });
-    failpoint(FAILPOINTS.SEED_RECORDS_AFTER_JOURNAL);
     await recordCategories();
     const report = await reconcileLiveCas({ gitdir, directories, handle, categories, engine, base: snapshot.oid, target: recorded });
     await finishReconcile({ userRoot, backendId, gitdir, categories, target: recorded, report, advanceOnSkip: true });
@@ -459,12 +454,10 @@ export async function runSyncCycle(ctx) {
         const step = await withWriterLock(userRoot, () => snapshotStep(ctx, shadow));
         return { recovered: recoveredReport, ...step };
     });
-    await pausepoint(PAUSEPOINTS.AFTER_SNAPSHOT);
 
     const head = assertRemoteHead(await backend.readHead());
     const remoteHead = head?.oid ?? null;
     if (remoteHead) await backend.fetchInto([remoteHead], localHead ? [localHead] : []);
-    if (backend.isLocal !== true) await pausepoint(PAUSEPOINTS.AFTER_REMOTE_HEAD);
 
     const plan = await lockShadow(() => planMerge({ gitdir, directories, localHead, remoteHead, onConflicts }));
     /** @type {CycleOutcome} */
@@ -510,7 +503,6 @@ export async function runSyncCycle(ctx) {
 
     await ctx.lease?.assertAlive();
     await backend.pushObjects(plan.target, remoteHead);
-    failpoint(FAILPOINTS.PUSH_BEFORE_CAS);
     await ctx.lease?.assertAlive();
     const cas = assertCasResult(await backend.casHead(head?.etag ?? null, plan.target));
     if (!cas.ok) return { ...outcome, status: 'rerun', reason: 'remote-moved' };
@@ -556,10 +548,7 @@ export async function commitLocalEdit(ctx, edit) {
             const target = await git.commit({ fs: atomicFs, gitdir, message: change.message,
                 author: { ...author, ...signature }, committer: { ...SYNC_AUTHOR, ...signature },
                 tree, parent: localHead ? [localHead] : [], noUpdateBranch: true });
-            failpoint(FAILPOINTS.LOCAL_EDIT_BEFORE_JOURNAL);
             await writeReconcileJournal({ userRoot, backendId, base: localHead, target, categories });
-            failpoint(FAILPOINTS.LOCAL_EDIT_AFTER_JOURNAL);
-            await pausepoint(PAUSEPOINTS.LOCAL_EDIT_BEFORE_RECONCILE);
             const report = await reconcileLiveCas({ gitdir, directories, handle, categories, engine, base: localHead, target });
             await finishReconcile({ userRoot, backendId, gitdir, categories, target, report });
             await notifyLiveApplied(ctx.onLiveApplied, report);

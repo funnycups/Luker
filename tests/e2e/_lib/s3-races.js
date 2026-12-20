@@ -82,7 +82,7 @@ export async function assertLocal(device) {
 
 export async function restart(device) {
     const port = device.server.port, root = device.server.dataRoot;
-    await device.server.restart({ extraEnv: { LUKER_SYNC_FAILPOINT: '', LUKER_SYNC_FAILPOINT_ARM: '' } });
+    await device.server.restart();
     expect(device.server.port).toBe(port);
     expect(device.server.dataRoot).toBe(root);
     await reloadS3Page(device.page);

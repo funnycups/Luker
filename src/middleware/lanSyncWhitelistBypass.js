@@ -1,4 +1,5 @@
 import ipaddr from 'ipaddr.js';
+import { LAN_MIGRATION_PATH_PREFIX } from '../lan-migration.js';
 import {
     PAIR_CODE_HEADER,
     PAIR_SHORT_TOKEN_HEADER,
@@ -17,6 +18,10 @@ const SYNC_OFFER_PATH_PATTERN = /^\/api\/sync\/v1\/session\/offer\/?$/i;
 const SYNC_OFFER_PREFIX_PATTERN = /^\/api\/sync\/v1\/session\/offer(?:\/|$)/i;
 const SYNC_SESSION_PATH_PATTERN = /^\/api\/sync\/v1\/session\/.+$/i;
 const BEARER_TOKEN_PATTERN = /^Bearer\s+[a-f0-9]{64}$/i;
+const LAN_MIGRATION_TRANSFER_PATH_PATTERN = new RegExp(
+    `^${LAN_MIGRATION_PATH_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[a-f0-9]{64}$`,
+    'i',
+);
 
 const OFFER_CREDENTIAL_HEADERS = new Set([
     PAIR_CODE_HEADER.toLowerCase(),
@@ -105,6 +110,13 @@ export function isPrivateLanSyncProtocolRequest(req) {
 
     const method = String(req?.method || '').toUpperCase();
     if (method === 'GET' && SYNC_HEALTH_PATH_PATTERN.test(decodedPath)) {
+        return true;
+    }
+    if (
+        method === 'GET'
+        && LAN_MIGRATION_TRANSFER_PATH_PATTERN.test(rawPath)
+        && LAN_MIGRATION_TRANSFER_PATH_PATTERN.test(decodedPath)
+    ) {
         return true;
     }
     if (method === 'POST' && SYNC_OFFER_PATH_PATTERN.test(decodedPath)) {

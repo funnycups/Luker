@@ -11,7 +11,6 @@ import { ensureShadowRepo, getShadowPaths } from '../../../src/sync/shadow.js';
 import { readCommitFiles } from '../../../src/sync/pipeline/git-tree.js';
 import { atomicFs } from '../../../src/sync/pipeline/atomic-fs.js';
 import { incomingRefFor } from '../../../src/sync/backends/lan/incoming.js';
-import { THROWPOINTS } from '../../../src/sync/pipeline/failpoints.js';
 import { registerSyncHooks } from '../../../src/sync/pipeline/sync-hooks.js';
 import { syncService } from '../../../src/sync/sync-service.js';
 import { commitFiles } from '../_lib/commits.js';
@@ -122,16 +121,16 @@ describe('authenticated /session/offer', () => {
         const pushed = await commitFiles(gitDir, { 'worlds/pushed.json': '{"from":"B"}' });
         await git.writeRef({ fs: atomicFs, gitdir: gitDir, ref: incomingRefFor(PEER), value: pushed, force: true });
         const code = createPairingCode({ handle: 'u', peerId: PEER });
-        process.env.LUKER_SYNC_THROWPOINT = THROWPOINTS.RECONCILE_WRITE;
-        process.env.LUKER_SYNC_THROWPOINT_MATCH = 'worlds/pushed.json';
+        const worldsDir = path.join(A.userRoot, 'worlds');
+        fs.mkdirSync(worldsDir, { recursive: true });
+        fs.chmodSync(worldsDir, 0o555);
         let failed;
         try {
             failed = await A.offer(body(), { pairCode: code });
         } finally {
-            delete process.env.LUKER_SYNC_THROWPOINT;
-            delete process.env.LUKER_SYNC_THROWPOINT_MATCH;
+            fs.chmodSync(worldsDir, 0o755);
         }
-        expect(failed).toMatchObject({ status: 500, body: { code: 'THROWPOINT' } });
+        expect(failed).toMatchObject({ status: 500, body: { code: expect.stringMatching(/^E(ACCES|PERM)$/) } });
         expect(failed.body.syncSecret).toBeUndefined();
         expect((await readRegistry({ userRoot: A.userRoot })).backends[PEER].lan.syncSecret).toBe(SECRET);
 

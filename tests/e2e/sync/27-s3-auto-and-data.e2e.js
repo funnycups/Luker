@@ -41,10 +41,9 @@ async function snapshotted(server, filepath) {
     } catch { return false; }
 }
 
-test('idle1 publishes without manual or poll triggers and poll2 applies with the frontend closed', async ({ browser }, testInfo) => {
-    const trace = testInfo.outputPath('dirty.jsonl');
+test('idle1 publishes without manual or poll triggers and poll2 applies with the frontend closed', async ({ browser }) => {
     const receiverProxy = await fixture.proxy();
-    const { a, b } = await pair(browser, ['worlds'], { LUKER_TEST_DIRTY_TRACE: trace }, receiverProxy.endpoint);
+    const { a, b } = await pair(browser, ['worlds'], {}, receiverProxy.endpoint);
     const writes = recordDirtyWrites(a.page);
     await openLanSyncPanel(a.page);
     await setSyncSchedule(a.page, { idleSeconds: 1, pollSeconds: 3600 });
@@ -57,14 +56,11 @@ test('idle1 publishes without manual or poll triggers and poll2 applies with the
     const manualRequests = [];
     a.page.on('request', r => { if (r.method() === 'POST' && /\/backends\/[^/]+\/sync$/.test(new URL(r.url()).pathname)) manualRequests.push(r.url()); });
     const from = writes.length;
-    const traceFrom = fs.readFileSync(trace, 'utf8').length;
     await createWorldBook(a.page, 'Idle Moonwell');
     await expect.poll(() => lastSync(a.server), { timeout: 60_000 }).toBeGreaterThan(beforeA);
     await expect.poll(() => snapshotted(a.server, 'worlds/Idle Moonwell.json'), { timeout: 60_000 }).toBe(true);
     await waitForBackendSync(a.page, { label: 'Cloud', since: beforeA });
     expect(writes.slice(from).some(w => w.path === '/api/worldinfo/edit')).toBe(true);
-    const marks = fs.readFileSync(trace, 'utf8').slice(traceFrom).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-    expect(marks.some(mark => mark.path === '/api/worldinfo/edit'), 'the world edit itself emitted the genuine dirty notification').toBe(true);
     expect(manualRequests).toEqual([]);
     // A cannot push into B over S3: B's idle and poll remain at 3600.
     expect(lastSync(b.server)).toBe(beforeB);

@@ -11,6 +11,7 @@ import { buildConflictView, readConflictValue } from '../sync/conflict-diff/inde
 import { applyConflictChoices, dismissNotices, isConflictChoiceList, undoLastSync } from '../sync/pipeline/local-ops.js';
 import { readPendingState } from '../sync/pipeline/pending-status.js';
 import { readBlobBytes } from '../sync/pipeline/git-tree.js';
+import { getLiveReconcileState } from '../sync/pipeline/sync-hooks.js';
 import { assertSafePeerId, getShadowPaths } from '../sync/shadow.js';
 import { assertSafeBackendId, clearLanPeerAuth, readRegistry, sanitizeRegistryForClient, setBackendSettings, setSchedule } from '../sync/state.js';
 import { defaultUserStore, ownerFromUser, syncService } from '../sync/sync-service.js';
@@ -111,7 +112,19 @@ async function countPendingConflicts(owner, backendId) {
 export async function syncResponse(owner, backendId, result) {
     if (!result.ok) return { status: statusForSyncCode(result.code), body: { ok: false, code: result.code, error: result.message } };
     const lastSync = (await readRegistry({ userRoot: owner.userRoot })).backends[backendId]?.lastSync ?? null;
-    return { status: 200, body: { ok: true, lastSync, conflicts: result.conflicts, pendingConflicts: await countPendingConflicts(owner, backendId), stalled: result.stalled } };
+    const { liveReconcileSeq, lastReconcileCategories } = getLiveReconcileState(owner.handle);
+    return {
+        status: 200,
+        body: {
+            ok: true,
+            lastSync,
+            conflicts: result.conflicts,
+            pendingConflicts: await countPendingConflicts(owner, backendId),
+            stalled: result.stalled,
+            liveReconcileSeq,
+            lastReconcileCategories,
+        },
+    };
 }
 
 const OID_PATTERN = /^[a-f0-9]{40}$/;
@@ -339,7 +352,16 @@ export function createBackendsRouter({ userStore = defaultUserStore, lanListener
                 if (!ctxByBackend.has(backendId)) continue;
                 backends[backendId] = { kind, label, running: Boolean(running[backendId]), lastSync: lastSync ?? null, pendingError: errors[backendId] ?? null };
             }
-            response.json({ conflicts, notices, backends, errors, ok: Object.keys(errors).length === 0 });
+            const { liveReconcileSeq, lastReconcileCategories } = getLiveReconcileState(owner.handle);
+            response.json({
+                conflicts,
+                notices,
+                backends,
+                errors,
+                liveReconcileSeq,
+                lastReconcileCategories,
+                ok: Object.keys(errors).length === 0,
+            });
         } catch (error) {
             sendError(response, error);
         }
@@ -418,7 +440,14 @@ export function createBackendsRouter({ userStore = defaultUserStore, lanListener
             const results = await syncService.withLocalMutationContexts(owner, Object.keys(registry.backends), contexts => applyConflictChoices(contexts, choices), { allowPreparationErrors: true });
             triggerInBackground(owner, results.flatMap(result => result.committedBackends));
             const errors = Object.assign({}, ...results.map(result => result.errors));
-            response.json({ ok: Object.keys(errors).length === 0, results, ...(Object.keys(errors).length ? { errors } : {}) });
+            const { liveReconcileSeq, lastReconcileCategories } = getLiveReconcileState(owner.handle);
+            response.json({
+                ok: Object.keys(errors).length === 0,
+                results,
+                liveReconcileSeq,
+                lastReconcileCategories,
+                ...(Object.keys(errors).length ? { errors } : {}),
+            });
         } catch (error) {
             sendError(response, error);
         }
@@ -456,8 +485,9 @@ export function createBackendsRouter({ userStore = defaultUserStore, lanListener
             if (!undo.committed) return response.status(409).json({ ok: false, ...undo, code: 'UNDO_NOT_COMMITTED', error: 'The undo was not committed.', propagation: null });
             const propagation = await syncService.trigger(owner, backendId, 'manual');
             const lastSync = (await readRegistry({ userRoot: owner.userRoot })).backends[backendId]?.lastSync ?? null;
-            if (!propagation.ok) return response.status(statusForSyncCode(propagation.code)).json({ ok: false, ...undo, propagation, lastSync, code: propagation.code, error: propagation.message });
-            response.json({ ok: true, ...undo, propagation, lastSync });
+            const { liveReconcileSeq, lastReconcileCategories } = getLiveReconcileState(owner.handle);
+            if (!propagation.ok) return response.status(statusForSyncCode(propagation.code)).json({ ok: false, ...undo, propagation, lastSync, liveReconcileSeq, lastReconcileCategories, code: propagation.code, error: propagation.message });
+            response.json({ ok: true, ...undo, propagation, lastSync, liveReconcileSeq, lastReconcileCategories });
         } catch (error) {
             sendError(response, error);
         }

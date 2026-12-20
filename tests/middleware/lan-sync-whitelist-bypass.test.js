@@ -4,6 +4,8 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 
 const VALID_BEARER = `Bearer ${'a'.repeat(64)}`;
+const VALID_TRANSFER_TOKEN = 'a1b2c3d4'.repeat(8);
+const VALID_TRANSFER_PATH = `/api/users/transfer/backup/${VALID_TRANSFER_TOKEN}`;
 
 function createRequest({ method = 'GET', requestPath = '/api/sync/v1/health', headers = {}, remoteAddress = '192.168.1.20' }) {
     const normalizedHeaders = Object.fromEntries(
@@ -283,6 +285,93 @@ describe('isPrivateLanSyncProtocolRequest and whitelist/hostWhitelist bypass', (
         ];
 
         for (const spec of blockedSpecs) {
+            const req = createRequest({ ...spec, remoteAddress: '192.168.1.20' });
+            expect(isPrivateLanSyncProtocolRequest(req)).toBe(false);
+            const result = await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req);
+            expect(result.nextCalled).toBe(false);
+            expect(result.statusCode).toBe(403);
+        }
+    });
+
+    test.each([
+        '192.168.1.20',
+        '::ffff:192.168.1.20',
+        '100.64.1.2',
+        '127.0.0.1',
+        '::1',
+        'fd00::1',
+        '169.254.1.5',
+        'fe80::1',
+    ])('allows direct private/loopback socket %s on GET LAN migration transfer backup with 64-hex token', async (remoteAddress) => {
+        for (const token of [VALID_TRANSFER_TOKEN, VALID_TRANSFER_TOKEN.toUpperCase()]) {
+            const req = createRequest({
+                method: 'GET',
+                requestPath: `/api/users/transfer/backup/${token}`,
+                headers: { host: 'source-device.local:8000' },
+                remoteAddress,
+            });
+            expect(isPrivateLanSyncProtocolRequest(req)).toBe(true);
+            const result = await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req);
+            expect(result.nextCalled).toBe(true);
+        }
+
+        // Also works when Express has not populated req.path yet (pre-router middleware reading originalUrl).
+        const preRouterReq = createRequest({
+            method: 'GET',
+            requestPath: `${VALID_TRANSFER_PATH}?download=1`,
+            headers: { host: 'source-device.local:8000' },
+            remoteAddress,
+        });
+        delete preRouterReq.path;
+        expect(isPrivateLanSyncProtocolRequest(preRouterReq)).toBe(true);
+        expect((await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], preRouterReq)).nextCalled).toBe(true);
+    });
+
+    test('rejects LAN migration transfer bypass on public sockets, proxied requests, non-GET methods, invalid tokens, and traversal paths', async () => {
+        for (const remoteAddress of ['203.0.113.9', '2001:db8::1']) {
+            const req = createRequest({
+                method: 'GET',
+                requestPath: VALID_TRANSFER_PATH,
+                remoteAddress,
+            });
+            expect(isPrivateLanSyncProtocolRequest(req)).toBe(false);
+            expect((await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req)).statusCode).toBe(403);
+        }
+
+        for (const [headerName, headerValue] of [
+            ['x-forwarded-for', '192.168.1.50'],
+            ['x-real-ip', '192.168.1.50'],
+            ['cf-connecting-ip', '203.0.113.9'],
+            ['forwarded', 'for=192.168.1.50'],
+        ]) {
+            const req = createRequest({
+                method: 'GET',
+                requestPath: VALID_TRANSFER_PATH,
+                headers: { [headerName]: headerValue },
+                remoteAddress: '192.168.1.20',
+            });
+            expect(isPrivateLanSyncProtocolRequest(req)).toBe(false);
+            expect((await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req)).statusCode).toBe(403);
+        }
+
+        const rejectedSpecs = [
+            { method: 'POST', requestPath: VALID_TRANSFER_PATH },
+            { method: 'PUT', requestPath: VALID_TRANSFER_PATH },
+            { method: 'DELETE', requestPath: VALID_TRANSFER_PATH },
+            { method: 'HEAD', requestPath: VALID_TRANSFER_PATH },
+            { method: 'GET', requestPath: '/api/users/transfer/backup/' },
+            { method: 'GET', requestPath: `/api/users/transfer/backup/${'a'.repeat(63)}` },
+            { method: 'GET', requestPath: `/api/users/transfer/backup/${'a'.repeat(65)}` },
+            { method: 'GET', requestPath: `/api/users/transfer/backup/${'g'.repeat(64)}` },
+            { method: 'GET', requestPath: `${VALID_TRANSFER_PATH}/` },
+            { method: 'GET', requestPath: `${VALID_TRANSFER_PATH}/extra` },
+            { method: 'GET', requestPath: `/api/users/transfer/backup/../${VALID_TRANSFER_TOKEN}` },
+            { method: 'GET', requestPath: `/%2e%2e/api/users/transfer/backup/${VALID_TRANSFER_TOKEN}` },
+            { method: 'GET', requestPath: `/api/users/transfer%2fbackup/${VALID_TRANSFER_TOKEN}` },
+            { method: 'GET', requestPath: `/api/admin/../../api/users/transfer/backup/${VALID_TRANSFER_TOKEN}` },
+        ];
+
+        for (const spec of rejectedSpecs) {
             const req = createRequest({ ...spec, remoteAddress: '192.168.1.20' });
             expect(isPrivateLanSyncProtocolRequest(req)).toBe(false);
             const result = await runMiddlewareChain([whitelistMiddleware, hostWhitelistMiddleware], req);

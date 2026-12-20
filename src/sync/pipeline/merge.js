@@ -7,7 +7,13 @@ import { isRejectedPath, readBlobBytes, readCommitEntries, writeTreeFromFiles } 
 export const SYNC_AUTHOR = Object.freeze({ name: 'Luker Sync', email: 'sync@luker.local' });
 
 /** @typedef {import('./git-tree.js').TreeFile} TreeFile */
-/** @typedef {import('../conflicts.js').ConflictEntry} ConflictEntry */
+/**
+ * @typedef {Object} ConflictEntry
+ * @property {string} filepath
+ * @property {'bothModified' | 'deleteByUs' | 'deleteByTheirs'} kind
+ * @property {string | null} oursOid - blob oid on the `ours` side (null if our side deleted)
+ * @property {string | null} theirsOid - blob oid on the `theirs` side (null if their side deleted)
+ */
 
 function sameEntry(a, b) {
     if (a === undefined || b === undefined) return a === b;

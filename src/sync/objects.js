@@ -6,7 +6,6 @@ import { pipeline } from 'node:stream/promises';
 import git from 'isomorphic-git';
 import writeFileAtomic from 'write-file-atomic';
 import { atomicFs } from './pipeline/atomic-fs.js';
-import { failpoint, FAILPOINTS } from './pipeline/failpoints.js';
 
 /**
  * Read a single git object from the local ODB in a form suitable for the wire.
@@ -320,7 +319,6 @@ export async function fetchMissingObjects({ dir, gitdir, headOid, fetchObject, w
         present.add(frame.oid);
         onPath.delete(frame.oid);
         stack.pop();
-        if (written.length === 1 && !frame.local) failpoint(FAILPOINTS.FETCH_AFTER_FIRST_OBJECT);
     }
     return written;
 }

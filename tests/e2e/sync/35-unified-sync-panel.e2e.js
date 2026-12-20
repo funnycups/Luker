@@ -182,8 +182,7 @@ test.describe('Unified Sync panel', () => {
 
     test('S3 Undo rejects an obstructed local apply without propagation and retains its undo point', async ({ browser }) => {
         const { page: a, server: serverA } = await device(browser, 'undo-a');
-        const pause = (await fileScope.directory('task11-stalled-pause')).path;
-        const { page: b, server: serverB } = await device(browser, 'undo-b', { LUKER_SYNC_PAUSEPOINT: 'local-edit-before-reconcile', LUKER_SYNC_PAUSE_DIR: pause });
+        const { page: b, server: serverB } = await device(browser, 'undo-b');
         const options = { ...storage, bucket: await bucket(), prefix: 'undo/', label: 'Cloud', passphrase: 'undo phrase', forcePathStyle: true, categories: ['worlds'] };
         await addS3Backend(a, options);
         await waitForBackendSync(a, { label: 'Cloud' });
@@ -192,34 +191,34 @@ test.describe('Unified Sync panel', () => {
         for (const page of [a, b]) await setSyncSchedule(page, { idleSeconds: 3600, pollSeconds: 3600 });
         await closeAllPopups(a);
         await createWorldBook(a, 'Undo Grove');
+        const deletedInSecondSync = path.join(userRootOf(serverA), 'worlds', 'Obstructed Companion.json');
+        fs.writeFileSync(deletedInSecondSync, JSON.stringify({ entries: {} }));
         await openLanSyncPanel(a);
         expect(await clickSyncNow(a, 'Cloud')).toBe('success');
         expect(await clickSyncNow(b, 'Cloud')).toBe('success');
         await closeAllPopups(a);
         await selectWorldBook(a, 'Undo Grove');
         await addWorldEntry(a, { key: 'oak', content: 'arrived from cloud' });
+        fs.unlinkSync(deletedInSecondSync);
         await openLanSyncPanel(a);
         expect(await clickSyncNow(a, 'Cloud')).toBe('success');
         expect(await clickSyncNow(b, 'Cloud')).toBe('success');
         const rel = 'worlds/Undo Grove.json';
         expect(readUserFile(serverB, rel)).toContain('arrived from cloud');
-        // Obstruct the admitted reconcile, not the snapshot's current user state.
+        // An empty directory at the deleted path is invisible to git snapshot
+        // (preserving the undo target) while obstructing reconcile's file restore.
         const file = path.join(userRootOf(serverB), rel);
         const bytes = fs.readFileSync(file);
-        fs.writeFileSync(path.join(pause, 'local-edit-before-reconcile.arm'), '');
+        const obstructedCompanion = path.join(userRootOf(serverB), 'worlds', 'Obstructed Companion.json');
+        fs.mkdirSync(obstructedCompanion);
         const response = b.waitForResponse(r => r.url().endsWith('/undo'));
-        const undo = clickUndoLastSync(b, 'Cloud');
-        await expect.poll(() => fs.existsSync(path.join(pause, 'local-edit-before-reconcile.reached')), { timeout: 60_000 }).toBe(true);
-        fs.unlinkSync(file);
-        fs.mkdirSync(file);
-        fs.writeFileSync(path.join(pause, 'local-edit-before-reconcile.release'), '');
-        expect(await undo).toBe('error');
+        expect(await clickUndoLastSync(b, 'Cloud')).toBe('error');
         const failed = await response;
         expect(failed.status()).toBe(409);
         expect(await failed.json()).toMatchObject({ ok: false, committed: false, propagation: null, code: 'UNDO_NOT_COMMITTED' });
         await expect(syncFlash(b).filter({ hasText: 'Undid the last sync' })).toHaveCount(0);
         expect(readUserFile(serverA, rel)).toContain('arrived from cloud');
-        fs.rmdirSync(file);
+        fs.rmdirSync(obstructedCompanion);
         fs.writeFileSync(file, bytes);
         const retry = b.waitForResponse(r => r.url().endsWith('/undo'));
         expect(await clickUndoLastSync(b, 'Cloud')).toBe('success');
@@ -228,7 +227,6 @@ test.describe('Unified Sync panel', () => {
         expect(await clickSyncNow(a, 'Cloud')).toBe('success');
         expect(readUserFile(serverA, rel)).not.toContain('arrived from cloud');
         await closeAllPopups(a);
-        await serverB.restart({ extraEnv: { LUKER_SYNC_PAUSEPOINT: 'after-snapshot' } });
         // A new remote path isolates stalled live-CAS from the Undo history.
         await createWorldBook(a, 'Stalled Grove');
         await openLanSyncPanel(a);
@@ -236,12 +234,9 @@ test.describe('Unified Sync panel', () => {
         const stalledRel = 'worlds/Stalled Grove.json';
         const stalledFile = path.join(userRootOf(serverB), stalledRel);
         expect(fs.existsSync(stalledFile)).toBe(false);
-        fs.writeFileSync(path.join(pause, 'after-snapshot.arm'), '');
+        fs.mkdirSync(stalledFile);
         const stalledResponse = b.waitForResponse(response => response.url().endsWith('/sync'));
         const stalledSync = clickSyncNow(b, 'Cloud');
-        await expect.poll(() => fs.existsSync(path.join(pause, 'after-snapshot.reached')), { timeout: 60_000 }).toBe(true);
-        fs.mkdirSync(stalledFile);
-        fs.writeFileSync(path.join(pause, 'after-snapshot.release'), '');
         try {
             expect(await stalledSync).toBe('warning');
             expect((await (await stalledResponse).json()).stalled).toContain(stalledRel);

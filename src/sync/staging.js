@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import writeFileAtomic from 'write-file-atomic';
-import { failpoint } from './pipeline/failpoints.js';
 import { isGitMetadataSegment } from '../util.js';
 
 /**
@@ -175,7 +174,6 @@ async function performSwap(source, target) {
         } catch (error) {
             if (error.code !== 'ENOENT') throw error;
         }
-        failpoint('staging-after-park');
         try { await fs.promises.rename(source, target); } catch (error) {
             if (hadTarget) await fs.promises.rename(parked, target);
             throw error;

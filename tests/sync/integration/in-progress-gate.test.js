@@ -1,30 +1,22 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 
 import { startLanDevice, pair } from '../_lib/lan-devices.js';
-import { until } from '../_lib/until.js';
 import { upsertLanBackend } from '../../../src/sync/state.js';
 import { getGateState, runGatedWrite } from '../../../src/sync/in-progress-gate.js';
+import { registerSyncHooks } from '../../../src/sync/pipeline/sync-hooks.js';
 
 const IDLE = { readers: 0, writerHeld: false, waitingReaders: 0, waitingWriters: 0 };
 
 describe('the write gate around LAN syncs', () => {
     let A;
     let B;
-    let pauseDir;
     beforeEach(async () => {
         A = await startLanDevice();
         B = await startLanDevice();
-        pauseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-gate-pause-'));
     });
     afterEach(async () => {
-        delete process.env.LUKER_SYNC_PAUSEPOINT;
-        delete process.env.LUKER_SYNC_PAUSE_DIR;
         await A.close();
         await B.close();
-        fs.rmSync(pauseDir, { recursive: true, force: true });
     });
 
     test('a manual sync leaves the gate idle when it returns', async () => {
@@ -34,22 +26,42 @@ describe('the write gate around LAN syncs', () => {
         expect(getGateState(B.userRoot)).toEqual(IDLE);
     });
 
-    test('a write waits while a snapshot holds the gate and then succeeds', async () => {
+    test('a write waits while a sync holds the writer gate and then succeeds', async () => {
         const id = await pair(A, B);
-        process.env.LUKER_SYNC_PAUSE_DIR = pauseDir;
-        process.env.LUKER_SYNC_PAUSEPOINT = 'inside-snapshot-lock';
-        fs.writeFileSync(path.join(pauseDir, 'inside-snapshot-lock.arm'), '');
-        const sync = B.call('POST', `/backends/${id}/sync`);
-        await until(() => fs.existsSync(path.join(pauseDir, 'inside-snapshot-lock.reached')));
-        let wrote = false;
-        const write = runGatedWrite({ userRoot: B.userRoot, handle: 'u' }, async () => { B.write('worlds/user.json', '{}'); wrote = true; });
-        await new Promise(resolve => setImmediate(resolve));
-        expect(wrote).toBe(false);
-        expect(getGateState(B.userRoot)).toMatchObject({ writerHeld: true, waitingReaders: 1 });
-        fs.writeFileSync(path.join(pauseDir, 'inside-snapshot-lock.release'), '');
-        await write;
-        expect(wrote).toBe(true);
-        expect((await sync).body.ok).toBe(true);
+        A.write('worlds/from-a.json', '{"from":"A"}');
+
+        let releaseHook;
+        let markReached;
+        const reached = new Promise(resolve => { markReached = resolve; });
+        const held = new Promise(resolve => { releaseHook = resolve; });
+        const unregister = registerSyncHooks({
+            afterReconcile: async (owner) => {
+                if (owner.userRoot === B.userRoot) {
+                    markReached();
+                    await held;
+                }
+            },
+        });
+
+        try {
+            const sync = B.call('POST', `/backends/${id}/sync`);
+            await reached;
+            let wrote = false;
+            const write = runGatedWrite({ userRoot: B.userRoot, handle: 'u' }, async () => {
+                B.write('worlds/user.json', '{}');
+                wrote = true;
+            });
+            await new Promise(resolve => setImmediate(resolve));
+            expect(wrote).toBe(false);
+            expect(getGateState(B.userRoot)).toMatchObject({ writerHeld: true, waitingReaders: 1 });
+            releaseHook();
+            await write;
+            expect(wrote).toBe(true);
+            expect((await sync).body.ok).toBe(true);
+        } finally {
+            releaseHook?.();
+            unregister();
+        }
     });
 
     test('a failed sync still releases the gate', async () => {

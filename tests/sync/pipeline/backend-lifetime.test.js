@@ -1,12 +1,11 @@
 import { afterEach, expect, test } from '@jest/globals';
 import fs from 'node:fs';
-import path from 'node:path';
 import { startLanDevice, pair } from '../_lib/lan-devices.js';
 import { syncService as s } from '../../../src/sync/sync-service.js';
 import { upsertLanBackend, readRegistry, setBackendSettings } from '../../../src/sync/state.js';
 import { commitLocalEdit } from '../../../src/sync/pipeline/cycle.js';
 import { getShadowPaths } from '../../../src/sync/shadow.js';
-import { PAUSEPOINTS } from '../../../src/sync/pipeline/failpoints.js';
+import { registerSyncHooks } from '../../../src/sync/pipeline/sync-hooks.js';
 import { LanBackend } from '../../../src/sync/backends/lan/client.js';
 import git from 'isomorphic-git';
 import { atomicFs } from '../../../src/sync/pipeline/atomic-fs.js';
@@ -132,91 +131,103 @@ test('settings acknowledgement waits for old-selection work and queued contexts 
     await s.withLocalMutationContexts(d.owner, [ID], async contexts => { expect(contexts.get(ID).categories).toEqual(['characters']); });
 });
 
-async function reached(file) {
-    while (!fs.existsSync(file)) await new Promise(resolve => setImmediate(resolve));
-}
-
-async function releasePause(dir, name) {
-    // Wait until the fixture has consumed the release before re-arming.
-    // HTTP completion can be observed before the watcher's cleanup turn.
-    const file = path.join(dir, `${name}.release`);
-    fs.writeFileSync(file, '');
-    while (fs.existsSync(path.join(dir, `${name}.reached`))) await new Promise(resolve => setImmediate(resolve));
-}
-
 test('symmetric paired drives reject offers pending maintenance and settle both manual waiters', async () => {
-    expect(PAUSEPOINTS.OFFER_BEFORE_ADMISSION).toBe('offer-before-admission');
-    const A = await startLanDevice(); devices.push(A);
-    const B = await startLanDevice(); devices.push(B);
+    let blockOffers = false;
+    const gateA = barrier();
+    const gateB = barrier();
+    const A = await startLanDevice({
+        beforeRequest: async (req) => {
+            if (blockOffers && req.method === 'POST' && req.path.endsWith('/session/offer')) {
+                gateA.enter();
+                await gateA.released;
+            }
+        },
+    });
+    devices.push(A);
+    const B = await startLanDevice({
+        beforeRequest: async (req) => {
+            if (blockOffers && req.method === 'POST' && req.path.endsWith('/session/offer')) {
+                gateB.enter();
+                await gateB.released;
+            }
+        },
+    });
+    devices.push(B);
     const id = await pair(A, B, { categories: ['worlds'] });
-    // Finish pairing's notification epochs before arming offer barriers for
-    // the manual epochs below. Running flags alone omit a trigger still
-    // awaiting its registry read.
     await s.trigger(A.owner, id, 'manual');
     await s.trigger(B.owner, id, 'manual');
     while (!A.idle() || !B.idle()) await new Promise(resolve => setImmediate(resolve));
-    const name = PAUSEPOINTS.OFFER_BEFORE_ADMISSION;
-    const dir = path.join(A.userRoot, 'barriers'); fs.mkdirSync(dir);
-    const dirs = [A, B].map(d => path.join(dir, path.basename(d.userRoot)));
-    for (const folder of dirs) { fs.mkdirSync(folder); fs.writeFileSync(path.join(folder, `${name}.arm`), ''); }
-    process.env.LUKER_SYNC_PAUSEPOINT = name;
-    process.env.LUKER_SYNC_PAUSE_DIR = dir;
     const snapshots = [];
     const controlHeld = barrier();
+    blockOffers = true;
     try {
         A.write('worlds/a.json', 'A'); B.write('worlds/b.json', 'B');
         const runs = [A, B].map(d => d.call('POST', `/backends/${id}/sync`));
-        await Promise.all(dirs.map(folder => reached(path.join(folder, `${name}.reached`))));
+        await Promise.all([gateA.reached, gateB.reached]);
+        blockOffers = false;
         for (const d of [A, B]) snapshots.push(await readRegistry({ userRoot: d.userRoot }));
         const controls = [A, B].map(d => s.withBackendMaintenance(d.owner, id, async () => { await controlHeld.released; }));
-        for (const folder of dirs) fs.writeFileSync(path.join(folder, `${name}.release`), '');
+        gateA.release();
+        gateB.release();
         const results = await Promise.all(runs);
         controlHeld.release();
-        expect(results).toEqual([expect.objectContaining({ status: 409, body: expect.objectContaining({ code: 'SYNC_BACKEND_MAINTENANCE', ok: false }) }), expect.objectContaining({ status: 409, body: expect.objectContaining({ code: 'SYNC_BACKEND_MAINTENANCE', ok: false }) })]);
+        expect(results).toEqual([
+            expect.objectContaining({ status: 409, body: expect.objectContaining({ code: 'SYNC_BACKEND_MAINTENANCE', ok: false }) }),
+            expect.objectContaining({ status: 409, body: expect.objectContaining({ code: 'SYNC_BACKEND_MAINTENANCE', ok: false }) }),
+        ]);
         await Promise.all(controls);
         for (const [i, d] of [A, B].entries()) {
             expect((await readRegistry({ userRoot: d.userRoot })).backends[id].lan).toEqual(snapshots[i].backends[id].lan);
             expect(d.read(i === 0 ? 'worlds/b.json' : 'worlds/a.json')).toBeNull();
         }
     } finally {
+        blockOffers = false;
+        gateA.release();
+        gateB.release();
         controlHeld.release();
-        delete process.env.LUKER_SYNC_PAUSEPOINT; delete process.env.LUKER_SYNC_PAUSE_DIR;
-        for (const folder of dirs) fs.writeFileSync(path.join(folder, `${name}.release`), '');
     }
 });
 
 test('accepted offers drain through maintenance and removal wins a delayed authenticated offer', async () => {
-    expect(PAUSEPOINTS.OFFER_AFTER_ADMISSION).toBe('offer-after-admission');
     const d = await device();
     const start = await d.call('POST', '/pair/start', { body: { categories: ['worlds'] } });
     const id = start.body.peerId;
-    const name = PAUSEPOINTS.OFFER_AFTER_ADMISSION;
-    const root = path.join(d.userRoot, 'barriers');
-    const dir = path.join(root, path.basename(d.userRoot)); fs.mkdirSync(dir, { recursive: true });
-    process.env.LUKER_SYNC_PAUSEPOINT = name; process.env.LUKER_SYNC_PAUSE_DIR = root;
-    fs.writeFileSync(path.join(dir, `${name}.arm`), '');
+    let currentGate = barrier();
+    let armHook = true;
+    const unregister = registerSyncHooks({
+        beforeSnapshot: async (owner) => {
+            if (armHook && owner.userRoot === d.userRoot) {
+                armHook = false;
+                currentGate.enter();
+                await currentGate.released;
+            }
+        },
+    });
     try {
         const offer = d.offer({ peerId: id, protocol: 2, callback: d.userStore.selfCallback() }, { pairCode: start.body.pairCode });
-        await reached(path.join(dir, `${name}.reached`));
+        await currentGate.reached;
         let maintained = false;
         const control = s.withBackendMaintenance(d.owner, id, async () => { maintained = true; });
         expect(maintained).toBe(false);
-        await releasePause(dir, name);
+        currentGate.release();
         const result = await offer;
         expect(result.status).toBe(200);
         await control;
         expect(maintained).toBe(true);
-        fs.writeFileSync(path.join(dir, `${name}.arm`), '');
+
+        currentGate = barrier();
+        armHook = true;
         const delayed = d.offer({ peerId: id, protocol: 2 }, { secret: result.body.syncSecret });
-        await reached(path.join(dir, `${name}.reached`));
+        await currentGate.reached;
         const removal = s.removeBackend(d.owner, id);
-        await releasePause(dir, name);
+        currentGate.release();
         expect(await delayed).toMatchObject({ status: 404, body: { code: 'PEER_FORGOTTEN' } });
         await removal;
         expect(fs.existsSync(getShadowPaths({ userRoot: d.userRoot, peerId: id }).peerDir)).toBe(false);
     } finally {
-        delete process.env.LUKER_SYNC_PAUSEPOINT; delete process.env.LUKER_SYNC_PAUSE_DIR;
-        fs.writeFileSync(path.join(dir, `${name}.release`), '');
+        armHook = false;
+        currentGate.release();
+        unregister();
     }
 });
 

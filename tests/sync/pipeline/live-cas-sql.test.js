@@ -159,21 +159,35 @@ describe.each(SQL_HARNESSES)('reconcileLiveCas (SQL records) — $name', ({ make
         }
     });
 
-    test('a throwpoint on the second record rolls back the first', async () => {
+    test('an error writing the second SQL record rolls back the first within the transaction', async () => {
         const { h, shadow, get, baseFiles } = await setup();
         try {
             const base = await commitFiles(shadow.gitDir, { 'settings.json': baseFiles['settings.json'], 'worlds/Lore.json': baseFiles['worlds/Lore.json'] });
             const target = await commitFiles(shadow.gitDir, { 'settings.json': json({ theme: 'target' }), 'worlds/Lore.json': json(doc('target')) }, [base]);
             const settingsKey = { kind: 'settings', handle: h.handle };
             const settingsBefore = await get(settingsKey);
-            process.env.LUKER_SYNC_THROWPOINT = 'reconcile-write';
-            process.env.LUKER_SYNC_THROWPOINT_MATCH = 'worlds/Lore.json';
-            try {
-                await expect(runPair(h, shadow, base, target)).rejects.toMatchObject({ code: 'THROWPOINT' });
-            } finally {
-                delete process.env.LUKER_SYNC_THROWPOINT;
-                delete process.env.LUKER_SYNC_THROWPOINT_MATCH;
-            }
+            const failingEngine = Object.create(h.engine);
+            failingEngine.withTransaction = (handle, fn) => h.engine.withTransaction(handle, async (tx) => {
+                const wrappedTx = Object.create(tx);
+                wrappedTx.putResource = (key, value) => {
+                    if (key?.kind === 'world' && key?.name === 'Lore') {
+                        const err = new Error('simulated world write failure');
+                        err.code = 'WORLD_WRITE_FAILED';
+                        throw err;
+                    }
+                    return tx.putResource(key, value);
+                };
+                return fn(wrappedTx);
+            });
+            await expect(reconcileLiveCas({
+                gitdir: shadow.gitDir,
+                directories: h.dirs,
+                handle: h.handle,
+                categories: ['settings', 'worlds'],
+                engine: failingEngine,
+                base,
+                target,
+            })).rejects.toMatchObject({ code: 'WORLD_WRITE_FAILED' });
             expect(await get(settingsKey)).toEqual(settingsBefore);
             expect(await get({ kind: 'world', handle: h.handle, name: 'Lore' })).toEqual(doc('base'));
             expect((await runPair(h, shadow, base, target)).written).toEqual(['settings.json', 'worlds/Lore.json']);

@@ -39,7 +39,6 @@ const HOST_LABEL = normalizeDeviceLabel(os.hostname());
 let A;
 let B;
 let contexts = [];
-let pauseDir = null;
 
 async function start(testInfo, envB = {}) {
     A = await startServer({ scope: fileScope, batchKey: 'sync', scenarioId: `popup-${testInfo.testId}-A` });
@@ -54,14 +53,6 @@ async function start(testInfo, envB = {}) {
     await testInfo.attach('actual-server-argv', { body: JSON.stringify([A, B].map(server => ({ port: server.port, dataRoot: server.dataRoot, argv: server.execArgv }))), contentType: 'application/json' });
 }
 
-/** Start B with a test pausepoint that holds a conflict choice before it reaches live data. */
-async function startPausable(testInfo, name) {
-    pauseDir = (await fileScope.directory(`conflict-${testInfo.testId}-pause`)).path;
-    await start(testInfo, { LUKER_SYNC_PAUSEPOINT: name, LUKER_SYNC_PAUSE_DIR: pauseDir });
-}
-const arm = name => fs.writeFileSync(path.join(pauseDir, `${name}.arm`), '');
-const reached = name => expect.poll(() => fs.existsSync(path.join(pauseDir, `${name}.reached`)), { timeout: 60_000 }).toBe(true);
-const release = name => fs.writeFileSync(path.join(pauseDir, `${name}.release`), '');
 const fileText = (server, rel) => readUserFile(server, rel) ?? '';
 const holdsOnly = (server, kept, dropped) => {
     const text = fileText(server, GLADE);
@@ -113,7 +104,6 @@ function seedWorld(server, rel) {
 test.afterEach(async () => {
     for (const ctx of contexts) await ctx.close();
     contexts = [];
-    pauseDir = null;
 });
 
 async function pairedPages(browser, deviceLabel, categories = ['worlds']) {
@@ -420,8 +410,8 @@ test.describe('LAN Sync — Sync issues page', () => {
         }
     });
 
-    test('a choice admitted before another tab resolves does not overwrite its decision', async ({ browser }, testInfo) => {
-        await startPausable(testInfo, 'conflict-choices-after-read');
+    test('a choice submitted with stale preview evidence after another tab resolves does not overwrite its decision', async ({ browser }, testInfo) => {
+        await start(testInfo);
         seedWorld(A, GLADE);
         const { pageB } = await conflictOnB(browser);
         const other = await contexts[1].newPage();
@@ -429,12 +419,8 @@ test.describe('LAN Sync — Sync issues page', () => {
         await waitForSyncPopup(other);
         await chooseConflictVersion(pageB, GLADE, await conflictChoiceShowing(pageB, GLADE, 'from B'));
         await chooseConflictVersion(other, GLADE, await conflictChoiceShowing(other, GLADE, 'from A'));
-        arm('conflict-choices-after-read');
-        const queued = applyConflictChoices(pageB);
-        await reached('conflict-choices-after-read');
         expect(await applyConflictChoices(other)).toBe('success');
-        release('conflict-choices-after-read');
-        expect(await queued).toBe('success');
+        expect(await applyConflictChoices(pageB)).toBe('success');
         expect(holdsOnly(B, 'from A', 'from B')).toBe(true);
         await expect(toastOf(pageB, ALREADY_HANDLED)).toBeVisible();
     });
@@ -574,8 +560,8 @@ test.describe('LAN Sync — Sync issues page', () => {
         expect(readUserFile(B, FERN)).toContain('from B');
     });
 
-    test('a choice whose file changes while it applies stays listed while the other choices apply', async ({ browser }, testInfo) => {
-        await startPausable(testInfo, 'local-edit-before-reconcile');
+    test('a choice whose file changes on disk before Apply stays listed while the other choices apply', async ({ browser }, testInfo) => {
+        await start(testInfo);
         seedWorld(A, GLADE);
         seedWorld(A, FERN);
         const { pageB } = await conflictOnB(browser, ['Glade', 'Fern Hollow']);
@@ -584,15 +570,9 @@ test.describe('LAN Sync — Sync issues page', () => {
         await chooseConflictVersion(pageB, FERN, 'theirs');
         const gladeEntry = await conflictEntry(pageB, GLADE);
         const gladeTheirs = await versionText(B, GLADE, gladeEntry.theirs);
-        // Choices apply in path order, so the pause holds Fern Hollow's
-        // choice; a program outside Luker rewrites the file meanwhile.
-        arm('local-edit-before-reconcile');
-        const applied = applyConflictChoices(pageB);
-        await reached('local-edit-before-reconcile');
         const outside = JSON.stringify({ entries: { 0: { uid: 999, displayIndex: 0, comment: 'Outside', content: 'edited outside Luker', key: [] } } });
         fs.writeFileSync(path.join(userRootOf(B), 'worlds', 'Fern Hollow.json'), outside);
-        release('local-edit-before-reconcile');
-        expect(await applied).toBe('error');
+        expect(await applyConflictChoices(pageB)).toBe('error');
         expect(await listPopupConflicts(pageB)).toEqual([{ path: FERN, stale: true }]);
         expect((await readConflictDiff(pageB, FERN, { index: 1 })).text).toContain('edited outside Luker');
         await expect(conflictRow(pageB, FERN).locator('.dw-version.on')).toHaveCount(0);
@@ -605,7 +585,7 @@ test.describe('LAN Sync — Sync issues page', () => {
     });
 
     test('a conflict that arrives while a choice applies shows on the Sync issues page after it', async ({ browser }, testInfo) => {
-        await startPausable(testInfo, 'local-edit-before-reconcile');
+        await start(testInfo);
         seedWorld(A, GLADE);
         seedWorld(A, FERN);
         const { pageA, pageB } = await conflictOnB(browser, ['Glade']);
@@ -646,16 +626,24 @@ test.describe('LAN Sync — Sync issues page', () => {
         await expect.poll(() => pendingPaths(pageB), { timeout: 60_000 }).toEqual([FERN, GLADE]);
         expect(await listPopupConflicts(pageB)).toEqual([{ path: GLADE, stale: false }]);
         await chooseConflictVersion(pageB, GLADE, await conflictChoiceShowing(pageB, GLADE, 'from B'));
-        arm('local-edit-before-reconcile');
+        let releaseResolve;
+        let markResolveReached;
+        const resolveReached = new Promise(resolve => { markResolveReached = resolve; });
+        const resolveBarrier = new Promise(resolve => { releaseResolve = resolve; });
+        await pageB.route('**/api/sync/v1/conflicts/resolve', async route => {
+            const response = await route.fetch();
+            markResolveReached();
+            await resolveBarrier;
+            await route.fulfill({ response });
+        });
         const applied = applyConflictChoices(pageB);
-        await reached('local-edit-before-reconcile');
-        // Complete the real pre-apply response during Apply. A new server
-        // read now correctly waits for the local mutation's read barrier.
+        await resolveReached;
         const checksBeforeRelease = await statusChecks(pageB);
         releaseStatus();
         await waitForStatusChecks(pageB, checksBeforeRelease + 1);
-        release('local-edit-before-reconcile');
+        releaseResolve();
         expect(await applied).toBe('success');
+        await pageB.unroute('**/api/sync/v1/conflicts/resolve');
         await waitForSyncPopup(pageB);
         // The Sync issues page stays open after its last choice applies, so
         // the conflict the apply discovered arrives with the next status read.

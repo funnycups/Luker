@@ -1188,4 +1188,94 @@ describe('SQL chat timestamps written by sync materializer', () => {
             fs.rmSync(workdir, { recursive: true, force: true });
         }
     });
+
+    test('dematerializeWorkdirIntoUserData and writeSqlRecordValue do not pass createdAt: now to overwrite existing chats', async () => {
+        const harness = await makeTempSqliteEngineHarness();
+        const workdir = mkTmpWorkdir('luker-mat-preserve-created-');
+        try {
+            const originalCreatedAt = 1_750_000_000_000;
+            const originalUpdatedAt = 1_750_000_050_000;
+            const chatRepo = new ChatRepo({ engine: harness.engine });
+
+            await chatRepo.saveRaw(harness.handle, 'Alice', 'solo', {
+                header: { user_name: 'U', chat_metadata: { integrity: 'orig-solo' } },
+                body: [{ name: 'U', is_user: true, mes: 'initial' }],
+                integrity: 'orig-solo',
+                createdAt: originalCreatedAt,
+                updatedAt: originalUpdatedAt,
+            });
+            await chatRepo.saveRaw(
+                harness.handle,
+                null,
+                'gc1',
+                {
+                    header: { user_name: 'U', chat_metadata: { integrity: 'orig-gc1' } },
+                    body: [{ name: 'U', is_user: true, mes: 'initial group' }],
+                    integrity: 'orig-gc1',
+                    createdAt: originalCreatedAt,
+                    updatedAt: originalUpdatedAt,
+                },
+                { isGroup: true, groupId: 'gc1' },
+            );
+
+            const chatDir = path.join(workdir, 'chats', 'Alice');
+            const groupChatsDir = path.join(workdir, 'group chats');
+            fs.mkdirSync(chatDir, { recursive: true });
+            fs.mkdirSync(groupChatsDir, { recursive: true });
+
+            const updatedLine = `${JSON.stringify({ user_name: 'U', chat_metadata: {} })}\n${JSON.stringify({ name: 'U', is_user: true, mes: 'updated via sync' })}\n`;
+            fs.writeFileSync(path.join(chatDir, 'solo.jsonl'), updatedLine, 'utf8');
+            fs.writeFileSync(path.join(groupChatsDir, 'gc1.jsonl'), updatedLine, 'utf8');
+
+            const putPayloads = [];
+            const origWithTx = harness.engine.withTransaction.bind(harness.engine);
+            jest.spyOn(harness.engine, 'withTransaction').mockImplementation((handle, fn) =>
+                origWithTx(handle, async (tx) => {
+                    const origPut = tx.putResource.bind(tx);
+                    tx.putResource = (key, record, opts) => {
+                        if (key.kind === 'chat') {
+                            putPayloads.push({ key, record });
+                        }
+                        return origPut(key, record, opts);
+                    };
+                    return fn(tx);
+                }),
+            );
+
+            const beforeSync = Date.now();
+            await dematerializeWorkdirIntoUserData({
+                handle: harness.handle,
+                directories: harness.dirs,
+                categories: ['chats'],
+                workdir,
+                engine: harness.engine,
+            });
+
+            await harness.engine.withTransaction(harness.handle, async (tx) => {
+                await writeSqlRecordValue(
+                    tx,
+                    harness.handle,
+                    { kind: 'chat', charDir: 'Alice', name: 'solo', isGroup: false },
+                    { header: { user_name: 'U', chat_metadata: {} }, body: [{ name: 'U', is_user: true, mes: 'reconciled update' }] },
+                );
+            });
+
+            expect(putPayloads).toHaveLength(3);
+            for (const { record } of putPayloads) {
+                expect(record.createdAt).toBeUndefined();
+                expect(record.updatedAt).toBeGreaterThanOrEqual(beforeSync);
+            }
+
+            const soloAfter = await chatRepo.get(harness.handle, 'Alice', 'solo');
+            const groupAfter = await chatRepo.get(harness.handle, null, 'gc1', { isGroup: true, groupId: 'gc1' });
+            expect(soloAfter.createdAt).toBe(originalCreatedAt);
+            expect(soloAfter.updatedAt).toBeGreaterThanOrEqual(beforeSync);
+            expect(groupAfter.createdAt).toBe(originalCreatedAt);
+            expect(groupAfter.updatedAt).toBeGreaterThanOrEqual(beforeSync);
+        } finally {
+            jest.restoreAllMocks();
+            await harness.cleanup();
+            fs.rmSync(workdir, { recursive: true, force: true });
+        }
+    });
 });

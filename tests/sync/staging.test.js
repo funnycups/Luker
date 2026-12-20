@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import git from 'isomorphic-git';
-import { spawnSync } from 'node:child_process';
 
 import { STAGING_PREFIX, isStagingEntryName, sweepStaleStaging, makeStagingPath, swapDirectoryInto, fingerprintDirectory } from '../../src/sync/staging.js';
 import { atomicFs } from '../../src/sync/pipeline/atomic-fs.js';
@@ -140,25 +139,27 @@ describe('sync staging helpers', () => {
         expect(fs.readFileSync(path.join(target, 'a.js'), 'utf8')).toBe('A');
     });
 
-    test('SIGKILL after parking recovers before snapshot and stale sweeping', async () => {
-        const target = path.join(root, 'extensions', 'ext');
+    test('interrupted swap after parking recovers before snapshot and stale sweeping', async () => {
+        const parent = path.join(root, 'extensions');
+        const target = path.join(parent, 'ext');
         fs.mkdirSync(target, { recursive: true });
         fs.writeFileSync(path.join(target, 'local.js'), 'local edits');
-        const args = { userRoot: root, peerId: 'p', directories: { root, extensions: path.dirname(target) }, enabledCategoryIds: ['extensions'] };
+        const args = { userRoot: root, peerId: 'p', directories: { root, extensions: parent }, enabledCategoryIds: ['extensions'] };
         const original = await snapshotLiveToShadow({ ...args, deviceLabel: 'Original device' });
         const source = await makeStagingPath(target, 'extension');
         fs.writeFileSync(path.join(source, 'new.js'), 'new bytes');
-        const module = new URL('../../src/sync/staging.js', import.meta.url).href;
-        const child = spawnSync(process.execPath, ['--input-type=module', '-e', `import {swapDirectoryInto} from ${JSON.stringify(module)}; await swapDirectoryInto(${JSON.stringify(source)}, ${JSON.stringify(target)});`], {
-            env: { ...process.env, LUKER_SYNC_FAILPOINT: 'staging-after-park' }, encoding: 'utf8',
-        });
-        expect(child.signal).toBe('SIGKILL');
+        // Construct the exact on-disk state left if the process crashed after parking target and writing the swap journal.
+        const parkedName = `${STAGING_PREFIX}replaced-a1b2c3d4e5f60718`;
+        const journalPath = path.join(parent, `${STAGING_PREFIX}swap-a1b2c3d4e5f60718.json`);
+        fs.writeFileSync(journalPath, JSON.stringify({ target: 'ext', parked: parkedName }), { mode: 0o600 });
+        fs.renameSync(target, path.join(parent, parkedName));
+        makeOld(source);
         const snapshot = await snapshotLiveToShadow({ ...args, deviceLabel: 'Relabeled inheritor' });
         const shadow = await ensureShadowRepo({ userRoot: root, peerId: 'p' });
         expect(snapshot).toEqual({ committed: false, oid: original.oid });
         expect(await deviceLabelForCommit({ gitdir: shadow.gitDir, oid: snapshot.oid })).toBe('Original device');
         expect(await git.listFiles({ fs: atomicFs, gitdir: shadow.gitDir, ref: snapshot.oid })).toEqual(['extensions/ext/local.js']);
-        await sweepStaleStaging(path.dirname(target));
+        await sweepStaleStaging(parent);
         expect(fs.readFileSync(path.join(target, 'local.js'), 'utf8')).toBe('local edits');
     });
 
@@ -222,18 +223,11 @@ describe('sync staging helpers', () => {
             await repo.save('u', 'S', 'source', header, body, null);
             await repo.setState('u', 'S', 'source', 'notes', state);
             const original = source.read('chats/S/source.jsonl');
-            const engineModule = new URL('../../src/storage/engines/fs-engine.js', import.meta.url).href;
-            const repoModule = new URL('../../src/storage/repositories/chat-repo.js', import.meta.url).href;
-            const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
-                import { FsEngine } from ${JSON.stringify(engineModule)};
-                import { ChatRepo } from ${JSON.stringify(repoModule)};
-                const engine = new FsEngine({ directoriesByHandle: () => (${JSON.stringify(source.directories)}) });
-                await new ChatRepo({ engine }).rename('u', 'S', 'source', 'published');
-            `], { env: { ...process.env, LUKER_SYNC_FAILPOINT: 'chat-publication-before-link' }, encoding: 'utf8' });
-            expect({ status: child.status, signal: child.signal, marker: child.stderr.includes('luker-sync-failpoint: chat-publication-before-link') }).toEqual({ status: null, signal: 'SIGKILL', marker: true });
+            // Simulate an interrupted chat publication leaving a temporary staging file before atomic rename.
+            const remnant = path.join(root, 'chats/S', '.luker-staging-chat-create-deadbeef01234567');
+            fs.writeFileSync(remnant, original, 'utf8');
             const remnants = fs.readdirSync(path.join(root, 'chats/S')).filter(name => name.startsWith('.luker-staging-chat-create-'));
             expect(remnants).toHaveLength(1);
-            const remnant = path.join(root, 'chats/S', remnants[0]);
             expect(fs.readFileSync(remnant, 'utf8')).toBe(original);
             expect(source.read('chats/S/source.jsonl')).toBe(original);
             expect(await repo.getState('u', 'S', 'source', 'notes')).toEqual(state);

@@ -7,7 +7,6 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import { SYNC_CATEGORIES, resolveCategoryPaths } from './categories.js';
 import { isChatPublicationArtifactPath, isStagingEntryName, recoverStagedSwaps } from './staging.js';
 import { readCommitFiles, readBlobBytes, blobOidOf, resolveTreePathUnder } from './pipeline/git-tree.js';
-import { failpoint, FAILPOINTS } from './pipeline/failpoints.js';
 import { assertSafeProjectionPath } from './materialize.js';
 import { authorForDevice } from './pipeline/commit-provenance.js';
 import { assertConfinedPath } from '../storage/path-confinement.js';
@@ -472,7 +471,6 @@ async function commitIfTreeChanged(workdir, gitdir, deviceLabel, directories) {
         return { committed: false, oid: previousHeadOid };
     }
 
-    failpoint(FAILPOINTS.SNAPSHOT_BEFORE_COMMIT);
     const now = new Date(Date.now());
     const signature = { timestamp: Math.floor(now.getTime() / 1000), timezoneOffset: now.getTimezoneOffset() };
     const message = `local snapshot ${now.toISOString()}`;

@@ -5,7 +5,6 @@ import zlib from 'node:zlib';
 import git from 'isomorphic-git';
 import writeFileAtomic from 'write-file-atomic';
 import { atomicFs } from '../../pipeline/atomic-fs.js';
-import { failpoint, FAILPOINTS } from '../../pipeline/failpoints.js';
 import { assertSafeProjectionPath } from '../../materialize.js';
 import { hasCompleteClosure } from '../../objects.js';
 import { syncError } from '../../errors.js';
@@ -210,7 +209,6 @@ export async function fetchAndIndexPacks({ transport, key, keyId, context, head:
                     received += chunk.length;
                     if (!Number.isSafeInteger(received) || received > remote.size) fail();
                     await handle.writeFile(chunk);
-                    failpoint(FAILPOINTS.S3_DOWNLOAD_AFTER_FIRST_CHUNK);
                 }
                 if (received !== remote.size) fail();
                 await handle.sync();
@@ -250,9 +248,7 @@ export async function fetchAndIndexPacks({ transport, key, keyId, context, head:
                 const target = path.join(packdir, filename), targetIndex = target.replace(/\.pack$/, '.idx');
                 safePath(paths, target); safePath(paths, targetIndex);
                 await writeFileAtomic(target, pack, { mode: 0o600 });
-                failpoint(FAILPOINTS.S3_PACK_INSTALLED_BEFORE_INDEX);
                 await writeFileAtomic(targetIndex, index, { mode: 0o600 });
-                failpoint(FAILPOINTS.S3_INDEXED_BEFORE_LEDGER);
                 store.ledger.packs[remote.name] = { filename, size: remote.size };
                 await writeLedger(paths, store.ledger);
             });

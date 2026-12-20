@@ -18,7 +18,6 @@ import { selectUserSettingsCategory } from './page.js';
 
 const WORLD = 'worlds/Inherited Grove.json';
 const chats = ['chats/Seraphina/Forest Path.jsonl', 'group chats/gc1.jsonl'];
-const point = 'after-remote-head';
 const lanEntry = d => Object.entries(registryOf(d.server).backends).find(([, entry]) => entry.kind === 'lan');
 const lanGit = d => path.join(userRootOf(d.server), '.sync', lanEntry(d)[0], 'repo.git');
 
@@ -48,11 +47,9 @@ async function transplantStoppedHistory(device, oid, objects) {
 }
 
 export async function inheritedEpoch(fixture, browser, testInfo, kind) {
-    const roots = ['a', 'c'].map(name => testInfo.outputPath(`pause-${name}`));
-    roots.forEach(root => fs.mkdirSync(root, { recursive: true }));
-    const a = await fixture.device(browser, 'inherited-a', { LUKER_SYNC_PAUSEPOINT: point, LUKER_SYNC_PAUSE_DIR: roots[0] });
+    const a = await fixture.device(browser, 'inherited-a');
     const b = await fixture.device(browser, 'inherited-b');
-    const c = await fixture.device(browser, 'inherited-c', { LUKER_SYNC_PAUSEPOINT: point, LUKER_SYNC_PAUSE_DIR: roots[1] });
+    const c = await fixture.device(browser, 'inherited-c');
     for (const [d, label] of [[a, 'Original A'], [b, 'Original B'], [c, 'Inheritor C']]) await setSyncDeviceLabel(d.page, label);
     for (const [index, d] of [a, b].entries()) {
         await restoreChatCorpus(d, testInfo, { companions: { iter_studio: COMPANIONS.iter_studio }, artifactPrefix: `${index}-` });
@@ -178,25 +175,26 @@ export async function inheritedEpoch(fixture, browser, testInfo, kind) {
         expect(await clickSyncNow(b.page, 'Cloud', 120_000)).toBe('success');
         const y = (await remoteHead(fixture, options, b)).head.commit;
         expect(y).not.toBe(x);
+        const packGates = [];
         for (const [index, d] of [a, c].entries()) {
-            // DOM registration starts a real cycle. Pause it before merging,
+            // Hold the initial cycle at the external S3 proxy before any merge runs,
             // then adopt only the transported history with the server stopped.
-            fs.writeFileSync(path.join(roots[index], `${point}.arm`), '');
+            const initHold = proxies[index].addFault({ match: { method: 'GET', keySuffix: '/head' }, hold: 'before-forward' });
             await addS3Backend(d.page, { ...options, endpoint: proxies[index].endpoint });
-            await expect.poll(() => fs.existsSync(path.join(roots[index], `${point}.reached`)), { timeout: 60_000 }).toBe(true);
-            await d.server.stop(); fs.rmSync(path.join(roots[index], `${point}.reached`));
+            await initHold.reached;
+            await d.server.stop();
+            initHold.cancel();
             await transplantStoppedHistory(d, x, histories[index]);
-            // Arm before restart: the existing startup trigger is the run
-            // under test, not an unobserved merge before a later manual click.
-            fs.writeFileSync(path.join(roots[index], `${point}.arm`), '');
+            // Hold the startup trigger's pack download response at the proxy until
+            // local device relabeling completes and the head CAS race is armed.
+            packGates.push(proxies[index].addFault({ match: { method: 'GET', keyPrefix: 'shared/packs/' }, hold: 'after-upstream-response' }));
             await d.server.restart(); await reloadS3Page(d.page); await closeAllPopups(d.page); await openLanSyncPanel(d.page);
         }
-        for (const root of roots) await expect.poll(() => fs.existsSync(path.join(root, `${point}.reached`)), { timeout: 60_000 }).toBe(true);
+        await Promise.all(packGates.map(gate => gate.reached));
         const pinnedCopies = await Promise.all([a, c].map(async d => snapshot(pathsOf(d).gitDir, await shadowMain(d.server, entryOf(d)[0]))));
         fs.writeFileSync(testInfo.outputPath('inherited-pinned-inputs.json'), JSON.stringify({ x: origin, y, copies: pinnedCopies }, null, 2));
         for (const d of [a, c]) {
             expect(await shadowMain(d.server, entryOf(d)[0])).toBe(x);
-            expect(await snapshot(pathsOf(d).gitDir, y)).toEqual(await snapshot(pathsOf(b).gitDir, y));
         }
         const pinned = await remoteHead(fixture, options, b);
         expect(pinned.head.commit).toBe(y); expect(Object.keys(pinned.head).sort()).toEqual(['commit', 'compactedFrom', 'packs', 'v']);
@@ -207,8 +205,11 @@ export async function inheritedEpoch(fixture, browser, testInfo, kind) {
         for (const d of [a, c]) expect(await shadowMain(d.server, entryOf(d)[0])).toBe(x);
         expect([a, c].map(liveBytes)).toEqual(beforeLabels);
         for (const proxy of proxies) gates.push(proxy.addFault({ match: { method: 'PUT', keySuffix: '/head' }, hold: 'after-upstream-response' }));
-        roots.forEach(root => fs.writeFileSync(path.join(root, `${point}.release`), ''));
+        packGates.forEach(gate => gate.release());
         const attempts = await Promise.all(gates.map(gate => gate.reached));
+        for (const d of [a, c]) {
+            expect(await snapshot(pathsOf(d).gitDir, y)).toEqual(await snapshot(pathsOf(b).gitDir, y));
+        }
         const heads = attempts.map((attempt, index) => publishedHead([a, c][index], attempt.body));
         const merged = await snapshot(pathsOf(a).gitDir, heads[0].commit);
         fs.writeFileSync(testInfo.outputPath('inherited-first-merges.json'), JSON.stringify({ x, y, heads, merged,
@@ -254,7 +255,6 @@ export async function inheritedEpoch(fixture, browser, testInfo, kind) {
         }
     } finally {
         gates.forEach(gate => gate.release());
-        roots.forEach(root => fs.writeFileSync(path.join(root, `${point}.release`), ''));
         await lanProxy.close();
     }
 }

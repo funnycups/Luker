@@ -4,6 +4,7 @@ import PNGtext from 'png-chunk-text';
 
 import encode from '../../png/encode.js';
 import { write as writeCardData } from '../../character-card-parser.js';
+import { normalizeChatTimestampMs } from '../../chats/transforms.js';
 
 const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const isDate = value => typeof value === 'number' && Number.isFinite(value);
@@ -34,7 +35,7 @@ const datesUsable = (key, ...docs) => docs.every(doc => !has(doc, key) || isDate
  */
 function mergeDate(key, b, o, t, combine) {
     if (!datesUsable(key, o, t)) return pick3(valueOf(b, key), valueOf(o, key), valueOf(t, key));
-    const values = [o, t].filter(doc => has(doc, key)).map(doc => doc[key]);
+    const values = [o, t].filter(doc => has(doc, key)).map(doc => normalizeChatTimestampMs(doc[key]));
     return { value: values.length > 0 ? combine(...values) : undefined, conflicted: false };
 }
 
@@ -44,8 +45,10 @@ function mergeDate(key, b, o, t, combine) {
  */
 function sideByDate(key, o, t, pick, missing) {
     if (!datesUsable(key, o, t)) return null;
-    const at = doc => (has(doc, key) ? doc[key] : missing);
-    return pick(at(o), at(t)) === at(t) && at(t) !== at(o) ? t : o;
+    const at = doc => (has(doc, key) ? normalizeChatTimestampMs(doc[key]) : missing);
+    const oursDate = at(o);
+    const theirsDate = at(t);
+    return pick(oursDate, theirsDate) === theirsDate && theirsDate !== oursDate ? t : o;
 }
 
 /**

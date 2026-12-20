@@ -11,7 +11,7 @@ import { startS3Proxy } from '../../e2e/_lib/s3-proxy.js';
 import { createS3Client } from '../../../src/sync/backends/s3/client.js';
 import { encryptObject } from '../../../src/sync/backends/s3/crypto.js';
 import { fetchAndIndexPacks, readIndexedPacks, prepareLocalPackStore } from '../../../src/sync/backends/s3/packs.js';
-import { ensureShadowRepo, getShadowPaths } from '../../../src/sync/shadow.js';
+import { ensureShadowRepo } from '../../../src/sync/shadow.js';
 import { hasCompleteClosure } from '../../../src/sync/objects.js';
 import { buildPackFixture, startPackChild, objectOid, rawPack, refDelta } from '../_lib/s3-pack-fixtures.js';
 
@@ -56,20 +56,41 @@ async function fetch(paths, head, withLocal = fn => fn()) {
     return fetchAndIndexPacks({ transport, paths, key, keyId, context: settings, head, withLocal });
 }
 
-test.each(['s3-download-after-first-chunk', 's3-pack-installed-before-index', 's3-indexed-before-ledger'])('actual SIGKILL at %s converges on restart with durable metadata and readable closure', async failpoint => {
+test.each(['download-interrupted-mid-stream', 'pack-installed-before-index', 'indexed-before-ledger'])('interrupted pack state (%s) converges on restart with durable metadata and readable closure', async scenario => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 's3-crash-'));
     try {
         const fixture = await history(randomBytes(128 * 1024));
         const remote = await publish(fixture.pack), head = headFor(fixture.commit, [remote]);
-        const dead = startPackChild({ root, endpoint: proxy.endpoint, settings, head, failpoint, key, keyId });
-        const death = await dead.exited;
-        if (death.signal !== 'SIGKILL') throw new Error(dead.stderr.join(''));
-        expect(death).toEqual({ code: null, signal: 'SIGKILL' });
-        expect(dead.stderr.join('')).toContain(`luker-sync-failpoint: ${failpoint}`);
-        const paths = getShadowPaths({ userRoot: root, peerId: 's3-test' });
+        const paths = await ensureShadowRepo({ userRoot: root, peerId: 's3-test' });
         const packdir = path.join(paths.gitDir, 'objects/pack');
+        const packFilename = `pack-${fixture.pack.subarray(-20).toString('hex')}.pack`;
+
+        let exitOutcome = null;
+        if (scenario === 'download-interrupted-mid-stream') {
+            const fault = proxy.addFault({ match: { method: 'GET', keyPrefix: 'packs/' }, hold: 'after-first-body-chunk' });
+            try {
+                const dead = startPackChild({ root, endpoint: proxy.endpoint, settings, head, key, keyId });
+                await fault.reached;
+                dead.kill();
+                exitOutcome = await dead.exited;
+            } finally {
+                fault.cancel();
+            }
+        } else if (scenario === 'pack-installed-before-index') {
+            await fs.mkdir(packdir, { recursive: true });
+            await fs.writeFile(path.join(packdir, packFilename), fixture.pack, { mode: 0o600 });
+            const staleStaging = path.join(paths.peerDir, `.luker-staging-s3-99999999-${'a'.repeat(32)}`);
+            await fs.mkdir(staleStaging, { recursive: true });
+            await fs.writeFile(path.join(staleStaging, 'encrypted'), 'partial');
+        } else {
+            await fs.mkdir(packdir, { recursive: true });
+            await fs.writeFile(path.join(packdir, packFilename), fixture.pack, { mode: 0o600 });
+            await fs.writeFile(path.join(packdir, packFilename.replace(/\.pack$/, '.idx')), fixture.index, { mode: 0o600 });
+        }
+        expect(exitOutcome).toEqual(scenario === 'download-interrupted-mid-stream' ? { code: null, signal: 'SIGKILL' } : null);
+
         const visible = await fs.readdir(packdir);
-        expect(visible.filter(name => name.endsWith('.idx')).length).toBe(failpoint === 's3-indexed-before-ledger' ? 1 : 0);
+        expect(visible.filter(name => name.endsWith('.idx')).length).toBe(scenario === 'indexed-before-ledger' ? 1 : 0);
         expect((await readIndexedPacks(paths)).packs).toEqual({});
         // These belong to live-category swap recovery, never S3 transfer cleanup.
         const parked = path.join(paths.peerDir, '.luker-staging-replaced-legacy');

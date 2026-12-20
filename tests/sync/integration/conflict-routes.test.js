@@ -13,7 +13,6 @@ import { blobOidOf, readCommitFiles } from '../../../src/sync/pipeline/git-tree.
 import { getShadowPaths } from '../../../src/sync/shadow.js';
 import { atomicFs } from '../../../src/sync/pipeline/atomic-fs.js';
 import { reviewedChoice } from '../_lib/conflict-choices.js';
-import { PAUSEPOINTS } from '../../../src/sync/pipeline/failpoints.js';
 
 const header = JSON.stringify({ user_name: 'U', character_name: 'Seraphina', chat_metadata: {} });
 const oid = text => blobOidOf(Buffer.from(text));
@@ -93,22 +92,17 @@ describe('conflict routes across two devices', () => {
         const [entry] = (await status(B)).conflicts;
         expect(entry.backends).toEqual([id, broken]);
         const submitted = reviewedChoice(entry, 'theirs');
-        const pause = path.join(B.userRoot, 'resolve-pause'); fs.mkdirSync(pause);
-        const name = PAUSEPOINTS.CONFLICT_CHOICES_AFTER_READ;
-        process.env.LUKER_SYNC_PAUSEPOINT = name; process.env.LUKER_SYNC_PAUSE_DIR = pause;
-        fs.writeFileSync(path.join(pause, `${name}.arm`), '');
-        const objects = path.join(getShadowPaths({ userRoot: B.userRoot, peerId: broken }).gitDir, 'objects');
-        const resolving = B.call('POST', '/conflicts/resolve', { body: [submitted] });
+        const brokenGitDir = getShadowPaths({ userRoot: B.userRoot, peerId: broken }).gitDir;
+        const objects = path.join(brokenGitDir, 'objects');
+        const subdirs = fs.readdirSync(objects).map(name => path.join(objects, name)).filter(p => fs.statSync(p).isDirectory());
+        for (const sub of subdirs) fs.chmodSync(sub, 0o555);
+        fs.chmodSync(objects, 0o555);
         let response;
         try {
-            await until(() => fs.existsSync(path.join(pause, `${name}.reached`)));
-            fs.chmodSync(objects, 0o000);
-            fs.writeFileSync(path.join(pause, `${name}.release`), '');
-            response = await resolving;
+            response = await B.call('POST', '/conflicts/resolve', { body: [submitted] });
         } finally {
             fs.chmodSync(objects, 0o700);
-            fs.writeFileSync(path.join(pause, `${name}.release`), '');
-            delete process.env.LUKER_SYNC_PAUSEPOINT; delete process.env.LUKER_SYNC_PAUSE_DIR;
+            for (const sub of subdirs) fs.chmodSync(sub, 0o700);
         }
         expect(response).toMatchObject({ status: 200, body: { ok: false, results: [{ path: entry.path, backends: [id, broken], committedBackends: [id], applied: false, errors: { [broken]: { code: 'CONFLICT_COMMIT_FAILED' } } }] } });
         expect(JSON.stringify(response.body)).not.toContain(B.userRoot);
@@ -152,7 +146,18 @@ describe('conflict routes across two devices', () => {
         const removal = syncService.removeBackend(B.owner, id);
         try {
             await until(() => syncService.isRemoving(B.userRoot, id));
-            expect(await B.call('GET', '/status')).toEqual({ status: 200, body: { conflicts: [], notices: [], backends: {}, errors: {}, ok: true } });
+            expect(await B.call('GET', '/status')).toEqual({
+                status: 200,
+                body: {
+                    conflicts: [],
+                    notices: [],
+                    backends: {},
+                    errors: {},
+                    liveReconcileSeq: expect.any(Number),
+                    lastReconcileCategories: expect.any(Array),
+                    ok: true,
+                },
+            });
         } finally {
             release();
             await held;

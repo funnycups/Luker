@@ -626,7 +626,6 @@ async function dematerializeChats({ tx, handle, directories, workdir, stats }) {
                 body: parsed.body,
                 integrity,
                 updatedAt: now,
-                createdAt: now,
             });
             stats.recordsWritten++;
             const sidecars = listSidecarsForBase(charPath, name);
@@ -663,7 +662,6 @@ async function dematerializeChats({ tx, handle, directories, workdir, stats }) {
             body: parsed.body,
             integrity,
             updatedAt: now,
-            createdAt: now,
         });
         stats.recordsWritten++;
         const sidecars = listSidecarsForBase(groupChatsAbs, chatId);
@@ -908,7 +906,6 @@ export async function writeSqlRecordValue(tx, handle, record, value) {
             body: value.body,
             integrity: value.header?.chat_metadata?.integrity ?? '',
             updatedAt: now,
-            createdAt: now,
         });
         return;
     }
