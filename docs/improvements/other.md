@@ -14,7 +14,7 @@ Luker adds prompt entry grouping capability to the PromptManager. Users can orga
 
 ## Preset Grouping
 
-The preset selector also supports grouping. Users can organize presets into named groups, displayed in the dropdown selector as a hierarchical structure with group headers and members. Group headers are rendered as non-selectable visual separator rows, implemented through a custom `select2-actionable-single.js` adapter.
+The preset selector also supports grouping. Users can organize presets into named, nested groups, displayed in the dropdown selector as collapsible headers with member counts and member rows. Clicking a group header expands or collapses its members, and group header actions create sub-groups, rename groups, or delete groups.
 
 ## Preset World Info
 

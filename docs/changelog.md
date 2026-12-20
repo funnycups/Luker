@@ -18,6 +18,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Platform
 
 - Replaced the raw YAML config page under Account → User management → Server → Config with a categorized visual server config center featuring cross-section search, URL-extracting import domain whitelist management, live reload for common runtime settings, pending-restart tracking, external override indicators, and a Raw YAML editor view.
+- Unified dropdown selectors and World Info keyword tag inputs onto self-developed controls across Workbench, Preset Manager, Connection Profile, World Info, Memory Graph filters, and high-frequency settings panels.
 - Added interactive import domain approval for administrators with one-time or permanent persistence, per-hop redirect whitelist validation, live import whitelist reloading, and clear rejection errors for non-whitelisted URL imports.
 - Reorganized the User Settings drawer into task-based category panels with responsive sidebar and tab navigation, persistent setting descriptions, collapsible more-options sections, environment-aware control filtering, and cross-category search.
 - Updated Impersonate to submit replies through tool calls and open a draft picker modal with optional labels, fill, and fill-and-send actions when multiple candidates are returned.
@@ -34,6 +35,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 ### Connections & Models
 
 - Added support for selecting a saved API key per request across backend status, credits, model listing, captioning, media, and search endpoints, rejecting missing or deleted key IDs instead of falling back to the active key.
+- Added a dedicated Background auxiliary tab to Connection Profile for managing the global auxiliary model and feature preset in real-time sync with Workbench.
+- Updated TTS attribution and Image Generation prompt, studio, and character profile agent tasks to inherit the global auxiliary model and preset when their own slots are left empty.
 - Changed the default API to Chat Completion with Custom (OpenAI-compatible) as the default source.
 - Separated legacy reverse proxy routing from Base URL routing, preserving existing proxy paths, proxy credentials, and unmigrated connection profiles.
 - Fixed Vertex AI and Image Captioning Base URL routing and enabled keyless Base URL connection checks.
@@ -49,6 +52,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### World Info
 
+- Redesigned character primary and additional, chat, and persona lorebook binding dialogs with searchable selection, inline lorebook creation, role swapping, and missing-book indicators.
 - Fixed importing and saving World Info and presets whose names end with periods, normalized unsupported filename characters in embedded character card lorebooks, and surfaced server error details when saving or importing World Info fails.
 
 ### Presets
@@ -61,6 +65,11 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed edits to character-bound presets being lost or written to another character when switching characters or presets within the save debounce window.
 - Fixed character-bound preset states using storage-incompatible keys and leaving orphaned records when presets or characters are renamed or deleted.
 - Fixed lazy-loaded presets issuing repeated synchronous requests and non-OpenAI background preloading desynchronizing preset dropdown values or restoring deleted presets.
+
+### Workbench
+
+- Simplified background AI routing to per-target overrides, shared Workbench defaults, and global auxiliary settings, removing duplicate model and preset slots from Memory Graph, Multi-Agent Orchestrator, and Character Editor Assistant.
+- Extended Config snapshot backups to preserve per-target preset overrides and dropped deprecated request-binding fields from Preset Packs and backup imports.
 
 ### Storage & Sync
 
