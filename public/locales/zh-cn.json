@@ -9440,5 +9440,21 @@
     "Global auxiliary feature preset": "全局后台功能预设",
     "Follow current main chat model": "跟随当前主聊天模型",
     "Official built-in default (Tools: plugin-only · Director: agent-director)": "使用官方内置默认（工具类：plugin-only · 编排：agent-director）",
-    "Background tasks such as Memory Graph, Multi-Agent Orchestrator, Web Search, TTS attribution, Image Generation, and Workbench inherit this model and preset when their own slots are left empty.": "记忆图、多 agent 编排、联网搜索、TTS 对话归属、图像生成和工作台等后台任务在自身槽位留空时继承此模型和预设。"
+    "Background tasks such as Memory Graph, Multi-Agent Orchestrator, Web Search, TTS attribution, Image Generation, and Workbench inherit this model and preset when their own slots are left empty.": "记忆图、多 agent 编排、联网搜索、TTS 对话归属、图像生成和工作台等后台任务在自身槽位留空时继承此模型和预设。",
+    "Failed to load preset": "加载预设失败",
+    "Resolve 1 conflict": "解决 1 处冲突",
+    "Resolve ${0} conflicts": "解决 ${0} 处冲突",
+    "Baseline (what AI assumed)": "基线（AI 预期值）",
+    "Proposed": "提议修改",
+    "Current live": "当前实际值",
+    "Apply proposed (overwrite live)": "应用提议修改（覆盖当前值）",
+    "Apply proposed": "应用提议修改",
+    "Keep live (skip this edit)": "保留当前值（跳过此修改）",
+    "Keep live": "保留当前值",
+    "Manual edit": "手动编辑",
+    "Manual value (used only if Manual edit is selected)": "手动编辑值（仅在选择手动编辑时生效）",
+    "Resolve & Apply": "解决并应用",
+    "(see op)": "（见操作详情）",
+    "Shared default override": "历史共享默认配置",
+    "Reset shared default": "重置共享默认配置"
 }

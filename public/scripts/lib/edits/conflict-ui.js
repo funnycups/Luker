@@ -15,6 +15,7 @@
  *   { decision: 'manual', edit, newValue }    // newValue overrides edit.newValue / op-specific field
  */
 import { Popup, POPUP_TYPE } from '../../popup.js';
+import { t } from '../../i18n.js';
 import { escapeHtml } from '../html-escape.js';
 
 function formatPreviewValue(v) {
@@ -22,13 +23,39 @@ function formatPreviewValue(v) {
     try { return JSON.stringify(v, null, 2); } catch { return String(v); }
 }
 
+function isApplyMineDisabled(entry) {
+    return entry?.edit?.op === 'cardapp_patch_file' && entry?.reason === 'patch_target_missing';
+}
+
+function formatInitialManualValue(entry) {
+    if (typeof entry?.current === 'string') return entry.current;
+    if (entry?.current !== undefined) return formatPreviewValue(entry.current);
+    return '';
+}
+
+function shouldKeepManualValueAsString(entry) {
+    return entry?.edit?.op === 'cardapp_patch_file'
+        || typeof entry?.current === 'string'
+        || typeof entry?.edit?.newValue === 'string';
+}
+
 function renderDefaultConflict(entry, index) {
     const div = document.createElement('div');
     div.className = 'luker-studio-merge-entry';
     div.dataset.entryIndex = String(index);
 
-    const path = entry.edit.path || '(root)';
+    const path = entry.edit.path || t`(root)`;
     const opName = entry.edit.op;
+    const proposedValue = entry.edit.newValue
+        ?? entry.edit.new_text
+        ?? entry.edit.replace
+        ?? entry.edit.insert_text
+        ?? entry.edit.value
+        ?? t`(see op)`;
+    const disallowApplyMine = isApplyMineDisabled(entry);
+    const applyMineHtml = disallowApplyMine
+        ? ''
+        : `<label><input type="radio" name="merge-${index}" value="apply-mine"> ${escapeHtml(t`Apply proposed (overwrite live)`)}</label>`;
     div.innerHTML = `
         <div class="luker-studio-merge-head">
             <code class="luker-studio-merge-path">${escapeHtml(path)}</code>
@@ -37,25 +64,29 @@ function renderDefaultConflict(entry, index) {
         </div>
         <div class="luker-studio-merge-panes">
             <div class="luker-studio-merge-pane">
-                <h4>Baseline (what AI assumed)</h4>
+                <h4>${escapeHtml(t`Baseline (what AI assumed)`)}</h4>
                 <pre>${escapeHtml(formatPreviewValue(entry.baseline))}</pre>
             </div>
             <div class="luker-studio-merge-pane">
-                <h4>Proposed</h4>
-                <pre>${escapeHtml(formatPreviewValue(entry.edit.newValue ?? entry.edit.replace ?? entry.edit.insert_text ?? entry.edit.value ?? '(see op)'))}</pre>
+                <h4>${escapeHtml(t`Proposed`)}</h4>
+                <pre>${escapeHtml(formatPreviewValue(proposedValue))}</pre>
             </div>
             <div class="luker-studio-merge-pane">
-                <h4>Current Live</h4>
+                <h4>${escapeHtml(t`Current live`)}</h4>
                 <pre>${escapeHtml(formatPreviewValue(entry.current))}</pre>
             </div>
         </div>
         <div class="luker-studio-merge-choices">
-            <label><input type="radio" name="merge-${index}" value="apply-mine"> Apply proposed (overwrite live)</label>
-            <label><input type="radio" name="merge-${index}" value="keep-theirs" checked> Keep live (skip this edit)</label>
-            <label><input type="radio" name="merge-${index}" value="manual"> Manual edit</label>
-            <textarea class="luker-studio-merge-manual" rows="3" placeholder="Manual value (used only if Manual edit selected)"></textarea>
+            ${applyMineHtml}
+            <label><input type="radio" name="merge-${index}" value="keep-theirs" checked> ${escapeHtml(t`Keep live (skip this edit)`)}</label>
+            <label><input type="radio" name="merge-${index}" value="manual"> ${escapeHtml(t`Manual edit`)}</label>
+            <textarea class="luker-studio-merge-manual" rows="3" placeholder="${escapeHtml(t`Manual value (used only if Manual edit is selected)`)}"></textarea>
         </div>
     `;
+    const ta = div.querySelector('.luker-studio-merge-manual');
+    if (ta) {
+        ta.value = formatInitialManualValue(entry);
+    }
     return div;
 }
 
@@ -77,7 +108,10 @@ export async function showConflictResolution(conflicts, opts = {}) {
 
     const header = document.createElement('div');
     header.className = 'luker-studio-merge-header';
-    header.innerHTML = `<h3>Resolve ${conflicts.length} conflict${conflicts.length > 1 ? 's' : ''}</h3>`;
+    const headingText = conflicts.length === 1
+        ? t`Resolve 1 conflict`
+        : t`Resolve ${conflicts.length} conflicts`;
+    header.innerHTML = `<h3>${escapeHtml(headingText)}</h3>`;
     container.appendChild(header);
 
     conflicts.forEach((entry, idx) => {
@@ -92,9 +126,12 @@ export async function showConflictResolution(conflicts, opts = {}) {
             entryNode.appendChild(customBody);
             const choices = document.createElement('div');
             choices.className = 'luker-studio-merge-choices';
+            const applyMineHtml = isApplyMineDisabled(entry)
+                ? ''
+                : `<label><input type="radio" name="merge-${idx}" value="apply-mine"> ${escapeHtml(t`Apply proposed`)}</label>`;
             choices.innerHTML = `
-                <label><input type="radio" name="merge-${idx}" value="apply-mine"> Apply proposed</label>
-                <label><input type="radio" name="merge-${idx}" value="keep-theirs" checked> Keep live</label>
+                ${applyMineHtml}
+                <label><input type="radio" name="merge-${idx}" value="keep-theirs" checked> ${escapeHtml(t`Keep live`)}</label>
             `;
             entryNode.appendChild(choices);
         } else {
@@ -104,8 +141,8 @@ export async function showConflictResolution(conflicts, opts = {}) {
     });
 
     const popup = new Popup(container, POPUP_TYPE.CONFIRM, '', {
-        okButton: 'Resolve & Apply',
-        cancelButton: 'Cancel',
+        okButton: t`Resolve & Apply`,
+        cancelButton: t`Cancel`,
         wider: true,
         allowVerticalScrolling: true,
     });
@@ -119,9 +156,11 @@ export async function showConflictResolution(conflicts, opts = {}) {
         const decision = chosen ? chosen.value : 'keep-theirs';
         if (decision === 'manual') {
             const ta = container.querySelector(`.luker-studio-merge-entry[data-entry-index="${idx}"] .luker-studio-merge-manual`);
-            const raw = ta ? String(ta.value || '') : '';
+            const raw = ta ? String(ta.value ?? '') : '';
             let parsed = raw;
-            try { parsed = JSON.parse(raw); } catch { /* keep as string */ }
+            if (!shouldKeepManualValueAsString(entry)) {
+                try { parsed = JSON.parse(raw); } catch { /* keep as string */ }
+            }
             return { decision, edit: entry.edit, newValue: parsed };
         }
         return { decision, edit: entry.edit };

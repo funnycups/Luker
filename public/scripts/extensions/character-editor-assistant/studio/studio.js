@@ -20,9 +20,11 @@ import { fetchFileList, fetchFileContent, saveFileContent } from './file-api.js'
 import { parseCardAppFilePath } from './file-path.js';
 import { escapeHtml } from '../../../lib/html-escape.js';
 import { createCodeEditor } from '../../../lib/code-editor.js';
+import { isAbortError } from '../../../lib/abort-utils.js';
+import { isAnyNativePopupOpen } from '../../../lib/popup-dialog.js';
+import { confirmDialog } from '../../../lens-shared/ui.js';
 import { i18n as t, i18nFormat as tFormat } from '../i18n.js';
-import { resolveCeaPresetRef } from '../preset-ref.js';
-import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
+import { resolveTaskAiForRole } from '../../../lens-shared/model/task-ai-assignment.js';
 import {
     createImageAttachmentTray,
     renderMessageAttachments,
@@ -132,10 +134,83 @@ let attachmentTray = null;
 // Mobile tab state — purely UI; CSS @media handles whether the tab bar is shown.
 let mobileActiveTab = 'left';
 
-const SESSION_NAMESPACE = 'cardapp_studio_sessions';
-const SESSION_VERSION = 1;
+let boundChatChangedSource = null;
+let boundChatChangedEvent = null;
+let chatSwitchGeneration = 0;
 
-// ==================== Session Persistence (Character Sidecar) ====================
+const SESSION_NAMESPACE = 'cardapp_studio_sessions';
+const SESSION_VERSION = 2;
+const SESSION_BODY_PREFIX = 'cardapp_studio_session_';
+
+// ==================== Session Persistence (Character State V2) ====================
+
+function isPlainObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hashPair(text) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 0x01000193);
+        h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+    }
+    return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
+
+function sessionBodyNamespace(id) {
+    const raw = String(id || '').trim();
+    if (!raw) {
+        const err = new Error(formatSaveSessionsError('VALIDATION_ARGS'));
+        err.reason = 'VALIDATION_ARGS';
+        throw err;
+    }
+    if (/^[a-z0-9_-]{1,48}$/.test(raw)) {
+        return `${SESSION_BODY_PREFIX}${raw}`;
+    }
+    const prefix = raw
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 24) || 's';
+    return `${SESSION_BODY_PREFIX}${prefix}_${hashPair(raw)}`;
+}
+
+function isInlineSession(session) {
+    return isPlainObject(session) && 'messages' in session;
+}
+
+function toSessionSummary(session) {
+    const updatedAt = Number(session?.updatedAt) || 0;
+    const createdAt = Number(session?.createdAt) || updatedAt;
+    return {
+        id: String(session?.id || ''),
+        summary: String(session?.summary || 'New session'),
+        createdAt,
+        updatedAt,
+    };
+}
+
+function resolveCharacterStateApi() {
+    const ctx = getContext() || __ctx;
+    return {
+        read: (avatar, ns) => (ctx?.getCharacterState || getCharacterState)(avatar, ns),
+        update: (avatar, ns, updater) => (ctx?.updateCharacterState || updateCharacterState)(avatar, ns, updater),
+        del: (avatar, ns) => (
+            typeof ctx?.deleteCharacterState === 'function'
+                ? ctx.deleteCharacterState(avatar, ns)
+                : (ctx?.updateCharacterState || updateCharacterState)(avatar, ns, () => null)
+        ),
+    };
+}
+
+function makeSaveError(result) {
+    const err = new Error(formatSaveSessionsError(result?.reason, result?.hint));
+    err.reason = result?.reason;
+    err.hint = result?.hint;
+    return err;
+}
 
 function resolveStudioCharacter(context, charId, pinnedAvatar = '') {
     const chars = Array.isArray(context?.characters) ? context.characters : [];
@@ -146,7 +221,11 @@ function resolveStudioCharacter(context, charId, pinnedAvatar = '') {
     const normalizedCharId = String(charId || '').trim();
     if (normalizedCharId && typeof context?.getCharaFilename === 'function') {
         const matched = chars.find(card => card?.avatar && context.getCharaFilename(null, { manualAvatarKey: card.avatar }) === normalizedCharId);
-        return matched || null;
+        if (matched) return matched;
+    }
+    if (normalizedCharId) {
+        const byBare = chars.find(card => String(card?.avatar || '').replace(/\.png$/i, '') === normalizedCharId);
+        if (byBare) return byBare;
     }
     return chars[context?.characterId] || null;
 }
@@ -180,7 +259,7 @@ function syncCurrentCharacter(context = getContext()) {
 }
 
 /**
- * Get the current character's avatar string for sidecar storage.
+ * Get the current character's avatar string for character state storage.
  * @returns {string} The avatar URL (e.g. 'xxx.png')
  */
 function getCurrentAvatar() {
@@ -189,47 +268,9 @@ function getCurrentAvatar() {
     return String(character?.avatar || '').trim();
 }
 
-/**
- * Load all sessions from character state.
- * @returns {Promise<Array>} Array of session objects
- */
-async function loadAllSessions() {
-    const avatar = getCurrentAvatar();
-    if (!avatar) return [];
-    const result = await getCharacterState(avatar, SESSION_NAMESPACE);
-    if (!result?.ok) {
-        const detail = [result?.reason, result?.hint].filter(Boolean).join(' ').trim();
-        throw new Error(detail || 'Failed to read CardApp Studio sessions');
-    }
-    const data = result.state;
-    if (!data) return [];
-
-    if (data.version === SESSION_VERSION && Array.isArray(data.sessions)) {
-        return data.sessions;
-    }
-
-    throw new Error('CardApp Studio session storage has an unrecognized format');
-}
-
-/**
- * Save all sessions to character state.
- *
- * Always propagates failures by throwing an Error (tagged with `reason` /
- * `hint` when available) so callers never wipe in-memory conversation state
- * or toast success after a failed write. Callers decide whether to surface a
- * toast (user-initiated actions) or log quietly (per-turn autosave).
- *
- * @param {Array} sessions
- */
-function collectSessionsAttachmentPaths(sessions) {
-    if (!Array.isArray(sessions) || sessions.length === 0) return [];
-    const allMessages = [];
-    for (const s of sessions) {
-        if (Array.isArray(s?.messages)) {
-            allMessages.push(...s.messages);
-        }
-    }
-    return collectAttachmentPathsFromRecords(allMessages, { filter: isAiAttachmentPath });
+function collectMessageAttachmentPaths(messages) {
+    if (!Array.isArray(messages) || messages.length === 0) return [];
+    return collectAttachmentPathsFromRecords(messages, { filter: isAiAttachmentPath });
 }
 
 async function cleanupRemovedAttachments(paths) {
@@ -245,87 +286,278 @@ async function cleanupRemovedAttachments(paths) {
     }
 }
 
-async function saveAllSessions(sessions, { previousSessions = null } = {}) {
-    const avatar = getCurrentAvatar();
+function parseSessionIndexData(data) {
+    if (!data) return [];
+    if ((data.version === 1 || data.version === SESSION_VERSION) && Array.isArray(data.sessions)) {
+        return data.sessions;
+    }
+    throw new Error('CardApp Studio session storage has an unrecognized format');
+}
+
+/**
+ * Splits legacy v1 inline sessions into per-session body namespaces before
+ * shrinking the index to v2 metadata summaries.
+ */
+async function migrateInlineSessions(avatar, rawState) {
+    const api = resolveCharacterStateApi();
+    const list = parseSessionIndexData(rawState);
+    const inline = list.filter(s => s?.id && isInlineSession(s));
+
+    for (const session of inline) {
+        const bodyNs = sessionBodyNamespace(session.id);
+        const now = Number(session.updatedAt) || Date.now();
+        const full = {
+            id: String(session.id),
+            summary: String(session.summary || 'New session'),
+            createdAt: Number(session.createdAt) || now,
+            updatedAt: now,
+            messages: Array.isArray(session.messages) ? session.messages : [],
+        };
+        const bodyRes = await api.update(avatar, bodyNs, (existing) => {
+            if (isPlainObject(existing) && existing.id === session.id && Array.isArray(existing.messages)) {
+                return null;
+            }
+            return full;
+        });
+        if (!bodyRes?.ok) {
+            throw makeSaveError(bodyRes);
+        }
+    }
+
+    const idxRes = await api.update(avatar, SESSION_NAMESPACE, (current) => {
+        if (!current) {
+            return {
+                version: SESSION_VERSION,
+                sessions: list.map(toSessionSummary),
+            };
+        }
+        const currentList = parseSessionIndexData(current);
+        if (!currentList.some(isInlineSession) && current.version === SESSION_VERSION) {
+            return null;
+        }
+        return {
+            version: SESSION_VERSION,
+            sessions: currentList.map(toSessionSummary),
+        };
+    });
+    if (!idxRes?.ok) {
+        throw makeSaveError(idxRes);
+    }
+    return idxRes.state?.sessions ?? list.map(toSessionSummary);
+}
+
+/**
+ * Load lightweight session metadata summaries from the V2 index, lazily
+ * migrating V1 inline arrays when encountered.
+ * @param {string} [targetAvatar]
+ * @returns {Promise<Array<{id: string, summary: string, createdAt: number, updatedAt: number}>>}
+ */
+async function loadAllSessions(targetAvatar = getCurrentAvatar()) {
+    const avatar = String(targetAvatar || '').trim();
+    if (!avatar) return [];
+    const api = resolveCharacterStateApi();
+    const result = await api.read(avatar, SESSION_NAMESPACE);
+    if (!result?.ok) {
+        const detail = [result?.reason, result?.hint].filter(Boolean).join(' ').trim();
+        throw new Error(detail || 'Failed to read CardApp Studio sessions');
+    }
+    const data = result.state;
+    if (!data) return [];
+
+    const sessions = parseSessionIndexData(data);
+    if (data.version === 1 || sessions.some(isInlineSession)) {
+        try {
+            const migrated = await migrateInlineSessions(avatar, data);
+            return migrated.map(toSessionSummary);
+        } catch (err) {
+            console.warn(`[${MODULE_NAME}] Lazy V1->V2 session migration deferred:`, err);
+            return sessions.map(toSessionSummary);
+        }
+    }
+    return sessions.map(toSessionSummary);
+}
+
+/**
+ * Load a single session's message body on demand by ID.
+ * @param {string} sessionId
+ * @param {string} [targetAvatar]
+ * @returns {Promise<Array>} Messages array
+ */
+async function loadSession(sessionId, targetAvatar = getCurrentAvatar()) {
+    const avatar = String(targetAvatar || '').trim();
+    if (!avatar || !sessionId) return [];
+    const api = resolveCharacterStateApi();
+    const bodyNs = sessionBodyNamespace(sessionId);
+    const bodyRes = await api.read(avatar, bodyNs);
+    if (!bodyRes?.ok) {
+        const detail = [bodyRes?.reason, bodyRes?.hint].filter(Boolean).join(' ').trim();
+        throw new Error(detail || 'Failed to read CardApp Studio session');
+    }
+    if (isPlainObject(bodyRes.state) && bodyRes.state.id === sessionId && Array.isArray(bodyRes.state.messages)) {
+        return bodyRes.state.messages;
+    }
+
+    // Fallback for unmigrated V1 inline session entries.
+    const idxRes = await api.read(avatar, SESSION_NAMESPACE);
+    if (!idxRes?.ok) {
+        const detail = [idxRes?.reason, idxRes?.hint].filter(Boolean).join(' ').trim();
+        throw new Error(detail || 'Failed to read CardApp Studio sessions');
+    }
+    if (!idxRes.state) return [];
+    const list = parseSessionIndexData(idxRes.state);
+    const found = list.find(s => s?.id === sessionId);
+    if (found && isInlineSession(found)) {
+        try {
+            await migrateInlineSessions(avatar, idxRes.state);
+        } catch (err) {
+            console.warn(`[${MODULE_NAME}] Lazy V1->V2 session migration deferred:`, err);
+        }
+        return Array.isArray(found.messages) ? found.messages : [];
+    }
+    return [];
+}
+
+/**
+ * Save only the active session body and update its lightweight V2 index entry.
+ * @param {string} sessionId
+ * @param {Array} messages
+ * @param {string} [summary]
+ * @param {string} [targetAvatar]
+ */
+async function saveCurrentSession(sessionId, messages, summary = null, targetAvatar = getCurrentAvatar()) {
+    const avatar = String(targetAvatar || '').trim();
     if (!avatar) {
         const err = new Error(formatSaveSessionsError('VALIDATION_TARGET'));
         err.reason = 'VALIDATION_TARGET';
         throw err;
     }
-    const keptSessions = sessions.map(s => ({
-        ...s,
-        messages: Array.isArray(s.messages) ? s.messages : [],
-    }));
-    const data = {
-        version: SESSION_VERSION,
-        sessions: keptSessions,
-    };
-    const result = await updateCharacterState(avatar, SESSION_NAMESPACE, () => data);
-    if (!result?.ok) {
-        console.error(`[${MODULE_NAME}] saveAllSessions failed: ${result?.reason} ${result?.hint || ''}`);
-        const err = new Error(formatSaveSessionsError(result?.reason, result?.hint));
-        err.reason = result?.reason;
-        err.hint = result?.hint;
+    const api = resolveCharacterStateApi();
+
+    // Ensure any legacy V1 inline sessions are split to body namespaces before rewriting the index.
+    const idxRead = await api.read(avatar, SESSION_NAMESPACE);
+    if (!idxRead?.ok) {
+        throw makeSaveError(idxRead);
+    }
+    if (idxRead.state) {
+        const rawList = parseSessionIndexData(idxRead.state);
+        if (idxRead.state.version === 1 || rawList.some(isInlineSession)) {
+            await migrateInlineSessions(avatar, idxRead.state);
+        }
+    }
+
+    const safeMessages = Array.isArray(messages) ? messages : [];
+    const bodyNs = sessionBodyNamespace(sessionId);
+    const now = Date.now();
+    let previousPaths = [];
+    let nextBodyRecord = null;
+
+    const bodyRes = await api.update(avatar, bodyNs, (existing) => {
+        const hasExisting = isPlainObject(existing) && existing.id === sessionId;
+        previousPaths = hasExisting ? collectMessageAttachmentPaths(existing.messages) : [];
+        const createdAt = hasExisting && Number(existing.createdAt) ? Number(existing.createdAt) : now;
+        const resolvedSummary = summary || (hasExisting && existing.summary ? String(existing.summary) : 'New session');
+        nextBodyRecord = {
+            id: sessionId,
+            summary: resolvedSummary,
+            createdAt,
+            updatedAt: now,
+            messages: safeMessages,
+        };
+        return nextBodyRecord;
+    });
+    if (!bodyRes?.ok) {
+        console.error(`[${MODULE_NAME}] saveCurrentSession body failed: ${bodyRes?.reason} ${bodyRes?.hint || ''}`);
+        throw makeSaveError(bodyRes);
+    }
+
+    const entrySummary = toSessionSummary(nextBodyRecord);
+    const idxRes = await api.update(avatar, SESSION_NAMESPACE, (current) => {
+        const list = current ? parseSessionIndexData(current).map(toSessionSummary) : [];
+        const existingIndex = list.findIndex(s => s.id === sessionId);
+        if (existingIndex >= 0) {
+            const merged = {
+                ...entrySummary,
+                summary: summary || list[existingIndex].summary || entrySummary.summary,
+                createdAt: list[existingIndex].createdAt || entrySummary.createdAt,
+            };
+            list[existingIndex] = merged;
+        } else {
+            list.push(entrySummary);
+        }
+        return {
+            version: SESSION_VERSION,
+            sessions: list,
+        };
+    });
+    if (!idxRes?.ok) {
+        console.error(`[${MODULE_NAME}] saveCurrentSession index failed: ${idxRes?.reason} ${idxRes?.hint || ''}`);
+        throw makeSaveError(idxRes);
+    }
+
+    if (previousPaths.length > 0) {
+        const afterSet = new Set(collectMessageAttachmentPaths(safeMessages));
+        const dropped = previousPaths.filter(p => !afterSet.has(p));
+        await cleanupRemovedAttachments(dropped);
+    }
+}
+
+/**
+ * Delete a single session's V2 index entry and per-session body namespace.
+ * @param {string} sessionId
+ * @param {string[]} [extraDroppedPaths]
+ * @param {string} [targetAvatar]
+ */
+async function deleteSession(sessionId, extraDroppedPaths = [], targetAvatar = getCurrentAvatar()) {
+    const avatar = String(targetAvatar || '').trim();
+    if (!avatar) {
+        const err = new Error(formatSaveSessionsError('VALIDATION_TARGET'));
+        err.reason = 'VALIDATION_TARGET';
         throw err;
     }
-    if (Array.isArray(previousSessions)) {
-        const beforePaths = collectSessionsAttachmentPaths(previousSessions);
-        const afterSet = new Set(collectSessionsAttachmentPaths(keptSessions));
-        const droppedPaths = beforePaths.filter(p => !afterSet.has(p));
-        await cleanupRemovedAttachments(droppedPaths);
+    const api = resolveCharacterStateApi();
+
+    const idxRead = await api.read(avatar, SESSION_NAMESPACE);
+    if (!idxRead?.ok) {
+        throw makeSaveError(idxRead);
     }
-}
-
-/**
- * Load a specific session by ID.
- * @param {string} sessionId
- * @returns {Promise<Array>} Messages array
- */
-async function loadSession(sessionId) {
-    const sessions = await loadAllSessions();
-    const session = sessions.find(s => s.id === sessionId);
-    return session ? session.messages : [];
-}
-
-/**
- * Save the current session.
- * @param {string} sessionId
- * @param {Array} messages
- * @param {string} [summary]
- */
-async function saveCurrentSession(sessionId, messages, summary = null) {
-    const sessions = await loadAllSessions();
-    const existingIndex = sessions.findIndex(s => s.id === sessionId);
-
-    const sessionData = {
-        id: sessionId,
-        messages: Array.isArray(messages) ? messages : [],
-        updatedAt: Date.now(),
-        summary: summary || (existingIndex >= 0 ? sessions[existingIndex].summary : 'New session'),
-    };
-
-    if (existingIndex >= 0) {
-        sessions[existingIndex] = sessionData;
-    } else {
-        sessions.push(sessionData);
+    if (idxRead.state) {
+        const rawList = parseSessionIndexData(idxRead.state);
+        if (idxRead.state.version === 1 || rawList.some(isInlineSession)) {
+            await migrateInlineSessions(avatar, idxRead.state);
+        }
     }
 
-    await saveAllSessions(sessions);
-}
-
-/**
- * Delete a session by ID.
- * @param {string} sessionId
- */
-async function deleteSession(sessionId, extraDroppedPaths = []) {
-    const sessions = await loadAllSessions();
-    const filtered = sessions.filter(s => s.id !== sessionId);
-    await saveAllSessions(filtered, { previousSessions: sessions });
-    if (Array.isArray(extraDroppedPaths) && extraDroppedPaths.length > 0) {
-        const keptSet = new Set(collectSessionsAttachmentPaths(filtered));
-        const extra = extraDroppedPaths.filter(p => isAiAttachmentPath(p) && !keptSet.has(p));
-        await cleanupRemovedAttachments(extra);
+    const bodyNs = sessionBodyNamespace(sessionId);
+    let bodyPaths = [];
+    const bodyRead = await api.read(avatar, bodyNs);
+    if (bodyRead?.ok && isPlainObject(bodyRead.state) && Array.isArray(bodyRead.state.messages)) {
+        bodyPaths = collectMessageAttachmentPaths(bodyRead.state.messages);
     }
+
+    const idxRes = await api.update(avatar, SESSION_NAMESPACE, (current) => {
+        const list = current ? parseSessionIndexData(current).map(toSessionSummary) : [];
+        const filtered = list.filter(s => s.id !== sessionId);
+        return {
+            version: SESSION_VERSION,
+            sessions: filtered,
+        };
+    });
+    if (!idxRes?.ok) {
+        console.error(`[${MODULE_NAME}] deleteSession index failed: ${idxRes?.reason} ${idxRes?.hint || ''}`);
+        throw makeSaveError(idxRes);
+    }
+
+    const delRes = await api.del(avatar, bodyNs);
+    if (!delRes?.ok) {
+        console.error(`[${MODULE_NAME}] deleteSession body failed: ${delRes?.reason} ${delRes?.hint || ''}`);
+        throw makeSaveError(delRes);
+    }
+
+    const extra = Array.isArray(extraDroppedPaths)
+        ? extraDroppedPaths.filter(isAiAttachmentPath)
+        : [];
+    const allDropped = [...new Set([...bodyPaths, ...extra])];
+    await cleanupRemovedAttachments(allDropped);
 }
 
 /**
@@ -679,9 +911,22 @@ function formatTimeAgo(dateStr) {
     return `${diffDay}d ago`;
 }
 
+async function confirmStudioAction(message) {
+    const ctx = getContext();
+    const Popup = ctx?.Popup;
+    if (typeof Popup?.show?.confirm === 'function') {
+        const affirmative = ctx?.POPUP_RESULT?.AFFIRMATIVE ?? 1;
+        return (await Popup.show.confirm(message, '')) === affirmative;
+    }
+    return Boolean(await confirmDialog({
+        title: message,
+        danger: true,
+    }));
+}
+
 async function handleRollback(hash) {
     if (!currentCharId || !hash) return;
-    if (!confirm(t('Rollback to this version? This cannot be undone.'))) return;
+    if (!(await confirmStudioAction(t('Rollback to this version? This cannot be undone.')))) return;
 
     try {
         await rollbackToCommit(currentCharId, hash);
@@ -756,6 +1001,143 @@ async function handleNewFile() {
 
 // ==================== Studio Lifecycle ====================
 
+async function loadLatestSessionForCurrentCharacter() {
+    let sessions = [];
+    try {
+        sessions = await loadAllSessions();
+    } catch (err) {
+        console.error(`[${MODULE_NAME}] Failed to load sessions:`, err);
+        if (typeof toastr !== 'undefined') {
+            toastr.error(tFormat('Load failed: ${0}', err?.message || String(err)));
+        }
+    }
+    if (sessions.length > 0) {
+        sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        currentSessionId = sessions[0].id;
+        try {
+            conversationMessages = await loadSession(currentSessionId);
+        } catch (err) {
+            console.error(`[${MODULE_NAME}] Failed to load session body:`, err);
+            if (typeof toastr !== 'undefined') {
+                toastr.error(tFormat('Load failed: ${0}', err?.message || String(err)));
+            }
+            conversationMessages = [];
+        }
+    } else {
+        currentSessionId = generateSessionId();
+        conversationMessages = [];
+    }
+
+    const chatEl = document.querySelector('[data-studio-chat]');
+    if (chatEl) {
+        chatEl.innerHTML = '';
+        for (const msg of conversationMessages) {
+            if (msg.role === 'user') {
+                renderChatMessage('user', msg.content, null, msg.attachments);
+            } else if (msg.role === 'assistant' && msg.content) {
+                renderChatMessage('assistant', msg.content);
+            }
+        }
+    }
+}
+
+function resolveCharIdFromCharacter(context, character) {
+    const apiCharId = String(context?.getExtensionApi?.('card-app')?.getCharId?.() || '').trim();
+    if (apiCharId) return apiCharId;
+    const avatar = String(character?.avatar || '').trim();
+    if (!avatar) return '';
+    if (typeof context?.getCharaFilename === 'function') {
+        const computed = String(context.getCharaFilename(null, { manualAvatarKey: avatar }) || '').trim();
+        if (computed) return computed;
+    }
+    return avatar.replace(/\.png$/i, '');
+}
+
+async function handleStudioChatChanged() {
+    if (!isStudioOpen) return;
+    const context = getContext() || __ctx;
+    if (context?.groupId || context?.characterId === undefined || context?.characterId === null) {
+        await closeCardAppStudio();
+        return;
+    }
+    const nextCharacter = context?.characters?.[context.characterId] || null;
+    const nextAvatar = String(nextCharacter?.avatar || '').trim();
+    if (!nextCharacter || !nextAvatar) {
+        await closeCardAppStudio();
+        return;
+    }
+    if (nextAvatar === currentAvatar) {
+        syncCurrentCharacter(context);
+        return;
+    }
+
+    const switchGen = ++chatSwitchGeneration;
+
+    // Abort any in-flight AI request for the previous character
+    if (activeAbortController) {
+        activeAbortController.abort();
+        activeAbortController = null;
+    }
+    isSending = false;
+    syncComposerState();
+    attachmentTray?.clear?.();
+
+    // Persist outgoing character's current session before switching target state
+    const outgoingAvatar = currentAvatar;
+    const outgoingSessionId = currentSessionId;
+    const outgoingMessages = conversationMessages;
+    if (outgoingAvatar && outgoingSessionId && outgoingMessages.length > 0) {
+        const summary = generateSessionSummary(outgoingMessages);
+        try {
+            await saveCurrentSession(outgoingSessionId, outgoingMessages, summary, outgoingAvatar);
+        } catch (err) {
+            console.error(`[${MODULE_NAME}] Failed to save session before character switch:`, err);
+        }
+    }
+
+    if (!isStudioOpen || switchGen !== chatSwitchGeneration) return;
+
+    const nextCharId = resolveCharIdFromCharacter(context, nextCharacter);
+    if (!nextCharId) {
+        await closeCardAppStudio();
+        return;
+    }
+
+    currentCharId = nextCharId;
+    currentCharacter = nextCharacter;
+    currentAvatar = nextAvatar;
+    currentFile = null;
+    fileList = [];
+    conversationMessages = [];
+    currentSessionId = null;
+
+    await ensureSkeletonFiles(nextCharId);
+    if (!isStudioOpen || switchGen !== chatSwitchGeneration) return;
+    fileList = await fetchFileList(nextCharId);
+    if (!isStudioOpen || switchGen !== chatSwitchGeneration) return;
+
+    const fileListEl = document.querySelector('[data-studio-file-list]');
+    if (fileListEl) renderFileList(fileListEl);
+    const tabsEl = document.querySelector('[data-studio-tabs]');
+    if (tabsEl) tabsEl.innerHTML = '';
+    setCMContent('', '');
+
+    const firstFile = fileList.find(f => f.type === 'file');
+    if (firstFile) {
+        await openFile(firstFile.path);
+        if (!isStudioOpen || switchGen !== chatSwitchGeneration) return;
+    }
+
+    await loadLatestSessionForCurrentCharacter();
+    if (!isStudioOpen || switchGen !== chatSwitchGeneration) return;
+
+    const sessionsPanel = document.querySelector('[data-studio-sessions]');
+    if (sessionsPanel && sessionsPanel.style.display !== 'none') {
+        await renderSessionList();
+    }
+    await renderHistory();
+}
+
 export async function openCardAppStudio(charId) {
     if (isStudioOpen) {
         toastr.warning(t('CardApp Studio is already open.'));
@@ -763,11 +1145,12 @@ export async function openCardAppStudio(charId) {
     }
 
     currentCharId = charId;
-    // Cache the character matching charId for sidecar storage and tool binding
+    // Cache the character matching charId for character state storage and tool binding
     const context = getContext();
     currentCharacter = resolveStudioCharacter(context, charId);
     currentAvatar = String(currentCharacter?.avatar || '').trim();
     isStudioOpen = true;
+    chatSwitchGeneration += 1;
 
     try {
         // Ensure skeleton files exist
@@ -822,38 +1205,8 @@ export async function openCardAppStudio(charId) {
             await openFile(firstFile.path);
         }
 
-        // Load or create session
-        let sessions = [];
-        try {
-            sessions = await loadAllSessions();
-        } catch (err) {
-            console.error(`[${MODULE_NAME}] Failed to load sessions on open:`, err);
-            if (typeof toastr !== 'undefined') {
-                toastr.error(tFormat('Load failed: ${0}', err?.message || String(err)));
-            }
-        }
-        if (sessions.length > 0) {
-            // Load most recent session
-            sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-            currentSessionId = sessions[0].id;
-            conversationMessages = sessions[0].messages || [];
-        } else {
-            // Create new session
-            currentSessionId = generateSessionId();
-            conversationMessages = [];
-        }
-
-        // Render persisted messages in chat
-        const chatEl = document.querySelector('[data-studio-chat]');
-        if (chatEl && conversationMessages.length > 0) {
-            for (const msg of conversationMessages) {
-                if (msg.role === 'user') {
-                    renderChatMessage('user', msg.content, null, msg.attachments);
-                } else if (msg.role === 'assistant' && msg.content) {
-                    renderChatMessage('assistant', msg.content);
-                }
-            }
-        }
+        // Load or create session (V2 lightweight index + lazy single-session body)
+        await loadLatestSessionForCurrentCharacter();
 
         // Mount shared image attachment tray onto the CardApp Studio composer
         const composerEl = document.querySelector(`#${STUDIO_PANEL_LEFT_ID} .card-app-studio-composer`);
@@ -942,6 +1295,15 @@ async function closeCardAppStudio() {
     }
     document.removeEventListener('click', handleStudioClick);
     document.removeEventListener('keydown', handleStudioKeydown);
+    if (boundChatChangedSource && boundChatChangedEvent) {
+        if (typeof boundChatChangedSource.removeListener === 'function') {
+            boundChatChangedSource.removeListener(boundChatChangedEvent, handleStudioChatChanged);
+        } else if (typeof boundChatChangedSource.off === 'function') {
+            boundChatChangedSource.off(boundChatChangedEvent, handleStudioChatChanged);
+        }
+    }
+    boundChatChangedSource = null;
+    boundChatChangedEvent = null;
 
     console.log(`[${MODULE_NAME}] Studio closed`);
 }
@@ -952,6 +1314,15 @@ function bindStudioEvents() {
 
     // Keyboard shortcuts
     document.addEventListener('keydown', handleStudioKeydown);
+
+    // Follow active character changes in the main UI
+    const ctx = getContext() || __ctx;
+    const chatChangedEvent = ctx?.eventTypes?.CHAT_CHANGED;
+    if (chatChangedEvent && typeof ctx?.eventSource?.on === 'function') {
+        ctx.eventSource.on(chatChangedEvent, handleStudioChatChanged);
+        boundChatChangedSource = ctx.eventSource;
+        boundChatChangedEvent = chatChangedEvent;
+    }
 
     // Auto-apply toggle (persist to extension_settings)
     const autoApplyEl = document.querySelector('[data-studio-toggle="auto-apply"]');
@@ -999,22 +1370,17 @@ function generateDiffPreview(oldContent, newContent, filePath) {
     const headerLabel = isNewFile ? t('New file') : t('Modified');
 
     if (isNewFile) {
-        // New file — show all lines as additions
         const lines = String(newContent).split('\n');
-        const maxShow = 30;
-        const preview = lines.slice(0, maxShow).map((line, i) =>
+        const preview = lines.map((line, i) =>
             `<tr class="diff-row diff-add"><td class="diff-ln">${i + 1}</td><td class="diff-text"><span class="diff-marker">+</span>${escapeHtml(line) || '&nbsp;'}</td></tr>`,
         ).join('');
-        const more = lines.length > maxShow
-            ? `<tr class="diff-row diff-more"><td colspan="2">${escapeHtml(tFormat('...${0} more lines', lines.length - maxShow))}</td></tr>`
-            : '';
         return `<div class="card-app-studio-diff-preview">
             <div class="diff-header"><span class="diff-badge add">${escapeHtml(headerLabel)}</span> <strong>${escapeHtml(filePath)}</strong></div>
-            <table class="diff-table">${preview}${more}</table>
+            <table class="diff-table">${preview}</table>
         </div>`;
     }
 
-    // Existing file — compute line-level diff with DiffMatchPatch
+    // Existing file — compute complete line-level diff with DiffMatchPatch
     const dmp = new DiffMatchPatch();
     const { chars1, chars2, lineArray } = dmp.diff_linesToChars_(String(oldContent), String(newContent));
     const diffs = dmp.diff_main(chars1, chars2, false);
@@ -1023,15 +1389,12 @@ function generateDiffPreview(oldContent, newContent, filePath) {
     const rows = [];
     let oldLineNum = 1;
     let newLineNum = 1;
-    let totalRows = 0;
-    const maxRows = 60;
 
     for (const [op, text] of diffs) {
         const lines = text.split('\n');
         if (lines[lines.length - 1] === '') lines.pop();
 
         for (const line of lines) {
-            if (totalRows >= maxRows) break;
             if (op === 0) {
                 rows.push(`<tr class="diff-row diff-eq"><td class="diff-ln">${oldLineNum}</td><td class="diff-ln">${newLineNum}</td><td class="diff-text">${escapeHtml(line) || '&nbsp;'}</td></tr>`);
                 oldLineNum++;
@@ -1043,21 +1406,12 @@ function generateDiffPreview(oldContent, newContent, filePath) {
                 rows.push(`<tr class="diff-row diff-add"><td class="diff-ln"></td><td class="diff-ln">${newLineNum}</td><td class="diff-text"><span class="diff-marker">+</span>${escapeHtml(line) || '&nbsp;'}</td></tr>`);
                 newLineNum++;
             }
-            totalRows++;
         }
-        if (totalRows >= maxRows) break;
     }
-
-    const totalOldLines = String(oldContent).split('\n').length;
-    const totalNewLines = String(newContent).split('\n').length;
-    const remaining = Math.max(totalOldLines, totalNewLines) - totalRows;
-    const more = remaining > 0
-        ? `<tr class="diff-row diff-more"><td colspan="3">${escapeHtml(tFormat('...${0} more lines', remaining))}</td></tr>`
-        : '';
 
     return `<div class="card-app-studio-diff-preview">
         <div class="diff-header"><span class="diff-badge mod">${escapeHtml(headerLabel)}</span> <strong>${escapeHtml(filePath)}</strong></div>
-        <table class="diff-table">${rows.join('')}${more}</table>
+        <table class="diff-table">${rows.join('')}</table>
     </div>`;
 }
 
@@ -1133,8 +1487,26 @@ function renderPendingApproval(batch) {
         const parseBarePath = parseCardAppFilePath;
 
         const sections = items.map(item => {
-            const edit = item.edit;
             const displayPath = item.displayPath || '';
+            if (item.kind === 'tool_write') {
+                if (item.mode === 'delete') {
+                    const deletedRows = item.oldContent
+                        ? String(item.oldContent).split('\n').map((line, i) =>
+                            `<tr class="diff-row diff-del"><td class="diff-ln">${i + 1}</td><td class="diff-text"><span class="diff-marker">−</span>${escapeHtml(line) || '&nbsp;'}</td></tr>`,
+                        ).join('')
+                        : '';
+                    return `<div class="card-app-studio-diff-preview">
+                        <div class="diff-header"><span class="diff-badge del">${escapeHtml(t('Delete'))}</span> <strong>${escapeHtml(displayPath)}</strong></div>
+                        ${deletedRows ? `<table class="diff-table">${deletedRows}</table>` : ''}
+                    </div>`;
+                }
+                if (item.mode === 'create') {
+                    return generateDiffPreview(null, item.newContent ?? '', displayPath);
+                }
+                return generateDiffPreview(item.oldContent ?? '', item.newContent ?? '', displayPath);
+            }
+            const edit = item.edit;
+            if (!edit) return '';
             if (edit.op === 'set') {
                 const bare = parseBarePath(edit.path);
                 const oldContent = bare in (live.files || {}) ? live.files[bare] : null;
@@ -1158,9 +1530,10 @@ function renderPendingApproval(batch) {
             return '';
         }).join('');
 
-        const headerText = items.length === 1
-            ? t('Approve file change?')
-            : tFormat('Approve ${0} file changes?', items.length);
+        const hasToolWrite = items.some(it => it.kind === 'tool_write');
+        const headerText = hasToolWrite
+            ? (items.length === 1 ? t('Approve proposed change?') : tFormat('Approve ${0} proposed changes?', items.length))
+            : (items.length === 1 ? t('Approve file change?') : tFormat('Approve ${0} file changes?', items.length));
 
         msgEl.innerHTML = `
             <div class="card-app-studio-approval-header">
@@ -1352,7 +1725,7 @@ async function loadSessionById(sessionId) {
  * @param {string} sessionId
  */
 async function deleteSessionById(sessionId) {
-    if (!confirm(t('Delete this session?'))) return;
+    if (!(await confirmStudioAction(t('Delete this session?')))) return;
 
     try {
         await deleteSession(sessionId);
@@ -1381,6 +1754,11 @@ async function handleAISend() {
     isSending = true;
     const controller = new AbortController();
     activeAbortController = controller;
+    const turnCharId = currentCharId;
+    const turnAvatar = getCurrentAvatar();
+    const turnSessionId = currentSessionId;
+    const turnMessages = conversationMessages;
+    const isCurrentTurnTarget = () => isStudioOpen && currentCharId === turnCharId && currentSessionId === turnSessionId;
     syncComposerState();
 
     let attachments = [];
@@ -1390,10 +1768,14 @@ async function handleAISend() {
                 files => uploadChatAttachments(getContext(), files, { signal: controller.signal }),
             );
         } catch (err) {
-            isSending = false;
-            if (activeAbortController === controller) activeAbortController = null;
-            syncComposerState();
-            if (typeof toastr !== 'undefined') toastr.error(String(err?.message || err));
+            if (activeAbortController === controller) {
+                isSending = false;
+                activeAbortController = null;
+                syncComposerState();
+            }
+            if (!isAbortError(err, controller.signal) && typeof toastr !== 'undefined') {
+                toastr.error(String(err?.message || err));
+            }
             return;
         }
     }
@@ -1401,49 +1783,32 @@ async function handleAISend() {
     input.value = '';
     renderChatMessage('user', userText, null, attachments);
     let loadingEl = showLoadingMessage();
-    const messageCountBefore = conversationMessages.length;
+    const messageCountBefore = turnMessages.length;
     try {
-        // Read prompt from CEA settings and resolve AI via Workbench assignment -> shared default -> auxiliary helper.
+        // Read prompt from CEA settings and resolve AI via shared task AI assignment helper.
         const ceaSettings = extension_settings?.character_editor_assistant || {};
         const ctx = getContext();
-        const wbAi = getWorkbenchApi(ctx)?.getAiAssignment?.('card') || null;
-        const ownConnection = String(wbAi?.connection || '').trim();
-        const ownPreset = String(wbAi?.preset || '').trim();
-        const fallbackConnection = String(wbAi?.defaultConnection || '').trim();
-        const fallbackPreset = String(wbAi?.defaultPreset || '').trim();
-        const resolved = typeof ctx?.resolveTaskAi === 'function'
-            ? ctx.resolveTaskAi({
-                role: 'auxiliary',
-                ownConnection,
-                ownPreset,
-                fallbackConnection,
-                fallbackPreset,
-            })
-            : null;
-        let apiProfileName;
-        let llmPresetName;
-        if (resolved) {
-            apiProfileName = String(resolved.apiPresetName || '').trim();
-            llmPresetName = String(resolved.llmPresetName || '').trim();
-        } else {
-            const cm = ctx?.getExtensionApi?.('connection-manager')?.getState?.() || {};
-            apiProfileName = ownConnection || fallbackConnection || String(cm?.auxiliaryProfile || '').trim();
-            llmPresetName = resolveCeaPresetRef(ctx, ownPreset || fallbackPreset || String(cm?.auxiliaryPreset || '').trim());
-        }
+        const {
+            apiPresetName: apiProfileName,
+            llmPresetName,
+        } = resolveTaskAiForRole('card', {}, ctx);
         const liveCharacter = syncCurrentCharacter();
-        const result = await sendAIMessage(currentCharId, conversationMessages, userText, {
+        const result = await sendAIMessage(turnCharId, turnMessages, userText, {
             abortSignal: controller.signal,
             character: liveCharacter,
             attachments,
             llmPresetName,
             apiPresetName: apiProfileName,
+            toolCallRetryMax: ceaSettings.toolCallRetryMax,
             systemPrompt: ceaSettings.cardAppStudioSystemPrompt,
             onAssistantText: (text) => {
+                if (!isCurrentTurnTarget()) return;
                 if (loadingEl?.parentNode) loadingEl.remove();
                 renderChatMessage('assistant', text);
                 loadingEl = showLoadingMessage();
             },
             onToolCall: (name, args, toolResult) => {
+                if (!isCurrentTurnTarget()) return;
                 let detail = '';
                 if (name === TOOL_NAMES.READ_FILE) detail = args.path;
                 else if (name === TOOL_NAMES.WRITE_FILE) detail = args.path;
@@ -1451,6 +1816,11 @@ async function handleAISend() {
                 else if (name === TOOL_NAMES.DELETE_FILE) detail = args.path;
                 else if (name === TOOL_NAMES.RENAME_FILE) detail = `${args.from_path} → ${args.to_path}`;
                 else if (name === TOOL_NAMES.LIST_FILES) detail = `${toolResult?.files?.length || 0} files`;
+                else if (name === TOOL_NAMES.WORLDINFO_CREATE_BOOK) detail = String(args?.book_name || '');
+                else if (name === TOOL_NAMES.WORLDINFO_CREATE_ENTRY) detail = `${args?.book_name || '?'} / ${args?.comment || '(new)'}`;
+                else if (name === TOOL_NAMES.WORLDINFO_UPDATE_ENTRY) detail = `${args?.book_name || '?'} #${args?.uid ?? '?'}`;
+                else if (name === TOOL_NAMES.WORLDINFO_DELETE_ENTRY) detail = `${args?.book_name || '?'} #${args?.uid ?? '?'}`;
+                else if (name === TOOL_NAMES.WORLDINFO_REPLACE_ENTRIES) detail = `${args?.book_name || '?'} (${Array.isArray(args?.entries) ? args.entries.length : 0})`;
                 else if (name === TOOL_NAMES.REGEX_LIST_SCRIPTS) {
                     const scope = String(args?.scope || 'all');
                     if (scope === 'all') {
@@ -1466,12 +1836,13 @@ async function handleAISend() {
                 renderChatMessage('tool', '', { name, detail, ok: toolResult.ok });
             },
             onPendingApproval: isAutoApplyEnabled() ? null : async (batch) => {
+                if (!isCurrentTurnTarget()) return false;
                 return await renderPendingApproval(batch);
             },
         });
         if (loadingEl?.parentNode) loadingEl.remove();
-        if (result.modifiedFiles.length > 0) {
-            fileList = await fetchFileList(currentCharId);
+        if (isCurrentTurnTarget() && result.modifiedFiles.length > 0) {
+            fileList = await fetchFileList(turnCharId);
             const fileListEl = document.querySelector('[data-studio-file-list]');
             if (fileListEl) renderFileList(fileListEl);
             if (currentFile && result.modifiedFiles.includes(currentFile)) await openFile(currentFile);
@@ -1479,22 +1850,31 @@ async function handleAISend() {
         }
     } catch (err) {
         if (loadingEl?.parentNode) loadingEl.remove();
-        if (conversationMessages.length === messageCountBefore && attachments.length > 0) {
+        if (turnMessages.length === messageCountBefore && attachments.length > 0) {
             await cleanupRemovedAttachments(attachments.map(a => a.path));
         }
-        renderChatMessage('assistant', err.message === 'Request aborted' ? t('(Request cancelled)') : tFormat('Error: ${0}', err.message));
+        if (isCurrentTurnTarget()) {
+            renderChatMessage(
+                'assistant',
+                isAbortError(err, controller.signal)
+                    ? t('(Request cancelled)')
+                    : tFormat('Error: ${0}', err?.message || String(err)),
+            );
+        }
     } finally {
-        if (isStudioOpen) syncCurrentCharacter();
-        if (activeAbortController === controller) activeAbortController = null;
-        isSending = false;
-        syncComposerState();
+        if (isCurrentTurnTarget()) syncCurrentCharacter();
+        if (activeAbortController === controller) {
+            activeAbortController = null;
+            isSending = false;
+            syncComposerState();
+        }
         // Auto-save conversation with summary. Hot path — fires on every AI
         // turn — so suppress the toastr error to avoid spamming the user on
         // a single transient failure. The error still hits the console.
-        if (currentCharId && currentSessionId && conversationMessages.length > 0) {
-            const summary = generateSessionSummary(conversationMessages);
+        if (turnCharId && turnAvatar && turnSessionId && turnMessages.length > 0 && isCurrentTurnTarget()) {
+            const summary = generateSessionSummary(turnMessages);
             try {
-                await saveCurrentSession(currentSessionId, conversationMessages, summary);
+                await saveCurrentSession(turnSessionId, turnMessages, summary, turnAvatar);
                 await renderSessionList();
             } catch (err) {
                 console.error(`[${MODULE_NAME}] Auto-save session failed:`, err);
@@ -1605,8 +1985,18 @@ function handleStudioKeydown(e) {
     // so an Enter-to-send shortcut here would always lose newlines for
     // touch users.
 
-    // Escape: Close studio (only if not focused in AI input textarea or CM6 editor)
-    if (e.key === 'Escape' && document.activeElement?.tagName !== 'TEXTAREA' && !document.activeElement?.closest('.cm-editor')) {
+    // Escape: Close studio (only if not composing, not in a nested dialog/overlay,
+    // and not focused in AI input textarea or CM6 editor)
+    if (
+        e.key === 'Escape'
+        && !e.isComposing
+        && e.keyCode !== 229
+        && !isAnyNativePopupOpen()
+        && !getContext()?.Popup?.util?.isPopupOpen?.()
+        && !document.querySelector('.lw-dialog-backdrop, .lw-att-lightbox')
+        && document.activeElement?.tagName !== 'TEXTAREA'
+        && !document.activeElement?.closest('.cm-editor')
+    ) {
         closeCardAppStudio();
         return;
     }

@@ -5,6 +5,7 @@
 
 import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import { getCharacterArrayApiProxy } from '../../public/scripts/lib/character-api-proxy.js';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
 const rawCharacters = [];
 let activeCharacterId = 0;
@@ -29,6 +30,7 @@ const mockCtx = {
         },
     },
     getExtensionApi: () => null,
+    resolveTaskAi: createTestResolveTaskAi(() => mockCtx),
     getCharacterState: async () => ({ ok: true, state: null }),
     updateCharacterState: async () => ({ ok: true }),
     generateTask: (...args) => generateTaskMock(...args),

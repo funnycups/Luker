@@ -30,6 +30,11 @@ const mockCtx = {
     SlashCommandParser: {},
     writeExtensionField: async () => true,
     uuidv4: () => 'uuid-1',
+    Popup: {
+        show: { confirm: jest.fn(async () => 1) },
+        util: { isPopupOpen: () => false },
+    },
+    POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null },
     lib: {
         DOMPurify: { sanitize: (html) => html },
         DiffMatchPatch: class {},

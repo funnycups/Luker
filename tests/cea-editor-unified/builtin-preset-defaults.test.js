@@ -6,7 +6,6 @@
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import {
-    BUILTIN_PRESET_IDS,
     BUILTIN_PRESET_REFS,
     CURRENT_PRESET_SENTINEL,
 } from '../../public/scripts/lib/builtin-presets.js';
@@ -69,7 +68,6 @@ jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/pro
 const { buildCeaSummaryModel } = await import('../../public/scripts/extensions/character-editor-assistant/behavior-summary-model.js');
 const ceaSettingsMod = await import('../../public/scripts/extensions/character-editor-assistant/settings.js');
 const { createCharacterEditorUi } = await import('../../public/scripts/extensions/character-editor-assistant/editor-ui.js');
-const { resolveCeaPresetRef } = await import('../../public/scripts/extensions/character-editor-assistant/preset-ref.js');
 
 function installMinimalJQuery() {
     function wrap(elements) {
@@ -214,19 +212,5 @@ describe('CEA settings summary and preset resolver', () => {
         expect(block.querySelector('[data-field-key="toolCallRetryMax"] input')).toBeTruthy();
         expect(block.textContent).toContain('Workbench → Settings');
         expect(block.querySelector('.lns-status')?.textContent).toContain('2 retries');
-    });
-
-    test('resolveCeaPresetRef resolves empty, current-preset sentinel, and literal preset names', () => {
-        expect(resolveCeaPresetRef(mockContext, '')).toBe(BUILTIN_PRESET_REFS.pluginOnly);
-        expect(mockContext.presets.builtins.resolvePluginPreset).toHaveBeenCalledWith('', {
-            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-        });
-        expect(resolveCeaPresetRef(mockContext, CURRENT_PRESET_SENTINEL)).toBe('');
-        expect(resolveCeaPresetRef(mockContext, 'CustomPreset')).toBe('CustomPreset');
-
-        // Fallback when ctx.presets.builtins is absent
-        expect(resolveCeaPresetRef(null, '')).toBe(BUILTIN_PRESET_REFS.pluginOnly);
-        expect(resolveCeaPresetRef(null, CURRENT_PRESET_SENTINEL)).toBe('');
-        expect(resolveCeaPresetRef(null, 'CustomPreset')).toBe('CustomPreset');
     });
 });

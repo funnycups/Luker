@@ -7,7 +7,6 @@ import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '
 import { getCharacterArrayApiProxy } from '../../public/scripts/lib/character-api-proxy.js';
 import {
     BUILTIN_PRESET_IDS,
-    BUILTIN_PRESET_REFS,
     isCurrentPresetSentinel,
     resolvePluginPresetRef,
 } from '../../public/scripts/lib/builtin-presets.js';
@@ -166,22 +165,26 @@ afterEach(async () => {
 describe('CardApp Studio AI resolution', () => {
     test('uses Workbench card assignment over shared default and auxiliary helper', async () => {
         cmState = { auxiliaryProfile: 'AuxConn', auxiliaryPreset: 'AuxPreset' };
-        workbenchApi = {
-            apiVersion: 1,
-            getAiAssignment: (role) => (role === 'card'
-                ? { connection: 'CardConn', preset: 'CardPreset', defaultConnection: 'SharedConn', defaultPreset: 'SharedPreset' }
-                : { connection: '', preset: '', defaultConnection: '', defaultPreset: '' }),
+        mockCtx.extensionSettings.workbench = {
+            ai: {
+                default: { connection: 'SharedConn', preset: 'SharedPreset' },
+                card: { connection: 'CardConn', preset: 'CardPreset' },
+            },
         };
 
-        await openAndSend('Hello with card override');
+        try {
+            await openAndSend('Hello with card override');
+        } finally {
+            delete mockCtx.extensionSettings.workbench;
+        }
 
-        expect(resolveTaskAiMock).toHaveBeenCalledWith({
+        expect(resolveTaskAiMock).toHaveBeenCalledWith(expect.objectContaining({
             role: 'auxiliary',
             ownConnection: 'CardConn',
             ownPreset: 'CardPreset',
             fallbackConnection: 'SharedConn',
             fallbackPreset: 'SharedPreset',
-        });
+        }));
         expect(generateTaskMock).toHaveBeenCalledWith(expect.objectContaining({
             apiPresetName: 'CardConn',
             llmPresetName: 'CardPreset',
@@ -190,60 +193,95 @@ describe('CardApp Studio AI resolution', () => {
 
     test('falls back to Workbench shared default when card assignment is empty', async () => {
         cmState = { auxiliaryProfile: 'AuxConn', auxiliaryPreset: 'AuxPreset' };
-        workbenchApi = {
-            apiVersion: 1,
-            getAiAssignment: () => ({
-                connection: '',
-                preset: '',
-                defaultConnection: 'SharedConn',
-                defaultPreset: 'SharedPreset',
-            }),
+        mockCtx.extensionSettings.workbench = {
+            ai: {
+                default: { connection: 'SharedConn', preset: 'SharedPreset' },
+                card: { connection: '', preset: '' },
+            },
         };
 
-        await openAndSend('Hello with shared default');
+        try {
+            await openAndSend('Hello with shared default');
+        } finally {
+            delete mockCtx.extensionSettings.workbench;
+        }
 
-        expect(resolveTaskAiMock).toHaveBeenCalledWith({
+        expect(resolveTaskAiMock).toHaveBeenCalledWith(expect.objectContaining({
             role: 'auxiliary',
             ownConnection: '',
             ownPreset: '',
             fallbackConnection: 'SharedConn',
             fallbackPreset: 'SharedPreset',
-        });
+        }));
         expect(generateTaskMock).toHaveBeenCalledWith(expect.objectContaining({
             apiPresetName: 'SharedConn',
             llmPresetName: 'SharedPreset',
         }));
     });
 
-    test('routes directly through resolveTaskAi auxiliary role when Workbench is disabled', async () => {
+    test('reads persisted workbench.ai card and default slots directly when Workbench extension is disabled', async () => {
+        cmState = { auxiliaryProfile: 'AuxConn', auxiliaryPreset: 'AuxPreset' };
+        workbenchApi = null;
+        mockCtx.extensionSettings.workbench = {
+            ai: {
+                default: { connection: 'SavedSharedConn', preset: 'SavedSharedPreset' },
+                card: { connection: 'SavedCardConn', preset: 'SavedCardPreset' },
+            },
+        };
+
+        try {
+            await openAndSend('Hello with persisted workbench.ai');
+        } finally {
+            delete mockCtx.extensionSettings.workbench;
+        }
+
+        expect(resolveTaskAiMock).toHaveBeenCalledWith(expect.objectContaining({
+            role: 'auxiliary',
+            ownConnection: 'SavedCardConn',
+            ownPreset: 'SavedCardPreset',
+            fallbackConnection: 'SavedSharedConn',
+            fallbackPreset: 'SavedSharedPreset',
+        }));
+        expect(generateTaskMock).toHaveBeenCalledWith(expect.objectContaining({
+            apiPresetName: 'SavedCardConn',
+            llmPresetName: 'SavedCardPreset',
+        }));
+    });
+
+    test('routes directly through resolveTaskAi auxiliary role when Workbench is disabled and workbench.ai is empty', async () => {
         cmState = { auxiliaryProfile: 'AuxConn', auxiliaryPreset: 'AuxPreset' };
         workbenchApi = null;
 
         await openAndSend('Hello without workbench');
 
-        expect(resolveTaskAiMock).toHaveBeenCalledWith({
+        expect(resolveTaskAiMock).toHaveBeenCalledWith(expect.objectContaining({
             role: 'auxiliary',
             ownConnection: '',
             ownPreset: '',
             fallbackConnection: '',
             fallbackPreset: '',
-        });
+        }));
         expect(generateTaskMock).toHaveBeenCalledWith(expect.objectContaining({
             apiPresetName: 'AuxConn',
             llmPresetName: 'AuxPreset',
         }));
     });
 
-    test('falls back to connection-manager auxiliary state and built-in plugin-only when resolveTaskAi is absent', async () => {
-        hasResolveTaskAi = false;
-        cmState = { auxiliaryProfile: 'AuxConn', auxiliaryPreset: '' };
-        workbenchApi = null;
-
-        await openAndSend('Hello without resolveTaskAi');
-
-        expect(generateTaskMock).toHaveBeenCalledWith(expect.objectContaining({
-            apiPresetName: 'AuxConn',
-            llmPresetName: BUILTIN_PRESET_REFS.pluginOnly,
+    test('enforces ceaSettings.toolCallRetryMax on repeated invalid tool calls', async () => {
+        mockCtx.extensionSettings.character_editor_assistant.toolCallRetryMax = 1;
+        generateTaskMock.mockImplementation(async () => ({
+            assistantText: '',
+            toolCalls: [{ id: 'tc-bad', name: 'cardapp_write_file', args: {} }],
         }));
+
+        try {
+            await openAndSend('Trigger invalid tool calls');
+            // toolCallRetryMax = 1 allows 1 initial attempt + 1 retry = 2 total calls before failing
+            expect(generateTaskMock).toHaveBeenCalledTimes(2);
+            const chatEl = document.querySelector('[data-studio-chat]');
+            expect(chatEl.textContent).toContain('Error:');
+        } finally {
+            delete mockCtx.extensionSettings.character_editor_assistant.toolCallRetryMax;
+        }
     });
 });

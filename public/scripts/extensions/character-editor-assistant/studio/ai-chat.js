@@ -7,16 +7,21 @@
  * through verbatim.
  */
 
-import { DEFAULT_CARDAPP_STUDIO_SYSTEM_PROMPT as DEFAULT_SYSTEM_PROMPT } from '../defaults.js';
+import {
+    DEFAULT_CARDAPP_STUDIO_SYSTEM_PROMPT as DEFAULT_SYSTEM_PROMPT,
+    defaultSettings as ceaDefaultSettings,
+} from '../defaults.js';
 import {
     TOOL_PROTOCOL_STYLE,
-} from '../../function-call-runtime.js';
+} from '../../../lib/function-call-runtime.js';
 import {
     buildAssistantTurnMessage,
+    normalizeToolCallRetryMax,
     validateToolCall,
 } from '../../../lib/iter-tool-calling.js';
 import { isToolResult } from '../../../lib/tool-result.js';
 import { buildToolSchemaMap } from '../../../lib/tool-call-validation.js';
+import { createAbortError } from '../../../lib/abort-utils.js';
 import { fetchFileList, fetchFileContent, saveFileContent, deleteFile, renameFile } from './file-api.js';
 import { i18n } from '../i18n.js';
 import { requireStoredPrompt } from '../../../lib/prompt-values.js';
@@ -46,7 +51,6 @@ const getCharacterEmbeddedWorld = __ctx.getCharacterEmbeddedWorld;
 const getCharaFilename = __ctx.getCharaFilename;
 const SlashCommandParser = __ctx.SlashCommandParser;
 const getContext = Luker.getContext;
-const extension_settings = __ctx.extensionSettings;
 const writeExtensionField = __ctx.writeExtensionField;
 const uuidv4 = __ctx.uuidv4;
 
@@ -253,7 +257,7 @@ function buildTools() {
             type: 'function',
             function: {
                 name: TOOL_NAMES.WORLDINFO_SEARCH_ENTRIES,
-                description: 'Search entries inside one world book by keyword (case-insensitive substring match against comment, key, keysecondary, and content). Lightweight: returns uid, comment, keys, flags, and a content_preview (first 200 chars). Call worldinfo_get_entries afterwards only if you need full bodies. Optional constant/enabled filters narrow without text. Use worldinfo_list_books first to discover book names.',
+                description: 'Search entries inside one world book by keyword (case-insensitive substring match against comment, key, keysecondary, and content). Returns uid, comment, keys, flags, and full content. Optional constant/enabled filters narrow without text. Use worldinfo_list_books first to discover book names.',
                 parameters: {
                     type: 'object',
                     properties: {
@@ -261,7 +265,7 @@ function buildTools() {
                         text: { type: 'string', description: 'Case-insensitive substring to search for.' },
                         constant: { type: 'boolean', description: 'Filter to entries with constant=true/false.' },
                         enabled: { type: 'boolean', description: 'Filter to enabled (or disabled) entries.' },
-                        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Max hits returned. Default 20.' },
+                        limit: { type: 'integer', minimum: 1, description: 'Optional max hits returned. Omit to return all matches.' },
                     },
                     required: ['book_name'],
                     additionalProperties: false,
@@ -874,9 +878,22 @@ function resolveStudioTargetCharacter(charId, explicitCharacter = null) {
 }
 
 export async function executeTool(charId, toolName, args, options = {}) {
-    const { deferWriteOps = false, character } = options;
+    const {
+        deferWriteOps = false,
+        deferNonFileWrites = false,
+        pendingCreatedBooks = null,
+        character,
+    } = options;
     const resolvedTarget = resolveStudioTargetCharacter(charId, character);
     const liveCtxSnapshot = getContext() || __ctx;
+    const liveLoadWorldInfo = liveCtxSnapshot?.loadWorldInfo || loadWorldInfo;
+    const liveSaveWorldInfo = liveCtxSnapshot?.saveWorldInfo || saveWorldInfo;
+    const liveCreateWorldInfoEntry = liveCtxSnapshot?.worldInfoEntry?.create || createWorldInfoEntry;
+    const liveDeleteWorldInfoEntry = liveCtxSnapshot?.worldInfoEntry?.delete || deleteWorldInfoEntry;
+    const liveCreateNewWorldInfo = liveCtxSnapshot?.createWorldBook || createNewWorldInfo;
+    const liveGetWorldInfoNames = liveCtxSnapshot?.getWorldInfoNames || __ctx.getWorldInfoNames;
+    const liveGetExtensionApi = liveCtxSnapshot?.getExtensionApi || __ctx.getExtensionApi;
+    const liveSlashCommandParser = liveCtxSnapshot?.SlashCommandParser || SlashCommandParser;
     const hasCharacterList = Array.isArray(liveCtxSnapshot?.characters) || Array.isArray(characters);
     const hasExplicitTarget = Boolean(character || (String(charId || '').trim() && hasCharacterList));
     const missingTargetError = getMissingTargetError(charId, character);
@@ -1134,14 +1151,14 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 return { ok: true, books, sources };
             }
             case TOOL_NAMES.WORLDINFO_GET_ENTRIES: {
-                const data = await loadWorldInfo(args.book_name);
+                const data = await liveLoadWorldInfo(args.book_name);
                 if (!data) return { ok: false, error: `World book "${args.book_name}" not found` };
                 return { ok: true, entries: data.entries || {} };
             }
             case TOOL_NAMES.WORLDINFO_SEARCH_ENTRIES: {
                 const bookName = String(args.book_name || '').trim();
                 if (!bookName) return { ok: false, error: 'book_name is required' };
-                const data = await loadWorldInfo(bookName);
+                const data = await liveLoadWorldInfo(bookName);
                 if (!data) return { ok: false, error: `World book "${bookName}" not found` };
                 const text = String(args.text || '').trim().toLowerCase();
                 const hasConstant = typeof args.constant === 'boolean';
@@ -1149,7 +1166,8 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 if (!text && !hasConstant && !hasEnabled) {
                     return { ok: false, error: 'Provide at least one of: text, constant, enabled.' };
                 }
-                const limit = Math.max(1, Math.floor(Number(args.limit) || 20));
+                const hasExplicitLimit = args.limit !== undefined && args.limit !== null && String(args.limit).trim() !== '';
+                const limit = hasExplicitLimit ? Math.max(1, Math.floor(Number(args.limit) || 1)) : null;
                 const entries = data.entries && typeof data.entries === 'object' ? data.entries : {};
                 const hits = [];
                 for (const [uidStr, entry] of Object.entries(entries)) {
@@ -1174,47 +1192,103 @@ export async function executeTool(charId, toolName, args, options = {}) {
                         keysecondary: Array.isArray(entry.keysecondary) ? entry.keysecondary.slice() : [],
                         constant: Boolean(entry.constant),
                         enabled: isEnabled,
-                        content_preview: content.length > 200 ? content.slice(0, 200) + '…' : content,
+                        content,
+                        content_preview: content,
                     });
                 }
-                return { ok: true, book_name: bookName, total_hits: hits.length, returned_hits: Math.min(hits.length, limit), entries: hits.slice(0, limit) };
+                const returnedEntries = limit !== null ? hits.slice(0, limit) : hits;
+                return { ok: true, book_name: bookName, total_hits: hits.length, returned_hits: returnedEntries.length, entries: returnedEntries };
             }
             case TOOL_NAMES.WORLDINFO_CREATE_ENTRY: {
-                const data = await loadWorldInfo(args.book_name);
-                if (!data) return { ok: false, error: `World book "${args.book_name}" not found` };
-                const newEntry = createWorldInfoEntry(args.book_name, data);
-                if (!newEntry) return { ok: false, error: 'Failed to create entry' };
+                const bookName = String(args?.book_name || '').trim();
+                const data = await liveLoadWorldInfo(args.book_name);
+                if (!data && !(deferNonFileWrites && pendingCreatedBooks?.has(bookName))) {
+                    return { ok: false, error: `World book "${args.book_name}" not found` };
+                }
                 const { book_name: _bn, ...entryFields } = args;
+                if (deferNonFileWrites) {
+                    return {
+                        ok: true,
+                        pending_tool_write: true,
+                        kind: 'tool_write',
+                        mode: 'create',
+                        tool: TOOL_NAMES.WORLDINFO_CREATE_ENTRY,
+                        displayPath: `worldbook: ${args.book_name} — ${args.comment || '(new entry)'}`,
+                        oldContent: null,
+                        newContent: JSON.stringify(entryFields, null, 2),
+                    };
+                }
+                const newEntry = liveCreateWorldInfoEntry(args.book_name, data);
+                if (!newEntry) return { ok: false, error: 'Failed to create entry' };
                 if (Object.keys(entryFields).length > 0) {
                     Object.assign(newEntry, entryFields);
                 }
-                await saveWorldInfo(args.book_name, data, true, { refreshEditor: true });
+                await liveSaveWorldInfo(args.book_name, data, true, { refreshEditor: true });
                 return { ok: true, entry: newEntry };
             }
             case TOOL_NAMES.WORLDINFO_UPDATE_ENTRY: {
-                const data = await loadWorldInfo(args.book_name);
+                const data = await liveLoadWorldInfo(args.book_name);
                 if (!data) return { ok: false, error: `World book "${args.book_name}" not found` };
                 const entry = data.entries?.[args.uid];
                 if (!entry) return { ok: false, error: `Entry UID ${args.uid} not found` };
+                if (deferNonFileWrites) {
+                    const previewNext = { ...entry, ...args.patch, uid: args.uid };
+                    return {
+                        ok: true,
+                        pending_tool_write: true,
+                        kind: 'tool_write',
+                        mode: 'modify',
+                        tool: TOOL_NAMES.WORLDINFO_UPDATE_ENTRY,
+                        displayPath: `worldbook: ${args.book_name} #${args.uid}`,
+                        oldContent: JSON.stringify(entry, null, 2),
+                        newContent: JSON.stringify(previewNext, null, 2),
+                    };
+                }
                 Object.assign(entry, args.patch);
                 entry.uid = args.uid;
-                await saveWorldInfo(args.book_name, data, true, { refreshEditor: true });
+                await liveSaveWorldInfo(args.book_name, data, true, { refreshEditor: true });
                 return { ok: true, message: `Entry ${args.uid} updated` };
             }
             case TOOL_NAMES.WORLDINFO_DELETE_ENTRY: {
-                const data = await loadWorldInfo(args.book_name);
+                const data = await liveLoadWorldInfo(args.book_name);
                 if (!data) return { ok: false, error: `World book "${args.book_name}" not found` };
-                await deleteWorldInfoEntry(data, args.uid, { silent: true });
-                await saveWorldInfo(args.book_name, data, true, { refreshEditor: true });
+                if (deferNonFileWrites) {
+                    const existingEntry = data.entries?.[args.uid];
+                    const suffix = existingEntry?.comment ? ` (${existingEntry.comment})` : '';
+                    return {
+                        ok: true,
+                        pending_tool_write: true,
+                        kind: 'tool_write',
+                        mode: 'delete',
+                        tool: TOOL_NAMES.WORLDINFO_DELETE_ENTRY,
+                        displayPath: `worldbook: ${args.book_name} #${args.uid}${suffix}`,
+                        oldContent: existingEntry ? JSON.stringify(existingEntry, null, 2) : null,
+                        newContent: '',
+                    };
+                }
+                await liveDeleteWorldInfoEntry(data, args.uid, { silent: true });
+                await liveSaveWorldInfo(args.book_name, data, true, { refreshEditor: true });
                 return { ok: true, message: `Entry ${args.uid} deleted` };
             }
             case TOOL_NAMES.WORLDINFO_CREATE_BOOK: {
                 const name = String(args?.book_name || '').trim();
                 if (!name) return { ok: false, error: 'book_name required' };
-                if (__ctx.getWorldInfoNames().includes(name)) {
+                if (liveGetWorldInfoNames().includes(name)) {
                     return { ok: true, book_name: name, message: `World book "${name}" already exists.`, created: false };
                 }
-                const created = await createNewWorldInfo(name, { interactive: false });
+                if (deferNonFileWrites) {
+                    return {
+                        ok: true,
+                        pending_tool_write: true,
+                        kind: 'tool_write',
+                        mode: 'create',
+                        tool: TOOL_NAMES.WORLDINFO_CREATE_BOOK,
+                        displayPath: `worldbook: ${name}`,
+                        oldContent: null,
+                        newContent: JSON.stringify({ book_name: name, entries: {} }, null, 2),
+                    };
+                }
+                const created = await liveCreateNewWorldInfo(name, { interactive: false });
                 if (!created) return { ok: false, error: `Failed to create world book "${name}"` };
                 return { ok: true, book_name: name, message: `World book "${name}" created.`, created: true };
             }
@@ -1228,7 +1302,7 @@ export async function executeTool(charId, toolName, args, options = {}) {
                     return { ok: false, error: 'No embedded world book on this character (data.character_book is empty).' };
                 }
                 const boundName = String(charData?.data?.extensions?.world || '').trim();
-                if (boundName && __ctx.getWorldInfoNames().includes(boundName)) {
+                if (boundName && liveGetWorldInfoNames().includes(boundName)) {
                     return { ok: true, message: `Character is already bound to world "${boundName}"; embedded book skipped.`, imported: false, bound: true, world: boundName };
                 }
                 const outcome = await importEmbeddedWorldInfo(true, charData);
@@ -1240,13 +1314,29 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 return { ok: true, message: `Embedded world imported and bound as "${outcome.bookName}".`, imported: true, bound: true, world: outcome.bookName };
             }
             case TOOL_NAMES.WORLDINFO_REPLACE_ENTRIES: {
-                const data = await loadWorldInfo(args?.book_name);
-                if (!data) return { ok: false, error: `World book "${args?.book_name}" not found` };
+                const bookName = String(args?.book_name || '').trim();
+                const data = await liveLoadWorldInfo(args?.book_name);
+                if (!data && !(deferNonFileWrites && pendingCreatedBooks?.has(bookName))) {
+                    return { ok: false, error: `World book "${args?.book_name}" not found` };
+                }
                 const list = Array.isArray(args?.entries) ? args.entries : [];
+                if (deferNonFileWrites) {
+                    const prevEntries = data?.entries ? Object.values(data.entries) : [];
+                    return {
+                        ok: true,
+                        pending_tool_write: true,
+                        kind: 'tool_write',
+                        mode: 'modify',
+                        tool: TOOL_NAMES.WORLDINFO_REPLACE_ENTRIES,
+                        displayPath: `worldbook: ${args.book_name} (${list.length} entries)`,
+                        oldContent: JSON.stringify(prevEntries, null, 2),
+                        newContent: JSON.stringify(list, null, 2),
+                    };
+                }
                 data.entries = {};
                 const created = [];
                 for (const partial of list) {
-                    const newEntry = createWorldInfoEntry(args.book_name, data);
+                    const newEntry = liveCreateWorldInfoEntry(args.book_name, data);
                     if (!newEntry) continue;
                     if (partial && typeof partial === 'object') {
                         const { uid: _ignoredUid, ...fields } = partial;
@@ -1254,7 +1344,7 @@ export async function executeTool(charId, toolName, args, options = {}) {
                     }
                     created.push(newEntry);
                 }
-                await saveWorldInfo(args.book_name, data, true, { refreshEditor: true });
+                await liveSaveWorldInfo(args.book_name, data, true, { refreshEditor: true });
                 return { ok: true, entries: created, message: `Replaced entries in "${args.book_name}" (${created.length} written).` };
             }
             // ==================== Regex Scripts ====================
@@ -1299,7 +1389,7 @@ export async function executeTool(charId, toolName, args, options = {}) {
                     ? { target: { scriptType: SCRIPT_TYPES.SCOPED, characterId: resolvedTarget.characterId, character: resolvedTarget.character, avatar: resolvedTarget.avatar } }
                     : undefined;
                 const { scope: _scopeArg, id: _ignoredId, ...userFields } = omitLegacyPluginScope(args || {});
-                const newScript = {
+                const templateScript = {
                     scriptName: '',
                     findRegex: '',
                     replaceString: '',
@@ -1314,7 +1404,22 @@ export async function executeTool(charId, toolName, args, options = {}) {
                     minDepth: null,
                     maxDepth: null,
                     ...userFields,
-                    id: uuidv4(),
+                };
+                if (deferNonFileWrites) {
+                    return {
+                        ok: true,
+                        pending_tool_write: true,
+                        kind: 'tool_write',
+                        mode: 'create',
+                        tool: TOOL_NAMES.REGEX_CREATE_SCRIPT,
+                        displayPath: `regex (${scope}): ${templateScript.scriptName || '(unnamed)'}`,
+                        oldContent: null,
+                        newContent: JSON.stringify(templateScript, null, 2),
+                    };
+                }
+                const newScript = {
+                    ...templateScript,
+                    id: (liveCtx?.uuidv4 || uuidv4)(),
                 };
                 const current = scopedOpts ? getScriptsByType(scriptType, scopedOpts) : getScriptsByType(scriptType);
                 const next = [...current, newScript];
@@ -1347,7 +1452,21 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 if (idx < 0) return { ok: false, error: `Regex script "${idStr}" not found in ${scope} scope` };
                 const rawPatch = (args?.patch && typeof args.patch === 'object') ? args.patch : {};
                 const patch = omitLegacyPluginScope(rawPatch);
-                const updated = { ...normalizePluginScriptRecord(current[idx]), ...patch, id: idStr };
+                const beforeNormalized = normalizePluginScriptRecord(current[idx]);
+                const updated = { ...beforeNormalized, ...patch, id: idStr };
+                if (deferNonFileWrites) {
+                    const normalizedUpdated = normalizeRegexScriptForTool(updated);
+                    return {
+                        ok: true,
+                        pending_tool_write: true,
+                        kind: 'tool_write',
+                        mode: 'modify',
+                        tool: TOOL_NAMES.REGEX_UPDATE_SCRIPT,
+                        displayPath: `regex (${scope}): ${normalizedUpdated?.scriptName || idStr}`,
+                        oldContent: JSON.stringify(beforeNormalized, null, 2),
+                        newContent: JSON.stringify(normalizedUpdated, null, 2),
+                    };
+                }
                 const next = current.slice();
                 next[idx] = updated;
                 if (scopedOpts) {
@@ -1375,9 +1494,23 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 const idStr = String(args?.id || '').trim();
                 if (!idStr) return { ok: false, error: 'id is required' };
                 const current = scopedOpts ? getScriptsByType(scriptType, scopedOpts) : getScriptsByType(scriptType);
+                const targetScript = current.find((s) => String(s?.id || '') === idStr);
                 const next = current.filter((s) => String(s?.id || '') !== idStr);
                 if (next.length === current.length) {
                     return { ok: false, error: `Regex script "${idStr}" not found in ${scope} scope` };
+                }
+                if (deferNonFileWrites) {
+                    const normalizedTarget = normalizeRegexScriptForTool(targetScript);
+                    return {
+                        ok: true,
+                        pending_tool_write: true,
+                        kind: 'tool_write',
+                        mode: 'delete',
+                        tool: TOOL_NAMES.REGEX_DELETE_SCRIPT,
+                        displayPath: `regex (${scope}): ${normalizedTarget?.scriptName || idStr}`,
+                        oldContent: normalizedTarget ? JSON.stringify(normalizedTarget, null, 2) : null,
+                        newContent: '',
+                    };
                 }
                 if (scopedOpts) {
                     await saveScriptsByType(next, scriptType, scopedOpts);
@@ -1391,7 +1524,7 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 if (!resolvedTarget) {
                     return { ok: false, error: missingTargetError };
                 }
-                const orch = __ctx.getExtensionApi('orchestrator');
+                const orch = liveGetExtensionApi('orchestrator');
                 if (!orch) return { ok: false, error: 'orchestrator extension is not loaded' };
                 const lukerCtx = resolvedTarget.ctx;
                 const avatar = resolvedTarget.avatar;
@@ -1414,14 +1547,14 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 if (typeof args?.presetId !== 'string') {
                     return { ok: false, error: 'presetId must be a string — the card preset id to activate, or an empty string to fall back to the global active preset' };
                 }
-                const orch = __ctx.getExtensionApi('orchestrator');
+                const orch = liveGetExtensionApi('orchestrator');
                 if (!orch) return { ok: false, error: 'orchestrator extension is not loaded' };
                 const lukerCtx = resolvedTarget.ctx;
                 const avatar = resolvedTarget.avatar;
                 if (!avatar) return { ok: false, error: 'Character has no avatar' };
                 const result = await orch.setCharacterActivePresetForSavedMode(
                     lukerCtx,
-                    extension_settings?.orchestrator,
+                    orch.getSettings?.(),
                     avatar,
                     args.presetId,
                 );
@@ -1452,7 +1585,7 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 if (!resolvedTarget) {
                     return { ok: false, error: missingTargetError };
                 }
-                const orch = __ctx.getExtensionApi('orchestrator');
+                const orch = liveGetExtensionApi('orchestrator');
                 if (!orch) return { ok: false, error: 'orchestrator extension is not loaded' };
                 const lukerCtx = resolvedTarget.ctx;
                 const avatar = resolvedTarget.avatar;
@@ -1470,13 +1603,13 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 if (ok) {
                     // Realign mode flag — the runtime would otherwise keep the prior
                     // override's pinned mode active even though the override is gone.
-                    orch.applyCharacterExecutionModeForAvatar(lukerCtx, extension_settings?.orchestrator, avatar);
+                    orch.applyCharacterExecutionModeForAvatar(lukerCtx, orch.getSettings?.(), avatar);
                 }
                 return ok ? { ok: true, message: 'Orchestrator override cleared (falling back to global).' } : { ok: false, error: 'Failed to clear orchestrator override' };
             }
             // ==================== Memory Graph (per-character override) ====================
             case TOOL_NAMES.MEMORY_GRAPH_GET: {
-                const mg = __ctx.getExtensionApi('memory-graph');
+                const mg = liveGetExtensionApi('memory-graph');
                 if (!mg) return { ok: false, error: 'memory-graph extension is not loaded' };
                 if (hasExplicitTarget && !resolvedTarget) {
                     return { ok: false, error: missingTargetError };
@@ -1496,7 +1629,7 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 if (!resolvedTarget) {
                     return { ok: false, error: missingTargetError };
                 }
-                const mg = __ctx.getExtensionApi('memory-graph');
+                const mg = liveGetExtensionApi('memory-graph');
                 if (!mg) return { ok: false, error: 'memory-graph extension is not loaded' };
                 const lukerCtx = resolvedTarget.ctx;
                 const avatar = resolvedTarget.avatar;
@@ -1514,7 +1647,7 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 if (!resolvedTarget) {
                     return { ok: false, error: missingTargetError };
                 }
-                const mg = __ctx.getExtensionApi('memory-graph');
+                const mg = liveGetExtensionApi('memory-graph');
                 if (!mg) return { ok: false, error: 'memory-graph extension is not loaded' };
                 const lukerCtx = resolvedTarget.ctx;
                 const avatar = resolvedTarget.avatar;
@@ -1532,7 +1665,7 @@ export async function executeTool(charId, toolName, args, options = {}) {
                 const filter = String(args?.filter || '').toLowerCase();
                 const seen = new Set();
                 const list = [];
-                const allCommands = SlashCommandParser.commands || {};
+                const allCommands = liveSlashCommandParser.commands || {};
                 for (const [registeredName, cmd] of Object.entries(allCommands)) {
                     if (!cmd || seen.has(cmd)) continue;
                     seen.add(cmd);
@@ -1541,7 +1674,7 @@ export async function executeTool(charId, toolName, args, options = {}) {
                     const helpRaw = String(cmd.helpString || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
                     list.push({
                         name: primary,
-                        help: helpRaw.length > 160 ? helpRaw.slice(0, 157) + '...' : helpRaw,
+                        help: helpRaw,
                         aliases: Array.isArray(cmd.aliases) ? cmd.aliases : [],
                     });
                 }
@@ -1551,7 +1684,7 @@ export async function executeTool(charId, toolName, args, options = {}) {
             case TOOL_NAMES.SLASHCMD_HELP: {
                 const name = String(args?.name || '').replace(/^\//, '').trim();
                 if (!name) return { ok: false, error: 'name is required' };
-                const cmd = SlashCommandParser.commands?.[name];
+                const cmd = liveSlashCommandParser.commands?.[name];
                 if (!cmd) return { ok: false, error: `Slash command "${name}" not found (try slashcmd_list to see all available commands)` };
                 const summarizeArg = (arg, includeName) => {
                     const enumVals = Array.isArray(arg.enumList) ? arg.enumList.map(e => ({
@@ -1672,6 +1805,7 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
         onPendingApproval = null,
         llmPresetName = '',
         apiPresetName = '',
+        toolCallRetryMax,
     } = options;
 
     requireStoredPrompt(systemPrompt, i18n('Fill in the prompt or reset it to the default.'));
@@ -1684,6 +1818,10 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
     if (!ctx || typeof ctx.generateTask !== 'function') {
         throw new Error('context.generateTask is unavailable.');
     }
+    const maxToolCallRetries = normalizeToolCallRetryMax(
+        toolCallRetryMax ?? ctx?.extensionSettings?.character_editor_assistant?.toolCallRetryMax,
+        ceaDefaultSettings.toolCallRetryMax,
+    );
     const character = explicitCharacter || ctx.characters.find(card => card?.avatar && getCharaFilename(null, { manualAvatarKey: card.avatar }) === charId);
 
     // Add lightweight user message (attachments stay path-only in persisted history)
@@ -1695,6 +1833,7 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
     });
 
     let lastAssistantText = '';
+    let consecutiveValidationFailures = 0;
     const imageCache = new Map();
 
     const runLoop = async () => {
@@ -1702,7 +1841,7 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
         // reruns the loop, a plain-text response (no tool calls) exits it.
         while (true) {
             if (abortSignal?.aborted) {
-                throw new Error('Request aborted');
+                throw createAbortError('Request aborted');
             }
 
             const hasAttachments = conversationMessages.some(m => Array.isArray(m?.attachments) && m.attachments.length > 0);
@@ -1742,7 +1881,7 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
             const result = await ctx.generateTask(generateTaskOpts);
 
             if (abortSignal?.aborted) {
-                throw new Error('Request aborted');
+                throw createAbortError('Request aborted');
             }
 
             const assistantText = String(result?.assistantText || '').trim();
@@ -1799,17 +1938,23 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
             //  (c) append assistant message + tool results.
             const toolResults = [];
             const pendingFileOpItems = [];
+            const pendingToolWriteItems = [];
+            const pendingCreatedBooks = new Set();
 
             // Step (a): validate and execute tools
+            let invalidCallCount = 0;
+            let lastValidationError = '';
             for (const call of rawCalls) {
                 if (abortSignal?.aborted) {
-                    throw new Error('Request aborted');
+                    throw createAbortError('Request aborted');
                 }
 
                 const name = String(call.name || '').trim();
                 const callId = String(call.id || '').trim() || makeCallId();
                 const validationError = validateToolCall(call, schemaMap, { allowedNames });
                 if (validationError) {
+                    invalidCallCount += 1;
+                    lastValidationError = validationError;
                     const errResult = { ok: false, error: validationError };
                     if (onToolCall) onToolCall(name, call.args, errResult);
                     toolResults.push({
@@ -1821,9 +1966,14 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
                 }
 
                 const args = call.args && typeof call.args === 'object' ? call.args : {};
-                // file-op tools always defer; the round-end batch handles both
-                // auto-apply and approval modes uniformly through edits-lib.
-                const toolResult = await executeTool(charId, name, args, { deferWriteOps: true, character });
+                // file-op tools always defer; worldinfo/regex write tools also defer
+                // into the round-end approval batch whenever Auto-apply is off.
+                const toolResult = await executeTool(charId, name, args, {
+                    deferWriteOps: true,
+                    deferNonFileWrites: Boolean(onPendingApproval),
+                    pendingCreatedBooks,
+                    character,
+                });
 
                 if (toolResult.pending_edit) {
                     const slot = toolResults.length;
@@ -1831,6 +1981,24 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
                     pendingFileOpItems.push({
                         edit: toolResult.edit,
                         displayPath: toolResult.displayPath,
+                        tool: toolResult.tool,
+                        args,
+                        callId,
+                        slot,
+                    });
+                } else if (toolResult.pending_tool_write) {
+                    if (name === TOOL_NAMES.WORLDINFO_CREATE_BOOK) {
+                        const createdBookName = String(args?.book_name || '').trim();
+                        if (createdBookName) pendingCreatedBooks.add(createdBookName);
+                    }
+                    const slot = toolResults.length;
+                    toolResults.push({ role: 'tool', tool_call_id: callId, content: null });
+                    pendingToolWriteItems.push({
+                        kind: 'tool_write',
+                        mode: toolResult.mode,
+                        displayPath: toolResult.displayPath,
+                        oldContent: toolResult.oldContent ?? null,
+                        newContent: toolResult.newContent ?? '',
                         tool: toolResult.tool,
                         args,
                         callId,
@@ -1846,116 +2014,191 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
                 }
             }
 
-            // Step (b): resolve file-op batch (if any)
-            if (pendingFileOpItems.length > 0) {
-                const batchEdits = pendingFileOpItems.map(it => it.edit);
-                const live = await loadCardAppFilesLive(charId, batchEdits);
-
+            // Step (b): resolve deferred write batch (file ops + worldinfo/regex writes)
+            if (pendingFileOpItems.length > 0 || pendingToolWriteItems.length > 0) {
+                let live = { files: {} };
                 let batchOutcome = '';
                 let batchError = '';
                 let resolvedClean = [];
                 let resolvedNewLive = null;
+                let applyResult = null;
+                const resolvedBySourceEdit = new Map();
 
-                const editsApi = getContext().edits;
-                let applyResult;
-                try {
-                    applyResult = editsApi.applyEdits(batchEdits, live);
-                    resolvedClean = applyResult.clean;
-                    resolvedNewLive = applyResult.newLive;
-                } catch (e) {
-                    batchOutcome = 'apply_failed';
-                    batchError = String(e?.message || e);
-                }
+                if (pendingFileOpItems.length > 0) {
+                    const batchEdits = pendingFileOpItems.map(it => it.edit);
+                    live = await loadCardAppFilesLive(charId, batchEdits);
 
-                if (applyResult && applyResult.conflicts.length > 0) {
-                    if (!onPendingApproval) {
-                        // Auto-apply mode: don't pop a modal mid-stream. Conflicts can't
-                        // be silently swallowed — fail the batch so the AI sees it.
-                        batchOutcome = 'conflict_cancelled';
-                        batchError = 'Auto-apply detected drift between AI proposal and current files.';
-                    } else {
-                        const resolutions = await editsApi.showConflictResolution(applyResult.conflicts);
-                        if (!resolutions) {
+                    const editsApi = getContext().edits;
+                    try {
+                        applyResult = editsApi.applyEdits(batchEdits, live);
+                        resolvedClean = applyResult.clean;
+                        resolvedNewLive = applyResult.newLive;
+                    } catch (e) {
+                        batchOutcome = 'apply_failed';
+                        batchError = String(e?.message || e);
+                    }
+
+                    if (applyResult && applyResult.conflicts.length > 0) {
+                        if (!onPendingApproval) {
                             batchOutcome = 'conflict_cancelled';
-                            batchError = 'User cancelled conflict resolution.';
+                            batchError = 'Auto-apply detected drift between AI proposal and current files.';
                         } else {
-                            const resolved = [...applyResult.clean];
-                            for (const r of resolutions) {
-                                if (r.decision === 'apply-mine') resolved.push(r.edit);
-                                else if (r.decision === 'manual') {
-                                    if (r.edit.op === 'set') resolved.push({ ...r.edit, newValue: r.newValue });
-                                    else resolved.push(r.edit);
+                            const resolutions = await editsApi.showConflictResolution(applyResult.conflicts);
+                            if (!resolutions) {
+                                batchOutcome = 'conflict_cancelled';
+                                batchError = 'User cancelled conflict resolution.';
+                            } else {
+                                const resolved = [...applyResult.clean];
+                                const workingFiles = { ...(applyResult.newLive?.files || live.files || {}) };
+                                const readCurrentFileValue = (filePath) => (
+                                    filePath && Object.hasOwn(workingFiles, filePath)
+                                        ? workingFiles[filePath]
+                                        : undefined
+                                );
+                                for (const r of resolutions) {
+                                    if (!r?.edit) continue;
+                                    if (r.decision === 'keep-theirs') {
+                                        resolvedBySourceEdit.set(r.edit, { decision: 'keep-theirs', resolvedEdit: null });
+                                        continue;
+                                    }
+                                    let nextEdit = r.edit;
+                                    if (r.decision === 'apply-mine') {
+                                        if (r.edit.op === 'set') {
+                                            const filePath = parseCardAppFilePath(r.edit.path);
+                                            nextEdit = {
+                                                ...r.edit,
+                                                oldValue: readCurrentFileValue(filePath),
+                                            };
+                                            if (filePath) workingFiles[filePath] = nextEdit.newValue;
+                                        } else if (r.edit.op === 'unset') {
+                                            nextEdit = { op: 'unset', path: r.edit.path };
+                                            const filePath = parseCardAppFilePath(r.edit.path);
+                                            if (filePath) delete workingFiles[filePath];
+                                        }
+                                    } else if (r.decision === 'manual') {
+                                        if (r.edit.op === 'cardapp_patch_file') {
+                                            const filePath = r.edit.path;
+                                            const nextContent = typeof r.newValue === 'string'
+                                                ? r.newValue
+                                                : String(r.newValue ?? '');
+                                            nextEdit = {
+                                                op: 'set',
+                                                path: cardAppFileEditPath(filePath),
+                                                oldValue: readCurrentFileValue(filePath),
+                                                newValue: nextContent,
+                                            };
+                                            if (filePath) workingFiles[filePath] = nextContent;
+                                        } else if (r.edit.op === 'set') {
+                                            const filePath = parseCardAppFilePath(r.edit.path);
+                                            nextEdit = {
+                                                op: 'set',
+                                                path: r.edit.path,
+                                                oldValue: readCurrentFileValue(filePath),
+                                                newValue: r.newValue,
+                                            };
+                                            if (filePath) workingFiles[filePath] = r.newValue;
+                                        } else if (r.edit.path) {
+                                            const filePath = parseCardAppFilePath(r.edit.path) || r.edit.path;
+                                            nextEdit = {
+                                                op: 'set',
+                                                path: r.edit.path,
+                                                oldValue: readCurrentFileValue(filePath),
+                                                newValue: r.newValue,
+                                            };
+                                            if (filePath) workingFiles[filePath] = r.newValue;
+                                        }
+                                    }
+                                    resolved.push(nextEdit);
+                                    resolvedBySourceEdit.set(r.edit, { decision: r.decision, resolvedEdit: nextEdit });
                                 }
-                                // 'keep-theirs' = drop
-                            }
-                            try {
-                                applyResult = editsApi.applyEdits(resolved, live);
-                                resolvedClean = applyResult.clean;
-                                resolvedNewLive = applyResult.newLive;
-                            } catch (e) {
-                                batchOutcome = 'apply_failed';
-                                batchError = `apply after resolution failed: ${String(e?.message || e)}`;
+                                try {
+                                    applyResult = editsApi.applyEdits(resolved, live);
+                                    if (applyResult.conflicts.length > 0) {
+                                        const details = applyResult.conflicts
+                                            .map(c => c.detail || c.reason || c.edit?.path || 'conflict')
+                                            .join('; ');
+                                        batchOutcome = 'apply_failed';
+                                        batchError = `unresolved conflicts remain after resolution: ${details}`;
+                                    } else {
+                                        resolvedClean = applyResult.clean;
+                                        resolvedNewLive = applyResult.newLive;
+                                    }
+                                } catch (e) {
+                                    batchOutcome = 'apply_failed';
+                                    batchError = `apply after resolution failed: ${String(e?.message || e)}`;
+                                }
                             }
                         }
                     }
                 }
 
                 if (!batchOutcome) {
-                    // No conflicts (or all resolved). Ask for approval if a callback is
-                    // wired; otherwise auto-commit.
-                    const approved = onPendingApproval
-                        ? await onPendingApproval({
-                            items: pendingFileOpItems.map(it => ({
-                                edit: it.edit,
+                    const approvalItems = [
+                        ...pendingFileOpItems
+                            .filter(it => resolvedBySourceEdit.get(it.edit)?.decision !== 'keep-theirs')
+                            .map(it => ({
+                                edit: resolvedBySourceEdit.get(it.edit)?.resolvedEdit || it.edit,
                                 displayPath: it.displayPath,
                                 tool: it.tool,
                             })),
+                        ...pendingToolWriteItems.map(it => ({
+                            kind: 'tool_write',
+                            mode: it.mode,
+                            displayPath: it.displayPath,
+                            oldContent: it.oldContent,
+                            newContent: it.newContent,
+                            tool: it.tool,
+                        })),
+                    ];
+                    const approved = onPendingApproval && approvalItems.length > 0
+                        ? await onPendingApproval({
+                            items: approvalItems,
                             live,
                             newLive: resolvedNewLive,
                         })
                         : true;
                     if (approved) {
-                        try {
-                            await commitFileOpEdits(charId, resolvedClean, resolvedNewLive);
+                        if (pendingFileOpItems.length > 0 && resolvedClean.length > 0) {
+                            try {
+                                await commitFileOpEdits(charId, resolvedClean, resolvedNewLive);
+                                batchOutcome = 'approved';
+                            } catch (e) {
+                                batchOutcome = 'commit_failed';
+                                batchError = String(e?.message || e);
+                            }
+                        } else {
                             batchOutcome = 'approved';
-                        } catch (e) {
-                            batchOutcome = 'commit_failed';
-                            batchError = String(e?.message || e);
                         }
                     } else {
                         batchOutcome = 'rejected';
-                        batchError = 'User rejected the batch of file modifications.';
+                        batchError = pendingToolWriteItems.length > 0 && pendingFileOpItems.length === 0
+                            ? 'User rejected the proposed modifications.'
+                            : 'User rejected the batch of file modifications.';
                     }
                 }
 
-                // Fill toolResults placeholders + fire onToolCall per item.
-                // Per-item outcome reflects the truth of THIS edit's apply:
-                // `clean` ⇒ applied, `alreadyDone` ⇒ target was already in the
-                // desired state (no write), otherwise something dropped via
-                // conflict resolution (keep-theirs or manual replacement). Without
-                // this distinction the model thinks every edit it proposed landed,
-                // even when half the batch was already-done no-ops — same silent-
-                // failure class CPA had pre-fix.
                 const cleanRefs = new Set(resolvedClean);
                 const alreadyDoneRefs = new Set(applyResult?.alreadyDone || []);
                 for (const item of pendingFileOpItems) {
                     let r;
                     if (batchOutcome === 'approved') {
-                        if (alreadyDoneRefs.has(item.edit)) {
+                        const resolution = resolvedBySourceEdit.get(item.edit);
+                        if (resolution?.decision === 'keep-theirs') {
+                            r = { ok: true, skipped: true, message: `${item.displayPath}: skipped via conflict resolution (keep-theirs).` };
+                        } else if (resolution?.resolvedEdit) {
+                            if (alreadyDoneRefs.has(resolution.resolvedEdit)) {
+                                r = { ok: true, alreadyDone: true, message: `${item.displayPath}: no change needed (resolved content matches live).` };
+                            } else if (cleanRefs.has(resolution.resolvedEdit)) {
+                                r = { ok: true, message: `${item.displayPath} applied (via conflict resolution: ${resolution.decision}).` };
+                            } else {
+                                r = { ok: false, error: `${item.displayPath}: conflict resolution edit was not applied.` };
+                            }
+                        } else if (alreadyDoneRefs.has(item.edit)) {
                             r = { ok: true, alreadyDone: true, message: `${item.displayPath}: no change needed (target was already in the desired state).` };
                         } else if (cleanRefs.has(item.edit)) {
                             r = { ok: true, message: `${item.displayPath} applied.` };
                         } else {
-                            // Edit isn't in clean or alreadyDone — must have been
-                            // dropped via keep-theirs in the conflict modal, or
-                            // replaced by a manual-resolution edit at the same path.
-                            // Surface the latter as applied (some change landed for
-                            // this path), the former as skipped.
-                            const resolvedAtPath = item.edit?.path
-                                && resolvedClean.some(e => e?.path === item.edit.path);
-                            r = resolvedAtPath
-                                ? { ok: true, message: `${item.displayPath} applied (via conflict resolution).` }
-                                : { ok: true, skipped: true, message: `${item.displayPath}: skipped via conflict resolution (keep-theirs).` };
+                            r = { ok: true, skipped: true, message: `${item.displayPath}: skipped via conflict resolution (keep-theirs).` };
                         }
                     } else if (batchOutcome === 'commit_failed') {
                         r = { ok: false, error: `commit failed: ${batchError}` };
@@ -1965,6 +2208,25 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
                         r = { ok: false, error: batchError || 'Batch failed.' };
                     }
                     toolResults[item.slot].content = JSON.stringify(r);
+                    if (onToolCall) onToolCall(item.tool, item.args, r);
+                }
+
+                for (const item of pendingToolWriteItems) {
+                    let r;
+                    if (batchOutcome === 'approved') {
+                        r = await executeTool(charId, item.tool, item.args, {
+                            deferWriteOps: false,
+                            deferNonFileWrites: false,
+                            character,
+                        });
+                    } else if (batchOutcome === 'commit_failed') {
+                        r = { ok: false, error: `commit failed: ${batchError}` };
+                    } else if (batchOutcome === 'apply_failed') {
+                        r = { ok: false, error: `apply failed: ${batchError}` };
+                    } else {
+                        r = { ok: false, error: batchError || 'User rejected the proposed modifications.' };
+                    }
+                    toolResults[item.slot].content = isToolResult(r) ? r.parts : JSON.stringify(r);
                     if (onToolCall) onToolCall(item.tool, item.args, r);
                 }
 
@@ -1987,6 +2249,15 @@ export async function sendAIMessage(charId, conversationMessages, userMessage, o
             // Append tool results
             for (const result of toolResults) {
                 conversationMessages.push(result);
+            }
+
+            if (invalidCallCount === rawCalls.length) {
+                if (consecutiveValidationFailures >= maxToolCallRetries) {
+                    throw new Error(lastValidationError || 'Tool call validation failed after maximum retries.');
+                }
+                consecutiveValidationFailures += 1;
+            } else {
+                consecutiveValidationFailures = 0;
             }
         }
     };

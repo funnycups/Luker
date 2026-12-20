@@ -241,8 +241,8 @@ exact slash command name, argument shape, or lukerContext property:
 - **worldinfo_list_books** — Browse all visible books with a sources map
   (\`'character'\`/\`'character_aux'\`/\`'chat'\`/\`'global'\`) so you can see at a glance which
   scope owns each one.
-- **worldinfo_search_entries** — Keyword-search inside one book by name. Lightweight rows
-  with comment, keys, flags, and a 200-char content_preview. Use this BEFORE \`worldinfo_get_entries\`
+- **worldinfo_search_entries** — Keyword-search inside one book by name. Returns matching rows
+  with comment, keys, flags, and entry content. Use this BEFORE \`worldinfo_get_entries\`
   on any book you suspect is large — it avoids loading every entry.
 - **worldinfo_get_entries / worldinfo_create_entry / worldinfo_update_entry / worldinfo_delete_entry / worldinfo_replace_entries**
   — Read and mutate entries inside an **existing** book. \`worldinfo_create_entry\`

@@ -44,12 +44,22 @@ export function createCardAppPatchFileOp({ applyPatch }) {
             if (current === undefined) {
                 // File absent. Only OK if old_text is empty (patch-as-create).
                 if (!edit.old_text) return null;
-                return { reason: 'patch_target_missing', detail: `file ${edit.path} does not exist` };
+                return {
+                    reason: 'patch_target_missing',
+                    detail: `file ${edit.path} does not exist`,
+                    baseline: edit.old_text,
+                    current: '',
+                };
             }
             // Run the 3-tier matcher in detect-only mode (it has no side effects).
             const probe = applyPatch(current, edit.old_text, edit.new_text);
             if (probe === null) {
-                return { reason: 'patch_target_missing', detail: `old_text not found in ${edit.path}` };
+                return {
+                    reason: 'patch_target_missing',
+                    detail: `old_text not found in ${edit.path}`,
+                    baseline: edit.old_text,
+                    current,
+                };
             }
             return null;
         },
