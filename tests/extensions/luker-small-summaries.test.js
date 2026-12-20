@@ -72,10 +72,8 @@ function tokenFieldKeys(model) {
 }
 
 describe('buildCeaSummaryModel', () => {
-    test('reports fallback tokens, retry count, and interactive field bindings when connection/preset are unset', () => {
+    test('reports retry count and Workbench Settings note with interactive retry field binding', () => {
         const model = buildCeaSummaryModel({
-            requestApiPresetName: '',
-            requestLlmPresetName: '',
             toolCallRetryMax: 2,
         });
 
@@ -83,57 +81,34 @@ describe('buildCeaSummaryModel', () => {
         expect(model.rows).toHaveLength(1);
         expect(model.warnings).toEqual([]);
         expect(model.dormantFields).toEqual([]);
-        expect(tokenFieldKeys(model)).toEqual(new Set([
-            'requestApiPresetName',
-            'requestLlmPresetName',
-            'toolCallRetryMax',
-        ]));
+        expect(tokenFieldKeys(model)).toEqual(new Set(['toolCallRetryMax']));
 
         const { fullText } = renderModel(model);
-        expect(model.rows[0].tokens.requestApiPresetName.text.length).toBeGreaterThan(0);
-        expect(model.rows[0].tokens.requestLlmPresetName.text.length).toBeGreaterThan(0);
         expect(fullText).toContain('2');
+        expect(fullText).toContain('Workbench → Settings');
     });
 
-    test('reports explicit connection, preset, and retry tones without upper cap', () => {
-        const zeroModel = buildCeaSummaryModel({
-            requestApiPresetName: 'Claude Profile',
-            requestLlmPresetName: 'plugin-only',
-            toolCallRetryMax: 0,
-        });
-        expect(zeroModel.rows[0].tokens.requestApiPresetName.text).toBe('Claude Profile');
-        expect(zeroModel.rows[0].tokens.requestLlmPresetName.text).toBe('plugin-only');
+    test('reports retry tones without upper cap', () => {
+        const zeroModel = buildCeaSummaryModel({ toolCallRetryMax: 0 });
         expect(zeroModel.rows[0].tokens.toolCallRetryMax.text).toBe('0');
         expect(zeroModel.rows[0].tokens.toolCallRetryMax.tone).toBe('off');
 
-        const uncappedModel = buildCeaSummaryModel({
-            requestApiPresetName: 'OpenAI',
-            requestLlmPresetName: 'Strict',
-            toolCallRetryMax: 99,
-        });
+        const uncappedModel = buildCeaSummaryModel({ toolCallRetryMax: 99 });
         expect(uncappedModel.rows[0].tokens.toolCallRetryMax.text).toBe('99');
         expect(uncappedModel.rows[0].tokens.toolCallRetryMax.tone).toBe('active');
 
-        const negativeModel = buildCeaSummaryModel({
-            requestApiPresetName: 'OpenAI',
-            requestLlmPresetName: 'Strict',
-            toolCallRetryMax: -5,
-        });
+        const negativeModel = buildCeaSummaryModel({ toolCallRetryMax: -5 });
         expect(negativeModel.rows[0].tokens.toolCallRetryMax.text).toBe('0');
         expect(negativeModel.rows[0].tokens.toolCallRetryMax.tone).toBe('off');
     });
 
-    test('routes template, role, and fallback token labels through the provided i18n function', () => {
+    test('routes template and role labels through the provided i18n function', () => {
         const model = buildCeaSummaryModel({
-            requestApiPresetName: '',
-            requestLlmPresetName: '',
             toolCallRetryMax: 1,
             i18n: (s) => `[T]${s}`,
         });
         expect(model.rows[0].role).toMatch(/^\[T\]/);
         expect(model.rows[0].template).toMatch(/^\[T\]/);
-        expect(model.rows[0].tokens.requestApiPresetName.text).toMatch(/^\[T\]/);
-        expect(model.rows[0].tokens.requestLlmPresetName.text).toMatch(/^\[T\]/);
     });
 });
 

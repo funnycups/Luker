@@ -79,12 +79,6 @@ export function createWorldTarget({ getContext = defaultGetContext, bookIo = nul
             const global = Boolean(launchBookName) || (await worldBookNamesForScope(c, 'global')).length > 0;
             return { global, character: Boolean(resolveCurrentCharacter(c)) };
         },
-        getNativeAi(ctx) {
-            return {
-                connection: readPluginSetting(CHARACTER_EDITOR_SETTINGS_ID, 'requestApiPresetName').trim(),
-                preset: readPluginSetting(CHARACTER_EDITOR_SETTINGS_ID, 'requestLlmPresetName').trim(),
-            };
-        },
         async promptInfo(ctx) {
             const stored = readPluginSetting(CHARACTER_EDITOR_SETTINGS_ID, 'editorIterationSystemPrompt').trim();
             const custom = Boolean(stored) && stored !== DEFAULT_CARD_SYSTEM_PROMPT.trim();

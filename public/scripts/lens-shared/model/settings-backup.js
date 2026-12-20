@@ -40,7 +40,7 @@ export const SECRET_KEY_RE = new RegExp([
 /**
  * Host-local API connection and profile bindings stripped when exporting packs
  * or backups. Portable prompt preset references (`extractPresetName`,
- * `promptPresetName`, `llmPresetName`, `agentPresetName`, `requestLlmPresetName`)
+ * `promptPresetName`, `llmPresetName`, `agentPresetName`)
  * are intentionally preserved so bundled feature presets can be remapped cleanly.
  */
 export const LOCAL_BINDING_KEY_RE = /^(?:connection|connection[_-]?id|connectionId|connection[_-]?profile|connectionProfile|selected[_-]?profile|selectedProfile|auxiliary[_-]?profile|auxiliaryProfile|profile[_-]?id|profileId|.*ApiPresetName|.*ApiProfile(?:Name|Id)?|.*ConnectionProfile(?:Name|Id)?|.*ProfileId)$/i;

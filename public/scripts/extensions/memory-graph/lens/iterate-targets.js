@@ -495,14 +495,6 @@ export function createMemoryConfigTarget(getCtx = defaultGetContext, deps = {}) 
             const c = resolveCtx(ctx);
             return { global: true, character: Boolean(resolveActiveAvatar(c)) };
         },
-        getNativeAi() {
-            const s = getMgSettings();
-            if (!s) return null;
-            return {
-                connection: String(s.requestApiPresetName || '').trim(),
-                preset: String(s.requestLlmPresetName || '').trim(),
-            };
-        },
         async promptInfo(ctx) {
             const c = resolveCtx(ctx);
             const mgSettings = getMgSettings();
@@ -1139,14 +1131,6 @@ export function createMemoryGraphTarget(getCtx = defaultGetContext, deps = {}) {
         async scopes(ctx) {
             const c = resolveCtx(ctx);
             return { chat: hasOpenChat(c) };
-        },
-        getNativeAi() {
-            const s = getMgSettings();
-            if (!s) return null;
-            return {
-                connection: String(s.requestApiPresetName || '').trim(),
-                preset: String(s.requestLlmPresetName || '').trim(),
-            };
         },
         async promptInfo(ctx) {
             const c = resolveCtx(ctx);

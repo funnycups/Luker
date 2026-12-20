@@ -424,7 +424,6 @@ describe('workbench settings page behavioral summary wiring', () => {
                 listAiChoices: jest.fn(async () => ({
                     connections: ['ConnA', 'ConnB'],
                     presets: ['PresetA'],
-                    native: {},
                     errors: {},
                 })),
                 promptInfo: jest.fn(async () => ({ from: 'Built-in', custom: false, text: 'prompt' })),

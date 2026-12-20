@@ -75,8 +75,6 @@ function makeHarness({
     const orchSettings = {
         enabled: true,
         executionMode: mode,
-        requestApiPresetName: 'my-api',
-        requestLlmPresetName: 'my-preset',
         requestSystemPrompt: 'Base iter prompt',
         iterModePromptSpec: 'Spec mode block',
         iterModePromptLoop: 'Loop mode block',
@@ -278,12 +276,11 @@ afterEach(() => {
 });
 
 describe('orchestrator/lens/iterate-target.js', () => {
-    test('registers id=orch, supports global & character scopes, and exposes native AI / promptInfo', async () => {
+    test('registers id=orch, supports global & character scopes, and exposes promptInfo', async () => {
         const { ctx, target } = makeHarness();
         expect(target.id).toBe('orch');
         expect(target.tone).toBe('orch');
         expect(await target.scopes(ctx)).toEqual({ global: true, character: true });
-        expect(target.getNativeAi(ctx)).toEqual({ connection: 'my-api', preset: 'my-preset' });
         const info = await target.promptInfo(ctx);
         expect(info.custom).toBe(true);
         expect(info.text).toContain('Spec mode block');

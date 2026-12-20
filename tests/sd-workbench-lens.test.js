@@ -760,10 +760,6 @@ describe('workbench sd IterateTarget, AskProvider, and SuggestRuleProvider', () 
             const target = reg.getIterateTargets().find(t => t.id === 'sd');
             expect(target).toBeDefined();
             expect(await target.scopes(ctx)).toEqual({ global: true });
-            expect(target.getNativeAi()).toEqual({
-                connection: 'Claude Connection',
-                preset: 'Plugin Preset',
-            });
             const pInfo = await target.promptInfo(ctx);
             expect(typeof pInfo.text).toBe('string');
             expect(pInfo.text.length).toBeGreaterThan(20);

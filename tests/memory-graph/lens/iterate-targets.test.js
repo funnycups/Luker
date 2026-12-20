@@ -701,8 +701,6 @@ describe('memory_graph IterateTarget (chat scope + graph-revision + vector sync)
             nodeTypeSchema: clone(DEFAULT_SCHEMA),
             graphIterSystemPrompt: DEFAULT_GRAPH_ITER_SYSTEM_PROMPT,
             promptDefaultsInitialized: true,
-            requestApiPresetName: 'Conn1',
-            requestLlmPresetName: 'Preset1',
         };
         const commitMock = jest.fn(async (_c, _k, { afterStore }) => {
             if (commitSkip) return commitSkip;

@@ -865,8 +865,6 @@ describe('3. search-tools/settings-ui.js regressions', () => {
 describe('4. CEA & CPA BehaviorSummary card regressions', () => {
     test('character-editor-assistant mounts inline BehaviorSummary at top and locates fields on token click', async () => {
         activeCtx.extensionSettings.character_editor_assistant = {
-            requestApiPresetName: '',
-            requestLlmPresetName: '',
             toolCallRetryMax: 2,
             editorIterationSystemPrompt: 'Ed',
             cardAppStudioSystemPrompt: 'Studio',
@@ -890,7 +888,7 @@ describe('4. CEA & CPA BehaviorSummary card regressions', () => {
         const ceaRoot = document.getElementById('character_editor_assistant_settings');
         const summaryEl = ceaRoot.querySelector('[data-bsum-id="cea-settings-summary"]');
         expect(summaryEl).not.toBeNull();
-        expect(summaryEl.textContent).toContain('Default (Built-in plugin-only)');
+        expect(summaryEl.textContent).toContain('Workbench → Settings');
 
         const retryTok = [...summaryEl.querySelectorAll('button.luker-bsum-tok')].find(b => b.dataset.bsumFields === 'toolCallRetryMax');
         expect(retryTok).toBeTruthy();

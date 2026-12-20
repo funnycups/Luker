@@ -974,14 +974,6 @@ export function createOrchIterateTarget(getCtx = defaultGetContext, deps = {}) {
             const c = resolveCtx(ctx);
             return { global: true, character: Boolean(resolveActiveAvatar(c)) };
         },
-        getNativeAi(ctx) {
-            const s = deps.getSettings?.() || resolveCtx(ctx)?.extensionSettings?.orchestrator;
-            if (!s) return null;
-            return {
-                connection: String(s.requestApiPresetName || '').trim(),
-                preset: String(s.requestLlmPresetName || '').trim(),
-            };
-        },
         async promptInfo(ctx) {
             const s = deps.getSettings?.() || resolveCtx(ctx)?.extensionSettings?.orchestrator || {};
             const mode = resolveMode(s);

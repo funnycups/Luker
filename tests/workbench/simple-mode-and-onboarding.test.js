@@ -449,15 +449,6 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
         state.extensionSettings.sd.illustration.enabled = true;
         state.extensionSettings.sd.illustration.autoGenerate = true;
 
-        const customSnapshot = structuredClone({
-            memory_graph: state.extensionSettings.memory_graph,
-            orchestrator: state.extensionSettings.orchestrator,
-            search_tools: state.extensionSettings.search_tools,
-            sd: state.extensionSettings.sd,
-            chatCompletionSettings: state.chatCompletionSettings,
-            rules: state.extensionSettings.workbench.rules,
-        });
-
         expect(matchSimplePresetBundle(reg)).toBe('');
 
         wbHandle = mountWorkbench({
@@ -466,6 +457,17 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
             container: document.body,
         });
         await flush();
+
+        // Snapshot after mount so one-time legacy AI key migration during
+        // initial settings read is not confused with a mode-switch write.
+        const customSnapshot = structuredClone({
+            memory_graph: state.extensionSettings.memory_graph,
+            orchestrator: state.extensionSettings.orchestrator,
+            search_tools: state.extensionSettings.search_tools,
+            sd: state.extensionSettings.sd,
+            chatCompletionSettings: state.chatCompletionSettings,
+            rules: state.extensionSettings.workbench.rules,
+        });
 
         // Switch to Simple mode via setUiMode
         await reg.setUiMode('simple', activeCtx);
@@ -1065,7 +1067,7 @@ describe('Workbench Simple mode, scenario bundles, history undo & Quick Setup on
             iterateTargets: () => [],
             suggestRuleProviders: () => [],
             source: {
-                listAiChoices: async () => ({ connections: [], presets: [], native: {}, errors: {} }),
+                listAiChoices: async () => ({ connections: [], presets: [], errors: {} }),
                 promptInfo: async () => ({ from: 'Built-in', custom: false, text: 'prompt' }),
             },
         });

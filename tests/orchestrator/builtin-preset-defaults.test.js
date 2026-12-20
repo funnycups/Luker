@@ -340,7 +340,6 @@ beforeEach(() => {
         ...structuredClone(defaultsMod.defaultSettings),
         executionMode: 'spec',
         llmNodePresetName: '',
-        requestLlmPresetName: '',
         includeWorldInfoWithPreset: true,
         nodeIterationMaxRounds: 4,
         reviewRerunMaxRounds: 0,
@@ -487,7 +486,6 @@ describe('pure preset resolution & mode-aware defaults', () => {
 
     test('agent-resolution resolves mode-aware presets while stored defaultSettings stay empty strings', () => {
         expect(defaultsMod.defaultSettings.llmNodePresetName).toBe('');
-        expect(defaultsMod.defaultSettings.requestLlmPresetName).toBe('');
 
         expect(agentResolutionMod.resolveOrchestrationAgentPromptPresetName(
             { executionMode: 'director', llmNodePresetName: '' },
@@ -652,29 +650,6 @@ describe('runtime dispatchers resolve mode-aware built-ins and sentinel at runti
             wall_clock_budget_ms: 10000,
         }, { settings: extensionSettingsMock.orchestrator });
         expect(generateTaskCalls[0].llmPresetName).toBe(BUILTIN_PRESET_REFS.pluginOnly);
-    });
-});
-
-describe('iterate-target getNativeAi and Workbench aiTarget cascade', () => {
-    test('empty requestLlmPresetName stays "" in storage and dynamically resolves via Workbench to luker:builtin:plugin-only', () => {
-        const orchTarget = iterateTargetMod.createOrchIterateTarget(() => ctxState, {});
-        extensionSettingsMock.orchestrator.requestLlmPresetName = '';
-        expect(orchTarget.getNativeAi(ctxState)).toEqual({ connection: '', preset: '' });
-
-        const registry = {
-            getIterateTargets: () => [orchTarget],
-            getAskProviders: () => [],
-        };
-
-        expect(workbenchSourceMod.aiTarget('orch', { ai: {} }, registry).llmPresetName).toBe(BUILTIN_PRESET_REFS.pluginOnly);
-        expect(workbenchSourceMod.aiTarget('orch', { ai: { default: { preset: 'SharedPreset' } } }, registry).llmPresetName).toBe('SharedPreset');
-
-        extensionSettingsMock.orchestrator.requestLlmPresetName = CURRENT_PRESET_SENTINEL;
-        expect(workbenchSourceMod.aiTarget('orch', { ai: {} }, registry).llmPresetName).toBe('');
-
-        extensionSettingsMock.orchestrator.requestLlmPresetName = 'MyIterPreset';
-        expect(workbenchSourceMod.aiTarget('orch', { ai: {} }, registry).llmPresetName).toBe('MyIterPreset');
-        expect(workbenchSourceMod.aiTarget('orch', { ai: { orch: { preset: 'OwnOrchPreset' } } }, registry).llmPresetName).toBe('OwnOrchPreset');
     });
 });
 
@@ -887,7 +862,6 @@ describe('behavior summary models & Lens UI surfaces', () => {
 
         const buttons = [...view.el.querySelectorAll('button')];
         expect(buttons.some(b => b.textContent === 'View built-in agent-director')).toBe(true);
-        expect(buttons.some(b => b.textContent === 'View built-in plugin-only')).toBe(true);
 
         // Copying from View built-in agent-director updates setting and reloads model options
         const origFetch = globalThis.fetch;
@@ -913,20 +887,13 @@ describe('behavior summary models & Lens UI surfaces', () => {
         }
 
         const deriveButtons = buttons.filter(b => b.textContent === 'Derive from an existing preset');
-        expect(deriveButtons).toHaveLength(2);
+        expect(deriveButtons).toHaveLength(1);
         deriveButtons[0].click();
         await Promise.resolve();
         expect(ctxState.workbench.open).toHaveBeenCalledWith({
             page: 'ai',
             ws: 'preset',
             launch: { presetMode: 'orchestrator-optimize', referencePreset: BUILTIN_PRESET_REFS.agentDirector },
-        });
-        deriveButtons[1].click();
-        await Promise.resolve();
-        expect(ctxState.workbench.open).toHaveBeenCalledWith({
-            page: 'ai',
-            ws: 'preset',
-            launch: { presetMode: 'jailbreak-only', referencePreset: BUILTIN_PRESET_REFS.pluginOnly },
         });
 
         view.destroy();
@@ -1006,8 +973,6 @@ describe('behavior summary models & Lens UI surfaces', () => {
                 values: {
                     llmNodeApiPresetName: 'MainAPI',
                     llmNodePresetName: 'UserAlpha',
-                    requestApiPresetName: 'BackupAPI',
-                    requestLlmPresetName: 'UserBeta',
                 },
             }),
             modelOptions: () => null,
@@ -1020,6 +985,8 @@ describe('behavior summary models & Lens UI surfaces', () => {
         const llmSelect = view.el.querySelector('[data-field-key="llmNodePresetName"] select');
         expect([...llmSelect.options].find(o => o.value === 'UserAlpha')?.textContent).toBe('UserAlpha');
         expect(view.el.textContent).not.toContain('(missing)');
+        const connSelect = view.el.querySelector('[data-field-key="llmNodeApiPresetName"] select');
+        expect(connSelect.options[0]?.textContent).toBe('Follow Background Helper API');
         view.destroy();
     });
 

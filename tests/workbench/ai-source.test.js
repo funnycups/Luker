@@ -1,37 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, test, expect, afterEach } from '@jest/globals';
+import { describe, test, expect, afterEach, jest } from '@jest/globals';
 import { resolveAiField, resolveAiRow } from '../../public/scripts/extensions/workbench/model/ai-source.js';
-import { aiTarget } from '../../public/scripts/extensions/workbench/source-luker.js';
+import { aiTarget, listAiChoices, readSettings } from '../../public/scripts/extensions/workbench/source-luker.js';
 import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../../public/scripts/lib/builtin-presets.js';
 
-describe('workbench AI source resolution', () => {
+describe('workbench AI source resolution (3-tier chain)', () => {
     afterEach(() => {
         delete globalThis.Luker;
     });
 
-    test('a per-target value wins over plugin, shared and fallback', () => {
+    test('a per-target value wins over shared, auxiliary, and fallback', () => {
         expect(resolveAiField({
             own: 'OwnPreset',
-            native: 'PluginPreset',
             shared: 'SharedPreset',
+            auxiliary: 'AuxPreset',
             fallback: { scope: 'current' },
         })).toEqual({ scope: 'target', value: 'OwnPreset' });
     });
 
-    test('falls back to the plugin setting when the target is empty', () => {
-        expect(resolveAiField({
-            native: 'PluginPreset',
-            shared: 'SharedPreset',
-            fallback: { scope: 'current' },
-        })).toEqual({ scope: 'plugin', value: 'PluginPreset' });
-    });
-
-    test('falls back to the shared setting when target and plugin are empty', () => {
+    test('falls back to shared setting when target is empty', () => {
         expect(resolveAiField({
             shared: 'SharedPreset',
+            auxiliary: 'AuxPreset',
             fallback: { scope: 'current' },
         })).toEqual({ scope: 'shared', value: 'SharedPreset' });
+    });
+
+    test('falls back to auxiliary setting when target and shared are empty', () => {
+        expect(resolveAiField({
+            auxiliary: 'AuxPreset',
+            fallback: { scope: 'current' },
+        })).toEqual({ scope: 'auxiliary', value: 'AuxPreset' });
     });
 
     test('returns builtin or current fallback when nothing is selected', () => {
@@ -46,22 +46,31 @@ describe('workbench AI source resolution', () => {
         expect(resolveAiField({})).toBeNull();
     });
 
-    test('resolves connection and preset independently', () => {
+    test('resolves connection and preset independently across target, shared, and auxiliary tiers', () => {
         expect(resolveAiRow({
             own: { connection: 'OwnConn' },
-            native: { preset: 'PluginPreset' },
             shared: { connection: 'SharedConn', preset: 'SharedPreset' },
+            auxiliary: { connection: 'AuxConn', preset: 'AuxPreset' },
         })).toEqual({
             connection: { scope: 'target', value: 'OwnConn' },
-            preset: { scope: 'plugin', value: 'PluginPreset' },
+            preset: { scope: 'shared', value: 'SharedPreset' },
+        });
+
+        expect(resolveAiRow({
+            own: {},
+            shared: { connection: 'SharedConn' },
+            auxiliary: { connection: 'AuxConn', preset: 'AuxPreset' },
+        })).toEqual({
+            connection: { scope: 'shared', value: 'SharedConn' },
+            preset: { scope: 'auxiliary', value: 'AuxPreset' },
         });
     });
 
     test('resolveAiRow supports scope: builtin and preserves CURRENT_PRESET_SENTINEL', () => {
         expect(resolveAiRow({
             own: {},
-            native: {},
             shared: {},
+            auxiliary: {},
             fallbackConnection: { scope: 'current' },
             fallbackPreset: { scope: 'builtin', value: BUILTIN_PRESET_REFS.pluginOnly },
         })).toEqual({
@@ -71,14 +80,12 @@ describe('workbench AI source resolution', () => {
 
         expect(resolveAiRow({
             own: {},
-            native: {},
             shared: { preset: CURRENT_PRESET_SENTINEL },
             fallbackPreset: { scope: 'builtin', value: BUILTIN_PRESET_REFS.pluginOnly },
         }).preset).toEqual({ scope: 'shared', value: CURRENT_PRESET_SENTINEL });
 
         expect(resolveAiRow({
             own: { preset: CURRENT_PRESET_SENTINEL },
-            native: { preset: 'NativePreset' },
             shared: { preset: 'SharedPreset' },
             fallbackPreset: { scope: 'builtin', value: BUILTIN_PRESET_REFS.pluginOnly },
         }).preset).toEqual({ scope: 'target', value: CURRENT_PRESET_SENTINEL });
@@ -88,6 +95,61 @@ describe('workbench AI source resolution', () => {
             shared: { preset: CURRENT_PRESET_SENTINEL },
             fallbackPreset: { scope: 'builtin', value: BUILTIN_PRESET_REFS.pluginOnly },
         }).preset).toEqual({ scope: 'target', value: BUILTIN_PRESET_REFS.pluginOnly });
+    });
+
+    test('listAiChoices returns connections, presets, auxiliary, currentConnection, builtinToolCleanId, and errors', async () => {
+        globalThis.Luker = {
+            getContext: () => ({
+                connectionProfiles: { list: () => [{ name: 'ConnA' }] },
+                presets: { list: () => [{ collection: 'openai', name: 'PresetA' }] },
+                chatCompletionSettings: { chat_completion_source: 'openai' },
+                getExtensionApi: (name) => (name === 'connection-manager'
+                    ? { getState: () => ({ auxiliaryProfile: 'AuxConn', auxiliaryPreset: 'AuxPreset' }) }
+                    : null),
+            }),
+        };
+
+        const choices = await listAiChoices();
+        expect(choices).toEqual({
+            connections: ['ConnA'],
+            presets: ['PresetA'],
+            auxiliary: { connection: 'AuxConn', preset: 'AuxPreset' },
+            currentConnection: 'openai',
+            builtinToolCleanId: BUILTIN_PRESET_REFS.pluginOnly,
+            errors: {},
+        });
+    });
+
+    test('aiTarget calls ctx.resolveTaskAi with the three-tier connection and preset arguments', () => {
+        const resolveTaskAi = jest.fn(() => ({ apiPresetName: 'ResolvedConn', llmPresetName: 'ResolvedPreset' }));
+        globalThis.Luker = {
+            getContext: () => ({ resolveTaskAi }),
+        };
+
+        expect(aiTarget('orch', {
+            ai: {
+                default: { connection: 'SharedConn', preset: 'SharedPreset' },
+                orch: { connection: 'OwnConn', preset: '' },
+            },
+        })).toEqual({
+            apiPresetName: 'ResolvedConn',
+            llmPresetName: 'ResolvedPreset',
+        });
+
+        expect(resolveTaskAi).toHaveBeenCalledWith({
+            role: 'auxiliary',
+            ownConnection: 'OwnConn',
+            ownPreset: '',
+            fallbackConnection: 'SharedConn',
+            fallbackPreset: 'SharedPreset',
+        });
+        expect(Object.keys(resolveTaskAi.mock.calls[0][0]).sort()).toEqual([
+            'fallbackConnection',
+            'fallbackPreset',
+            'ownConnection',
+            'ownPreset',
+            'role',
+        ]);
     });
 
     test('aiTarget defaults unconditionally to built-in plugin-only and maps CURRENT_PRESET_SENTINEL to empty string', () => {
@@ -120,8 +182,6 @@ describe('workbench AI source resolution', () => {
             llmPresetName: BUILTIN_PRESET_REFS.pluginOnly,
         });
 
-        // Disk user preset named "plugin-only" does not shadow empty built-in default,
-        // while explicit literal "plugin-only" still resolves verbatim.
         globalThis.Luker = {
             getContext: () => ({
                 presets: { list: () => [{ collection: 'openai', name: 'plugin-only' }] },
@@ -130,5 +190,28 @@ describe('workbench AI source resolution', () => {
         };
         expect(aiTarget('ask', { ai: {} }).llmPresetName).toBe(BUILTIN_PRESET_REFS.pluginOnly);
         expect(aiTarget('ask', { ai: { default: { preset: 'plugin-only' } } }).llmPresetName).toBe('plugin-only');
+    });
+
+    test('readSettings migrates legacy plugin iteration AI keys once and debounces save only when mutated', () => {
+        const saveSettingsDebounced = jest.fn();
+        const ctx = {
+            extensionSettings: {
+                memory_graph: {
+                    requestApiPresetName: 'LegacyMgConn',
+                    requestLlmPresetName: 'LegacyMgPreset',
+                },
+            },
+            saveSettingsDebounced,
+        };
+
+        const first = readSettings(ctx);
+        expect(first.ai.memory).toEqual({ connection: 'LegacyMgConn', preset: 'LegacyMgPreset' });
+        expect(first.ai.memory_graph).toEqual({ connection: 'LegacyMgConn', preset: 'LegacyMgPreset' });
+        expect(ctx.extensionSettings.memory_graph).toEqual({});
+        expect(saveSettingsDebounced).toHaveBeenCalledTimes(1);
+
+        const second = readSettings(ctx);
+        expect(second.ai.memory).toEqual({ connection: 'LegacyMgConn', preset: 'LegacyMgPreset' });
+        expect(saveSettingsDebounced).toHaveBeenCalledTimes(1);
     });
 });

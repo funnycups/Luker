@@ -275,7 +275,7 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         },
     }));
 
-    const connectionOptions = (key) => withMissing(view.options.connections, view.values[key], i18n('(Current API config)'), i18n('(missing)'));
+    const connectionOptions = (key) => withMissing(view.options.connections, view.values[key], i18n('Follow Background Helper API'), i18n('(missing)'));
     const embeddingProfileOptions = () => withMissingProfiles(view.options.embeddingProfiles, view.values.embeddingProfileId, i18n('(unset)'), i18n('(missing)'));
     const rerankProfileOptions = () => withMissingProfiles(view.options.rerankProfiles, view.values.rerankProfileId, i18n('(unset)'), i18n('(missing)'));
 
@@ -1057,9 +1057,6 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         h('summary', { class: 'ml-settings-summary' }, h('span', { text: i18n('Technical Tuning & Custom Prompts') })),
         h('div', { class: 'ml-settings-details-body' },
             technicalSummary.el,
-            fields(
-                pick('requestApiPresetName', i18n('Iteration AI API preset (Connection profile)'), connectionOptions('requestApiPresetName')),
-                presetField('requestLlmPresetName', i18n('Iteration AI prompt preset (params + prompt)'))),
             fields(...visible.filter(field => field.kind === 'int').map(technicalControl)),
             visible.filter(field => field.kind === 'bool').map(technicalControl),
             visible.filter(field => field.kind === 'text').map(technicalControl)));

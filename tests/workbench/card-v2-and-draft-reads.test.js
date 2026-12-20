@@ -569,7 +569,7 @@ describe('simulate_prompt & custom CEA prompts', () => {
         expect(String(worldSim)).toContain('Simulated character reply.');
     });
 
-    test('honors custom extensionSettings.character_editor_assistant.editorIterationSystemPrompt and exposes getNativeAi', async () => {
+    test('honors custom extensionSettings.character_editor_assistant.editorIterationSystemPrompt', async () => {
         const { ctx } = createMockRuntime({
             character: {
                 avatar: 'PromptChar.png',
@@ -580,8 +580,6 @@ describe('simulate_prompt & custom CEA prompts', () => {
             extensionSettings: {
                 character_editor_assistant: {
                     editorIterationSystemPrompt: 'CUSTOM CEA ITERATION PROMPT',
-                    requestApiPresetName: 'MyConn',
-                    requestLlmPresetName: 'MyPreset',
                 },
             },
         });
@@ -604,9 +602,6 @@ describe('simulate_prompt & custom CEA prompts', () => {
         const worldInfo = await world.promptInfo(ctx);
         expect(worldInfo.custom).toBe(true);
         expect(worldInfo.text).toContain('CUSTOM CEA ITERATION PROMPT');
-
-        expect(card.getNativeAi(ctx)).toEqual({ connection: 'MyConn', preset: 'MyPreset' });
-        expect(world.getNativeAi(ctx)).toEqual({ connection: 'MyConn', preset: 'MyPreset' });
     });
 
     test('in-flight card.runRead uses captured session target avatar even after live character switches', async () => {

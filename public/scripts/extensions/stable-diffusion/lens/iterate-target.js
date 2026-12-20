@@ -948,16 +948,6 @@ export function createSdIterateTarget(
                 i18n('Align character visual archive descriptions with bound lorebooks'),
             ];
         },
-        getNativeAi() {
-            const c = resolveCtx();
-            const ill = c?.extensionSettings?.sd?.illustration;
-            const preset = getPresetById(ill, ill?.currentPresetId) || ill?.presets?.[0];
-            if (!preset) return null;
-            return {
-                connection: String(preset.llm?.apiPresetName || '').trim(),
-                preset: String(preset.llm?.llmPresetName || '').trim(),
-            };
-        },
         async promptInfo() {
             return {
                 from: `Luker · ${i18n('Image generation prompts, character archive & ComfyUI workflows')}`,

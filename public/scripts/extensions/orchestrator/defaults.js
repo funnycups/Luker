@@ -526,8 +526,6 @@ export const defaultSettings = {
     activePresetIds: makeModeMap(() => ''),
     presetLibrariesMigrationDone: 0,
     chatOverrides: {},
-    requestApiPresetName: '',
-    requestLlmPresetName: '',
     requestSystemPrompt: getDefaultRequestSystemPrompt(),
     rpmLimit: 0,
 };

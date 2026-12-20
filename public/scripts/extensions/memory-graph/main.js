@@ -96,6 +96,7 @@ import {
 } from '../../lib/iter-tool-calling.js';
 import { buildToolSchemaMap } from '../../lib/tool-call-validation.js';
 import { getConnectionProfileNames, getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
+import { migrateLegacyPluginIterationAi } from '../../lens-shared/model/workbench-ai-migration.js';
 import { runRagRecall, hasRecallableNodes } from './retriever.js';
 import {
     getVectorConfigFromSettings,
@@ -565,14 +566,8 @@ export function ensureSettings() {
     // private settings.
     const migratedProfile = migrateLegacyProfileSettings();
 
-    if (extension_settings[MODULE_NAME].schemaIterationApiPresetName !== undefined) {
-        extension_settings[MODULE_NAME].requestApiPresetName ||= String(extension_settings[MODULE_NAME].schemaIterationApiPresetName || '');
-        delete extension_settings[MODULE_NAME].schemaIterationApiPresetName;
-    }
-    if (extension_settings[MODULE_NAME].schemaIterationPresetName !== undefined) {
-        extension_settings[MODULE_NAME].requestLlmPresetName ||= String(extension_settings[MODULE_NAME].schemaIterationPresetName || '');
-        delete extension_settings[MODULE_NAME].schemaIterationPresetName;
-    }
+    // Migrate legacy iteration AI keys into Workbench AI settings even when Workbench is disabled.
+    const migratedIterationAi = migrateLegacyPluginIterationAi(extension_settings);
 
     extension_settings[MODULE_NAME].toolCallRetryMax = normalizeToolCallRetryMax(
         extension_settings[MODULE_NAME].toolCallRetryMax,
@@ -612,7 +607,7 @@ export function ensureSettings() {
 
     normalizeLegacyRecallSettings(extension_settings[MODULE_NAME]);
     const afterSerialized = JSON.stringify(extension_settings[MODULE_NAME]);
-    return !existed || migratedProfile || afterSerialized !== beforeSerialized;
+    return !existed || migratedProfile || migratedIterationAi.mutated || afterSerialized !== beforeSerialized;
 }
 
 /**
@@ -9669,8 +9664,6 @@ const MEMORY_SETTING_RULES = {
     recallPresetName: recallPreset,
     extractApiPresetName: plainPreset,
     extractPresetName: plainPreset,
-    requestApiPresetName: plainPreset,
-    requestLlmPresetName: plainPreset,
     lorebookEntryOrderBase: {
         read: (v) => (Number.isFinite(Number(v)) ? Math.max(100, Math.min(100000, Math.floor(Number(v)))) : 9800),
         recall: true,
@@ -10974,13 +10967,11 @@ jQuery(async () => {
         'extractApiPresetName',
         'recallApiPresetName',
         'ragRewriteApiPresetName',
-        'requestApiPresetName',
     ]);
     const MEMORY_PRESET_KEYS = Object.freeze([
         'extractPresetName',
         'recallPresetName',
         'ragRewriteLlmPresetName',
-        'requestLlmPresetName',
     ]);
     const MEMORY_RECALL_AFFECTING_KEYS = new Set([
         'recallApiPresetName',

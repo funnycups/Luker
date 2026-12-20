@@ -651,7 +651,7 @@ describe('workbench API settings page & quick-add', () => {
             iterateTargets: () => [],
             suggestRuleProviders: () => [],
             source: {
-                listAiChoices: async () => ({ connections: [], presets: [], native: {}, errors: {} }),
+                listAiChoices: async () => ({ connections: [], presets: [], errors: {} }),
                 promptInfo: async () => ({ from: 'Built-in', custom: false, text: 'prompt' }),
             },
         });
@@ -674,7 +674,7 @@ describe('workbench API settings page & quick-add', () => {
             iterateTargets: () => [],
             suggestRuleProviders: () => [],
             source: {
-                listAiChoices: async () => ({ connections: [], presets: [], native: {}, errors: {} }),
+                listAiChoices: async () => ({ connections: [], presets: [], errors: {} }),
                 promptInfo: async () => ({ from: 'Built-in', custom: false, text: 'prompt' }),
             },
         });

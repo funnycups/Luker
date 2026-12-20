@@ -33,7 +33,7 @@ import { invalidateSkillInventory } from './skill-resolution.js';
 
 const MODULE_NAME = 'orchestrator';
 const FACTORY_PRESET_IDS = new Set(['default', 'default-full']);
-const AI_ROUTING_KEYS = ['llmNodeApiPresetName', 'llmNodePresetName', 'requestApiPresetName', 'requestLlmPresetName'];
+const AI_ROUTING_KEYS = ['llmNodeApiPresetName', 'llmNodePresetName'];
 
 const ctx = () => globalThis.Luker?.getContext?.() || null;
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);

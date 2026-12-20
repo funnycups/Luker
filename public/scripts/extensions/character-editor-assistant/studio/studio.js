@@ -22,6 +22,7 @@ import { escapeHtml } from '../../../lib/html-escape.js';
 import { createCodeEditor } from '../../../lib/code-editor.js';
 import { i18n as t, i18nFormat as tFormat } from '../i18n.js';
 import { resolveCeaPresetRef } from '../preset-ref.js';
+import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 import {
     createImageAttachmentTray,
     renderMessageAttachments,
@@ -1402,10 +1403,33 @@ async function handleAISend() {
     let loadingEl = showLoadingMessage();
     const messageCountBefore = conversationMessages.length;
     try {
-        // Read preset config from CEA settings
+        // Read prompt from CEA settings and resolve AI via Workbench assignment -> shared default -> auxiliary helper.
         const ceaSettings = extension_settings?.character_editor_assistant || {};
-        const llmPresetName = resolveCeaPresetRef(getContext(), ceaSettings.requestLlmPresetName);
-        const apiProfileName = String(ceaSettings.requestApiPresetName || '').trim();
+        const ctx = getContext();
+        const wbAi = getWorkbenchApi(ctx)?.getAiAssignment?.('card') || null;
+        const ownConnection = String(wbAi?.connection || '').trim();
+        const ownPreset = String(wbAi?.preset || '').trim();
+        const fallbackConnection = String(wbAi?.defaultConnection || '').trim();
+        const fallbackPreset = String(wbAi?.defaultPreset || '').trim();
+        const resolved = typeof ctx?.resolveTaskAi === 'function'
+            ? ctx.resolveTaskAi({
+                role: 'auxiliary',
+                ownConnection,
+                ownPreset,
+                fallbackConnection,
+                fallbackPreset,
+            })
+            : null;
+        let apiProfileName;
+        let llmPresetName;
+        if (resolved) {
+            apiProfileName = String(resolved.apiPresetName || '').trim();
+            llmPresetName = String(resolved.llmPresetName || '').trim();
+        } else {
+            const cm = ctx?.getExtensionApi?.('connection-manager')?.getState?.() || {};
+            apiProfileName = ownConnection || fallbackConnection || String(cm?.auxiliaryProfile || '').trim();
+            llmPresetName = resolveCeaPresetRef(ctx, ownPreset || fallbackPreset || String(cm?.auxiliaryPreset || '').trim());
+        }
         const liveCharacter = syncCurrentCharacter();
         const result = await sendAIMessage(currentCharId, conversationMessages, userText, {
             abortSignal: controller.signal,

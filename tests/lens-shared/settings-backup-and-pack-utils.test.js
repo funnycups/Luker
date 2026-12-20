@@ -85,7 +85,6 @@ describe('lens-shared/model settings-backup, pack-utils, and preset-refs', () =>
             promptPresetName: 'Director Custom',
             llmPresetName: 'Illustration Prompt',
             agentPresetName: 'Search Prompt',
-            requestLlmPresetName: 'Orch Studio Prompt',
         };
 
         const stripped = [];
@@ -105,7 +104,6 @@ describe('lens-shared/model settings-backup, pack-utils, and preset-refs', () =>
             promptPresetName: 'Director Custom',
             llmPresetName: 'Illustration Prompt',
             agentPresetName: 'Search Prompt',
-            requestLlmPresetName: 'Orch Studio Prompt',
         });
         expect(isSecretKey('image_url')).toBe(false);
         expect(isSecretKey('imageUrl')).toBe(false);

@@ -140,18 +140,15 @@ const ZH_CN = {
     'Failed to save CardApp Studio session (storage corrupted, reload chat).': '保存 CardApp Studio 会话失败（存储已损坏，请重新加载聊天）。',
     'Failed to save CardApp Studio session (disk write failed).': '保存 CardApp Studio 会话失败（磁盘写入失败）。',
     'Failed to save CardApp Studio session.': '保存 CardApp Studio 会话失败。',
-    'View built-in plugin-only': '查看内置 plugin-only',
-    'Derive from an existing preset': '从现有预设派生',
     'Fill in the prompt or reset it to the default.': '请填写提示词或重置为默认值。',
     'CardApp Studio AI': 'CardApp Studio AI',
     'Character Editor Assistant behavior summary': '角色卡编辑助手行为摘要',
-    'Fallback AI': '回退 AI',
-    'Fallback AI uses ${requestApiPresetName} + ${requestLlmPresetName} with up to ${toolCallRetryMax} tool-call retries — Workbench → Settings overrides connection and preset inside Workbench.': '回退 AI 使用 ${requestApiPresetName} + ${requestLlmPresetName}，工具调用最多重试 ${toolCallRetryMax} 次 —— 在工作台内以工作台 → 设置中的连接与预设为准。',
+    'Up to ${toolCallRetryMax} tool-call retries — AI connection and preset are configured in Workbench → Settings.': '工具调用最多重试 ${toolCallRetryMax} 次 —— 连接与预设在工作台 → 设置中配置。',
+    'retry': '次重试',
+    'retries': '次重试',
     'AI edits for character cards and lorebooks': '用 AI 修改角色卡和世界书',
     'Iteration AI': '迭代 AI',
     'Built-in plugin-only': '内置 plugin-only',
-    'Character card & lorebook AI edits': '角色卡与世界书 AI 修改',
-    'Used when AI edits character cards and lorebooks': 'AI 修改角色卡和世界书时使用',
 };
 
 const ZH_TW = {
@@ -286,18 +283,15 @@ const ZH_TW = {
     'Failed to save CardApp Studio session (storage corrupted, reload chat).': '儲存 CardApp Studio 會話失敗（儲存已損毀，請重新載入聊天）。',
     'Failed to save CardApp Studio session (disk write failed).': '儲存 CardApp Studio 會話失敗（磁碟寫入失敗）。',
     'Failed to save CardApp Studio session.': '儲存 CardApp Studio 會話失敗。',
-    'View built-in plugin-only': '檢視內建 plugin-only',
-    'Derive from an existing preset': '從現有預設派生',
     'Fill in the prompt or reset it to the default.': '請填寫提示詞或重設為預設值。',
     'CardApp Studio AI': 'CardApp Studio AI',
     'Character Editor Assistant behavior summary': '角色卡編輯助手行為摘要',
-    'Fallback AI': '回退 AI',
-    'Fallback AI uses ${requestApiPresetName} + ${requestLlmPresetName} with up to ${toolCallRetryMax} tool-call retries — Workbench → Settings overrides connection and preset inside Workbench.': '回退 AI 使用 ${requestApiPresetName} + ${requestLlmPresetName}，工具呼叫最多重試 ${toolCallRetryMax} 次 —— 在工作台內以工作台 → 設定中的連線與預設為準。',
+    'Up to ${toolCallRetryMax} tool-call retries — AI connection and preset are configured in Workbench → Settings.': '工具呼叫最多重試 ${toolCallRetryMax} 次 —— 連線與預設在工作台 → 設定中設定。',
+    'retry': '次重試',
+    'retries': '次重試',
     'AI edits for character cards and lorebooks': '用 AI 修改角色卡和世界書',
     'Iteration AI': '迭代 AI',
     'Built-in plugin-only': '內建 plugin-only',
-    'Character card & lorebook AI edits': '角色卡與世界書 AI 修改',
-    'Used when AI edits character cards and lorebooks': 'AI 修改角色卡和世界書時使用',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

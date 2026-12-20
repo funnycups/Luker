@@ -3,6 +3,7 @@
 
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { initializePromptDefaults } from '../../lib/prompt-values.js';
+import { migrateLegacyPluginIterationAi } from '../../lens-shared/model/workbench-ai-migration.js';
 import {
     MODULE_NAME,
     PROMPT_DEFAULTS,
@@ -20,20 +21,13 @@ export function ensureSettings() {
         extension_settings[MODULE_NAME] = structuredClone(defaultSettings);
     }
     const settings = extension_settings[MODULE_NAME];
-    if (settings.lorebookSyncLlmPresetName !== undefined) {
-        settings.requestLlmPresetName ||= String(settings.lorebookSyncLlmPresetName || '');
-        delete settings.lorebookSyncLlmPresetName;
-    }
-    if (settings.lorebookSyncApiPresetName !== undefined) {
-        settings.requestApiPresetName ||= String(settings.lorebookSyncApiPresetName || '');
-        delete settings.lorebookSyncApiPresetName;
-    }
-    settings.requestLlmPresetName = String(settings.requestLlmPresetName || '').trim();
-    settings.requestApiPresetName = String(settings.requestApiPresetName || '').trim();
+    // Migrate legacy iteration AI keys into Workbench AI settings even when Workbench is disabled.
+    const migratedIterationAi = migrateLegacyPluginIterationAi(extension_settings);
     delete settings.plainTextFunctionCallMode;
     settings.toolCallRetryMax = normalizeToolCallRetryMax(settings.toolCallRetryMax, defaultSettings.toolCallRetryMax);
     delete settings.maxJournalEntries;
-    if (initializePromptDefaults(settings, PROMPT_DEFAULTS)) {
+    const initializedPrompts = initializePromptDefaults(settings, PROMPT_DEFAULTS);
+    if (migratedIterationAi.mutated || initializedPrompts) {
         saveSettingsDebounced();
     }
 }

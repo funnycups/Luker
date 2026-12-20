@@ -55,8 +55,21 @@ const PRESET_BINDING_MAP = Object.freeze({
     extract: 'extractPresetName',
     recall: 'recallPresetName',
     ragRewrite: 'ragRewriteLlmPresetName',
-    request: 'requestLlmPresetName',
 });
+const LEGACY_ITERATION_AI_KEYS = Object.freeze([
+    'requestApiPresetName',
+    'requestLlmPresetName',
+    'schemaIterationApiPresetName',
+    'schemaIterationPresetName',
+]);
+
+function stripLegacyIterationAiKeys(target) {
+    if (!isPlainObject(target)) return target;
+    for (const key of LEGACY_ITERATION_AI_KEYS) {
+        if (Object.hasOwn(target, key)) delete target[key];
+    }
+    return target;
+}
 const TOP_LEVEL_NUMERIC_RULES = Object.freeze({
     recallInjectPosition: { min: 0 },
     recallInjectDepth: { min: 0 },
@@ -564,7 +577,9 @@ function normalizeMemoryBackup(raw, { errors = [], stripped = [] } = {}) {
         return null;
     }
     const mgRaw = isPlainObject(raw[MODULE_NAME]) ? raw[MODULE_NAME] : raw;
-    const cleanMg = deepStripSecrets(mgRaw, MODULE_NAME, stripped, { stripLocalBindings: true, stripCustomTools: true });
+    const cleanMg = stripLegacyIterationAiKeys(
+        deepStripSecrets(mgRaw, MODULE_NAME, stripped, { stripLocalBindings: true, stripCustomTools: true }),
+    );
     if (Array.isArray(cleanMg.nodeTypeSchema)) {
         cleanMg.nodeTypeSchema = normalizeNodeTypeSchema(cleanMg.nodeTypeSchema);
     }
@@ -581,7 +596,9 @@ async function importMemoryBackup(_store, normalized, { ctx: overrideCtx = null 
     const mg = getSettings();
     const incomingMg = isPlainObject(normalized[MODULE_NAME]) ? normalized[MODULE_NAME] : null;
     if (incomingMg) {
-        restoreObjectInPlace(mg, incomingMg, { preserveSecrets: true, preserveLocalBindings: true });
+        const sanitizedMg = stripLegacyIterationAiKeys({ ...incomingMg });
+        restoreObjectInPlace(mg, sanitizedMg, { preserveSecrets: true, preserveLocalBindings: true });
+        stripLegacyIterationAiKeys(mg);
         if (Array.isArray(mg.nodeTypeSchema)) {
             mg.nodeTypeSchema = normalizeNodeTypeSchema(mg.nodeTypeSchema);
         }

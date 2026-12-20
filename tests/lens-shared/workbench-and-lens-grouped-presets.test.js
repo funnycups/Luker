@@ -229,8 +229,6 @@ describe('Workbench and Lens grouped preset selectors', () => {
                         capsuleInjectDepth: 4,
                         capsuleInjectRole: '0',
                         capsuleCustomInstruction: '',
-                        requestApiPresetName: '',
-                        requestLlmPresetName: '',
                         requestSystemPrompt: '',
                     }),
                     promptDefaults: () => ({ capsuleCustomInstruction: '', request: '', spec: '', loop: '', director: '', agenda: '' }),
@@ -271,7 +269,7 @@ describe('Workbench and Lens grouped preset selectors', () => {
         settingsView.destroy();
     });
 
-    test('Memory Graph Lens Settings renders all 4 preset fields with grouped preset pickers', () => {
+    test('Memory Graph Lens Settings renders all 3 preset fields with grouped preset pickers', () => {
         const setSpy = jest.fn((_k, v) => v);
         const viewData = {
             values: {
@@ -282,7 +280,6 @@ describe('Workbench and Lens grouped preset selectors', () => {
                 extractPresetName: '',
                 ragRewriteLlmPresetName: '',
                 recallPresetName: '',
-                requestLlmPresetName: '',
                 recallEnabled: true,
                 recallMethod: 'llm',
                 ragUseQueryRewrite: true,
@@ -320,7 +317,7 @@ describe('Workbench and Lens grouped preset selectors', () => {
         document.body.appendChild(surface);
         view.render();
 
-        for (const key of ['extractPresetName', 'recallPresetName', 'requestLlmPresetName']) {
+        for (const key of ['extractPresetName', 'recallPresetName']) {
             const sel = view.el.querySelector(`[data-field-key="${key}"] select`);
             expect(sel).not.toBeNull();
             expect(sel.classList.contains('luker-gpselect-native')).toBe(true);

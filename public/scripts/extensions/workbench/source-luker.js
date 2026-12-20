@@ -17,6 +17,7 @@ import { SourceError } from '../../lens-shared/model/errors.js';
 import { listLukerDocs, readLukerDoc } from '../../iteration-library/tools/ctx-and-docs-discovery.js';
 import { attribute, describeRequest, finishOverview, redactReaders } from '../../lib/request-attribution.js';
 import { resolveAiRow } from './model/ai-source.js';
+import { migrateLegacyPluginIterationAi } from '../../lens-shared/model/workbench-ai-migration.js';
 import { createSessionStore } from './model/sessions.js';
 import { runRules } from './model/suggest.js';
 import { defaultRegistry, resolveUiMode } from './registry.js';
@@ -148,6 +149,10 @@ function normalizeEntryModeFromRaw(raw) {
 
 export function readSettings(ctx = getContext()) {
     const ext = ctx?.extensionSettings || {};
+    if (ctx?.extensionSettings) {
+        const { mutated } = migrateLegacyPluginIterationAi(ctx.extensionSettings);
+        if (mutated) ctx.saveSettingsDebounced?.();
+    }
     const raw = ext[SETTINGS_KEY] ?? ext[LEGACY_SETTINGS_KEY];
     const merged = merge(DEFAULT_SETTINGS, raw);
     merged.uiMode = resolveUiMode(ctx);
@@ -417,7 +422,7 @@ export async function saveOpenAIPreset(name, preset, opts = {}, ctx = getContext
     return { saved: true, name: cleanName };
 }
 
-export async function listAiChoices(registry = defaultRegistry) {
+export async function listAiChoices() {
     const ctx = getContext();
     const errors = {};
     let connections = [];
@@ -438,18 +443,6 @@ export async function listAiChoices(registry = defaultRegistry) {
         presets = [];
     }
 
-    const native = {};
-    for (const p of [...registry.getAskProviders({ enabledOnly: true, ctx }), ...registry.getIterateTargets({ enabledOnly: true, ctx })]) {
-        if (typeof p.getNativeAi === 'function') {
-            try {
-                const info = p.getNativeAi(ctx);
-                if (info) native[p.id] = { connection: String(info.connection || '').trim(), preset: String(info.preset || '').trim() };
-            } catch (err) {
-                console.error(`[workbench] getNativeAi failed for "${p.id}":`, err);
-            }
-        }
-    }
-
     const cmState = getConnectionManagerApi(ctx)?.getState?.() || {};
     const auxiliary = {
         connection: String(cmState.auxiliaryProfile || '').trim(),
@@ -459,7 +452,6 @@ export async function listAiChoices(registry = defaultRegistry) {
     return {
         connections,
         presets,
-        native,
         auxiliary,
         currentConnection: connectionName(ctx),
         builtinToolCleanId: BUILTIN_PRESET_REFS.pluginOnly,
@@ -467,27 +459,16 @@ export async function listAiChoices(registry = defaultRegistry) {
     };
 }
 
-/** 解析工作台各角色的实际 AI 目标：单目标覆写 -> 插件自有 -> 工作台共用 -> 全局后台辅助模型 -> 官方内置 plugin-only 预设。 */
-export function aiTarget(role, settings = readSettings(), registry = defaultRegistry) {
+/** 解析工作台各角色的实际 AI 目标：单目标覆写 -> 工作台共用 -> 全局后台辅助模型 -> 官方内置 plugin-only 预设。 */
+export function aiTarget(role, settings = readSettings()) {
     const own = settings.ai?.[role] || {};
     const def = settings.ai?.default || {};
-    let nat = { connection: '', preset: '' };
     const ctx = getContext();
-    for (const p of [...registry.getIterateTargets(), ...registry.getAskProviders()]) {
-        if (p.id === role && typeof p.getNativeAi === 'function') {
-            try { nat = p.getNativeAi(ctx) || nat; } catch (err) {
-                console.error(`[workbench] getNativeAi failed for "${p.id}":`, err);
-            }
-            break;
-        }
-    }
     if (typeof ctx?.resolveTaskAi === 'function') {
         const resolved = ctx.resolveTaskAi({
             role: 'auxiliary',
             ownConnection: own.connection || '',
             ownPreset: own.preset || '',
-            pluginConnection: nat.connection || '',
-            pluginPreset: nat.preset || '',
             fallbackConnection: def.connection || '',
             fallbackPreset: def.preset || '',
         });
@@ -503,7 +484,6 @@ export function aiTarget(role, settings = readSettings(), registry = defaultRegi
     };
     const resolved = resolveAiRow({
         own,
-        native: nat,
         shared: def,
         auxiliary,
         fallbackConnection: { scope: 'current' },
@@ -1144,7 +1124,7 @@ function readConnections(registry = defaultRegistry) {
     return {
         activeConnection: connectionName(ctx),
         mainSource: String(ctx.chatCompletionSettings?.chat_completion_source || ''),
-        workbenchAskTarget: aiTarget('ask', readSettings(ctx), registry),
+        workbenchAskTarget: aiTarget('ask', readSettings(ctx)),
         profiles,
     };
 }
@@ -2020,7 +2000,7 @@ export function createLukerSource(registry = defaultRegistry) {
         lastReply: () => lastReply(),
         aiRequest: (role, opts) => aiRequest(role, opts),
         aiTest: (role) => aiTest(role),
-        listAiChoices: () => listAiChoices(registry),
+        listAiChoices: () => listAiChoices(),
         promptInfo: (role) => promptInfo(role, registry),
         listQuickFeatures: () => listQuickFeatures(registry),
         toggleQuickFeature: (id, enabled) => toggleQuickFeature(id, enabled, getContext(), registry),

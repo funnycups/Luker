@@ -918,8 +918,6 @@ export const PROMPT_DEFAULTS = Object.freeze({
 });
 
 export const defaultSettings = Object.freeze({
-    requestLlmPresetName: '',
-    requestApiPresetName: '',
     toolCallRetryMax: 2,
     ...PROMPT_DEFAULTS,
 });

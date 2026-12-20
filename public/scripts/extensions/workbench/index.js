@@ -11,7 +11,7 @@ import { createWorkbenchApi } from './api.js';
 import { defaultRegistry, getEntryMode, markFirstRunSimpleDefault, notify, setCollapseHandler, setOpenHandler, setPresetPackModalHandler, subscribe } from './registry.js';
 import { ensureWorkbenchStyles, mountWorkbench } from './app.js';
 import { createQuickSetupPrompt } from './model/quick-setup-modal.js';
-import { historyStorage, subscribeWorkbenchBindingLifecycle } from './source-luker.js';
+import { historyStorage, readSettings, subscribeWorkbenchBindingLifecycle } from './source-luker.js';
 import { registerBuiltinTargets } from './targets/index.js';
 
 const MENU_ID = 'luker_workbench_wand_item';
@@ -257,6 +257,7 @@ export function activate() {
 
     const { eventSource, eventTypes } = ctx;
     markFirstRunSimpleDefault(ctx);
+    readSettings(ctx);
     ctx.registerExtensionApi?.('workbench', createWorkbenchApi(defaultRegistry));
 
     initialized = true;

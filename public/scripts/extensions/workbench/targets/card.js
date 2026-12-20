@@ -84,12 +84,6 @@ export function createCardTarget({ getContext = defaultGetContext, bookIo = null
             const c = resolveCtx(ctx);
             return { character: Boolean(resolveCurrentCharacter(c)) };
         },
-        getNativeAi(ctx) {
-            return {
-                connection: readPluginSetting(CHARACTER_EDITOR_SETTINGS_ID, 'requestApiPresetName').trim(),
-                preset: readPluginSetting(CHARACTER_EDITOR_SETTINGS_ID, 'requestLlmPresetName').trim(),
-            };
-        },
         async promptInfo(ctx) {
             const stored = readPluginSetting(CHARACTER_EDITOR_SETTINGS_ID, 'editorIterationSystemPrompt').trim();
             const custom = Boolean(stored) && stored !== DEFAULT_CARD_SYSTEM_PROMPT.trim();

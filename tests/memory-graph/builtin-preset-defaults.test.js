@@ -567,26 +567,66 @@ describe('Memory Graph runtime preset resolution', () => {
         ]);
     });
 
-    test('diagnoseFilter in lens/source-luker resolves requestLlmPresetName across empty, sentinel, and literal values', async () => {
+    test('diagnoseFilter in lens/source-luker resolves workbench memory -> default -> resolveTaskAi auxiliary across enabled and disabled Workbench', async () => {
         const source = sourceLukerMod.createLukerSource();
         generateTaskImpl = async () => ({
             toolCalls: [{ name: 'submit_filter', args: { body: 'bare', black: ['think'], white: [], reason: 'strip thoughts' } }],
             text: '',
         });
 
-        extensionSettingsMock.memory_graph.requestLlmPresetName = '';
-        await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
+        const liveCtx = globalThis.Luker.getContext();
+        let wbAssignment = null;
+        let cmState = { auxiliaryProfile: 'AuxConn', auxiliaryPreset: 'AuxPreset' };
+        const prevGetExtApi = liveCtx.getExtensionApi;
+        const prevResolveTaskAi = liveCtx.resolveTaskAi;
+        liveCtx.getExtensionApi = (name) => {
+            if (name === 'workbench') {
+                return wbAssignment ? { apiVersion: 1, getAiAssignment: () => wbAssignment } : null;
+            }
+            if (name === 'connection-manager') {
+                return { getState: () => cmState };
+            }
+            return prevGetExtApi ? prevGetExtApi(name) : null;
+        };
+        const resolveCalls = [];
+        liveCtx.resolveTaskAi = jest.fn((opts) => {
+            resolveCalls.push(opts);
+            const conn = opts.ownConnection || opts.fallbackConnection || cmState.auxiliaryProfile;
+            const rawPre = opts.ownPreset || opts.fallbackPreset || cmState.auxiliaryPreset;
+            return {
+                apiPresetName: conn,
+                llmPresetName: resolvePluginPresetRef(rawPre, { defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly }),
+            };
+        });
 
-        extensionSettingsMock.memory_graph.requestLlmPresetName = CURRENT_PRESET_SENTINEL;
-        await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
+        try {
+            wbAssignment = { connection: 'MemConn', preset: 'MemPreset', defaultConnection: 'SharedConn', defaultPreset: 'SharedPreset' };
+            await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
 
-        extensionSettingsMock.memory_graph.requestLlmPresetName = 'plugin-only';
-        await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
+            wbAssignment = { connection: '', preset: '', defaultConnection: 'SharedConn', defaultPreset: 'SharedPreset' };
+            await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
 
+            wbAssignment = null;
+            await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
+
+            cmState = { auxiliaryProfile: '', auxiliaryPreset: '' };
+            await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
+        } finally {
+            liveCtx.getExtensionApi = prevGetExtApi;
+            liveCtx.resolveTaskAi = prevResolveTaskAi;
+        }
+
+        expect(resolveCalls).toEqual([
+            { role: 'auxiliary', ownConnection: 'MemConn', ownPreset: 'MemPreset', fallbackConnection: 'SharedConn', fallbackPreset: 'SharedPreset' },
+            { role: 'auxiliary', ownConnection: '', ownPreset: '', fallbackConnection: 'SharedConn', fallbackPreset: 'SharedPreset' },
+            { role: 'auxiliary', ownConnection: '', ownPreset: '', fallbackConnection: '', fallbackPreset: '' },
+            { role: 'auxiliary', ownConnection: '', ownPreset: '', fallbackConnection: '', fallbackPreset: '' },
+        ]);
         expect(generateTaskCalls.map(c => c.llmPresetName)).toEqual([
-            'luker:builtin:plugin-only',
-            '',
-            'plugin-only',
+            'MemPreset',
+            'SharedPreset',
+            'AuxPreset',
+            BUILTIN_PRESET_REFS.pluginOnly,
         ]);
     });
 });
@@ -617,8 +657,6 @@ describe('Memory Graph settings view built-in preset UI', () => {
                 recallPresetName: CURRENT_PRESET_SENTINEL,
                 extractApiPresetName: '',
                 extractPresetName: '',
-                requestApiPresetName: '',
-                requestLlmPresetName: '',
             },
             options: {
                 connections: ['MainAPI'],
@@ -701,6 +739,9 @@ describe('Memory Graph settings view built-in preset UI', () => {
         const recallSelect = view.el.querySelector('[data-field-key="recallPresetName"] select');
         expect(recallSelect.value).toBe(CURRENT_PRESET_SENTINEL);
         expect([...recallSelect.options].some(o => o.textContent.includes('(missing)'))).toBe(false);
+
+        const extractConnSelect = view.el.querySelector('[data-field-key="extractApiPresetName"] select');
+        expect(extractConnSelect.options[0]?.textContent).toBe('Follow Background Helper API');
 
         expect(view.el.textContent).toContain('View built-in plugin-only');
         expect(view.el.textContent).not.toContain('Import example');

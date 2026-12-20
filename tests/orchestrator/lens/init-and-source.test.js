@@ -204,7 +204,7 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
         expect(slowRule.check({ orch: snap })).toBeTruthy();
     });
 
-    test('ORCHESTRATOR_SETTINGS_DEF omits single preset dropdown, syncs singleAgentModeEnabled, marks requestLlmPresetName plugin-only, and leaves rpmLimit uncapped', async () => {
+    test('ORCHESTRATOR_SETTINGS_DEF omits single preset dropdown, syncs singleAgentModeEnabled, and leaves rpmLimit uncapped', async () => {
         const { registerStandardPlugins } = await import('../../workbench/_plugin-defs.js');
         const harness = makeContext({ settings: { enabled: true, executionMode: 'loop', singleAgentModeEnabled: false } });
         const prevLuker = globalThis.Luker;
@@ -223,7 +223,6 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
             expect(allFields.some(f => f.key === 'activePresetIds.single')).toBe(false);
             expect(allFields.some(f => f.key === 'activePresetIds.loop')).toBe(true);
             expect(allFields.some(f => f.key === 'singleAgentModeEnabled')).toBe(false);
-            expect(allFields.find(f => f.key === 'requestLlmPresetName')?.builtin).toBe('plugin-only');
             expect(allFields.find(f => f.key === 'rpmLimit')?.max).toBeUndefined();
 
             const singlePromptField = allFields.find(f => f.key === 'singleAgentSystemPrompt');

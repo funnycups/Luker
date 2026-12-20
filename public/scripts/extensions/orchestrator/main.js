@@ -16,6 +16,7 @@ import {
 } from './anchors.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { initializePromptDefaults, requireStoredPrompt } from '../../lib/prompt-values.js';
+import { migrateLegacyPluginIterationAi } from '../../lens-shared/model/workbench-ai-migration.js';
 import { ensureStyles } from './styles.js';
 import { STATE_ERROR_REASONS } from '../../lib/state-errors.js';
 import {
@@ -346,29 +347,18 @@ export function ensureSettings() {
         extension_settings[MODULE_NAME].llmNodePresetName = String(extension_settings[MODULE_NAME].llmNodePromptPresetName || '').trim();
     }
     extension_settings[MODULE_NAME].includeWorldInfoWithPreset = extension_settings[MODULE_NAME].includeWorldInfoWithPreset !== false;
-    if (extension_settings[MODULE_NAME].aiSuggestApiPresetName !== undefined) {
-        extension_settings[MODULE_NAME].requestApiPresetName ||= String(extension_settings[MODULE_NAME].aiSuggestApiPresetName || '');
-        delete extension_settings[MODULE_NAME].aiSuggestApiPresetName;
-    }
-    if (extension_settings[MODULE_NAME].aiSuggestPresetName !== undefined) {
-        extension_settings[MODULE_NAME].requestLlmPresetName ||= String(extension_settings[MODULE_NAME].aiSuggestPresetName || '');
-        delete extension_settings[MODULE_NAME].aiSuggestPresetName;
-    }
     if (extension_settings[MODULE_NAME].aiSuggestSystemPrompt !== undefined) {
         extension_settings[MODULE_NAME].requestSystemPrompt ||= String(extension_settings[MODULE_NAME].aiSuggestSystemPrompt || '');
         delete extension_settings[MODULE_NAME].aiSuggestSystemPrompt;
     }
-    extension_settings[MODULE_NAME].requestApiPresetName = sanitizeConnectionProfileName(extension_settings[MODULE_NAME].requestApiPresetName || '');
-    if (!String(extension_settings[MODULE_NAME].requestLlmPresetName || '').trim()) {
-        extension_settings[MODULE_NAME].requestLlmPresetName = String(extension_settings[MODULE_NAME].aiSuggestPromptPresetName || '').trim();
-    }
+    // Migrate legacy iteration AI keys into Workbench AI settings even when Workbench is disabled.
+    const migratedIterationAi = migrateLegacyPluginIterationAi(extension_settings);
     // Drop legacy API selector fields. API routing now comes from connection profile only.
     delete extension_settings[MODULE_NAME].llmNodeApi;
     delete extension_settings[MODULE_NAME].aiSuggestApi;
     delete extension_settings[MODULE_NAME].llmNodeResponseLength;
     delete extension_settings[MODULE_NAME].aiSuggestResponseLength;
     delete extension_settings[MODULE_NAME].llmNodePromptPresetName;
-    delete extension_settings[MODULE_NAME].aiSuggestPromptPresetName;
     delete extension_settings[MODULE_NAME].maxCapsuleChars;
     delete extension_settings[MODULE_NAME].saveTarget;
     const hasCapsuleInjectPositionSchemaVersion = Object.prototype.hasOwnProperty.call(
@@ -449,7 +439,7 @@ export function ensureSettings() {
     if (!extension_settings[MODULE_NAME].chatOverrides || typeof extension_settings[MODULE_NAME].chatOverrides !== 'object') {
         extension_settings[MODULE_NAME].chatOverrides = {};
     }
-    return !existed || JSON.stringify(extension_settings[MODULE_NAME]) !== beforeSerialized;
+    return !existed || migratedIterationAi.mutated || JSON.stringify(extension_settings[MODULE_NAME]) !== beforeSerialized;
 }
 
 /**
@@ -4174,28 +4164,28 @@ jQuery(() => {
 
     subscribeBindingLifecycle(context.eventSource, context.eventTypes, {
         onChatConnectionRenamed: ({ oldName, newName }) => syncOrchestratorBindings({
-            topKeys: ['llmNodeApiPresetName', 'requestApiPresetName'],
+            topKeys: ['llmNodeApiPresetName'],
             libraryField: 'apiPresetName',
             matcher: oldName,
             nextValue: newName,
             label: 'CONNECTION_PROFILE_UPDATED',
         }),
         onChatConnectionDeleted: ({ needles }) => syncOrchestratorBindings({
-            topKeys: ['llmNodeApiPresetName', 'requestApiPresetName'],
+            topKeys: ['llmNodeApiPresetName'],
             libraryField: 'apiPresetName',
             matcher: needles,
             nextValue: '',
             label: 'CONNECTION_PROFILE_DELETED',
         }),
         onPresetRenamed: ({ oldName, newName }) => syncOrchestratorBindings({
-            topKeys: ['llmNodePresetName', 'requestLlmPresetName'],
+            topKeys: ['llmNodePresetName'],
             libraryField: 'promptPresetName',
             matcher: oldName,
             nextValue: newName,
             label: 'PRESET_RENAMED',
         }),
         onPresetDeleted: ({ name }) => syncOrchestratorBindings({
-            topKeys: ['llmNodePresetName', 'requestLlmPresetName'],
+            topKeys: ['llmNodePresetName'],
             libraryField: 'promptPresetName',
             matcher: name,
             nextValue: '',

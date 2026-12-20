@@ -75,9 +75,9 @@ describe('workbench settings page', () => {
         let choicesCallCount = 0;
         let currentTargets = [{ id: 'memory', label: 'Memory graph', tone: 'memory' }];
         let currentChoices = {
-            connections: ['ConnA'],
+            connections: ['OldConn'],
             presets: [],
-            native: { memory: { connection: 'OldNativeConn', preset: 'OldNativePreset' } },
+            auxiliary: { connection: 'OldAuxConn', preset: '' },
             errors: {},
         };
 
@@ -107,31 +107,25 @@ describe('workbench settings page', () => {
         page.show();
         await flushMicrotasks();
 
-        // choices loaded once with OldNativeConn
         expect(choicesCallCount).toBe(1);
-        expect(page.el.textContent).toContain('OldNativeConn');
+        expect(page.el.textContent).toContain('OldAuxConn');
 
-        // First loadPrompts() is still blocked on memory promptInfo (#2)
-        // Now registry updates with new native AI choice + new prompt info
         currentChoices = {
-            connections: ['ConnA'],
+            connections: ['NewConn'],
             presets: [],
-            native: { memory: { connection: 'NewNativeConn', preset: 'NewNativePreset' } },
+            auxiliary: { connection: 'NewAuxConn', preset: '' },
             errors: {},
         };
         page.onRegistryUpdate();
         await flushMicrotasks();
 
-        // choices was invalidated and reloaded with NewNativeConn
         expect(choicesCallCount).toBe(2);
-        expect(page.el.textContent).toContain('NewNativeConn');
-        expect(page.el.textContent).not.toContain('OldNativeConn');
+        expect(page.el.textContent).toContain('NewAuxConn');
+        expect(page.el.textContent).not.toContain('OldAuxConn');
 
-        // Fresh promptInfo should be displayed now
         const freshText = page.el.textContent;
         expect(freshText).toContain('fresh:memory:');
 
-        // Resolve the stale first promptInfo call: it MUST NOT overwrite the newer prompt display
         resolveFirstMemoryPrompt({ from: 'STALE_SOURCE', custom: true, text: 'STALE_PROMPT_TEXT' });
         await flushMicrotasks();
 
@@ -139,7 +133,7 @@ describe('workbench settings page', () => {
         expect(page.el.textContent).not.toContain('STALE_PROMPT_TEXT');
     });
 
-    test('renders shared Default (Built-in plugin-only) + Follow active main preset, per-target overrides, and View/Derive actions', async () => {
+    test('renders shared Default (Built-in plugin-only) + Follow active main preset, uniform Follow shared settings across all targets, and View/Derive actions', async () => {
         const workbenchOpen = jest.fn(async () => ({}));
         globalThis.Luker = {
             getContext: () => (attachWorkbench({
@@ -160,11 +154,8 @@ describe('workbench settings page', () => {
             source: {
                 listAiChoices: jest.fn(async () => ({
                     connections: ['ConnA'],
-                    presets: ['NativePreset'],
-                    native: {
-                        memory: { connection: '', preset: 'NativePreset' },
-                        memory_graph: { connection: '', preset: 'NativePreset' },
-                    },
+                    presets: ['SharedPreset'],
+                    auxiliary: { connection: '', preset: '' },
                     errors: {},
                 })),
                 promptInfo: jest.fn(async () => ({ from: 'test', custom: false, text: 'prompt' })),
@@ -187,7 +178,7 @@ describe('workbench settings page', () => {
         expect(sharedOptions).toEqual([
             { value: '', label: 'Default (Built-in plugin-only)' },
             { value: CURRENT_PRESET_SENTINEL, label: 'Follow active main preset' },
-            { value: 'NativePreset', label: 'NativePreset' },
+            { value: 'SharedPreset', label: 'SharedPreset' },
         ]);
         expect(sharedPresetSelect.selectedOptions[0]?.textContent).toBe('Default (Built-in plugin-only)');
 
@@ -216,18 +207,56 @@ describe('workbench settings page', () => {
         expect(new Set(rowLabels).size).toBe(3);
         expect(page.el.querySelector('.wb-ai-targets-summary')?.textContent).toContain('3');
 
-        const askPresetSelect = targetRows[0].querySelectorAll('select')[1];
-        expect([...askPresetSelect.querySelectorAll('option')].map((o) => ({ value: o.value, label: o.textContent }))).toEqual([
-            { value: '', label: 'Follow shared settings' },
-            { value: BUILTIN_PRESET_REFS.pluginOnly, label: 'Built-in · plugin-only' },
-            { value: CURRENT_PRESET_SENTINEL, label: 'Follow active main preset' },
-            { value: 'NativePreset', label: 'NativePreset' },
-        ]);
-        expect(targetRows[0].querySelector('.wb-api-source')?.textContent).toContain('Default (Built-in plugin-only)');
-        expect(targetRows[0].querySelector('.wb-api-source')?.textContent).not.toContain('NativePreset');
-        expect(targetRows[1].querySelector('.wb-api-source')?.textContent).toContain('NativePreset');
-        expect(targetRows[2].querySelector('.wb-api-source')?.textContent).toContain('NativePreset');
-        expect(targetRows[1].querySelector('.wb-api-source')?.textContent).toBe(targetRows[2].querySelector('.wb-api-source')?.textContent);
+        for (const tr of targetRows) {
+            const [connSelect, presetSelect] = tr.querySelectorAll('select');
+            expect(connSelect.querySelector('option[value=""]')?.textContent).toBe('Follow shared settings');
+            expect([...presetSelect.querySelectorAll('option')].map((o) => ({ value: o.value, label: o.textContent }))).toEqual([
+                { value: '', label: 'Follow shared settings' },
+                { value: BUILTIN_PRESET_REFS.pluginOnly, label: 'Built-in · plugin-only' },
+                { value: CURRENT_PRESET_SENTINEL, label: 'Follow active main preset' },
+                { value: 'SharedPreset', label: 'SharedPreset' },
+            ]);
+            expect(tr.querySelector('.wb-api-source')?.textContent).toContain('Default (Built-in plugin-only)');
+        }
+    });
+
+    test('renders target, shared, and auxiliary source details cleanly in the 3-tier table', async () => {
+        const app = {
+            settings: () => ({
+                ai: {
+                    default: { connection: 'SharedConn', preset: '' },
+                    memory: { connection: 'OwnConn', preset: '' },
+                },
+                ask: { sources: {} },
+                rules: {},
+                dismissed: {},
+            }),
+            saveSettings: jest.fn(),
+            toast: jest.fn(),
+            iterateTargets: () => [
+                { id: 'memory', label: 'Memory graph config', tone: 'memory' },
+            ],
+            suggestRuleProviders: () => [],
+            source: {
+                listAiChoices: jest.fn(async () => ({
+                    connections: ['SharedConn', 'OwnConn', 'AuxConn'],
+                    presets: ['AuxPreset'],
+                    auxiliary: { connection: 'AuxConn', preset: 'AuxPreset' },
+                    errors: {},
+                })),
+                promptInfo: jest.fn(async () => ({ from: 'test', custom: false, text: 'prompt' })),
+            },
+        };
+        const page = createSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+        await flushMicrotasks();
+
+        const [askRow, memRow] = [...page.el.querySelectorAll('.wb-api-targets tbody tr')];
+        expect(askRow.querySelector('.wb-api-source')?.textContent).toContain('Shared settings · SharedConn');
+        expect(askRow.querySelector('.wb-api-source')?.textContent).toContain('Global auxiliary model · AuxPreset');
+        expect(memRow.querySelector('.wb-api-source')?.textContent).toContain('Set for this target · OwnConn');
+        expect(memRow.querySelector('.wb-api-source')?.textContent).toContain('Global auxiliary model · AuxPreset');
     });
 
     test('clicking View built-in plugin-only opens the viewer and copy updates shared preset after refreshing choices', async () => {
@@ -268,7 +297,7 @@ describe('workbench settings page', () => {
                 listAiChoices: jest.fn(async () => ({
                     connections: [],
                     presets: [...userPresets],
-                    native: {},
+                    auxiliary: { connection: '', preset: '' },
                     errors: {},
                 })),
                 promptInfo: jest.fn(async () => ({ from: 'test', custom: false, text: 'prompt' })),
@@ -312,8 +341,8 @@ describe('workbench settings page', () => {
             source: {
                 listAiChoices: jest.fn(async () => ({
                     connections: [],
-                    presets: ['NativePreset'],
-                    native: {},
+                    presets: ['SharedPreset'],
+                    auxiliary: { connection: '', preset: '' },
                     errors: {},
                 })),
                 promptInfo: jest.fn(async () => ({ from: 'test', custom: false, text: 'prompt' })),

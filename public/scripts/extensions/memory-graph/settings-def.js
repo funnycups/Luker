@@ -504,8 +504,6 @@ export const MEMORY_SETTINGS_DEF = Object.freeze({
                 { key: 'ragUseQueryRewrite', type: 'toggle', label: T('Enable query rewrite (extra LLM call)'), visibleWhen: isRag },
                 { key: 'ragRewriteApiPresetName', type: 'connection-profile', label: T('Query rewrite API preset (Connection profile)'), emptyLabel: () => i18n('Follow Background Helper API'), visibleWhen: s => isRag(s) && Boolean(s.ragUseQueryRewrite) },
                 { key: 'ragRewriteLlmPresetName', type: 'preset-ref', label: T('Query rewrite prompt preset'), builtin: 'plugin-only', visibleWhen: s => isRag(s) && Boolean(s.ragUseQueryRewrite) },
-                { key: 'requestApiPresetName', type: 'connection-profile', label: T('Assistant API preset (Connection profile)'), emptyLabel: () => i18n('Follow Background Helper API') },
-                { key: 'requestLlmPresetName', type: 'preset-ref', label: T('Assistant preset'), builtin: 'plugin-only' },
             ],
         },
         {

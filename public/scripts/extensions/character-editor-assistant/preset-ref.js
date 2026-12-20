@@ -4,8 +4,8 @@
 import { BUILTIN_PRESET_IDS, resolvePluginPresetRef } from '../../lib/builtin-presets.js';
 
 /**
- * Resolve CEA / CardApp Studio's stored `requestLlmPresetName` through the
- * host context's built-in preset resolver, defaulting empty values to
+ * Resolve a preset reference for CardApp Studio through the host context's
+ * built-in preset resolver, defaulting empty values to
  * `luker:builtin:plugin-only`.
  *
  * @param {object | null | undefined} ctx

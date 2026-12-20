@@ -7,7 +7,6 @@ import { i18n } from './i18n.js';
 import { defaultSettings, ensureSettings, getSettings } from './settings.js';
 import { buildPostReplaceMergeAction as buildMergeActionWithDeps, registerPostReplaceMergeAction } from './post-replace/merge-action.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
-import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
 
 const __ctx = Luker.getContext();
 const saveSettingsDebounced = __ctx.saveSettingsDebounced;
@@ -82,18 +81,6 @@ jQuery(async () => {
     ensureSimulationReviewLocaleData();
     ensureSettings();
     const context = getContext();
-    const syncCeaBinding = (field, matcher, nextValue) => {
-        const settings = getSettings();
-        if (!syncNamedBinding(settings, field, matcher, nextValue)) return;
-        saveSettingsDebounced();
-        void refreshUiState();
-    };
-    subscribeBindingLifecycle(context?.eventSource, context?.eventTypes, {
-        onChatConnectionRenamed: ({ oldName, newName }) => syncCeaBinding('requestApiPresetName', oldName, newName),
-        onChatConnectionDeleted: ({ needles }) => syncCeaBinding('requestApiPresetName', needles, ''),
-        onPresetRenamed: ({ oldName, newName }) => syncCeaBinding('requestLlmPresetName', oldName, newName),
-        onPresetDeleted: ({ name }) => syncCeaBinding('requestLlmPresetName', name, ''),
-    });
     registerPostReplaceMergeAction(context, { openCharacterEditorPopup });
     ensureUi();
     await refreshUiState();

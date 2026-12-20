@@ -70,16 +70,6 @@ const AI_ROLE_LABELS = {
     sd: 'Generate images',
 };
 
-const PLUGIN_LABELS = {
-    memory: 'Memory graph settings',
-    memory_graph: 'Memory graph settings',
-    orch: 'Orchestration settings',
-    preset: 'Preset Assistant settings',
-    card: 'Character Assistant settings',
-    world: 'Character Assistant settings',
-    sd: 'Image Generation settings',
-};
-
 export function sourceDefs() {
     return [
         { key: 'inspector', name: i18n('Request inspector'), note: i18n('Full content, duration and status of the last 200 requests') },
@@ -194,7 +184,7 @@ export function createSettingsPage(app) {
         } catch (err) {
             if (ver !== choicesVersion) return;
             const msg = String(err?.message || err);
-            choices = { connections: [], presets: [], native: {}, errors: { load: msg } };
+            choices = { connections: [], presets: [], errors: { load: msg } };
             app.toast(msg, { error: true, duration: 5000 });
         }
         paint();
@@ -239,7 +229,7 @@ export function createSettingsPage(app) {
         return i18n(AI_ROLE_LABELS[row.key] || row.label || row.key);
     }
 
-    function inheritLabelFor(key, field, isShared) {
+    function inheritLabelFor(field, isShared) {
         if (isShared) {
             if (field === 'connection') {
                 return choices.auxiliary?.connection
@@ -251,9 +241,7 @@ export function createSettingsPage(app) {
             }
             return '';
         }
-        return choices.native?.[key]
-            ? i18n('Follow plugin setting')
-            : i18n('Follow shared settings');
+        return i18n('Follow shared settings');
     }
 
     function formatPresetSourceValue(rawValue) {
@@ -264,7 +252,7 @@ export function createSettingsPage(app) {
         }).text;
     }
 
-    function sourceDetail(source, field, key) {
+    function sourceDetail(source, field) {
         if (!source) return i18n('Not set');
         if (source.scope === 'current') {
             return field === 'connection'
@@ -284,16 +272,13 @@ export function createSettingsPage(app) {
         }
         const displayValue = field === 'preset' ? formatPresetSourceValue(source.value) : source.value;
         if (source.scope === 'target') return i18nFormat('Set for this target · ${0}', displayValue);
-        const scope = source.scope === 'plugin'
-            ? i18n(PLUGIN_LABELS[key] || 'Plugin settings')
-            : i18n('Shared settings');
-        return i18nFormat('${0} · ${1}', scope, displayValue);
+        return i18nFormat('${0} · ${1}', i18n('Shared settings'), displayValue);
     }
 
-    function sourceLines(sources, key) {
+    function sourceLines(sources) {
         const line = (field, label) => h('div', { class: 'wb-api-source-line' },
             h('span', { class: 'wb-api-source-key', text: label }),
-            h('span', { text: sourceDetail(sources[field], field, key) }));
+            h('span', { text: sourceDetail(sources[field], field) }));
         return [line('connection', i18n('Connection')), line('preset', i18n('Preset slot'))];
     }
 
@@ -306,7 +291,7 @@ export function createSettingsPage(app) {
             n.ai[key][field] = v;
         }, aiSummary);
         if (field === 'connection') {
-            const options = [{ value: '', label: inheritLabelFor(key, field, isShared) }, ...(choices.connections || []).map(name => ({ value: name, label: name }))];
+            const options = [{ value: '', label: inheritLabelFor(field, isShared) }, ...(choices.connections || []).map(name => ({ value: name, label: name }))];
             return select(options, selected, commitChoice, { ariaLabel, follow: true });
         }
         return createGroupedPresetSelect({
@@ -317,7 +302,7 @@ export function createSettingsPage(app) {
                     selectedName: val,
                     mode: isShared ? 'root' : 'inherit',
                     defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-                    inheritLabel: inheritLabelFor(key, field, isShared),
+                    inheritLabel: inheritLabelFor(field, isShared),
                     ...(isShared ? {} : { includeBuiltinOverrides: [BUILTIN_PRESET_IDS.pluginOnly] }),
                     translate: i18n,
                 },
@@ -354,11 +339,9 @@ export function createSettingsPage(app) {
         const s = currentSettings();
         const own = s.ai?.[row.key] || {};
         const shared = s.ai?.default || {};
-        const native = choices.native?.[row.key] || {};
         const auxiliary = choices.auxiliary || {};
         const sources = resolveAiRow({
             own,
-            native,
             shared,
             auxiliary,
             fallbackConnection: { scope: 'current' },
@@ -369,10 +352,10 @@ export function createSettingsPage(app) {
             h('td', null,
                 dot(row.tone),
                 h('span', { text: label }),
-                h('div', { class: 'wb-api-source-inline' }, sourceLines(sources, row.key))),
+                h('div', { class: 'wb-api-source-inline' }, sourceLines(sources))),
             h('td', null, aiSelect(row.key, 'connection', false, i18nFormat('${0} connection profile', label))),
             h('td', null, aiSelect(row.key, 'preset', false, i18nFormat('${0} generation preset', label))),
-            h('td', { class: 'wb-api-source' }, sourceLines(sources, row.key)));
+            h('td', { class: 'wb-api-source' }, sourceLines(sources)));
     }
 
     function targetsBlock() {

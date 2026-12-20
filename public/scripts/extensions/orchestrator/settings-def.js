@@ -368,8 +368,6 @@ export const ORCHESTRATOR_SETTINGS_DEF = Object.freeze({
                     label: T('Sub-agent preset'),
                     builtin: (s) => (String(s.executionMode || 'loop') === 'director' ? 'agent-director' : 'plugin-only'),
                 },
-                { key: 'requestApiPresetName', type: 'connection-profile', label: T('Assistant API preset (Connection profile)'), emptyLabel: () => i18n('Follow Background Helper API') },
-                { key: 'requestLlmPresetName', type: 'preset-ref', label: T('Assistant preset'), builtin: 'plugin-only' },
             ],
         },
         {

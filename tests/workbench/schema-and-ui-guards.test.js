@@ -366,7 +366,7 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
             iterateTargets: () => [],
             suggestRuleProviders: () => [],
             source: {
-                listAiChoices: async () => ({ connections: [], presets: [], native: {}, errors: {} }),
+                listAiChoices: async () => ({ connections: [], presets: [], errors: {} }),
                 promptInfo: async () => ({ from: 'Built-in', custom: false, text: 'prompt' }),
             },
         };

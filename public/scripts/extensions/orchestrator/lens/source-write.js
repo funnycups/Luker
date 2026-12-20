@@ -767,8 +767,6 @@ const SETTING_RULES = {
     capsuleInjectDepth: intAtLeast(0, 0),
     capsuleInjectRole: value => (ROLES.includes(Number(value)) ? Number(value) : 0),
     capsuleCustomInstruction: text,
-    requestApiPresetName: sanitizeConnectionProfileName,
-    requestLlmPresetName: value => text(value).trim(),
     requestSystemPrompt: text,
     iterModePromptSpec: text,
     iterModePromptLoop: text,

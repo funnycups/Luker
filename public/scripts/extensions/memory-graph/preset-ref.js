@@ -5,8 +5,8 @@ import { BUILTIN_PRESET_IDS, resolvePluginPresetRef } from '../../lib/builtin-pr
 
 /**
  * Resolve a Memory Graph preset slot (`extractPresetName`, `recallPresetName`,
- * `ragRewriteLlmPresetName`, `requestLlmPresetName`) through the host context's
- * built-in preset resolver, defaulting empty values to `luker:builtin:plugin-only`.
+ * `ragRewriteLlmPresetName`) through the host context's built-in preset
+ * resolver, defaulting empty values to `luker:builtin:plugin-only`.
  *
  * @param {object | null | undefined} ctx
  * @param {unknown} rawValue

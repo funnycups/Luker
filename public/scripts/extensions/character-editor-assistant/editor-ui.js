@@ -4,12 +4,9 @@
 // Character Editor Assistant settings as one declaration
 // (lens-shared/settings-schema): registered with the Workbench, or rendered
 // natively in the Extensions drawer when the Workbench is unavailable. The
-// Workbench card / lorebook targets read the background AI and editor prompt
-// from this declaration's store.
+// Workbench card / lorebook targets read the editor prompt from this
+// declaration's store.
 
-import { BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
-import { openBuiltinPresetViewer, openPresetDerivation } from '../../lens-shared/preset-examples.js';
-import { getOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { createBehaviorSummary, summaryModelToLines } from '../../lens-shared/behavior-summary.js';
 import { createEmitter } from '../../lens-shared/settings-schema/core.js';
@@ -18,7 +15,6 @@ import { buildCeaSummaryModel } from './behavior-summary-model.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
 
 const SETTINGS_ID = 'character-editor-assistant';
-const TEXT_KEYS = new Set(['requestApiPresetName', 'requestLlmPresetName']);
 const PROMPT_KEYS = new Set(['editorIterationSystemPrompt', 'cardAppStudioSystemPrompt']);
 
 function resolveSchemaFieldTarget(schemaKey, scopeEl) {
@@ -57,8 +53,7 @@ export function createCharacterEditorUi(deps) {
         },
         set(path, value) {
             const settings = getSettings();
-            if (TEXT_KEYS.has(path)) settings[path] = String(value ?? '').trim();
-            else if (PROMPT_KEYS.has(path)) settings[path] = String(value ?? '');
+            if (PROMPT_KEYS.has(path)) settings[path] = String(value ?? '');
             else if (path === 'toolCallRetryMax') settings.toolCallRetryMax = normalizeToolCallRetryMax(value, 0);
             else return;
             saveSettingsDebounced();
@@ -69,11 +64,6 @@ export function createCharacterEditorUi(deps) {
             const ctx = getContext();
             const types = ctx?.eventTypes || {};
             const events = [
-                types.OAI_PRESET_CHANGED_AFTER,
-                types.PRESET_CHANGED,
-                types.PRESET_DELETED,
-                types.PRESET_RENAMED,
-                types.PRESET_GROUPS_CHANGED,
                 types.SETTINGS_UPDATED,
             ].filter(Boolean);
             for (const evt of events) ctx?.eventSource?.on?.(evt, listener);
@@ -85,9 +75,6 @@ export function createCharacterEditorUi(deps) {
     });
 
     const buildSummaryModel = () => buildCeaSummaryModel({
-        requestApiPresetName: store.get('requestApiPresetName'),
-        requestLlmPresetName: store.get('requestLlmPresetName'),
-        presets: getOpenAIPresetNames(getContext()),
         toolCallRetryMax: store.get('toolCallRetryMax'),
         i18n,
     });
@@ -161,7 +148,10 @@ export function createCharacterEditorUi(deps) {
             order: 60,
             advanced: true,
             store,
-            status: (s) => [s.requestApiPresetName || i18n('(Current API config)'), s.requestLlmPresetName].filter(Boolean).join(' · '),
+            status: (s) => {
+                const count = s.toolCallRetryMax ?? defaultSettings.toolCallRetryMax;
+                return `${count} ${i18n(Number(count) === 1 ? 'retry' : 'retries')}`;
+            },
             groups: [
                 {
                     id: 'ai',
@@ -169,26 +159,6 @@ export function createCharacterEditorUi(deps) {
                     help: summary,
                     fields: [
                         behaviorSummaryField(),
-                        { key: 'requestApiPresetName', type: 'connection-profile', label: T('Iteration AI API preset (Connection profile)'), emptyLabel: T('(Current API config)') },
-                        { key: 'requestLlmPresetName', type: 'preset-ref', label: T('Iteration AI prompt preset (params + prompt)'), builtin: 'plugin-only' },
-                        {
-                            type: 'button',
-                            label: T('View built-in plugin-only'),
-                            run: () => openBuiltinPresetViewer(BUILTIN_PRESET_REFS.pluginOnly, {
-                                deriveMode: 'jailbreak-only',
-                                context: getContext(),
-                                onCopied: (savedName) => store.set('requestLlmPresetName', savedName),
-                            }),
-                        },
-                        {
-                            type: 'button',
-                            label: T('Derive from an existing preset'),
-                            visibleWhen: hasWorkbench,
-                            run: () => openPresetDerivation('jailbreak-only', {
-                                referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
-                                workbench: getWorkbenchApi(getContext()),
-                            }),
-                        },
                         { key: 'toolCallRetryMax', type: 'number', label: T('Tool-call retries on invalid/missing tool call (N)'), min: 0 },
                     ],
                 },
@@ -205,15 +175,6 @@ export function createCharacterEditorUi(deps) {
                 },
             ],
             links,
-            hooks: {
-                aiSlots: [{
-                    id: 'cardEditor',
-                    label: () => i18n('Character card & lorebook AI edits'),
-                    note: () => i18n('Used when AI edits character cards and lorebooks'),
-                    connection: { key: 'requestApiPresetName', kind: 'chat' },
-                    preset: { key: 'requestLlmPresetName' },
-                }],
-            },
         };
     }
 

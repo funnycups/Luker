@@ -132,7 +132,6 @@ describe('Memory Graph hooks.backup and hooks.presetPack', () => {
         mg.extractPresetName = 'Mystery Extract';
         mg.recallPresetName = 'Mystery Recall';
         mg.ragRewriteLlmPresetName = 'Mystery Rewrite';
-        mg.requestLlmPresetName = 'Mystery Config AI';
         mg.recallMethod = 'rag';
         mg.vectorTopK = 30;
         mg.ragDefaultPerTypeK = 5;
@@ -158,7 +157,6 @@ describe('Memory Graph hooks.backup and hooks.presetPack', () => {
             extract: 'Mystery Extract',
             recall: 'Mystery Recall',
             ragRewrite: 'Mystery Rewrite',
-            request: 'Mystery Config AI',
         });
         expect(extracted.tagFilter.black).toBe('think,status');
         expect(extracted.tagFilter.active).toBe('default');
@@ -254,13 +252,11 @@ describe('Memory Graph hooks.backup and hooks.presetPack', () => {
                 },
             };
 
-            expect(packHook.presetRefs(payload)).toEqual(['Pack Extract', 'Pack Recall', 'Pack Rewrite', 'Pack Request']);
+            expect(packHook.presetRefs(payload)).toEqual(['Pack Extract', 'Pack Recall', 'Pack Rewrite']);
             const remapped = packHook.remapPresetRefs(payload, {
                 'Pack Extract': 'Pack Extract (imported)',
-                'Pack Request': 'Pack Request (imported)',
             });
             expect(remapped.presetBindings.extract).toBe('Pack Extract (imported)');
-            expect(remapped.presetBindings.request).toBe('Pack Request (imported)');
 
             const validatedPayload = packHook.validate(remapped, { path: 'payload', errors: [], warnings: [], stripped: [] });
             await packHook.apply(MEMORY_SETTINGS_DEF.store, validatedPayload, { ctx: activeCtx });
@@ -270,7 +266,7 @@ describe('Memory Graph hooks.backup and hooks.presetPack', () => {
             expect(mg.updateEvery).toBe(3);
             expect(mg.extractBatchTurns).toBe(4);
             expect(mg.extractPresetName).toBe('Pack Extract (imported)');
-            expect(mg.requestLlmPresetName).toBe('Pack Request (imported)');
+            expect(Object.hasOwn(mg, 'requestLlmPresetName')).toBe(false);
             // Real runtime memory_lens.tagFilter structure written & event emitted
             expect(state.extensionSettings.memory_lens.tagFilter.active).toBe('rp');
             expect(state.extensionSettings.memory_lens.tagFilter.presets).toHaveLength(2);
@@ -312,5 +308,41 @@ describe('Memory Graph hooks.backup and hooks.presetPack', () => {
             globalThis.dispatchEvent = origDispatch;
             off();
         }
+    });
+
+    test('4. backup normalize and import strip pre-upgrade iteration AI fields from old snapshots', async () => {
+        const backupHook = MEMORY_SETTINGS_DEF.hooks.backup;
+        const mg = state.extensionSettings.memory_graph;
+        const legacySnapshot = {
+            memory_graph: {
+                enabled: true,
+                updateEvery: 5,
+                requestApiPresetName: 'Old Conn',
+                requestLlmPresetName: 'Old Preset',
+                schemaIterationApiPresetName: 'Older Conn',
+                schemaIterationPresetName: 'Older Preset',
+            },
+        };
+        const errors = [];
+        const normalized = backupHook.normalize(legacySnapshot, { errors, warnings: [], stripped: [] });
+        expect(errors).toEqual([]);
+        expect(normalized.memory_graph.requestApiPresetName).toBeUndefined();
+        expect(normalized.memory_graph.requestLlmPresetName).toBeUndefined();
+        expect(normalized.memory_graph.schemaIterationApiPresetName).toBeUndefined();
+        expect(normalized.memory_graph.schemaIterationPresetName).toBeUndefined();
+
+        await backupHook.import(MEMORY_SETTINGS_DEF.store, normalized, { ctx: activeCtx });
+        expect(mg.updateEvery).toBe(5);
+        expect(Object.hasOwn(mg, 'requestApiPresetName')).toBe(false);
+        expect(Object.hasOwn(mg, 'requestLlmPresetName')).toBe(false);
+        expect(Object.hasOwn(mg, 'schemaIterationApiPresetName')).toBe(false);
+        expect(Object.hasOwn(mg, 'schemaIterationPresetName')).toBe(false);
+
+        // Even direct import without normalize strips legacy fields
+        await backupHook.import(MEMORY_SETTINGS_DEF.store, legacySnapshot, { ctx: activeCtx });
+        expect(Object.hasOwn(mg, 'requestApiPresetName')).toBe(false);
+        expect(Object.hasOwn(mg, 'requestLlmPresetName')).toBe(false);
+        expect(Object.hasOwn(mg, 'schemaIterationApiPresetName')).toBe(false);
+        expect(Object.hasOwn(mg, 'schemaIterationPresetName')).toBe(false);
     });
 });

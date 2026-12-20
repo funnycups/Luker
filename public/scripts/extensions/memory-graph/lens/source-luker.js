@@ -256,19 +256,30 @@ function createFilterAiAccess(resolveApi) {
             const { ctx } = resolveApi();
             const settings = getSettings();
             const wbAi = getWorkbenchApi(ctx)?.getAiAssignment?.('memory') || null;
-            const ownConnection = String(wbAi?.connection || settings?.requestApiPresetName || wbAi?.defaultConnection || '').trim();
-            const ownPreset = String(wbAi?.preset || settings?.requestLlmPresetName || wbAi?.defaultPreset || '').trim();
-            // 优先经由全局 resolveTaskAi 继承后台打杂模型与官方内置 plugin-only 预设，兼容无该 helper 的单测环境
-            const resolved = typeof ctx.resolveTaskAi === 'function'
-                ? ctx.resolveTaskAi({ role: 'auxiliary', ownConnection, ownPreset })
+            const ownConnection = String(wbAi?.connection || '').trim();
+            const ownPreset = String(wbAi?.preset || '').trim();
+            const fallbackConnection = String(wbAi?.defaultConnection || '').trim();
+            const fallbackPreset = String(wbAi?.defaultPreset || '').trim();
+            // Resolve via Workbench assignment -> shared default -> auxiliary helper -> built-in plugin-only.
+            const resolved = typeof ctx?.resolveTaskAi === 'function'
+                ? ctx.resolveTaskAi({
+                    role: 'auxiliary',
+                    ownConnection,
+                    ownPreset,
+                    fallbackConnection,
+                    fallbackPreset,
+                })
                 : null;
-            const cm = ctx?.getExtensionApi?.('connection-manager')?.getState?.() || {};
-            const apiPresetName = resolved
-                ? String(resolved.apiPresetName || '').trim()
-                : (ownConnection || String(cm?.auxiliaryProfile || '').trim());
-            const llmPresetName = resolved
-                ? String(resolved.llmPresetName || '').trim()
-                : resolveMgPresetRef(ctx, ownPreset || String(cm?.auxiliaryPreset || '').trim());
+            let apiPresetName;
+            let llmPresetName;
+            if (resolved) {
+                apiPresetName = String(resolved.apiPresetName || '').trim();
+                llmPresetName = String(resolved.llmPresetName || '').trim();
+            } else {
+                const cm = ctx?.getExtensionApi?.('connection-manager')?.getState?.() || {};
+                apiPresetName = ownConnection || fallbackConnection || String(cm?.auxiliaryProfile || '').trim();
+                llmPresetName = resolveMgPresetRef(ctx, ownPreset || fallbackPreset || String(cm?.auxiliaryPreset || '').trim());
+            }
             const maxRetries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
             const activeMessages = [
                 { role: 'system', content: diagnoseSystemPrompt() },

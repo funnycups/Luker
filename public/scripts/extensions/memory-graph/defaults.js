@@ -204,8 +204,6 @@ export const defaultSettings = {
     recallPresetName: '',
     extractApiPresetName: '',
     extractPresetName: '',
-    requestApiPresetName: '',
-    requestLlmPresetName: '',
     lorebookEntryOrderBase: 9800,
     nodeTypeSchema: defaultNodeTypeSchema,
     embeddingProfileId: '',

@@ -14,8 +14,6 @@ import { attachWorkbench } from '../_wb-ctx.js';
 
 const extensionSettings = {
     character_editor_assistant: {
-        requestLlmPresetName: '',
-        requestApiPresetName: '',
         toolCallRetryMax: 2,
         editorIterationSystemPrompt: 'Editor prompt',
         cardAppStudioSystemPrompt: 'Studio prompt',
@@ -165,11 +163,10 @@ function installMinimalJQuery() {
     return jq;
 }
 
-describe('CEA built-in plugin-only preset defaults', () => {
+describe('CEA settings summary and preset resolver', () => {
     beforeEach(() => {
         document.body.innerHTML = '';
-        extensionSettings.character_editor_assistant.requestLlmPresetName = '';
-        extensionSettings.character_editor_assistant.requestApiPresetName = '';
+        extensionSettings.character_editor_assistant.toolCallRetryMax = 2;
         jest.clearAllMocks();
     });
 
@@ -177,40 +174,17 @@ describe('CEA built-in plugin-only preset defaults', () => {
         delete globalThis.jQuery;
     });
 
-    test('buildCeaSummaryModel displays Default (Built-in plugin-only) for empty and Follow active main preset for sentinel', () => {
-        const emptyModel = buildCeaSummaryModel({
-            requestApiPresetName: '',
-            requestLlmPresetName: '',
+    test('buildCeaSummaryModel reports retry count and Workbench Settings note', () => {
+        const model = buildCeaSummaryModel({
             toolCallRetryMax: 2,
             i18n: (s) => s,
         });
-        expect(emptyModel.rows[0].tokens.requestLlmPresetName.text).toBe('Default (Built-in plugin-only)');
-        expect(emptyModel.rows[0].tokens.requestLlmPresetName.text).not.toContain('(Current preset)');
-        const emptyText = renderTemplateParts(emptyModel.rows[0].template, emptyModel.rows[0].tokens)
+        expect(model.rows[0].tokens.toolCallRetryMax.text).toBe('2');
+        expect(model.rows[0].tokens.toolCallRetryMax.tone).toBe('active');
+        const text = renderTemplateParts(model.rows[0].template, model.rows[0].tokens)
             .map(p => p.textContent)
             .join('');
-        expect(emptyText).toContain('Default (Built-in plugin-only)');
-
-        const currentModel = buildCeaSummaryModel({
-            requestApiPresetName: '',
-            requestLlmPresetName: CURRENT_PRESET_SENTINEL,
-            toolCallRetryMax: 2,
-            i18n: (s) => s,
-        });
-        expect(currentModel.rows[0].tokens.requestLlmPresetName.text).toBe('Follow active main preset');
-
-        const builtinModel = buildCeaSummaryModel({
-            requestLlmPresetName: BUILTIN_PRESET_REFS.pluginOnly,
-            i18n: (s) => s,
-        });
-        expect(builtinModel.rows[0].tokens.requestLlmPresetName.text).toBe('Built-in · plugin-only');
-
-        const customModel = buildCeaSummaryModel({
-            requestLlmPresetName: 'CustomPreset',
-            presets: ['CustomPreset'],
-            i18n: (s) => s,
-        });
-        expect(customModel.rows[0].tokens.requestLlmPresetName.text).toBe('CustomPreset');
+        expect(text).toContain('Workbench → Settings');
     });
 
     function mountCeaNativeUi() {
@@ -228,68 +202,18 @@ describe('CEA built-in plugin-only preset defaults', () => {
             getSettings: ceaSettingsMod.getSettings,
             i18n: (s) => String(s ?? ''),
             openCharacterEditorPopup: async () => {},
-            refreshPresetSelectors: ceaSettingsMod.refreshPresetSelectors,
             saveSettingsDebounced: mockContext.saveSettingsDebounced,
         });
         ui.ensureUi();
-        const block = document.getElementById('character_editor_assistant_settings');
-        const select = block?.querySelector('[data-field-key="requestLlmPresetName"] select') || null;
-        const button = (text) => [...(block?.querySelectorAll('.lns-button') || [])].find(b => b.textContent.includes(text)) || null;
-        return { block, select, button };
+        return document.getElementById('character_editor_assistant_settings');
     }
 
-    test('CEA native settings: the preset field lists built-in/current/user presets and exposes View built-in + Derive actions', async () => {
-        const { block, select, button } = mountCeaNativeUi();
-        // No Workbench registerSettings here (the mock only exposes open), so the full native UI renders.
+    test('CEA native settings renders retry control and Workbench AI routing note', () => {
+        const block = mountCeaNativeUi();
         expect(block).toBeTruthy();
-        expect(select).toBeTruthy();
-        const optionValues = [...select.options].map(opt => opt.value);
-        const optionLabels = [...select.options].map(opt => opt.textContent);
-        expect(optionValues).toEqual(['', CURRENT_PRESET_SENTINEL, 'CustomPreset', 'OtherPreset']);
-        expect(optionLabels[0]).toBe('Default (Built-in plugin-only)');
-        expect(optionLabels[1]).toBe('Follow active main preset');
-        expect(optionLabels.join(' ')).not.toContain('(Current preset)');
-
-        const viewBtn = button('View built-in plugin-only');
-        const deriveBtn = button('Derive from an existing preset');
-        expect(viewBtn).toBeTruthy();
-        expect(deriveBtn).toBeTruthy();
-        expect(button('Import')).toBeNull();
-
-        deriveBtn.click();
-        await new Promise(r => setTimeout(r, 0));
-        expect(workbenchOpenSpy).toHaveBeenCalledWith({
-            page: 'ai',
-            ws: 'preset',
-            launch: {
-                presetMode: 'jailbreak-only',
-                referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
-            },
-        });
-    });
-
-    test('CEA native settings: a deleted user preset stays visible as missing, empty and current-preset are valid choices', async () => {
-        extensionSettings.character_editor_assistant.requestLlmPresetName = 'DeletedPreset';
-        const { select, block } = mountCeaNativeUi();
-        const label = () => select.options[select.selectedIndex]?.textContent;
-
-        expect(label()).toBe('DeletedPreset (missing)');
-        expect(block.querySelector('.lns-status')?.textContent).toContain('DeletedPreset');
-
-        select.value = '';
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(extensionSettings.character_editor_assistant.requestLlmPresetName).toBe('');
-        expect(label()).toBe('Default (Built-in plugin-only)');
-
-        select.value = CURRENT_PRESET_SENTINEL;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(extensionSettings.character_editor_assistant.requestLlmPresetName).toBe(CURRENT_PRESET_SENTINEL);
-        expect(label()).toBe('Follow active main preset');
-
-        select.value = 'CustomPreset';
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        expect(extensionSettings.character_editor_assistant.requestLlmPresetName).toBe('CustomPreset');
-        expect(label()).toBe('CustomPreset');
+        expect(block.querySelector('[data-field-key="toolCallRetryMax"] input')).toBeTruthy();
+        expect(block.textContent).toContain('Workbench → Settings');
+        expect(block.querySelector('.lns-status')?.textContent).toContain('2 retries');
     });
 
     test('resolveCeaPresetRef resolves empty, current-preset sentinel, and literal preset names', () => {

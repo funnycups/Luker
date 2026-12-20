@@ -153,7 +153,7 @@ describe('Orchestrator hooks.backup and hooks.presetPack', () => {
         const directorPayload = {
             enabled: true,
             executionMode: 'director',
-            presetBindings: { llmNode: 'Global Node Preset', request: 'Studio Assist Preset' },
+            presetBindings: { llmNode: 'Global Node Preset' },
             presetEntry: {
                 name: 'Mystery Director',
                 mainAgent: { promptPresetName: 'Main Director Preset', apiPresetName: 'Secret Main Conn' },
@@ -178,7 +178,6 @@ describe('Orchestrator hooks.backup and hooks.presetPack', () => {
 
         expect(hook.presetRefs(cleanDirector)).toEqual([
             'Global Node Preset',
-            'Studio Assist Preset',
             'Main Director Preset',
             'Scout Preset',
         ]);
@@ -230,7 +229,6 @@ describe('Orchestrator hooks.backup and hooks.presetPack', () => {
         const hook = ORCHESTRATOR_SETTINGS_DEF.hooks.presetPack;
         const orch = state.extensionSettings.orchestrator;
         orch.llmNodeApiPresetName = 'My Local Orch API';
-        orch.requestApiPresetName = 'My Local Orch Studio API';
         const factoryDefaultBefore = structuredClone(orch.presetLibraries.director.default);
 
         const notified = jest.fn();
@@ -257,9 +255,8 @@ describe('Orchestrator hooks.backup and hooks.presetPack', () => {
             expect(orch.presetLibraries.director.default).toEqual(factoryDefaultBefore);
             expect(orch.presetLibraries.director[orch.activePresetIds.director].name).toBe('Community Director Pack');
             expect(orch.llmNodePresetName).toBe('Sub Prompt');
-            expect(orch.requestLlmPresetName).toBe('Assist Prompt');
+            expect(Object.hasOwn(orch, 'requestLlmPresetName')).toBe(false);
             expect(orch.llmNodeApiPresetName).toBe('My Local Orch API');
-            expect(orch.requestApiPresetName).toBe('My Local Orch Studio API');
             expect(state.mgSetManaged).toHaveBeenCalledWith(true, { ensureEnabled: true });
             expect(notified).toHaveBeenCalled();
 
@@ -318,7 +315,6 @@ describe('Orchestrator hooks.backup and hooks.presetPack', () => {
         orch.enabled = true;
         orch.executionMode = 'loop';
         orch.llmNodeApiPresetName = 'Local Subagent API';
-        orch.requestApiPresetName = 'Local Assist API';
         orch.llmNodePresetName = 'Custom Loop Prompt';
         orch.presetLibraries.loop ||= {};
         orch.presetLibraries.loop.default ||= { name: 'Default' };
@@ -327,7 +323,6 @@ describe('Orchestrator hooks.backup and hooks.presetPack', () => {
         const stripped = [];
         const exported = backup.export(ORCHESTRATOR_SETTINGS_DEF.store, { stripped });
         expect(exported.orchestrator.llmNodeApiPresetName).toBeUndefined();
-        expect(exported.orchestrator.requestApiPresetName).toBeUndefined();
         expect(JSON.stringify(exported)).not.toContain('danger');
         expect(backup.presetRefs(exported)).toContain('Custom Loop Prompt');
 
@@ -345,6 +340,43 @@ describe('Orchestrator hooks.backup and hooks.presetPack', () => {
         expect(orch.llmNodePresetName).toBe('Custom Loop Prompt');
         // Local bindings preserved in place
         expect(orch.llmNodeApiPresetName).toBe('Local Subagent API');
-        expect(orch.requestApiPresetName).toBe('Local Assist API');
+    });
+
+    test('5. backup normalize and import strip pre-upgrade iteration AI fields from old snapshots', async () => {
+        const backup = ORCHESTRATOR_SETTINGS_DEF.hooks.backup;
+        const orch = state.extensionSettings.orchestrator;
+        const legacySnapshot = {
+            orchestrator: {
+                enabled: true,
+                executionMode: 'loop',
+                requestApiPresetName: 'Old Conn',
+                requestLlmPresetName: 'Old Preset',
+                aiSuggestApiPresetName: 'Older Conn',
+                aiSuggestPresetName: 'Older Preset',
+                aiSuggestPromptPresetName: 'Oldest Preset',
+            },
+        };
+        const errors = [];
+        const normalized = backup.normalize(legacySnapshot, { errors, warnings: [], stripped: [] });
+        expect(errors).toEqual([]);
+        expect(normalized.orchestrator.requestApiPresetName).toBeUndefined();
+        expect(normalized.orchestrator.requestLlmPresetName).toBeUndefined();
+        expect(normalized.orchestrator.aiSuggestApiPresetName).toBeUndefined();
+        expect(normalized.orchestrator.aiSuggestPresetName).toBeUndefined();
+        expect(normalized.orchestrator.aiSuggestPromptPresetName).toBeUndefined();
+
+        await backup.import(ORCHESTRATOR_SETTINGS_DEF.store, normalized, { ctx: activeCtx });
+        expect(Object.hasOwn(orch, 'requestApiPresetName')).toBe(false);
+        expect(Object.hasOwn(orch, 'requestLlmPresetName')).toBe(false);
+        expect(Object.hasOwn(orch, 'aiSuggestApiPresetName')).toBe(false);
+        expect(Object.hasOwn(orch, 'aiSuggestPresetName')).toBe(false);
+        expect(Object.hasOwn(orch, 'aiSuggestPromptPresetName')).toBe(false);
+
+        await backup.import(ORCHESTRATOR_SETTINGS_DEF.store, legacySnapshot, { ctx: activeCtx });
+        expect(Object.hasOwn(orch, 'requestApiPresetName')).toBe(false);
+        expect(Object.hasOwn(orch, 'requestLlmPresetName')).toBe(false);
+        expect(Object.hasOwn(orch, 'aiSuggestApiPresetName')).toBe(false);
+        expect(Object.hasOwn(orch, 'aiSuggestPresetName')).toBe(false);
+        expect(Object.hasOwn(orch, 'aiSuggestPromptPresetName')).toBe(false);
     });
 });
