@@ -139,13 +139,17 @@ function sendModuleResponse(req, res, source, cacheControl, etag = null) {
 }
 
 /**
- * Validates a pre-built frontend bundle directory using the shared manifest validator.
+ * Validates an explicitly configured pre-built frontend bundle directory using the shared
+ * manifest validator. Throws immediately when an explicit directory is missing or invalid.
  * @param {string | null | undefined} rawDir
  * @returns {{ outputDir: string, manifest: object, isPrebuilt: true } | null}
  */
 function resolvePrebuiltBundleState(rawDir) {
-    if (typeof rawDir !== 'string') {
+    if (rawDir === undefined || rawDir === null) {
         return null;
+    }
+    if (typeof rawDir !== 'string') {
+        throw new TypeError(`Expected prebuiltBundleDir to be a string, received ${typeof rawDir}.`);
     }
     const trimmed = rawDir.trim();
     if (!trimmed) {
@@ -153,8 +157,7 @@ function resolvePrebuiltBundleState(rawDir) {
     }
     const validation = validateBundleOutputDir(trimmed);
     if (!validation.valid) {
-        console.warn(`Ignoring invalid pre-built frontend bundles directory ${trimmed}: ${validation.error}`);
-        return null;
+        throw new Error(`Invalid pre-built frontend bundles directory "${trimmed}": ${validation.error}`);
     }
     return {
         outputDir: path.resolve(trimmed),
@@ -517,18 +520,60 @@ export default function getWebpackServeMiddleware(options = {}) {
     }
 
     /**
-     * Express middleware serving immutable frontend bundles, virtual thin ESM facades,
-     * `/_v/:treeHash/*` built-in static assets, and legacy vendor compatibility wrappers.
-     * @type {import('express').RequestHandler}
+     * Returns true if a request in non-prebuilt watcher dev mode targets bundle assets,
+     * virtual ESM facades, versioned static assets, or `/login` while sources are dirty.
+     * @param {import('express').Request} req
+     * @param {boolean} bundlingActive
+     * @param {string | null} normalizedPath
+     * @param {path.ParsedPath | null} parsedPath
+     * @returns {boolean}
      */
-    function devMiddleware(req, res, next) {
-        if (req.method !== 'GET' && req.method !== 'HEAD') {
-            next();
-            return;
+    function shouldRefreshDirtyDevState(req, bundlingActive, normalizedPath, parsedPath) {
+        if (!activeState || activeState.isPrebuilt || !isDirty) {
+            return false;
         }
+        if (req.path.startsWith('/_assets/f/')) {
+            return bundlingActive;
+        }
+        if (req.path.startsWith('/_assets/')) {
+            return true;
+        }
+        if (req.path.startsWith('/_v/')) {
+            return bundlingActive;
+        }
+        if (normalizedPath === null || parsedPath === null) {
+            return false;
+        }
+        if (parsedPath.dir === '/' && LEGACY_VENDOR_FILE_SET.has(parsedPath.base)) {
+            return true;
+        }
+        if (!bundlingActive) {
+            return false;
+        }
+        if (normalizedPath === '/login' || normalizedPath === '/login.html') {
+            return true;
+        }
+        if (resolveFacadeEntry(normalizedPath) !== null) {
+            return true;
+        }
+        if ((normalizedPath.endsWith('.js') || normalizedPath.endsWith('.mjs'))
+            && !isExcludedPublicRelativePath(normalizedPath.slice(1))) {
+            return true;
+        }
+        return false;
+    }
 
-        const bundlingActive = isBundlingEnabled();
-
+    /**
+     * Dispatches bundle, virtual facade, versioned static, and legacy vendor requests
+     * against the current `activeState`.
+     * @param {import('express').Request} req
+     * @param {import('express').Response} res
+     * @param {import('express').NextFunction} next
+     * @param {boolean} bundlingActive
+     * @param {string | null} normalizedPath
+     * @param {path.ParsedPath | null} parsedPath
+     */
+    function dispatchBundleRequest(req, res, next, bundlingActive, normalizedPath, parsedPath) {
         if (req.path.startsWith('/_assets/f/')) {
             if (!bundlingActive) {
                 res.status(404).end();
@@ -552,13 +597,11 @@ export default function getWebpackServeMiddleware(options = {}) {
             return;
         }
 
-        const normalizedPath = normalizeRequestPathname(req.path);
-        if (normalizedPath === null) {
+        if (normalizedPath === null || parsedPath === null) {
             res.status(404).end();
             return;
         }
 
-        const parsedPath = path.posix.parse(normalizedPath);
         if (parsedPath.dir === '/' && LEGACY_VENDOR_FILE_SET.has(parsedPath.base)) {
             if (handleLegacyVendorFile(req, res, parsedPath.base)) {
                 return;
@@ -575,6 +618,42 @@ export default function getWebpackServeMiddleware(options = {}) {
         }
 
         next();
+    }
+
+    /**
+     * Express middleware serving immutable frontend bundles, virtual thin ESM facades,
+     * `/_v/:treeHash/*` built-in static assets, and legacy vendor compatibility wrappers.
+     * @type {import('express').RequestHandler}
+     */
+    function devMiddleware(req, res, next) {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+            next();
+            return;
+        }
+
+        const bundlingActive = isBundlingEnabled();
+        const isPrefixedAssetRoute = req.path.startsWith('/_assets/') || req.path.startsWith('/_v/');
+        const normalizedPath = isPrefixedAssetRoute ? null : normalizeRequestPathname(req.path);
+        const parsedPath = normalizedPath !== null ? path.posix.parse(normalizedPath) : null;
+
+        if (!isPrefixedAssetRoute && normalizedPath === null) {
+            res.status(404).end();
+            return;
+        }
+
+        if (shouldRefreshDirtyDevState(req, bundlingActive, normalizedPath, parsedPath)) {
+            rebuildIncremental().then(() => {
+                dispatchBundleRequest(req, res, next, bundlingActive, normalizedPath, parsedPath);
+            }).catch((error) => {
+                console.error('Failed to rebuild frontend bundles:', error);
+                if (!res.headersSent) {
+                    res.status(500).type('text/plain').send(`Failed to rebuild frontend bundles: ${error?.message || String(error)}`);
+                }
+            });
+            return;
+        }
+
+        dispatchBundleRequest(req, res, next, bundlingActive, normalizedPath, parsedPath);
     }
 
     /**

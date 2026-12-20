@@ -131,6 +131,8 @@ async function startTestServer(middleware, publicDir) {
     const app = express();
     app.get('/', (req, res) => middleware.renderIndexHtml(req, res));
     app.use(middleware);
+    app.get('/login', (_req, res) => res.status(200).type('text/html').send('<html>login</html>'));
+    app.get('/api/health', (_req, res) => res.status(200).json({ ok: true }));
     app.use(express.static(publicDir, {}));
     app.use((req, res) => res.status(404).send('not found'));
 
@@ -574,5 +576,154 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
             { forceDist: true, minify: true },
             { forceDist: false, minify: false },
         ]);
+    });
+
+    test('throws descriptive error instead of silently falling back when explicit prebuiltBundleDir or LUKER_PREBUILT_BUNDLES_DIR is invalid', () => {
+        const { publicDir, bundleDir } = createFixture();
+        const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const savedEnv = process.env.LUKER_PREBUILT_BUNDLES_DIR;
+        try {
+            const missingDir = path.join(publicDir, 'nonexistent-prebuilt-dir');
+            expect(() => getWebpackServeMiddleware({
+                publicDir,
+                prebuiltBundleDir: missingDir,
+                isBundlingEnabled: () => true,
+                enableWatcher: false,
+            })).toThrow(/does not exist/i);
+
+            // Missing required chunk file in prebuilt directory
+            fs.unlinkSync(path.join(bundleDir, 'app.core.111111111111.js'));
+            expect(() => getWebpackServeMiddleware({
+                publicDir,
+                prebuiltBundleDir: bundleDir,
+                isBundlingEnabled: () => true,
+                enableWatcher: false,
+            })).toThrow(/Incomplete bundle directory.*app\.core\.111111111111\.js/i);
+
+            // Corrupted asset-manifest.json via LUKER_PREBUILT_BUNDLES_DIR env var
+            const corruptDir = makeTempDir('luker-corrupt-prebuilt-');
+            fs.writeFileSync(path.join(corruptDir, ASSET_MANIFEST_FILENAME), '{broken-json', 'utf8');
+            process.env.LUKER_PREBUILT_BUNDLES_DIR = corruptDir;
+            expect(() => getWebpackServeMiddleware({
+                publicDir,
+                isBundlingEnabled: () => true,
+                enableWatcher: false,
+            })).toThrow(/Invalid asset-manifest\.json/i);
+
+            expect(warnSpy).not.toHaveBeenCalled();
+
+            // Unspecified (null / whitespace-only) legitimately takes the non-prebuilt path without throwing
+            process.env.LUKER_PREBUILT_BUNDLES_DIR = '   ';
+            expect(() => getWebpackServeMiddleware({
+                publicDir,
+                isBundlingEnabled: () => true,
+                enableWatcher: false,
+            })).not.toThrow();
+        } finally {
+            if (savedEnv === undefined) {
+                delete process.env.LUKER_PREBUILT_BUNDLES_DIR;
+            } else {
+                process.env.LUKER_PREBUILT_BUNDLES_DIR = savedEnv;
+            }
+            warnSpy.mockRestore();
+        }
+    });
+
+    test('awaits incremental rebuild when dirty dev state receives virtual facade, bundle asset, or /login requests', async () => {
+        const { publicDir, bundleDir, manifest } = createFixture();
+        let buildStep = 0;
+
+        const nextCoreV2 = 'app.core.999999999999.js';
+        const nextCoreV3 = 'app.core.aaaaaaaaaaaa.js';
+        fs.writeFileSync(path.join(bundleDir, nextCoreV2), 'export let __m0_chat = ["v2"]; export const __m0_added = 2;\n', 'utf8');
+        fs.writeFileSync(path.join(bundleDir, nextCoreV3), 'export let __m0_chat = ["v3"];\n', 'utf8');
+
+        const buildManifestForCore = (coreFile, extraExport = false, treeHash = manifest.staticTreeHash) => {
+            const exportsList = extraExport
+                ? [['__m0_chat', 'chat'], ['__m0_added', 'added']]
+                : [['__m0_chat', 'chat']];
+            const facadeBase = {
+                chunk: `/_assets/${coreFile}`,
+                exports: exportsList,
+            };
+            const hash = computeFacadeHash(synthesizeFacadeSource(facadeBase));
+            const newModFacadeBase = {
+                chunk: `/_assets/${coreFile}`,
+                exports: [['__m9_fresh', 'fresh']],
+            };
+            const newModHash = computeFacadeHash(synthesizeFacadeSource(newModFacadeBase));
+            return {
+                ...manifest,
+                staticTreeHash: treeHash,
+                bundles: {
+                    ...manifest.bundles,
+                    appCore: `/_assets/${coreFile}`,
+                },
+                facades: {
+                    ...manifest.facades,
+                    '/script.js': { hash, ...facadeBase },
+                    ...(extraExport ? { '/scripts/newly-added.js': { hash: newModHash, ...newModFacadeBase } } : {}),
+                },
+                files: [...new Set([...manifest.files, coreFile])].sort(),
+            };
+        };
+
+        const buildFrontend = jest.fn(async () => {
+            buildStep += 1;
+            if (buildStep === 1) {
+                return { outputDir: bundleDir, manifest, rollupCache: { step: 1 } };
+            }
+            if (buildStep === 2) {
+                return { outputDir: bundleDir, manifest: buildManifestForCore(nextCoreV2, true, '222222222222'), rollupCache: { step: 2 } };
+            }
+            return { outputDir: bundleDir, manifest: buildManifestForCore(nextCoreV3, true, '333333333333'), rollupCache: { step: 3 } };
+        });
+
+        const middleware = getWebpackServeMiddleware({
+            publicDir,
+            prebuiltBundleDir: null,
+            isBundlingEnabled: () => true,
+            buildFrontend,
+            enableWatcher: true,
+        });
+        await middleware.runWebpackCompiler({ pruneCache: false });
+        expect(buildFrontend).toHaveBeenCalledTimes(1);
+
+        const { port } = await startTestServer(middleware, publicDir);
+
+        // 1. Edit built-in JS (including adding a new module) and request virtual facade directly WITHOUT visiting GET /
+        fs.writeFileSync(path.join(publicDir, 'scripts/newly-added.js'), 'export const fresh = 1;\n', 'utf8');
+        await new Promise((resolve) => setTimeout(resolve, 150));
+
+        // Unrelated API request must not trigger frontend rebuild
+        const apiRes = await rawHttpGet(port, '/api/health');
+        expect(apiRes.status).toBe(200);
+        expect(buildFrontend).toHaveBeenCalledTimes(1);
+
+        // Newly added facade path rebuilds first and serves the fresh virtual facade instead of raw static source
+        const newFacadeRes = await rawHttpGet(port, '/scripts/newly-added.js');
+        expect(newFacadeRes.status).toBe(200);
+        expect(buildFrontend).toHaveBeenCalledTimes(2);
+        expect(newFacadeRes.body).toContain(nextCoreV2);
+        expect(newFacadeRes.body).toContain('__m9_fresh as fresh');
+
+        const updatedScriptFacade = await rawHttpGet(port, '/script.js');
+        expect(updatedScriptFacade.status).toBe(200);
+        expect(updatedScriptFacade.body).toContain(nextCoreV2);
+        expect(updatedScriptFacade.body).toContain('__m0_added as added');
+        expect(buildFrontend).toHaveBeenCalledTimes(2);
+
+        // 2. Edit again and hit /login directly WITHOUT visiting GET / — must refresh active manifest
+        fs.writeFileSync(path.join(publicDir, 'style.css'), 'body { color: #333; }\n', 'utf8');
+        await new Promise((resolve) => setTimeout(resolve, 150));
+
+        const loginRes = await rawHttpGet(port, '/login');
+        expect(loginRes.status).toBe(200);
+        expect(buildFrontend).toHaveBeenCalledTimes(3);
+
+        // New bundle chunk from step 3 is immediately available in allowedAssetFiles
+        const chunkV3Res = await rawHttpGet(port, `/_assets/${nextCoreV3}`);
+        expect(chunkV3Res.status).toBe(200);
+        expect(chunkV3Res.body).toContain('["v3"]');
     });
 });
