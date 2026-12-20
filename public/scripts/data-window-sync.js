@@ -96,6 +96,7 @@ const PATH_CATEGORIES = [
 
 const LOADING = Object.freeze({ kind: 'loading' });
 const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
+const isLoopbackUrl = url => /\/\/(127\.\d+\.\d+\.\d+|localhost|\[::1\]|::1)(:|\/|$)/i.test(String(url || ''));
 
 // Module-level so they survive closing and reopening the window while a
 // request is still in flight.
@@ -346,7 +347,8 @@ export function createSyncSource(state, emit) {
             if (!running) runningSince.delete(id);
             else if (!runningSince.has(id)) runningSince.set(id, localRuns.get(id) ?? now);
             const pendingError = pendingErrors[id] ?? backend.pendingError ?? null;
-            const label = backend.label || id;
+            const labelAuto = Boolean(backend.labelAuto);
+            const label = backend.label || (labelAuto ? t`Pending device` : id);
             let backendState = 'ok';
             if (running) backendState = 'running';
             else if (pendingError) backendState = 'unknown';
@@ -359,6 +361,7 @@ export function createSyncSource(state, emit) {
                 id,
                 kind: backend.kind === 's3' ? 's3' : 'lan',
                 label,
+                labelAuto,
                 state: backendState,
                 lastSync: Number(lastSync.at) || 0,
                 startedAt: running ? runningSince.get(id) : undefined,
@@ -627,8 +630,31 @@ export function createSyncSource(state, emit) {
         },
 
         async createPairLink({ label, categories: selected }) {
-            const { response, body } = await requestJson(SYNC_ENDPOINTS.pairStart, { method: 'POST', body: JSON.stringify({ label, categories: selected }) });
-            if (!response.ok || !body.peerId) {
+            const { response, body } = await requestJson(SYNC_ENDPOINTS.pairStart, {
+                method: 'POST',
+                body: JSON.stringify({ label: String(label || '').trim(), categories: selected }),
+            });
+            if (!response.ok) {
+                throw fail(describeSyncFailure({ stage: 'pair start', status: response.status, code: body.code, body }), body.code);
+            }
+            const lanStatus = body.lanStatus || 'no_lan';
+            if (!body.peerId && (lanStatus === 'permission_denied' || lanStatus === 'pinned_unavailable')) {
+                return {
+                    peerId: null,
+                    label: body.label || '',
+                    labelAuto: Boolean(body.labelAuto),
+                    peerBaseUrl: body.peerBaseUrl || '',
+                    addresses: [],
+                    details: [],
+                    shortToken: null,
+                    wordCodes: {},
+                    lanStatus,
+                    pinnedAddress: body.pinnedAddress ?? null,
+                    lanListener: body.lanListener ?? null,
+                    link: () => '',
+                };
+            }
+            if (!body.peerId) {
                 throw fail(describeSyncFailure({ stage: 'pair start', status: response.status, code: body.code, body }), body.code);
             }
             listenerSelectSeq++;
@@ -642,12 +668,31 @@ export function createSyncSource(state, emit) {
             }
             await refreshBackends();
             const pairing = { peerId: body.peerId, label: body.label, categories: body.categories, pairCode: body.pairCode };
+            const addresses = pairLinkBaseUrls(body);
+            const details = Array.isArray(body.candidateDetails) ? body.candidateDetails : [];
+            const wordCodes = body.wordCodes && typeof body.wordCodes === 'object' ? body.wordCodes : {};
             return {
                 peerId: body.peerId,
-                addresses: pairLinkBaseUrls(body),
-                details: Array.isArray(body.candidateDetails) ? body.candidateDetails : [],
+                label: body.label || '',
+                labelAuto: Boolean(body.labelAuto),
+                peerBaseUrl: body.peerBaseUrl || '',
+                addresses,
+                details,
+                shortToken: body.shortToken ?? null,
+                wordCodes,
+                lanStatus,
+                pinnedAddress: body.pinnedAddress ?? null,
                 lanListener: body.lanListener ?? null,
-                link: address => buildPairLink({ ...pairing, peerBaseUrl: address }),
+                link: (address) => {
+                    const altPool = isLoopbackUrl(address)
+                        ? []
+                        : addresses.filter(candidate => candidate !== address && !isLoopbackUrl(candidate));
+                    return buildPairLink({
+                        ...pairing,
+                        peerBaseUrl: address,
+                        alternateBaseUrls: altPool,
+                    });
+                },
             };
         },
 
@@ -679,6 +724,7 @@ export function createSyncSource(state, emit) {
             const known = categories ? new Set(categories.map(category => category.id)) : null;
             return {
                 url: parsed.peerBaseUrl,
+                alternateBaseUrls: parsed.alternateBaseUrls,
                 peerId: parsed.peerId,
                 code: parsed.pairCode,
                 handle: linkHandle,
@@ -691,25 +737,33 @@ export function createSyncSource(state, emit) {
             return handle ?? '';
         },
 
-        async acceptPair({ url, peerId, code, label, user, pass, categories: selected, signal }) {
+        async acceptPair({ url, alternateBaseUrls, candidateBaseUrls, peerId, code, shortToken, pairShortToken, label, user, pass, categories: selected, signal }) {
             const remotePeerId = String(peerId || '').trim();
-            const prefix = remotePeerId.split('@')[0];
-            const localHandle = await getCurrentHandleForSync();
-            if (localHandle !== null) {
-                handle = localHandle;
-                const expected = sanitizeHandleForPeerId(localHandle);
-                if (expected !== prefix) {
-                    throw fail(t`This pairing link is for ${prefix}, but you're logged in as ${expected}. Pair from the matching account, or use the same handle on both devices.`, 'HANDLE_MISMATCH');
+            const effectiveShortToken = String(pairShortToken || shortToken || '').trim().toLowerCase();
+            if (remotePeerId) {
+                const prefix = remotePeerId.split('@')[0];
+                const localHandle = await getCurrentHandleForSync();
+                if (localHandle !== null) {
+                    handle = localHandle;
+                    const expected = sanitizeHandleForPeerId(localHandle);
+                    if (expected !== prefix) {
+                        throw fail(t`This pairing link is for ${prefix}, but you're logged in as ${expected}. Pair from the matching account, or use the same handle on both devices.`, 'HANDLE_MISMATCH');
+                    }
                 }
             }
             const username = String(user || '').trim();
             const password = String(pass || '');
+            const candidates = Array.isArray(candidateBaseUrls)
+                ? candidateBaseUrls
+                : (Array.isArray(alternateBaseUrls) ? alternateBaseUrls : []);
             const payload = {
                 peerBaseUrl: String(url || '').trim(),
-                remotePeerId,
+                ...(candidates.length ? { candidateBaseUrls: candidates.filter(Boolean) } : {}),
+                ...(remotePeerId ? { remotePeerId } : {}),
                 label: String(label || '').trim(),
-                categories: selected,
+                categories: Array.isArray(selected) ? selected : [],
                 pairCode: String(code || '').trim() || null,
+                ...(effectiveShortToken ? { pairShortToken: effectiveShortToken } : {}),
                 peerAuth: username && password ? { username, password } : null,
             };
             const { response, body } = await requestJson(SYNC_ENDPOINTS.pairAccept, {
@@ -720,7 +774,7 @@ export function createSyncSource(state, emit) {
             if (response.ok && body.ok) {
                 await refreshBackends();
                 checkSyncStatusNow();
-                return find(body.backendId) ?? { id: body.backendId, kind: 'lan', label: body.label || payload.label || remotePeerId, state: 'ok', lastSync: Date.now(), categories: selected, canUndo: true, hasStoredCredentials: Boolean(payload.peerAuth), stalled: [] };
+                return find(body.backendId) ?? { id: body.backendId, kind: 'lan', label: body.label || payload.label || remotePeerId || body.backendId, state: 'ok', lastSync: Date.now(), categories: payload.categories, canUndo: true, hasStoredCredentials: Boolean(payload.peerAuth), stalled: [] };
             }
             // A `backendId` in a failed answer means the pairing was saved and
             // only the first sync failed.
@@ -890,5 +944,7 @@ export function createSyncSource(state, emit) {
             if (!notice) throw fail(t`The chat could not be found.`, 'CHAT_MISSING');
             return await openSyncNoticeTarget(notice);
         },
+
+        refreshBackends,
     };
 }

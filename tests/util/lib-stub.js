@@ -36,6 +36,8 @@ import yaml from 'yaml';
 import * as chevrotain from 'chevrotain';
 import { gzipSync, gzip } from 'fflate';
 import { sha256 } from 'js-sha256';
+import qrcode from 'qrcode-generator';
+import jsQR from 'jsqr';
 
 // In browsers `import DOMPurify from 'dompurify'` returns a pre-bound
 // sanitizer (window is already there). In node it returns a factory the
@@ -72,6 +74,7 @@ export {
     lodash, Fuse, DOMPurify, hljs, localforage, Handlebars, css, Bowser,
     DiffMatchPatch, SVGInject, showdown, moment, seedrandom, Popper, droll,
     morphdom, slideToggle, chalk, yaml, chevrotain, gzipSync, gzip, sha256,
+    qrcode, jsQR,
 };
 
 export default libBundle;
@@ -81,4 +84,5 @@ export default libBundle;
 // at module load doesn't crash.
 export async function getReadability() { return { Readability: null, isProbablyReaderable: () => false }; }
 export async function getDiff2Html() { return () => ''; }
+export async function getQrTools() { return { qrcode, jsQR }; }
 export function initLibraryShims() {}

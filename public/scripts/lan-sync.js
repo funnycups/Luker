@@ -65,9 +65,23 @@ export function claimBackendAction(backendId) {
 
 export { ENDPOINTS as SYNC_ENDPOINTS };
 
-export function buildPairLink({ peerBaseUrl, peerId, label, categories, pairCode }) {
+export function buildPairLink({ peerBaseUrl, alternateBaseUrls, peerId, label, categories, pairCode }) {
     const params = new URLSearchParams();
-    params.set('base', peerBaseUrl);
+    const primary = String(peerBaseUrl || '').trim();
+    params.set('base', primary);
+    if (Array.isArray(alternateBaseUrls)) {
+        const seen = new Set(primary ? [primary] : []);
+        const alts = [];
+        for (const candidate of alternateBaseUrls) {
+            const trimmed = String(candidate || '').trim();
+            if (!trimmed || seen.has(trimmed)) continue;
+            seen.add(trimmed);
+            alts.push(trimmed);
+        }
+        if (alts.length > 0) {
+            params.set('alt', alts.join(','));
+        }
+    }
     params.set('peer', peerId);
     params.set('label', label || '');
     params.set('cats', (categories || []).join(','));
@@ -95,8 +109,17 @@ export function parsePairLink(raw) {
     const base = params.get('base');
     const peer = params.get('peer');
     if (!base || !peer) return null;
+    const seen = new Set([base]);
+    const alternateBaseUrls = [];
+    for (const candidate of (params.get('alt') || '').split(',')) {
+        const url = candidate.trim();
+        if (!url || seen.has(url)) continue;
+        seen.add(url);
+        alternateBaseUrls.push(url);
+    }
     return {
         peerBaseUrl: base,
+        alternateBaseUrls,
         peerId: peer,
         label: params.get('label') || '',
         categories: (params.get('cats') || '').split(',').filter(Boolean),
@@ -213,6 +236,8 @@ function syncErrorCodeMessage(code, body = {}) {
             return t`The peer's Luker version is too old. Upgrade it and sync again.`;
         case 'PAIR_CODE_EXPIRED':
             return t`The pairing code has expired or was already used. Ask the other device to generate a new link.`;
+        case 'PAIR_CODE_LOCKED':
+            return t`Too many invalid pairing code attempts. Ask the other device to generate a new pairing code.`;
         case 'PEER_FORBIDDEN':
             return t`The other device rejected the connection (HTTP 403). Check its IP whitelist settings.`;
         case 'PEER_CALLBACK_FORBIDDEN':

@@ -64,6 +64,7 @@ function createProviderWithSyncSource(stateOverrides = {}) {
         currentHandle: () => 'alice',
         acceptPair: (args) => syncSource.acceptPair(args),
         parsePairLink: (link) => syncSource.parsePairLink(link),
+        refreshBackends: () => syncSource.refreshBackends(),
         isBusy: () => false,
     };
 }

@@ -2,6 +2,13 @@
 import { t } from './i18n.js';
 import { LukerWindow, ic, esc } from './luker-window.js';
 import { createConflictDiffPanels, createConflictDiffQueue } from './sync-conflict-view.js';
+import { decodeLanWordCode, isLikelyWordCodeInput } from './util/lan-pair-code.js';
+import {
+    createCameraQrScanner,
+    decodeQrFromFile,
+    renderQrSvg,
+    supportsLiveCameraScan,
+} from './util/lan-qr.js';
 
 export const dataTitles = () => ({
     list: t`Sync`,
@@ -25,8 +32,8 @@ export const dataHelp = () => ({
     list: [t`Sync automatically exchanges data between this device and others. LAN devices connect directly; S3 relays through an encrypted bucket.`, t`Sync keeps running on the server even if you close the browser. Conflicting files keep a usable version until you choose.`],
     settings: [t`The device name appears in other devices' version history. Leave it blank to use the host name. Renaming only affects later edits; old records stay unchanged.`, t`Sync runs a short while after you stop editing. It also checks other devices for updates at the poll interval.`],
     add: [t`LAN: both devices must be able to reach each other. Generate a link on one and paste it on the other.`, t`S3: use the same bucket, prefix and passphrase on every device.`],
-    pairNew: [t`A link works only once and carries the other device's name and what to sync. Changing the address keeps the same link; click "Regenerate" to void the old one.`, t`The other device must be able to reach this one at the selected address. The login account it enters when connecting is saved on its server.`],
-    pairExist: [t`After you paste the link, the address, device ID and sync content are filled in automatically. Both devices must sign in as the same user; special characters in a username become underscores.`, t`The account is only needed if the other device has a login password. It is saved on this device after pairing and can be cleared from the device menu at any time.`],
+    pairNew: [t`A pairing code or link works only once and carries what to sync. Switching the address keeps the same pairing session, and clicking Start pairing again replaces it.`, t`The other device must be able to reach this one at the selected address. The login account it enters when connecting is saved on its server.`],
+    pairExist: [t`Scan the QR code, import a QR image, enter the pairing words, or paste a pairing link to fill in the connection automatically. Both devices must sign in as the same user.`, t`The account is only needed if the other device has a login password. It is saved on this device after pairing and can be cleared from the device menu at any time.`],
     s3: [t`Devices with the same bucket, prefix and passphrase sync with each other.`, t`The bucket and prefix cannot be changed after saving.`],
     s3Edit: [t`Leave the keys and passphrase blank to keep the current values. The bucket and prefix cannot be changed after saving.`],
     unlock: [t`After a server restart, enter the passphrase again to keep reading and writing this bucket.`],
@@ -68,6 +75,17 @@ function size(bytes) {
 const defaultSyncCats = groups => new Set(groups.flatMap(([, items]) => items.filter(i => !i[2]).map(i => i[0])));
 const allSyncCats = groups => groups.flatMap(([, items]) => items.map(i => i[0]));
 const isLoopback = url => /\/\/(127\.\d+\.\d+\.\d+|localhost|\[::1\]|::1)(:|\/|$)/i.test(url);
+function isSelfPairUrl(url) {
+    if (!url) return false;
+    if (isLoopback(url)) return true;
+    const currentOrigin = globalThis.location?.origin;
+    if (!currentOrigin || currentOrigin === 'null') return false;
+    try {
+        return new URL(url).origin === currentOrigin;
+    } catch {
+        return false;
+    }
+}
 const firstReachable = (list, details = []) => {
     if (details.length > 0) {
         return details.find(d => d.autoSelect)?.url || list.find(a => isLoopback(a)) || list[0];
@@ -242,10 +260,12 @@ export class DataPages extends LukerWindow {
         this.finishTimer = null;
         this.conflictTrees = new Map();
         this.conflictQueue = createConflictDiffQueue(2);
+        this.qrScanner = null;
     }
 
     afterRender() {
         this.mountConflictViews();
+        this.mountPairQrSvg();
     }
 
     /**
@@ -298,6 +318,7 @@ export class DataPages extends LukerWindow {
     }
 
     destroy() {
+        this.stopQrScanner();
         for (const page of this.stack.sync || []) {
             this.abortPairAccept(page);
         }
@@ -309,8 +330,25 @@ export class DataPages extends LukerWindow {
     }
 
     pop() {
+        this.stopQrScanner();
         this.abortPairAccept(this.top);
+        const fromView = this.top?.view;
         super.pop();
+        if (this.tab === 'sync' && (fromView === 'pairNew' || this.top?.view === 'list')) {
+            void this.p.refreshBackends();
+        }
+    }
+
+    navigate(target) {
+        this.stopQrScanner();
+        super.navigate(target);
+    }
+
+    onClick(e) {
+        if (e.target.closest?.('[data-act="tab"]')) {
+            this.stopQrScanner();
+        }
+        return super.onClick(e);
     }
 
     get snap() {
@@ -322,6 +360,7 @@ export class DataPages extends LukerWindow {
     }
 
     push(view, params = {}) {
+        this.stopQrScanner();
         this.menu = null;
         super.push(view, params);
     }
@@ -615,7 +654,7 @@ export class DataPages extends LukerWindow {
             <div class="dw-card${locked ? ' locked' : ''}" data-backend="${esc(b.id)}" data-kind="${b.kind}" data-state="${b.stalled?.length && b.state === 'ok' ? 'attention' : b.state}">
                 <span class="dw-card-icon">${ic(b.kind === 's3' ? 'cloud' : 'lan')}</span>
                 <div class="dw-card-main">
-                    <div class="dw-card-title"><span class="dw-card-name">${esc(b.label)}</span><span class="dw-kind">${b.kind === 's3' ? 'S3' : t`LAN`}</span></div>
+                    <div class="dw-card-title"><span class="dw-card-name">${esc(b.label || t`Pending device`)}</span><span class="dw-kind">${b.kind === 's3' ? 'S3' : t`LAN`}</span></div>
                     <div class="dw-card-meta"><span class="dw-pilltag ${tagCls}">${tagText}</span><span>${esc(detail)}</span></div>
                 </div>
                 <div class="dw-card-act">
@@ -657,62 +696,257 @@ export class DataPages extends LukerWindow {
             <div class="dw-options">${this.option('s3', 'cloud', t`Use S3 storage`, 'blue')}</div>`;
     }
 
+    activePairQrLink(page = this.top) {
+        if (page?.view !== 'pairNew' || !page.result) return '';
+        const status = page.result.lanStatus;
+        if (status === 'permission_denied' || status === 'pinned_unavailable' || status === 'no_lan') return '';
+        if (status === 'deprioritized_only' && (!page.addr || isLoopback(page.addr))) return '';
+        if (!page.addr) return '';
+        return page.result.link(page.addr);
+    }
+
+    mountPairQrSvg() {
+        const page = this.top;
+        const slot = this.root.querySelector('[data-qr-slot]');
+        const link = this.activePairQrLink(page);
+        if (!slot || !link) return;
+        const key = `${page.result.peerId}|${link}`;
+        if (page.qrKey === key && page.qrSvg) {
+            slot.innerHTML = page.qrSvg;
+            return;
+        }
+        if (page.qrKey === key && page.qrError) {
+            slot.innerHTML = `<div class="dw-err">${esc(page.qrError)}</div>`;
+            return;
+        }
+        page.qrKey = key;
+        page.qrSvg = '';
+        page.qrError = null;
+        renderQrSvg(link).then(
+            (svg) => {
+                if (this.top !== page || page.qrKey !== key) return;
+                page.qrSvg = svg;
+                const liveSlot = this.root.querySelector('[data-qr-slot]');
+                if (liveSlot) liveSlot.innerHTML = svg;
+            },
+            (err) => {
+                if (this.top !== page || page.qrKey !== key) return;
+                const message = t`Could not render QR code: ${err?.message || String(err)}`;
+                page.qrError = message;
+                const liveSlot = this.root.querySelector('[data-qr-slot]');
+                if (liveSlot) liveSlot.innerHTML = `<div class="dw-err">${esc(message)}</div>`;
+            },
+        );
+    }
+
+    renderPairWordCodeCard(wordCode) {
+        const words = String(wordCode || '').split('-').filter(Boolean);
+        return `
+            <div class="dw-word-card">
+                <div class="dw-word-label">${t`Pairing words`}</div>
+                <div class="dw-word-pills" aria-label="${esc(wordCode)}">${words.map(word => `<span class="dw-word-pill">${esc(word)}</span>`).join('')}</div>
+                <div class="dw-word-actions">
+                    <button class="dw-btn primary" data-act="copy" data-text="${esc(wordCode)}">${ic('copy')}${t`Copy words`}</button>
+                    <button class="dw-btn icon" data-act="pair-gen" title="${t`Start a new pairing session`}">${ic('sync')}</button>
+                </div>
+            </div>`;
+    }
+
     viewPairNew() {
         const tp = this.top;
         tp.cats ??= defaultSyncCats(this.snap.syncCategories);
         tp.label ??= '';
         if (tp.result) {
-            const link = tp.result.link(tp.addr);
+            const status = tp.result.lanStatus || 'no_lan';
             const details = tp.result.details || [];
-            const hasLan = hasReachableLanCandidate(tp.result.addresses, details);
             const bannerError = tp.addrError || tp.error;
+            const listenerHtml = renderLanListenerBanner(tp.result.lanListener, 'sync');
+            const errHtml = bannerError ? `<div class="dw-banner error">${ic('x')}<span>${esc(bannerError)}</span></div>` : '';
+
+            if (status === 'permission_denied') {
+                return `
+                    <div class="dw-banner error" data-pair-status="permission_denied">${ic('x')}<span>${t`Outbound LAN sync is disabled for this account. Ask an administrator to enable private-address sync, then try again.`}</span></div>
+                    ${listenerHtml}
+                    ${errHtml}
+                    ${this.foot(`<button class="dw-btn" data-act="pair-gen">${ic('sync')}${t`Check network again`}</button><button class="dw-btn primary big" data-act="done-pair">${t`Done`}</button>`)}`;
+            }
+
+            if (status === 'pinned_unavailable') {
+                const pinned = tp.result.pinnedAddress || '';
+                return `
+                    <div class="dw-banner error" data-pair-status="pinned_unavailable">${ic('x')}<span>${esc(t`The configured LAN address (${pinned}) is unavailable on this device. Connect to that network or update the server listen address, then check again.`)}</span></div>
+                    ${listenerHtml}
+                    ${errHtml}
+                    ${this.foot(`<button class="dw-btn" data-act="pair-gen">${ic('sync')}${t`Check network again`}</button><button class="dw-btn primary big" data-act="done-pair">${t`Done`}</button>`)}`;
+            }
+
+            if (status === 'no_lan') {
+                const localUrl = tp.result.addresses.find(a => isLoopback(a)) || tp.result.addresses[0] || '';
+                const localLink = localUrl ? tp.result.link(localUrl) : '';
+                return `
+                    <div class="dw-banner warning" data-pair-status="no_lan">${ic('warn')}<span>${t`No LAN or hotspot network was detected. Connect both devices to the same Wi-Fi or hotspot, then check again.`}</span></div>
+                    ${listenerHtml}
+                    ${errHtml}
+                    ${localLink ? `
+                        <details>
+                            <summary class="dw-more">${ic('chev', 'dw-chev')}${t`Same-machine local testing`}</summary>
+                            <div class="dw-more-body">
+                                <div class="dw-linkbox">
+                                    <input class="dw-inp mono" readonly value="${esc(localLink)}">
+                                    <button class="dw-btn" data-act="copy" data-text="${esc(localLink)}">${ic('copy')}${t`Copy`}</button>
+                                </div>
+                            </div>
+                        </details>` : ''}
+                    ${this.foot(`<button class="dw-btn primary big${tp.busy ? ' busy' : ''}" data-act="pair-gen">${tp.busy ? ic('sync', 'dw-spin') : ic('sync')}${t`Check network again`}</button><button class="dw-btn big" data-act="done-pair">${t`Done`}</button>`)}`;
+            }
+
+            if (status === 'deprioritized_only') {
+                const choices = details.filter(d => !isLoopback(d.url));
+                const selected = tp.addr && !isLoopback(tp.addr) ? tp.addr : '';
+                const link = selected ? tp.result.link(selected) : '';
+                const wordCode = selected ? (tp.result.wordCodes?.[selected] || '') : '';
+                return `
+                    <div class="dw-banner warning" data-pair-status="deprioritized_only">${ic('warn')}<span>${t`Only virtual or VPN network interfaces were detected. Choose the address the other device can reach.`}</span></div>
+                    ${listenerHtml}
+                    ${errHtml}
+                    <div class="dw-iface-list">
+                        ${choices.map(d => `
+                            <button class="dw-iface-btn${d.url === selected ? ' on' : ''}" data-act="pair-pick-addr" data-addr="${esc(d.url)}">
+                                <span class="dw-iface-url mono">${esc(d.url)}</span>
+                                <span class="dw-iface-meta">${esc(d.iface || d.tier || '')}</span>
+                            </button>`).join('')}
+                    </div>
+                    ${selected ? `
+                        <div class="dw-qr-card">
+                            <div class="dw-qr-frame" data-qr-slot>${tp.qrSvg || `<span class="dw-qr-loading">${ic('sync', 'dw-spin')}</span>`}</div>
+                        </div>
+                        ${wordCode ? this.renderPairWordCodeCard(wordCode) : ''}
+                        <details>
+                            <summary class="dw-more">${ic('chev', 'dw-chev')}${t`Advanced: switch network address or copy full link`}</summary>
+                            <div class="dw-more-body">
+                                <div class="dw-linkbox">
+                                    <input class="dw-inp mono" readonly value="${esc(link)}">
+                                    <button class="dw-btn" data-act="copy" data-text="${esc(link)}">${ic('copy')}${t`Copy`}</button>
+                                </div>
+                            </div>
+                        </details>` : ''}
+                    ${this.foot(`<button class="dw-btn" data-act="pair-gen">${ic('sync')}${t`Check network again`}</button><button class="dw-btn big" data-act="done-pair">${t`Done`}</button>`)}`;
+            }
+
+            if (status === 'public_host_only') {
+                const link = tp.result.link(tp.addr);
+                return `
+                    <div class="dw-step" data-pair-status="public_host_only"><i>${ic('check')}</i>${t`Scan the QR code or copy the full pairing link on the other device`}</div>
+                    ${listenerHtml}
+                    ${errHtml}
+                    <div class="dw-qr-card">
+                        <div class="dw-qr-frame" data-qr-slot>${tp.qrSvg || `<span class="dw-qr-loading">${ic('sync', 'dw-spin')}</span>`}</div>
+                    </div>
+                    <div class="dw-linkbox">
+                        <input class="dw-inp mono" readonly value="${esc(link)}">
+                        <button class="dw-btn primary" data-act="copy" data-text="${esc(link)}">${ic('copy')}${t`Copy`}</button>
+                        <button class="dw-btn icon" data-act="pair-gen" title="${t`Start a new pairing session`}">${ic('sync')}</button>
+                    </div>
+                    ${this.foot(`<button class="dw-btn big" data-act="done-pair">${t`Done`}</button>`)}`;
+            }
+
+            const link = tp.result.link(tp.addr);
+            const wordCode = tp.result.wordCodes?.[tp.addr] || '';
+            const stepText = tp.label.trim()
+                ? t`Scan the QR code or enter the pairing words on "${tp.label.trim()}"`
+                : t`Scan the QR code or enter the pairing words on the other device`;
             return `
-                <div class="dw-step"><i>${ic('check')}</i>${t`Link generated. "${esc(tp.label)}" was added to the sync list and is waiting for the other device to connect`}</div>
-                <div class="dw-step"><i>2</i>${t`On "${esc(tp.label)}", open "Connect to another device" and paste this link`}</div>
-                ${renderLanListenerBanner(tp.result.lanListener, 'sync')}
-                ${bannerError ? `<div class="dw-banner error">${ic('x')}<span>${esc(bannerError)}</span></div>` : ''}
-                ${tp.result.addresses.length > 1 ? `
-                    <label class="dw-field"><span>${t`Address the other device uses to reach this one`}</span>
-                        <select class="dw-inp" data-act-change="pair-addr">${tp.result.addresses.map(a => `<option value="${esc(a)}" ${a === tp.addr ? 'selected' : ''}>${esc(addressOptionLabel(a, details))}</option>`).join('')}</select>
-                    </label>` : ''}
-                ${isLoopback(tp.addr) ? `<div class="dw-banner warning">${ic('warn')}<span>${hasLan ? t`Only this device can reach this address; other devices can't connect` : t`No LAN or hotspot network was detected. Connect both devices to the same Wi-Fi or hotspot, then generate the link again.`}</span></div>` : ''}
-                <div class="dw-linkbox">
-                    <input class="dw-inp mono" readonly value="${esc(link)}">
-                    <button class="dw-btn primary" data-act="copy" data-text="${esc(link)}">${ic('copy')}${t`Copy`}</button>
-                    <button class="dw-btn icon" data-act="pair-gen" title="${t`Generate a new link (the old one stops working)`}">${ic('sync')}</button>
+                <div class="dw-step" data-pair-status="ready"><i>${ic('check')}</i>${esc(stepText)}</div>
+                ${listenerHtml}
+                ${errHtml}
+                ${isLoopback(tp.addr) ? `<div class="dw-banner warning">${ic('warn')}<span>${t`Only this device can reach this address; other devices can't connect`}</span></div>` : ''}
+                <div class="dw-qr-card">
+                    <div class="dw-qr-frame" data-qr-slot>${tp.qrSvg || `<span class="dw-qr-loading">${ic('sync', 'dw-spin')}</span>`}</div>
                 </div>
+                ${wordCode ? this.renderPairWordCodeCard(wordCode) : `
+                    <div class="dw-linkbox">
+                        <input class="dw-inp mono" readonly value="${esc(link)}">
+                        <button class="dw-btn primary" data-act="copy" data-text="${esc(link)}">${ic('copy')}${t`Copy`}</button>
+                        <button class="dw-btn icon" data-act="pair-gen" title="${t`Start a new pairing session`}">${ic('sync')}</button>
+                    </div>`}
+                ${(tp.result.addresses.length > 1 || wordCode) ? `
+                <details data-pair-advanced${tp.advancedOpen ? ' open' : ''}>
+                    <summary class="dw-more">${ic('chev', 'dw-chev')}${t`Advanced: switch network address or copy full link`}</summary>
+                    <div class="dw-more-body">
+                        ${tp.result.addresses.length > 1 ? `
+                            <label class="dw-field"><span>${t`Address the other device uses to reach this one`}</span>
+                                <select class="dw-inp" data-act-change="pair-addr">${tp.result.addresses.map(a => `<option value="${esc(a)}" ${a === tp.addr ? 'selected' : ''}>${esc(addressOptionLabel(a, details))}</option>`).join('')}</select>
+                            </label>` : ''}
+                        ${wordCode ? `
+                        <div class="dw-linkbox">
+                            <input class="dw-inp mono" readonly value="${esc(link)}">
+                            <button class="dw-btn" data-act="copy" data-text="${esc(link)}">${ic('copy')}${t`Copy`}</button>
+                            <button class="dw-btn icon" data-act="pair-gen" title="${t`Start a new pairing session`}">${ic('sync')}</button>
+                        </div>` : ''}
+                    </div>
+                </details>` : ''}
                 ${this.foot(`<button class="dw-btn big" data-act="done-pair">${t`Done`}</button>`)}`;
         }
         return `
-            <label class="dw-field"><span>${t`Other device name`}</span><input class="dw-inp" data-model="top.label" value="${esc(tp.label)}" placeholder="${t`e.g. Phone, Laptop`}"></label>
+            <label class="dw-field"><span>${t`Other device name (optional)`}</span><input class="dw-inp" data-model="top.label" value="${esc(tp.label)}" placeholder="${t`e.g. Phone, Laptop`}"></label>
             ${this.syncCats('pairNew', tp.cats)}
             ${tp.error ? `<div class="dw-err">${esc(tp.error)}</div>` : ''}
-            ${this.foot(`<button class="dw-btn primary big${tp.busy ? ' busy' : ''}" data-act="pair-gen">${tp.busy ? ic('sync', 'dw-spin') : ic('qr')}${t`Generate pairing link`}</button>`)}`;
+            ${this.foot(`<button class="dw-btn primary big${tp.busy ? ' busy' : ''}" data-act="pair-gen">${tp.busy ? ic('sync', 'dw-spin') : ic('qr')}${t`Start pairing`}</button>`)}`;
+    }
+
+    renderPairParseHint(page = this.top) {
+        const hint = page?.parseHint;
+        if (!hint?.text) return '';
+        return `<div class="dw-pair-hint is-${hint.tone}">${esc(hint.text)}</div>`;
     }
 
     viewPairExist() {
         const tp = this.top;
         tp.cats ??= defaultSyncCats(this.snap.syncCategories);
-        tp.form ??= { link: '', url: '', peerId: '', code: '', handle: '', label: '', user: '', pass: '' };
+        tp.catsCustomized ??= false;
+        tp.catsFromLink ??= false;
+        tp.labelFromLink ??= false;
+        tp.form ??= { link: '', url: '', alternateBaseUrls: [], peerId: '', code: '', shortToken: '', handle: '', label: '', user: '', pass: '' };
         const f = tp.form;
+        const canScan = supportsLiveCameraScan();
+        const isWordMode = Boolean(f.shortToken && !f.peerId);
         return `
-            <label class="dw-field"><span>${t`Pairing link`}</span><input class="dw-inp mono" data-model="top.form.link" data-act-input="parse-link" value="${esc(f.link)}" placeholder="${t`Paste the link generated on the other device`}"></label>
+            <div class="dw-qr-actions">
+                ${canScan ? `<button class="dw-btn primary" type="button" data-act="qr-scan-start">${ic('camera')}${t`Scan QR code`}</button>` : ''}
+                <button class="dw-btn" type="button" data-act="qr-import">${ic('image')}${t`Import QR image`}</button>
+                <input type="file" accept="image/*" data-role="qr-file" hidden>
+            </div>
+            ${tp.scanActive || tp.scanStarting ? `
+                <div class="dw-qr-viewfinder">
+                    <video class="dw-qr-video" autoplay playsinline muted data-role="qr-video"></video>
+                    <div class="dw-qr-controls">
+                        <button class="dw-btn sm" type="button" data-act="qr-scan-switch">${ic('sync')}${t`Switch camera`}</button>
+                        <button class="dw-btn sm" type="button" data-act="qr-scan-stop">${ic('x')}${t`Close camera`}</button>
+                    </div>
+                </div>` : ''}
+            ${tp.scanError ? `<div class="dw-err">${esc(tp.scanError)}</div>` : ''}
+            <label class="dw-field">
+                <span>${t`Pairing code or link`}</span>
+                <input class="dw-inp mono" data-model="top.form.link" data-act-input="parse-link" value="${esc(f.link)}" placeholder="${t`Enter pairing words or paste the pairing link`}" autocomplete="off" spellcheck="false">
+            </label>
+            <div data-region="pair-parse-hint">${this.renderPairParseHint(tp)}</div>
             <details ${tp.manual ? 'open' : ''}>
-                <summary class="dw-more">${ic('chev', 'dw-chev')}${t`Enter manually / the other device has a login password`}</summary>
+                <summary class="dw-more">${ic('chev', 'dw-chev')}${t`Advanced: optional name, manual entry, or login password`}</summary>
                 <div class="dw-more-body">
+                    <label class="dw-field"><span>${t`Other device name (optional)`}</span><input class="dw-inp" data-model="top.form.label" value="${esc(f.label)}" placeholder="${t`Leave blank to use the other device's name`}"></label>
                     <div class="dw-grid2">
                         <label class="dw-field"><span>${t`Other device address`}</span><input class="dw-inp" data-model="top.form.url" value="${esc(f.url)}" placeholder="http://192.168.1.42:8000"></label>
                         <label class="dw-field"><span>${t`Other device ID`}</span><input class="dw-inp" data-model="top.form.peerId" value="${esc(f.peerId)}"></label>
                     </div>
-                    <label class="dw-field"><span>${t`Other device name`}</span><input class="dw-inp" data-model="top.form.label" value="${esc(f.label)}" placeholder="${t`Leave blank to use the device ID`}"></label>
                     <div class="dw-grid2">
                         <label class="dw-field"><span>${t`Login account on the other device`}</span><input class="dw-inp" data-model="top.form.user" data-focus="user" value="${esc(f.user)}" autocomplete="off"></label>
                         <label class="dw-field"><span>${t`Password`}</span>${this.pw('top.form.pass', f.pass)}</label>
                     </div>
+                    <div data-region="pair-inherit">${isWordMode && !tp.catsCustomized ? `<div class="dw-pair-inherit">${t`Sync content defaults to the other device's selection unless you change it below.`}</div>` : ''}</div>
+                    <div data-region="pair-cats">${this.syncCats('pairExist', tp.cats)}</div>
                 </div>
             </details>
-            ${this.syncCats('pairExist', tp.cats)}
-            ${tp.error ? `<div class="dw-err">${esc(tp.error)}</div>` : ''}
+            <div data-region="pair-error">${tp.error ? `<div class="dw-err">${esc(tp.error)}</div>` : ''}</div>
             ${this.foot(`${tp.busy ? `<button class="dw-btn big" data-act="pair-cancel">${t`Cancel`}</button>` : ''}<button class="dw-btn primary big${tp.busy ? ' busy' : ''}" data-act="pair-accept">${tp.busy ? `${ic('sync', 'dw-spin')}${t`Pairing…`}` : `${ic('link')}${t`Pair and sync`}`}</button>`)}`;
     }
 
@@ -991,9 +1225,146 @@ export class DataPages extends LukerWindow {
         obj[parts[parts.length - 1]] = value;
     }
 
+    resetLinkPopulatedFields(tp) {
+        if (tp.labelFromLink) {
+            tp.form.label = '';
+            tp.labelFromLink = false;
+        }
+        if (tp.catsFromLink) {
+            tp.catsFromLink = false;
+            if (!tp.catsCustomized) {
+                tp.cats = defaultSyncCats(this.snap.syncCategories);
+            }
+        }
+    }
+
+    applyPairInput(raw, { fromQr = false } = {}) {
+        const tp = this.top;
+        tp.cats ??= defaultSyncCats(this.snap.syncCategories);
+        tp.catsCustomized ??= false;
+        tp.catsFromLink ??= false;
+        tp.labelFromLink ??= false;
+        tp.form ??= { link: '', url: '', alternateBaseUrls: [], peerId: '', code: '', shortToken: '', handle: '', label: '', user: '', pass: '' };
+        const f = tp.form;
+        const trimmed = String(raw || '').trim();
+        if (!trimmed) {
+            Object.assign(f, { url: '', alternateBaseUrls: [], peerId: '', code: '', shortToken: '', handle: '' });
+            this.resetLinkPopulatedFields(tp);
+            tp.parseHint = null;
+            return { ok: false, empty: true };
+        }
+        const parsedLink = this.p.parsePairLink(trimmed);
+        if (parsedLink) {
+            const { categories, alternateBaseUrls = [], label, ...fields } = parsedLink;
+            Object.assign(f, fields, { alternateBaseUrls, shortToken: '' });
+            if (!f.label || tp.labelFromLink) {
+                f.label = label || '';
+                tp.labelFromLink = Boolean(label);
+            }
+            if (!tp.catsCustomized) {
+                if (categories.length) {
+                    tp.cats = new Set(categories);
+                    tp.catsFromLink = true;
+                } else if (tp.catsFromLink) {
+                    tp.cats = defaultSyncCats(this.snap.syncCategories);
+                    tp.catsFromLink = false;
+                }
+            }
+            tp.error = null;
+            const altCount = alternateBaseUrls.length;
+            tp.parseHint = {
+                tone: 'ok',
+                text: altCount > 0
+                    ? t`Target address: ${parsedLink.url} (+${altCount} fallback)`
+                    : t`Target address: ${parsedLink.url}`,
+            };
+            return { ok: true, mode: 'link', url: parsedLink.url };
+        }
+        if (isLikelyWordCodeInput(trimmed)) {
+            const decoded = decodeLanWordCode(trimmed);
+            if (decoded.ok) {
+                this.resetLinkPopulatedFields(tp);
+                Object.assign(f, {
+                    url: decoded.baseUrl,
+                    alternateBaseUrls: [],
+                    peerId: '',
+                    code: '',
+                    shortToken: decoded.shortToken,
+                    handle: '',
+                });
+                tp.error = null;
+                tp.parseHint = {
+                    tone: 'ok',
+                    text: t`Target address: ${decoded.baseUrl}`,
+                };
+                return { ok: true, mode: 'word', url: decoded.baseUrl };
+            }
+            Object.assign(f, { url: '', alternateBaseUrls: [], peerId: '', code: '', shortToken: '', handle: '' });
+            this.resetLinkPopulatedFields(tp);
+            if (decoded.error === 'UNKNOWN_WORD') {
+                tp.parseHint = {
+                    tone: 'error',
+                    text: t`Unknown pairing word: "${decoded.word}". Check spelling and try again.`,
+                };
+            } else if (decoded.error === 'INVALID_CHECKSUM') {
+                tp.parseHint = {
+                    tone: 'error',
+                    text: t`The pairing words do not match the checksum. Check for typos or swapped words.`,
+                };
+            } else if (decoded.error === 'INVALID_LENGTH') {
+                tp.parseHint = {
+                    tone: 'warn',
+                    text: t`Incomplete or extra pairing words. Enter all words shown on the other device.`,
+                };
+            }
+            return { ok: false, error: decoded.error };
+        }
+        Object.assign(f, { url: '', alternateBaseUrls: [], peerId: '', code: '', shortToken: '', handle: '' });
+        this.resetLinkPopulatedFields(tp);
+        tp.parseHint = {
+            tone: 'warn',
+            text: fromQr
+                ? t`This QR code is not a valid Luker pairing code.`
+                : t`Could not parse this pairing code or link yet.`,
+        };
+        return { ok: false, error: 'INVALID_FORMAT' };
+    }
+
+    syncPairExistDom() {
+        const tp = this.top;
+        if (tp?.view !== 'pairExist') return;
+        const f = tp.form;
+        const isWordMode = Boolean(f.shortToken && !f.peerId);
+        const hintSlot = this.root.querySelector('[data-region="pair-parse-hint"]');
+        if (hintSlot) hintSlot.innerHTML = this.renderPairParseHint(tp);
+        for (const field of ['url', 'peerId', 'label']) {
+            const input = this.root.querySelector(`[data-model="top.form.${field}"]`);
+            if (input && input !== document.activeElement && input.value !== (f[field] || '')) {
+                input.value = f[field] || '';
+            }
+        }
+        const inheritSlot = this.root.querySelector('[data-region="pair-inherit"]');
+        if (inheritSlot) {
+            inheritSlot.innerHTML = isWordMode && !tp.catsCustomized
+                ? `<div class="dw-pair-inherit">${t`Sync content defaults to the other device's selection unless you change it below.`}</div>`
+                : '';
+        }
+        const catsSlot = this.root.querySelector('[data-region="pair-cats"]');
+        if (catsSlot) {
+            catsSlot.innerHTML = this.syncCats('pairExist', tp.cats);
+        }
+        const errSlot = this.root.querySelector('[data-region="pair-error"]');
+        if (errSlot) {
+            errSlot.innerHTML = tp.error ? `<div class="dw-err">${esc(tp.error)}</div>` : '';
+        }
+    }
+
     onInput(e) {
         const el = e.target;
         if (el.dataset.model) this.setModel(el.dataset.model, el.value);
+        if (this.top?.view === 'pairExist' && el.dataset.model === 'top.form.label') {
+            this.top.labelFromLink = false;
+        }
         if (/^(device|schedule)\./.test(el.dataset.model || '')) this.settingsDirty.add(el.dataset.model);
         // A new link after a finished migration starts over; bring back the start button and keep typing.
         if (el.dataset.model === 'migrate.inLink' && this.f.migrate.done && !this.f.migrate.running && el.value.trim()) {
@@ -1005,23 +1376,22 @@ export class DataPages extends LukerWindow {
             input?.setSelectionRange(caret, caret);
         }
         if (el.dataset.actInput === 'parse-link') {
-            const parsed = this.p.parsePairLink(el.value);
-            if (!parsed) return;
-            const { categories, ...fields } = parsed;
-            Object.assign(this.top.form, fields);
-            if (categories.length) this.top.cats = new Set(categories);
-            this.top.error = null;
-            this.rerender();
+            this.applyPairInput(el.value);
+            this.syncPairExistDom();
         }
     }
 
     onChange(e) {
         const el = e.target;
+        const page = this.top;
         if (el.dataset.actChange === 'pair-addr') {
-            const page = this.top;
             const result = page.result;
             page.addr = el.value;
+            page.advancedOpen = true;
             page.addrError = null;
+            page.qrKey = '';
+            page.qrSvg = '';
+            page.qrError = null;
             const seq = (page.addrSeq || 0) + 1;
             page.addrSeq = seq;
             this.rerender();
@@ -1089,6 +1459,11 @@ export class DataPages extends LukerWindow {
             }
         }
         if (el.dataset.role === 'file' && el.files?.[0]) this.setFile(el.files[0]);
+        if (el.dataset.role === 'qr-file' && el.files?.[0]) {
+            const file = el.files[0];
+            el.value = '';
+            void this.importQrFile(file);
+        }
     }
 
     onDrag(e, over) {
@@ -1179,8 +1554,13 @@ export class DataPages extends LukerWindow {
             }
             case 'copy': return this.copy(el.dataset.text);
             case 'pair-gen': return this.pairGen();
+            case 'pair-pick-addr': return this.pairPickAddress(el.dataset.addr);
             case 'pair-accept': return this.pairAccept();
             case 'pair-cancel': return this.pairCancel();
+            case 'qr-scan-start': return this.startQrScan();
+            case 'qr-scan-switch': return this.switchQrCamera();
+            case 'qr-scan-stop': return this.stopQrScanner({ rerender: true });
+            case 'qr-import': return this.root.querySelector('[data-role="qr-file"]')?.click();
             case 'toggle-quotes':
                 this.top.form.stripQuotes = !this.top.form.stripQuotes;
                 el.classList.toggle('on', this.top.form.stripQuotes);
@@ -1200,6 +1580,7 @@ export class DataPages extends LukerWindow {
             case 'notice-x': return this.dismissNotice(id);
             case 'done-pair':
                 this.stack.sync = [{ view: 'list' }];
+                void this.p.refreshBackends();
                 return this.render();
             case 'upload-resume': return this.restoreGo(true);
             case 'upload-cancel':
@@ -1228,6 +1609,10 @@ export class DataPages extends LukerWindow {
 
     toggleCat(el) {
         const set = this.catSet(el.dataset.set);
+        if (el.dataset.set === 'pairExist') {
+            this.top.catsCustomized = true;
+            this.top.catsFromLink = false;
+        }
         if (el.dataset.act === 'cat') {
             set.has(el.dataset.id) ? set.delete(el.dataset.id) : set.add(el.dataset.id);
         } else {
@@ -1379,22 +1764,194 @@ export class DataPages extends LukerWindow {
         }
     }
 
+    stopQrScanner({ rerender = false } = {}) {
+        const scanner = this.qrScanner;
+        this.qrScanner = null;
+        if (scanner) {
+            scanner.stop();
+        }
+        const page = this.top;
+        if (page) {
+            page.scanSeq = (page.scanSeq || 0) + 1;
+            page.scanActive = false;
+            page.scanStarting = false;
+        }
+        if (rerender && this.root.isConnected) {
+            this.rerender();
+        }
+    }
+
+    async startQrScan() {
+        const page = this.top;
+        if (page?.view !== 'pairExist') return;
+        if (!supportsLiveCameraScan()) {
+            page.scanError = t`Camera scanning is not available in this browser.`;
+            this.rerender();
+            return;
+        }
+        this.stopQrScanner();
+        const seq = (page.scanSeq || 0) + 1;
+        page.scanSeq = seq;
+        page.scanStarting = true;
+        page.scanActive = true;
+        page.scanError = null;
+        page.error = null;
+        this.rerender();
+        const videoEl = this.root.querySelector('[data-role="qr-video"]');
+        if (!videoEl || this.top !== page || page.scanSeq !== seq) {
+            page.scanStarting = false;
+            page.scanActive = false;
+            return;
+        }
+        const scanner = createCameraQrScanner({
+            videoEl,
+            onDecode: (text) => {
+                if (this.top !== page || page.scanSeq !== seq) return;
+                void this.handleQrDecoded(text);
+            },
+            onError: (err) => {
+                if (this.top !== page || page.scanSeq !== seq) return;
+                this.qrScanner = null;
+                page.scanActive = false;
+                page.scanStarting = false;
+                page.scanError = err?.name === 'NotAllowedError'
+                    ? t`Camera permission was denied. Allow camera access or import a QR image instead.`
+                    : t`Could not start camera scanning: ${err?.message || String(err)}`;
+                if (this.root.isConnected) this.rerender();
+            },
+        });
+        this.qrScanner = scanner;
+        await scanner.start();
+        if (this.top === page && page.scanSeq === seq && this.qrScanner === scanner) {
+            page.scanStarting = false;
+        }
+    }
+
+    async switchQrCamera() {
+        if (!this.qrScanner) return;
+        await this.qrScanner.switchCamera();
+    }
+
+    async importQrFile(file) {
+        const page = this.top;
+        if (page?.view !== 'pairExist') return;
+        this.stopQrScanner();
+        page.scanError = null;
+        page.error = null;
+        try {
+            const decoded = await decodeQrFromFile(file);
+            if (this.top !== page) return;
+            if (!decoded) {
+                page.error = t`No QR code was found in the selected image.`;
+                this.rerender();
+                return;
+            }
+            await this.handleQrDecoded(decoded);
+        } catch (err) {
+            if (this.top !== page) return;
+            page.error = t`Could not read the QR image: ${err?.message || String(err)}`;
+            this.rerender();
+        }
+    }
+
+    async handleQrDecoded(raw) {
+        const page = this.top;
+        this.stopQrScanner();
+        page.form ??= { link: '', url: '', alternateBaseUrls: [], peerId: '', code: '', shortToken: '', handle: '', label: '', user: '', pass: '' };
+        page.form.link = raw;
+        const parsed = this.applyPairInput(raw, { fromQr: true });
+        if (!parsed.ok) {
+            if (parsed.error === 'INVALID_FORMAT') {
+                page.parseHint = null;
+            }
+            page.error = t`This QR code is not a valid Luker pairing code.`;
+            this.rerender();
+            return;
+        }
+        if (isSelfPairUrl(parsed.url)) {
+            page.error = t`This pairing link points to this device's own local address. Make sure both devices are on the same Wi-Fi or hotspot, then generate a new link on the other device.`;
+            this.rerender();
+            return;
+        }
+        const me = this.p.currentHandle();
+        if (page.form.handle && page.form.handle !== me) {
+            page.error = t`This pairing link is for user "${page.form.handle}", but you are signed in as "${me}"`;
+            this.rerender();
+            return;
+        }
+        this.rerender();
+        await this.pairAccept();
+    }
+
+    pairPickAddress(addr) {
+        const page = this.top;
+        const result = page?.result;
+        if (!result || !addr) return;
+        page.addr = addr;
+        page.addrError = null;
+        page.qrKey = '';
+        page.qrSvg = '';
+        page.qrError = null;
+        const seq = (page.addrSeq || 0) + 1;
+        page.addrSeq = seq;
+        this.rerender();
+        if (result.lanListener?.mode === 'managed' && result.peerId) {
+            const address = extractListenerAddress(addr, result.details);
+            this.p.selectPairAddress(result.peerId, address).then(
+                (lanListener) => {
+                    if (this.top === page && page.result === result && page.addrSeq === seq) {
+                        page.confirmedAddr = addr;
+                        result.lanListener = lanListener ?? result.lanListener;
+                        if (this.root.isConnected) this.rerender();
+                    }
+                },
+                (err) => {
+                    if (this.top === page && page.result === result && page.addrSeq === seq) {
+                        page.addr = page.confirmedAddr || '';
+                        page.qrKey = '';
+                        page.qrSvg = '';
+                        page.qrError = null;
+                        page.addrError = err?.message || String(err);
+                        if (this.root.isConnected) {
+                            this.toast(page.addrError, true);
+                            this.rerender();
+                        }
+                    }
+                },
+            );
+        } else {
+            page.confirmedAddr = addr;
+        }
+    }
+
     async pairGen() {
         const tp = this.top;
-        if (!tp.label.trim()) return this.formError(t`Enter the other device's name`);
         if (!tp.cats.size) return this.formError(t`Select at least one item to sync`);
         const seq = (tp.genSeq || 0) + 1;
         tp.genSeq = seq;
         tp.addrSeq = (tp.addrSeq || 0) + 1;
         tp.busy = true;
+        tp.advancedOpen = false;
         tp.error = null;
         tp.addrError = null;
+        tp.qrKey = '';
+        tp.qrSvg = '';
+        tp.qrError = null;
         this.rerender();
         try {
             const result = await this.p.createPairLink({ label: tp.label.trim(), categories: [...tp.cats] });
             if (tp.genSeq === seq) {
                 tp.result = result;
-                tp.addr = firstReachable(tp.result.addresses, tp.result.details);
+                const status = result.lanStatus || 'no_lan';
+                if (status === 'deprioritized_only' || status === 'permission_denied' || status === 'pinned_unavailable') {
+                    tp.addr = '';
+                } else if (status === 'public_host_only') {
+                    tp.addr = result.peerBaseUrl || result.addresses[0] || '';
+                } else if (status === 'no_lan') {
+                    tp.addr = result.addresses.find(a => isLoopback(a)) || result.addresses[0] || '';
+                } else {
+                    tp.addr = firstReachable(result.addresses, result.details);
+                }
                 tp.confirmedAddr = tp.addr;
             }
         } catch (err) {
@@ -1430,12 +1987,15 @@ export class DataPages extends LukerWindow {
     async pairAccept() {
         const tp = this.top;
         if (tp.busy) return;
+        this.stopQrScanner();
         const f = tp.form;
-        if (!f.url || !f.peerId) {
+        const isWordMode = Boolean(f.shortToken && !f.peerId);
+        if (!f.url || (!f.peerId && !f.shortToken)) {
             tp.manual = !f.link;
-            return this.formError(f.link ? t`This pairing link is not valid. Ask the other device to generate a new one.` : t`Paste the pairing link, or enter the other device's address and device ID manually`);
+            return this.formError(f.link ? t`This pairing code or link is not valid. Ask the other device to start pairing again.` : t`Enter pairing words, paste a pairing link, or enter the other device's address and device ID manually`);
         }
-        if (!tp.cats.size) return this.formError(t`Select at least one item to sync`);
+        const sendCategories = isWordMode && !tp.catsCustomized ? [] : [...tp.cats];
+        if (!isWordMode && !sendCategories.length) return this.formError(t`Select at least one item to sync`);
         const me = this.p.currentHandle();
         if (f.handle && f.handle !== me) return this.formError(t`This pairing link is for user "${f.handle}", but you are signed in as "${me}"`);
         const abort = new AbortController();
@@ -1444,7 +2004,12 @@ export class DataPages extends LukerWindow {
         tp.error = null;
         this.rerender();
         try {
-            const b = await this.p.acceptPair({ ...f, label: f.label.trim() || f.peerId, categories: [...tp.cats], signal: abort.signal });
+            const b = await this.p.acceptPair({
+                ...f,
+                label: f.label.trim() || (isWordMode ? '' : f.peerId),
+                categories: sendCategories,
+                signal: abort.signal,
+            });
             if (abort.signal.aborted) return;
             tp.abort = null;
             this.stack.sync = [{ view: 'list' }];
@@ -1466,8 +2031,10 @@ export class DataPages extends LukerWindow {
                 this.flash = { tone: 'warning', text: t`Paired, but the first sync failed: ${err.message}` };
                 return this.render();
             }
-            if (err.code === 'PAIR_CODE_EXPIRED') {
-                Object.assign(f, { code: '', pass: '', link: '' });
+            if (err.code === 'PAIR_CODE_EXPIRED' || err.code === 'PAIR_CODE_LOCKED') {
+                Object.assign(f, { code: '', shortToken: '', pass: '', link: '', url: '', alternateBaseUrls: [], peerId: '', handle: '' });
+                this.resetLinkPopulatedFields(tp);
+                tp.parseHint = null;
                 tp.error = err.message;
                 this.rerender();
                 return;

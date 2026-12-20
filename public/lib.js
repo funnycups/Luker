@@ -55,6 +55,11 @@ export async function getDiff2Html() {
     return diff2htmlHtml;
 }
 
+export async function getQrTools() {
+    const { qrcode, jsQR } = await loadOptionalBundle();
+    return { qrcode, jsQR };
+}
+
 /**
  * Expose the libraries to the 'window' object.
  * Needed for compatibility with old extensions.
@@ -114,6 +119,7 @@ export default {
     ...coreBundle,
     getReadability,
     getDiff2Html,
+    getQrTools,
     gzipSync,
     gzip,
     sha256,
