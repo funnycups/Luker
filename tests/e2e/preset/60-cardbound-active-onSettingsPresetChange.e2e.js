@@ -29,7 +29,7 @@ import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
-import { normalizeIterStudioSettings } from './_helpers.js';
+import { normalizeIterStudioSettings, selectPresetByOrigin } from './_helpers.js';
 import { writeEmbeddedCharacter } from '../character/_helpers.js';
 
 let server, mock;
@@ -104,20 +104,8 @@ test.describe('#60 — characterBoundPresetState.active ≡ ghost DOM-selected (
 
         const stashedPrevious = afterAutoApply.previousPreset;
 
-        // (b) Manually switch to the global 'Default' preset. Use jQuery
-        // .val().trigger('change') because select2 hides the native
-        // <select>, and Playwright's selectOption refuses hidden targets.
-        // This IS a real DOM change event — the handler under test fires.
-        await page.evaluate(() => {
-            const $ = window.jQuery;
-            const opts = Array.from(document.querySelectorAll('#settings_preset_openai option'));
-            const target = opts.find(o =>
-                o.textContent.trim() === 'Default'
-                && o.getAttribute('data-luker-char-bound') !== '1',
-            );
-            if (!target) throw new Error('global Default option not found');
-            $('#settings_preset_openai').val(target.value).trigger('change');
-        });
+        // (b) Manually switch to the global 'Default' preset via the rendered luker-select dropdown.
+        await selectPresetByOrigin(page, 'Default', 'global');
         await page.waitForFunction(
             () => window.__characterBoundPresetState.active === false,
             { timeout: 10_000 },
@@ -137,16 +125,8 @@ test.describe('#60 — characterBoundPresetState.active ≡ ghost DOM-selected (
         // didn't switch groups or clear the boundList.
         expect(afterSwitchToGlobal.previousPreset).toBe(stashedPrevious);
 
-        // (c) Switch back to the ghost option. The card only has one slot,
-        // so we can find the single ghost <option> directly.
-        await page.evaluate(() => {
-            const $ = window.jQuery;
-            const ghost = document.querySelector(
-                '#settings_preset_openai option[data-luker-char-bound="1"]',
-            );
-            if (!ghost) throw new Error('ghost option not found');
-            $('#settings_preset_openai').val(ghost.value).trigger('change');
-        });
+        // (c) Switch back to the card-bound option via the rendered luker-select dropdown.
+        await selectPresetByOrigin(page, SLOT_NAME, 'card');
         await page.waitForFunction(
             () => window.__characterBoundPresetState.active === true,
             { timeout: 10_000 },

@@ -787,77 +787,13 @@ export async function fillTopmostPopupAndAccept(page, text, { timeoutMs = 5000 }
 }
 
 /**
- * Install a minimal director-mode orchestrator profile via writeActivePreset.
- *
- * IMPORTANT: This is the programmatic shortcut used by orchestrator tests
- * that focus on the runtime (dispatch / write_message / finalize loop) and
- * don't want to spend setup time driving the preset editor UI. Tests that
- * specifically lock the preset editor itself should NOT use this; they
- * should configure the profile through the orchestrator drawer + preset
- * inputs as a real user would.
+ * Install a minimal director-mode orchestrator profile through the visible
+ * Orchestra Lens UI (enable director mode, set tool-call retries, and import
+ * the portable preset file).
  */
-export async function installMinimalDirectorProfile(page, {
-    mainSystemPrompt = 'You are the test director. Use the available tools to drive the turn to completion.',
-    subAgents = [],
-    tools = null,
-} = {}) {
-    await page.evaluate(async ({ mainSystemPrompt, subAgents, tools }) => {
-        const ctx = window.Luker.getContext();
-        const settings = ctx.extensionSettings?.orchestrator;
-        if (!settings) throw new Error('orchestrator settings missing — extension not loaded');
-
-        settings.enabled = true;
-        settings.executionMode = 'director';
-        settings.singleAgentModeEnabled = false;
-        settings.toolCallRetryMax = 1;
-        // Clear the agent-level connection / prompt-preset overrides. Dev
-        // settings.json typically carries a real connection profile name
-        // here ("Claude" / "Gemini" / etc.) — when present, the orchestrator
-        // resolves that profile and overrides `chat_completion_source` +
-        // `custom_url` on every agent request, routing traffic AWAY from
-        // the e2e mock and into the real provider's URL (which times out
-        // because there's no live network in the test env). Resetting to
-        // '' keeps the agent on `oai_settings` — i.e. on the CUSTOM source
-        // pointed at the mock by `bootstrapCustomBackend`.
-        settings.llmNodeApiPresetName = '';
-        settings.llmNodePresetName = '';
-
-        const presetLib = await import('/scripts/extensions/orchestrator/preset-library.js');
-        const dirDefaults = await import('/scripts/extensions/orchestrator/director-defaults.js');
-
-        const minimalProfile = {
-            mode: 'director',
-            skills: { visible: [], deny: [] },
-            mainAgent: {
-                promptPresetName: '',
-                apiPresetName: '',
-                systemPrompt: mainSystemPrompt,
-                skills: { visible: [], deny: [] },
-            },
-            subAgents: (subAgents || []).map(a => ({
-                id: String(a.id),
-                description: String(a.description || ''),
-                systemPrompt: String(a.systemPrompt || ''),
-                promptPresetName: String(a.promptPresetName || ''),
-                apiPresetName: String(a.apiPresetName || ''),
-                tools: a.tools || null,
-                maxRounds: a.maxRounds ?? null,
-                skills: { visible: [], deny: [] },
-            })),
-            tools: tools || {
-                collab: { dispatch_subagent: true, dispatch_inline_subagent: true },
-            },
-            maxRounds: 8,
-            maxConcurrentSubagents: 4,
-            maxTotalSubagentRuns: 8,
-            discardOnAbort: false,
-        };
-        const sanitized = dirDefaults.sanitizeDirectorProfile(minimalProfile);
-        const writeResult = presetLib.writeActivePreset(settings, 'director', 'global', sanitized);
-        if (!writeResult.ok) throw new Error(`writeActivePreset failed; library not seeded (${writeResult.reason}: ${writeResult.hint})`);
-        try { await ctx.saveSettings?.(0, { directSave: true }); } catch (_) { /* best-effort */ }
-        ctx.saveSettingsDebounced?.();
-    }, { mainSystemPrompt, subAgents, tools });
+export async function installMinimalDirectorProfile(page, options = {}) {
+    const { installMinimalDirectorProfile: installViaUI } = await import('./ui-orchestrator.js');
+    return installViaUI(page, options);
 }
 
 /**
@@ -965,6 +901,16 @@ export async function selectLukerOption(page, selectOrWrapperLocator, target, { 
 
     let opt = findOption();
     if ((await opt.count()) === 0) {
+        // Expand any collapsed group headers (e.g. card-bound optgroups when total options < search threshold).
+        const collapsedGroups = panel.locator('.luker-select-group:not(.is-expanded)');
+        let guard = 0;
+        while ((await opt.count()) === 0 && (await collapsedGroups.count()) > 0 && guard < 32) {
+            guard += 1;
+            await collapsedGroups.first().click();
+            opt = findOption();
+        }
+    }
+    if ((await opt.count()) === 0) {
         const searchTerm = byLabel ? wantedLabel : wantedValue;
         const search = panel.locator('.luker-select-search__input');
         if (searchTerm && await search.isVisible().catch(() => false)) {
@@ -976,6 +922,54 @@ export async function selectLukerOption(page, selectOrWrapperLocator, target, { 
     await expect(opt).toBeVisible({ timeout: timeoutMs });
     await opt.click();
     await expect(panel).toBeHidden({ timeout: timeoutMs });
+}
+
+/**
+ * Select an option on a `<select>` via real UI interaction:
+ * - When enhanced as `.luker-select`, clicks `.luker-select-trigger` and the
+ *   matching `.luker-select-option` row.
+ * - When rendered as a native `<select>`, uses Playwright's `selectOption`.
+ *
+ * Accepts a string value, `{ value }`, `{ label }`, or `{ optionId }`.
+ */
+export async function selectDropdownOption(page, selectLocator, target, { timeoutMs = 10_000 } = {}) {
+    await selectLocator.waitFor({ state: 'attached', timeout: timeoutMs });
+    const spec = (target && typeof target === 'object') ? target : { value: String(target ?? '') };
+    const resolved = await selectLocator.evaluate((sel, q) => {
+        if (!(sel instanceof HTMLSelectElement)) {
+            throw new Error('selectDropdownOption requires a <select> element');
+        }
+        const options = Array.from(sel.options);
+        const index = options.findIndex((opt) => {
+            if (q.optionId !== undefined) return opt.id === String(q.optionId);
+            if (q.label !== undefined) return String(opt.textContent ?? '').trim() === String(q.label).trim();
+            return String(opt.value ?? '') === String(q.value ?? '');
+        });
+        if (index < 0) return null;
+        const opt = options[index];
+        return {
+            isLukerSelect: Boolean(sel.closest('.luker-select')),
+            index,
+            value: String(opt.value ?? ''),
+            label: String(opt.textContent ?? '').trim(),
+            hasValueAttr: opt.hasAttribute('value'),
+        };
+    }, spec);
+
+    if (!resolved) {
+        throw new Error(`selectDropdownOption: option not found for ${JSON.stringify(spec)}`);
+    }
+
+    if (resolved.isLukerSelect) {
+        const lukerTarget = resolved.hasValueAttr || spec.value !== undefined
+            ? { value: resolved.value }
+            : { label: resolved.label };
+        await selectLukerOption(page, selectLocator, lukerTarget, { timeoutMs });
+        return;
+    }
+
+    await expect(selectLocator).toBeVisible({ timeout: timeoutMs });
+    await selectLocator.selectOption({ index: resolved.index });
 }
 
 /**

@@ -120,6 +120,8 @@ describe('search-tools provider capabilities, extension API, and orchestrator im
         expect(typeof api.searchImages).toBe('function');
         expect(typeof api.extractPageImages).toBe('function');
         expect(typeof api.getActiveProviderCapabilities).toBe('function');
+        expect(typeof api.getRunStore).toBe('function');
+        expect(api.getRunStore()).toBeTruthy();
 
         expect(api.getActiveProviderCapabilities()).toEqual({
             provider: 'serper',

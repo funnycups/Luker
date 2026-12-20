@@ -1,27 +1,39 @@
 // #39 — Save connection profile → list → switch → request goes to that backend.
 //
 // Real UI version: switch active profile via the real
-// `#connection_profiles` dropdown in the Connection Manager drawer.
+// `#connection_profiles` luker-select dropdown in the API Connections drawer.
 // Two mock LLM endpoints, two profiles A→mockA / B→mockB seeded in
-// settings.json. After loading the UI, change selection via the
-// dropdown and confirm the next sent turn lands at the corresponding
-// mock — proving the dropdown switch actually re-routes the backend.
+// settings.json before server startup. After loading the UI, change selection
+// via the visible dropdown and confirm the next sent turn lands at the
+// corresponding mock.
 
 import { test, expect } from '../../harness/playwright.js';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, markOnboarded } from '../_lib/fixtures.js';
 import {
     awaitMainUI,
-    selectCharacterByName,
-    sendMessageAndAwaitReply,
+    closeAnyOpenTopSettingsDrawer,
     reloadAndAwait,
-    openExtensionsDrawer,
+    selectCharacterByName,
+    selectLukerOption,
+    sendMessageAndAwaitReply,
+    waitForConnected,
 } from '../_lib/page.js';
 
+const REPO_ROOT = resolve(import.meta.dirname, '../../..');
+
 let server, mockA, mockB;
+
+function seedInitialUserFiles(dataRoot) {
+    const userDir = resolve(dataRoot, 'default-user');
+    const openAiPresetsDir = resolve(userDir, 'OpenAI Settings');
+    mkdirSync(openAiPresetsDir, { recursive: true });
+    copyFileSync(resolve(REPO_ROOT, 'default/content/settings.json'), resolve(userDir, 'settings.json'));
+    copyFileSync(resolve(REPO_ROOT, 'default/content/presets/openai/Default.json'), resolve(openAiPresetsDir, 'Default.json'));
+}
 
 function seedTwoProfiles({ dataRoot, urlA, urlB }) {
     const settingsPath = resolve(dataRoot, 'default-user', 'settings.json');
@@ -62,64 +74,56 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
         '*A different voice cuts across the watchpost.* "Mock B speaking now — the reef would not have lit that brightly under the old chart."',
         '*Mock B again.* "Hold the next turn. Something is moving past the breakers."',
     ] });
-    server = await startServer({ scope, batchKey: 'server', scenarioId: 'profile-switch' });
-    markOnboarded({ dataRoot: server.dataRoot });
-    bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mockA.baseURL });
-    seedTwoProfiles({ dataRoot: server.dataRoot, urlA: mockA.baseURL, urlB: mockB.baseURL });
+
+    const dataDir = await scope.directory('profile-switch-seed');
+    seedInitialUserFiles(dataDir.path);
+    markOnboarded({ dataRoot: dataDir.path });
+    bootstrapCustomBackend({ dataRoot: dataDir.path, baseURL: mockA.baseURL });
+    seedTwoProfiles({ dataRoot: dataDir.path, urlA: mockA.baseURL, urlB: mockB.baseURL });
+
+    server = await startServer({
+        scope,
+        batchKey: 'server',
+        scenarioId: 'profile-switch',
+        data: dataDir,
+    });
 });
 
 test.afterAll(async () => {
-
     await mockA?.stop();
     await mockB?.stop();
 });
 
-/**
- * Select a connection profile via the real #connection_profiles dropdown.
- * The select is wrapped by initActionableSingleSelect (select2-based), so
- * the underlying <select> is visually hidden — Playwright's selectOption
- * refuses hidden selects. We drive the change via jQuery the same way the
- * select2 widget's selection notifies its onChange listener; that's the
- * gesture the connection-manager applies the profile from.
- */
+async function openApiPanel(page) {
+    const drawer = page.locator('#rm_api_block');
+    if (await drawer.evaluate(el => el.classList.contains('openDrawer'))) {
+        return;
+    }
+    await closeAnyOpenTopSettingsDrawer(page);
+    await page.locator('#API-status-top').click();
+    await expect(drawer).toHaveClass(/\bopenDrawer\b/, { timeout: 10_000 });
+}
+
 async function selectConnectionProfile(page, profileName) {
-    await openExtensionsDrawer(page);
+    await openApiPanel(page);
     const sel = page.locator('#connection_profiles');
     await sel.waitFor({ state: 'attached', timeout: 10_000 });
-    // Wait for the option (with the right label) to appear in the underlying
-    // select — connection profiles render async after settings hydrate.
     await page.waitForFunction((name) => {
         const s = document.querySelector('#connection_profiles');
-        if (!s) return false;
-        return Array.from(s.options).some(o => o.textContent === name);
+        return Boolean(s && Array.from(s.options).some(o => o.textContent === name));
     }, profileName, { timeout: 10_000 });
-    // Fire the change via jQuery so the connection-manager's $().on('change')
-    // handler runs (the change handler is what runs applyConnectionProfile +
-    // CONNECTION_PROFILE_LOADED). Wait for that event before returning so
-    // downstream test code can rely on the routing having taken effect.
-    await page.evaluate(async (name) => {
-        const s = document.querySelector('#connection_profiles');
-        const opt = Array.from(s.options).find(o => o.textContent === name);
-        if (!opt) throw new Error(`profile option "${name}" not found`);
-        const $ = window.jQuery;
-        // Set the value then notify select2 + the manager.
-        $(s).val(opt.value);
-        // select2 mirrors the native value; trigger both events to be sure
-        // the manager's listener fires once.
-        $(s).trigger('change');
-    }, profileName);
-    // Wait until the manager has applied the change (selectedProfile is in
-    // sync and the connection status has had time to flip). We give the
-    // apply chain up to 5s — that's enough for the slash-command sequence
-    // /api custom + /api-url custom <url> + /model <model> + status probe.
+
+    await selectLukerOption(page, sel, { label: profileName });
+
     await page.waitForFunction((name) => {
         const ctx = window.Luker?.getContext?.();
         const cm = ctx?.extensionSettings?.connectionManager;
         if (!cm) return false;
-        const sel = cm.profiles?.find(p => p.id === cm.selectedProfile);
-        return sel?.name === name;
+        const active = cm.profiles?.find(p => p.id === cm.selectedProfile);
+        return active?.name === name;
     }, profileName, { timeout: 10_000 });
-    await page.waitForTimeout(1000);
+    await waitForConnected(page);
+    await closeAnyOpenTopSettingsDrawer(page);
 }
 
 test.describe('#39 — connection profile switching routes per backend (real dropdown)', () => {
@@ -128,7 +132,6 @@ test.describe('#39 — connection profile switching routes per backend (real dro
         await awaitMainUI(page, server.baseURL);
         await selectCharacterByName(page, 'Seraphina');
 
-        // Wait for greeting to settle.
         await page.waitForFunction(() => {
             const ctx = window.Luker.getContext();
             return Array.isArray(ctx.chat) && ctx.chat.length >= 1;
@@ -143,7 +146,7 @@ test.describe('#39 — connection profile switching routes per backend (real dro
         expect(afterA1 - beforeA1, 'profile A active: mock A should have received the turn').toBeGreaterThanOrEqual(1);
         expect(afterB1 - beforeB1, 'profile A active: mock B should NOT have received the turn').toBe(0);
 
-        // Switch to profile B via the REAL dropdown.
+        // Switch to profile B via the visible luker-select dropdown.
         await selectConnectionProfile(page, 'mock-B');
 
         const beforeA2 = mockA.requests.filter(r => r.url.includes('chat/completions')).length;

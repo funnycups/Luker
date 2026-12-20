@@ -11,10 +11,13 @@ test('formatHttpErrorHint includes status + body excerpt, no ; in body', () => {
     const hint = formatHttpErrorHint(500, 'Internal Server Error', 'chatId not found');
     expect(hint).toBe('HTTP 500: Internal Server Error - chatId not found');
 });
-test('formatHttpErrorHint truncates body to 80 chars', () => {
-    const body = 'x'.repeat(200);
+test('formatHttpErrorHint and error formatters preserve full diagnostic strings without truncation', () => {
+    const body = 'x'.repeat(220);
     const hint = formatHttpErrorHint(413, 'Payload Too Large', body);
-    expect(hint).toMatch(/^HTTP 413: Payload Too Large - x{80}$/);
+    expect(hint).toBe(`HTTP 413: Payload Too Large - ${body}`);
+    expect(formatTransportErrorHint(body)).toBe(`fetch failed: ${body}`);
+    expect(formatValidationArgsHint('namespace', body)).toBe(`namespace ${body}`);
+    expect(formatValidationTargetHint(body)).toBe(body);
 });
 test('formatHttpErrorHint tolerates missing body', () => {
     expect(formatHttpErrorHint(500, 'Internal Server Error', '')).toBe('HTTP 500: Internal Server Error');

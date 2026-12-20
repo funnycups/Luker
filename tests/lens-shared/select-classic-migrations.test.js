@@ -3,6 +3,9 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import {
     destroyLukerSelect,
@@ -368,5 +371,26 @@ describe('classic Select2 migration contracts on luker-select', () => {
         destroyLukerSelect(mergeTagSelect);
         expect(dialog.querySelector('.luker-select')).toBeNull();
         expect(dialog.querySelector('#merge_tag_select').value).toBe('t2');
+    });
+
+    test('migrates first-party layout stylesheets from dangling .select2-* rules to .luker-select and .luker-tag-input', () => {
+        const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+        const stripComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+
+        const styleCss = stripComments(fs.readFileSync(path.join(repoRoot, 'public/style.css'), 'utf8'));
+        const mobileCss = stripComments(fs.readFileSync(path.join(repoRoot, 'public/css/mobile-styles.css'), 'utf8'));
+        const worldInfoCss = stripComments(fs.readFileSync(path.join(repoRoot, 'public/css/world-info.css'), 'utf8'));
+        const promptManagerCss = stripComments(fs.readFileSync(path.join(repoRoot, 'public/css/promptmanager.css'), 'utf8'));
+
+        expect(styleCss).not.toMatch(/\.select2-/);
+        expect(mobileCss).not.toMatch(/\.select2-/);
+        expect(worldInfoCss).not.toMatch(/\.select2-/);
+        expect(promptManagerCss).not.toMatch(/\.select2-/);
+
+        expect(styleCss).toContain('#openai_api-presets .preset_manager_select_row > .luker-select');
+        expect(mobileCss).not.toContain('select[multiple]:not(.select2-hidden-accessible)');
+        expect(worldInfoCss).toContain('#WIMultiSelector .luker-select-trigger.is-multiple');
+        expect(worldInfoCss).toContain('.luker-select:has(> #world_editor_select)');
+        expect(promptManagerCss).toContain('.completion_prompt_manager_popup_entry_form .luker-select');
     });
 });

@@ -34,10 +34,16 @@ import droll from 'droll';
 import chalk from 'chalk';
 import yaml from 'yaml';
 import * as chevrotain from 'chevrotain';
-import { gzipSync, gzip } from 'fflate';
+import { createRequire } from 'node:module';
 import { sha256 } from 'js-sha256';
 import qrcode from 'qrcode-generator';
 import jsQR from 'jsqr';
+
+// Under `@jest-environment jsdom`, ESM `import ... from 'fflate'` resolves the
+// package's `"browser": "esm/browser.js"` field which Jest cannot parse without
+// Babel transforms; loading via Node CJS gives the real fflate implementation
+// identically across node and jsdom test environments.
+const { gzipSync, gzip } = createRequire(import.meta.url)('fflate');
 
 // In browsers `import DOMPurify from 'dompurify'` returns a pre-bound
 // sanitizer (window is already there). In node it returns a factory the

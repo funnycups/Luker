@@ -16,8 +16,10 @@ jest.unstable_mockModule('../public/lib/dialog-polyfill.esm.js', () => ({
     },
 }));
 
+let sendOnEnterEnabled = false;
+
 jest.unstable_mockModule('../public/scripts/RossAscends-mods.js', () => ({
-    shouldSendOnEnter: () => false,
+    shouldSendOnEnter: () => sendOnEnterEnabled,
 }));
 
 jest.unstable_mockModule('../public/scripts/i18n.js', () => ({
@@ -151,5 +153,49 @@ describe('Popup customButtons keyboard Enter handling', () => {
         const p = popup.show();
         await popup.completeCancelled();
         await p;
+    });
+
+    test('ignores Enter during IME composition (isComposing or keyCode 229) in single-line INPUT popups', async () => {
+        sendOnEnterEnabled = true;
+        try {
+            const popup = new Popup('Rename preset', POPUP_TYPE.INPUT, 'initial', { rows: 1 });
+            // Ensure mainInput acts as a result-control matching real index.html template
+            popup.mainInput.classList.add('result-control');
+            popup.mainInput.setAttribute('data-result', String(POPUP_RESULT.AFFIRMATIVE));
+
+            const showPromise = popup.show();
+            const completeSpy = jest.spyOn(popup, 'complete');
+            popup.mainInput.focus();
+            popup.mainInput.value = 'zhongwen';
+
+            popup.mainInput.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'Enter',
+                isComposing: true,
+                bubbles: true,
+                cancelable: true,
+            }));
+            expect(completeSpy).not.toHaveBeenCalled();
+            expect(Popup.util.isPopupOpen()).toBe(true);
+
+            popup.mainInput.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'Enter',
+                keyCode: 229,
+                bubbles: true,
+                cancelable: true,
+            }));
+            expect(completeSpy).not.toHaveBeenCalled();
+            expect(Popup.util.isPopupOpen()).toBe(true);
+
+            // Committed text followed by normal Enter submits and closes popup
+            popup.mainInput.value = '中文预设';
+            popup.mainInput.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'Enter',
+                bubbles: true,
+                cancelable: true,
+            }));
+            await expect(showPromise).resolves.toBe('中文预设');
+        } finally {
+            sendOnEnterEnabled = false;
+        }
     });
 });

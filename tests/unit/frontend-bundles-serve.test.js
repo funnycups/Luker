@@ -264,12 +264,13 @@ describe('frontend bundle serving, virtual thin facades, and index.html renderer
         expect(html).toContain(`<script type="module" src="${manifest.bundles.faviconTheme}"></script>`);
         expect(html).not.toContain('src="scripts/favicon-theme.js"');
 
-        // All classic lib scripts rewritten to /_v/<treeHash>/lib/...
+        // All classic lib scripts rewritten to /_v/<treeHash>/lib/... (legacy Select2 is lazy-loaded on demand)
         const bodyHtml = html.slice(html.indexOf('</head>'));
         const classicLibMatches = [...bodyHtml.matchAll(/<script\s+src="([^"]+)"><\/script>/gi)];
-        expect(classicLibMatches.length).toBeGreaterThanOrEqual(13);
+        expect(classicLibMatches.length).toBeGreaterThanOrEqual(11);
         for (const [, src] of classicLibMatches) {
             expect(src.startsWith(`/_v/${treeHash}/lib/`)).toBe(true);
+            expect(src).not.toContain('select2');
         }
 
         // All 7 body-end module script tags replaced with single app.init bundle

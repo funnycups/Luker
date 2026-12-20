@@ -1,22 +1,21 @@
 // Case #94 — TTS pipeline fires on real .mes_narrate button click
 //
 // Spec:
-//   1. Register a Stub TTS provider that lets the pipeline complete
-//      without a real synthesizer.
-//   2. Enable TTS via the real #tts_enabled checkbox.
-//   3. Select Stub provider via #tts_provider dropdown.
-//   4. Wait for voice map to populate (the module's auto-resolver).
-//   5. Send a real message + reply.
-//   6. Click .mes_narrate on the assistant message — the same user
-//      gesture that fires onNarrateOneMessage.
-//   7. Assert TTS_JOB_STARTED fires OR generateTts is called. We
-//      explicitly do NOT accept CHARACTER_MESSAGE_RENDERED as success;
-//      that's the upstream trigger, not pipeline evidence.
+//   1. Register a Stub TTS provider boundary that lets the pipeline complete
+//      without an external synthesizer.
+//   2. Switch to Stub provider and enable TTS through Workbench → Extensions.
+//   3. Map Seraphina to StubVoice through the real Manage voices popup.
+//   4. Send a real message + reply.
+//   5. Reveal message actions via .extraMesButtonsHint and click .mes_narrate
+//      on the assistant reply.
+//   6. Assert TTS_JOB_STARTED fires OR generateTts is called.
 
 import { test, expect } from '../../harness/playwright.js';
+import { copyFileSync, mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
-import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
+import { appendConnectionProfile, bootstrapCustomBackend, markOnboarded } from '../_lib/fixtures.js';
 import {
     awaitMainUI,
     selectCharacterByName,
@@ -29,21 +28,39 @@ import {
     setExtensionSettingMaster,
 } from '../_lib/ui-workbench.js';
 
+const REPO_ROOT = resolve(import.meta.dirname, '../../..');
+
 let server, mock;
+
+function seedInitialUserFiles(dataRoot) {
+    const userDir = resolve(dataRoot, 'default-user');
+    const openAiPresetsDir = resolve(userDir, 'OpenAI Settings');
+    mkdirSync(openAiPresetsDir, { recursive: true });
+    copyFileSync(resolve(REPO_ROOT, 'default/content/settings.json'), resolve(userDir, 'settings.json'));
+    copyFileSync(resolve(REPO_ROOT, 'default/content/presets/openai/Default.json'), resolve(openAiPresetsDir, 'Default.json'));
+}
 
 test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
     mock = await startMockLLM({ scriptedReplies: [
         '*Ash trims the lantern wick.* "The reef has been restless tonight, but the lantern still holds."',
     ] });
-    server = await startServer({ scope, batchKey: 'extensions', scenarioId: '94-tts' });
-    markOnboarded({ dataRoot: server.dataRoot });
-    bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
-    appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
+
+    const dataDir = await scope.directory('94-tts-seed');
+    seedInitialUserFiles(dataDir.path);
+    markOnboarded({ dataRoot: dataDir.path });
+    bootstrapCustomBackend({ dataRoot: dataDir.path, baseURL: mock.baseURL });
+    appendConnectionProfile({ dataRoot: dataDir.path, baseURL: mock.baseURL });
+
+    server = await startServer({
+        scope,
+        batchKey: 'extensions',
+        scenarioId: '94-tts',
+        data: dataDir,
+    });
 });
 
 test.afterAll(async () => {
-
     await mock?.stop();
 });
 
@@ -60,9 +77,7 @@ test.describe('#94 — TTS pipeline reaches playback via real .mes_narrate click
             return Array.isArray(ctx.chat) && ctx.chat.length >= 1;
         }, { timeout: 10_000 }).catch(() => {});
 
-        // Register the stub provider + wire up event observers BEFORE
-        // any TTS init runs. The stub records calls so we can assert
-        // post-click evidence that the pipeline reached generateTts.
+        // Register the external TTS synthesizer stub and passive event counters.
         await page.evaluate(async () => {
             const mod = await import('/scripts/extensions/tts/index.js');
             window.__ttsStub = { generateTtsCalls: 0, getVoiceCalls: 0 };
@@ -95,58 +110,44 @@ test.describe('#94 — TTS pipeline reaches playback via real .mes_narrate click
         // Open Workbench -> Extensions -> TTS settings.
         const ttsCard = await openExtensionSettingsCard(page, 'tts');
 
-        // Switch to Stub provider via the REAL dropdown. The change handler
-        // calls loadTtsProvider('Stub').
         await setExtensionSettingField(ttsCard, 'currentProvider', 'Stub');
-        // Give the provider switch + voiceMap reset a beat.
         await page.waitForTimeout(800);
 
-        // Enable TTS via REAL master switch.
         await setExtensionSettingMaster(ttsCard, true);
+        await setExtensionSettingField(ttsCard, 'auto_generation', false);
+
+        // Configure Seraphina -> StubVoice through the visible Manage voices popup.
+        const manageBtn = ttsCard.locator('.tts_provider_panel .tts_buttons button').filter({
+            hasText: /Manage voices|管理语音|管理語音/i,
+        }).first();
+        await manageBtn.scrollIntoViewIfNeeded();
+        await manageBtn.click();
+
+        const seraphinaRow = page.locator('#tts_voicemap_popup .tts_voicemap_block_char').filter({
+            has: page.locator('.tts_voicemap_char_name', { hasText: /^Seraphina$/ }),
+        }).first();
+        await expect(seraphinaRow).toBeVisible({ timeout: 10_000 });
+        await seraphinaRow.locator('select').selectOption({ label: 'StubVoice' });
+
+        await page.locator('dialog[open].popup .popup-button-ok').last().click();
+        await expect(page.locator('dialog[open] #tts_voicemap_popup')).toHaveCount(0);
+
         await closeWorkbench(page);
 
-        // Force-seed voiceMap so onNarrateOneMessage can resolve a voice
-        // for the current character. The legitimate UI gesture is to
-        // populate #tts_voicemap_block which the module reads; but
-        // headlessly we seed the provider-scoped settings.tts.Stub.voiceMap
-        // (initVoiceMapInternal:1505 reads
-        // extension_settings.tts[ttsProviderName].voiceMap, not the
-        // top-level tts.voiceMap). The important act under test is the
-        // CLICK, not the voice mapping setup.
-        await page.evaluate(async () => {
-            const ctx = window.Luker.getContext();
-            ctx.extensionSettings.tts = ctx.extensionSettings.tts || {};
-            ctx.extensionSettings.tts.Stub = ctx.extensionSettings.tts.Stub || {};
-            ctx.extensionSettings.tts.Stub.voiceMap = 'Seraphina:StubVoice';
-            ctx.saveSettingsDebounced();
-            const mod = await import('/scripts/extensions/tts/index.js');
-            if (typeof mod.initVoiceMap === 'function') {
-                await mod.initVoiceMap(true);
-            }
-        });
-
-        // Real send + reply.
         await sendMessageAndAwaitReply(page, 'Tell me what you read in the reef tonight.');
 
-        // Click .mes_narrate on the assistant reply (last .mes). The
-        // button lives inside .extraMesButtons which is display:none by
-        // default (revealed by hovering / clicking .extraMesButtonsHint).
-        // Playwright's click({force:true}) can hang on display:none
-        // elements because there's no bbox to land the synthetic click
-        // on — dispatch the click via JS instead (the document-level
-        // delegated handler in tts/index.js:1577 will pick it up).
-        await page.evaluate(() => {
-            const btn = document.querySelector('#chat .mes:last-child .mes_narrate');
-            if (!btn) throw new Error('.mes_narrate not found on last bubble');
-            btn.click();
-        });
+        // Reveal extra message actions on the assistant reply and click .mes_narrate via real UI.
+        const lastMes = page.locator('#chat .mes').last();
+        await lastMes.hover();
+        await lastMes.locator('.extraMesButtonsHint').first().click();
+        const narrateBtn = lastMes.locator('.mes_narrate').first();
+        await expect(narrateBtn).toBeVisible({ timeout: 5_000 });
+        await narrateBtn.click();
 
-        // Wait for the TTS pipeline to fire. moduleWorker runs on a
-        // setInterval(1000), so give the queue a beat to drain.
         await page.waitForFunction(() => {
             return (window.__ttsEvents?.jobStarted || 0) > 0
                 || (window.__ttsStub?.generateTtsCalls || 0) > 0;
-        }, { timeout: 30_000 }).catch(() => { /* surface via expect below */ });
+        }, { timeout: 30_000 }).catch(() => {});
 
         const evidence = await page.evaluate(() => ({
             jobStarted: window.__ttsEvents?.jobStarted || 0,
@@ -155,8 +156,6 @@ test.describe('#94 — TTS pipeline reaches playback via real .mes_narrate click
             getVoiceCalls: window.__ttsStub?.getVoiceCalls || 0,
         }));
 
-        // Pipeline evidence: TTS_JOB_STARTED OR provider.generateTts called.
-        // We deliberately do NOT accept CHARACTER_MESSAGE_RENDERED here.
         expect(
             evidence.jobStarted > 0 || evidence.generateTtsCalls > 0,
             `TTS pipeline did not reach the playback step. Evidence: ${JSON.stringify(evidence)}`,

@@ -2,19 +2,28 @@
 // message is hidden. Storage keeps each round's tool calls as a compact
 // `is_system` message with `extra.tool_invocations`; at prompt-build time
 // they are merged back into the owning assistant turn so the wire shape
-// is `assistant(tool_calls) → role:tool`. None of the hiding channels —
-// `/hide` (is_system), the ignore symbol, or a regex script blanking the
-// message text — used to stop that merge, so "hidden" tool history kept
-// flowing to the provider. This suite locks the cascade for all three
-// channels plus the reasoning-round guard that must NOT drop.
+// is `assistant(tool_calls) → role:tool`. This suite locks the cascade for
+// `/hide` (is_system), the ignore symbol, and a prompt-lane regex script
+// blanking the message text, plus the reasoning-round guard that must NOT drop.
 
 import { test, expect } from '../../harness/playwright.js';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
-import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName, sendMessageAndAwaitReply } from '../_lib/page.js';
+import { appendConnectionProfile, bootstrapCustomBackend, markOnboarded } from '../_lib/fixtures.js';
+import {
+    awaitMainUI,
+    closeAnyOpenTopSettingsDrawer,
+    closeExtensionsDrawer,
+    openExtensionsDrawer,
+    openInlineDrawer,
+    selectCharacterByName,
+    sendMessageAndAwaitReply,
+    sendMessageViaUI,
+} from '../_lib/page.js';
+
+const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
 // Distinctive text so request-body greps can tell turns apart.
 const T1_USER = 'Turn one: read the barometer before we talk about the crossing.';
@@ -30,10 +39,6 @@ function lastChatRequest(mock, { afterIdx = 0 } = {}) {
     const reqs = mock.requests
         .filter((r, i) => i >= afterIdx && /\/chat\/completions$/.test(r.url))
         .filter(r => {
-            // Chat generation requests may carry the registered tool; the
-            // mock's scripted-toolCall queue only serves the main turn
-            // (tool invocations run in-page). Pick requests that contain
-            // the current user turn instead of fingerprinting tools.
             const msgs = Array.isArray(r.body?.messages) ? r.body.messages : [];
             return msgs.some(m => m?.role === 'user' && typeof m.content === 'string');
         });
@@ -45,31 +50,59 @@ async function wireToolCalls(body) {
     return msgs.filter(m => Array.isArray(m.tool_calls));
 }
 
+async function runChatSlashCommandViaUI(page, commandText) {
+    await sendMessageViaUI(page, commandText);
+    await expect(page.locator('#send_textarea')).toHaveValue('', { timeout: 5_000 });
+    await page.waitForTimeout(300);
+}
+
 let server, mock;
 
 test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
     mock = await startMockLLM({ scriptedReplies: [] });
-    server = await startServer({ scope, batchKey: 'chat', scenarioId: 'tool-invocation-hide-cascade' });
-    markOnboarded({ dataRoot: server.dataRoot });
-    bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
-    appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
-    // Keep background extraction (memory-graph) from consuming scripted
-    // replies against its own /chat/completions calls.
-    const sp = resolve(server.dataRoot, 'default-user', 'settings.json');
-    const s = JSON.parse(readFileSync(sp, 'utf8'));
+
+    const dataDir = await scope.directory('tool-invocation-hide-cascade-seed');
+    const userDir = resolve(dataDir.path, 'default-user');
+    const openAiPresetsDir = resolve(userDir, 'OpenAI Settings');
+    mkdirSync(openAiPresetsDir, { recursive: true });
+
+    const settingsPath = resolve(userDir, 'settings.json');
+    const defaultPresetPath = resolve(openAiPresetsDir, 'Default.json');
+    copyFileSync(resolve(REPO_ROOT, 'default/content/settings.json'), settingsPath);
+    copyFileSync(resolve(REPO_ROOT, 'default/content/presets/openai/Default.json'), defaultPresetPath);
+
+    markOnboarded({ dataRoot: dataDir.path });
+    bootstrapCustomBackend({ dataRoot: dataDir.path, baseURL: mock.baseURL, stream: false });
+    appendConnectionProfile({ dataRoot: dataDir.path, baseURL: mock.baseURL });
+
+    const preset = JSON.parse(readFileSync(defaultPresetPath, 'utf8'));
+    preset.stream_openai = false;
+    preset.function_calling = true;
+    preset.show_thoughts = true;
+    preset.custom_prompt_post_processing = '';
+    writeFileSync(defaultPresetPath, JSON.stringify(preset, null, 4));
+
+    const s = JSON.parse(readFileSync(settingsPath, 'utf8'));
     s.extension_settings = s.extension_settings || {};
     s.extension_settings.memory_graph = { ...(s.extension_settings.memory_graph || {}), enabled: false };
-    // The reasoning-round guard case exercises the reasoning pipeline:
-    // extraction (and thus extra.reasoning on the empty intermediary
-    // assistant turn) only runs with the "Show thoughts" toggle on.
     s.oai_settings = s.oai_settings || {};
+    s.oai_settings.stream_openai = false;
+    s.oai_settings.function_calling = true;
     s.oai_settings.show_thoughts = true;
-    writeFileSync(sp, JSON.stringify(s, null, 4));
+    s.oai_settings.custom_prompt_post_processing = '';
+    s.oai_settings.tool_call_recurse_limit = 5;
+    writeFileSync(settingsPath, JSON.stringify(s, null, 4));
+
+    server = await startServer({
+        scope,
+        batchKey: 'chat',
+        scenarioId: 'tool-invocation-hide-cascade',
+        data: dataDir,
+    });
 });
 
 test.afterAll(async () => {
-
     await mock?.stop();
 });
 
@@ -87,18 +120,22 @@ test.describe('tool-invocation hide cascade', () => {
             return Array.isArray(ctx.chat) && ctx.chat.length >= 1;
         }, { timeout: 10_000 }).catch(() => {});
 
-        // Native tool calling on, non-streamed (deterministic shapes).
-        await page.evaluate(() => {
-            return import('/scripts/openai.js').then(mod => {
-                mod.oai_settings.function_calling = true;
-                mod.oai_settings.custom_prompt_post_processing = '';
-                mod.oai_settings.stream_openai = false;
-                mod.oai_settings.tool_call_recurse_limit = 5;
-                const ctx = window.Luker.getContext();
-                ctx.ToolManager.RECURSE_LIMIT = 5;
-            });
-        });
-        // Register one tool the model can call.
+        // Ensure native function calling checkbox is checked through the visible AI Configuration panel.
+        const drawerIcon = page.locator('#leftNavDrawerIcon');
+        if (await drawerIcon.evaluate(el => el.classList.contains('closedIcon'))) {
+            await drawerIcon.click();
+            await expect(page.locator('#left-nav-panel')).toHaveClass(/\bopenDrawer\b/, { timeout: 5_000 });
+        }
+        const fnCheckbox = page.locator('#openai_function_calling');
+        if (!(await fnCheckbox.isVisible())) {
+            await fnCheckbox.locator('xpath=ancestor::div[contains(@class, "inline-drawer")][1]').locator('> .inline-drawer-toggle').click();
+        }
+        if (!(await fnCheckbox.isChecked())) {
+            await fnCheckbox.check();
+        }
+        await closeAnyOpenTopSettingsDrawer(page);
+
+        // Register the test function tool and a slash command exposing the extension ignore-symbol contract.
         await page.evaluate(() => {
             const ctx = window.Luker.getContext();
             try { ctx.unregisterFunctionTool('sound_lead'); } catch { /* ignore */ }
@@ -117,19 +154,31 @@ test.describe('tool-invocation hide cascade', () => {
                 shouldRegister: () => true,
                 stealth: false,
             });
+            ctx.SlashCommandParser.addCommandObject(ctx.SlashCommand.fromProps({
+                name: 'test-ignore-mes',
+                callback: (_namedArgs, rawId) => {
+                    const id = Number(String(rawId ?? '').trim());
+                    const msg = ctx.chat[id];
+                    if (msg) {
+                        msg.extra = msg.extra || {};
+                        msg.extra[ctx.symbols.ignore] = true;
+                    }
+                    return '';
+                },
+                returns: 'void',
+            }));
         });
 
         // Turn 1: plain round-trip, no tools — baseline content.
         mock.scriptReply(T1_FINAL);
         await sendMessageAndAwaitReply(page, T1_USER);
 
-        // Turn 2: tool round → final. The invocation record lands as a
-        // compact system message between them.
+        // Turn 2: tool round → final.
         mock.scriptToolCall({ name: 'sound_lead', arguments: { spot: 'the narrows' } });
         mock.scriptReply(T2_FINAL);
         await sendMessageAndAwaitReply(page, T2_USER);
 
-        // Turn 3: tool round → final. This turn's owner will be /hide'd.
+        // Turn 3: tool round → final.
         mock.scriptToolCall({ name: 'sound_lead', arguments: { spot: 'the shallows' } });
         mock.scriptReply(T3_FINAL);
         await sendMessageAndAwaitReply(page, T3_USER);
@@ -159,13 +208,9 @@ test.describe('tool-invocation hide cascade', () => {
     });
 
     test('/hide on the tool-owning assistant reply drops its tool records from the wire', async () => {
-        // DOM-first: locate the T3 reply in the rendered chat; its text
-        // must be present before we hide it.
         const ownerIdx = await page.locator('#chat .mes .mes_text', { hasText: 'Six fathoms' }).allInnerTexts();
         expect(ownerIdx.length).toBeGreaterThanOrEqual(1);
 
-        // /hide by index of the assistant reply that owns turn 3's
-        // invocation record (T3_FINAL is the merged final reply).
         const mesId = await page.evaluate((needle) => {
             const ctx = window.Luker.getContext();
             const reply = ctx.chat.find(m => !m.is_user && !m.is_system && String(m.mes).includes(needle));
@@ -173,14 +218,8 @@ test.describe('tool-invocation hide cascade', () => {
         }, 'Six fathoms');
         expect(mesId).toBeGreaterThanOrEqual(0);
 
-        const textarea = page.locator('#send_textarea');
-        await textarea.fill(`/hide ${mesId}`);
-        await page.locator('#send_but:not(.displayNone)').waitFor({ state: 'visible', timeout: 10_000 });
-        await page.evaluate(() => document.querySelector('#send_but').click());
-        await page.waitForTimeout(400);
+        await runChatSlashCommandViaUI(page, `/hide ${mesId}`);
 
-        // Storage untouched: the hidden reply is still in chat[] with
-        // is_system=true (the tool record keeps its own flags).
         const hiddenFlags = await page.evaluate((needle) => {
             const ctx = window.Luker.getContext();
             const reply = ctx.chat.find(m => String(m.mes).includes(needle));
@@ -189,7 +228,6 @@ test.describe('tool-invocation hide cascade', () => {
         expect(hiddenFlags, 'the hidden reply must still be stored').toBeTruthy();
         expect(hiddenFlags.isSystem).toBe(true);
 
-        // Wire: next generation must carry T1+T2 tool calls but NOT T3's.
         const reqStart = mock.requests.length;
         mock.scriptReply('*Ash rolls the sounding line away.* "Enough for tonight."');
         await sendMessageAndAwaitReply(page, 'Turn five: stow the lead line for the night.');
@@ -199,16 +237,12 @@ test.describe('tool-invocation hide cascade', () => {
         const toolCallMsgs = await wireToolCalls(req.body);
         const flat = JSON.stringify(toolCallMsgs);
         expect(flat, 'turn-two tool calls survive the hide of turn three').toContain('sound_lead');
-        // The turn-3 invocation's distinctive argument must be gone.
+
         const allMsgs = JSON.stringify(req.body.messages);
         expect(allMsgs.includes('the shallows'), 'hidden turn tool invocation argument leaked to the wire').toBe(false);
-        // The hidden reply text itself must be gone too.
         expect(allMsgs.includes('Six fathoms'), 'hidden reply text leaked to the wire').toBe(false);
 
-        // Restore for subsequent tests.
-        await textarea.fill(`/unhide ${mesId}`);
-        await page.evaluate(() => document.querySelector('#send_but').click());
-        await page.waitForTimeout(400);
+        await runChatSlashCommandViaUI(page, `/unhide ${mesId}`);
     });
 
     test('ignore symbol on the owner behaves like /hide', async () => {
@@ -219,14 +253,7 @@ test.describe('tool-invocation hide cascade', () => {
         }, 'Double hitch');
         expect(mesId).toBeGreaterThanOrEqual(0);
 
-        await page.evaluate((id) => {
-            const ctx = window.Luker.getContext();
-            const msg = ctx.chat[id];
-            if (msg) {
-                msg.extra = msg.extra || {};
-                msg.extra[ctx.symbols.ignore] = true;
-            }
-        }, mesId);
+        await runChatSlashCommandViaUI(page, `/test-ignore-mes ${mesId}`);
 
         const reqStart = mock.requests.length;
         mock.scriptReply('*Ash checks the lashings.* "Still tight."');
@@ -235,34 +262,39 @@ test.describe('tool-invocation hide cascade', () => {
         const req = lastChatRequest(mock, { afterIdx: reqStart });
         expect(req).toBeTruthy();
         const allMsgs = JSON.stringify(req.body.messages);
-        // Turn 2's distinctive tool argument must be gone (its owner carries
-        // the ignore symbol). Turn 3 was un-hidden at the end of the previous
-        // test, so 'the shallows' is legitimately back — do not grep the
-        // tool name, only this owner's invocation fingerprint.
         expect(allMsgs.includes('the narrows'), 'ignore-symbol owner still sent its tool calls').toBe(false);
         expect(allMsgs.includes('Double hitch'), 'ignore-symbol owner text leaked').toBe(false);
     });
 
     test('blanking the owner via a prompt-lane regex script drops its tool records too', async () => {
-        // Register an AI-output regex that erases exactly the T3 reply (a
-        // distinctive phrase in it) on the prompt lane only.
-        await page.evaluate(() => {
-            const ctx = window.Luker.getContext();
-            const scripts = ctx.extensionSettings.regex || (ctx.extensionSettings.regex = []);
-            scripts.push({
-                id: 'e2e-blank-t3-owner',
-                scriptName: 'Blank T3 owner (prompt lane)',
-                findRegex: '/^[\\s\\S]*Six fathoms over sand[\\s\\S]*/g',
-                replaceString: '',
-                placement: [2],
-                disabled: false,
-                markdownOnly: false,
-                promptOnly: true,
-                minDepth: null,
-                maxDepth: null,
-            });
-            ctx.saveSettingsDebounced?.();
-        });
+        // Create the prompt-only AI-output blanking regex script through the visible Regex Editor UI.
+        await openExtensionsDrawer(page);
+        await openInlineDrawer(page, 'regex_container');
+        await page.locator('#open_regex_editor').click();
+
+        const popup = page.locator('.popup:visible').last();
+        await popup.waitFor({ state: 'visible', timeout: 5_000 });
+        await popup.locator('input.regex_script_name').fill('Blank T3 owner prompt lane');
+        await popup.locator('input.find_regex').fill('/^[\\s\\S]*Six fathoms over sand[\\s\\S]*/g');
+        await popup.locator('textarea.regex_replace_string').fill('');
+
+        const allPlacements = popup.locator('input[name="replace_position"]');
+        const placementCount = await allPlacements.count();
+        for (let i = 0; i < placementCount; i++) {
+            const cb = allPlacements.nth(i);
+            if (await cb.isChecked()) await cb.uncheck();
+        }
+        await popup.locator('input[name="replace_position"][value="2"]').check();
+
+        const displayCheckbox = popup.locator('input[name="only_format_display"]');
+        if (await displayCheckbox.isChecked()) {
+            await displayCheckbox.uncheck();
+        }
+        await popup.locator('input[name="only_format_prompt"]').check();
+
+        await popup.locator('.popup-button-ok').first().click();
+        await expect(popup).toBeHidden({ timeout: 5_000 });
+        await closeExtensionsDrawer(page);
 
         const reqStart = mock.requests.length;
         mock.scriptReply('*Ash caps the oil.* "Done for the evening."');
@@ -272,22 +304,14 @@ test.describe('tool-invocation hide cascade', () => {
         expect(req).toBeTruthy();
         const allMsgs = JSON.stringify(req.body.messages);
         expect(allMsgs.includes('Six fathoms'), 'regex-blanked owner text still on the wire').toBe(false);
-        // Turn 2 is still visible from test 3's perspective, so its tool
-        // records legitimately remain — fingerprint ONLY the blanked turn.
         expect(allMsgs.includes('the shallows'), 'regex-blanked owner kept its tool records on the wire').toBe(false);
     });
 
     test('reasoning round guard — an empty-text tool round with reasoning keeps its tool records', async () => {
-        // A tool round where the model returns reasoning + tool_calls and
-        // no text produces (after merge) an assistant message with empty
-        // mes but extra.reasoning present. The blank-owner drop must NOT
-        // fire on that shape — it is the canonical wire shape for
-        // reasoning models.
         mock.scriptCompletion(() => ({ reasoning: 'need to check the glass', tool: 'sound_lead', arguments: { spot: 'the glass' } }));
         mock.scriptReply('*Ash reads the barometer.* "Falling fast — we anchor at the river mouth."');
         await sendMessageAndAwaitReply(page, 'Turn eight: what does the barometer say?');
 
-        // The reasoning round's invocation record must be on the wire.
         const reqStart = mock.requests.length;
         mock.scriptReply('*Ash nods.* "Then we ride it out."');
         await sendMessageAndAwaitReply(page, 'Turn nine: we ride it out then.');

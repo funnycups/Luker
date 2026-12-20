@@ -366,4 +366,37 @@ describe('character visual exploration agent', () => {
         expect(badMsg).toBeDefined();
         expect(JSON.parse(badMsg.content).error).toContain('expected type \'string\', got \'null\'');
     });
+
+    test('defaultLoadVisualPreviewDataUrl preserves full original image bytes without 512px canvas downscaling', async () => {
+        const { defaultLoadVisualPreviewDataUrl } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
+        const prevFetch = globalThis.fetch;
+        const prevCreateImageBitmap = globalThis.createImageBitmap;
+        const prevDocument = globalThis.document;
+        const rawBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+        const expectedBase64 = Buffer.from(rawBytes).toString('base64');
+        const createImageBitmapSpy = jest.fn(async () => ({ width: 2048, height: 2048, close: jest.fn() }));
+        try {
+            globalThis.document = {
+                createElement: jest.fn(() => {
+                    throw new Error('canvas downscaling should not run');
+                }),
+            };
+            globalThis.createImageBitmap = createImageBitmapSpy;
+            globalThis.fetch = jest.fn(async () => ({
+                ok: true,
+                status: 200,
+                blob: async () => new Blob([rawBytes], { type: 'image/png' }),
+            }));
+
+            const dataUrl = await defaultLoadVisualPreviewDataUrl('/user/images/_references/large.png', {
+                getRequestHeaders: () => ({ 'X-Test': '1' }),
+            });
+            expect(dataUrl).toBe(`data:image/png;base64,${expectedBase64}`);
+            expect(createImageBitmapSpy).not.toHaveBeenCalled();
+        } finally {
+            globalThis.fetch = prevFetch;
+            globalThis.createImageBitmap = prevCreateImageBitmap;
+            globalThis.document = prevDocument;
+        }
+    });
 });

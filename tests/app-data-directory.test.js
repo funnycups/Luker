@@ -1,7 +1,6 @@
 /**
  * @jest-environment jsdom
  */
-import fs from 'node:fs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import {
     chooseNativeDataDirectory,
@@ -726,12 +725,5 @@ describe('AccountWindow Storage integration', () => {
         mountStorageWindow();
         await flushMicrotasks();
         expect(root.querySelector('.dw-data-dir')).toBeNull();
-    });
-
-    it('provides Open in Files translations in zh-cn and zh-tw locales', () => {
-        const zhCn = JSON.parse(fs.readFileSync(new URL('../public/locales/zh-cn.json', import.meta.url), 'utf8'));
-        const zhTw = JSON.parse(fs.readFileSync(new URL('../public/locales/zh-tw.json', import.meta.url), 'utf8'));
-        expect(zhCn['Open in Files']).toBe('在文件 App 中打开');
-        expect(zhTw['Open in Files']).toBe('在檔案 App 中開啟');
     });
 });

@@ -7,8 +7,10 @@ import { describe, test, expect, jest } from '@jest/globals';
 
 import {
     createImageAttachmentTray,
+    openImageLightbox,
     renderMessageAttachments,
 } from '../../public/scripts/lens-shared/image-attachments.js';
+import { openNativePopupDialog } from '../../public/scripts/lib/popup-dialog.js';
 
 describe('lens-shared/image-attachments', () => {
     test('stages files in memory on add/paste/drop, commits in order, and revokes ObjectURLs on clear', async () => {
@@ -89,5 +91,40 @@ describe('lens-shared/image-attachments', () => {
         lightbox.querySelector('.lw-att-lightbox-close').click();
         expect(document.querySelector('[data-lw-role="att-lightbox"]')).toBeNull();
         grid.remove();
+    });
+
+    test('openImageLightbox mounts into topmost open dialog with popover="manual" support and Escape closes lightbox without closing parent dialog', () => {
+        const showPopoverSpy = jest.fn();
+        const hidePopoverSpy = jest.fn();
+        const origShow = HTMLElement.prototype.showPopover;
+        const origHide = HTMLElement.prototype.hidePopover;
+        HTMLElement.prototype.showPopover = showPopoverSpy;
+        HTMLElement.prototype.hidePopover = hidePopoverSpy;
+
+        try {
+            const modalContent = document.createElement('div');
+            const dialogHandle = openNativePopupDialog({ content: modalContent });
+
+            const lb = openImageLightbox('/user/images/_references/ref.png', { caption: 'Ref' });
+            expect(lb).not.toBeNull();
+            expect(dialogHandle.dlg.contains(lb.el)).toBe(true);
+            expect(lb.el.getAttribute('popover')).toBe('manual');
+            expect(showPopoverSpy).toHaveBeenCalledTimes(1);
+
+            // First Escape closes only the lightbox
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            expect(hidePopoverSpy).toHaveBeenCalledTimes(1);
+            expect(document.querySelector('[data-lw-role="att-lightbox"]')).toBeNull();
+            expect(dialogHandle.isClosed()).toBe(false);
+
+            // Second Escape closes the underlying dialog
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            expect(dialogHandle.isClosed()).toBe(true);
+        } finally {
+            if (origShow === undefined) delete HTMLElement.prototype.showPopover;
+            else HTMLElement.prototype.showPopover = origShow;
+            if (origHide === undefined) delete HTMLElement.prototype.hidePopover;
+            else HTMLElement.prototype.hidePopover = origHide;
+        }
     });
 });

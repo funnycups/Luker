@@ -154,6 +154,8 @@ describe('POST /api/sd/character-sources/search', () => {
             expect.stringContaining('https://lore.fandom.com/api.php?'),
             expect.objectContaining({ agent: getUntrustedRequestAgent() }),
         );
+        const mediaWikiUrl = new URL(String(fetchMock.mock.calls[0][0]));
+        expect(mediaWikiUrl.searchParams.get('gsrlimit')).toBe('50');
         const data = await okRes.json();
         expect(data.candidates[0]).toMatchObject({
             name: 'Celeste Vance',
@@ -162,7 +164,7 @@ describe('POST /api/sd/character-sources/search', () => {
         });
     });
 
-    test('normalizes Booru character query with solo filter, aggregates appearance tags without artist/meta noise, and fails fast on 403/challenge', async () => {
+    test('normalizes Booru character query with solo filter, returns all general tags with raw frequency counts without noise blacklists or minOccurrences filtering, and fails fast on 403/challenge', async () => {
         fetchMock.mockResolvedValueOnce({
             ok: true,
             status: 200,
@@ -202,13 +204,31 @@ describe('POST /api/sd/character-sources/search', () => {
         expect(data.candidates).toHaveLength(1);
         expect(data.candidates[0].work).toBe('sky_chronicles');
         expect(data.candidates[0].characterTag).toBe('celeste_vance');
-        expect(data.candidates[0].tags).toEqual(
-            expect.arrayContaining(['silver_hair', 'amber_eyes', 'navy_coat']),
-        );
+        expect(data.candidates[0].tags).toEqual([
+            '1girl',
+            'amber_eyes',
+            'navy_coat',
+            'silver_hair',
+            'solo',
+            'brass_goggles',
+            'looking_at_viewer',
+            'white_background',
+        ]);
+        expect(data.candidates[0].tagCounts).toEqual({
+            '1girl': 2,
+            amber_eyes: 2,
+            navy_coat: 2,
+            silver_hair: 2,
+            solo: 2,
+            brass_goggles: 1,
+            looking_at_viewer: 1,
+            white_background: 1,
+        });
         expect(data.candidates[0].tags).not.toContain('some_artist');
         expect(data.candidates[0].tags).not.toContain('highres');
-        expect(data.candidates[0].tags).not.toContain('looking_at_viewer');
         expect(data.formattedLines).toContain('character_tag=celeste_vance');
+        expect(data.formattedLines).toContain('silver_hair(2)');
+        expect(data.formattedLines).toContain('brass_goggles(1)');
 
         // Upstream 403 / anti-bot challenge returns structured error immediately without retry/bypass
         fetchMock.mockReset();

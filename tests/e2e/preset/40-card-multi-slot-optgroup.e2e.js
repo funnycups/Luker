@@ -21,7 +21,7 @@ import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
-import { normalizeIterStudioSettings } from './_helpers.js';
+import { normalizeIterStudioSettings, selectPresetByOrigin } from './_helpers.js';
 import { writeEmbeddedCharacter } from '../character/_helpers.js';
 
 let server, mock;
@@ -102,16 +102,8 @@ test.describe('#40 — multi-slot card-bound presets: optgroup + default apply +
             .poll(async () => Number(await page.locator('#temp_counter_openai').inputValue()), { timeout: 10_000 })
             .toBeCloseTo(SFW_TEMPERATURE, 5);
 
-        // Manual switch → Combat. selectOption bypasses the hidden select2
-        // via a direct jQuery change (same pattern as selectPresetByName
-        // in tests/e2e/preset/_helpers.js).
-        await page.evaluate(({ target }) => {
-            const $sel = window.jQuery?.('#settings_preset_openai');
-            if (!$sel?.length) throw new Error('settings_preset_openai not found');
-            const opt = $sel.find('option[data-luker-char-bound="1"]').filter((_i, el) => el.textContent === target).first();
-            if (!opt.length) throw new Error(`card-bound option not found: ${target}`);
-            $sel.val(String(opt.val())).trigger('change');
-        }, { target: COMBAT_PRESET_NAME });
+        // Manual switch → Combat through the rendered luker-select dropdown.
+        await selectPresetByOrigin(page, COMBAT_PRESET_NAME, 'card');
 
         await expect
             .poll(async () => Number(await page.locator('#temp_counter_openai').inputValue()), { timeout: 10_000 })

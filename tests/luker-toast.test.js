@@ -238,6 +238,38 @@ describe('drop-in window.toastr API compatibility', () => {
         expect(container.contains($toast[0])).toBe(true);
     });
 
+    test('migrates existing #toast-container from body into newly opened native dialogs and back on close', () => {
+        toastr.info('Initial body toast', '', { timeOut: 0 });
+        const container = document.getElementById('toast-container');
+        expect(container?.parentElement).toBe(document.body);
+
+        const dlg1 = document.createElement('dialog');
+        dlg1.setAttribute('open', '');
+        document.body.appendChild(dlg1);
+
+        // Showing a new toast while dlg1 is open must migrate #toast-container into dlg1
+        toastr.success('Toast inside dlg1', '', { timeOut: 0 });
+        expect(container?.parentElement).toBe(dlg1);
+
+        const dlg2 = document.createElement('dialog');
+        dlg2.setAttribute('open', '');
+        document.body.appendChild(dlg2);
+
+        // Showing a new toast while dlg2 is stacked on top must migrate #toast-container into dlg2
+        toastr.warning('Toast inside dlg2', '', { timeOut: 0 });
+        expect(container?.parentElement).toBe(dlg2);
+
+        // Closing dlg2 natively migrates #toast-container back to dlg1
+        dlg2.removeAttribute('open');
+        dlg2.dispatchEvent(new Event('close'));
+        expect(container?.parentElement).toBe(dlg1);
+
+        // Closing dlg1 natively migrates #toast-container back to document.body
+        dlg1.removeAttribute('open');
+        dlg1.dispatchEvent(new Event('close'));
+        expect(container?.parentElement).toBe(document.body);
+    });
+
     test('clear() never blocks on hover, toast chrome focus, or ongoing tasks, only on caller form inputs in closable toasts', () => {
         // 1. Ongoing task with focused minimize button and focused capsule clears without { force: true }
         const $task = toastr.info('Running job', '', { timeOut: 0, tapToDismiss: false });

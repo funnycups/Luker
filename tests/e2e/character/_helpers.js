@@ -9,6 +9,7 @@
 import { resolve } from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { write as writePngCard } from '../../../src/character-card-parser.js';
+import { selectDropdownOption } from '../_lib/page.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
@@ -244,15 +245,8 @@ export function writeEmbeddedCharacter({ dataRoot, handle = 'default-user', avat
  * responsible for whatever popup follows (binding conflicts, world book).
  */
 export async function openReplaceWithFile(page, pngPath) {
-    await page.evaluate(() => {
-        const sel = document.querySelector('#char-management-dropdown');
-        if (!sel) throw new Error('#char-management-dropdown not found');
-        const opt = sel.querySelector('#replace_update');
-        if (!opt) throw new Error('#replace_update option not found');
-        opt.selected = true;
-        if (window.jQuery) window.jQuery(sel).trigger('change');
-        else sel.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await openCharacterEditPanel(page);
+    await selectDropdownOption(page, page.locator('#char-management-dropdown'), { optionId: 'replace_update' });
     const firstPopup = page.locator('dialog.popup[open]').last();
     await firstPopup.waitFor({ state: 'visible', timeout: 5000 });
     const fileBtn = firstPopup.locator('.popup-button-custom', { hasText: /Replace with File/i }).first();

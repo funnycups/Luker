@@ -1,22 +1,33 @@
 // #43 — Switching profiles does not pollute settings (real dropdown).
 //
 // Snapshot settings.json after profile A is active. Switch to B via the
-// real #connection_profiles dropdown. Switch back to A via the dropdown.
-// Settings.json after the second A-active state should be effectively
+// real #connection_profiles luker-select dropdown. Switch back to A via the
+// dropdown. Settings.json after the second A-active state should be effectively
 // the same as after the first A-active state, modulo volatile fields.
-//
-// "Pollution" here means residue from B that should have been cleaned up
-// on the way back (e.g. mock-B's URL still in oai_settings.custom_url).
 
 import { test, expect } from '../../harness/playwright.js';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, openExtensionsDrawer } from '../_lib/page.js';
+import {
+    awaitMainUI,
+    closeAnyOpenTopSettingsDrawer,
+    selectLukerOption,
+} from '../_lib/page.js';
+
+const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
 let server, mockA, mockB;
+
+function seedInitialUserFiles(dataRoot) {
+    const userDir = resolve(dataRoot, 'default-user');
+    const openAiPresetsDir = resolve(userDir, 'OpenAI Settings');
+    mkdirSync(openAiPresetsDir, { recursive: true });
+    copyFileSync(resolve(REPO_ROOT, 'default/content/settings.json'), resolve(userDir, 'settings.json'));
+    copyFileSync(resolve(REPO_ROOT, 'default/content/presets/openai/Default.json'), resolve(openAiPresetsDir, 'Default.json'));
+}
 
 function snapshotSettings(dataRoot) {
     const settingsPath = resolve(dataRoot, 'default-user', 'settings.json');
@@ -56,14 +67,22 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
     mockA = await startMockLLM({});
     mockB = await startMockLLM({});
-    server = await startServer({ scope, batchKey: 'server', scenarioId: 'settings-isolation' });
-    markOnboarded({ dataRoot: server.dataRoot });
-    bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mockA.baseURL });
-    seedTwoProfiles({ dataRoot: server.dataRoot, urlA: mockA.baseURL, urlB: mockB.baseURL });
+
+    const dataDir = await scope.directory('settings-isolation-seed');
+    seedInitialUserFiles(dataDir.path);
+    markOnboarded({ dataRoot: dataDir.path });
+    bootstrapCustomBackend({ dataRoot: dataDir.path, baseURL: mockA.baseURL });
+    seedTwoProfiles({ dataRoot: dataDir.path, urlA: mockA.baseURL, urlB: mockB.baseURL });
+
+    server = await startServer({
+        scope,
+        batchKey: 'server',
+        scenarioId: 'settings-isolation',
+        data: dataDir,
+    });
 });
 
 test.afterAll(async () => {
-
     await mockA?.stop();
     await mockB?.stop();
 });
@@ -91,44 +110,38 @@ function diff(a, b, basePath = '') {
     return out;
 }
 
-/**
- * Open the Extensions drawer and select a connection profile via the real
- * #connection_profiles dropdown. The change handler re-applies the
- * profile via the /profile slash chain and saves.
- *
- * The select is wrapped by initActionableSingleSelect (select2), so the
- * underlying <select> is hidden — Playwright's selectOption refuses
- * hidden selects with "expected string, got object". We drive the change
- * via jQuery the same way the select2 widget's selection notifies its
- * onChange listener.
- */
-async function selectProfileFromDropdown(page, profileName) {
-    await openExtensionsDrawer(page);
+async function openApiPanel(page) {
+    const drawer = page.locator('#rm_api_block');
+    if (await drawer.evaluate(el => el.classList.contains('openDrawer'))) {
+        return;
+    }
+    await closeAnyOpenTopSettingsDrawer(page);
+    await page.locator('#API-status-top').click();
+    await expect(drawer).toHaveClass(/\bopenDrawer\b/, { timeout: 10_000 });
+}
+
+async function selectProfileFromDropdown(page, profileName, expectedUrl) {
+    await openApiPanel(page);
     const sel = page.locator('#connection_profiles');
     await sel.waitFor({ state: 'attached', timeout: 10_000 });
     await page.waitForFunction((name) => {
         const s = document.querySelector('#connection_profiles');
-        if (!s) return false;
-        return Array.from(s.options).some(o => o.textContent === name);
+        return Boolean(s && Array.from(s.options).some(o => o.textContent === name));
     }, profileName, { timeout: 10_000 });
-    await page.evaluate(async (name) => {
-        const s = document.querySelector('#connection_profiles');
-        const opt = Array.from(s.options).find(o => o.textContent === name);
-        if (!opt) throw new Error(`profile option "${name}" not found`);
-        const $ = window.jQuery;
-        $(s).val(opt.value);
-        $(s).trigger('change');
-    }, profileName);
-    // Wait for the manager to register the selection then for the
-    // settings-save debounce to flush.
+
+    await selectLukerOption(page, sel, { label: profileName });
+
     await page.waitForFunction((name) => {
         const ctx = window.Luker?.getContext?.();
         const cm = ctx?.extensionSettings?.connectionManager;
         if (!cm) return false;
-        const sel = cm.profiles?.find(p => p.id === cm.selectedProfile);
-        return sel?.name === name;
+        const active = cm.profiles?.find(p => p.id === cm.selectedProfile);
+        return active?.name === name;
     }, profileName, { timeout: 10_000 });
-    await page.waitForTimeout(2500);
+
+    await expect.poll(() => snapshotSettings(server.dataRoot).oai_settings?.custom_url, { timeout: 10_000 })
+        .toBe(expectedUrl);
+    await page.waitForTimeout(1000);
 }
 
 test.describe('#43 — switching profiles does not pollute settings on round-trip (real dropdown)', () => {
@@ -136,15 +149,14 @@ test.describe('#43 — switching profiles does not pollute settings on round-tri
         test.setTimeout(120_000);
         await awaitMainUI(page, server.baseURL);
 
-        // Make sure A is active (it should be by virtue of seed). Snapshot.
-        await selectProfileFromDropdown(page, 'mock-A');
+        // Select B first if A is already active? Wait: clicking A when A is already active still runs or no-ops;
+        // ensure initial settings flush settles, then snapshot first A, switch to B, switch back to A.
+        await selectProfileFromDropdown(page, 'mock-A', mockA.baseURL);
         const snapAfterFirstA = snapshotSettings(server.dataRoot);
 
-        // Switch to B via dropdown.
-        await selectProfileFromDropdown(page, 'mock-B');
+        await selectProfileFromDropdown(page, 'mock-B', mockB.baseURL);
 
-        // Switch back to A via dropdown.
-        await selectProfileFromDropdown(page, 'mock-A');
+        await selectProfileFromDropdown(page, 'mock-A', mockA.baseURL);
         const snapAfterReturnA = snapshotSettings(server.dataRoot);
 
         const diffs = diff(snapAfterFirstA, snapAfterReturnA);

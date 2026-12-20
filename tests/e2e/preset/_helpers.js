@@ -1,17 +1,15 @@
 // Local test helpers for the preset/iterstudio batches.
 //
-// These wrap pieces of UI that the shared _lib helpers don't cover
-// correctly for this build:
-//   - selectPresetByName: drive the hidden select2 element via jQuery
-//     (Playwright's selectOption rejects hidden selects).
+//   - selectPresetByName / selectPresetByValue / selectPresetByOrigin:
+//     open the AI Response Configuration drawer if closed, click the
+//     rendered `.luker-select-trigger` on `#settings_preset_openai`, and
+//     click the matching `.luker-select-option` row via real Playwright
+//     gestures.
 //   - savePresetAsViaButton: open the AI Response Configuration drawer
 //     (if closed) and click the Save-preset-as icon (#new_oai_preset)
-//     via a real Playwright gesture — actionability checks (visible /
-//     enabled / stable / receives-events) protect against regressions
-//     that would hide the button.
-//   - setCounterInput / setSliderInput: write to the slider via jQuery
-//     so ST's canonical input handler fires (the counter on its own
-//     doesn't update oai_settings.<key>).
+//     via a real Playwright gesture.
+//   - setCounterInput: write to the slider/counter input so canonical
+//     input handlers fire.
 //   - openAiResponseConfigDrawer: open the AI Response Configuration
 //     drawer when it is closed.
 //   - normalizeIterStudioSettings: rewrite settings.json to clear any
@@ -21,6 +19,7 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { selectDropdownOption, selectLukerOption } from '../_lib/page.js';
 
 export function normalizeIterStudioSettings(dataRoot) {
     const sp = resolve(dataRoot, 'default-user', 'settings.json');
@@ -44,27 +43,9 @@ export function normalizeIterStudioSettings(dataRoot) {
     writeFileSync(sp, JSON.stringify(s, null, 4));
 }
 
-export async function selectPresetByName(page, name) {
-    await page.evaluate(async (target) => {
-        const $sel = window.jQuery?.('#settings_preset_openai');
-        if (!$sel?.length) throw new Error('settings_preset_openai not found');
-        const opt = $sel.find('option').filter((_i, el) => el.textContent === target).first();
-        if (!opt.length) throw new Error(`preset option not found: ${target}`);
-        $sel.val(String(opt.val())).trigger('change');
-        await new Promise(r => setTimeout(r, 50));
-    }, name);
-    await page.waitForFunction((target) => {
-        const ctx = window.Luker?.getContext?.();
-        return ctx?.chatCompletionSettings?.preset_settings_openai === target;
-    }, name, { timeout: 10_000 });
-}
-
 /**
  * Ensure the AI Response Configuration drawer (`#leftNavDrawerIcon`) is
- * open before interacting with its contents. `#new_oai_preset` and the
- * other preset-manager buttons live inside this drawer and are
- * `display:none` when it's closed, so any real Playwright click needs
- * the drawer open first.
+ * open before interacting with its contents.
  */
 export async function ensureOaiDrawerOpen(page) {
     const drawer = page.locator('#leftNavDrawerIcon');
@@ -74,10 +55,116 @@ export async function ensureOaiDrawerOpen(page) {
     }
 }
 
+async function closeOaiDrawerIfOpen(page) {
+    const drawer = page.locator('#leftNavDrawerIcon');
+    if (await drawer.evaluate(el => el.classList.contains('openIcon')).catch(() => false)) {
+        await drawer.click();
+        await page.waitForFunction(() => document.querySelector('#leftNavDrawerIcon')?.classList.contains('closedIcon'), { timeout: 5000 });
+    }
+}
+
+async function withOaiDrawerOpen(page, action) {
+    const wasClosed = await page.locator('#leftNavDrawerIcon')
+        .evaluate(el => el.classList.contains('closedIcon'))
+        .catch(() => true);
+    if (wasClosed) {
+        await ensureOaiDrawerOpen(page);
+    }
+    try {
+        return await action();
+    } finally {
+        if (wasClosed) {
+            await closeOaiDrawerIfOpen(page);
+        }
+    }
+}
+
+export async function selectPresetByValue(page, optionValue, { timeoutMs = 10_000 } = {}) {
+    const strVal = String(optionValue ?? '');
+    await withOaiDrawerOpen(page, async () => {
+        const select = page.locator('#settings_preset_openai');
+        await page.waitForFunction((val) => {
+            const sel = document.querySelector('#settings_preset_openai');
+            return Boolean(sel) && Array.from(sel.options).some(o => String(o.value ?? '') === val);
+        }, strVal, { timeout: timeoutMs });
+        await selectDropdownOption(page, select, { value: strVal }, { timeoutMs });
+    });
+    await page.waitForFunction((val) => {
+        const sel = document.querySelector('#settings_preset_openai');
+        return String(sel?.value ?? '') === val;
+    }, strVal, { timeout: timeoutMs });
+}
+
+export async function selectPresetByOrigin(page, name, origin, { timeoutMs = 10_000 } = {}) {
+    const targetName = String(name ?? '').trim();
+    const optionValue = await page.evaluate(({ target, wantOrigin }) => {
+        const sel = document.querySelector('#settings_preset_openai');
+        if (!sel) throw new Error('settings_preset_openai not found');
+        const match = Array.from(sel.options).find((el) => {
+            if (String(el.textContent ?? '').trim() !== target) return false;
+            const isCardBound = String(el.value ?? '').startsWith('__luker_card__::');
+            if (wantOrigin === 'card') return isCardBound;
+            if (wantOrigin === 'global') return !isCardBound;
+            return true;
+        });
+        if (!match) throw new Error(`preset option not found: ${target} (origin=${wantOrigin ?? 'any'})`);
+        return String(match.value ?? '');
+    }, { target: targetName, wantOrigin: origin });
+
+    await selectPresetByValue(page, optionValue, { timeoutMs });
+
+    if (origin === 'card') {
+        await page.waitForFunction((target) => {
+            const v = String(document.querySelector('#settings_preset_openai')?.value ?? '');
+            return v.startsWith('__luker_card__::') && v.includes(encodeURIComponent(target));
+        }, targetName, { timeout: timeoutMs });
+    } else if (origin === 'global') {
+        await page.waitForFunction((target) => {
+            const ctx = window.Luker?.getContext?.();
+            const sel = document.querySelector('#settings_preset_openai');
+            const selected = sel?.selectedOptions?.[0];
+            return ctx?.chatCompletionSettings?.preset_settings_openai === target
+                && Boolean(selected)
+                && !String(sel.value ?? '').startsWith('__luker_card__::')
+                && String(selected.textContent ?? '').trim() === target;
+        }, targetName, { timeout: timeoutMs });
+    } else {
+        await page.waitForFunction((target) => {
+            const ctx = window.Luker?.getContext?.();
+            const sel = document.querySelector('#settings_preset_openai');
+            const v = String(sel?.value ?? '');
+            return ctx?.chatCompletionSettings?.preset_settings_openai === target
+                || (v.startsWith('__luker_card__::') && v.includes(encodeURIComponent(target)));
+        }, targetName, { timeout: timeoutMs });
+    }
+}
+
+export async function selectPresetByName(page, name, { timeoutMs = 10_000 } = {}) {
+    await withOaiDrawerOpen(page, async () => {
+        const select = page.locator('#settings_preset_openai');
+        const optionValue = await page.evaluate((target) => {
+            const sel = document.querySelector('#settings_preset_openai');
+            if (!sel) throw new Error('settings_preset_openai not found');
+            const opt = Array.from(sel.options).find(el => el.textContent === target || el.textContent.trim() === target);
+            if (!opt) throw new Error(`preset option not found: ${target}`);
+            return String(opt.value ?? '');
+        }, name);
+        const isEnhanced = await select.evaluate(el => Boolean(el.closest('.luker-select')));
+        if (isEnhanced) {
+            await selectLukerOption(page, select, { value: optionValue }, { timeoutMs });
+        } else {
+            await selectDropdownOption(page, select, { value: optionValue }, { timeoutMs });
+        }
+    });
+    await page.waitForFunction((target) => {
+        const ctx = window.Luker?.getContext?.();
+        const v = String(document.querySelector('#settings_preset_openai')?.value ?? '');
+        return ctx?.chatCompletionSettings?.preset_settings_openai === target
+            || (v.startsWith('__luker_card__::') && v.includes(encodeURIComponent(target)));
+    }, name, { timeout: timeoutMs });
+}
+
 export async function savePresetAsViaButton(page, name) {
-    // Open the AI Response Configuration drawer (parent of
-    // #new_oai_preset) so the button is actionable — display:none until
-    // the drawer opens; a real click gesture requires a visible target.
     await ensureOaiDrawerOpen(page);
     await page.locator('#new_oai_preset').click();
     const popup = page.locator('.popup:visible').last();
@@ -88,10 +175,6 @@ export async function savePresetAsViaButton(page, name) {
     await popup.locator('.popup-button-ok').first().click();
     await popup.waitFor({ state: 'detached', timeout: 10_000 }).catch(() => {});
     await page.waitForFunction((n) => Array.from(document.querySelectorAll('#settings_preset_openai option')).some(o => o.textContent === n), name, { timeout: 10_000 });
-    // Wait for the change handler to actually flip the active preset name
-    // on the runtime settings — saveOpenAIPresetBody triggers a change
-    // event but doesn't await its async listener, so preset_settings_openai
-    // can lag behind the dropdown's selected option by a few hundred ms.
     await page.waitForFunction((n) => {
         const ctx = window.Luker?.getContext?.();
         return ctx?.chatCompletionSettings?.preset_settings_openai === n;
@@ -110,22 +193,11 @@ export async function setCounterInput(page, selector, value) {
         const $slider = window.jQuery?.(`#${sliderId}`);
         if ($slider?.length) {
             $slider.val(String(v)).trigger('input').trigger('change');
-        } else {
-            // For non-slider counters (e.g. #openai_max_tokens itself is the
-            // number input, not a counter; no sibling slider). The counter
-            // dispatch above already updates oai_settings via its own change
-            // handler in that case.
         }
     }, { counterSel: selector, sliderId, v: value });
     await page.waitForTimeout(150);
 }
 
-/**
- * Force the right nav drawer closed via the drawer-toggle click, then
- * confirm it actually shows the closedIcon. Polls because the drawer
- * toggle's animation gate (animation_duration delay) can delay class
- * updates by ~150ms.
- */
 async function ensureRightDrawerClosed(page) {
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline) {
@@ -139,41 +211,33 @@ async function ensureRightDrawerClosed(page) {
             const toggle = i?.closest('.drawer-toggle') || i;
             toggle?.click();
         });
-        // Settle: doNavbarIconClick may delay by animation_duration when
-        // it has to close other drawers first. 250ms is comfortably above
-        // the default animation_duration (typically 200ms).
         await page.waitForTimeout(300);
     }
 }
 
-export async function bindCurrentPresetToCharacter(page) {
+export async function selectCharacterManagementAction(page, optionId, { timeoutMs = 5000 } = {}) {
     const drawer = page.locator('#rightNavDrawerIcon');
     const drawerClosed = await drawer.evaluate(el => el.classList.contains('closedIcon')).catch(() => true);
     if (drawerClosed) await drawer.click();
-    // The dropdown change handler reads selectedOptions[0].id to route the
-    // action. The dropdown options have no `value` attribute, so we set
-    // the selectedIndex by matching id and fire the change event directly
-    // via jQuery (Playwright's selectOption only accepts string labels and
-    // matches by textContent — fragile when the option text wraps over
-    // multiple lines as it does for this select).
-    await page.waitForSelector('#char-management-dropdown', { state: 'attached', timeout: 5000 });
-    await page.evaluate(() => {
+    const dropdown = page.locator('#char-management-dropdown');
+    if (!(await dropdown.isVisible().catch(() => false))) {
+        const tab = page.locator('#rm_button_selected_ch');
+        if (await tab.isVisible().catch(() => false)) {
+            await tab.click();
+        }
+    }
+    await page.waitForFunction(() => {
         const sel = document.querySelector('#char-management-dropdown');
-        if (!sel) throw new Error('#char-management-dropdown not found');
-        const opt = sel.querySelector('#bind_character_chat_completion_preset');
-        if (!opt) throw new Error('bind option not present');
-        opt.selected = true;
-        // jQuery change so the script.js handler that reads
-        // selectedOptions[0].id actually runs.
-        if (window.jQuery) window.jQuery(sel).trigger('change');
-        else sel.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    // Wait for the bind confirm popup to render then accept it.
+        return Boolean(sel) && sel.selectedIndex === 0;
+    }, { timeout: timeoutMs });
+    await selectDropdownOption(page, dropdown, { optionId }, { timeoutMs });
+}
+
+export async function bindCurrentPresetToCharacter(page) {
+    await selectCharacterManagementAction(page, 'bind_character_chat_completion_preset');
     const popup = page.locator('dialog.popup[open]').last();
     await popup.waitFor({ state: 'visible', timeout: 5000 });
     await popup.locator('.popup-button-ok').last().click();
-    // Wait until the popup is fully detached so subsequent gestures aren't
-    // intercepted by its overlay (#shadow_popup leaves residue otherwise).
     await page.waitForFunction(() => {
         const all = document.querySelectorAll('.popup');
         return Array.from(all).every(p => {
@@ -183,16 +247,11 @@ export async function bindCurrentPresetToCharacter(page) {
             return !(isOpenDialog || visible);
         });
     }, { timeout: 5000 }).catch(() => {});
-    // After binding, the right drawer is showing the character edit panel.
-    // Switch the drawer to the characters list before closing so subsequent
-    // selectCharacterByName calls find #rm_print_characters_block visible
-    // after re-opening the drawer.
     await page.evaluate(() => {
         const btn = document.querySelector('#rm_button_characters');
         if (btn) btn.click();
     });
     await page.locator('#rm_print_characters_block').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
-    // Close drawer for subsequent gestures.
     await ensureRightDrawerClosed(page);
 }
 

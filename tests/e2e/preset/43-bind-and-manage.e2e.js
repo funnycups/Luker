@@ -39,7 +39,9 @@ import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '
 import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
 import {
     normalizeIterStudioSettings,
+    selectCharacterManagementAction,
     selectPresetByName,
+    selectPresetByOrigin,
     savePresetAsViaButton,
     setCounterInput,
 } from './_helpers.js';
@@ -93,75 +95,12 @@ async function readCardState(page) {
     });
 }
 
-/**
- * Trigger a `#char-management-dropdown` action by option-id. Mirrors the
- * gesture used by `bindCurrentPresetToCharacter` in `_helpers.js`.
- */
 async function fireDropdownAction(page, optionId) {
-    const drawer = page.locator('#rightNavDrawerIcon');
-    const closed = await drawer.evaluate(el => el.classList.contains('closedIcon')).catch(() => true);
-    if (closed) await drawer.click();
-    await expect(page.locator('#right-nav-panel')).toHaveClass(/\bopenDrawer\b/, { timeout: 5000 });
-    await expect(drawer).toHaveClass(/\bopenIcon\b/, { timeout: 5000 });
-    await page.waitForSelector('#char-management-dropdown', { state: 'attached', timeout: 5000 });
-    await page.waitForFunction(() => {
-        const sel = document.querySelector('#char-management-dropdown');
-        return sel && sel.selectedIndex === 0;
-    }, { timeout: 5000 });
-    await page.evaluate((id) => {
-        const sel = document.querySelector('#char-management-dropdown');
-        if (!sel) throw new Error('#char-management-dropdown not found');
-        const opt = sel.querySelector('#' + id);
-        if (!opt) throw new Error(`option not present: #${id}`);
-        opt.selected = true;
-        if (window.jQuery) window.jQuery(sel).trigger('change');
-        else sel.dispatchEvent(new Event('change', { bubbles: true }));
-    }, optionId);
+    await selectCharacterManagementAction(page, optionId);
 }
 
-/**
- * Select a preset in `#settings_preset_openai` restricted to a specific origin.
- * When both a card-bound ghost option and a same-named global option are
- * present, `selectPresetByName` picks the first-matching text (usually
- * the ghost). This helper filters by option value: card-bound options'
- * values start with `__luker_card__::`, globals do not.
- *
- * For origin='global' the selector's resolved value is the option's numeric
- * index (openai uses index-keyed presets — cf. preset-manager.js:1028). We
- * wait on `chatCompletionSettings.preset_settings_openai === target` instead
- * of comparing the raw value against the name.
- */
 async function selectPresetByNameFromOrigin(page, name, origin) {
-    await page.evaluate(async ({ target, wantOrigin }) => {
-        const $sel = window.jQuery?.('#settings_preset_openai');
-        if (!$sel?.length) throw new Error('settings_preset_openai not found');
-        const opt = $sel.find('option').filter((_i, el) => {
-            if (String(el.textContent).trim() !== target) return false;
-            const isCardBound = String(el.value ?? '').startsWith('__luker_card__::');
-            return wantOrigin === 'card' ? isCardBound : !isCardBound;
-        }).first();
-        if (!opt.length) throw new Error(`preset option not found: ${target} (origin=${wantOrigin})`);
-        $sel.val(String(opt.val())).trigger('change');
-        await new Promise(r => setTimeout(r, 50));
-    }, { target: name, wantOrigin: origin });
-    if (origin === 'card') {
-        await page.waitForFunction((target) => {
-            const v = String(document.querySelector('#settings_preset_openai')?.value ?? '');
-            return v.startsWith('__luker_card__::') && v.includes(encodeURIComponent(target));
-        }, name, { timeout: 10_000 });
-    } else {
-        // Global path — preset_settings_openai carries the name at runtime, and
-        // the select value must settle on the non-card-bound option for target.
-        await page.waitForFunction((target) => {
-            const ctx = window.Luker?.getContext?.();
-            const sel = document.querySelector('#settings_preset_openai');
-            const selected = sel?.selectedOptions?.[0];
-            return ctx?.chatCompletionSettings?.preset_settings_openai === target
-                && Boolean(selected)
-                && !String(sel.value ?? '').startsWith('__luker_card__::')
-                && String(selected.textContent ?? '').trim() === target;
-        }, name, { timeout: 10_000 });
-    }
+    await selectPresetByOrigin(page, name, origin);
 }
 
 async function waitForBoundGhostAndDropdownReset(page, presetName) {

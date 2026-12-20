@@ -43,6 +43,7 @@ import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
+import { selectPresetByOrigin } from './_helpers.js';
 import { normalizeIterStudioSettings } from './_helpers.js';
 import { writeEmbeddedCharacter } from '../character/_helpers.js';
 
@@ -149,35 +150,15 @@ test.describe('#58 — hasUnsavedChanges under card / global name collision rout
         }, COLLIDING_NAME);
         expect(unsavedUnderGhost).toBe(false);
 
-        // Sanity round-trip: switch to the GLOBAL same-name option (i.e.
-        // the option that lives OUTSIDE the card-bound optgroup). This
-        // proves the two entries are distinct and that the global body
-        // actually applies when we ask for it.
-        await page.evaluate(({ name }) => {
-            const $ = window.jQuery;
-            const opts = Array.from(document.querySelectorAll('#settings_preset_openai option'));
-            const globalOpt = opts.find(o =>
-                o.textContent === name
-                && o.getAttribute('data-luker-char-bound') !== '1',
-            );
-            if (!globalOpt) throw new Error(`global option not found for ${name}`);
-            $('#settings_preset_openai').val(globalOpt.value).trigger('change');
-        }, { name: COLLIDING_NAME });
+        // Sanity round-trip: switch to the GLOBAL same-name option via the
+        // rendered luker-select dropdown.
+        await selectPresetByOrigin(page, COLLIDING_NAME, 'global');
         await expect
             .poll(async () => Number(await page.locator('#temp_counter_openai').inputValue()), { timeout: 10_000 })
             .toBeCloseTo(GLOBAL_TEMPERATURE, 5);
 
-        // Flip back to the ghost option → card body must re-apply → live
-        // temperature returns to CARD_TEMPERATURE → hasUnsavedChanges must
-        // again report false (character branch, live == card).
-        await page.evaluate(() => {
-            const $ = window.jQuery;
-            const ghost = document.querySelector(
-                '#settings_preset_openai option[data-luker-char-bound="1"]',
-            );
-            if (!ghost) throw new Error('ghost option not found after global switch');
-            $('#settings_preset_openai').val(ghost.value).trigger('change');
-        });
+        // Flip back to the card-bound option via the rendered luker-select dropdown.
+        await selectPresetByOrigin(page, COLLIDING_NAME, 'card');
         await expect
             .poll(async () => Number(await page.locator('#temp_counter_openai').inputValue()), { timeout: 10_000 })
             .toBeCloseTo(CARD_TEMPERATURE, 5);

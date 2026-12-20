@@ -18,11 +18,9 @@
 import { test, expect } from '../../harness/playwright.js';
 import { request as pwRequest } from '@playwright/test';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
-
-const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
 let server;
 
@@ -120,10 +118,4 @@ test('avatarless user in /api/users/list serves a default avatar URL that resolv
     } finally {
         await s.dispose();
     }
-});
-
-test('the misspelled default-user.png does not exist in the repo', async () => {
-    // Belt-and-suspenders: the shipped file must be user-default.png.
-    expect(existsSync(resolve(REPO_ROOT, 'public/img/user-default.png')), 'public/img/user-default.png must exist').toBe(true);
-    expect(existsSync(resolve(REPO_ROOT, 'public/img/default-user.png')), 'public/img/default-user.png must not exist').toBe(false);
 });

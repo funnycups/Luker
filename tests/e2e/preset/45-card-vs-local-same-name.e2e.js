@@ -32,7 +32,7 @@ import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
-import { normalizeIterStudioSettings, selectPresetByName, savePresetAsViaButton, setCounterInput } from './_helpers.js';
+import { normalizeIterStudioSettings, selectPresetByName, selectPresetByValue, savePresetAsViaButton, setCounterInput } from './_helpers.js';
 import { writeEmbeddedCharacter } from '../character/_helpers.js';
 
 let server, mock;
@@ -149,14 +149,8 @@ test.describe('#45 — card-bound preset and same-named local global preset coex
             .poll(async () => Number(await page.locator('#temp_counter_openai').inputValue()), { timeout: 10_000 })
             .toBeCloseTo(LOCAL_TEMPERATURE, 5);
 
-        // Now switch back to the card-bound option via its ghost value.
-        // Using jQuery selectOption bypasses the hidden select2 wrapper
-        // (same pattern as selectPresetByName in _helpers.js).
-        await page.evaluate(({ ghostValue }) => {
-            const $sel = window.jQuery?.('#settings_preset_openai');
-            if (!$sel?.length) throw new Error('settings_preset_openai not found');
-            $sel.val(String(ghostValue)).trigger('change');
-        }, { ghostValue: bothPresent.card });
+        // Now switch back to the card-bound option via the rendered luker-select dropdown.
+        await selectPresetByValue(page, bothPresent.card);
 
         // Card body must be restored — this proves origin-scoped body
         // dispatch. If the runtime name-shadowed via local, the temperature
@@ -165,18 +159,8 @@ test.describe('#45 — card-bound preset and same-named local global preset coex
             .poll(async () => Number(await page.locator('#temp_counter_openai').inputValue()), { timeout: 10_000 })
             .toBeCloseTo(CARD_TEMPERATURE, 5);
 
-        // Switch back to the local option by label — selectPresetByName
-        // uses jQuery to match on textContent, which for the local option
-        // resolves to the same string as the card option's label. The
-        // matcher takes the FIRST match; verify it lands on local (not card)
-        // by asserting the temperature counter reflects the local body.
-        //
-        // But: because card option is prepended (first), selectPresetByName's
-        // .first() may catch it. Use the specific local value instead.
-        await page.evaluate(({ localValue }) => {
-            const $sel = window.jQuery?.('#settings_preset_openai');
-            $sel.val(String(localValue)).trigger('change');
-        }, { localValue: bothPresent.localValue });
+        // Switch back to the local option via the rendered luker-select dropdown.
+        await selectPresetByValue(page, bothPresent.localValue);
 
         await expect
             .poll(async () => Number(await page.locator('#temp_counter_openai').inputValue()), { timeout: 10_000 })

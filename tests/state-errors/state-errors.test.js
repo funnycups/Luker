@@ -4,7 +4,6 @@ import {
     isValidReason,
     makeStateError,
     makeStateOk,
-    STATE_HINT_MAX_LENGTH,
 } from '../../public/scripts/lib/state-errors.js';
 
 describe('STATE_ERROR_REASONS', () => {
@@ -50,10 +49,10 @@ describe('makeStateError', () => {
     test('rejects unknown reasons', () => {
         expect(() => makeStateError('NOPE', 'x')).toThrow(/NOPE/);
     });
-    test('caps hint at 120 chars', () => {
-        const long = 'x'.repeat(200);
+    test('preserves full hint text beyond 120 chars without truncation', () => {
+        const long = 'x'.repeat(240);
         const out = makeStateError('HTTP_ERROR', long);
-        expect(out.hint.length).toBe(STATE_HINT_MAX_LENGTH);
+        expect(out.hint).toBe(long);
     });
     test('coerces non-string hint to string', () => {
         expect(makeStateError('TRANSPORT_ERROR', 42).hint).toBe('42');

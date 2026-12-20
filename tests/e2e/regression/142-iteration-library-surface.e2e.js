@@ -49,7 +49,7 @@ test('ctx.iterationLibrary exposes exactly the documented members', async ({ pag
     const sorted = (a) => [...a].sort();
     expect(s.frozen).toBe(true);
     expect(s.sameAsLayer2).toBe(true);
-    expect(s.top).toEqual(sorted(['applyEdits', 'inverseEdit', 'registerOp', 'BUILT_IN_OPS', 'showConflictResolution', 'render', 'runner', 'textDiff', 'zoomOverlay', 'ui', 'tools', 'proposalBus', 'bindIterWorkspaceResizer']));
+    expect(s.top).toEqual(sorted(['applyEdits', 'inverseEdit', 'registerOp', 'BUILT_IN_OPS', 'showConflictResolution', 'render', 'runner', 'textDiff', 'zoomOverlay', 'ui', 'tools', 'proposalBus']));
     expect(s.render).toEqual(sorted(['ensureMarkdownDeps', 'renderMessageMarkdown']));
     expect(s.runner).toEqual(sorted(['abortUtils', 'buildAssistantTurnMessage', 'buildExecutionToolCalls', 'buildPendingToolResults', 'buildPersistentToolCallsFromRawCalls', 'buildPersistentToolHistoryMessages', 'collectIterToolCallIds', 'createPersistentToolTurnMessage', 'executeToolTurn', 'makeAiIterationMessageId', 'requestToolCallsWithRetry', 'requestToolTurn', 'validateToolCall']));
     expect(s.abortUtils).toEqual(sorted(['createAbortError', 'isAbortError', 'isAbortSignalLike', 'isStrictAbortError', 'linkAbortSignals', 'raceAbortSignal', 'throwIfAborted']));

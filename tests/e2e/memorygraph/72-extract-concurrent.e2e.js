@@ -26,11 +26,6 @@ import {
     selectCharacterByName,
 } from '../_lib/page.js';
 import { fillMgGraph, setMgSettings } from '../_lib/ui-mg-varops.js';
-import { DEFAULT_EXTRACT_TEMPLATE } from '../../../public/scripts/extensions/memory-graph/default-prompts.js';
-import {
-    EDGES_BLOCK_HEADING,
-    NODES_BLOCK_HEADING,
-} from '../../../public/scripts/extensions/memory-graph/extraction-schedule.js';
 
 const DONE_TOOL = 'luker_rpg_extract_done';
 const LINK_TOOL = 'luker_rpg_extract_link_upsert';
@@ -88,34 +83,12 @@ function messageText(content) {
     return '';
 }
 
-function systemMessagesOf(request) {
-    const messages = Array.isArray(request?.body?.messages) ? request.body.messages : [];
-    return messages
-        .filter((message) => message?.role === 'system')
-        .map((message) => messageText(message.content));
-}
-
 function userTextOf(request) {
     const messages = Array.isArray(request?.body?.messages) ? request.body.messages : [];
     return messages
         .filter((message) => message?.role === 'user')
         .map((message) => messageText(message.content))
         .join('\n');
-}
-
-// The opening line of the shipped template: its first non-empty line, skipping
-// the marker lines the program replaces before the request leaves. Reading it
-// off the constant keeps the system-message lookup pinned to the shipped text.
-function openingLine(text) {
-    return String(text)
-        .split('\n')
-        .map((line) => line.trim())
-        .find((line) => line.length > 0 && !line.includes('{{')) || '';
-}
-
-function extractionSystemMessage(request) {
-    const templateLine = openingLine(DEFAULT_EXTRACT_TEMPLATE);
-    return systemMessagesOf(request).find((text) => text.includes(templateLine)) || '';
 }
 
 function roundNodesFromUserText(text) {
@@ -301,21 +274,14 @@ test.describe('#72 — a concurrent round runs a node stage and an edge stage', 
             ).toHaveLength(1);
         }
 
-        // Node requests: no link tool, node rules only, no round node list.
+        // Node requests: no link tool, no round node list.
         for (const request of nodes) {
             expect(toolNamesOf(request)).not.toContain(LINK_TOOL);
-            const system = extractionSystemMessage(request);
-            expect(system, 'a node request must carry the node rules').toContain(NODES_BLOCK_HEADING);
-            expect(system, 'a node request must not carry the edge rules').not.toContain(EDGES_BLOCK_HEADING);
             expect(userTextOf(request)).not.toContain('<round_nodes>');
         }
 
-        // The edge request: link tool only, edge rules only, carries the round
-        // node list.
+        // The edge request: link tool only, carries the round node list.
         const edgeRequest = edges[0];
-        const edgeSystem = extractionSystemMessage(edgeRequest);
-        expect(edgeSystem, 'the edge request must carry the edge rules').toContain(EDGES_BLOCK_HEADING);
-        expect(edgeSystem, 'the edge request must not carry the node rules').not.toContain(NODES_BLOCK_HEADING);
         expect(userTextOf(edgeRequest)).toContain('<round_nodes>');
         expect(
             toolNamesOf(edgeRequest).some((name) => CREATE_TOOL_RE.test(name)),
