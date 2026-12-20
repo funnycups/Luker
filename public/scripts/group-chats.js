@@ -132,6 +132,7 @@ import { fetchMediaDeletionCandidates, promptMediaDeletion } from './media-delet
 import { buildBoundLorebooksPromptHtml } from './character/delete-character-flow.js';
 import { executeDeleteGroupChatFlow, executeDeleteGroupFlow, fetchGroupChatList } from './chats/lifecycle-flows.js';
 import { executeGroupChatSaveAttempt } from './chats/persistence.js';
+import { is_group_generating, setIsGroupGenerating } from './state/generation-runtime-store.js';
 
 export {
     selected_group,
@@ -152,7 +153,6 @@ export {
     getGroupChatNames,
 };
 
-let is_group_generating = false; // Group generation flag
 let is_group_automode_enabled = false;
 let hideMutedSprites = false;
 let primedGroups = null;
@@ -743,7 +743,7 @@ async function getFirstCharacterMessage(character) {
 
 function resetSelectedGroup() {
     selected_group = null;
-    is_group_generating = false;
+    setIsGroupGenerating(false);
 }
 
 /**
@@ -1141,7 +1141,7 @@ const {
     setSelectedGroup: (value) => { selected_group = value; },
     getOpenGroupId: () => openGroupId,
     getIsGroupGenerating: () => is_group_generating,
-    setIsGroupGenerating: (value) => { is_group_generating = value; },
+    setIsGroupGenerating: (value) => setIsGroupGenerating(value),
     setGroupGenerationId: (value) => { group_generation_id = value; },
     getGroupChatQueueOrder: () => groupChatQueueOrder,
     setGroupChatQueueOrder: (value) => { groupChatQueueOrder = value; },

@@ -24,6 +24,9 @@ import {
     formatValidationArgsHint,
     formatValidationTargetHint,
 } from '../lib/state-errors-format.js';
+import { characters, this_chid } from '../state/character-catalog-store.js';
+import { chat, chat_metadata } from '../state/chat-session-store.js';
+import { main_api } from '../state/generation-runtime-store.js';
 import { invalidateStateResources, normalizeStateNamespace, readStateEnvelope } from '../state-resource.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from '../util/concurrent-map.js';
 import { applyPatch as applyJsonPatch, compare as compareJsonPatch } from '../util/fast-json-patch.js';
@@ -265,11 +268,9 @@ export function createChatStateClient(host) {
             return groupChatId ? { is_group: true, id: groupChatId } : null;
         }
 
-        const characters = host.getCharacters();
-        const thisChid = host.getThisChid();
-        const avatar_url = String(characters[thisChid]?.avatar || '').trim();
-        const file_name = String(characters[thisChid]?.chat || '').trim();
-        const char_name = String(host.getCharacterName(characters[thisChid]) || '').trim();
+        const avatar_url = String(characters[this_chid]?.avatar || '').trim();
+        const file_name = String(characters[this_chid]?.chat || '').trim();
+        const char_name = String(host.getCharacterName(characters[this_chid]) || '').trim();
         return avatar_url && file_name
             ? { is_group: false, avatar_url, file_name, ...(char_name ? { char_name } : {}) }
             : null;
@@ -277,13 +278,12 @@ export function createChatStateClient(host) {
 
     const chatIntegrityStore = host.chatIntegrityStore ?? createChatIntegrityStore({
         getActiveTarget: () => resolveChatStateTarget(),
-        getLiveChatMetadata: () => host.getChatMetadata(),
+        getLiveChatMetadata: () => chat_metadata,
         clone: cloneAsJsonWire,
     });
 
     function normalizePresetStateApiId(apiId = '') {
-        const mainApi = host.getMainApi();
-        const normalized = String(apiId || (mainApi === 'koboldhorde' ? 'kobold' : mainApi) || '').trim();
+        const normalized = String(apiId || (main_api === 'koboldhorde' ? 'kobold' : main_api) || '').trim();
         if (!normalized) {
             return '';
         }
@@ -391,11 +391,11 @@ export function createChatStateClient(host) {
         }, normalizedNamespaces);
     }
 
-    function rememberChatMetadataSnapshot(target = resolveChatStateTarget(), metadata = host.getChatMetadata()) {
+    function rememberChatMetadataSnapshot(target = resolveChatStateTarget(), metadata = chat_metadata) {
         chatIntegrityStore.rememberMetadataSnapshot(target, metadata);
     }
 
-    function seedChatMetadataSnapshot(target = null, metadata = host.getChatMetadata()) {
+    function seedChatMetadataSnapshot(target = null, metadata = chat_metadata) {
         const resolvedTarget = resolveChatStateTarget(target);
         rememberChatMetadataSnapshot(resolvedTarget, metadata);
     }
@@ -404,11 +404,11 @@ export function createChatStateClient(host) {
         return chatIntegrityStore.getMetadataSnapshot(resolveChatStateTarget(target));
     }
 
-    function rememberChatMessageSnapshot(target = resolveChatStateTarget(), messages = host.getChat(), options = undefined) {
+    function rememberChatMessageSnapshot(target = resolveChatStateTarget(), messages = chat, options = undefined) {
         chatIntegrityStore.rememberMessageSnapshot(target, messages, options);
     }
 
-    function seedChatMessageSnapshot(target = null, messages = host.getChat(), options = undefined) {
+    function seedChatMessageSnapshot(target = null, messages = chat, options = undefined) {
         const resolvedTarget = resolveChatStateTarget(target);
         rememberChatMessageSnapshot(resolvedTarget, messages, options);
     }
@@ -485,7 +485,7 @@ export function createChatStateClient(host) {
         }
 
         try {
-            const charName = String(resolvedTarget.char_name || host.getCharacterName(host.getCharacters()[host.getThisChid()]) || '').trim();
+            const charName = String(resolvedTarget.char_name || host.getCharacterName(characters[this_chid]) || '').trim();
             if (!charName) {
                 if (throwOnError) {
                     const error = new Error('Missing character name for server chat snapshot');
@@ -601,15 +601,13 @@ export function createChatStateClient(host) {
         }
         const floorOption = options?.floor;
         if (floorOption === undefined || floorOption === null) {
-            const chatMetadata = host.getChatMetadata();
-            if (!chatMetadata.variables || typeof chatMetadata.variables !== 'object') {
-                chatMetadata.variables = {};
+            if (!chat_metadata.variables || typeof chat_metadata.variables !== 'object') {
+                chat_metadata.variables = {};
             }
-            chatMetadata.variables[name] = value;
+            chat_metadata.variables[name] = value;
             host.saveMetadataDebounced();
             return value;
         }
-        const chat = host.getChat();
         const messageId = Number(floorOption);
         if (!Number.isInteger(messageId) || messageId < 0 || messageId >= chat.length) {
             throw new Error(`[setVariable] floor ${floorOption} out of range (chat length ${chat.length})`);
@@ -865,7 +863,7 @@ export function createChatStateClient(host) {
                 } catch (reducerError) {
                     return makeStateError(
                         STATE_ERROR_REASONS.VALIDATION_ARGS,
-                        `reducer threw: ${String(reducerError?.message || reducerError).slice(0, 80)}`,
+                        `reducer threw: ${String(reducerError?.message || reducerError)}`,
                     );
                 }
 
@@ -1183,7 +1181,7 @@ export function createChatStateClient(host) {
                 } catch (reducerError) {
                     return makeStateError(
                         STATE_ERROR_REASONS.VALIDATION_ARGS,
-                        `reducer threw: ${String(reducerError?.message || reducerError).slice(0, 80)}`,
+                        `reducer threw: ${String(reducerError?.message || reducerError)}`,
                     );
                 }
 
@@ -1387,7 +1385,7 @@ export function createChatStateClient(host) {
             // index (so we can compare what compare() actually saw vs what's in
             // memory now). Toast keeps the short summary; this is the copy-paste
             // payload for issue triage.
-            const liveChat = host.getChat();
+            const liveChat = chat;
             const liveChatAtIndices = Array.isArray(divergenceDetails)
                 ? divergenceDetails.map(d => ({ index: d.index, live: liveChat[d.index] }))
                 : null;

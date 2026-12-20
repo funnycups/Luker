@@ -1,4 +1,12 @@
-import { afterEach, describe, expect, jest, test } from '@jest/globals';
+/**
+ * @jest-environment jsdom
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 import { event_types, eventSource } from '../../public/scripts/events.js';
 import {
@@ -18,85 +26,37 @@ import {
     isRunningInLukerHarmonyApp,
     setElementStylePriority,
 } from '../../public/scripts/shell/native-mobile-shell.js';
+import {
+    appRuntimeState,
+    resetAllRuntimeStores,
+    setChat,
+    setChatMetadata,
+    setCharacters,
+    setIsSendPress,
+    setMainApi,
+    setName2,
+    setThisChid,
+} from '../../public/scripts/state/index.js';
 
-function createFakeJQueryElement(initial = {}) {
-    const attrs = new Map();
-    const classes = new Set(initial.classes || []);
-    const children = new Map();
-    const state = {
-        text: '',
-        length: initial.length ?? 1,
-        visible: initial.visible ?? false,
-        triggered: [],
-        removed: false,
-        appended: [],
-    };
-    const el = {
-        0: initial.node ?? { scrollIntoView: jest.fn() },
-        length: state.length,
-        find(selector) {
-            if (!children.has(selector)) {
-                children.set(selector, createFakeJQueryElement({ length: 0 }));
-            }
-            return children.get(selector);
-        },
-        append(child) {
-            state.appended.push(child);
-            if (child?.__idSelector) {
-                children.set(child.__idSelector, child);
-            }
-            return el;
-        },
-        remove() {
-            state.removed = true;
-            if (el.__idSelector && el.__parentChildren) {
-                el.__parentChildren.delete(el.__idSelector);
-            }
-            return el;
-        },
-        text(value) {
-            if (value === undefined) return state.text;
-            state.text = String(value);
-            return el;
-        },
-        attr(name, value) {
-            if (value === undefined) return attrs.get(name);
-            attrs.set(name, String(value));
-            return el;
-        },
-        toggleClass(name, force) {
-            const shouldAdd = force === undefined ? !classes.has(name) : Boolean(force);
-            if (shouldAdd) classes.add(name);
-            else classes.delete(name);
-            return el;
-        },
-        hasClass(name) {
-            return classes.has(name);
-        },
-        is(selector) {
-            if (selector === ':visible') return state.visible;
-            return false;
-        },
-        not() {
-            return el;
-        },
-        filter(selector) {
-            return selector === ':visible' && state.visible ? el : createFakeJQueryElement({ length: 0 });
-        },
-        trigger(eventName) {
-            state.triggered.push(eventName);
-            return el;
-        },
-        __attrs: attrs,
-        __classes: classes,
-        __state: state,
-        __children: children,
-    };
-    return el;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function loadRealJQuery() {
+    const jqSource = fs.readFileSync(
+        path.resolve(__dirname, '../../public/lib/jquery-3.5.1.min.js'),
+        'utf8',
+    );
+    const factory = new Function('window', 'document', jqSource);
+    factory.call(window, window, document);
+    globalThis.jQuery = window.jQuery;
+    globalThis.$ = window.$;
 }
 
+loadRealJQuery();
+
 function createRecoveryHost(overrides = {}) {
-    const state = {
+    document.body.innerHTML = '<div id="chat"></div>';
+    const chatElement = $('#chat');
+    const initial = {
         mainApi: 'textgenerationwebui',
         lastOpenAIGenerationId: 'openai-gen-1',
         lastOpenAIReplyPersisted: true,
@@ -106,7 +66,7 @@ function createRecoveryHost(overrides = {}) {
         chatMetadata: { integrity: 'tok-1', note: 'hi' },
         characters: [{ avatar: 'elena.png', chat: 'elena-chat-1', name: 'Elena' }],
         thisChid: '0',
-        chatElement: createFakeJQueryElement({ length: 1 }),
+        chatElement,
         isSendPress: false,
         generating: false,
         currentChatId: 'chat-1',
@@ -115,35 +75,49 @@ function createRecoveryHost(overrides = {}) {
         ...overrides.state,
     };
 
-    const calls = [];
-    const createdNodes = [];
-    const fakeJQuery = (markup) => {
-        const node = createFakeJQueryElement({ length: 1 });
-        node.__markup = String(markup);
-        node.__idSelector = `#${LUKER_RECOVERY_PREVIEW_ID}`;
-        node.__parentChildren = state.chatElement.__children;
-        node.__children.set('.luker_preview_status', createFakeJQueryElement({ length: 1 }));
-        node.__children.set('.luker_preview_text', createFakeJQueryElement({ length: 1 }));
-        createdNodes.push(node);
-        return node;
+    setMainApi(initial.mainApi);
+    setName2(initial.name2);
+    setChatMetadata(initial.chatMetadata);
+    setCharacters(initial.characters);
+    setThisChid(initial.thisChid);
+    setIsSendPress(initial.isSendPress);
+    setChat(initial.chat);
+
+    const state = {
+        get mainApi() { return appRuntimeState.generationRuntime.main_api; },
+        set mainApi(v) { setMainApi(v); },
+        lastOpenAIGenerationId: initial.lastOpenAIGenerationId,
+        lastOpenAIReplyPersisted: initial.lastOpenAIReplyPersisted,
+        selectedGroup: initial.selectedGroup,
+        groups: initial.groups,
+        get name2() { return appRuntimeState.chatSession.name2; },
+        set name2(v) { setName2(v); },
+        get chatMetadata() { return appRuntimeState.chatSession.chat_metadata; },
+        set chatMetadata(v) { setChatMetadata(v); },
+        get characters() { return appRuntimeState.characterCatalog.characters; },
+        set characters(v) { setCharacters(v); },
+        get thisChid() { return appRuntimeState.characterCatalog.this_chid; },
+        set thisChid(v) { setThisChid(v); },
+        chatElement: initial.chatElement,
+        get isSendPress() { return appRuntimeState.generationRuntime.is_send_press; },
+        set isSendPress(v) { setIsSendPress(v); },
+        generating: initial.generating,
+        currentChatId: initial.currentChatId,
+        get chat() { return appRuntimeState.chatSession.chat; },
+        set chat(v) { setChat(v); },
+        chatTransitionEpoch: initial.chatTransitionEpoch,
     };
 
+    const calls = [];
     const host = {
-        getMainApi: () => state.mainApi,
         getLastOpenAIGenerationId: () => state.lastOpenAIGenerationId,
         isLastOpenAIReplyPersistedByServer: () => state.lastOpenAIReplyPersisted,
         uuidv4: jest.fn(() => 'gen-uuid-123'),
         getSelectedGroup: () => state.selectedGroup,
         getGroups: () => state.groups,
-        getName2: () => state.name2,
-        getChatMetadata: () => state.chatMetadata,
-        getCharacters: () => state.characters,
-        getThisChid: () => state.thisChid,
         getChatElement: () => state.chatElement,
-        getIsSendPress: () => state.isSendPress,
         isGenerating: () => state.generating,
         getCurrentChatId: () => state.currentChatId,
-        getChat: () => state.chat,
         getChatTransitionEpoch: () => state.chatTransitionEpoch,
         reloadCurrentChat: jest.fn(async () => {
             calls.push('reloadCurrentChat');
@@ -164,7 +138,7 @@ function createRecoveryHost(overrides = {}) {
         ...overrides.host,
     };
 
-    return { state, calls, createdNodes, fakeJQuery, host };
+    return { state, calls, host };
 }
 
 const activeListeners = [];
@@ -175,18 +149,30 @@ function listen(eventName, fn) {
 
 const originalFetch = globalThis.fetch;
 const originalEventSource = globalThis.EventSource;
-const originalJQuery = globalThis.$;
-const originalWindow = globalThis.window;
-const originalDocument = globalThis.document;
-const originalHTMLElement = globalThis.HTMLElement;
-const originalElement = globalThis.Element;
-const originalEvent = globalThis.Event;
-const originalKeyboardEvent = globalThis.KeyboardEvent;
-const originalLocalStorage = globalThis.localStorage;
+const realJQuery = window.jQuery;
+
+beforeEach(() => {
+    resetAllRuntimeStores();
+    document.body.className = '';
+    document.body.innerHTML = '';
+    window.jQuery = realJQuery;
+    window.$ = realJQuery;
+    globalThis.jQuery = realJQuery;
+    globalThis.$ = realJQuery;
+    delete window.LukerAndroid;
+    delete window.LukerHarmony;
+    delete window.__lukerSetImmersiveModeFromNative;
+    delete window.__lukerHandleBack;
+    delete document.webkitFullscreenElement;
+    delete document.fullscreenElement;
+    delete document.fullscreenEnabled;
+});
 
 afterEach(() => {
+    resetAllRuntimeStores();
     jest.useRealTimers();
     jest.restoreAllMocks();
+    localStorage.clear();
     while (activeListeners.length > 0) {
         const [eventName, fn] = activeListeners.pop();
         eventSource.removeListener(eventName, fn);
@@ -197,30 +183,6 @@ afterEach(() => {
 
     if (originalEventSource === undefined) delete globalThis.EventSource;
     else globalThis.EventSource = originalEventSource;
-
-    if (originalJQuery === undefined) delete globalThis.$;
-    else globalThis.$ = originalJQuery;
-
-    if (originalWindow === undefined) delete globalThis.window;
-    else globalThis.window = originalWindow;
-
-    if (originalDocument === undefined) delete globalThis.document;
-    else globalThis.document = originalDocument;
-
-    if (originalHTMLElement === undefined) delete globalThis.HTMLElement;
-    else globalThis.HTMLElement = originalHTMLElement;
-
-    if (originalElement === undefined) delete globalThis.Element;
-    else globalThis.Element = originalElement;
-
-    if (originalEvent === undefined) delete globalThis.Event;
-    else globalThis.Event = originalEvent;
-
-    if (originalKeyboardEvent === undefined) delete globalThis.KeyboardEvent;
-    else globalThis.KeyboardEvent = originalKeyboardEvent;
-
-    if (originalLocalStorage === undefined) delete globalThis.localStorage;
-    else globalThis.localStorage = originalLocalStorage;
 });
 
 describe('generation recovery client', () => {
@@ -307,12 +269,15 @@ describe('generation recovery client', () => {
         const nextEpoch = controller.getEpoch();
         expect(nextEpoch).toBe(initialEpoch + 1);
 
-        const response = new Response('', {
+        const headerValues = new Map([
+            ['x-luker-generation-id', 'srv-gen-42'],
+            ['x-luker-server-persisted', '1'],
+        ]);
+        const response = {
             headers: {
-                'x-luker-generation-id': 'srv-gen-42',
-                'x-luker-server-persisted': '1',
+                get: (name) => headerValues.get(String(name).toLowerCase()) ?? null,
             },
-        });
+        };
         const cleanup = controller.applyLukerGenerationMetaFromHeaders('textgenerationwebui', response, {
             expectedEpoch: nextEpoch,
             expectedGenerationId: 'srv-gen-42',
@@ -341,7 +306,6 @@ describe('generation recovery client', () => {
 
     test('queueReplayPersistedRecovery and drainPendingReplayPersistedRecovery enforce epoch and emit ordering', async () => {
         jest.spyOn(console, 'debug').mockImplementation(() => {});
-        globalThis.localStorage = { getItem: () => null };
         const { state, calls, host } = createRecoveryHost();
         const controller = createGenerationRecoveryController(host);
 
@@ -401,12 +365,11 @@ describe('generation recovery client', () => {
         expect(host.playMessageSound).not.toHaveBeenCalled();
     });
 
-    test('resolves globalThis.fetch, globalThis.EventSource, and globalThis.$ dynamically after creation', async () => {
+    test('renders recovery preview into real DOM and falls back to polling when EventSource fails', async () => {
         jest.useFakeTimers();
         jest.spyOn(console, 'debug').mockImplementation(() => {});
-        globalThis.localStorage = { getItem: () => null };
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-        const { createdNodes, fakeJQuery, calls, host } = createRecoveryHost();
+        const { calls, host } = createRecoveryHost();
         const controller = createGenerationRecoveryController(host);
 
         const fetchMock = jest.fn(async (url) => {
@@ -427,14 +390,13 @@ describe('generation recovery client', () => {
             throw new Error(`Unexpected fetch URL: ${url}`);
         });
 
-        const throwingEventSource = function FakeEventSource() {
+        const throwingEventSource = function ThrowingEventSource() {
             throw new Error('SSE blocked by proxy');
         };
         throwingEventSource.CLOSED = 2;
 
         globalThis.fetch = fetchMock;
         globalThis.EventSource = throwingEventSource;
-        globalThis.$ = fakeJQuery;
 
         listen(event_types.GENERATION_ENDED, () => calls.push('event:GENERATION_ENDED'));
 
@@ -444,8 +406,9 @@ describe('generation recovery client', () => {
             '/api/backends/chat-completions/jobs/active',
             expect.objectContaining({ method: 'POST' }),
         );
-        expect(createdNodes).toHaveLength(1);
-        expect(createdNodes[0].find('.luker_preview_text').text()).toBe('partial');
+        const previewEl = document.getElementById(LUKER_RECOVERY_PREVIEW_ID);
+        expect(previewEl).not.toBeNull();
+        expect(previewEl.querySelector('.luker_preview_text')?.textContent).toBe('partial');
         expect(warnSpy).toHaveBeenCalledWith(
             'Failed to open SSE for recovery; falling back to poll',
             expect.any(Error),
@@ -460,15 +423,15 @@ describe('generation recovery client', () => {
         expect(host.reloadCurrentChat).toHaveBeenCalledTimes(1);
         expect(host.extractMessageById).toHaveBeenCalledWith(0);
         expect(calls).toContain('event:GENERATION_ENDED');
-        expect(createdNodes[0].__state.removed).toBe(true);
+        expect(document.getElementById(LUKER_RECOVERY_PREVIEW_ID)).toBeNull();
     });
 
     test('SSE CLOSED error tears down recovery and reloads chat without phantom completion events', async () => {
-        const { fakeJQuery, calls, host } = createRecoveryHost();
+        const { calls, host } = createRecoveryHost();
         const controller = createGenerationRecoveryController(host);
 
         let createdSource = null;
-        class FakeEventSource {
+        class StubEventSource {
             static CLOSED = 2;
             constructor(url, options) {
                 this.url = url;
@@ -489,22 +452,23 @@ describe('generation recovery client', () => {
                 jobs: [{ id: 'job-sse-1', text: 'streamed', status: 'running', last_seq: 1 }],
             }),
         }));
-        globalThis.EventSource = FakeEventSource;
-        globalThis.$ = fakeJQuery;
+        globalThis.EventSource = StubEventSource;
 
         listen(event_types.GENERATION_ENDED, () => calls.push('event:GENERATION_ENDED'));
 
         await controller.startLukerGenerationRecovery();
         expect(createdSource.url).toBe('/api/backends/chat-completions/jobs/events-stream?id=job-sse-1&after_seq=1');
         expect(createdSource.options).toEqual({ withCredentials: true });
+        expect(document.getElementById(LUKER_RECOVERY_PREVIEW_ID)).not.toBeNull();
 
-        createdSource.readyState = FakeEventSource.CLOSED;
+        createdSource.readyState = StubEventSource.CLOSED;
         createdSource.onerror();
         await Promise.resolve();
 
         expect(createdSource.close).not.toHaveBeenCalled();
         expect(host.reloadCurrentChat).toHaveBeenCalledTimes(1);
         expect(calls).toEqual(['reloadCurrentChat']);
+        expect(document.getElementById(LUKER_RECOVERY_PREVIEW_ID)).toBeNull();
     });
 
     test('reconcileServerPersistedReply skips stale or missing snapshots and saves when null or existing', async () => {
@@ -524,111 +488,6 @@ describe('generation recovery client', () => {
         expect(host.saveChatConditional).toHaveBeenCalledTimes(1);
     });
 });
-
-function createFakeDomEnvironment({ windowExtras = {}, elementStates = {} } = {}) {
-    class FakeHTMLElement {
-        constructor(id) {
-            this.id = id;
-            const styles = new Map();
-            this.style = {
-                setProperty(prop, value, priority = '') {
-                    styles.set(prop, { value, priority });
-                },
-                removeProperty(prop) {
-                    styles.delete(prop);
-                },
-                get(prop) {
-                    return styles.get(prop);
-                },
-            };
-        }
-    }
-    class FakeElement {}
-    class FakeEvent {
-        constructor(type) {
-            this.type = type;
-        }
-    }
-    class FakeKeyboardEvent extends FakeEvent {
-        constructor(type, init = {}) {
-            super(type);
-            Object.assign(this, init);
-        }
-    }
-
-    const bodyClasses = new Set();
-    const dispatchedEvents = [];
-    const elementsById = new Map([
-        ['sheld', new FakeHTMLElement('sheld')],
-        ['chat', new FakeHTMLElement('chat')],
-    ]);
-
-    const documentElement = new FakeHTMLElement('html');
-    const doc = {
-        documentElement,
-        body: {
-            classList: {
-                toggle(name, force) {
-                    const shouldAdd = force === undefined ? !bodyClasses.has(name) : Boolean(force);
-                    if (shouldAdd) bodyClasses.add(name);
-                    else bodyClasses.delete(name);
-                },
-                contains(name) {
-                    return bodyClasses.has(name);
-                },
-            },
-        },
-        getElementById: (id) => elementsById.get(id) || null,
-        querySelector: (selector) => {
-            if (selector === 'dialog[open]') {
-                return elementStates.dialogOpen ? {} : null;
-            }
-            return null;
-        },
-        dispatchEvent: (event) => {
-            dispatchedEvents.push(event);
-            return true;
-        },
-        fullscreenElement: null,
-        fullscreenEnabled: false,
-    };
-
-    const jqMap = new Map();
-    const getJq = (selector) => {
-        if (!jqMap.has(selector)) {
-            jqMap.set(selector, createFakeJQueryElement({
-                length: elementStates[selector]?.length ?? 0,
-                visible: elementStates[selector]?.visible ?? false,
-                classes: elementStates[selector]?.classes || [],
-            }));
-        }
-        return jqMap.get(selector);
-    };
-
-    const win = {
-        jQuery: getJq,
-        ...windowExtras,
-    };
-
-    globalThis.HTMLElement = FakeHTMLElement;
-    globalThis.Element = FakeElement;
-    globalThis.Event = FakeEvent;
-    globalThis.KeyboardEvent = FakeKeyboardEvent;
-    globalThis.document = doc;
-    globalThis.window = win;
-    globalThis.$ = getJq;
-
-    return {
-        win,
-        doc,
-        documentElement,
-        bodyClasses,
-        dispatchedEvents,
-        elementsById,
-        getJq,
-        FakeHTMLElement,
-    };
-}
 
 describe('native mobile shell controller', () => {
     test('detects Android/Harmony runtime and native immersive bridge', () => {
@@ -651,44 +510,59 @@ describe('native mobile shell controller', () => {
         expect(canUseNativeImmersiveBridge(harmonyBridge)).toBe(true);
     });
 
-    test('setElementStylePriority, getFullscreenElement, and canUseFullscreenApi behave cleanly', () => {
-        const { doc, elementsById, win } = createFakeDomEnvironment();
-        const sheld = elementsById.get('sheld');
+    test('setElementStylePriority, getFullscreenElement, and canUseFullscreenApi behave cleanly on real DOM nodes', () => {
+        document.body.innerHTML = '<div id="sheld"></div><div id="chat"></div>';
+        const sheld = document.getElementById('sheld');
 
         setElementStylePriority(sheld, 'top', '0', 'important');
-        expect(sheld.style.get('top')).toEqual({ value: '0', priority: 'important' });
+        expect(sheld.style.getPropertyValue('top')).toBe('0px');
+        expect(sheld.style.getPropertyPriority('top')).toBe('important');
 
         setElementStylePriority(sheld, 'top', '');
-        expect(sheld.style.get('top')).toBeUndefined();
+        expect(sheld.style.getPropertyValue('top')).toBe('');
 
         setElementStylePriority({}, 'top', '10px');
 
-        expect(getFullscreenElement(doc)).toBeNull();
-        doc.webkitFullscreenElement = sheld;
-        expect(getFullscreenElement(doc)).toBe(sheld);
+        expect(getFullscreenElement(document)).toBeNull();
+        Object.defineProperty(document, 'webkitFullscreenElement', {
+            configurable: true,
+            value: sheld,
+        });
+        expect(getFullscreenElement(document)).toBe(sheld);
 
-        expect(canUseFullscreenApi(doc, win)).toBe(false);
-        doc.fullscreenEnabled = true;
-        expect(canUseFullscreenApi(doc, win)).toBe(true);
-        expect(canUseFullscreenApi(doc, { LukerAndroid: {} })).toBe(false);
-        expect(canUseFullscreenApi(doc, { LukerHarmony: {} })).toBe(false);
+        Object.defineProperty(document, 'fullscreenEnabled', {
+            configurable: true,
+            value: false,
+        });
+        expect(canUseFullscreenApi(document, window)).toBe(false);
+        Object.defineProperty(document, 'fullscreenEnabled', {
+            configurable: true,
+            value: true,
+        });
+        expect(canUseFullscreenApi(document, window)).toBe(true);
+        expect(canUseFullscreenApi(document, { LukerAndroid: {} })).toBe(false);
+        expect(canUseFullscreenApi(document, { LukerHarmony: {} })).toBe(false);
     });
 
     test('Android fullscreen shim updates fullscreenElement, dispatches change events, and syncs native bridge', async () => {
+        document.body.innerHTML = `
+            <div id="sheld"></div>
+            <div id="chat"></div>
+            <button id="immersive_mode_toggle">
+                <i id="immersiveModeIcon" class="drawer-icon"></i>
+                <span id="immersiveModeLabel"></span>
+            </button>
+        `;
         const setImmersiveModeEnabledWithSource = jest.fn();
-        const { doc, documentElement, bodyClasses, dispatchedEvents, elementsById, getJq } = createFakeDomEnvironment({
-            windowExtras: {
-                LukerAndroid: {
-                    setImmersiveModeEnabled: jest.fn(),
-                    setImmersiveModeEnabledWithSource,
-                },
-            },
-            elementStates: {
-                '#immersive_mode_toggle': { length: 1 },
-                '#immersiveModeIcon': { length: 1, classes: ['drawer-icon'] },
-                '#immersiveModeLabel': { length: 1 },
-            },
-        });
+        window.LukerAndroid = {
+            setImmersiveModeEnabled: jest.fn(),
+            setImmersiveModeEnabledWithSource,
+        };
+
+        const dispatchedEvents = [];
+        for (const name of ['fullscreenchange', 'webkitfullscreenchange', 'mozfullscreenchange', 'MSFullscreenChange']) {
+            document.addEventListener(name, (event) => dispatchedEvents.push(event.type));
+        }
 
         const powerUser = {
             immersive_mode_keep_top_bar: true,
@@ -701,33 +575,31 @@ describe('native mobile shell controller', () => {
             getPowerUser: () => powerUser,
             saveSettingsDebounced,
             syncNativeSystemBarsColor,
-            getThisChid: () => undefined,
             getSelectedGroup: () => undefined,
             closeCurrentChat: jest.fn(),
         });
 
         shell.installAndroidFullscreenApiShim();
 
-        expect(doc.fullscreenEnabled).toBe(true);
-        expect(doc.fullscreenElement).toBeNull();
+        expect(document.fullscreenEnabled).toBe(true);
+        expect(document.fullscreenElement).toBeNull();
 
-        await globalThis.Element.prototype.requestFullscreen.call(documentElement);
+        await Element.prototype.requestFullscreen.call(document.documentElement);
 
+        const sheld = document.getElementById('sheld');
+        const chatEl = document.getElementById('chat');
         expect(shell.getIsImmersiveModeEnabled()).toBe(true);
-        expect(doc.fullscreenElement).toBe(documentElement);
-        expect(bodyClasses.has('luker-immersive-mode')).toBe(true);
-        expect(bodyClasses.has('luker-immersive-keep-top-bar')).toBe(true);
+        expect(document.fullscreenElement).toBe(document.documentElement);
+        expect(document.body.classList.contains('luker-immersive-mode')).toBe(true);
+        expect(document.body.classList.contains('luker-immersive-keep-top-bar')).toBe(true);
         expect(setImmersiveModeEnabledWithSource).toHaveBeenCalledWith(true, 'fullscreen_api');
-        expect(elementsById.get('sheld').style.get('top')).toEqual({ value: '0', priority: 'important' });
-        expect(elementsById.get('chat').style.get('max-height')).toEqual({
-            value: 'calc(var(--doc-height) - var(--bottomFormBlockSize))',
-            priority: 'important',
-        });
+        expect(sheld.style.getPropertyPriority('top')).toBe('important');
+        expect(chatEl.style.getPropertyPriority('max-height')).toBe('important');
         expect(syncNativeSystemBarsColor).toHaveBeenCalledTimes(1);
         expect(powerUser.immersive_mode_last_state).toBe(true);
         expect(saveSettingsDebounced).toHaveBeenCalledTimes(1);
-        expect(getJq('#immersive_mode_toggle').attr('aria-pressed')).toBe('true');
-        expect(dispatchedEvents.map((e) => e.type)).toEqual([
+        expect(document.getElementById('immersive_mode_toggle').getAttribute('aria-pressed')).toBe('true');
+        expect(dispatchedEvents).toEqual([
             'fullscreenchange',
             'webkitfullscreenchange',
             'mozfullscreenchange',
@@ -735,27 +607,34 @@ describe('native mobile shell controller', () => {
         ]);
 
         dispatchedEvents.length = 0;
-        await doc.exitFullscreen();
+        await document.exitFullscreen();
 
         expect(shell.getIsImmersiveModeEnabled()).toBe(false);
-        expect(doc.fullscreenElement).toBeNull();
-        expect(bodyClasses.has('luker-immersive-mode')).toBe(false);
-        expect(elementsById.get('sheld').style.get('top')).toBeUndefined();
+        expect(document.fullscreenElement).toBeNull();
+        expect(document.body.classList.contains('luker-immersive-mode')).toBe(false);
+        expect(sheld.style.getPropertyValue('top')).toBe('');
         expect(setImmersiveModeEnabledWithSource).toHaveBeenCalledWith(false, 'fullscreen_api');
-        expect(dispatchedEvents.map((e) => e.type)).toContain('fullscreenchange');
+        expect(dispatchedEvents).toContain('fullscreenchange');
     });
 
     test('installWindowNativeHooks wires native immersive callback and __lukerHandleBack priority', async () => {
-        const elementStates = {
-            '#dialogue_popup, #select_chat_popup, #character_popup, #dialogue_del_mes_cancel': { visible: false },
-            '#left-nav-panel': { classes: [] },
-            '#right-nav-panel': { classes: [] },
-            '#leftNavDrawerIcon': { length: 1 },
-            '#rightNavDrawerIcon': { length: 1 },
-        };
-        const { win, bodyClasses, dispatchedEvents, getJq } = createFakeDomEnvironment({ elementStates });
+        document.body.innerHTML = `
+            <div id="left-nav-panel"></div>
+            <div id="right-nav-panel"></div>
+            <button id="leftNavDrawerIcon"></button>
+            <button id="rightNavDrawerIcon"></button>
+            <div id="dialogue_popup" style="display: none;"></div>
+            <dialog id="modal_dialog"></dialog>
+        `;
 
-        let thisChid = undefined;
+        const keydownEvents = [];
+        document.addEventListener('keydown', (event) => keydownEvents.push(event));
+
+        let leftIconClicks = 0;
+        $('#leftNavDrawerIcon').on('click', () => {
+            leftIconClicks += 1;
+        });
+
         let selectedGroup = undefined;
         const closeCurrentChat = jest.fn();
         const saveSettingsDebounced = jest.fn();
@@ -765,39 +644,39 @@ describe('native mobile shell controller', () => {
             getPowerUser: () => powerUser,
             saveSettingsDebounced,
             syncNativeSystemBarsColor: jest.fn(),
-            getThisChid: () => thisChid,
             getSelectedGroup: () => selectedGroup,
             closeCurrentChat,
         });
 
         shell.installWindowNativeHooks();
 
-        win.__lukerSetImmersiveModeFromNative(true);
+        window.__lukerSetImmersiveModeFromNative(true);
         await Promise.resolve();
         expect(shell.getIsImmersiveModeEnabled()).toBe(true);
-        expect(bodyClasses.has('luker-immersive-mode')).toBe(true);
+        expect(document.body.classList.contains('luker-immersive-mode')).toBe(true);
         expect(saveSettingsDebounced).not.toHaveBeenCalled();
 
         // Welcome screen: unhandled
-        expect(win.__lukerHandleBack()).toBe('unhandled');
+        expect(window.__lukerHandleBack()).toBe('unhandled');
 
         // Active chat: closes chat and consumes back press
-        thisChid = '0';
-        expect(win.__lukerHandleBack()).toBe('consumed');
+        setThisChid('0');
+        expect(window.__lukerHandleBack()).toBe('consumed');
         expect(closeCurrentChat).toHaveBeenCalledTimes(1);
 
         // Open drawer: clicks drawer icon
-        getJq('#left-nav-panel').toggleClass('openDrawer', true);
-        expect(win.__lukerHandleBack()).toBe('consumed');
-        expect(getJq('#leftNavDrawerIcon').__state.triggered).toEqual(['click']);
+        document.getElementById('left-nav-panel').classList.add('openDrawer');
+        expect(window.__lukerHandleBack()).toBe('consumed');
+        expect(leftIconClicks).toBe(1);
 
-        // Visible popup: dispatches Escape keydown
-        getJq('#dialogue_popup, #select_chat_popup, #character_popup, #dialogue_del_mes_cancel').__state.visible = true;
-        expect(win.__lukerHandleBack()).toBe('consumed');
-        expect(dispatchedEvents.at(-1)).toMatchObject({ type: 'keydown', key: 'Escape', code: 'Escape' });
+        // Open dialog: dispatches Escape keydown
+        document.getElementById('modal_dialog').setAttribute('open', '');
+        expect(window.__lukerHandleBack()).toBe('consumed');
+        expect(keydownEvents.at(-1)?.key).toBe('Escape');
+        expect(keydownEvents.at(-1)?.code).toBe('Escape');
 
         // Missing jQuery: noop
-        delete win.jQuery;
-        expect(win.__lukerHandleBack()).toBe('noop');
+        delete window.jQuery;
+        expect(window.__lukerHandleBack()).toBe('noop');
     });
 });

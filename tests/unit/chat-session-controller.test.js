@@ -1,4 +1,12 @@
+/**
+ * @jest-environment jsdom
+ */
 // SPDX-License-Identifier: AGPL-3.0-or-later
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import v8 from 'node:v8';
 
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
@@ -7,216 +15,77 @@ import {
     createChatSessionController,
     describeChatRenameFailure,
 } from '../../public/scripts/chats/session-controller.js';
+import { loadCharacterResource } from '../../public/scripts/character/resource-read.js';
 import { event_types, eventSource } from '../../public/scripts/events.js';
 import { createChatTransitionCoordinator } from '../../public/scripts/lib/chat-transition-coordinator.js';
 import { resetResourceReads } from '../../public/scripts/resource-read.js';
+import {
+    appRuntimeState,
+    resetAllRuntimeStores,
+    setCharacters,
+    setChat,
+    setChatMetadata,
+    setExtensionPrompts,
+    setIsDeleteMode,
+    setMenuTypeValue,
+    setName2,
+    setSelectedButton,
+    setThisChid,
+    setThisEditMesId,
+} from '../../public/scripts/state/index.js';
 
-function createFakeJQuery(elements = {}) {
-    const getRecord = (selector) => {
-        if (!elements[selector]) {
-            elements[selector] = {
-                value: '',
-                text: '',
-                html: '',
-                attrs: {},
-                props: {},
-                classes: new Set(),
-                visible: true,
-                scrollTopVal: 0,
-                listeners: {},
-                childrenList: [],
-                childrenMap: {},
-                length: 1,
-                removed: false,
-            };
-        }
-        return elements[selector];
-    };
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-    const wrap = (record, selector = '') => {
-        const api = {
-            get length() {
-                return record ? record.length : 0;
-            },
-            val(...args) {
-                if (args.length === 0) return record?.value ?? '';
-                if (record) record.value = args[0];
-                return api;
-            },
-            text(...args) {
-                if (args.length === 0) return record?.text ?? '';
-                if (record) record.text = args[0];
-                return api;
-            },
-            html(...args) {
-                if (args.length === 0) return record?.html ?? '';
-                if (record) record.html = args[0];
-                return api;
-            },
-            attr(name, value) {
-                if (arguments.length === 1) return record?.attrs?.[name];
-                if (record) {
-                    if (value === null || value === undefined) delete record.attrs[name];
-                    else record.attrs[name] = String(value);
-                }
-                return api;
-            },
-            prop(name, value) {
-                if (arguments.length === 1) return record?.props?.[name];
-                if (record) record.props[name] = value;
-                return api;
-            },
-            is(expr) {
-                if (expr === ':visible') return Boolean(record?.visible && record?.length > 0);
-                if (expr === 'input:visible, textarea:visible') return Boolean(record?.isInput && record?.visible);
-                return false;
-            },
-            empty() {
-                if (record) {
-                    record.childrenList = [];
-                    record.childrenMap = {};
-                    record.html = '';
-                }
-                return api;
-            },
-            children(subSelector) {
-                if (!record) return wrap(null);
-                if (!subSelector) {
-                    return wrap({
-                        length: record.childrenList.length,
-                        childrenList: record.childrenList,
-                        remove() {
-                            record.childrenList = [];
-                            record.childrenMap = {};
-                        },
-                        last() {
-                            return wrap(record.childrenList[record.childrenList.length - 1] ?? null);
-                        },
-                    });
-                }
-                if (subSelector === '.mes') {
-                    return {
-                        last() {
-                            const lastChild = record.childrenList[record.childrenList.length - 1] ?? null;
-                            return {
-                                remove() {
-                                    if (lastChild) {
-                                        lastChild.removed = true;
-                                        record.childrenList.pop();
-                                    }
-                                },
-                            };
-                        },
-                    };
-                }
-                const childKey = `${selector} ${subSelector}`;
-                const child = getRecord(childKey);
-                record.childrenMap[subSelector] = child;
-                return wrap(child, childKey);
-            },
-            find(subSelector) {
-                if (!record) return wrap(null);
-                const mesMatch = /^\.mes\[mesid="(\d+)"\]$/.exec(subSelector);
-                if (mesMatch) {
-                    const id = Number(mesMatch[1]);
-                    const found = record.childrenList.find((item) => item && !item.removed && Number(item.attrs?.mesid) === id);
-                    return wrap(found ?? null, `${selector} ${subSelector}`);
-                }
-                const childKey = `${selector} ${subSelector}`;
-                const child = getRecord(childKey);
-                record.childrenMap[subSelector] = child;
-                return wrap(child, childKey);
-            },
-            clone() {
-                const cloneRec = {
-                    value: '',
-                    text: '',
-                    html: '',
-                    attrs: {},
-                    props: {},
-                    classes: new Set(),
-                    visible: true,
-                    scrollTopVal: 0,
-                    listeners: {},
-                    childrenList: [],
-                    childrenMap: {},
-                    length: 1,
-                    removed: false,
-                };
-                return wrap(cloneRec, `${selector}:clone`);
-            },
-            append(item) {
-                if (record) {
-                    const targetRec = item?.__record ?? item;
-                    record.childrenList.push(targetRec);
-                }
-                return api;
-            },
-            remove() {
-                if (record) {
-                    record.removed = true;
-                    record.length = 0;
-                    record.childrenList = [];
-                }
-                return api;
-            },
-            offset() {
-                return { top: 42 };
-            },
-            parent() {
-                return wrap({
-                    offset() { return { top: 10 }; },
-                });
-            },
-            scrollTop(val) {
-                if (arguments.length === 0) return record?.scrollTopVal ?? 0;
-                if (record) record.scrollTopVal = val;
-                return api;
-            },
-            off(eventName) {
-                if (record) delete record.listeners[eventName];
-                return api;
-            },
-            on(eventName, fn) {
-                if (record) {
-                    record.listeners[eventName] = record.listeners[eventName] || [];
-                    record.listeners[eventName].push(fn);
-                }
-                return api;
-            },
-            trigger(eventName) {
-                if (record && record.listeners[eventName]) {
-                    for (const fn of record.listeners[eventName]) {
-                        fn();
-                    }
-                }
-                if (record) {
-                    record.triggered = record.triggered || [];
-                    record.triggered.push(eventName);
-                }
-                return api;
-            },
-            __record: record,
-        };
-        return api;
-    };
+globalThis.structuredClone ??= (value) => v8.deserialize(v8.serialize(value));
 
-    const $ = (input) => {
-        if (typeof input === 'string') {
-            return wrap(getRecord(input), input);
-        }
-        if (input && typeof input === 'object' && input.__record) {
-            return input;
-        }
-        return wrap(input ?? null);
-    };
-    $.__elements = elements;
-    return $;
+function loadRealJQuery() {
+    const jqSource = fs.readFileSync(
+        path.resolve(__dirname, '../../public/lib/jquery-3.5.1.min.js'),
+        'utf8',
+    );
+    const factory = new Function('window', 'document', jqSource);
+    factory.call(window, window, document);
+    globalThis.jQuery = window.jQuery;
+    globalThis.$ = window.$;
 }
 
-function makeChatElement($) {
-    const el = $('#chat');
-    return el;
+loadRealJQuery();
+
+function buildSessionDomFixture() {
+    document.body.innerHTML = `
+        <div id="chat"></div>
+        <button id="dialogue_del_mes_cancel"></button>
+        <input id="selected_chat_pole" />
+        <input id="avatar_url_pole" />
+        <div id="rm_button_selected_ch"><h2></h2></div>
+        <textarea id="send_textarea"></textarea>
+        <div id="select_chat_popup" style="display: none;">
+            <input id="select_chat_search" />
+            <div id="select_chat_div"></div>
+        </div>
+        <div id="past_chat_template" style="display: none;">
+            <div class="select_chat_block_wrapper">
+                <div class="select_chat_block">
+                    <div class="avatar"><img /></div>
+                    <span class="select_chat_block_filename"></span>
+                    <span class="chat_file_size"></span>
+                    <span class="chat_messages_num"></span>
+                    <span class="select_chat_block_mes"></span>
+                    <button class="PastChat_cross"></button>
+                    <span class="chat_messages_date"></span>
+                </div>
+            </div>
+        </div>
+    `;
+    return $('#chat');
+}
+
+function appendChatDomRow(mesid) {
+    const div = document.createElement('div');
+    div.className = 'mes';
+    div.setAttribute('mesid', String(mesid));
+    document.getElementById('chat').appendChild(div);
+    return div;
 }
 
 function makeResponse({ ok = true, status = 200, jsonData = {}, textData = '', contentType = 'application/json' } = {}) {
@@ -240,35 +109,56 @@ function makeResponse({ ok = true, status = 200, jsonData = {}, textData = '', c
 }
 
 function createHarness(overrides = {}) {
-    const elements = {};
-    const $ = overrides.$ ?? createFakeJQuery(elements);
-    const chatElement = overrides.chatElement ?? makeChatElement($);
+    resetAllRuntimeStores();
+    const { fetch: fetchOverride, ...hostOverrides } = overrides;
+    const chatElement = hostOverrides.chatElement ?? buildSessionDomFixture();
+
+    setChat([]);
+    setCharacters([
+        {
+            name: 'Alice',
+            avatar: 'alice.png',
+            chat: 'Alice - Initial',
+            first_mes: 'Hello from Alice',
+            data: {
+                name: 'Alice',
+                first_mes: 'Hello from Alice',
+                alternate_greetings: [],
+            },
+        },
+    ]);
+    setThisChid('0');
+    setMenuTypeValue('characters');
+    setName2('Alice');
+    setChatMetadata({ integrity: 'init-int' });
+    setExtensionPrompts({ foo: { value: 'bar' } });
+    setIsDeleteMode(false);
+    setThisEditMesId(undefined);
+    setSelectedButton('');
 
     const state = {
-        chat: [],
-        characters: [
-            {
-                name: 'Alice',
-                avatar: 'alice.png',
-                chat: 'Alice - Initial',
-                first_mes: 'Hello from Alice',
-                data: {
-                    name: 'Alice',
-                    first_mes: 'Hello from Alice',
-                    alternate_greetings: [],
-                },
-            },
-        ],
+        get chat() { return appRuntimeState.chatSession.chat; },
+        set chat(v) { setChat(v); },
+        get characters() { return appRuntimeState.characterCatalog.characters; },
+        set characters(v) { setCharacters(v); },
         groups: [],
-        this_chid: '0',
+        get this_chid() { return appRuntimeState.characterCatalog.this_chid; },
+        set this_chid(v) { setThisChid(v); },
         selected_group: null,
-        menu_type: 'characters',
-        name2: 'Alice',
-        chat_metadata: { integrity: 'init-int' },
-        extension_prompts: { foo: { value: 'bar' } },
-        is_delete_mode: false,
-        this_edit_mes_id: undefined,
-        selected_button: '',
+        get menu_type() { return appRuntimeState.uiShell.menu_type; },
+        set menu_type(v) { setMenuTypeValue(v); },
+        get name2() { return appRuntimeState.chatSession.name2; },
+        set name2(v) { setName2(v); },
+        get chat_metadata() { return appRuntimeState.chatSession.chat_metadata; },
+        set chat_metadata(v) { setChatMetadata(v); },
+        get extension_prompts() { return appRuntimeState.generationRuntime.extension_prompts; },
+        set extension_prompts(v) { setExtensionPrompts(v); },
+        get is_delete_mode() { return appRuntimeState.chatSession.is_delete_mode; },
+        set is_delete_mode(v) { setIsDeleteMode(v); },
+        get this_edit_mes_id() { return appRuntimeState.chatSession.this_edit_mes_id; },
+        set this_edit_mes_id(v) { setThisEditMesId(v); },
+        get selected_button() { return appRuntimeState.uiShell.selected_button; },
+        set selected_button(v) { setSelectedButton(v); },
         itemizedPrompts: [{ id: 1 }],
         saveCharacterDebounced: { __debounced: true },
     };
@@ -278,6 +168,9 @@ function createHarness(overrides = {}) {
         warning: jest.fn(),
         success: jest.fn(),
     };
+    globalThis.toastr = toastr;
+    const fetchMock = fetchOverride ?? jest.fn(async () => makeResponse({ jsonData: [] }));
+    globalThis.fetch = fetchMock;
 
     const loaderHandle = { hide: jest.fn(async () => {}) };
     const loader = {
@@ -299,36 +192,14 @@ function createHarness(overrides = {}) {
     });
 
     const host = {
-        $,
-        document: { activeElement: null, querySelector: () => null },
-        toastr,
         loader,
         DOMPurify: { sanitize: (v) => String(v ?? '') },
         POPUP_TYPE: { CONFIRM: 2, TEXT: 1 },
         POPUP_RESULT: { AFFIRMATIVE: 1, CANCELLED: 0 },
         regex_placement: { AI_OUTPUT: 2 },
         system_message_types: { ASSISTANT_NOTE: 'assistant_note' },
-        fetch: jest.fn(async () => makeResponse({ jsonData: [] })),
-        setTimeout: jest.fn((fn) => {
-            fn();
-            return 1;
-        }),
-        getChat: () => state.chat,
-        getCharacters: () => state.characters,
         getGroups: () => state.groups,
-        getThisChid: () => state.this_chid,
         getSelectedGroup: () => state.selected_group,
-        getMenuType: () => state.menu_type,
-        getName2: () => state.name2,
-        setName2: (value) => { state.name2 = value; },
-        getNeutralCharacterName: () => 'Assistant',
-        getChatMetadata: () => state.chat_metadata,
-        setChatMetadata: (value) => { state.chat_metadata = value; },
-        setExtensionPrompts: (value) => { state.extension_prompts = value; },
-        getIsDeleteMode: () => state.is_delete_mode,
-        getThisEditMesId: () => state.this_edit_mes_id,
-        setThisEditMesId: (value) => { state.this_edit_mes_id = value; },
-        setSelectedButton: (value) => { state.selected_button = value; },
         getChatElement: () => chatElement,
         getItemizedPrompts: () => state.itemizedPrompts,
         getSaveCharacterDebounced: () => state.saveCharacterDebounced,
@@ -421,28 +292,23 @@ function createHarness(overrides = {}) {
         select_rm_characters: jest.fn(),
         openPermanentAssistantChat: jest.fn(async () => true),
         sendSystemMessage: jest.fn(),
-        ...overrides,
+        ...hostOverrides,
     };
 
     const controller = createChatSessionController(host);
-    return { controller, host, state, $, elements, chatElement, toastr, coordinator, loader, loaderHandle };
+    return { controller, host, state, chatElement, toastr, fetchMock, coordinator, loader, loaderHandle };
 }
 
 describe('chat session controller', () => {
     const originalFetch = globalThis.fetch;
-    const originalLocalStorage = globalThis.localStorage;
+    const originalToastr = globalThis.toastr;
     const emitted = [];
     const listeners = [];
 
     beforeEach(() => {
+        resetAllRuntimeStores();
         resetResourceReads();
-        const store = new Map();
-        globalThis.localStorage = {
-            getItem: (key) => (store.has(key) ? store.get(key) : null),
-            setItem: (key, value) => { store.set(key, String(value)); },
-            removeItem: (key) => { store.delete(key); },
-            clear: () => { store.clear(); },
-        };
+        localStorage.clear();
         emitted.length = 0;
         listeners.length = 0;
         for (const key of [
@@ -462,9 +328,15 @@ describe('chat session controller', () => {
     });
 
     afterEach(() => {
+        resetAllRuntimeStores();
+        jest.useRealTimers();
+        jest.restoreAllMocks();
         resetResourceReads();
-        globalThis.fetch = originalFetch;
-        globalThis.localStorage = originalLocalStorage;
+        localStorage.clear();
+        if (originalFetch === undefined) delete globalThis.fetch;
+        else globalThis.fetch = originalFetch;
+        if (originalToastr === undefined) delete globalThis.toastr;
+        else globalThis.toastr = originalToastr;
         for (const [key, fn] of listeners) {
             eventSource.removeListener(key, fn);
         }
@@ -479,9 +351,12 @@ describe('chat session controller', () => {
     });
 
     test('clearChat cancels active work, resets prompts and delete mode, and clears chat and metadata when clearData is true', async () => {
-        const { controller, host, state, $ } = createHarness();
+        const { controller, host, state } = createHarness();
         state.chat.push({ mes: 'hi', is_user: true });
         state.is_delete_mode = true;
+        appendChatDomRow(0);
+        const delCancelClicked = jest.fn();
+        $('#dialogue_del_mes_cancel').on('click', delCancelClicked);
 
         const clearEpoch = await controller.clearChat({ clearData: true });
 
@@ -491,7 +366,7 @@ describe('chat session controller', () => {
         expect(host.cancelDebouncedMetadataSave).toHaveBeenCalledTimes(1);
         expect(host.closeMessageEditor).toHaveBeenCalledTimes(1);
         expect(state.extension_prompts).toEqual({});
-        expect($('#dialogue_del_mes_cancel').__record.triggered).toContain('click');
+        expect(delCancelClicked).toHaveBeenCalledTimes(1);
         expect(host.saveItemizedPrompts).toHaveBeenCalledWith('Alice - Initial');
         expect(state.itemizedPrompts).toHaveLength(0);
         expect(state.chat).toHaveLength(0);
@@ -515,13 +390,13 @@ describe('chat session controller', () => {
             { mes: 'user turn', is_user: true, is_system: false },
             { mes: 'assistant reply', is_user: false, is_system: false },
         );
-        chatElement.append({ attrs: { mesid: '0' }, removed: false });
-        chatElement.append({ attrs: { mesid: '1' }, removed: false });
+        appendChatDomRow(0);
+        appendChatDomRow(1);
 
         await controller.deleteLastMessage();
 
         expect(state.chat).toHaveLength(1);
-        expect(chatElement.__record.childrenList).toHaveLength(1);
+        expect(chatElement.children('.mes')).toHaveLength(1);
         const delEvent = emitted.find((e) => e.type === event_types.MESSAGE_DELETED);
         expect(delEvent).toEqual({
             type: event_types.MESSAGE_DELETED,
@@ -563,13 +438,14 @@ describe('chat session controller', () => {
             { mes: 'reply', is_user: false, is_system: false },
         );
         state.this_edit_mes_id = 2;
-        chatElement.append({ attrs: { mesid: '0' }, length: 1, removed: false });
-        chatElement.append({ attrs: { mesid: '1' }, length: 1, removed: false });
-        chatElement.append({ attrs: { mesid: '2' }, length: 1, removed: false });
+        appendChatDomRow(0);
+        appendChatDomRow(1);
+        appendChatDomRow(2);
 
         await controller.deleteMessage(2, undefined, false, true);
 
         expect(state.chat).toHaveLength(1);
+        expect(chatElement.children('.mes')).toHaveLength(1);
         expect(state.chat_metadata.tainted).toBe(true);
         expect(host.deleteItemizedPromptForMessage).toHaveBeenCalledWith(2);
         expect(host.deleteItemizedPromptForMessage).toHaveBeenCalledWith(1);
@@ -595,9 +471,9 @@ describe('chat session controller', () => {
     });
 
     test('deleteMessage validates swipe index bounds and delegates swipe-only deletion to deleteSwipe', async () => {
-        const { controller, host, state, chatElement } = createHarness();
+        const { controller, host, state } = createHarness();
         state.chat.push({ mes: 'reply', is_user: false, is_system: false, swipes: ['a', 'b'] });
-        chatElement.append({ attrs: { mesid: '0' }, length: 1, removed: false });
+        appendChatDomRow(0);
 
         await expect(controller.deleteMessage(0, -1)).rejects.toThrow('Swipe index cannot be negative');
         await expect(controller.deleteMessage(0, 2)).rejects.toThrow('Swipe index out of bounds');
@@ -672,7 +548,7 @@ describe('chat session controller', () => {
         });
         globalThis.fetch = fetchMock;
 
-        const { controller, host, state, $ } = createHarness({ fetch: fetchMock });
+        const { controller, host, state } = createHarness({ fetch: fetchMock });
 
         const opened = await controller.openCharacterChat('Saved Chat.jsonl');
 
@@ -746,7 +622,7 @@ describe('chat session controller', () => {
     });
 
     test('closeCurrentChat resets selection, metadata, edit state, and emits CHAT_CHANGED', async () => {
-        const { controller, host, state, $ } = createHarness();
+        const { controller, host, state } = createHarness();
         state.this_edit_mes_id = 3;
         $('#avatar_url_pole').val('alice.png');
         $('#rm_button_selected_ch h2').text('Alice');
@@ -780,7 +656,7 @@ describe('chat session controller', () => {
         expect(host.sendSystemMessage).toHaveBeenCalledWith('assistant_note');
     });
 
-    test('updateRemoteChatName rolls back on write failure and isolates post-write cache invalidation errors', async () => {
+    test('updateRemoteChatName rolls back on write failure and invalidates in-flight character resource reads on success', async () => {
         const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
         try {
             // Case 1: Read-only CharacterWriteError rolls back local chat name and notifies user
@@ -800,18 +676,27 @@ describe('chat session controller', () => {
             await expect(netHarness.controller.updateRemoteChatName('0', 'New Name')).rejects.toBe(netErr);
             expect(netHarness.state.characters[0].chat).toBe('Alice - Initial');
 
-            // Case 3: Write succeeds, cache invalidation throws -> keeps New Name and does not throw
-            const writeOkFetch = jest.fn(async () => makeResponse({ ok: true, jsonData: { ok: true } }));
-            globalThis.fetch = jest.fn(async () => {
-                throw new Error('bootstrap unavailable');
+            // Case 3: Write succeeds -> commits new chat name and aborts stale in-flight character reads
+            let releaseBootstrap;
+            const bootstrapGate = new Promise((resolve) => {
+                releaseBootstrap = resolve;
+            });
+            const writeOkFetch = jest.fn(async (url) => {
+                if (String(url).startsWith('/api/bootstrap/metadata')) {
+                    await bootstrapGate;
+                    return makeResponse({ ok: true, jsonData: { account: 'default-user' } });
+                }
+                if (url === '/api/characters/merge-attributes') {
+                    return makeResponse({ ok: true, jsonData: { ok: true } });
+                }
+                return makeResponse({ ok: true, jsonData: {} });
             });
             const invHarness = createHarness({ fetch: writeOkFetch });
+            const staleReadPromise = loadCharacterResource('alice.png');
             await expect(invHarness.controller.updateRemoteChatName('0', 'Committed Name')).resolves.toBeUndefined();
             expect(invHarness.state.characters[0].chat).toBe('Committed Name');
-            expect(consoleErrorSpy).toHaveBeenCalledWith(
-                'Failed to invalidate character resource cache for "alice.png":',
-                expect.any(Error),
-            );
+            releaseBootstrap();
+            await expect(staleReadPromise).rejects.toMatchObject({ name: 'AbortError' });
         } finally {
             consoleErrorSpy.mockRestore();
         }
@@ -870,10 +755,12 @@ describe('chat session controller', () => {
             avatarImgURL: '/grp.png',
         });
 
+        const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
         await controller.displayPastChats(['b.jsonl']);
         expect(host.addChatBackupsBrowser).toHaveBeenCalledTimes(1);
-        expect(host.setTimeout).toHaveBeenCalledTimes(1);
+        expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 200);
         expect(host.flashHighlight).toHaveBeenCalledTimes(1);
+        expect($('#select_chat_div .select_chat_block_filename').text()).toBe('b.jsonl');
     });
 
     test('replaceCurrentChat and reloadCurrentChatUnsafe preserve transition and neutral reload flows', async () => {

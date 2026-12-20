@@ -18,6 +18,38 @@ import { applyCommittedSnapshotOperations } from '../util/fast-json-patch.js';
 import { listHydratedIndexedPresetNames, listHydratedOrderedPresetNames } from '../util/preset-hydration.js';
 import { shouldUseSettingsPatch } from '../util/settings-patch-threshold.js';
 import { syncLukerSelect } from '../lens-shared/select.js';
+import {
+    active_character,
+    active_group,
+    name1,
+    setActiveCharacterValue,
+    setActiveGroupValue,
+    setName1,
+    setSwipesEnabled,
+    swipes,
+} from '../state/chat-session-store.js';
+import {
+    amount_gen,
+    main_api,
+    max_context,
+    setAmountGen,
+    setMainApi,
+    setMaxContext,
+} from '../state/generation-runtime-store.js';
+import {
+    firstRun,
+    firstRunAtBootCaptured,
+    setFirstRun,
+    setFirstRunAtBoot,
+    setFirstRunAtBootCaptured,
+    setFirstRunOnboardingPromise,
+    setSelectedButton,
+    setSettingsReady,
+    setSettingsValue,
+    setUserControlsReady,
+    settings,
+    settingsReady,
+} from '../state/ui-shell-store.js';
 
 export const SETTINGS_GET_ENDPOINT = '/api/settings/get';
 export const TEMPLATE_API_IDS = Object.freeze(['context', 'instruct', 'sysprompt', 'reasoning']);
@@ -87,17 +119,8 @@ export function createSettingsBootstrapController(host) {
         ensureKoboldPresetHydrated,
         ensureNovelPresetHydrated,
         ensureTextGenPresetHydrated,
-        getPersistedSettings,
-        setPersistedSettings,
-        isSettingsReady,
-        setSettingsReady,
-        setSelectedButton,
-        setUserControlsReady,
-        captureFirstRunAtBoot,
-        setFirstRunOnboardingPromise,
         getMirrors,
         getPrefixMirrors,
-        getScalars,
         getExtraRawSettingsFields,
         getSelectedWorldInfo,
         getWorldInfo,
@@ -140,8 +163,6 @@ export function createSettingsBootstrapController(host) {
         validateDisabledSamplers,
     } = host;
 
-    const doFetch = (...args) => (host.fetchImpl ?? globalThis.fetch)(...args);
-
     const settingsSnapshotStore = createSettingsSnapshotStore();
     registerObjectPatchWorkerResetListener(() => settingsSnapshotStore.markWorkerReset());
 
@@ -156,16 +177,19 @@ export function createSettingsBootstrapController(host) {
     let persistedSettingsSynced = false;
     let primedCharacters = null;
 
-    function reloadLoop() {
-        const storage = host.sessionStorageObj ?? globalThis.sessionStorage;
-        const targetWindow = host.windowObj ?? globalThis.window;
+    function reloadLoop(error) {
+        const storage = globalThis.sessionStorage;
+        // downstream-limit(protocol): caps automatic page reload retries per tab session so persistent /api/settings/get failures cannot trap browser in an infinite navigation loop
         const MAX_RELOADS = 5;
         let reloads = Number(storage?.getItem('reloads') || 0);
         if (reloads < MAX_RELOADS) {
             reloads++;
             storage?.setItem('reloads', String(reloads));
-            targetWindow?.location?.reload();
+            globalThis.window?.location?.reload?.();
+            return;
         }
+        console.error(`Settings bootstrap failed after ${reloads} reload attempts:`, error);
+        (toastr ?? globalThis.toastr)?.error?.(t`Settings could not be loaded after multiple attempts. Please try again later.`);
     }
 
     async function loadSettingsEnvelopeOnFreshSnapshot({ bootstrap = false, signal = undefined, isOverlapped = null } = {}) {
@@ -184,7 +208,7 @@ export function createSettingsBootstrapController(host) {
             return;
         }
 
-        const targetWindow = host.windowObj ?? globalThis.window;
+        const targetWindow = globalThis.window;
         const baseFetch = targetWindow.fetch.bind(targetWindow);
         targetWindow.fetch = async function settingsGetRequestInterceptor(input, init) {
             if (!isSettingsGetRequest(input, init, targetWindow.location?.origin)) {
@@ -218,7 +242,7 @@ export function createSettingsBootstrapController(host) {
 
     async function fetchBootstrapSnapshot() {
         try {
-            const response = await doFetch('/api/bootstrap', {
+            const response = await globalThis.fetch('/api/bootstrap', {
                 method: 'POST',
                 headers: getRequestHeaders(),
                 body: JSON.stringify({ includeSettings: false }),
@@ -460,6 +484,26 @@ export function createSettingsBootstrapController(host) {
         }, 5000);
     }
 
+    const getPersistedSettings = () => settings;
+    const setPersistedSettings = setSettingsValue;
+    const isSettingsReady = () => settingsReady;
+    const captureFirstRunAtBoot = (value) => {
+        if (!firstRunAtBootCaptured) {
+            setFirstRunAtBoot(value);
+            setFirstRunAtBootCaptured(true);
+        }
+    };
+    const getScalars = () => ({
+        active_character: { get: () => active_character, set: setActiveCharacterValue },
+        active_group: { get: () => active_group, set: setActiveGroupValue },
+        username: { get: () => name1, set: setName1 },
+        main_api: { get: () => main_api, set: setMainApi },
+        amount_gen: { get: () => amount_gen, set: setAmountGen },
+        max_context: { get: () => max_context, set: setMaxContext },
+        swipes: { get: () => swipes, set: setSwipesEnabled },
+        firstRun: { get: () => firstRun, set: setFirstRun },
+    });
+
     function buildRawSettingsObject() {
         const mirrors = getMirrors();
         const scalars = getScalars();
@@ -577,8 +621,7 @@ export function createSettingsBootstrapController(host) {
                 if (isOverlapped() && error?.code === 'read_conflict') {
                     return;
                 }
-                reloadLoop();
-                toastr.error(t`Settings could not be loaded after multiple attempts. Please try again later.`);
+                reloadLoop(error);
                 throw error;
             }
         }
@@ -596,7 +639,7 @@ export function createSettingsBootstrapController(host) {
         }
 
         if (data.result != 'file not find' && data.settings) {
-            const $ = host.$ ?? globalThis.$ ?? globalThis.jQuery;
+            const $ = globalThis.$ ?? globalThis.jQuery;
             const scalars = getScalars();
             const parsedSettings = JSON.parse(data.settings);
             setPersistedSettings(parsedSettings);

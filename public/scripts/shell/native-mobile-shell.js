@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { t } from '../i18n.js';
+import { this_chid } from '../state/character-catalog-store.js';
 
 export function isRunningInLukerAndroidApp(win = globalThis.window) {
     return typeof win !== 'undefined'
@@ -25,8 +26,7 @@ export function canUseNativeImmersiveBridge(win = globalThis.window) {
 }
 
 export function setElementStylePriority(element, property, value, priority = '') {
-    const htmlElementCtor = globalThis.HTMLElement;
-    if (!htmlElementCtor || !(element instanceof htmlElementCtor)) {
+    if (!(element instanceof HTMLElement)) {
         return;
     }
     if (value === null || value === undefined || value === '') {
@@ -98,33 +98,24 @@ function overrideMethodIfPossible(target, methodName, replacement) {
 }
 
 export function createNativeMobileShellController(host) {
-    const getWindow = () => host.windowObj ?? globalThis.window;
-    const getDocument = () => host.documentObj ?? globalThis.document;
-    const getElementProto = () => host.ElementCtor?.prototype ?? globalThis.Element?.prototype;
-    const getEventCtor = () => host.EventCtor ?? globalThis.Event;
-    const getKeyboardEventCtor = () => host.KeyboardEventCtor ?? globalThis.KeyboardEvent;
-    const getJQuery = () => host.$ ?? globalThis.$;
-
     let isImmersiveModeEnabled = false;
     let immersiveModeUsesFullscreen = false;
     let androidFullscreenShimInstalled = false;
     let androidFullscreenElement = null;
 
     function getCurrentFullscreenElement() {
-        return getFullscreenElement(getDocument(), {
-            win: getWindow(),
+        return getFullscreenElement(document, {
+            win: window,
             androidFullscreenElement,
         });
     }
 
     function applyImmersiveLayoutOverrides(enabled) {
-        const win = getWindow();
-        if (!isRunningInLukerAndroidApp(win) && !isRunningInLukerHarmonyApp(win)) {
+        if (!isRunningInLukerAndroidApp(window) && !isRunningInLukerHarmonyApp(window)) {
             return;
         }
-        const doc = getDocument();
-        const sheld = doc.getElementById('sheld');
-        const chatContainer = doc.getElementById('chat');
+        const sheld = document.getElementById('sheld');
+        const chatContainer = document.getElementById('chat');
         const shouldEnable = Boolean(enabled);
         if (shouldEnable) {
             setElementStylePriority(sheld, 'top', '0', 'important');
@@ -140,13 +131,12 @@ export function createNativeMobileShellController(host) {
     }
 
     function syncNativeImmersiveMode(enabled, source = 'user') {
-        const win = getWindow();
-        if (!canUseNativeImmersiveBridge(win)) {
+        if (!canUseNativeImmersiveBridge(window)) {
             return;
         }
         try {
-            if (isRunningInLukerAndroidApp(win)) {
-                const bridge = win.LukerAndroid;
+            if (isRunningInLukerAndroidApp(window)) {
+                const bridge = window.LukerAndroid;
                 const resolvedSource = String(source || 'user');
                 if (typeof bridge.setImmersiveModeEnabledWithSource === 'function') {
                     bridge.setImmersiveModeEnabledWithSource(Boolean(enabled), resolvedSource);
@@ -155,15 +145,13 @@ export function createNativeMobileShellController(host) {
                 bridge.setImmersiveModeEnabled(Boolean(enabled));
                 return;
             }
-            win.LukerHarmony.setImmersiveModeEnabled(Boolean(enabled));
+            window.LukerHarmony.setImmersiveModeEnabled(Boolean(enabled));
         } catch (error) {
             console.warn('Failed to sync native immersive mode', error);
         }
     }
 
     function dispatchFullscreenChangeEvent() {
-        const doc = getDocument();
-        const EventCtor = getEventCtor();
         const eventNames = [
             'fullscreenchange',
             'webkitfullscreenchange',
@@ -171,16 +159,15 @@ export function createNativeMobileShellController(host) {
             'MSFullscreenChange',
         ];
         for (const name of eventNames) {
-            doc.dispatchEvent(new EventCtor(name));
+            document.dispatchEvent(new Event(name));
         }
     }
 
     function setAndroidFullscreenState(enabled, element = null) {
-        if (!isRunningInLukerAndroidApp(getWindow())) {
+        if (!isRunningInLukerAndroidApp(window)) {
             return;
         }
-        const doc = getDocument();
-        const nextElement = enabled ? (element || doc.documentElement) : null;
+        const nextElement = enabled ? (element || document.documentElement) : null;
         const changed = androidFullscreenElement !== nextElement;
         androidFullscreenElement = nextElement;
         if (changed) {
@@ -189,13 +176,13 @@ export function createNativeMobileShellController(host) {
     }
 
     function installAndroidFullscreenApiShim() {
-        if (!isRunningInLukerAndroidApp(getWindow()) || androidFullscreenShimInstalled) {
+        if (!isRunningInLukerAndroidApp(window) || androidFullscreenShimInstalled) {
             return;
         }
 
         androidFullscreenShimInstalled = true;
-        const doc = /** @type {any} */ (getDocument());
-        const elementProto = /** @type {any} */ (getElementProto());
+        const doc = /** @type {any} */ (document);
+        const elementProto = /** @type {any} */ (Element.prototype);
 
         const requestShim = function () {
             setAndroidFullscreenState(true, this);
@@ -255,8 +242,8 @@ export function createNativeMobileShellController(host) {
     }
 
     async function requestImmersiveFullscreen() {
-        const doc = /** @type {any} */ (getDocument());
-        if (!canUseFullscreenApi(doc, getWindow()) || getCurrentFullscreenElement()) {
+        const doc = /** @type {any} */ (document);
+        if (!canUseFullscreenApi(doc, window) || getCurrentFullscreenElement()) {
             return;
         }
         const root = /** @type {any} */ (doc.documentElement);
@@ -279,7 +266,7 @@ export function createNativeMobileShellController(host) {
         if (!getCurrentFullscreenElement()) {
             return;
         }
-        const doc = /** @type {any} */ (getDocument());
+        const doc = /** @type {any} */ (document);
         const exit =
             doc.exitFullscreen
             || doc.webkitExitFullscreen
@@ -296,7 +283,6 @@ export function createNativeMobileShellController(host) {
     }
 
     function updateImmersiveModeUi() {
-        const $ = getJQuery();
         const toggle = $('#immersive_mode_toggle');
         const icon = $('#immersiveModeIcon');
         const label = $('#immersiveModeLabel');
@@ -340,15 +326,13 @@ export function createNativeMobileShellController(host) {
     }
 
     async function setImmersiveMode(enabled, { useFullscreen = true, persist = true, source = 'user' } = {}) {
-        const win = getWindow();
-        const doc = getDocument();
         const powerUser = host.getPowerUser();
         const shouldEnable = Boolean(enabled);
-        immersiveModeUsesFullscreen = shouldEnable ? Boolean(useFullscreen && canUseFullscreenApi(doc, win)) : false;
+        immersiveModeUsesFullscreen = shouldEnable ? Boolean(useFullscreen && canUseFullscreenApi(document, window)) : false;
         isImmersiveModeEnabled = shouldEnable;
-        setAndroidFullscreenState(shouldEnable, doc.documentElement);
-        doc.body.classList.toggle('luker-immersive-mode', shouldEnable);
-        doc.body.classList.toggle(
+        setAndroidFullscreenState(shouldEnable, document.documentElement);
+        document.body.classList.toggle('luker-immersive-mode', shouldEnable);
+        document.body.classList.toggle(
             'luker-immersive-keep-top-bar',
             shouldEnable && Boolean(powerUser.immersive_mode_keep_top_bar),
         );
@@ -379,40 +363,37 @@ export function createNativeMobileShellController(host) {
     }
 
     function installWindowNativeHooks() {
-        const win = getWindow();
-        if (typeof win === 'undefined') {
+        if (typeof window === 'undefined') {
             return;
         }
         installAndroidFullscreenApiShim();
-        win.__lukerSetImmersiveModeFromNative = (enabled) => {
+        window.__lukerSetImmersiveModeFromNative = (enabled) => {
             void setImmersiveMode(Boolean(enabled), { useFullscreen: false, persist: false });
         };
-        win.__lukerHandleBack = () => {
+        window.__lukerHandleBack = () => {
             try {
-                const $ = win.jQuery;
-                if (typeof $ !== 'function') {
+                const jq = window.jQuery;
+                if (typeof jq !== 'function') {
                     return 'noop';
                 }
 
-                const doc = getDocument();
                 // Anything the existing Escape handler would react to: dispatch Escape and let it run.
                 // Mirrors the priority order in RossAscends-mods.js #handleEscape.
                 const escapeIsActionable =
-                    $('#curEditTextarea').is(':visible')
-                    || $('#mes_stop').is(':visible')
-                    || !!doc.querySelector('dialog[open]')
-                    || $('#dialogue_popup, #select_chat_popup, #character_popup, #dialogue_del_mes_cancel').is(':visible')
-                    || $('#logprobsViewer, #cfgConfig, #floatingPrompt, #WorldInfo').is(':visible')
-                    || $('#movingDivs > div:visible').length > 0
-                    || $('.drawer-content.openDrawer')
+                    jq('#curEditTextarea').is(':visible')
+                    || jq('#mes_stop').is(':visible')
+                    || !!document.querySelector('dialog[open]')
+                    || jq('#dialogue_popup, #select_chat_popup, #character_popup, #dialogue_del_mes_cancel').is(':visible')
+                    || jq('#logprobsViewer, #cfgConfig, #floatingPrompt, #WorldInfo').is(':visible')
+                    || jq('#movingDivs > div:visible').length > 0
+                    || jq('.drawer-content.openDrawer')
                         .not('#WorldInfo').not('#left-nav-panel').not('#right-nav-panel')
                         .not('#floatingPrompt').not('#cfgConfig').not('#logprobsViewer')
                         .not('#movingDivs > div')
                         .filter(':visible').length > 0;
 
                 if (escapeIsActionable) {
-                    const KeyboardEventCtor = getKeyboardEventCtor();
-                    doc.dispatchEvent(new KeyboardEventCtor('keydown', {
+                    document.dispatchEvent(new KeyboardEvent('keydown', {
                         key: 'Escape', code: 'Escape', keyCode: 27, which: 27,
                         bubbles: true, cancelable: true,
                     }));
@@ -420,19 +401,19 @@ export function createNativeMobileShellController(host) {
                 }
 
                 // Left/right nav drawers are the primary mobile entry points but Escape does not close them.
-                if ($('#left-nav-panel').hasClass('openDrawer')) {
-                    $('#leftNavDrawerIcon').trigger('click');
+                if (jq('#left-nav-panel').hasClass('openDrawer')) {
+                    jq('#leftNavDrawerIcon').trigger('click');
                     return 'consumed';
                 }
-                if ($('#right-nav-panel').hasClass('openDrawer')) {
-                    $('#rightNavDrawerIcon').trigger('click');
+                if (jq('#right-nav-panel').hasClass('openDrawer')) {
+                    jq('#rightNavDrawerIcon').trigger('click');
                     return 'consumed';
                 }
 
                 // In a chat? Closing it returns to the welcome screen. closeCurrentChat()
                 // prompts for confirmation when tasks or edits are active; consume the press
                 // so the exit-confirm toast does not stack on top.
-                if (host.getThisChid() !== undefined || host.getSelectedGroup()) {
+                if (this_chid !== undefined || host.getSelectedGroup()) {
                     void host.closeCurrentChat();
                     return 'consumed';
                 }

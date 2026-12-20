@@ -3,6 +3,9 @@
 import { event_types, eventSource } from '../events.js';
 import { t } from '../i18n.js';
 import { createGenerationMetaTracker } from '../lib/response-meta-subscription.js';
+import { characters, this_chid } from '../state/character-catalog-store.js';
+import { chat, chat_metadata, name2 } from '../state/chat-session-store.js';
+import { is_send_press, main_api } from '../state/generation-runtime-store.js';
 import { onLukerResponseMeta } from '../ws-delivery.js';
 
 export const LUKER_RECOVERY_PREVIEW_ID = 'luker_generation_recovery_preview';
@@ -42,11 +45,6 @@ export function shouldUseLukerServerPersistenceForType(type) {
 }
 
 export function createGenerationRecoveryController(host) {
-    const getMainApi = () => host.getMainApi();
-    const doFetch = (...args) => (host.fetchImpl ?? globalThis.fetch)(...args);
-    const getEventSourceCtor = () => host.EventSourceCtor ?? globalThis.EventSource;
-    const getJQuery = () => host.$ ?? globalThis.$;
-
     let lukerRecoveryPollTimer = null;
     let lukerRecoveryPollBusy = false;
     let lukerRecoveryJobId = '';
@@ -58,14 +56,14 @@ export function createGenerationRecoveryController(host) {
 
     const lukerMetaTracker = createGenerationMetaTracker({
         onLukerResponseMeta,
-        onLog: (eventName, details) => logLukerPersistenceDebug(getMainApi(), eventName, details),
+        onLog: (eventName, details) => logLukerPersistenceDebug(main_api, eventName, details),
     });
 
     function setLukerResponseMetaDisposer(dispose) {
         lukerMetaTracker.setActiveDisposer(dispose);
     }
 
-    function resetLukerGenerationState(api = getMainApi()) {
+    function resetLukerGenerationState(api = main_api) {
         if (api === 'openai') {
             return;
         }
@@ -74,13 +72,13 @@ export function createGenerationRecoveryController(host) {
 
     function logLukerPersistenceDebug(api, phase, details = {}) {
         console.debug('[LukerPersist]', {
-            api: String(api || getMainApi() || ''),
+            api: String(api || main_api || ''),
             phase: String(phase || ''),
             ...details,
         });
     }
 
-    function applyLukerGenerationMetaForApi(api = getMainApi(), { generationId = '', persisted = undefined } = {}) {
+    function applyLukerGenerationMetaForApi(api = main_api, { generationId = '', persisted = undefined } = {}) {
         if (api === 'openai') {
             return;
         }
@@ -88,7 +86,7 @@ export function createGenerationRecoveryController(host) {
     }
 
     function applyLukerGenerationMetaFromHeaders(api, response, { expectedEpoch, expectedGenerationId = '', signal = null } = {}) {
-        if (!response || api === 'openai' || getMainApi() !== api) {
+        if (!response || api === 'openai' || main_api !== api) {
             return null;
         }
         const { cleanup, attached } = lukerMetaTracker.attachResponse({
@@ -96,13 +94,13 @@ export function createGenerationRecoveryController(host) {
             expectedEpoch: expectedEpoch ?? lukerMetaTracker.getEpoch(),
             expectedGenerationId,
             signal,
-            isApiActive: () => getMainApi() === api,
+            isApiActive: () => main_api === api,
             metaEventName: 'response_meta',
         });
         return attached ? cleanup : null;
     }
 
-    function getLastLukerGenerationIdForApi(api = getMainApi()) {
+    function getLastLukerGenerationIdForApi(api = main_api) {
         if (api === 'openai') {
             return host.getLastOpenAIGenerationId();
         }
@@ -112,7 +110,7 @@ export function createGenerationRecoveryController(host) {
         return lukerMetaTracker.getLastGenerationId();
     }
 
-    function isLastLukerReplyPersistedByServerForApi(api = getMainApi()) {
+    function isLastLukerReplyPersistedByServerForApi(api = main_api) {
         if (api === 'openai') {
             return host.isLastOpenAIReplyPersistedByServer();
         }
@@ -122,7 +120,7 @@ export function createGenerationRecoveryController(host) {
         return lukerMetaTracker.isLastReplyPersisted();
     }
 
-    function buildLukerGenerationRequestOptions(type, api = getMainApi()) {
+    function buildLukerGenerationRequestOptions(type, api = main_api) {
         if (!shouldUseLukerServerPersistenceForType(type) || !supportsLukerServerPersistence(api)) {
             return null;
         }
@@ -147,7 +145,6 @@ export function createGenerationRecoveryController(host) {
 
     function getLukerPersistTargetForCurrentChat() {
         const selectedGroup = host.getSelectedGroup();
-        const chatMetadata = host.getChatMetadata();
         if (selectedGroup) {
             const group = host.getGroups().find(x => x.id == selectedGroup);
             if (!group?.chat_id) {
@@ -157,13 +154,13 @@ export function createGenerationRecoveryController(host) {
             return {
                 kind: 'group',
                 id: group.chat_id,
-                char_name: host.getName2(),
-                chat_metadata: { ...chatMetadata },
-                integrity: chatMetadata?.integrity,
+                char_name: name2,
+                chat_metadata: { ...chat_metadata },
+                integrity: chat_metadata?.integrity,
             };
         }
 
-        const character = host.getCharacters()[host.getThisChid()];
+        const character = characters[this_chid];
         if (!character?.avatar || !character?.chat) {
             return null;
         }
@@ -172,9 +169,9 @@ export function createGenerationRecoveryController(host) {
             kind: 'character',
             avatar_url: character.avatar,
             file_name: character.chat,
-            char_name: host.getName2(),
-            chat_metadata: { ...chatMetadata },
-            integrity: chatMetadata?.integrity,
+            char_name: name2,
+            chat_metadata: { ...chat_metadata },
+            integrity: chat_metadata?.integrity,
         };
     }
 
@@ -220,18 +217,17 @@ export function createGenerationRecoveryController(host) {
         lukerRecoveryFinalizeBusy = true;
         try {
             const finalizingChatId = expectedChatId !== undefined ? expectedChatId : lukerRecoveryChatId;
-            const wasBusyAnnounced = host.getIsSendPress();
+            const wasBusyAnnounced = is_send_press;
             stopLukerGenerationRecovery();
             await host.reloadCurrentChat();
 
-            if (wasBusyAnnounced || host.isGenerating() || (!host.getSelectedGroup() && host.getThisChid() === undefined)) {
+            if (wasBusyAnnounced || host.isGenerating() || (!host.getSelectedGroup() && this_chid === undefined)) {
                 return;
             }
             if (finalizingChatId !== host.getCurrentChatId()) {
                 return;
             }
 
-            const chat = host.getChat();
             const messageId = chat.length - 1;
             const message = chat[messageId];
             if (!message || message.is_user) {
@@ -339,16 +335,13 @@ export function createGenerationRecoveryController(host) {
             // chat, not a separate banner. Doesn't touch chat[] — purely DOM. On
             // completion we remove the node and let reloadCurrentChat() draw the
             // real persisted message in its place.
-            const characters = host.getCharacters();
-            const thisChid = host.getThisChid();
-            const charName = host.getName2() || (characters[thisChid]?.name) || '';
-            const charAvatar = characters[thisChid]?.avatar
-                ? host.getThumbnailUrl('avatar', characters[thisChid].avatar)
+            const charName = name2 || (characters[this_chid]?.name) || '';
+            const charAvatar = characters[this_chid]?.avatar
+                ? host.getThumbnailUrl('avatar', characters[this_chid].avatar)
                 : 'img/ai4.png';
             const escapeAttr = (s) => String(s).replace(/[<>&"']/g, c => ({
                 '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', '\'': '&#39;',
             })[c] || c);
-            const $ = getJQuery();
             preview = $(`
                 <div id="${LUKER_RECOVERY_PREVIEW_ID}" class="mes luker-recovery-mes" is_user="false" is_system="false" style="opacity: 0.85;">
                     <div class="mesAvatarWrapper">
@@ -402,7 +395,7 @@ export function createGenerationRecoveryController(host) {
         const chatIdSnapshot = host.getCurrentChatId();
 
         try {
-            const activeResponse = await doFetch('/api/backends/chat-completions/jobs/active', {
+            const activeResponse = await globalThis.fetch('/api/backends/chat-completions/jobs/active', {
                 method: 'POST',
                 headers: host.getRequestHeaders(),
                 body: JSON.stringify({ persist_target: persistTarget }),
@@ -426,7 +419,7 @@ export function createGenerationRecoveryController(host) {
 
             // Prefer SSE for live updates; fall back to 1Hz polling if EventSource
             // isn't available (older browsers, restrictive proxies, etc).
-            if (typeof getEventSourceCtor() === 'function') {
+            if (typeof globalThis.EventSource === 'function') {
                 startLukerRecoverySseStream(chatIdSnapshot);
             } else {
                 startLukerRecoveryPollFallback(chatIdSnapshot);
@@ -438,7 +431,7 @@ export function createGenerationRecoveryController(host) {
 
     function startLukerRecoverySseStream(chatIdSnapshot) {
         const url = `/api/backends/chat-completions/jobs/events-stream?id=${encodeURIComponent(lukerRecoveryJobId)}&after_seq=${lukerRecoveryLastSeq}`;
-        const EventSourceCtor = getEventSourceCtor();
+        const EventSourceCtor = globalThis.EventSource;
         let source;
         try {
             source = new EventSourceCtor(url, { withCredentials: true });
@@ -518,7 +511,7 @@ export function createGenerationRecoveryController(host) {
 
             lukerRecoveryPollBusy = true;
             try {
-                const statusResponse = await doFetch('/api/backends/chat-completions/jobs/status', {
+                const statusResponse = await globalThis.fetch('/api/backends/chat-completions/jobs/status', {
                     method: 'POST',
                     headers: host.getRequestHeaders(),
                     body: JSON.stringify({ id: lukerRecoveryJobId }),

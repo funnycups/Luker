@@ -338,6 +338,8 @@ export async function diffSerializedSettingsWithWorker(previousSnapshot, nextSer
         return null;
     }
 
+    const seedEpoch = typeof snapshotStore?.getEpoch === 'function' ? snapshotStore.getEpoch() : null;
+    const seedPayload = snapshotStore.getWorkerSeedPayload(previousSnapshot);
     const id = ++objectPatchWorkerSequence;
     const operations = await new Promise((resolve, reject) => {
         const timeoutId = setTimeout(() => {
@@ -355,7 +357,7 @@ export async function diffSerializedSettingsWithWorker(previousSnapshot, nextSer
                 nextSerialized,
                 maxOperations,
                 attachTests: true,
-                ...snapshotStore.getWorkerSeedPayload(previousSnapshot),
+                ...seedPayload,
             });
         } catch (error) {
             clearTimeout(timeoutId);
@@ -364,13 +366,21 @@ export async function diffSerializedSettingsWithWorker(previousSnapshot, nextSer
         }
     });
 
-    snapshotStore.markWorkerSeeded();
+    const isSameStoreEpoch = () => seedEpoch === null
+        || typeof snapshotStore?.getEpoch !== 'function'
+        || snapshotStore.getEpoch() === seedEpoch;
+
+    if (objectPatchWorker === worker && isSameStoreEpoch()) {
+        snapshotStore.markWorkerSeeded();
+    }
     return {
         operations,
         commit() {
-            if (objectPatchWorker === worker) {
+            if (objectPatchWorker === worker && isSameStoreEpoch()) {
                 worker.postMessage({ action: 'commitSnapshot', stageId: id });
+                return true;
             }
+            return false;
         },
         discard() {
             if (objectPatchWorker === worker) {

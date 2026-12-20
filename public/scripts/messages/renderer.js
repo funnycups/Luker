@@ -8,39 +8,22 @@ import {
     getLastMessageScrollTop,
     shouldAutoScrollToNewMessageTop,
 } from '../chat-scroll.js';
-
-function getJQuery() {
-    return globalThis.$;
-}
-
-function getDocument() {
-    return globalThis.document;
-}
-
-function getWindow() {
-    return globalThis.window;
-}
-
-function getRequestAnimationFrame() {
-    return globalThis.requestAnimationFrame;
-}
-
-function getCancelAnimationFrame() {
-    return globalThis.cancelAnimationFrame;
-}
-
-function getPerformance() {
-    return globalThis.performance;
-}
-
-function getImage() {
-    return globalThis.Image;
-}
-
-function isInstanceOfGlobal(value, ctorName) {
-    const Ctor = globalThis[ctorName];
-    return typeof Ctor === 'function' && value instanceof Ctor;
-}
+import {
+    characters,
+    default_avatar,
+    system_avatar,
+    this_chid,
+} from '../state/character-catalog-store.js';
+import {
+    chat,
+    setLastAutoScrollTop,
+    systemUserName,
+    this_edit_mes_id,
+} from '../state/chat-session-store.js';
+import {
+    converter,
+    setMesForShowdownParse,
+} from '../state/ui-shell-store.js';
 
 /**
  * Formats a character avatar filename into its public URL path.
@@ -102,7 +85,6 @@ export function createMessageRenderer(host) {
             return '';
         }
 
-        const chat = host.getChat();
         const power_user = host.getPowerUser();
         const { MessageFormatter, regex_placement } = host;
 
@@ -115,7 +97,7 @@ export function createMessageRenderer(host) {
             }
         }
 
-        host.setMesForShowdownParse(mes);
+        setMesForShowdownParse(mes);
 
         // Force isSystem = false on comment messages so they get formatted properly
         if (ch_name === host.COMMENT_NAME_DEFAULT && isSystem && !isUser) {
@@ -123,7 +105,7 @@ export function createMessageRenderer(host) {
         }
 
         // Let hidden messages have markdown
-        if (isSystem && ch_name !== host.systemUserName) {
+        if (isSystem && ch_name !== systemUserName) {
             isSystem = false;
         }
 
@@ -236,7 +218,7 @@ export function createMessageRenderer(host) {
 
             mes = mes.replaceAll('\\begin{align*}', '$$');
             mes = mes.replaceAll('\\end{align*}', '$$');
-            mes = host.getConverter().makeHtml(mes);
+            mes = converter.makeHtml(mes);
 
             mes = mes.replace(/<code(.*)>[\s\S]*?<\/code>/g, function (match) {
                 // Firefox creates extra newlines from <br>s in code blocks, so we replace them before converting newlines to <br>s.
@@ -283,8 +265,7 @@ export function createMessageRenderer(host) {
      * @returns {HTMLImageElement} The image element (not yet in the DOM)
      */
     function createModelIcon(apiName, modelName = '') {
-        const ImageCtor = getImage();
-        const image = new ImageCtor();
+        const image = new Image();
         image.classList.add('icon-svg');
         image.src = `/img/${apiName}.svg`;
         image.title = modelName ? `${apiName} - ${modelName}` : apiName;
@@ -328,7 +309,7 @@ export function createMessageRenderer(host) {
     }
 
     function isCoarsePointerDevice() {
-        return getWindow().matchMedia('(hover: none), (pointer: coarse)').matches;
+        return window.matchMedia('(hover: none), (pointer: coarse)').matches;
     }
 
     function hideModelMetadataTapHint() {
@@ -355,7 +336,6 @@ export function createMessageRenderer(host) {
             return;
         }
 
-        const win = getWindow();
         const rect = target.getBoundingClientRect();
         const viewportPadding = 8;
         const hintRect = modelMetadataTapHintElement.getBoundingClientRect();
@@ -365,17 +345,17 @@ export function createMessageRenderer(host) {
         const left = host.clamp(
             Math.round(rect.left + (rect.width / 2) - (hintWidth / 2)),
             viewportPadding,
-            Math.max(viewportPadding, win.innerWidth - hintWidth - viewportPadding),
+            Math.max(viewportPadding, window.innerWidth - hintWidth - viewportPadding),
         );
 
         let top = Math.round(rect.bottom + viewportPadding);
-        if (top + hintHeight > win.innerHeight - viewportPadding) {
+        if (top + hintHeight > window.innerHeight - viewportPadding) {
             top = Math.round(rect.top - hintHeight - viewportPadding);
         }
         top = host.clamp(
             top,
             viewportPadding,
-            Math.max(viewportPadding, win.innerHeight - hintHeight - viewportPadding),
+            Math.max(viewportPadding, window.innerHeight - hintHeight - viewportPadding),
         );
 
         modelMetadataTapHintElement.style.left = `${left}px`;
@@ -383,11 +363,10 @@ export function createMessageRenderer(host) {
     }
 
     function showModelMetadataTapHint(target, text) {
-        const doc = getDocument();
         if (!modelMetadataTapHintElement) {
-            modelMetadataTapHintElement = doc.createElement('div');
+            modelMetadataTapHintElement = document.createElement('div');
             modelMetadataTapHintElement.className = 'model_metadata_tap_hint';
-            doc.body.appendChild(modelMetadataTapHintElement);
+            document.body.appendChild(modelMetadataTapHintElement);
         }
 
         modelMetadataTapHintElement.textContent = text;
@@ -402,11 +381,8 @@ export function createMessageRenderer(host) {
         }
 
         modelMetadataTapHintBound = true;
-        const $ = getJQuery();
-        const doc = getDocument();
-        const win = getWindow();
 
-        $(doc).on('click', '#chat .timestamp-icon, #chat .timestamp', function (event) {
+        $(document).on('click', '#chat .timestamp-icon, #chat .timestamp', function (event) {
             if (!isCoarsePointerDevice()) {
                 return;
             }
@@ -428,21 +404,21 @@ export function createMessageRenderer(host) {
             event.stopPropagation();
         });
 
-        $(doc).on('pointerdown', function (event) {
+        $(document).on('pointerdown', function (event) {
             if (!modelMetadataTapHintElement || modelMetadataTapHintElement.style.display !== 'block') {
                 return;
             }
 
             const target = event.target;
-            const clickedOnTrigger = getJQuery()(target).closest('#chat .timestamp-icon, #chat .timestamp').length > 0;
+            const clickedOnTrigger = $(target).closest('#chat .timestamp-icon, #chat .timestamp').length > 0;
             const clickedOnTooltip = modelMetadataTapHintElement.contains(target);
             if (!clickedOnTrigger && !clickedOnTooltip) {
                 hideModelMetadataTapHint();
             }
         });
 
-        win.addEventListener('resize', hideModelMetadataTapHint);
-        win.addEventListener('scroll', hideModelMetadataTapHint, true);
+        window.addEventListener('resize', hideModelMetadataTapHint);
+        window.addEventListener('scroll', hideModelMetadataTapHint, true);
     }
 
     function getMessageFromTemplate({
@@ -533,7 +509,7 @@ export function createMessageRenderer(host) {
      * @param {any} [options.messageElement] Message element
      * @return {void}
      */
-    function updateMessageItemizedPromptButton(message, { messageId = host.getChat().indexOf(message), messageElement = host.getChatElement().find(`.mes[mesid="${messageId}"]`) }) {
+    function updateMessageItemizedPromptButton(message, { messageId = chat.indexOf(message), messageElement = host.getChatElement().find(`.mes[mesid="${messageId}"]`) }) {
         const itemizedPrompts = host.getItemizedPrompts();
         //if we have itemized messages, and the array isn't null..
         if (!message.is_user && Array.isArray(itemizedPrompts) && itemizedPrompts.length > 0) {
@@ -551,7 +527,7 @@ export function createMessageRenderer(host) {
      * @param {number} [options.messageId] Message ID
      * @returns {string} Formatted message HTML
      */
-    function getMessageTextHTML(message, { messageId = host.getChat().indexOf(message) }) {
+    function getMessageTextHTML(message, { messageId = chat.indexOf(message) }) {
         // if mes.extra.uses_system_ui is true, set an override on the sanitizer options
         const sanitizerOverrides = message.extra?.uses_system_ui ? { MESSAGE_ALLOW_SYSTEM_UI: true } : {};
 
@@ -631,13 +607,13 @@ export function createMessageRenderer(host) {
             if (Math.abs(container.scrollTop - position) >= 1) {
                 container.scrollTop = position;
             }
-            host.setLastAutoScrollTop(container.scrollTop);
+            setLastAutoScrollTop(container.scrollTop);
             requestId = null;
         };
 
         // Do not check truthiness. requestId can loop to zero.
         if (requestId !== null) {
-            getCancelAnimationFrame()(requestId);
+            cancelAnimationFrame(requestId);
         }
 
         if (!waitForFrame) {
@@ -648,7 +624,7 @@ export function createMessageRenderer(host) {
         // This prevents layout thrashing.
         // https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame#return_value
         // https://gist.github.com/paulirish/5d52fb081b3570c81e3a#file-what-forces-layout-md
-        requestId = getRequestAnimationFrame()(() => doScroll());
+        requestId = requestAnimationFrame(() => doScroll());
     }
 
     /**
@@ -665,12 +641,8 @@ export function createMessageRenderer(host) {
      * @returns {any} The newly added message element
      */
     function addOneMessage(mes, { type = 'normal', insertAfter = null, scroll = true, insertBefore = null, forceId = null, showSwipes = true, insert = true } = {}) {
-        const $ = getJQuery();
-        const chat = host.getChat();
         const chatElement = host.getChatElement();
         const power_user = host.getPowerUser();
-        const characters = host.getCharacters();
-        const this_chid = host.getThisChid();
         const itemizedPrompts = host.getItemizedPrompts();
         let messageText = mes.mes;
         const momentDate = host.timestampToMoment(mes.send_date);
@@ -711,12 +683,12 @@ export function createMessageRenderer(host) {
             if (mes.force_avatar) {
                 avatarImg = mes.force_avatar;
             } else if (this_chid === undefined) {
-                avatarImg = host.systemAvatar;
+                avatarImg = system_avatar;
             } else {
                 if (characters[this_chid].avatar !== 'none') {
                     avatarImg = host.getThumbnailUrl('avatar', characters[this_chid].avatar);
                 } else {
-                    avatarImg = host.defaultAvatar;
+                    avatarImg = default_avatar;
                 }
             }
         } else if (mes.is_user && mes.force_avatar) {
@@ -845,7 +817,7 @@ export function createMessageRenderer(host) {
             && typeof insertAfter !== 'number'
             && typeof insertBefore !== 'number'
             && !manualTruncationOverride
-            && !(host.getThisEditMesId() >= 0)
+            && !(this_edit_mes_id >= 0)
         ) {
             const cap = Number(power_user.chat_truncation);
             if (cap > 0) {
@@ -879,9 +851,7 @@ export function createMessageRenderer(host) {
      * @param {string} [options.adjustMediaScroll=SCROLL_BEHAVIOR.NONE] Scroll behavior option passed to appendMediaToMessage.
      * @returns {any} Rendered HTMLElement.
      */
-    function updateMessageElement(mes, { messageId = host.getChat().length - 1, messageElement = host.getMessageTemplate().clone(), adjustMediaScroll = SCROLL_BEHAVIOR.NONE } = {}) {
-        const characters = host.getCharacters();
-        const this_chid = host.getThisChid();
+    function updateMessageElement(mes, { messageId = chat.length - 1, messageElement = host.getMessageTemplate().clone(), adjustMediaScroll = SCROLL_BEHAVIOR.NONE } = {}) {
         const power_user = host.getPowerUser();
         let avatarImg = host.getThumbnailUrl('persona', host.getUserAvatar());
 
@@ -890,11 +860,11 @@ export function createMessageRenderer(host) {
             if (mes.force_avatar) {
                 avatarImg = mes.force_avatar;
             } else if (this_chid === undefined) {
-                avatarImg = host.systemAvatar;
+                avatarImg = system_avatar;
             } else if (characters[this_chid] && characters[this_chid].avatar !== 'none') {
                 avatarImg = host.getThumbnailUrl('avatar', characters[this_chid].avatar);
             } else {
-                avatarImg = host.defaultAvatar;
+                avatarImg = default_avatar;
             }
         } else if (mes.is_user && mes.force_avatar) {
             // Special case for persona images.
@@ -950,7 +920,6 @@ export function createMessageRenderer(host) {
         updateMessageItemizedPromptButton(mes, { messageId, messageElement });
 
         messageElement.find('.avatar img').on('error', function () {
-            const $ = getJQuery();
             $(this).hide();
             $(this).parent().html('<div class="missing-avatar fa-solid fa-user-slash"></div>');
         });
@@ -974,11 +943,11 @@ export function createMessageRenderer(host) {
      * @returns {string} Avatar URL
      */
     function getCharacterAvatar(characterId) {
-        const character = host.getCharacters()[characterId];
+        const character = characters[characterId];
         const avatarImg = character?.avatar;
 
         if (!avatarImg || avatarImg === 'none') {
-            return host.defaultAvatar;
+            return default_avatar;
         }
 
         return formatCharacterAvatar(avatarImg);
@@ -991,7 +960,7 @@ export function createMessageRenderer(host) {
      * @param {number} [options.startIndex=0] Everything including and after startIndex will be replaced.
      * @param {boolean} [options.fade=true] When false, the swipe chevrons will not fade in.
      */
-    async function redisplayChat({ targetChat = host.getChat(), startIndex = 0, fade = true } = {}) {
+    async function redisplayChat({ targetChat = chat, startIndex = 0, fade = true } = {}) {
         const chatElement = host.getChatElement();
         const messageElements = chatElement.find('.mes');
         messageElements.removeClass('last_mes');
@@ -999,7 +968,7 @@ export function createMessageRenderer(host) {
         //Remove messages after index.
         messageElements.filter(`.mes[mesid="${startIndex}"]`).nextAll('.mes').addBack().remove();
 
-        const t1 = getPerformance().now();
+        const t1 = performance.now();
 
         const messages = targetChat.slice(startIndex);
 
@@ -1024,7 +993,7 @@ export function createMessageRenderer(host) {
         host.applyStylePins();
         host.updateEditArrowClasses();
 
-        console.info(`Rendered ${targetChat.length - startIndex} messages in ${((getPerformance().now() - t1) / 1000).toFixed(3)} seconds.`);
+        console.info(`Rendered ${targetChat.length - startIndex} messages in ${((performance.now() - t1) / 1000).toFixed(3)} seconds.`);
     }
 
     function scrollOnMediaLoad() {
@@ -1033,7 +1002,7 @@ export function createMessageRenderer(host) {
         let mediaLoaded = 0;
 
         for (const currentElement of media) {
-            if (isInstanceOfGlobal(currentElement, 'HTMLImageElement')) {
+            if (currentElement instanceof HTMLImageElement) {
                 if (currentElement.complete) {
                     incrementAndCheck();
                 } else {
@@ -1041,8 +1010,8 @@ export function createMessageRenderer(host) {
                     currentElement.addEventListener('error', incrementAndCheck);
                 }
             }
-            if (isInstanceOfGlobal(currentElement, 'HTMLMediaElement')) {
-                if (currentElement.readyState >= globalThis.HTMLMediaElement.HAVE_CURRENT_DATA) {
+            if (currentElement instanceof HTMLMediaElement) {
+                if (currentElement.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
                     incrementAndCheck();
                 } else {
                     currentElement.addEventListener('loadeddata', incrementAndCheck);
@@ -1052,6 +1021,7 @@ export function createMessageRenderer(host) {
         }
 
         function incrementAndCheck() {
+            // downstream-limit(ui-layout): stop auto-scrolling on late media loads after 1000ms so delayed assets do not hijack user scroll position
             const MAX_DELAY = 1000;
             if ((Date.now() - started) > MAX_DELAY) {
                 return;
@@ -1065,9 +1035,7 @@ export function createMessageRenderer(host) {
 
     async function showMoreMessages(messagesToLoad = null) {
         manualTruncationOverride = true;
-        const $ = getJQuery();
         const chatElement = host.getChatElement();
-        const chat = host.getChat();
         const power_user = host.getPowerUser();
         const showMoreButton = $('#show_more_messages');
         const firstDisplayedMesId = chatElement.children('.mes').first().attr('mesid');
@@ -1117,9 +1085,7 @@ export function createMessageRenderer(host) {
 
     async function printMessages() {
         manualTruncationOverride = false;
-        const $ = getJQuery();
         const chatElement = host.getChatElement();
-        const chat = host.getChat();
         const power_user = host.getPowerUser();
         let startIndex = 0;
         let count = power_user.chat_truncation || Number.MAX_SAFE_INTEGER;

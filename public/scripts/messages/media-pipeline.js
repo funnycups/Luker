@@ -14,12 +14,6 @@ export const MESSAGE_MEDIA_SELECTOR = '.mes_text img, .mes_text video, .mes_medi
 export const MESSAGE_MEDIA_LAZY_ROOT_MARGIN = '200px 0px';
 
 const CODE_WRAP_ICON_SVG = '<svg class="code-action-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11"/><path d="M2.5 8h8a2.25 2.25 0 0 1 0 4.5H8.5"/><path d="M10.25 10.75L8.25 12.5l2 1.75"/><path d="M2.5 12.5h3.25"/></svg>';
-
-function isInstanceOfGlobal(value, ctorName) {
-    const Ctor = globalThis[ctorName];
-    return typeof Ctor === 'function' && value instanceof Ctor;
-}
-
 /**
  * Ensures that the message media properties are arrays, adding getters/setters for single media items.
  * @param {object} mes Message object
@@ -184,21 +178,10 @@ export function getMediaIndex(mes) {
  * @param {(bytes: number) => string} host.humanFileSize File size formatter
  * @param {() => any} host.getPowerUser Live getter for power user settings
  * @param {() => any} host.getChatElement Live getter for chat container jQuery object
- * @param {any} [host.$] Optional jQuery override
- * @param {any} [host.toastr] Optional toast notifier override
- * @param {Document} [host.document] Optional document override
- * @param {typeof IntersectionObserver} [host.IntersectionObserver] Optional IntersectionObserver override
- * @param {typeof MutationObserver} [host.MutationObserver] Optional MutationObserver override
  */
 export function createMessageMediaPipeline(host) {
     let messageMediaObserver = null;
     let messageMediaMutationObserver = null;
-
-    const getJQuery = () => host.$ ?? globalThis.$;
-    const getToastr = () => host.toastr ?? globalThis.toastr;
-    const getDocument = () => host.document ?? globalThis.document;
-    const getIntersectionObserver = () => host.IntersectionObserver ?? globalThis.IntersectionObserver;
-    const getMutationObserver = () => host.MutationObserver ?? globalThis.MutationObserver;
 
     /**
      * Gets the media display setting for a message.
@@ -215,7 +198,7 @@ export function createMessageMediaPipeline(host) {
      * @returns {boolean}
      */
     function isMessageMediaLazyLoadEnabled() {
-        return host.getPowerUser().message_media_lazy_load && typeof getIntersectionObserver() === 'function';
+        return host.getPowerUser().message_media_lazy_load && typeof globalThis.IntersectionObserver === 'function';
     }
 
     /**
@@ -233,20 +216,20 @@ export function createMessageMediaPipeline(host) {
      */
     function applyMessageMediaHints(element) {
         if (shouldSkipMessageMediaLazyLoad(element)) {
-            if (isInstanceOfGlobal(element, 'HTMLVideoElement')) {
+            if (element instanceof HTMLVideoElement) {
                 element.preload = 'metadata';
             }
             return;
         }
 
-        if (isInstanceOfGlobal(element, 'HTMLImageElement')) {
+        if (element instanceof HTMLImageElement) {
             element.loading = 'lazy';
             element.decoding = 'async';
             element.setAttribute('fetchpriority', 'low');
             return;
         }
 
-        if (isInstanceOfGlobal(element, 'HTMLVideoElement')) {
+        if (element instanceof HTMLVideoElement) {
             element.preload = 'none';
         }
     }
@@ -256,8 +239,8 @@ export function createMessageMediaPipeline(host) {
      * @param {Element} target Deferred media element
      */
     function activateDeferredMessageMedia(target) {
-        const isImage = isInstanceOfGlobal(target, 'HTMLImageElement');
-        const isVideo = isInstanceOfGlobal(target, 'HTMLVideoElement');
+        const isImage = target instanceof HTMLImageElement;
+        const isVideo = target instanceof HTMLVideoElement;
         if (!isImage && !isVideo) {
             return;
         }
@@ -293,7 +276,7 @@ export function createMessageMediaPipeline(host) {
      * @returns {IntersectionObserver|null}
      */
     function getMessageMediaObserver() {
-        const IntersectionObserverCtor = getIntersectionObserver();
+        const IntersectionObserverCtor = globalThis.IntersectionObserver;
         if (messageMediaObserver || typeof IntersectionObserverCtor !== 'function') {
             return messageMediaObserver;
         }
@@ -322,7 +305,7 @@ export function createMessageMediaPipeline(host) {
         element.dataset.lazyMediaSource = sourceUrl;
         delete element.dataset.lazyMediaActive;
 
-        if (isInstanceOfGlobal(element, 'HTMLImageElement')) {
+        if (element instanceof HTMLImageElement) {
             element.removeAttribute('src');
         } else {
             element.dataset.lazyMediaPreload = 'metadata';
@@ -343,8 +326,8 @@ export function createMessageMediaPipeline(host) {
      * @param {boolean} [options.preserveExistingSource=true] Keep already-assigned sources intact
      */
     function prepareMessageMediaElement(target, { sourceUrl, preserveExistingSource = true } = {}) {
-        const isImage = isInstanceOfGlobal(target, 'HTMLImageElement');
-        const isVideo = isInstanceOfGlobal(target, 'HTMLVideoElement');
+        const isImage = target instanceof HTMLImageElement;
+        const isVideo = target instanceof HTMLVideoElement;
         if (!isImage && !isVideo) {
             return;
         }
@@ -381,8 +364,8 @@ export function createMessageMediaPipeline(host) {
      * @returns {(HTMLImageElement|HTMLVideoElement)[]}
      */
     function getMessageMediaTargets(root) {
-        const isElement = isInstanceOfGlobal(root, 'Element');
-        const isFragment = isInstanceOfGlobal(root, 'DocumentFragment');
+        const isElement = root instanceof Element;
+        const isFragment = root instanceof DocumentFragment;
         if (!isElement && !isFragment) {
             return [];
         }
@@ -393,7 +376,7 @@ export function createMessageMediaPipeline(host) {
         }
 
         matches.push(...Array.from(root.querySelectorAll(MESSAGE_MEDIA_SELECTOR)));
-        return matches.filter((element) => isInstanceOfGlobal(element, 'HTMLImageElement') || isInstanceOfGlobal(element, 'HTMLVideoElement'));
+        return matches.filter((element) => element instanceof HTMLImageElement || element instanceof HTMLVideoElement);
     }
 
     /**
@@ -412,7 +395,7 @@ export function createMessageMediaPipeline(host) {
      * Starts observing chat DOM mutations so plugin-added media at least receives lazy hints.
      */
     function ensureMessageMediaMutationObserver() {
-        const MutationObserverCtor = getMutationObserver();
+        const MutationObserverCtor = globalThis.MutationObserver;
         if (messageMediaMutationObserver || typeof MutationObserverCtor !== 'function') {
             return;
         }
@@ -425,7 +408,7 @@ export function createMessageMediaPipeline(host) {
         messageMediaMutationObserver = new MutationObserverCtor((mutations) => {
             for (const mutation of mutations) {
                 for (const node of mutation.addedNodes) {
-                    if (isInstanceOfGlobal(node, 'Element')) {
+                    if (node instanceof Element) {
                         enhanceMessageMediaTree(node, { preserveExistingSource: true });
                     }
                 }
@@ -447,7 +430,6 @@ export function createMessageMediaPipeline(host) {
     function appendMediaToMessage(mes, messageElement, scrollBehavior = SCROLL_BEHAVIOR.ADJUST) {
         ensureMessageMediaIsArray(mes);
 
-        const $ = getJQuery();
         const chatElement = host.getChatElement();
         const { AudioPlayer, delay, humanFileSize } = host;
 
@@ -500,7 +482,7 @@ export function createMessageMediaPipeline(host) {
 
             const image = template.find('.mes_img');
             const imageElement = image.get(0);
-            const isImage = isInstanceOfGlobal(imageElement, 'HTMLImageElement');
+            const isImage = imageElement instanceof HTMLImageElement;
             if (isImage) {
                 prepareMessageMediaElement(imageElement, {
                     sourceUrl: encodeRelativeMediaUrl(attachment.url),
@@ -543,7 +525,7 @@ export function createMessageMediaPipeline(host) {
 
             const video = template.find('.mes_video');
             const videoElement = video.get(0);
-            const isVideo = isInstanceOfGlobal(videoElement, 'HTMLVideoElement');
+            const isVideo = videoElement instanceof HTMLVideoElement;
             if (isVideo) {
                 prepareMessageMediaElement(videoElement, {
                     sourceUrl: encodeRelativeMediaUrl(attachment.url),
@@ -559,8 +541,7 @@ export function createMessageMediaPipeline(host) {
                     video.addClass('error');
                     resolve();
                 }
-                const mediaCtor = globalThis.HTMLMediaElement;
-                if (isVideo && mediaCtor && videoElement.readyState >= mediaCtor.HAVE_CURRENT_DATA) {
+                if (isVideo && videoElement.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
                     onLoad();
                 } else {
                     video.off('loadeddata').on('loadeddata', onLoad);
@@ -593,8 +574,7 @@ export function createMessageMediaPipeline(host) {
                     audio.addClass('error');
                     resolve();
                 }
-                const mediaCtor = globalThis.HTMLMediaElement;
-                if (mediaCtor && audio.prop('readyState') >= mediaCtor.HAVE_CURRENT_DATA) {
+                if (audio.prop('readyState') >= HTMLMediaElement.HAVE_CURRENT_DATA) {
                     onLoad();
                 } else {
                     audio.off('loadeddata').on('loadeddata', onLoad);
@@ -637,11 +617,10 @@ export function createMessageMediaPipeline(host) {
          */
         function saveMediaStates() {
             const states = new Map();
-            const mediaCtor = globalThis.HTMLMediaElement;
             const media = mediaWrapper.find('video, audio');
             media.each((_, element) => {
-                if (isInstanceOfGlobal(element, 'HTMLMediaElement') && mediaCtor) {
-                    if (!element.currentSrc || element.readyState === mediaCtor.HAVE_NOTHING) {
+                if (element instanceof HTMLMediaElement) {
+                    if (!element.currentSrc || element.readyState === HTMLMediaElement.HAVE_NOTHING) {
                         return;
                     }
                     const state = { currentTime: element.currentTime, paused: element.paused };
@@ -656,10 +635,9 @@ export function createMessageMediaPipeline(host) {
          * @param {Map<string, { currentTime: number, paused: boolean }>} states Media playback times by source URL
          */
         function restoreMediaStates(states) {
-            const mediaCtor = globalThis.HTMLMediaElement;
             const media = mediaWrapper.find('video, audio');
             media.each((_, element) => {
-                if (isInstanceOfGlobal(element, 'HTMLMediaElement') && mediaCtor) {
+                if (element instanceof HTMLMediaElement) {
                     const restoreState = () => {
                         if (!states.has(element.currentSrc)) {
                             return;
@@ -670,7 +648,7 @@ export function createMessageMediaPipeline(host) {
                             element.play();
                         }
                     };
-                    if (element.readyState < mediaCtor.HAVE_METADATA) {
+                    if (element.readyState < HTMLMediaElement.HAVE_METADATA) {
                         element.addEventListener('loadedmetadata', () => restoreState(), { once: true });
                     } else {
                         restoreState();
@@ -742,8 +720,6 @@ export function createMessageMediaPipeline(host) {
      * @param {any} messageElement Message element
      */
     function addCopyToCodeBlocks(messageElement) {
-        const $ = getJQuery();
-        const doc = getDocument();
         const codeBlocks = $(messageElement).find('pre code');
         for (let i = 0; i < codeBlocks.length; i++) {
             const codeEl = codeBlocks.get(i);
@@ -764,13 +740,13 @@ export function createMessageMediaPipeline(host) {
 
             host.hljs.highlightElement(codeEl);
 
-            const actions = doc.createElement('div');
+            const actions = document.createElement('div');
             actions.classList.add('code-actions');
             actions.addEventListener('click', function (e) {
                 e.stopPropagation();
             });
 
-            const wrapButton = doc.createElement('button');
+            const wrapButton = document.createElement('button');
             wrapButton.setAttribute('type', 'button');
             wrapButton.classList.add('code-action-btn', 'code-wrap-toggle', 'interactable');
             wrapButton.innerHTML = CODE_WRAP_ICON_SVG;
@@ -791,13 +767,13 @@ export function createMessageMediaPipeline(host) {
                 syncWrapButton(nextWrapped);
             });
 
-            const copyButton = doc.createElement('button');
+            const copyButton = document.createElement('button');
             copyButton.setAttribute('type', 'button');
             copyButton.classList.add('code-action-btn', 'code-copy', 'interactable');
             const copyLabel = t`Copy code`;
             copyButton.title = copyLabel;
             copyButton.setAttribute('aria-label', copyLabel);
-            const copyIcon = doc.createElement('i');
+            const copyIcon = document.createElement('i');
             copyIcon.classList.add('fa-solid', 'fa-copy');
             copyIcon.setAttribute('aria-hidden', 'true');
             copyButton.appendChild(copyIcon);
@@ -805,7 +781,7 @@ export function createMessageMediaPipeline(host) {
             const performCopy = async () => {
                 const text = codeEl.textContent;
                 await host.copyText(text);
-                getToastr().info(t`Copied!`, '', { timeOut: 2000 });
+                globalThis.toastr?.info?.(t`Copied!`, '', { timeOut: 2000 });
             };
 
             copyButton.addEventListener('click', function (e) {
@@ -828,20 +804,6 @@ export function createMessageMediaPipeline(host) {
         }
     }
 
-    /**
-     * Disconnects and clears cached media observers.
-     */
-    function resetObservers() {
-        if (messageMediaObserver) {
-            messageMediaObserver.disconnect();
-            messageMediaObserver = null;
-        }
-        if (messageMediaMutationObserver) {
-            messageMediaMutationObserver.disconnect();
-            messageMediaMutationObserver = null;
-        }
-    }
-
     return {
         ensureMessageMediaIsArray,
         getMediaDisplay,
@@ -858,6 +820,5 @@ export function createMessageMediaPipeline(host) {
         ensureMessageMediaMutationObserver,
         appendMediaToMessage,
         addCopyToCodeBlocks,
-        resetObservers,
     };
 }

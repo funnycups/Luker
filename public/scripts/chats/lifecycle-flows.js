@@ -45,7 +45,15 @@ function notifyTrashRestoreError(error, deps, fallbackMessage) {
     }
 }
 
-async function resolveChatDeletionExtras(deps, candidateRequest, { confirmLabel, skipLabel }) {
+function logTrashCommitFailure(scopeLabel, error) {
+    if (error?.status === 404 || error?.code === 'trash_not_found') {
+        return;
+    }
+    const statusDetail = error?.status ? ` (HTTP ${error.status})` : '';
+    console.error(`Failed to commit ${scopeLabel} trash token${statusDetail}: ${error?.message || error}`, error);
+}
+
+async function resolveChatDeletionExtras(deps, candidateRequest, { confirmLabel, skipLabel, errorTitle }) {
     let mediaPaths = [];
     let deleteLorebooks = [];
     try {
@@ -73,7 +81,14 @@ async function resolveChatDeletionExtras(deps, candidateRequest, { confirmLabel,
             }
         }
     } catch (error) {
-        console.warn('Media candidate lookup failed; continuing without the media prompt.', error);
+        const detail = String(error?.message || error || '').trim();
+        console.error('Failed to inspect chat deletion candidates:', error);
+        if (detail) {
+            deps.toastr.error(detail, errorTitle);
+        } else {
+            deps.toastr.error(errorTitle);
+        }
+        return { cancelled: true, mediaPaths: [], deleteLorebooks: [] };
     }
     return { cancelled: false, mediaPaths, deleteLorebooks };
 }
@@ -126,6 +141,7 @@ export async function executeDeleteCharacterChatFlow(
             {
                 confirmLabel: deps.t`Delete chat and selected images`,
                 skipLabel: deps.t`Delete chat only`,
+                errorTitle: deps.t`Failed to delete chat.`,
             },
         );
         if (extras.cancelled) {
@@ -237,7 +253,7 @@ export async function executeDeleteCharacterChatFlow(
                     fetchImpl: fetchFn,
                 });
             } catch (error) {
-                console.warn('Failed to commit chat trash token', error);
+                logTrashCommitFailure('chat', error);
             }
             await deps.emitEvent(deps.eventTypes.CHAT_DELETED, fileName);
         },
@@ -290,6 +306,7 @@ export async function executeDeleteGroupChatFlow(
             {
                 confirmLabel: deps.t`Delete group chat and selected images`,
                 skipLabel: deps.t`Delete group chat only`,
+                errorTitle: deps.t`Group chat could not be deleted`,
             },
         );
         if (extras.cancelled) {
@@ -415,7 +432,7 @@ export async function executeDeleteGroupChatFlow(
                     fetchImpl: fetchFn,
                 });
             } catch (error) {
-                console.warn('Failed to commit group chat trash token', error);
+                logTrashCommitFailure('group chat', error);
             }
             await deps.emitEvent(deps.eventTypes.GROUP_CHAT_DELETED, chatId);
         },
@@ -518,7 +535,7 @@ export async function executeDeleteGroupFlow(deps, id) {
                     fetchImpl: fetchFn,
                 });
             } catch (error) {
-                console.warn('Failed to commit group trash token', error);
+                logTrashCommitFailure('group', error);
             }
             await emitGroupChatsDeleted();
         },

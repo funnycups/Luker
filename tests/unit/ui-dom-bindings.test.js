@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import v8 from 'node:v8';
 
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
@@ -15,8 +16,42 @@ import { event_types, eventSource } from '../../public/scripts/events.js';
 import { createCharacterDomBindings } from '../../public/scripts/ui/character-dom-bindings.js';
 import { createChatDomBindings } from '../../public/scripts/ui/chat-dom-bindings.js';
 import { createShellDomBindings } from '../../public/scripts/ui/shell-dom-bindings.js';
+import {
+    appRuntimeState,
+    resetAllRuntimeStores,
+    setAmountGen,
+    setAnimationDurationValue,
+    setAnimationEasing,
+    setCharDragDropHandler,
+    setCharacters,
+    setChat,
+    setChatDragDropHandler,
+    setChatMetadata,
+    setCreateSave,
+    setDialogueCloseStop,
+    setDialogueResolve,
+    setFavChChecked,
+    setIsDeleteMode,
+    setIsSendPress,
+    setIsSendTextareaComposing,
+    setLastAutoScrollTop,
+    setMainApi,
+    setMaxContext,
+    setMenuTypeValue,
+    setName1,
+    setName2,
+    setPopupType,
+    setScrollLock,
+    setSelectedButton,
+    setSwipeState,
+    setSwipesEnabled,
+    setThisChid,
+    setThisEditMesId,
+} from '../../public/scripts/state/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+globalThis.structuredClone ??= (value) => v8.deserialize(v8.serialize(value));
 
 function loadRealJQuery() {
     const jqSource = fs.readFileSync(
@@ -151,32 +186,68 @@ function buildChatDomFixture() {
 }
 
 function createChatDomHarness(overrides = {}) {
+    resetAllRuntimeStores();
     buildChatDomFixture();
 
+    setChat(overrides.chat ?? [
+        { mes: 'hello', is_user: true, is_system: false },
+        { mes: 'world', is_user: false, is_system: false, swipes: ['world'], swipe_id: 0 },
+    ]);
+    setCharacters(overrides.characters ?? [{ avatar: 'alice.png', chat: 'session-1' }]);
+    setThisChid(overrides.this_chid !== undefined ? overrides.this_chid : '0');
+    setChatMetadata(overrides.chat_metadata ?? { tainted: false });
+    setName1(overrides.name1 ?? 'User');
+    setName2(overrides.name2 ?? 'Alice');
+    setIsDeleteMode(overrides.is_delete_mode ?? false);
+    setIsSendPress(overrides.is_send_press ?? false);
+    setIsSendTextareaComposing(overrides.isSendTextareaComposing ?? false);
+    setThisEditMesId(overrides.this_edit_mes_id);
+    setSwipesEnabled(overrides.swipes ?? true);
+    setSwipeState(overrides.swipeState ?? SWIPE_STATE.NONE);
+    setScrollLock(overrides.scrollLock ?? false);
+    setLastAutoScrollTop(overrides.lastAutoScrollTop ?? null);
+    setChatDragDropHandler(null);
+    setAnimationDurationValue(overrides.animation_duration ?? 0);
+    setAnimationEasing(overrides.animation_easing ?? 'ease-in-out');
+
     const state = {
-        chat: overrides.chat ?? [
-            { mes: 'hello', is_user: true, is_system: false },
-            { mes: 'world', is_user: false, is_system: false, swipes: ['world'], swipe_id: 0 },
-        ],
-        characters: overrides.characters ?? [{ avatar: 'alice.png', chat: 'session-1' }],
-        this_chid: overrides.this_chid !== undefined ? overrides.this_chid : '0',
+        get chat() { return appRuntimeState.chatSession.chat; },
+        set chat(v) { setChat(v); },
+        get characters() { return appRuntimeState.characterCatalog.characters; },
+        set characters(v) { setCharacters(v); },
+        get this_chid() { return appRuntimeState.characterCatalog.this_chid; },
+        set this_chid(v) { setThisChid(v); },
         selected_group: overrides.selected_group ?? null,
         groups: overrides.groups ?? [],
-        chat_metadata: overrides.chat_metadata ?? { tainted: false },
-        name1: overrides.name1 ?? 'User',
-        name2: overrides.name2 ?? 'Alice',
-        is_delete_mode: overrides.is_delete_mode ?? false,
-        is_send_press: overrides.is_send_press ?? false,
+        get chat_metadata() { return appRuntimeState.chatSession.chat_metadata; },
+        set chat_metadata(v) { setChatMetadata(v); },
+        get name1() { return appRuntimeState.chatSession.name1; },
+        set name1(v) { setName1(v); },
+        get name2() { return appRuntimeState.chatSession.name2; },
+        set name2(v) { setName2(v); },
+        get is_delete_mode() { return appRuntimeState.chatSession.is_delete_mode; },
+        set is_delete_mode(v) { setIsDeleteMode(v); },
+        get is_send_press() { return appRuntimeState.generationRuntime.is_send_press; },
+        set is_send_press(v) { setIsSendPress(v); },
         is_group_generating: overrides.is_group_generating ?? false,
-        isSendTextareaComposing: overrides.isSendTextareaComposing ?? false,
-        this_edit_mes_id: overrides.this_edit_mes_id,
-        swipes: overrides.swipes ?? true,
-        swipeState: overrides.swipeState ?? SWIPE_STATE.NONE,
-        scrollLock: overrides.scrollLock ?? false,
-        lastAutoScrollTop: overrides.lastAutoScrollTop ?? null,
-        chatDragDropHandler: null,
-        animation_duration: overrides.animation_duration ?? 0,
-        animation_easing: overrides.animation_easing ?? 'ease-in-out',
+        get isSendTextareaComposing() { return appRuntimeState.generationRuntime.isSendTextareaComposing; },
+        set isSendTextareaComposing(v) { setIsSendTextareaComposing(v); },
+        get this_edit_mes_id() { return appRuntimeState.chatSession.this_edit_mes_id; },
+        set this_edit_mes_id(v) { setThisEditMesId(v); },
+        get swipes() { return appRuntimeState.chatSession.swipes; },
+        set swipes(v) { setSwipesEnabled(v); },
+        get swipeState() { return appRuntimeState.chatSession.swipeState; },
+        set swipeState(v) { setSwipeState(v); },
+        get scrollLock() { return appRuntimeState.chatSession.scrollLock; },
+        set scrollLock(v) { setScrollLock(v); },
+        get lastAutoScrollTop() { return appRuntimeState.chatSession.lastAutoScrollTop; },
+        set lastAutoScrollTop(v) { setLastAutoScrollTop(v); },
+        get chatDragDropHandler() { return appRuntimeState.uiShell.chatDragDropHandler; },
+        set chatDragDropHandler(v) { setChatDragDropHandler(v); },
+        get animation_duration() { return appRuntimeState.uiShell.animation_duration; },
+        set animation_duration(v) { setAnimationDurationValue(v); },
+        get animation_easing() { return appRuntimeState.uiShell.animation_easing; },
+        set animation_easing(v) { setAnimationEasing(v); },
         power_user: overrides.power_user ?? {
             auto_scroll_to_new_message_top: false,
             waifuMode: false,
@@ -196,6 +267,8 @@ function createChatDomHarness(overrides = {}) {
     const loaderHide = jest.fn(async () => {});
     const loaderShow = jest.fn(() => ({ hide: loaderHide }));
     const toastr = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), success: jest.fn() };
+    globalThis.toastr = toastr;
+    globalThis.CSS = { supports: jest.fn(() => true) };
     const messageEditCancelCalls = [];
 
     const host = {
@@ -204,34 +277,10 @@ function createChatDomHarness(overrides = {}) {
         Popup: { show: { confirm: jest.fn(async () => true) } },
         POPUP_TYPE,
         POPUP_RESULT,
-        neutralCharacterName: 'Assistant',
-        toastr,
-        CSS: { supports: jest.fn(() => true) },
-        getChat: () => state.chat,
-        getCharacters: () => state.characters,
-        getThisChid: () => state.this_chid,
         getSelectedGroup: () => state.selected_group,
         getGroups: () => state.groups,
-        getChatMetadata: () => state.chat_metadata,
         getChatElement: () => $('#chat'),
-        getName1: () => state.name1,
-        getName2: () => state.name2,
-        getIsDeleteMode: () => state.is_delete_mode,
-        setIsDeleteMode: (value) => { state.is_delete_mode = value; },
-        getIsSendPress: () => state.is_send_press,
-        setIsSendPress: (value) => { state.is_send_press = value; },
         getIsGroupGenerating: () => state.is_group_generating,
-        setIsSendTextareaComposing: (value) => { state.isSendTextareaComposing = value; },
-        getThisEditMesId: () => state.this_edit_mes_id,
-        setSwipes: (value) => { state.swipes = value; },
-        getSwipeState: () => state.swipeState,
-        getScrollLock: () => state.scrollLock,
-        setScrollLock: (value) => { state.scrollLock = value; },
-        getLastAutoScrollTop: () => state.lastAutoScrollTop,
-        setLastAutoScrollTop: (value) => { state.lastAutoScrollTop = value; },
-        setChatDragDropHandler: (handler) => { state.chatDragDropHandler = handler; },
-        getAnimationDuration: () => state.animation_duration,
-        getAnimationEasing: () => state.animation_easing,
         getPowerUser: () => state.power_user,
         closeMessageEditor: jest.fn(),
         hideSwipeButtons: jest.fn(),
@@ -644,7 +693,7 @@ describe('chat DOM bindings', () => {
         expect(harness.host.showMoreMessages).toHaveBeenCalledTimes(1);
     });
 
-    test('option_delete_mes invokes globalThis.setTimeout with globalThis receiver when host.setTimeout is omitted', async () => {
+    test('option_delete_mes schedules delete mode via setTimeout', async () => {
         const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
         const harness = createChatDomHarness({ animation_duration: 0 });
         harness.bindings.bindChatDomHandlers();
@@ -728,29 +777,49 @@ function buildCharacterDomFixture() {
 }
 
 function createCharacterDomHarness(overrides = {}) {
+    resetAllRuntimeStores();
     buildCharacterDomFixture();
 
-    const state = {
-        characters: overrides.characters ?? [
-            {
+    setCharacters(overrides.characters ?? [
+        {
+            name: 'Alice',
+            avatar: 'alice.png',
+            chat: 'alice-chat-1',
+            data: {
                 name: 'Alice',
-                avatar: 'alice.png',
-                chat: 'alice-chat-1',
-                data: {
-                    name: 'Alice',
-                    extensions: { world: 'alice-book' },
-                },
+                extensions: { world: 'alice-book' },
             },
-        ],
-        this_chid: overrides.this_chid !== undefined ? overrides.this_chid : 0,
+        },
+    ]);
+    setThisChid(overrides.this_chid !== undefined ? overrides.this_chid : 0);
+    setSelectedButton(overrides.selected_button ?? '');
+    setMenuTypeValue(overrides.menu_type ?? 'character_edit');
+    setCreateSave(overrides.create_save ?? {});
+    setFavChChecked(overrides.fav_ch_checked ?? false);
+    setCharDragDropHandler(null);
+    setAnimationDurationValue(overrides.animation_duration ?? 0);
+    setAnimationEasing(overrides.animation_easing ?? 'ease-in-out');
+
+    const state = {
+        get characters() { return appRuntimeState.characterCatalog.characters; },
+        set characters(v) { setCharacters(v); },
+        get this_chid() { return appRuntimeState.characterCatalog.this_chid; },
+        set this_chid(v) { setThisChid(v); },
         selected_group: overrides.selected_group ?? null,
-        selected_button: overrides.selected_button ?? '',
-        menu_type: overrides.menu_type ?? 'character_edit',
-        create_save: overrides.create_save ?? {},
-        fav_ch_checked: overrides.fav_ch_checked ?? false,
-        charDragDropHandler: null,
-        animation_duration: overrides.animation_duration ?? 0,
-        animation_easing: overrides.animation_easing ?? 'ease-in-out',
+        get selected_button() { return appRuntimeState.uiShell.selected_button; },
+        set selected_button(v) { setSelectedButton(v); },
+        get menu_type() { return appRuntimeState.uiShell.menu_type; },
+        set menu_type(v) { setMenuTypeValue(v); },
+        get create_save() { return appRuntimeState.characterCatalog.create_save; },
+        set create_save(v) { setCreateSave(v); },
+        get fav_ch_checked() { return appRuntimeState.characterCatalog.fav_ch_checked; },
+        set fav_ch_checked(v) { setFavChChecked(v); },
+        get charDragDropHandler() { return appRuntimeState.uiShell.charDragDropHandler; },
+        set charDragDropHandler(v) { setCharDragDropHandler(v); },
+        get animation_duration() { return appRuntimeState.uiShell.animation_duration; },
+        set animation_duration(v) { setAnimationDurationValue(v); },
+        get animation_easing() { return appRuntimeState.uiShell.animation_easing; },
+        set animation_easing(v) { setAnimationEasing(v); },
         power_user: overrides.power_user ?? { tag_import_setting: 'ask' },
     };
 
@@ -786,6 +855,9 @@ function createCharacterDomHarness(overrides = {}) {
         };
     });
 
+    globalThis.toastr = toastr;
+    globalThis.fetch = fetchMock;
+
     const host = {
         Popper: { createPopper },
         Popup: {
@@ -797,22 +869,11 @@ function createCharacterDomHarness(overrides = {}) {
         POPUP_TYPE,
         POPUP_RESULT: POPUP_RESULT_EXT,
         DOMPurify: { sanitize: jest.fn((value) => String(value)) },
-        toastr,
         accountStorage,
         tag_import_setting,
-        fetch: fetchMock,
-        getCharacters: () => state.characters,
-        getThisChid: () => state.this_chid,
         setCharacterId: (index) => { state.this_chid = index; },
         getSelectedGroup: () => state.selected_group,
-        setSelectedButton: (value) => { state.selected_button = value; },
-        getMenuType: () => state.menu_type,
-        getCreateSave: () => state.create_save,
-        getFavChChecked: () => state.fav_ch_checked,
-        getAnimationDuration: () => state.animation_duration,
-        getAnimationEasing: () => state.animation_easing,
         getPowerUser: () => state.power_user,
-        setCharDragDropHandler: (handler) => { state.charDragDropHandler = handler; },
         selectRightMenuWithAnimation: jest.fn(),
         select_rm_characters: jest.fn(),
         select_rm_create: jest.fn(),
@@ -950,6 +1011,8 @@ describe('character DOM bindings', () => {
         onEvent(event_types.CHARACTER_IMPORTED, (payload) => importedEvents.push(payload));
 
         const harness = createCharacterDomHarness();
+        harness.state.characters[0].runtimeHook = () => 'live';
+        harness.state.characters[0] = new Proxy(harness.state.characters[0], {});
         harness.bindings.bindCharacterDomHandlers();
 
         const file1 = new File(['a'], 'first', { type: 'image/png' });
@@ -1007,6 +1070,8 @@ describe('character DOM bindings', () => {
         onEvent(event_types.CHARACTER_REPLACED, (payload) => replacedEvents.push(payload));
 
         const harness = createCharacterDomHarness();
+        harness.state.characters[0].runtimeHook = () => 'live';
+        harness.state.characters[0] = new Proxy(harness.state.characters[0], {});
         harness.bindings.bindCharacterDomHandlers();
 
         const dropdown = document.getElementById('char-management-dropdown');
@@ -1055,6 +1120,8 @@ describe('character DOM bindings', () => {
 
     test('bindCharacterDomHandlers registers charDragDropHandler and routes empty-file drops through importFromURL', async () => {
         const harness = createCharacterDomHarness();
+        harness.state.characters[0].runtimeHook = () => 'live';
+        harness.state.characters[0] = new Proxy(harness.state.characters[0], {});
         harness.bindings.bindCharacterDomHandlers();
 
         expect(harness.state.charDragDropHandler).toBeInstanceOf(DragAndDropHandler);
@@ -1072,7 +1139,7 @@ describe('character DOM bindings', () => {
         expect(harness.host.processDroppedFiles).toHaveBeenCalledWith([]);
     });
 
-    test('character_cross schedules hide with globalThis.setTimeout when host.setTimeout is omitted', () => {
+    test('character_cross schedules hide via setTimeout after animationDuration', () => {
         jest.useFakeTimers();
         const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
         const harness = createCharacterDomHarness({ animation_duration: 150 });
@@ -1089,46 +1156,50 @@ describe('character DOM bindings', () => {
     });
 
     test('export_format hides popup, calls createOrEditCharacter, reports export warnings, downloads blob, and revokes object URL', async () => {
+        const prevCreateObjectURL = URL.createObjectURL;
+        const prevRevokeObjectURL = URL.revokeObjectURL;
         const createObjectURL = jest.fn(() => 'blob:mock-card');
         const revokeObjectURL = jest.fn();
-        class MockURL extends URL {
-            static createObjectURL = createObjectURL;
-            static revokeObjectURL = revokeObjectURL;
-        }
+        URL.createObjectURL = createObjectURL;
+        URL.revokeObjectURL = revokeObjectURL;
         const fetchMock = jest.fn(async () => ({
             ok: true,
             headers: { get: (name) => (name === 'X-Luker-Export-Warning' ? 'encoded-warning' : null) },
             blob: async () => new Blob(['png-bytes'], { type: 'image/png' }),
         }));
         const clickSpy = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-        const harness = createCharacterDomHarness({
-            fetch: fetchMock,
-            host: {
-                URL: MockURL,
-                confirmCharacterSkillsExport: jest.fn(async () => true),
-                describeCharacterExportWarnings: jest.fn(() => ['Skill warning']),
-            },
-        });
-        harness.bindings.bindCharacterDomHandlers();
+        try {
+            const harness = createCharacterDomHarness({
+                fetch: fetchMock,
+                host: {
+                    confirmCharacterSkillsExport: jest.fn(async () => true),
+                    describeCharacterExportWarnings: jest.fn(() => ['Skill warning']),
+                },
+            });
+            harness.bindings.bindCharacterDomHandlers();
 
-        $('#export_button').trigger('click');
-        $('.export_format').trigger('click');
-        await flushAsync();
+            $('#export_button').trigger('click');
+            $('.export_format').trigger('click');
+            await flushAsync();
 
-        expect($('#export_format_popup').css('display')).toBe('none');
-        expect(harness.host.createOrEditCharacter).toHaveBeenCalledTimes(1);
-        expect(fetchMock).toHaveBeenCalledWith(
-            '/api/characters/export',
-            expect.objectContaining({
-                method: 'POST',
-                body: JSON.stringify({ format: 'png', avatar_url: 'alice.png', includeSkills: true }),
-            }),
-        );
-        expect(harness.host.describeCharacterExportWarnings).toHaveBeenCalledWith('encoded-warning', expect.any(Function));
-        expect(harness.toastr.warning).toHaveBeenCalledWith('Skill warning', expect.any(String), { timeOut: 8000, extendedTimeOut: 12000 });
-        expect(clickSpy).toHaveBeenCalledTimes(1);
-        expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-card');
-        clickSpy.mockRestore();
+            expect($('#export_format_popup').css('display')).toBe('none');
+            expect(harness.host.createOrEditCharacter).toHaveBeenCalledTimes(1);
+            expect(fetchMock).toHaveBeenCalledWith(
+                '/api/characters/export',
+                expect.objectContaining({
+                    method: 'POST',
+                    body: JSON.stringify({ format: 'png', avatar_url: 'alice.png', includeSkills: true }),
+                }),
+            );
+            expect(harness.host.describeCharacterExportWarnings).toHaveBeenCalledWith('encoded-warning', expect.any(Function));
+            expect(harness.toastr.warning).toHaveBeenCalledWith('Skill warning', expect.any(String), { timeOut: 8000, extendedTimeOut: 12000 });
+            expect(clickSpy).toHaveBeenCalledTimes(1);
+            expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-card');
+        } finally {
+            clickSpy.mockRestore();
+            URL.createObjectURL = prevCreateObjectURL;
+            URL.revokeObjectURL = prevRevokeObjectURL;
+        }
     });
 });
 
@@ -1172,37 +1243,44 @@ function buildShellDomFixture() {
 }
 
 function createShellDomHarness(overrides = {}) {
+    resetAllRuntimeStores();
     buildShellDomFixture();
 
+    setDialogueResolve(overrides.dialogueResolve ?? null);
+    setDialogueCloseStop(overrides.dialogueCloseStop ?? false);
+    setPopupType(overrides.popup_type ?? '');
+    setMainApi(overrides.main_api ?? 'openai');
+    setAmountGen(overrides.amount_gen ?? 100);
+    setMaxContext(overrides.max_context ?? 2048);
+    setAnimationDurationValue(overrides.animation_duration ?? 0);
+    setAnimationEasing(overrides.animation_easing ?? 'ease-in-out');
+
     const state = {
-        dialogueResolve: overrides.dialogueResolve ?? null,
-        dialogueCloseStop: overrides.dialogueCloseStop ?? false,
-        popup_type: overrides.popup_type ?? '',
-        main_api: overrides.main_api ?? 'openai',
-        amount_gen: overrides.amount_gen ?? 100,
-        max_context: overrides.max_context ?? 2048,
-        animation_duration: overrides.animation_duration ?? 0,
-        animation_easing: overrides.animation_easing ?? 'ease-in-out',
+        get dialogueResolve() { return appRuntimeState.uiShell.dialogueResolve; },
+        set dialogueResolve(v) { setDialogueResolve(v); },
+        get dialogueCloseStop() { return appRuntimeState.uiShell.dialogueCloseStop; },
+        set dialogueCloseStop(v) { setDialogueCloseStop(v); },
+        get popup_type() { return appRuntimeState.uiShell.popup_type; },
+        set popup_type(v) { setPopupType(v); },
+        get main_api() { return appRuntimeState.generationRuntime.main_api; },
+        set main_api(v) { setMainApi(v); },
+        get amount_gen() { return appRuntimeState.generationRuntime.amount_gen; },
+        set amount_gen(v) { setAmountGen(v); },
+        get max_context() { return appRuntimeState.generationRuntime.max_context; },
+        set max_context(v) { setMaxContext(v); },
+        get animation_duration() { return appRuntimeState.uiShell.animation_duration; },
+        set animation_duration(v) { setAnimationDurationValue(v); },
+        get animation_easing() { return appRuntimeState.uiShell.animation_easing; },
+        set animation_easing(v) { setAnimationEasing(v); },
     };
 
     const toastr = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), success: jest.fn() };
+    globalThis.toastr = toastr;
+    globalThis.CSS = { supports: jest.fn(() => true) };
     const drawerOpenerCalls = [];
     const navbarIconCalls = [];
 
     const host = {
-        toastr,
-        CSS: { supports: jest.fn(() => true) },
-        getDialogueResolve: () => state.dialogueResolve,
-        setDialogueResolve: (fn) => { state.dialogueResolve = fn; },
-        getDialogueCloseStop: () => state.dialogueCloseStop,
-        setDialogueCloseStop: (value) => { state.dialogueCloseStop = value; },
-        getPopupType: () => state.popup_type,
-        setPopupType: (value) => { state.popup_type = value; },
-        getMainApi: () => state.main_api,
-        setAmountGen: (value) => { state.amount_gen = value; },
-        setMaxContext: (value) => { state.max_context = value; },
-        getAnimationDuration: () => state.animation_duration,
-        getAnimationEasing: () => state.animation_easing,
         cancelStatusCheck: jest.fn(),
         changeMainAPI: jest.fn(),
         saveSettingsDebounced: jest.fn(),

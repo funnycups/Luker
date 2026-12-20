@@ -4,10 +4,15 @@ import { IGNORE_SYMBOL } from '../constants.js';
 import { event_types, eventSource } from '../events.js';
 import { settleMessageDeleted } from '../floor-state.js';
 import { t } from '../i18n.js';
-
-// UI row preview limit inside the current chat tools list; the full message text
-// remains intact on the row's `title` attribute.
-export const CURRENT_CHAT_TOOLS_PREVIEW_MAX_CHARS = 120;
+import { system_avatar } from '../state/character-catalog-store.js';
+import {
+    chat,
+    chat_metadata,
+    name1,
+    name2,
+    systemUserName,
+} from '../state/chat-session-store.js';
+import { animation_duration } from '../state/ui-shell-store.js';
 
 /**
  * Escapes regex metacharacters for literal search matching.
@@ -16,19 +21,6 @@ export const CURRENT_CHAT_TOOLS_PREVIEW_MAX_CHARS = 120;
  */
 export function escapeCurrentChatToolsRegex(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/**
- * Truncates a preview label for the compact tools list row.
- * @param {string} text Preview text
- * @param {number} [maxChars=CURRENT_CHAT_TOOLS_PREVIEW_MAX_CHARS] Maximum characters before ellipsis
- * @returns {string}
- */
-export function truncateCurrentChatToolsPreview(text, maxChars = CURRENT_CHAT_TOOLS_PREVIEW_MAX_CHARS) {
-    if (!text || text.length <= maxChars) {
-        return text;
-    }
-    return `${text.slice(0, maxChars)}...`;
 }
 
 /**
@@ -93,12 +85,6 @@ export function createCurrentChatToolsController(host) {
     /** @type {Set<number>} */
     const currentChatToolsSelectedIds = new Set();
 
-    const getJQuery = () => host.$ ?? globalThis.$;
-    const getDocument = () => host.document ?? globalThis.document;
-    const getNodeFilter = () => host.NodeFilter ?? globalThis.NodeFilter;
-    const getToastr = () => host.toastr ?? globalThis.toastr;
-    const scheduleTimeout = (fn, ms) => (host.setTimeout ? host.setTimeout(fn, ms) : globalThis.setTimeout(fn, ms));
-
     function isCurrentChatToolsOpen() {
         return !currentChatToolsPanel.hasClass('displayNone');
     }
@@ -113,14 +99,13 @@ export function createCurrentChatToolsController(host) {
     }
 
     function clearCurrentChatToolsInlineHighlights(scope = host.getChatElement()) {
-        const doc = getDocument();
         scope.find('mark.chat_tools_inline_mark').each((_, markElement) => {
             const mark = markElement;
             const parent = mark.parentNode;
             if (!parent) {
                 return;
             }
-            parent.replaceChild(doc.createTextNode(mark.textContent || ''), mark);
+            parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
             parent.normalize();
         });
     }
@@ -133,24 +118,22 @@ export function createCurrentChatToolsController(host) {
             return;
         }
 
-        const doc = getDocument();
-        const nodeFilter = getNodeFilter();
         const chatElement = host.getChatElement();
         const regex = new RegExp(escapeCurrentChatToolsRegex(query), 'gi');
         const blockedTags = new Set(['MARK', 'CODE', 'PRE', 'SCRIPT', 'STYLE', 'TEXTAREA', 'INPUT']);
 
         const highlightElement = (element) => {
-            const walker = doc.createTreeWalker(element, nodeFilter.SHOW_TEXT, {
+            const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
                 acceptNode(textNode) {
                     const parent = textNode.parentElement;
                     const text = textNode.nodeValue || '';
                     if (!parent || !text.trim()) {
-                        return nodeFilter.FILTER_REJECT;
+                        return NodeFilter.FILTER_REJECT;
                     }
                     if (blockedTags.has(parent.tagName)) {
-                        return nodeFilter.FILTER_REJECT;
+                        return NodeFilter.FILTER_REJECT;
                     }
-                    return regex.test(text) ? nodeFilter.FILTER_ACCEPT : nodeFilter.FILTER_REJECT;
+                    return regex.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
                 },
             });
 
@@ -169,16 +152,16 @@ export function createCurrentChatToolsController(host) {
                     continue;
                 }
 
-                const fragment = doc.createDocumentFragment();
+                const fragment = document.createDocumentFragment();
                 let lastIndex = 0;
                 regex.lastIndex = 0;
 
                 source.replace(regex, (match, offset) => {
                     const index = Number(offset);
                     if (index > lastIndex) {
-                        fragment.appendChild(doc.createTextNode(source.slice(lastIndex, index)));
+                        fragment.appendChild(document.createTextNode(source.slice(lastIndex, index)));
                     }
-                    const mark = doc.createElement('mark');
+                    const mark = document.createElement('mark');
                     mark.className = 'chat_tools_inline_mark';
                     mark.textContent = match;
                     fragment.appendChild(mark);
@@ -187,7 +170,7 @@ export function createCurrentChatToolsController(host) {
                 });
 
                 if (lastIndex < source.length) {
-                    fragment.appendChild(doc.createTextNode(source.slice(lastIndex)));
+                    fragment.appendChild(document.createTextNode(source.slice(lastIndex)));
                 }
 
                 textNode.parentNode?.replaceChild(fragment, textNode);
@@ -241,7 +224,6 @@ export function createCurrentChatToolsController(host) {
     }
 
     function sanitizeCurrentChatToolsSelections() {
-        const chat = host.getChat();
         for (const messageId of Array.from(currentChatToolsSelectedIds)) {
             if (!Number.isInteger(messageId) || messageId < 0 || messageId >= chat.length) {
                 currentChatToolsSelectedIds.delete(messageId);
@@ -250,7 +232,6 @@ export function createCurrentChatToolsController(host) {
     }
 
     function getCurrentChatToolsSelectedMessageIds({ fallbackToActive = false } = {}) {
-        const chat = host.getChat();
         sanitizeCurrentChatToolsSelections();
         const ids = Array.from(currentChatToolsSelectedIds)
             .filter(messageId => Number.isInteger(messageId) && messageId >= 0 && messageId < chat.length)
@@ -279,7 +260,7 @@ export function createCurrentChatToolsController(host) {
     }
 
     function getCurrentChatToolsReadOnlyText() {
-        return getDocument().querySelector('#chat .welcomePanel')
+        return document.querySelector('#chat .welcomePanel')
             ? t`Welcome screen messages are read-only.`
             : t`Current chat is read-only.`;
     }
@@ -290,7 +271,7 @@ export function createCurrentChatToolsController(host) {
             return '';
         }
 
-        const previewNode = getDocument().createElement('div');
+        const previewNode = document.createElement('div');
         previewNode.innerHTML = raw;
         const text = previewNode.textContent || previewNode.innerText || raw;
         return text.replace(/\s+/g, ' ').trim();
@@ -316,18 +297,16 @@ export function createCurrentChatToolsController(host) {
             return;
         }
 
-        const $ = getJQuery();
-        const doc = getDocument();
         let cursor = 0;
         while (cursor < source.length) {
             const hitIndex = sourceLower.indexOf(queryLower, cursor);
             if (hitIndex < 0) {
-                target.append(doc.createTextNode(source.slice(cursor)));
+                target.append(document.createTextNode(source.slice(cursor)));
                 break;
             }
 
             if (hitIndex > cursor) {
-                target.append(doc.createTextNode(source.slice(cursor, hitIndex)));
+                target.append(document.createTextNode(source.slice(cursor, hitIndex)));
             }
 
             const mark = $('<mark class="chat_tools_match_mark"></mark>');
@@ -343,7 +322,7 @@ export function createCurrentChatToolsController(host) {
             return null;
         }
         const parsed = Number(raw);
-        if (!Number.isInteger(parsed) || parsed < 0 || parsed > host.getChat().length) {
+        if (!Number.isInteger(parsed) || parsed < 0 || parsed > chat.length) {
             return Number.NaN;
         }
         return parsed;
@@ -356,7 +335,7 @@ export function createCurrentChatToolsController(host) {
         const readOnly = !canMutateCurrentChatToolsMessages();
 
         if (totalCount === 0) {
-            if (!query && host.getChat().length === 0) {
+            if (!query && chat.length === 0) {
                 setCurrentChatToolsStatus(readOnly ? getCurrentChatToolsReadOnlyText() : t`No messages in current chat.`);
                 return;
             }
@@ -382,7 +361,7 @@ export function createCurrentChatToolsController(host) {
         const hasInsertText = String(currentChatToolsInsertText.val() ?? '').trim().length > 0;
         const explicitInsertAt = getCurrentChatToolsInsertAt();
         const hasValidExplicitInsertAt = explicitInsertAt === null || Number.isFinite(explicitInsertAt);
-        const hasAnchorForInsert = getCurrentChatToolsMessageId() !== null || getCurrentChatToolsSelectedMessageIds().length > 0 || host.getChat().length === 0;
+        const hasAnchorForInsert = getCurrentChatToolsMessageId() !== null || getCurrentChatToolsSelectedMessageIds().length > 0 || chat.length === 0;
         const canInsert = hasInsertText && hasValidExplicitInsertAt && (explicitInsertAt !== null || hasAnchorForInsert);
         const canMutate = canMutateCurrentChatToolsMessages();
 
@@ -394,7 +373,7 @@ export function createCurrentChatToolsController(host) {
         toggleCurrentChatToolsButton(currentChatToolsHide, !canMutate || !hasSelectedOrActive);
         toggleCurrentChatToolsButton(currentChatToolsUnhide, !canMutate || !hasSelectedOrActive);
         toggleCurrentChatToolsButton(currentChatToolsDelete, !canMutate || !hasSelectedOrActive);
-        toggleCurrentChatToolsButton(currentChatToolsDeleteMode, !canMutate || host.getChat().length === 0);
+        toggleCurrentChatToolsButton(currentChatToolsDeleteMode, !canMutate || chat.length === 0);
         toggleCurrentChatToolsButton(currentChatToolsInsertBefore, !canMutate || !canInsert);
         toggleCurrentChatToolsButton(currentChatToolsInsertAfter, !canMutate || !canInsert);
     }
@@ -409,13 +388,12 @@ export function createCurrentChatToolsController(host) {
             String(message?.extra?.reasoning ?? ''),
         ].filter(Boolean);
         if (!parts.length) return '';
-        const container = getDocument().createElement('div');
+        const container = document.createElement('div');
         container.innerHTML = parts.join('\n');
         return (container.textContent || '').toLocaleLowerCase();
     }
 
     function collectCurrentChatMatches(query) {
-        const chat = host.getChat();
         const normalizedQuery = String(query ?? '').trim().toLocaleLowerCase();
         /** @type {number[]} */
         const found = [];
@@ -444,8 +422,6 @@ export function createCurrentChatToolsController(host) {
             return;
         }
 
-        const $ = getJQuery();
-        const chat = host.getChat();
         const activeMessageId = getCurrentChatToolsMessageId();
         const currentQuery = String(currentChatToolsQuery.val() ?? '').trim();
         for (const messageId of currentChatToolsMatches) {
@@ -480,7 +456,7 @@ export function createCurrentChatToolsController(host) {
 
             const previewText = getCurrentChatToolsMessagePreview(message);
             const preview = $('<div class="current_chat_tools_list_preview"></div>');
-            const previewDisplayText = truncateCurrentChatToolsPreview(previewText || t`(empty)`);
+            const previewDisplayText = previewText || t`(empty)`;
             appendCurrentChatToolsHighlightedText(preview, previewDisplayText, currentQuery);
             if (previewText) {
                 preview.attr('title', previewText);
@@ -588,15 +564,14 @@ export function createCurrentChatToolsController(host) {
     }
 
     async function applyActionToCurrentSelection(action) {
-        const toastr = getToastr();
         if (!canMutateCurrentChatToolsMessages()) {
-            toastr.info(getCurrentChatToolsReadOnlyText());
+            globalThis.toastr.info(getCurrentChatToolsReadOnlyText());
             return;
         }
 
         const messageIds = getCurrentChatToolsSelectedMessageIds({ fallbackToActive: true });
         if (!messageIds.length) {
-            toastr.info(t`No messages matched.`);
+            globalThis.toastr.info(t`No messages matched.`);
             return;
         }
 
@@ -633,7 +608,7 @@ export function createCurrentChatToolsController(host) {
         if (role === 'user') {
             return {
                 ...baseMessage,
-                name: host.getName1(),
+                name: name1,
                 is_user: true,
                 is_system: false,
             };
@@ -642,10 +617,10 @@ export function createCurrentChatToolsController(host) {
         if (role === 'system') {
             return {
                 ...baseMessage,
-                name: host.getSystemUserName(),
+                name: systemUserName,
                 is_user: false,
                 is_system: true,
-                force_avatar: host.getSystemAvatar(),
+                force_avatar: system_avatar,
                 extra: {
                     type: host.system_message_types.GENERIC,
                 },
@@ -654,7 +629,7 @@ export function createCurrentChatToolsController(host) {
 
         return {
             ...baseMessage,
-            name: host.getName2(),
+            name: name2,
             is_user: false,
             is_system: false,
         };
@@ -672,25 +647,23 @@ export function createCurrentChatToolsController(host) {
     }
 
     async function insertCurrentChatMessage(direction) {
-        const toastr = getToastr();
         if (!canMutateCurrentChatToolsMessages()) {
-            toastr.info(getCurrentChatToolsReadOnlyText());
+            globalThis.toastr.info(getCurrentChatToolsReadOnlyText());
             return;
         }
 
         const text = String(currentChatToolsInsertText.val() ?? '').trim();
         if (!text) {
-            toastr.warning(t`Message text cannot be empty.`);
+            globalThis.toastr.warning(t`Message text cannot be empty.`);
             return;
         }
 
-        const chat = host.getChat();
         const role = String(currentChatToolsInsertRole.val() ?? 'assistant');
         const explicitInsertAt = getCurrentChatToolsInsertAt();
         let insertAt = 0;
 
         if (Number.isNaN(explicitInsertAt)) {
-            toastr.warning(t`Insert position is invalid.`);
+            globalThis.toastr.warning(t`Insert position is invalid.`);
             return;
         }
 
@@ -708,7 +681,7 @@ export function createCurrentChatToolsController(host) {
 
         const message = createCurrentChatToolsInsertedMessage(role, text);
         chat.splice(insertAt, 0, message);
-        host.getChatMetadata().tainted = true;
+        chat_metadata.tainted = true;
 
         const patched = await host.patchChatMessages([{ op: 'add', path: `/${insertAt}`, value: message }]);
         if (!patched) {
@@ -728,7 +701,6 @@ export function createCurrentChatToolsController(host) {
     }
 
     function bindCurrentChatToolsHandlers() {
-        const $ = getJQuery();
         currentChatToolsPanel = $('#current_chat_tools_panel');
         currentChatToolsQuery = $('#current_chat_tools_query');
         currentChatToolsStatus = $('#current_chat_tools_status');
@@ -862,7 +834,7 @@ export function createCurrentChatToolsController(host) {
 
         currentChatToolsDeleteMode.on('click', (event) => {
             event.preventDefault();
-            scheduleTimeout(() => host.openMessageDelete(false), host.getAnimationDuration());
+            setTimeout(() => host.openMessageDelete(false), animation_duration);
         });
 
         currentChatToolsInsertBefore.on('click', async (event) => {

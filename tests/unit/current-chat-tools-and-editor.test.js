@@ -13,12 +13,23 @@ import { IGNORE_SYMBOL } from '../../public/scripts/constants.js';
 import { event_types, eventSource } from '../../public/scripts/events.js';
 import { createMessageEditorController } from '../../public/scripts/messages/editor.js';
 import {
-    CURRENT_CHAT_TOOLS_PREVIEW_MAX_CHARS,
     createCurrentChatToolsController,
     escapeCurrentChatToolsRegex,
     toMessageRanges,
-    truncateCurrentChatToolsPreview,
 } from '../../public/scripts/ui/current-chat-tools.js';
+import {
+    appRuntimeState,
+    replaceChat,
+    resetAllRuntimeStores,
+    setAnimationDurationValue,
+    setChat,
+    setChatMetadata,
+    setIsSendPress,
+    setName1,
+    setName2,
+    setThisEditMesChname,
+    setThisEditMesId,
+} from '../../public/scripts/state/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -101,14 +112,21 @@ function appendMessageDom(chatEl, id, text, reasoning = '') {
     return mes;
 }
 
-function createToolsHarness({ chat = [], canMutate = true, confirmDelete = false, popupResult = POPUP_RESULT.AFFIRMATIVE, includeSetTimeout = true } = {}) {
+function createToolsHarness({ chat = [], canMutate = true, confirmDelete = false, popupResult = POPUP_RESULT.AFFIRMATIVE } = {}) {
+    resetAllRuntimeStores();
     buildCurrentChatToolsDom();
     const chatEl = $('#chat');
     chat.forEach((msg, id) => appendMessageDom(chatEl, id, msg.mes, msg.extra?.reasoning || ''));
 
     const chatMetadata = { tainted: false };
+    setChat(chat);
+    setChatMetadata(chatMetadata);
+    setName1('Traveler');
+    setName2('Guide');
+    setAnimationDurationValue(0);
     const powerUser = { confirm_message_delete: confirmDelete };
     const toastr = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), success: jest.fn() };
+    globalThis.toastr = toastr;
     const hideChatMessageRange = jest.fn(async () => {});
     const callGenericPopup = jest.fn(async () => popupResult);
     const deleteMessage = jest.fn(async (id) => {
@@ -120,21 +138,9 @@ function createToolsHarness({ chat = [], canMutate = true, confirmDelete = false
     const showMoreMessages = jest.fn(async () => {});
     const flashHighlight = jest.fn();
     const openMessageDelete = jest.fn();
-    const setTimeoutSpy = jest.fn((fn) => fn());
 
     const host = {
-        $,
-        document,
-        NodeFilter,
-        toastr,
-        getChat: () => chat,
-        getChatMetadata: () => chatMetadata,
         getChatElement: () => chatEl,
-        getName1: () => 'Traveler',
-        getName2: () => 'Guide',
-        getSystemUserName: () => 'Luker System',
-        getSystemAvatar: () => 'img/logo.png',
-        getAnimationDuration: () => 0,
         getPowerUser: () => powerUser,
         get system_message_types() { return system_message_types; },
         get POPUP_TYPE() { return POPUP_TYPE; },
@@ -151,9 +157,6 @@ function createToolsHarness({ chat = [], canMutate = true, confirmDelete = false
         reloadCurrentChat,
         openMessageDelete,
     };
-    if (includeSetTimeout) {
-        host.setTimeout = setTimeoutSpy;
-    }
 
     const controller = createCurrentChatToolsController(host);
 
@@ -173,18 +176,23 @@ function createToolsHarness({ chat = [], canMutate = true, confirmDelete = false
         showMoreMessages,
         flashHighlight,
         openMessageDelete,
-        setTimeoutSpy,
     };
 }
 
-function createEditorHarness({ chat = [], getChat = () => chat, isSendPress = false, trimSpacesEnabled = false, cssSupportsAutofit = true, patchReturns = true } = {}) {
+function createEditorHarness({ chat = [], isSendPress = false, trimSpacesEnabled = false, cssSupportsAutofit = true, patchReturns = true } = {}) {
+    resetAllRuntimeStores();
     document.body.innerHTML = '<div id="chat"></div>';
     const chatEl = $('#chat');
-    getChat().forEach((msg, id) => appendMessageDom(chatEl, id, msg.mes, msg.extra?.reasoning || ''));
+    chat.forEach((msg, id) => appendMessageDom(chatEl, id, msg.mes, msg.extra?.reasoning || ''));
 
-    let thisEditMesId = undefined;
-    let thisEditMesChname = '';
     const chatMetadata = { tainted: false };
+    setChat(chat);
+    setChatMetadata(chatMetadata);
+    setName1('Traveler');
+    setName2('Guide');
+    setIsSendPress(isSendPress);
+    setThisEditMesId(undefined);
+    setThisEditMesChname('');
     const powerUser = { trim_spaces: trimSpacesEnabled };
 
     const getRegexedString = jest.fn((text) => text);
@@ -209,22 +217,10 @@ function createEditorHarness({ chat = [], getChat = () => chat, isSendPress = fa
     const saveChatConditional = jest.fn(async () => {});
     const getChatMessageMutationMeta = jest.fn((id) => ({ id, source: 'editor' }));
     const css = { supports: jest.fn(() => cssSupportsAutofit) };
+    globalThis.CSS = css;
 
     const controller = createMessageEditorController({
-        $,
-        document,
-        CSS: css,
-        HTMLElement: window.HTMLElement,
-        getChat,
-        getChatMetadata: () => chatMetadata,
         getChatElement: () => chatEl,
-        getName1: () => 'Traveler',
-        getName2: () => 'Guide',
-        getIsSendPress: () => isSendPress,
-        getThisEditMesId: () => thisEditMesId,
-        setThisEditMesId: (value) => { thisEditMesId = value; },
-        getThisEditMesChname: () => thisEditMesChname,
-        setThisEditMesChname: (value) => { thisEditMesChname = value; },
         get regex_placement() { return regex_placement; },
         get getRegexedString() { return getRegexedString; },
         get power_user() { return powerUser; },
@@ -254,9 +250,9 @@ function createEditorHarness({ chat = [], getChat = () => chat, isSendPress = fa
         chat,
         chatEl,
         chatMetadata,
-        getThisEditMesId: () => thisEditMesId,
-        setThisEditMesId: (v) => { thisEditMesId = v; },
-        getThisEditMesChname: () => thisEditMesChname,
+        getThisEditMesId: () => appRuntimeState.chatSession.this_edit_mes_id,
+        setThisEditMesId: (v) => setThisEditMesId(v),
+        getThisEditMesChname: () => appRuntimeState.chatSession.this_edit_mes_chname,
         getRegexedString,
         substituteParams,
         extractMessageBias,
@@ -283,17 +279,6 @@ function createEditorHarness({ chat = [], getChat = () => chat, isSendPress = fa
 describe('current-chat-tools pure helpers', () => {
     test('escapes regex metacharacters verbatim', () => {
         expect(escapeCurrentChatToolsRegex('a.*+?^${}()|[]\\b')).toBe('a\\.\\*\\+\\?\\^\\$\\{\\}\\(\\)\\|\\[\\]\\\\b');
-    });
-
-    test('truncates preview text only past maxChars and exposes constant 120', () => {
-        expect(CURRENT_CHAT_TOOLS_PREVIEW_MAX_CHARS).toBe(120);
-        expect(truncateCurrentChatToolsPreview('')).toBe('');
-        expect(truncateCurrentChatToolsPreview('short')).toBe('short');
-        const exact = 'x'.repeat(120);
-        expect(truncateCurrentChatToolsPreview(exact)).toBe(exact);
-        const over = 'x'.repeat(125);
-        expect(truncateCurrentChatToolsPreview(over)).toBe(`${'x'.repeat(120)}...`);
-        expect(truncateCurrentChatToolsPreview('abcdef', 3)).toBe('abc...');
     });
 
     test('toMessageRanges deduplicates, sorts, and merges contiguous ids', () => {
@@ -524,35 +509,46 @@ describe('createCurrentChatToolsController', () => {
         expect(harness.chatEl.find('.mes[mesid="0"]').hasClass('chat_tools_match_active')).toBe(false);
     });
 
-    test('delete mode button invokes globalThis.setTimeout with globalThis receiver when host.setTimeout is omitted', () => {
-        const originalSetTimeout = globalThis.setTimeout;
-        const receiverSpy = jest.fn(function (fn) {
-            if (this !== globalThis) {
-                throw new TypeError('Illegal invocation');
-            }
-            return fn();
+    test('renders full untruncated message preview text and highlights late matches', async () => {
+        const longMessage = `${'Introductory narrative segment '.repeat(7)}TAIL_NEEDLE concluding clause`;
+        const harness = createToolsHarness({
+            chat: [{ name: 'Guide', mes: longMessage, extra: {} }],
         });
-        globalThis.setTimeout = receiverSpy;
+        harness.controller.bindCurrentChatToolsHandlers();
+        $('#current_chat_tools_query').val('TAIL_NEEDLE');
+
+        await harness.controller.openCurrentChatToolsPanel();
+
+        const preview = $('#current_chat_tools_list .current_chat_tools_list_preview');
+        expect(preview.text()).toBe(longMessage);
+        expect(preview.find('mark.chat_tools_match_mark').text()).toBe('TAIL_NEEDLE');
+    });
+
+    test('delete mode button schedules openMessageDelete via setTimeout', () => {
+        jest.useFakeTimers();
         try {
             const harness = createToolsHarness({
                 chat: [{ name: 'Guide', mes: 'Alpha', extra: {} }],
-                includeSetTimeout: false,
             });
             harness.controller.bindCurrentChatToolsHandlers();
             $('#current_chat_tools_delete_mode').trigger('click');
 
-            expect(receiverSpy).toHaveBeenCalledTimes(1);
+            jest.runAllTimers();
             expect(harness.openMessageDelete).toHaveBeenCalledWith(false);
         } finally {
-            globalThis.setTimeout = originalSetTimeout;
+            jest.useRealTimers();
         }
     });
 });
 
 describe('createMessageEditorController', () => {
+    const prevCSS = globalThis.CSS;
+
     afterEach(() => {
         jest.restoreAllMocks();
         document.body.innerHTML = '';
+        if (prevCSS === undefined) delete globalThis.CSS;
+        else globalThis.CSS = prevCSS;
     });
 
     test('messageEdit initializes textarea, updates state, triggers visible reasoning edit, and updates arrow classes', async () => {
@@ -776,10 +772,11 @@ describe('createMessageEditorController', () => {
             is_user: false,
             extra: {},
         };
-        const harness = createEditorHarness({ getChat: () => currentChat });
+        const harness = createEditorHarness({ chat: currentChat });
         jest.spyOn(eventSource, 'emit').mockImplementation(async (type) => {
             if (type === event_types.MESSAGE_EDITED) {
                 currentChat = [replacementMessage];
+                replaceChat(currentChat);
             }
         });
 

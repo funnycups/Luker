@@ -629,6 +629,9 @@ async function onDeleteBackgroundClick(e) {
                 await delBackground(bg);
             } catch (error) {
                 console.error('Failed to delete background:', error);
+                if (!error?.toastShown) {
+                    toastr.error(String(error?.message || error), t`Failed to delete background`);
+                }
                 return;
             }
             // Remove from cache to prevent reappearing on sort change
@@ -1620,7 +1623,9 @@ export async function delBackground(bg) {
         }
         const message = errorMessage || response.statusText || `HTTP ${response.status}`;
         toastr.error(message, t`Failed to delete background`);
-        throw new Error(`Failed to delete background: ${message}`);
+        const error = new Error(`Failed to delete background: ${message}`);
+        error.toastShown = true;
+        throw error;
     }
 
     await THUMBNAIL_STORAGE.removeItem(bg);

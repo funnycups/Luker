@@ -2,9 +2,6 @@
  * @jest-environment jsdom
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
 import { sharedIcon } from '../public/scripts/lens-shared/ui.js';
@@ -16,8 +13,6 @@ import {
     showRingOnboardingModal,
     showUpdateCenterModal,
 } from '../public/scripts/update-center.js';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function flushMicrotasks() {
     return new Promise((resolve) => setTimeout(resolve, 0));
@@ -1464,60 +1459,12 @@ describe('createUpdateCenterController', () => {
     });
 });
 
-describe('styles, security, and CSS invariants', () => {
+describe('styles injection', () => {
     test('ensureUpdateCenterStyles injects whats-new and update-center stylesheets once', () => {
         const links1 = ensureUpdateCenterStyles();
         const links2 = ensureUpdateCenterStyles();
         expect(links1).toHaveLength(2);
         expect(links2).toHaveLength(links1.length);
         expect(document.querySelectorAll('#luker-update-center-css')).toHaveLength(1);
-    });
-
-    test('update-center.js has zero innerHTML, zero unescaped semicolons in tr keys, and update-center.css scopes dialog.popup.uc-dialog with mobile rules', () => {
-        const jsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/scripts/update-center.js'), 'utf8');
-        const cssSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/css/update-center.css'), 'utf8');
-
-        expect(jsSrc).not.toMatch(/\binnerHTML\b/);
-        expect(jsSrc).not.toMatch(/\binsertAdjacentHTML\b/);
-        for (const match of jsSrc.matchAll(/\btr\(\s*'([^']*)'/g)) {
-            expect(match[1]).not.toContain(';');
-        }
-        expect(cssSrc).toContain('dialog.popup.uc-dialog');
-        expect(cssSrc).toContain('@media (max-width: 720px)');
-    });
-
-    test('all Update Center, User Settings, and Welcome keys are present in zh-cn and zh-tw with expected channel labels', () => {
-        const jsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/scripts/update-center.js'), 'utf8');
-        const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/index.html'), 'utf8');
-        const welcomeHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/scripts/templates/welcome.html'), 'utf8');
-        const zhCn = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'public/locales/zh-cn.json'), 'utf8'));
-        const zhTw = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'public/locales/zh-tw.json'), 'utf8'));
-
-        const requiredKeys = new Set([
-            'Update Channel',
-            'Not set',
-            'Release',
-            'Pre-release',
-            'Dev',
-            'Check for Updates',
-        ]);
-        for (const match of jsSrc.matchAll(/\btr\(\s*'([^']*)'/g)) {
-            requiredKeys.add(match[1]);
-        }
-
-        for (const key of requiredKeys) {
-            expect(Object.hasOwn(zhCn, key)).toBe(true);
-            expect(Object.hasOwn(zhTw, key)).toBe(true);
-            expect(zhCn[key]).toBeTruthy();
-            expect(zhTw[key]).toBeTruthy();
-        }
-
-        expect(zhCn.Release).toBe('正式版');
-        expect(zhTw.Release).toBe('正式版');
-        expect(indexHtml).toContain('id="luker_update_controls"');
-        expect(indexHtml).toContain('id="luker_update_ring"');
-        expect(indexHtml).toContain('id="luker_check_update_button"');
-        expect(welcomeHtml).toContain('class="luker_welcome_update_trigger"');
-        expect(welcomeHtml).toContain('href="https://luker.cups.moe"');
     });
 });

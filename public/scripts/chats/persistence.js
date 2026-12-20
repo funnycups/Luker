@@ -6,6 +6,17 @@ import {
     summarizeAppendedMessages,
     validateChatWriteAckPayload,
 } from '../lib/chat-integrity-recovery.js';
+import { characters, this_chid } from '../state/character-catalog-store.js';
+import {
+    activeChatSaveContext,
+    chat,
+    chat_metadata,
+    isChatSaving,
+    name2,
+    neutralCharacterName,
+    setActiveChatSaveContext,
+    setChatSaving,
+} from '../state/chat-session-store.js';
 import { applyPatch as applyJsonPatch } from '../util/fast-json-patch.js';
 import { cloneAsJsonWire as defaultCloneAsJsonWire } from '../util/json-clone.js';
 import {
@@ -21,8 +32,61 @@ function summarizeLukerGenerationIdsForMessages(messages) {
 
     return [...new Set(messages
         .map(message => String(message?.extra?.luker_generation_id || '').trim())
-        .filter(Boolean))]
-        .slice(0, 8);
+        .filter(Boolean))];
+}
+
+function resolveMessageSliceEnd(messages, mesId) {
+    if (!Array.isArray(messages)) {
+        return 0;
+    }
+    if (mesId === undefined || mesId === null || mesId === '' || typeof mesId === 'boolean') {
+        return messages.length;
+    }
+    const parsed = Number(mesId);
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed < messages.length) {
+        return parsed + 1;
+    }
+    return messages.length;
+}
+
+function normalizeSaveChatOptions(rawArgs) {
+    if (rawArgs.length === 0 || (rawArgs.length === 1 && rawArgs[0] == null)) {
+        return {
+            chatName: undefined,
+            withMetadata: undefined,
+            mesId: undefined,
+            force: false,
+            chatData: undefined,
+            _retryAttempt: 0,
+            throwOnError: false,
+            _context: undefined,
+        };
+    }
+    const first = rawArgs[0];
+    if (first === null || typeof first !== 'object' || Array.isArray(first)) {
+        console.trace('saveChat called with positional arguments. Please use an object instead.');
+        const [chatName, withMetadata, mesId, force = false] = rawArgs;
+        return {
+            chatName,
+            withMetadata,
+            mesId,
+            force: Boolean(force),
+            chatData: undefined,
+            _retryAttempt: 0,
+            throwOnError: false,
+            _context: undefined,
+        };
+    }
+    return {
+        chatName: first.chatName,
+        withMetadata: first.withMetadata,
+        mesId: first.mesId,
+        force: Boolean(first.force),
+        chatData: first.chatData,
+        _retryAttempt: Number.isInteger(first._retryAttempt) ? first._retryAttempt : 0,
+        throwOnError: Boolean(first.throwOnError),
+        _context: first._context,
+    };
 }
 
 function buildLukerGenerationAckPayload(context) {
@@ -362,21 +426,22 @@ export async function executeGroupChatSaveAttempt(params) {
  * @param {object} host Live state accessors and collaborator callbacks.
  */
 export function createChatPersistenceController(host) {
+    const getChat = () => chat;
+    const getChatMetadata = () => chat_metadata;
+    const getCharacters = () => characters;
+    const getThisChid = () => this_chid;
+    const getName2 = () => name2;
+    const getIsChatSaving = () => isChatSaving;
+    const setIsChatSaving = setChatSaving;
+    const getActiveChatSaveContext = () => activeChatSaveContext;
     const {
         chatIntegrityStore,
-        getChat,
-        getChatMetadata,
-        getCharacters,
-        getThisChid,
         getSelectedGroup,
         getGroups,
-        getName2,
-        neutralCharacterName,
         getCurrentChatId,
         getCharacterName,
         getRequestHeaders,
-        getIsChatSaving,
-        getActiveChatSaveContext,
+        cancelDebouncedChatSave = null,
         isChatTransitionInProgress,
         resolveChatStateTarget,
         rememberChatMessageSnapshot,
@@ -403,6 +468,38 @@ export function createChatPersistenceController(host) {
     } = host;
 
     const doFetch = (...args) => (host.fetchImpl ?? globalThis.fetch)(...args);
+
+    let activeSaveCount = 0;
+    let unscopedSaveCount = 0;
+    const activeScopedContexts = new Set();
+
+    function syncIsChatSaving() {
+        if (typeof setIsChatSaving === 'function') {
+            setIsChatSaving(activeSaveCount > 0);
+        }
+    }
+
+    async function trackChatSaving(task, { context = null } = {}) {
+        const contextToken = (context && typeof context === 'object') ? { context } : null;
+        activeSaveCount += 1;
+        if (contextToken) {
+            activeScopedContexts.add(contextToken);
+        } else {
+            unscopedSaveCount += 1;
+        }
+        syncIsChatSaving();
+        try {
+            return await task();
+        } finally {
+            activeSaveCount = Math.max(0, activeSaveCount - 1);
+            if (contextToken) {
+                activeScopedContexts.delete(contextToken);
+            } else {
+                unscopedSaveCount = Math.max(0, unscopedSaveCount - 1);
+            }
+            syncIsChatSaving();
+        }
+    }
 
     /**
      * Appends new chat messages to server-side chat storage.
@@ -619,7 +716,7 @@ export function createChatPersistenceController(host) {
                 ...(lukerGenerationIds.length > 0 ? { lukerGenerationIds } : {}),
             }
             : baseContext;
-        return await runSerializedChatWrite(() => appendChatMessagesInternal(queuedMessages, retryCount, context));
+        return await trackChatSaving(() => runSerializedChatWrite(() => appendChatMessagesInternal(queuedMessages, retryCount, context)));
     }
 
     /**
@@ -777,18 +874,18 @@ export function createChatPersistenceController(host) {
                 ...(lukerGenerationIds.length > 0 ? { lukerGenerationIds } : {}),
             }
             : baseContext;
-        return await runSerializedChatWrite(() => patchChatMessagesInternal(queuedOperations, retryCount, context));
+        return await trackChatSaving(() => runSerializedChatWrite(() => patchChatMessagesInternal(queuedOperations, retryCount, context)));
     }
 
-    function buildActiveChatSaveContext({ withMetadata = undefined, chatName = undefined, mesId = undefined, withMessages = true } = {}) {
+    function buildActiveChatSaveContext({ withMetadata = undefined, chatName = undefined, mesId = undefined, chatData = undefined, withMessages = true } = {}) {
         const activeTarget = resolveChatStateTarget();
         if (!activeTarget) {
             return null;
         }
 
         const chatMetadata = getChatMetadata();
-        const chat = getChat();
-        const metadataPatch = (withMetadata && typeof withMetadata === 'object')
+        const sourceMessages = Array.isArray(chatData) ? chatData : getChat();
+        const metadataPatch = isPlainObject(withMetadata)
             ? (cloneAsJsonWire(withMetadata) ?? withMetadata)
             : {};
         const baseMetadata = isPlainObject(chatMetadata)
@@ -798,13 +895,14 @@ export function createChatPersistenceController(host) {
             ...baseMetadata,
             ...metadataPatch,
         };
-        const requestedChatId = String(chatName || '').trim();
+        const requestedChatId = typeof chatName === 'string'
+            ? chatName.trim()
+            : (chatName != null ? String(chatName).trim() : '');
         const chatIdSnapshot = requestedChatId || String(getCurrentChatId() || '').trim() || null;
-        const endIndex = Number.isInteger(mesId) && Number(mesId) >= 0 && Number(mesId) < chat.length
-            ? Number(mesId) + 1
-            : chat.length;
+        const endIndex = resolveMessageSliceEnd(sourceMessages, mesId);
+        const slicedMessages = sourceMessages.slice(0, endIndex);
         const messagesSnapshot = withMessages
-            ? (cloneAsJsonWire(chat.slice(0, endIndex)) ?? chat.slice(0, endIndex))
+            ? (cloneAsJsonWire(slicedMessages) ?? slicedMessages)
             : null;
 
         if (activeTarget.is_group) {
@@ -833,9 +931,19 @@ export function createChatPersistenceController(host) {
             return null;
         }
 
+        const target = { is_group: false, avatar_url: avatarUrl, file_name: fileName, char_name: charName };
+        if (!chatIntegrityStore.isActiveTarget(target) && !Object.hasOwn(metadataPatch, 'integrity')) {
+            const targetSnapshotIntegrity = chatIntegrityStore.getMetadataSnapshot(target)?.integrity;
+            if (typeof targetSnapshotIntegrity === 'string' && targetSnapshotIntegrity.trim()) {
+                metadataSnapshot.integrity = targetSnapshotIntegrity.trim();
+            } else {
+                delete metadataSnapshot.integrity;
+            }
+        }
+
         return {
             kind: 'character',
-            target: { is_group: false, avatar_url: avatarUrl, file_name: fileName, char_name: charName },
+            target,
             characterId,
             avatarUrl,
             fileName,
@@ -858,7 +966,13 @@ export function createChatPersistenceController(host) {
     }
 
     function shouldBlockChatSwitchWhileSaving() {
-        return Boolean(getIsChatSaving() && !getActiveChatSaveContext());
+        if (!getIsChatSaving()) {
+            return false;
+        }
+        if (unscopedSaveCount > 0) {
+            return true;
+        }
+        return !getActiveChatSaveContext() && activeScopedContexts.size === 0;
     }
 
     async function waitForChatSwitchAvailability({ requireCompletedSave = false } = {}) {
@@ -1087,38 +1201,42 @@ export function createChatPersistenceController(host) {
         const selectedGroup = getSelectedGroup();
         const context = selectedGroup ? buildActiveChatSaveContext({ withMetadata: metadataPatch }) : null;
         if (selectedGroup && !context) return false;
-        return await runSerializedChatWrite(() => saveChatMetadataForContext(metadataPatch, retryCount, context));
+        return await trackChatSaving(() => runSerializedChatWrite(() => saveChatMetadataForContext(metadataPatch, retryCount, context)));
     }
 
     /**
      * Saves the solo chat to the server via patch -> metadata-patch -> full save.
-     * @param {object} [options]
-     * @param {string} [options.chatName] The name of the chat file to save to.
-     * @param {object} [options.withMetadata] Additional metadata to save with the chat.
-     * @param {number} [options.mesId] The message ID to save the chat up to.
-     * @param {boolean} [options.force] Force the saving despite the integrity check result.
-     * @param {boolean} [options.throwOnError] Re-throw write errors after reporting and invalidating snapshots.
+     * @param {object|string} [options] Options object or legacy positional chatName.
      * @returns {Promise<void>}
      */
-    async function saveChatInternal({ chatName, withMetadata, mesId, force = false, _retryAttempt = 0, throwOnError = false } = {}) {
+    async function saveChatInternal(...rawArgs) {
+        const {
+            chatName,
+            withMetadata,
+            mesId,
+            force,
+            chatData,
+            _retryAttempt,
+            throwOnError,
+            _context,
+        } = normalizeSaveChatOptions(rawArgs);
+        const explicitChatName = typeof chatName === 'string'
+            ? chatName.trim()
+            : (chatName != null ? String(chatName).trim() : '');
+
         const liveChatMetadata = getChatMetadata();
         if (!liveChatMetadata?.integrity) {
             if (isChatTransitionInProgress()) {
                 console.debug('[ChatWrite] Save dropped: chat transition in progress.');
                 return;
             }
-            const hasExplicitTarget = typeof arguments?.[0] === 'string'
-                || Boolean(arguments?.[0]?.chatName)
-                || Boolean(arguments?.[0]?._context?.target);
+            const hasExplicitTarget = Boolean(explicitChatName) || Boolean(_context?.target);
             if (!hasExplicitTarget && !resolveChatStateTarget()) {
                 console.debug('[ChatWrite] Save dropped: no active chat target.');
                 return;
             }
-            const explicitChatName = typeof arguments?.[0] === 'string'
-                ? arguments[0].trim()
-                : String(arguments?.[0]?.chatName || '').trim();
             const activeTarget = resolveChatStateTarget();
-            const guardTarget = arguments?.[0]?._context?.target
+            const guardTarget = _context?.target
                 ?? (explicitChatName && activeTarget && !activeTarget.is_group
                     ? { ...activeTarget, file_name: explicitChatName }
                     : activeTarget);
@@ -1137,7 +1255,12 @@ export function createChatPersistenceController(host) {
             return;
         }
 
-        const saveContext = arguments?.[0]?._context ?? buildActiveChatSaveContext({ withMetadata, chatName, mesId });
+        const saveContext = _context ?? buildActiveChatSaveContext({
+            withMetadata,
+            chatName: explicitChatName || undefined,
+            mesId,
+            chatData,
+        });
         const target = saveContext?.target ?? resolveChatStateTarget();
 
         if (target?.is_group) {
@@ -1146,18 +1269,10 @@ export function createChatPersistenceController(host) {
             throw new Error('saveChat called for a group chat');
         }
 
-        if (arguments.length > 0 && typeof arguments[0] !== 'object') {
-            console.trace('saveChat called with positional arguments. Please use an object instead.');
-            [chatName, withMetadata, mesId, force] = arguments;
-        }
-
         const characters = getCharacters();
         const thisChid = getThisChid();
         const chat = getChat();
-        const metadata = isPlainObject(saveContext?.metadataSnapshot)
-            ? saveContext.metadataSnapshot
-            : { ...liveChatMetadata, ...(withMetadata || {}) };
-        const fileName = String(saveContext?.fileName ?? chatName ?? characters[thisChid]?.chat ?? '').trim();
+        const fileName = String(explicitChatName || saveContext?.fileName || characters[thisChid]?.chat || '').trim();
 
         if (!fileName && getName2() === neutralCharacterName) {
             if (target) consumePendingForceOverwrite(target);
@@ -1178,19 +1293,42 @@ export function createChatPersistenceController(host) {
             return;
         }
 
+        const resolvedWriteTarget = { is_group: false, avatar_url: avatar, file_name: fileName, char_name: charName };
+        const metadataPatch = isPlainObject(withMetadata)
+            ? (cloneAsJsonWire(withMetadata) ?? withMetadata)
+            : {};
+        const metadata = isPlainObject(saveContext?.metadataSnapshot)
+            ? saveContext.metadataSnapshot
+            : {
+                ...(isPlainObject(liveChatMetadata) ? (cloneAsJsonWire(liveChatMetadata) ?? liveChatMetadata) : {}),
+                ...metadataPatch,
+            };
+        if (_retryAttempt === 0
+            && !_context
+            && !chatIntegrityStore.isActiveTarget(resolvedWriteTarget)
+            && !Object.hasOwn(metadataPatch, 'integrity')) {
+            const targetSnapshotIntegrity = chatIntegrityStore.getMetadataSnapshot(resolvedWriteTarget)?.integrity;
+            if (typeof targetSnapshotIntegrity === 'string' && targetSnapshotIntegrity.trim()) {
+                metadata.integrity = targetSnapshotIntegrity.trim();
+            } else {
+                delete metadata.integrity;
+            }
+        }
+
         if (saveContext?.characterId !== undefined && characters[saveContext.characterId]) {
             characters[saveContext.characterId].date_last_chat = Date.now();
         } else if (characters[thisChid]) {
             characters[thisChid].date_last_chat = Date.now();
         }
 
-        const stagedFromContext = Array.isArray(saveContext?.messagesSnapshot);
-        const liveTrimmedChat = stagedFromContext
+        const useStagedContextMessages = Array.isArray(saveContext?.messagesSnapshot)
+            && (_retryAttempt > 0 || !Array.isArray(chatData) || !_context);
+        const sourceMessages = Array.isArray(chatData) ? chatData : chat;
+        const endIndex = resolveMessageSliceEnd(sourceMessages, mesId);
+        const liveTrimmedChat = useStagedContextMessages
             ? saveContext.messagesSnapshot
-            : ((mesId !== undefined && mesId >= 0 && mesId < chat.length)
-                ? chat.slice(0, Number(mesId) + 1)
-                : chat.slice());
-        const trimmedChat = stagedFromContext
+            : sourceMessages.slice(0, endIndex);
+        const trimmedChat = useStagedContextMessages
             ? liveTrimmedChat
             : (cloneAsJsonWire(liveTrimmedChat) ?? liveTrimmedChat);
 
@@ -1205,14 +1343,22 @@ export function createChatPersistenceController(host) {
         let writeTarget = null;
         try {
             // "Save as branch/checkpoint" writes to a different chat file, so snapshot keys must follow the destination file.
-            writeTarget = target?.is_group
-                ? target
-                : { is_group: false, avatar_url: avatar, file_name: fileName, char_name: charName };
+            writeTarget = target?.is_group ? target : resolvedWriteTarget;
             const forceRecovery = consumePendingForceOverwrite(writeTarget);
             const effectiveForce = force || Boolean(forceRecovery);
             const previousMessages = chatIntegrityStore.getRawMessageSnapshot(writeTarget);
 
             const lukerAckPayload = buildLukerGenerationAckPayload(saveContext);
+
+            const buildRetryContext = () => ({
+                ...(saveContext ?? { kind: 'character' }),
+                target: writeTarget,
+                fileName,
+                charName,
+                avatarUrl: avatar,
+                metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata,
+                messagesSnapshot: trimmedChat,
+            });
 
             if (!effectiveForce && Array.isArray(previousMessages)) {
                 const operations = await defaultBuildChatMessagePatchOperations(previousMessages, trimmedChat, { nextIsWireForm: true });
@@ -1270,12 +1416,21 @@ export function createChatPersistenceController(host) {
                                     applyServerChatSnapshot(conflictSnapshot.snapshot, metadata);
                                 }
                             }
-                            await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, throwOnError, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat } });
+                            await saveChatInternal({
+                                chatName,
+                                withMetadata,
+                                mesId,
+                                force,
+                                chatData,
+                                _retryAttempt: _retryAttempt + 1,
+                                throwOnError,
+                                _context: buildRetryContext(),
+                            });
                             return;
                         }
                     }
                 } else {
-                    const metadataSaved = await saveChatMetadataInternal(withMetadata, _retryAttempt, { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat });
+                    const metadataSaved = await saveChatMetadataInternal(withMetadata, _retryAttempt, buildRetryContext());
                     if (metadataSaved) {
                         rememberChatMessageSnapshot(writeTarget, trimmedChat, { takeOwnership: true });
                         return;
@@ -1331,7 +1486,16 @@ export function createChatPersistenceController(host) {
                             applyServerChatSnapshot(conflictSnapshot.snapshot, metadata);
                         }
                     }
-                    await saveChatInternal({ chatName, withMetadata, mesId, force, _retryAttempt: _retryAttempt + 1, throwOnError, _context: { ...(saveContext ?? {}), metadataSnapshot: cloneAsJsonWire(metadata) ?? metadata, messagesSnapshot: trimmedChat } });
+                    await saveChatInternal({
+                        chatName,
+                        withMetadata,
+                        mesId,
+                        force,
+                        chatData,
+                        _retryAttempt: _retryAttempt + 1,
+                        throwOnError,
+                        _context: buildRetryContext(),
+                    });
                     return;
                 }
             }
@@ -1362,7 +1526,94 @@ export function createChatPersistenceController(host) {
 
     async function saveChat() {
         const args = cloneAsJsonWire(Array.from(arguments)) ?? Array.from(arguments);
-        return await runSerializedChatWrite(() => saveChatInternal(...args));
+        return await trackChatSaving(() => runSerializedChatWrite(() => saveChatInternal(...args)));
+    }
+
+    async function saveMetadata(options = {}) {
+        const withMetadata = (options && typeof options === 'object') ? options.withMetadata : undefined;
+        const throwOnError = Boolean(options && typeof options === 'object' && options.throwOnError);
+
+        try {
+            // Group metadata failures use the complete writer. Preserve its messages
+            // before an awaited request can outlive the active target.
+            const saveContext = buildActiveChatSaveContext({ withMetadata, withMessages: Boolean(getSelectedGroup()) });
+            if (!saveContext) {
+                return;
+            }
+
+            await trackChatSaving(() => runSerializedChatWrite(async () => {
+                setActiveChatSaveContext?.(saveContext);
+                try {
+                    const saved = await saveChatMetadataForContext(withMetadata, 0, saveContext);
+                    if (!saved) {
+                        if (saveContext.kind === 'group') {
+                            if (throwOnError) {
+                                throw new Error(t`Group chat metadata could not be saved.`);
+                            }
+                        } else {
+                            await saveChatInternal({ withMetadata, _context: saveContext, throwOnError });
+                        }
+                    }
+
+                    finishActiveChatSaveContext(saveContext);
+                } finally {
+                    if (getActiveChatSaveContext?.() === saveContext) {
+                        setActiveChatSaveContext?.(null);
+                    }
+                }
+            }), { context: saveContext });
+        } catch (error) {
+            console.error('Error saving chat metadata', error);
+            if (throwOnError) {
+                throw error;
+            }
+        }
+    }
+
+    async function saveChatConditional(options = {}) {
+        try {
+            cancelDebouncedChatSave?.();
+            const saveContext = buildActiveChatSaveContext();
+            if (!saveContext) {
+                return;
+            }
+            const lukerGenerationId = (options && typeof options === 'object' && typeof options.lukerGenerationId === 'string')
+                ? options.lukerGenerationId.trim()
+                : '';
+            if (lukerGenerationId) {
+                saveContext.lukerGenerationId = lukerGenerationId;
+            }
+            const lukerGenerationIds = (options && typeof options === 'object' && Array.isArray(options.lukerGenerationIds))
+                ? options.lukerGenerationIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
+                : [];
+            if (lukerGenerationIds.length > 0) {
+                saveContext.lukerGenerationIds = lukerGenerationIds;
+            }
+
+            await trackChatSaving(() => runSerializedChatWrite(async () => {
+                setActiveChatSaveContext?.(saveContext);
+                try {
+                    if (saveContext.kind === 'group') {
+                        await saveGroupChat(saveContext.groupId, true, false, 0, { ...saveContext, skipSerialization: true });
+                    } else {
+                        await saveChatInternal({ _context: saveContext });
+                    }
+
+                    finishActiveChatSaveContext(saveContext);
+                } finally {
+                    if (getActiveChatSaveContext?.() === saveContext) {
+                        setActiveChatSaveContext?.(null);
+                    }
+                }
+            }), { context: saveContext });
+        } catch (error) {
+            console.error('Error saving chat', error);
+            const detail = error?.message ? String(error.message).trim() : '';
+            toastr.error(
+                detail || t`Check the server connection and reload the page to prevent data loss.`,
+                t`Chat could not be saved`,
+            );
+        }
     }
 
     return {
@@ -1372,6 +1623,9 @@ export function createChatPersistenceController(host) {
         saveChatMetadataForContext,
         saveChat,
         saveChatInternal,
+        saveMetadata,
+        saveChatConditional,
+        trackChatSaving,
         shouldBlockChatSwitchWhileSaving,
         waitForChatSwitchAvailability,
         buildActiveChatSaveContext,

@@ -12,6 +12,93 @@ import {
 } from './lib.js';
 
 import {
+    ANIMATION_DURATION_DEFAULT,
+    DEFAULT_PRINT_TIMEOUT,
+    DEFAULT_SAVE_EDIT_TIMEOUT,
+    EXTENSIONS_CLIENT_VERSION,
+    abortController,
+    abortStatusCheck,
+    activeGenerationTypeForStopButton,
+    activeWorldInfoPromptSnapshot,
+    active_character,
+    active_group,
+    amount_gen,
+    animation_duration,
+    animation_easing,
+    autoContinueOnTruncatedCount,
+    characters,
+    chat,
+    chatSaveTimeout,
+    chat_metadata,
+    converter,
+    currentVersion,
+    default_user_name,
+    displayVersion,
+    extension_prompts,
+    firstRunAtBoot,
+    firstRunOnboardingPromise,
+    generation_started,
+    isChatSaving,
+    isGenerationInFlight,
+    isSendTextareaComposing,
+    is_group_generating,
+    is_send_press,
+    kobold_horde_model,
+    latestClientVersionData,
+    main_api,
+    max_context,
+    menu_type,
+    name1,
+    name2,
+    neutralCharacterName,
+    online_status,
+    popup_type,
+    quietAbortController,
+    setAbortController,
+    setAbortStatusCheck,
+    setActiveCharacterValue,
+    setActiveGenerationTypeForStopButton,
+    setActiveGroupValue,
+    setActiveWorldInfoPromptSnapshot as setActiveWorldInfoPromptSnapshotValue,
+    setAmountGen,
+    setAnimationDurationValue,
+    setAutoContinueOnTruncatedCount,
+    setChatMetadata,
+    setChatSaveTimeout,
+    setClientVersion,
+    setConverter,
+    setCurrentVersion,
+    setDeliveryClient,
+    setDialogueCloseStop,
+    setDialogueResolve,
+    setDisplayVersion,
+    setExtensionsClientVersion,
+    setFirstRun,
+    setIsSendPress,
+    setLatestClientVersionData,
+    setMainApi,
+    setMaxContext,
+    setMenuTypeValue,
+    setName1,
+    setName2,
+    setOnlineStatusValue,
+    setPendingUserInputText,
+    setPopupType,
+    setStreamingProcessor,
+    setThisChid,
+    setThisEditMesId,
+    setToken,
+    setUserControlsReady,
+    settings,
+    streamingProcessor,
+    swipeState,
+    systemUserName,
+    this_chid,
+    this_edit_mes_id,
+    token,
+    userControlsReady,
+} from './scripts/state/index.js';
+import {
     buildObjectPatchOperations,
     buildObjectPatchOperationsAsync,
 } from './scripts/lib/object-patch-worker.js';
@@ -85,7 +172,6 @@ import {
     getGroups,
     primeGroupsSnapshot,
     generateGroupWrapper,
-    is_group_generating,
     resetSelectedGroup,
     select_group_chats,
     regenerateGroup,
@@ -245,7 +331,7 @@ import {
     shakeElement,
     createTimeout,
 } from './scripts/utils.js';
-import { debounce_timeout, extension_prompt_roles, extension_prompt_types, GENERATION_TYPE_TRIGGERS, IGNORE_SYMBOL, inject_ids, MEDIA_DISPLAY, MEDIA_SOURCE, MEDIA_TYPE, SCROLL_BEHAVIOR, SWIPE_DIRECTION, SWIPE_STATE } from './scripts/constants.js';
+import { extension_prompt_roles, extension_prompt_types, GENERATION_TYPE_TRIGGERS, IGNORE_SYMBOL, inject_ids, MEDIA_SOURCE, MEDIA_TYPE, SCROLL_BEHAVIOR, SWIPE_STATE } from './scripts/constants.js';
 import { downloadFromServer } from './scripts/luker-download.js';
 
 import { bootstrapExtensions, cancelDebouncedMetadataSave, doDailyExtensionUpdatesCheck, extension_settings, initExtensions, primeExtensionSettings, runGenerationInterceptors, saveMetadataDebounced } from './scripts/extensions.js';
@@ -459,6 +545,57 @@ globalThis.SillyTavern = lukerApi;
 
 
 export {
+    ANIMATION_DURATION_DEFAULT,
+    CLIENT_VERSION,
+    DEFAULT_PRINT_TIMEOUT,
+    DEFAULT_SAVE_EDIT_TIMEOUT,
+    EXTENSIONS_CLIENT_VERSION,
+    abortStatusCheck,
+    active_character,
+    active_group,
+    amount_gen,
+    animation_duration,
+    animation_easing,
+    charDragDropHandler,
+    characters,
+    chat,
+    chatDragDropHandler,
+    chat_metadata,
+    comment_avatar,
+    converter,
+    create_save,
+    default_avatar,
+    default_user_avatar,
+    depth_prompt_depth_default,
+    depth_prompt_role_default,
+    displayVersion,
+    extension_prompts,
+    isChatSaving,
+    is_send_press,
+    lastSwipeInfo,
+    main_api,
+    max_context,
+    menu_type,
+    mesForShowdownParse,
+    name1,
+    name2,
+    neutralCharacterName,
+    online_status,
+    recentSwipes,
+    selected_button,
+    settings,
+    settingsReady,
+    streamingProcessor,
+    swipeState,
+    swipesHidden,
+    systemUserName,
+    system_avatar,
+    talkativeness_default,
+    this_chid,
+    token,
+} from './scripts/state/index.js';
+
+export {
     user_avatar,
     setUserAvatar,
     setImmersiveMode,
@@ -541,36 +678,15 @@ toastr.options = {
 
 export const characterGroupOverlay = new BulkEditOverlay();
 
-// Markdown converter
-export let mesForShowdownParse; //intended to be used as a context to compare showdown strings against
-/** @type {import('showdown').Converter} */
-export let converter;
-
-// array for prompt token calculations
-
-export const systemUserName = 'Luker System';
-export const neutralCharacterName = 'Assistant';
-let default_user_name = 'User';
-export let name1 = default_user_name;
-export let name2 = systemUserName;
-/** @type {ChatMessage[]} */
-export let chat = [];
 const generationRecovery = createGenerationRecoveryController({
-    getMainApi: () => main_api,
     getLastOpenAIGenerationId,
     isLastOpenAIReplyPersistedByServer,
     uuidv4,
     getSelectedGroup: () => selected_group,
     getGroups: () => groups,
-    getName2: () => name2,
-    getChatMetadata: () => chat_metadata,
-    getCharacters: () => characters,
-    getThisChid: () => this_chid,
     getChatElement: () => chatElement,
-    getIsSendPress: () => is_send_press,
     isGenerating: () => isGenerating(),
     getCurrentChatId: () => getCurrentChatId(),
-    getChat: () => chat,
     getChatTransitionEpoch: () => getChatTransitionEpoch(),
     reloadCurrentChat: () => reloadCurrentChat(),
     extractMessageById,
@@ -604,17 +720,6 @@ export async function drainPendingReplayPersistedRecovery() {
     return generationRecovery.drainPendingReplayPersistedRecovery();
 }
 
-/**
- * @type {import('./scripts/constants.js').SWIPE_STATE}
- */
-export let swipeState = SWIPE_STATE.NONE;
-let chatSaveTimeout;
-export let isChatSaving = false;
-let firstRun = false;
-let firstRunAtBoot = false;
-let firstRunAtBootCaptured = false;
-let firstRunOnboardingPromise = Promise.resolve();
-
 export function whenFirstRunOnboardingDone() {
     return firstRunOnboardingPromise;
 }
@@ -627,29 +732,10 @@ export function whenFirstRunOnboardingDone() {
 export function wasFirstRunAtBoot() {
     return firstRunAtBoot;
 }
-export let settingsReady = false;
-let currentVersion = '0.0.0';
-export let displayVersion = 'Luker';
-
-let generation_started = new Date();
-/** @type {Character[]} */
-export let characters = [];
-/**
- * Stringified index of a currently chosen entity in the characters array.
- * @type {string|undefined} Yes, we hate it as much as you do.
- */
-export let this_chid;
-export const default_avatar = 'img/ai4.png';
-export const system_avatar = 'img/logo.png';
-export const comment_avatar = 'img/quill.png';
-export const default_user_avatar = 'img/user-default.png';
-export let CLIENT_VERSION = 'Luker:UNKNOWN:Cohee#1207'; // For Horde header
-export let EXTENSIONS_CLIENT_VERSION = 'Luker:1.19.1:Cohee#1207';
 const nativeMobileShell = createNativeMobileShellController({
     getPowerUser: () => power_user,
     saveSettingsDebounced: () => saveSettingsDebounced(),
     syncNativeSystemBarsColor: () => syncNativeSystemBarsColor(),
-    getThisChid: () => this_chid,
     getSelectedGroup: () => selected_group,
     closeCurrentChat: () => closeCurrentChat(),
 });
@@ -677,29 +763,11 @@ nativeMobileShell.installWindowNativeHooks();
 const messageTemplate = $('#message_template .mes');
 export const chatElement = $('#chat');
 
-let dialogueResolve = null;
-let dialogueCloseStop = false;
-/** @type {ChatMetadata} */
-export let chat_metadata = {};
 const chatIntegrityStore = createChatIntegrityStore({
     getActiveTarget: () => resolveChatStateTarget(),
     getLiveChatMetadata: () => chat_metadata,
     clone: cloneAsJsonWire,
 });
-/** @type {StreamingProcessor} */
-export let streamingProcessor = null;
-let is_delete_mode = false;
-let fav_ch_checked = false;
-let scrollLock = false;
-let lastAutoScrollTop = null;
-export let abortStatusCheck = new AbortController();
-export let charDragDropHandler = null;
-export let chatDragDropHandler = null;
-
-/** @type {debounce_timeout} The debounce timeout used for chat/settings save. debounce_timeout.long: 1.000 ms */
-export const DEFAULT_SAVE_EDIT_TIMEOUT = debounce_timeout.relaxed;
-/** @type {debounce_timeout} The debounce timeout used for printing. debounce_timeout.quick: 100 ms */
-export const DEFAULT_PRINT_TIMEOUT = debounce_timeout.quick;
 
 export const saveSettingsDebounced = createFlushableDebouncedSave(
     (loopCounter = 0, options = undefined) => saveSettings(loopCounter, options),
@@ -714,14 +782,11 @@ export const saveCharacterDebounced = debounce(() => $('#create_button').trigger
  * The printing will also always reprint all filter options of the global list, to keep them up to date.
  */
 export const printCharactersDebounced = debounce(() => { printCharacters(false); }, DEFAULT_PRINT_TIMEOUT);
-let isCharacterDeletionInProgress = false;
 
 export { extension_prompt_types, extension_prompt_roles };
 
+// downstream-limit(protocol): public extension prompt API sentinel upper depth bound exported for callers and authors-note positioning
 export const MAX_INJECTION_DEPTH = 10000;
-
-let latestClientVersionData = null;
-let userControlsReady = false;
 
 function syncUpdateCenterControls() {
     const controlsEl = document.getElementById('luker_update_controls');
@@ -762,19 +827,19 @@ const updateCenter = createUpdateCenterController({
 
 const settingsOnboarding = createSettingsOnboardingController({
     getPowerUser: () => power_user,
-    getNotificationEnvironment,
-    ensureMessageNotificationPermission,
-    applyMessageNotificationPreference,
-    applyMobileKeepAliveChoice,
-    isMobile,
-    hasNativeKeepAliveBridge,
-    isKeepAliveSupported,
-    getKeepAlivePlatform,
-    getAvailableWebModes,
-    primePipKeepAlive,
-    releasePipKeepAlive,
-    setKeepAliveMode,
-    translate,
+    getNotificationEnvironment: (...args) => getNotificationEnvironment(...args),
+    ensureMessageNotificationPermission: (...args) => ensureMessageNotificationPermission(...args),
+    applyMessageNotificationPreference: (...args) => applyMessageNotificationPreference(...args),
+    applyMobileKeepAliveChoice: (...args) => applyMobileKeepAliveChoice(...args),
+    isMobile: (...args) => isMobile(...args),
+    hasNativeKeepAliveBridge: (...args) => hasNativeKeepAliveBridge(...args),
+    isKeepAliveSupported: (...args) => isKeepAliveSupported(...args),
+    getKeepAlivePlatform: (...args) => getKeepAlivePlatform(...args),
+    getAvailableWebModes: (...args) => getAvailableWebModes(...args),
+    primePipKeepAlive: (...args) => primePipKeepAlive(...args),
+    releasePipKeepAlive: (...args) => releasePipKeepAlive(...args),
+    setKeepAliveMode: (...args) => setKeepAliveMode(...args),
+    translate: (...args) => translate(...args),
 });
 
 /**
@@ -803,16 +868,16 @@ async function getClientVersion() {
     try {
         const response = await fetch('/version');
         const data = await response.json();
-        latestClientVersionData = data;
-        CLIENT_VERSION = data.agent;
-        EXTENSIONS_CLIENT_VERSION = data.compatAgent || data.agent || EXTENSIONS_CLIENT_VERSION;
+        setLatestClientVersionData(data);
+        setClientVersion(data.agent);
+        setExtensionsClientVersion(data.compatAgent || data.agent || EXTENSIONS_CLIENT_VERSION);
         const lukerVersion = data.lukerVersion || data.pkgVersion;
-        displayVersion = formatLukerDisplayVersion(lukerVersion, {
+        setDisplayVersion(formatLukerDisplayVersion(lukerVersion, {
             gitBranch: data.gitBranch,
             gitRevision: data.gitRevision,
             gitTag: data.gitTag,
-        });
-        currentVersion = lukerVersion;
+        }));
+        setCurrentVersion(lukerVersion);
 
         const stCompatVersion = data.stCompatVersion || '1.19.1';
         $('#version_display').text(`${displayVersion} · SillyTavern ${stCompatVersion}`);
@@ -827,7 +892,7 @@ async function getClientVersion() {
 }
 
 export function reloadMarkdownProcessor() {
-    converter = new showdown.Converter({
+    setConverter(new showdown.Converter({
         emoji: true,
         literalMidWordUnderscores: true,
         parseImgDimensions: true,
@@ -837,7 +902,7 @@ export function reloadMarkdownProcessor() {
         strikethrough: true,
         disableForced4SpacesIndentedSublists: true,
         extensions: [markdownUnderscoreExt()],
-    });
+    }));
 
     // Inject the dinkus extension after creating the converter
     // Maybe move this into power_user init?
@@ -854,102 +919,7 @@ export function getCurrentChatId() {
     }
 }
 
-export const talkativeness_default = 0.5;
-export const depth_prompt_depth_default = 4;
-export const depth_prompt_role_default = 'system';
-const per_page_default = 50;
-
-/**
- * The type of the right menu
- * @typedef {'characters' | 'character_edit' | 'create' | 'group_edit' | 'group_create' | '' } MenuType
- */
-
-/**
- * The type of the right menu that is currently open
- * @type {MenuType}
- */
-export let menu_type = '';
-
-export let selected_button = ''; //which button pressed
-
-//create pole save
-export let create_save = {
-    name: '',
-    description: '',
-    creator_notes: '',
-    post_history_instructions: '',
-    character_version: '',
-    system_prompt: '',
-    tags: '',
-    creator: '',
-    personality: '',
-    first_message: '',
-    /** @type {FileList|null} */
-    avatar: null,
-    scenario: '',
-    mes_example: '',
-    world: '',
-    talkativeness: talkativeness_default,
-    alternate_greetings: [],
-    depth_prompt_prompt: '',
-    depth_prompt_depth: depth_prompt_depth_default,
-    depth_prompt_role: depth_prompt_role_default,
-    extensions: {},
-    extra_books: [],
-};
-
-//animation right menu
-export const ANIMATION_DURATION_DEFAULT = 125;
-export let animation_duration = ANIMATION_DURATION_DEFAULT;
-export let animation_easing = 'ease-in-out';
-let popup_type = '';
-export let online_status = 'no_connection';
-
-export let is_send_press = false; //Send generation
-export const isGenerating = () => (is_send_press || is_group_generating);
-let isSendTextareaComposing = false;
-let pendingUserInputText = null;
-let activeWorldInfoPromptSnapshot = {
-    chatId: '',
-    worldInfoBeforeEntries: [],
-    worldInfoAfterEntries: [],
-};
-
-/** @type {string} */
-let this_edit_mes_chname = '';
-/** @type {number|undefined} */
-let this_edit_mes_id = undefined;
-
-//settings
-export let settings;
-export let amount_gen = 80; //default max length of AI generated responses
-export let max_context = 2048;
-
-/** User preference for swipeable messages */
-let swipes = true;
-/** Forcefully hide swipes. */
-export let swipesHidden = false;
-/** @type {{ now: number, direction: string }} */
-export let lastSwipeInfo = { now: performance.now(), direction: SWIPE_DIRECTION.RIGHT };
-export let recentSwipes = 0;
-
-export let extension_prompts = {};
-
-export let main_api;// = "kobold";
-let abortController = new AbortController();
-// Quiet background prompts must not own the foreground generation's controller.
-// The stop button aborts both.
-let quietAbortController = null;
-
-var kobold_horde_model = '';
-
-export let token;
-
-
-/** The tag of the active character. (NOT the id) */
-export let active_character = '';
-/** The tag of the active group. (Coincidentally also the id) */
-export let active_group = '';
+export const isGenerating = () => isGenerationInFlight();
 
 export const entitiesFilter = new FilterHelper(printCharactersDebounced);
 
@@ -1091,7 +1061,7 @@ async function firstLoadInit() {
     try {
         const tokenResponse = await fetch('/csrf-token');
         const tokenData = await tokenResponse.json();
-        token = tokenData.token;
+        setToken(tokenData.token);
     } catch {
         toastr.error(t`Couldn't get CSRF token. Please refresh the page.`, t`Error`, { timeOut: 0, extendedTimeOut: 0, preventDuplicates: true });
         throw new Error('Initialization failed');
@@ -1153,6 +1123,7 @@ async function firstLoadInit() {
             onServerAbort: handleServerAbort,
             onReplayPersisted: handleReplayPersisted,
         });
+        setDeliveryClient(delivery);
         window.__lukerDelivery = delivery;
         try {
             await delivery.connect(async () => {
@@ -1244,7 +1215,7 @@ async function firstLoadInit() {
         payload: settingsPayload,
         snapshotBaseline: settingsBootstrapPublication === getSettingsReadPublication() && !settingsSaveCoordinator.getInFlightPromise(),
     });
-    userControlsReady = true;
+    setUserControlsReady(true);
     syncUpdateCenterControls();
     console.debug('[init] getSettings done');
     performance.mark('[init] getSettings done');
@@ -1489,7 +1460,7 @@ function initStandaloneMode() {
 
 export function cancelStatusCheck(reason = 'Manually cancelled status check') {
     abortStatusCheck?.abort(new AbortReason(reason));
-    abortStatusCheck = new AbortController();
+    setAbortStatusCheck(new AbortController());
     setOnlineStatus('no_connection');
 }
 
@@ -1508,7 +1479,7 @@ export function displayOnlineStatus() {
  * @param {number} ms Duration in milliseconds. Resets to default if null.
  */
 export function setAnimationDuration(ms = null) {
-    animation_duration = ms ?? ANIMATION_DURATION_DEFAULT;
+    setAnimationDurationValue(ms ?? ANIMATION_DURATION_DEFAULT);
     // Set CSS variable to document
     document.documentElement.style.setProperty('--animation-duration', `${animation_duration}ms`);
 }
@@ -1518,8 +1489,8 @@ export function setAnimationDuration(ms = null) {
  * @param {object|number|string} [entityOrKey] - An entity with id property (character, group, tag), or directly an id or tag key. If not provided, the active character is reset to `null`.
  */
 export function setActiveCharacter(entityOrKey) {
-    active_character = entityOrKey ? getTagKeyForEntity(entityOrKey) : null;
-    if (active_character) active_group = null;
+    setActiveCharacterValue(entityOrKey ? getTagKeyForEntity(entityOrKey) : null);
+    if (active_character) setActiveGroupValue(null);
 }
 
 /**
@@ -1527,8 +1498,8 @@ export function setActiveCharacter(entityOrKey) {
  * @param {object|number|string} [entityOrKey] - An entity with id property (character, group, tag), or directly an id or tag key. If not provided, the active group is reset to `null`.
  */
 export function setActiveGroup(entityOrKey) {
-    active_group = entityOrKey ? getTagKeyForEntity(entityOrKey) : null;
-    if (active_group) active_character = null;
+    setActiveGroupValue(entityOrKey ? getTagKeyForEntity(entityOrKey) : null);
+    if (active_group) setActiveCharacterValue(null);
 }
 
 export function startStatusLoading() {
@@ -1557,39 +1528,15 @@ const characterCatalog = createCharacterCatalogController({
     get tag_import_setting() { return tag_import_setting; },
     get PAGINATION_TEMPLATE() { return PAGINATION_TEMPLATE; },
     get INTERACTABLE_CONTROL_CLASS() { return INTERACTABLE_CONTROL_CLASS; },
-    get toastr() { return toastr; },
-    getCharacters: () => characters,
     getGroups: () => groups,
     getTags: () => tags,
-    getChat: () => chat,
-    getThisChid: () => this_chid,
     setCharacterId,
     setCharacterName,
     setActiveCharacter,
     resetSelectedGroup,
     getSelectedGroup: () => selected_group,
-    getName1: () => name1,
-    getName2: () => name2,
-    getNeutralCharacterName: () => neutralCharacterName,
-    getSystemUserName: () => systemUserName,
-    getDefaultAvatar: () => default_avatar,
     getSafetyChat: () => SAFETY_CHAT,
-    getPerPageDefault: () => per_page_default,
-    getDepthPromptDepthDefault: () => depth_prompt_depth_default,
-    getDepthPromptRoleDefault: () => depth_prompt_role_default,
-    getTalkativenessDefault: () => talkativeness_default,
-    getMenuType: () => menu_type,
     setMenuType,
-    getSelectedButton: () => selected_button,
-    setSelectedButton: (value) => { selected_button = value; },
-    getChatMetadata: () => chat_metadata,
-    setChatMetadata: (value) => { chat_metadata = value; },
-    getCreateSave: () => create_save,
-    setFavChChecked: (value) => { fav_ch_checked = value; },
-    setIsCharacterDeletionInProgress: (value) => { isCharacterDeletionInProgress = Boolean(value); },
-    getIsGroupGenerating: () => is_group_generating,
-    getIsSendPress: () => is_send_press,
-    setThisEditMesId: (value) => { this_edit_mes_id = value; },
     getPowerUser: () => power_user,
     getEntitiesFilter: () => entitiesFilter,
     getAccountStorage: () => accountStorage,
@@ -1758,26 +1705,11 @@ const chatSessionController = createChatSessionController({
     get DOMPurify() { return DOMPurify; },
     get POPUP_TYPE() { return POPUP_TYPE; },
     get POPUP_RESULT() { return POPUP_RESULT; },
-    get toastr() { return toastr; },
     get loader() { return loader; },
     get regex_placement() { return regex_placement; },
     get system_message_types() { return system_message_types; },
-    getChat: () => chat,
-    getCharacters: () => characters,
     getGroups: () => groups,
-    getThisChid: () => this_chid,
     getSelectedGroup: () => selected_group,
-    getMenuType: () => menu_type,
-    getName2: () => name2,
-    setName2: (value) => { name2 = value; },
-    getNeutralCharacterName: () => neutralCharacterName,
-    getChatMetadata: () => chat_metadata,
-    setChatMetadata: (value) => { chat_metadata = value; },
-    setExtensionPrompts: (value) => { extension_prompts = value; },
-    getIsDeleteMode: () => is_delete_mode,
-    getThisEditMesId: () => this_edit_mes_id,
-    setThisEditMesId: (value) => { this_edit_mes_id = value; },
-    setSelectedButton: (value) => { selected_button = value; },
     getChatElement: () => chatElement,
     getItemizedPrompts: () => itemizedPrompts,
     getSaveCharacterDebounced: () => saveCharacterDebounced,
@@ -1910,7 +1842,7 @@ export function cancelDebouncedChatSave() {
     if (chatSaveTimeout) {
         console.debug('Debounced chat save cancelled');
         clearTimeout(chatSaveTimeout);
-        chatSaveTimeout = null;
+        setChatSaveTimeout(null);
     }
 }
 
@@ -2033,11 +1965,11 @@ export async function sendTextareaMessage() {
     }
 
     try {
-        pendingUserInputText = textareaText;
+        setPendingUserInputText(textareaText);
         let generation = await Generate(generateType);
         return generation;
     } finally {
-        pendingUserInputText = null;
+        setPendingUserInputText(null);
         showSwipeButtons();
     }
 }
@@ -2075,7 +2007,7 @@ export function ensureMessageMediaIsArray(mes) {
 /**
  * Gets the media display setting for a message.
  * @param {ChatMessage} mes Message object
- * @returns {MEDIA_DISPLAY} Media display setting
+ * @returns {import('./scripts/constants.js').MEDIA_DISPLAY} Media display setting
  */
 export function getMediaDisplay(mes) {
     return messageMediaPipeline.getMediaDisplay(mes);
@@ -2110,9 +2042,6 @@ const messageRenderer = createMessageRenderer({
     SVGInject,
     moment,
     get COMMENT_NAME_DEFAULT() { return COMMENT_NAME_DEFAULT; },
-    systemUserName,
-    defaultAvatar: default_avatar,
-    systemAvatar: system_avatar,
     get MessageFormatter() { return MessageFormatter; },
     get regex_placement() { return regex_placement; },
     get getRegexedString() { return getRegexedString; },
@@ -2122,18 +2051,11 @@ const messageRenderer = createMessageRenderer({
     escapeRegex,
     encodeStyleTags,
     decodeStyleTags,
-    getConverter: () => converter,
-    setMesForShowdownParse: (value) => { mesForShowdownParse = value; },
-    getChat: () => chat,
     getChatElement: () => chatElement,
     getMessageTemplate: () => messageTemplate,
     getPowerUser: () => power_user,
-    getCharacters: () => characters,
     getUserAvatar: () => user_avatar,
-    getThisChid: () => this_chid,
-    getThisEditMesId: () => this_edit_mes_id,
     getItemizedPrompts: () => itemizedPrompts,
-    setLastAutoScrollTop: (value) => { lastAutoScrollTop = value; },
     substituteParams: (...args) => substituteParams(...args),
     getThumbnailUrl: (...args) => getThumbnailUrl(...args),
     timestampToMoment,
@@ -3047,11 +2969,9 @@ export function isStreamingEnabled(openAiSettings = oai_settings) {
         || (main_api == 'textgenerationwebui' && textgen_settings.streaming));
 }
 
-let activeGenerationTypeForStopButton = '';
-
 function showStopButton(generationType = '') {
     if (typeof generationType === 'string' && generationType.length > 0) {
-        activeGenerationTypeForStopButton = generationType;
+        setActiveGenerationTypeForStopButton(generationType);
     }
     $('#mes_stop').css({ 'display': 'flex' });
 }
@@ -3062,7 +2982,7 @@ function hideStopButton() {
         if (activeGenerationTypeForStopButton && activeGenerationTypeForStopButton !== 'quiet' && activeGenerationTypeForStopButton !== 'impersonate') {
             consumeEphemeralScriptInjectsForMainGeneration();
         }
-        activeGenerationTypeForStopButton = '';
+        setActiveGenerationTypeForStopButton('');
         $('#mes_stop').css({ 'display': 'none' });
         eventSource.emit(event_types.GENERATION_ENDED, chat.length);
     }
@@ -3094,14 +3014,8 @@ const StreamingProcessor = createStreamingProcessorClass({
     get ReasoningHandler() { return ReasoningHandler; },
     get Stopwatch() { return Stopwatch; },
     getChatTransitionEpoch: () => getChatTransitionEpoch(),
-    getChat: () => chat,
     getChatElement: () => chatElement,
     getPowerUser: () => power_user,
-    getMainApi: () => main_api,
-    getScrollLock: () => scrollLock,
-    setScrollLock: (value) => { scrollLock = value; },
-    getStreamingProcessor: () => streamingProcessor,
-    setStreamingProcessor: (value) => { streamingProcessor = value; },
     deactivateSendButtons,
     unblockGeneration,
     saveReply,
@@ -3398,8 +3312,6 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
 }
 
 const TempResponseLength = createTempResponseLengthController({
-    getAmountGen: () => amount_gen,
-    setAmountGen: (value) => { amount_gen = value; },
     getOaiSettings: () => oai_settings,
     eventSource,
     event_types,
@@ -3464,11 +3376,11 @@ export function buildWorldInfoChatInput(messages, includeNames = world_info_incl
 }
 
 function setActiveWorldInfoPromptSnapshot({ worldInfoBeforeEntries = [], worldInfoAfterEntries = [] } = {}) {
-    activeWorldInfoPromptSnapshot = {
+    setActiveWorldInfoPromptSnapshotValue({
         chatId: String(getCurrentChatId() || ''),
         worldInfoBeforeEntries: Array.isArray(worldInfoBeforeEntries) ? worldInfoBeforeEntries : [],
         worldInfoAfterEntries: Array.isArray(worldInfoAfterEntries) ? worldInfoAfterEntries : [],
-    };
+    });
 }
 
 /**
@@ -3626,7 +3538,6 @@ function applyFinalizedAuthorsNoteInjections(anBefore = [], anAfter = []) {
 }
 
 const generationOrchestrator = createGenerationOrchestrator({
-    get toastr() { return toastr; },
     get power_user() { return power_user; },
     get oai_settings() { return oai_settings; },
     get openai_messages_count() { return openai_messages_count; },
@@ -3641,7 +3552,6 @@ const generationOrchestrator = createGenerationOrchestrator({
     get MIN_LENGTH() { return MIN_LENGTH; },
     get groups() { return groups; },
     get selected_group() { return selected_group; },
-    get is_group_generating() { return is_group_generating; },
     get extension_settings() { return extension_settings; },
     get isExecutingCommandsFromChatInput() { return isExecutingCommandsFromChatInput; },
     get regex_placement() { return regex_placement; },
@@ -3655,34 +3565,6 @@ const generationOrchestrator = createGenerationOrchestrator({
     get ReasoningType() { return ReasoningType; },
     get StreamingProcessor() { return StreamingProcessor; },
 
-    getGenerationStarted: () => generation_started,
-    setGenerationStarted: (value) => { generation_started = value; },
-    getStreamingProcessor: () => streamingProcessor,
-    setStreamingProcessor: (value) => { streamingProcessor = value; },
-    getIsSendPress: () => is_send_press,
-    setIsSendPress: (value) => { is_send_press = value; },
-    getPendingUserInputText: () => pendingUserInputText,
-    setPendingUserInputText: (value) => { pendingUserInputText = value; },
-    getAbortController: () => abortController,
-    setAbortController: (value) => { abortController = value; },
-    getQuietAbortController: () => quietAbortController,
-    setQuietAbortController: (value) => { quietAbortController = value; },
-    setKoboldHordeModel: (value) => { kobold_horde_model = value; },
-
-    getThisChid: () => this_chid,
-    getMainApi: () => main_api,
-    getOnlineStatus: () => online_status,
-    getName1: () => name1,
-    getName2: () => name2,
-    getChat: () => chat,
-    getChatMetadata: () => chat_metadata,
-    getCharacters: () => characters,
-    getMenuType: () => menu_type,
-    getAmountGen: () => amount_gen,
-    getMaxContext: () => max_context,
-    getExtensionPrompts: () => extension_prompts,
-    getDepthPromptDepthDefault: () => depth_prompt_depth_default,
-    getDepthPromptRoleDefault: () => depth_prompt_role_default,
     getChatTransitionCoordinator: () => chatTransitionCoordinator,
     isGenerating: () => isGenerating(),
 
@@ -3745,24 +3627,6 @@ const generationOrchestrator = createGenerationOrchestrator({
     reconcileServerPersistedReply: (...args) => reconcileServerPersistedReply(...args),
     isLastLukerReplyPersistedByServerForApi: (...args) => isLastLukerReplyPersistedByServerForApi(...args),
     getLastLukerGenerationIdForApi: (...args) => getLastLukerGenerationIdForApi(...args),
-    deferGenerationPersist: (generationIds) => {
-        const delivery = window.__lukerDelivery;
-        if (!delivery || typeof delivery.deferPersist !== 'function' || !Array.isArray(generationIds)) {
-            return;
-        }
-        for (const id of generationIds) {
-            if (id) delivery.deferPersist(id);
-        }
-    },
-    releaseGenerationPersistDeferral: (generationIds) => {
-        const delivery = window.__lukerDelivery;
-        if (!delivery || typeof delivery.releasePersistDeferral !== 'function' || !Array.isArray(generationIds)) {
-            return;
-        }
-        for (const id of generationIds) {
-            if (id) delivery.releasePersistDeferral(id);
-        }
-    },
     logLukerPersistenceDebug: (...args) => logLukerPersistenceDebug(...args),
     queueReplayPersistedRecovery: (...args) => queueReplayPersistedRecovery(...args),
     appendChatMessages: (...args) => appendChatMessages(...args),
@@ -3969,7 +3833,7 @@ function unblockGeneration(type, { suppress = false } = {}) {
         return;
     }
 
-    is_send_press = false;
+    setIsSendPress(false);
     activateSendButtons();
     setGenerationProgress(0);
     flushEphemeralStoppingStrings();
@@ -3993,7 +3857,7 @@ function forceUnblockGenerationUi() {
     // also clear `is_send_press` the takeover-discard cleanup can race
     // with the next user click — the click sees the still-true flag and
     // gets swallowed.
-    is_send_press = false;
+    setIsSendPress(false);
     activateSendButtons();
     setGenerationProgress(0);
     flushEphemeralStoppingStrings();
@@ -4108,10 +3972,8 @@ export function triggerAutoContinue(messageChunk, isImpersonate) {
 //     `noteNormalFinishForAutoContinueOnTruncated`
 // Ceiling comes from the active connection profile; when the counter reaches
 // the ceiling further truncations do NOT auto-continue until reset.
-let autoContinueOnTruncatedCount = 0;
-
-export function resetAutoContinueOnTruncatedCounter() {
-    autoContinueOnTruncatedCount = 0;
+function resetAutoContinueOnTruncatedCounter() {
+    setAutoContinueOnTruncatedCount(0);
 }
 
 export function noteNormalFinishForAutoContinueOnTruncated(finishReason) {
@@ -4120,7 +3982,7 @@ export function noteNormalFinishForAutoContinueOnTruncated(finishReason) {
     // (backend didn't tell us; don't assume).
     const v = String(finishReason || '');
     if (v && !isTruncatedFinishReason(v)) {
-        autoContinueOnTruncatedCount = 0;
+        setAutoContinueOnTruncatedCount(0);
     }
 }
 
@@ -4165,7 +4027,7 @@ export function shouldAutoContinueOnTruncated(finishReason, isImpersonate) {
 
     if (autoContinueOnTruncatedCount >= maxAttempts) {
         console.info(`[auto-continue-on-truncated] attempt cap reached (${autoContinueOnTruncatedCount}/${maxAttempts}); not triggering`);
-        autoContinueOnTruncatedCount = 0;
+        setAutoContinueOnTruncatedCount(0);
         return false;
     }
 
@@ -4173,7 +4035,7 @@ export function shouldAutoContinueOnTruncated(finishReason, isImpersonate) {
     const lastMessage = chat[chat.length - 1];
     if (!lastMessage || lastMessage.is_user) return false;
 
-    autoContinueOnTruncatedCount += 1;
+    setAutoContinueOnTruncatedCount(autoContinueOnTruncatedCount + 1);
     console.info(`[auto-continue-on-truncated] finish_reason=${finishReason}; recursively continuing (${autoContinueOnTruncatedCount}/${maxAttempts})`);
     return true;
 }
@@ -4334,9 +4196,11 @@ export function getMaxContextTokens() {
     if (main_api == 'novel') {
         let this_max_context = Number(max_context);
         if (nai_settings.model_novel.includes('clio')) {
+            // downstream-limit(protocol): NovelAI Clio API enforces an 8192-token context window ceiling
             this_max_context = Math.min(max_context, 8192);
         }
         if (nai_settings.model_novel.includes('kayra')) {
+            // downstream-limit(protocol): NovelAI Kayra API enforces an 8192-token context window ceiling
             this_max_context = Math.min(max_context, 8192);
 
             const subscriptionLimit = getKayraMaxContextTokens();
@@ -4346,7 +4210,7 @@ export function getMaxContextTokens() {
             }
         }
         if (nai_settings.model_novel.includes('erato')) {
-            // subscriber limits coming soon
+            // downstream-limit(protocol): NovelAI Erato API enforces an 8192-token context window ceiling
             this_max_context = Math.min(max_context, 8192);
 
             // Added special tokens and whatnot
@@ -4633,13 +4497,10 @@ export async function sendStreamingRequest(type, data, options = {}) {
 }
 
 const responseExtractor = createResponseExtractor({
-    getMainApi: () => main_api,
     getOaiSettings: () => oai_settings,
     getTextgenSettings: () => textgen_settings,
     getPowerUser: () => power_user,
     getSelectedGroup: () => selected_group,
-    getName1: () => name1,
-    getName2: () => name2,
     get chat_completion_sources() { return chat_completion_sources; },
     get textgen_types() { return textgen_types; },
     get regex_placement() { return regex_placement; },
@@ -5328,7 +5189,7 @@ export function getGeneratingModel(mes) {
  * A function mainly used to switch 'generating' state - setting it to false and activating the buttons again
  */
 export function activateSendButtons() {
-    is_send_press = false;
+    setIsSendPress(false);
     hideStopButton();
     showSwipeButtons();
     delete document.body.dataset.generating;
@@ -5345,14 +5206,14 @@ export function deactivateSendButtons() {
 
 export function resetChatState() {
     // replaces deleted charcter name with system user since it will be displayed next.
-    name2 = (this_chid === undefined && neutralCharacterName) ? neutralCharacterName : systemUserName;
+    setName2((this_chid === undefined && neutralCharacterName) ? neutralCharacterName : systemUserName);
     //unsets expected chid before reloading (related to getCharacters/printCharacters from using old arrays)
     setCharacterId(undefined);
     // sets up system user to tell user about having deleted a character
     chat.splice(0, chat.length, ...SAFETY_CHAT);
     // resets chat metadata
     beginChatTransition();
-    chat_metadata = {};
+    setChatMetadata({});
     // resets the characters array, forcing getcharacters to reset
     characters.length = 0;
 }
@@ -5362,13 +5223,13 @@ export function resetChatState() {
  * @param {'characters' | 'character_edit' | 'create' | 'group_edit' | 'group_create'} value
  */
 export function setMenuType(value) {
-    menu_type = value;
+    setMenuTypeValue(value);
     // Allow custom CSS to see which menu type is active
     document.getElementById('right-nav-panel').dataset.menuType = menu_type;
 }
 
 export function setExternalAbortController(controller) {
-    abortController = controller;
+    setAbortController(controller);
 }
 
 /**
@@ -5379,16 +5240,16 @@ export function setCharacterId(value) {
     switch (typeof value) {
         case 'bigint':
         case 'number':
-            this_chid = String(value);
+            setThisChid(String(value));
             break;
         case 'string':
-            this_chid = !isNaN(parseInt(value)) ? value : undefined;
+            setThisChid(!isNaN(parseInt(value)) ? value : undefined);
             break;
         case 'object':
-            this_chid = characters.indexOf(value) !== -1 ? String(characters.indexOf(value)) : undefined;
+            setThisChid(characters.indexOf(value) !== -1 ? String(characters.indexOf(value)) : undefined);
             break;
         case 'undefined':
-            this_chid = undefined;
+            setThisChid(undefined);
             break;
         default:
             console.error('Invalid character ID type:', value);
@@ -5397,7 +5258,7 @@ export function setCharacterId(value) {
 }
 
 export function setCharacterName(value) {
-    name2 = value;
+    setName2(value);
 }
 
 /**
@@ -5406,7 +5267,7 @@ export function setCharacterName(value) {
  */
 export function setOnlineStatus(value) {
     const previousStatus = online_status;
-    online_status = value;
+    setOnlineStatusValue(value);
     displayOnlineStatus();
     if (previousStatus !== online_status) {
         eventSource.emitAndWait(event_types.ONLINE_STATUS_CHANGED, online_status);
@@ -5414,11 +5275,11 @@ export function setOnlineStatus(value) {
 }
 
 export function setEditedMessageId(value) {
-    this_edit_mes_id = value;
+    setThisEditMesId(value);
 }
 
 export function setSendButtonState(value) {
-    is_send_press = value;
+    setIsSendPress(value);
 }
 
 /**
@@ -5459,7 +5320,7 @@ export function saveChatDebounced() {
 
     cancelDebouncedChatSave();
 
-    chatSaveTimeout = setTimeout(async () => {
+    setChatSaveTimeout(setTimeout(async () => {
         if (selectedGroup !== selected_group) {
             console.warn('Chat save timeout triggered, but group changed. Aborting.');
             return;
@@ -5473,18 +5334,13 @@ export function saveChatDebounced() {
         console.debug('Chat save timeout triggered');
         await saveChatConditional();
         console.debug('Chat saved');
-    }, DEFAULT_SAVE_EDIT_TIMEOUT);
+    }, DEFAULT_SAVE_EDIT_TIMEOUT));
 }
 
 const chatStateClient = createChatStateClient({
     chatIntegrityStore,
-    getChat: () => chat,
-    getChatMetadata: () => chat_metadata,
-    getCharacters: () => characters,
-    getThisChid: () => this_chid,
     getSelectedGroup: () => selected_group,
     getGroups: () => groups,
-    getMainApi: () => main_api,
     getCharacterName,
     getPresetManager,
     getRequestHeaders,
@@ -5507,23 +5363,14 @@ const {
     applyOrRefreshConflictSnapshot,
 } = chatStateClient;
 
-let activeChatSaveContext = null;
-
 const chatPersistenceController = createChatPersistenceController({
     chatIntegrityStore,
-    getChat: () => chat,
-    getChatMetadata: () => chat_metadata,
-    getCharacters: () => characters,
-    getThisChid: () => this_chid,
     getSelectedGroup: () => selected_group,
     getGroups: () => groups,
-    getName2: () => name2,
-    neutralCharacterName,
     getCurrentChatId,
     getCharacterName,
     getRequestHeaders,
-    getIsChatSaving: () => isChatSaving,
-    getActiveChatSaveContext: () => activeChatSaveContext,
+    cancelDebouncedChatSave,
     isChatTransitionInProgress,
     resolveChatStateTarget,
     rememberChatMessageSnapshot,
@@ -5551,7 +5398,6 @@ const chatPersistenceController = createChatPersistenceController({
 const {
     buildActiveChatSaveContext,
     finishActiveChatSaveContext,
-    saveChatMetadataForContext,
     saveChatInternal,
 } = chatPersistenceController;
 
@@ -5749,12 +5595,12 @@ function hasActiveMessageEdit() {
 }
 
 const chatTransitionCoordinator = createChatTransitionCoordinator({
-    isGenerating: () => is_send_press || Boolean(streamingProcessor) || is_group_generating,
+    isGenerating: () => isGenerationInFlight() || Boolean(streamingProcessor),
     hasActiveMessageEdit,
     getStreamingProcessor: () => streamingProcessor,
     clearStreamingProcessorIfSame: (proc) => {
         if (streamingProcessor === proc) {
-            streamingProcessor = null;
+            setStreamingProcessor(null);
         }
     },
     stopGeneration: (...args) => stopGeneration(...args),
@@ -5926,7 +5772,7 @@ export function changeMainAPI(api = null) {
         $('#common-gen-settings-block').css('display', 'block');
     }
 
-    main_api = selectedVal;
+    setMainApi(selectedVal);
     setOnlineStatus('no_connection');
 
     if (main_api == 'koboldhorde') {
@@ -5940,9 +5786,9 @@ export function changeMainAPI(api = null) {
 }
 
 export function setUserName(value, { toastPersonaNameChange = true } = {}) {
-    name1 = value;
+    setName1(value);
     if (name1 === undefined || name1 == '')
-        name1 = default_user_name;
+        setName1(default_user_name);
     console.log(`User name changed to ${name1}`);
     $('#your_name').text(name1);
     if (toastPersonaNameChange && power_user.persona_show_notifications && !isPersonaPanelOpen()) {
@@ -6133,35 +5979,12 @@ const settingsBootstrapController = createSettingsBootstrapController({
     ensureAllContextPresetsHydrated, ensureAllInstructPresetsHydrated,
     ensureAllSystemPromptsHydrated, ensureAllReasoningTemplatesHydrated,
     ensureOpenAIPresetHydrated, ensureKoboldPresetHydrated, ensureNovelPresetHydrated, ensureTextGenPresetHydrated,
-    getPersistedSettings: () => settings,
-    setPersistedSettings: (nextSettings) => { settings = nextSettings; },
-    isSettingsReady: () => settingsReady,
-    setSettingsReady: (value) => { settingsReady = value; },
-    setSelectedButton: (value) => { selected_button = value; },
-    setUserControlsReady: (value) => { userControlsReady = value; },
-    captureFirstRunAtBoot: (value) => {
-        if (!firstRunAtBootCaptured) {
-            firstRunAtBoot = value;
-            firstRunAtBootCaptured = true;
-        }
-    },
-    setFirstRunOnboardingPromise: (promise) => { firstRunOnboardingPromise = promise; },
     getMirrors: () => ({
         tag_map, tags, world_info, extension_settings, power_user,
         oai_settings, nai_settings, kai_settings, textgenerationwebui_settings: textgen_settings,
         horde_settings, background: background_settings, proxies, selected_proxy,
     }),
     getPrefixMirrors: () => [['/world_info_settings/world_info', world_info]],
-    getScalars: () => ({
-        active_character: { get: () => active_character, set: (v) => { active_character = v; } },
-        active_group: { get: () => active_group, set: (v) => { active_group = v; } },
-        username: { get: () => name1, set: (v) => { name1 = v; } },
-        main_api: { get: () => main_api, set: (v) => { main_api = v; } },
-        amount_gen: { get: () => amount_gen, set: (v) => { amount_gen = v; } },
-        max_context: { get: () => max_context, set: (v) => { max_context = v; } },
-        swipes: { get: () => swipes, set: (v) => { swipes = v; } },
-        firstRun: { get: () => firstRun, set: (v) => { firstRun = Boolean(v); } },
-    }),
     getExtraRawSettingsFields: () => ({
         accountStorage: accountStorage.getState(),
         currentVersion, user_avatar,
@@ -6256,29 +6079,20 @@ export function setGenerationParamsFromPreset(preset) {
     $('#max_context_unlocked').prop('checked', needsUnlock).trigger('change');
 
     if (preset.genamt !== undefined) {
-        amount_gen = preset.genamt;
+        setAmountGen(preset.genamt);
         $('#amount_gen').val(amount_gen);
         $('#amount_gen_counter').val(amount_gen);
     }
 
     if (preset.max_length !== undefined) {
-        max_context = preset.max_length;
+        setMaxContext(preset.max_length);
         $('#max_context').val(max_context);
         $('#max_context_counter').val(max_context);
     }
 }
 
 const messageEditor = createMessageEditorController({
-    getChat: () => chat,
-    getChatMetadata: () => chat_metadata,
     getChatElement: () => chatElement,
-    getName1: () => name1,
-    getName2: () => name2,
-    getIsSendPress: () => is_send_press,
-    getThisEditMesId: () => this_edit_mes_id,
-    setThisEditMesId: (value) => { this_edit_mes_id = value; },
-    getThisEditMesChname: () => this_edit_mes_chname,
-    setThisEditMesChname: (value) => { this_edit_mes_chname = value; },
     get regex_placement() { return regex_placement; },
     get getRegexedString() { return getRegexedString; },
     get power_user() { return power_user; },
@@ -6445,7 +6259,7 @@ export function removeDepthPrompts() {
  * @param {boolean} reset Should a metadata be reset by this call.
  */
 export function updateChatMetadata(newValues, reset) {
-    chat_metadata = reset ? { ...newValues } : { ...chat_metadata, ...newValues };
+    setChatMetadata(reset ? { ...newValues } : { ...chat_metadata, ...newValues });
 }
 
 
@@ -6474,9 +6288,9 @@ export function callPopup(text, type, inputValue = '', { okButton, rows, wide, w
         return okButton ?? t`Delete`;
     }
 
-    dialogueCloseStop = true;
+    setDialogueCloseStop(true);
     if (type) {
-        popup_type = type;
+        setPopupType(type);
     }
 
     const $dialoguePopup = $('#dialogue_popup');
@@ -6509,88 +6323,16 @@ export function callPopup(text, type, inputValue = '', { okButton, rows, wide, w
     });
 
     return new Promise((resolve) => {
-        dialogueResolve = resolve;
+        setDialogueResolve(resolve);
     });
 }
 
 export async function saveMetadata(options = {}) {
-    const withMetadata = (options && typeof options === 'object') ? options.withMetadata : undefined;
-    const throwOnError = Boolean(options && typeof options === 'object' && options.throwOnError);
-
-    try {
-        // Group metadata failures use the complete writer. Preserve its messages
-        // before an awaited request can outlive the active target.
-        const saveContext = buildActiveChatSaveContext({ withMetadata, withMessages: Boolean(selected_group) });
-        if (!saveContext) {
-            return;
-        }
-
-        await runSerializedChatWrite(async () => {
-            activeChatSaveContext = saveContext;
-            isChatSaving = true;
-
-            const saved = await saveChatMetadataForContext(withMetadata, 0, saveContext);
-            if (!saved) {
-                if (saveContext.kind === 'group') {
-                    if (throwOnError) {
-                        throw new Error(t`Group chat metadata could not be saved.`);
-                    }
-                } else {
-                    await saveChatInternal({ withMetadata, _context: saveContext, throwOnError });
-                }
-            }
-
-            finishActiveChatSaveContext(saveContext);
-        });
-    } catch (error) {
-        console.error('Error saving chat metadata', error);
-        if (throwOnError) {
-            throw error;
-        }
-    } finally {
-        activeChatSaveContext = null;
-        isChatSaving = false;
-    }
+    return await chatPersistenceController.saveMetadata(options);
 }
 
 export async function saveChatConditional(options = {}) {
-    try {
-        cancelDebouncedChatSave();
-        const saveContext = buildActiveChatSaveContext();
-        if (!saveContext) {
-            return;
-        }
-        const lukerGenerationId = (options && typeof options === 'object' && typeof options.lukerGenerationId === 'string')
-            ? options.lukerGenerationId.trim()
-            : '';
-        if (lukerGenerationId) {
-            saveContext.lukerGenerationId = lukerGenerationId;
-        }
-        const lukerGenerationIds = (options && typeof options === 'object' && Array.isArray(options.lukerGenerationIds))
-            ? options.lukerGenerationIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
-            : [];
-        if (lukerGenerationIds.length > 0) {
-            saveContext.lukerGenerationIds = lukerGenerationIds;
-        }
-
-        await runSerializedChatWrite(async () => {
-            activeChatSaveContext = saveContext;
-            isChatSaving = true;
-
-            if (saveContext.kind === 'group') {
-                await saveGroupChat(saveContext.groupId, true, false, 0, { ...saveContext, skipSerialization: true });
-            } else {
-                await saveChatInternal({ _context: saveContext });
-            }
-
-            finishActiveChatSaveContext(saveContext);
-        });
-    } catch (error) {
-        console.error('Error saving chat', error);
-    } finally {
-        activeChatSaveContext = null;
-        isChatSaving = false;
-    }
+    return await chatPersistenceController.saveChatConditional(options);
 }
 
 /**
@@ -6673,24 +6415,10 @@ const characterEditor = createCharacterEditorController({
     get POPUP_TYPE() { return POPUP_TYPE; },
     get POPUP_RESULT() { return POPUP_RESULT; },
     get lodash() { return lodash; },
-    get toastr() { return toastr; },
-    getCharacters: () => characters,
-    getThisChid: () => this_chid,
-    getMenuType: () => menu_type,
-    getSelectedButton: () => selected_button,
-    getFavChChecked: () => fav_ch_checked,
-    getIsCharacterDeletionInProgress: () => isCharacterDeletionInProgress,
-    getCreateSave: () => create_save,
     getSelectedGroup: () => selected_group,
-    getIsGroupGenerating: () => is_group_generating,
-    getIsSendPress: () => is_send_press,
     getPowerUser: () => power_user,
     getWorldInfo: () => world_info,
     getWorldNames: () => world_names,
-    getDefaultSaveEditTimeout: () => DEFAULT_SAVE_EDIT_TIMEOUT,
-    getTalkativenessDefault: () => talkativeness_default,
-    getDepthPromptDepthDefault: () => depth_prompt_depth_default,
-    getDepthPromptRoleDefault: () => depth_prompt_role_default,
     debounce,
     getRequestHeaders,
     getCharacterName: (...args) => getCharacterName(...args),
@@ -6704,13 +6432,13 @@ const characterEditor = createCharacterEditorController({
     openWorldInfoEditor,
     setWorldInfoButtonClass,
     translate,
-    isMobile,
     saveSettingsDebounced,
     favsToHotswap,
     createTagMapFromList,
     callGenericPopup,
     getCharactersList: (...args) => getCharacters(...args),
     getOneCharacter: (...args) => getOneCharacter(...args),
+    unshallowCharacter: (...args) => unshallowCharacter(...args),
     select_rm_info: (...args) => select_rm_info(...args),
     regenerateFirstCharacterMessageIfNeeded: (...args) => chatSessionController.regenerateFirstCharacterMessageIfNeeded(...args),
 });
@@ -6738,23 +6466,7 @@ export async function createOrEditCharacter(e) {
 const swipeController = createSwipeController({
     INTERACTABLE_CONTROL_CLASS,
     get Popup() { return Popup; },
-    getChat: () => chat,
-    getChatMetadata: () => chat_metadata,
     getChatElement: () => chatElement,
-    getSwipesEnabled: () => swipes,
-    getSwipesHidden: () => swipesHidden,
-    setSwipesHidden: (value) => { swipesHidden = value; },
-    getSwipeState: () => swipeState,
-    setSwipeState: (value) => { swipeState = value; },
-    getThisEditMesId: () => this_edit_mes_id,
-    getLastSwipeInfo: () => lastSwipeInfo,
-    setLastSwipeInfo: (value) => { lastSwipeInfo = value; },
-    getRecentSwipes: () => recentSwipes,
-    setRecentSwipes: (value) => { recentSwipes = value; },
-    getAnimationDuration: () => animation_duration,
-    getIsSendPress: () => is_send_press,
-    setIsSendPress: (value) => { is_send_press = value; },
-    getStreamingProcessor: () => streamingProcessor,
     getPowerUser: () => power_user,
     isGenerating,
     isStreamingEnabled,
@@ -6974,7 +6686,7 @@ function addDebugFunctions() {
     };
 
     registerDebugFunction('forceOnboarding', 'Force onboarding', 'Forces the onboarding process to restart.', async () => {
-        firstRun = true;
+        setFirstRun(true);
         if (!(await saveSettings()).ok) return;
         location.reload();
     });
@@ -7065,7 +6777,7 @@ function restoreCharacterSearchVisibility() {
 
 const beforeUnloadCoordinator = createBeforeUnloadCoordinator({
     hasUnloadGuard: () => hasUnloadGuard(),
-    isGenerationActive: () => is_send_press || Boolean(streamingProcessor) || is_group_generating,
+    isGenerationActive: () => isGenerationInFlight() || Boolean(streamingProcessor),
     hasActiveMessageEdit,
     getSendTextareaValue: () => $('#send_textarea').val(),
     isChatSaving: () => isChatSaving,
@@ -7097,14 +6809,7 @@ export function handleBeforeUnload(e) {
 }
 
 const currentChatTools = createCurrentChatToolsController({
-    getChat: () => chat,
-    getChatMetadata: () => chat_metadata,
     getChatElement: () => chatElement,
-    getName1: () => name1,
-    getName2: () => name2,
-    getSystemUserName: () => systemUserName,
-    getSystemAvatar: () => system_avatar,
-    getAnimationDuration: () => animation_duration,
     getPowerUser: () => power_user,
     get system_message_types() { return system_message_types; },
     get POPUP_TYPE() { return POPUP_TYPE; },
@@ -7128,32 +6833,10 @@ const chatDomBindings = createChatDomBindings({
     get Popup() { return Popup; },
     get POPUP_TYPE() { return POPUP_TYPE; },
     get POPUP_RESULT() { return POPUP_RESULT; },
-    get neutralCharacterName() { return neutralCharacterName; },
-    getChat: () => chat,
-    getCharacters: () => characters,
-    getThisChid: () => this_chid,
     getSelectedGroup: () => selected_group,
     getGroups: () => groups,
-    getChatMetadata: () => chat_metadata,
     getChatElement: () => chatElement,
-    getName1: () => name1,
-    getName2: () => name2,
-    getIsDeleteMode: () => is_delete_mode,
-    setIsDeleteMode: (value) => { is_delete_mode = value; },
-    getIsSendPress: () => is_send_press,
-    setIsSendPress: (value) => { is_send_press = value; },
     getIsGroupGenerating: () => is_group_generating,
-    setIsSendTextareaComposing: (value) => { isSendTextareaComposing = value; },
-    getThisEditMesId: () => this_edit_mes_id,
-    setSwipes: (value) => { swipes = value; },
-    getSwipeState: () => swipeState,
-    getScrollLock: () => scrollLock,
-    setScrollLock: (value) => { scrollLock = value; },
-    getLastAutoScrollTop: () => lastAutoScrollTop,
-    setLastAutoScrollTop: (value) => { lastAutoScrollTop = value; },
-    setChatDragDropHandler: (handler) => { chatDragDropHandler = handler; },
-    getAnimationDuration: () => animation_duration,
-    getAnimationEasing: () => animation_easing,
     getPowerUser: () => power_user,
     closeMessageEditor,
     hideSwipeButtons,
@@ -7218,18 +6901,9 @@ const characterDomBindings = createCharacterDomBindings({
     get DOMPurify() { return DOMPurify; },
     get accountStorage() { return accountStorage; },
     get tag_import_setting() { return tag_import_setting; },
-    getCharacters: () => characters,
-    getThisChid: () => this_chid,
     setCharacterId,
     getSelectedGroup: () => selected_group,
-    setSelectedButton: (value) => { selected_button = value; },
-    getMenuType: () => menu_type,
-    getCreateSave: () => create_save,
-    getFavChChecked: () => fav_ch_checked,
-    getAnimationDuration: () => animation_duration,
-    getAnimationEasing: () => animation_easing,
     getPowerUser: () => power_user,
-    setCharDragDropHandler: (handler) => { charDragDropHandler = handler; },
     selectRightMenuWithAnimation,
     select_rm_characters: (...args) => select_rm_characters(...args),
     select_rm_create: (...args) => characterCatalog.select_rm_create(...args),
@@ -7279,17 +6953,6 @@ const characterDomBindings = createCharacterDomBindings({
 });
 
 const shellDomBindings = createShellDomBindings({
-    getDialogueResolve: () => dialogueResolve,
-    setDialogueResolve: (fn) => { dialogueResolve = fn; },
-    getDialogueCloseStop: () => dialogueCloseStop,
-    setDialogueCloseStop: (value) => { dialogueCloseStop = value; },
-    getPopupType: () => popup_type,
-    setPopupType: (value) => { popup_type = value; },
-    getMainApi: () => main_api,
-    setAmountGen: (value) => { amount_gen = value; },
-    setMaxContext: (value) => { max_context = value; },
-    getAnimationDuration: () => animation_duration,
-    getAnimationEasing: () => animation_easing,
     cancelStatusCheck,
     changeMainAPI,
     saveSettingsDebounced: (...args) => saveSettingsDebounced(...args),

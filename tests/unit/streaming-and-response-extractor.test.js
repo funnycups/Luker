@@ -1,4 +1,13 @@
-import { afterEach, describe, expect, jest, test } from '@jest/globals';
+/**
+ * @jest-environment jsdom
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import v8 from 'node:v8';
+
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 import { clearPerSwipeExtraFields } from '../../public/scripts/chats/swipe-controller.js';
 import { SWIPE_DIRECTION, SWIPE_SOURCE } from '../../public/scripts/constants.js';
@@ -9,6 +18,35 @@ import {
     createStreamingProcessorClass,
     createTempResponseLengthController,
 } from '../../public/scripts/generation/streaming-processor.js';
+import {
+    amount_gen,
+    appRuntimeState,
+    resetAllRuntimeStores,
+    setAmountGen,
+    setChat,
+    setMainApi,
+    setName1,
+    setName2,
+    setScrollLock,
+    setStreamingProcessor,
+} from '../../public/scripts/state/index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+globalThis.structuredClone ??= (value) => v8.deserialize(v8.serialize(value));
+
+function loadRealJQuery() {
+    const jqSource = fs.readFileSync(
+        path.resolve(__dirname, '../../public/lib/jquery-3.5.1.min.js'),
+        'utf8',
+    );
+    const factory = new Function('window', 'document', jqSource);
+    factory.call(window, window, document);
+    globalThis.jQuery = window.jQuery;
+    globalThis.$ = window.$;
+}
+
+loadRealJQuery();
 
 function createEventBus() {
     const listeners = new Map();
@@ -40,69 +78,6 @@ function createEventBus() {
             return (listeners.get(event) || []).length;
         },
     };
-}
-
-class FakeHtmlElement {
-    constructor(tagName = 'div') {
-        this.tagName = String(tagName).toUpperCase();
-        this.className = '';
-        this.textContent = '';
-        this.innerHTML = '';
-        this.title = '';
-        this.href = '';
-        this.target = '';
-        this.rel = '';
-        this.attrs = new Map();
-        this.children = [];
-        this.classList = {
-            _set: new Set(),
-            toggle: (name, force) => {
-                const add = force === undefined ? !this.classList._set.has(name) : Boolean(force);
-                if (add) this.classList._set.add(name);
-                else this.classList._set.delete(name);
-                return add;
-            },
-            contains: (name) => this.classList._set.has(name),
-        };
-        this.ownerDocument = null;
-        this._queryMap = new Map();
-    }
-
-    setAttribute(name, value) {
-        this.attrs.set(name, String(value));
-    }
-
-    appendChild(child) {
-        this.children.push(child);
-        return child;
-    }
-
-    append(...nodes) {
-        this.children.push(...nodes);
-    }
-
-    querySelector(selector) {
-        return this._queryMap.get(selector) ?? null;
-    }
-}
-
-function createFakeDocument(elements = {}) {
-    const doc = {
-        createElement(tagName) {
-            const el = new FakeHtmlElement(tagName);
-            el.ownerDocument = doc;
-            return el;
-        },
-        querySelector(selector) {
-            return elements[selector] ?? null;
-        },
-    };
-    for (const el of Object.values(elements)) {
-        if (el && typeof el === 'object') {
-            el.ownerDocument = doc;
-        }
-    }
-    return doc;
 }
 
 const CHAT_COMPLETION_SOURCES = {
@@ -143,7 +118,7 @@ const REGEX_PLACEMENT = {
 };
 
 function createResponseExtractorHarness(overrides = {}) {
-    const state = {
+    const initial = {
         mainApi: 'openai',
         oaiSettings: {
             chat_completion_source: CHAT_COMPLETION_SOURCES.OPENAI,
@@ -175,6 +150,24 @@ function createResponseExtractorHarness(overrides = {}) {
         ...overrides,
     };
 
+    setMainApi(initial.mainApi);
+    setName1(initial.name1);
+    setName2(initial.name2);
+
+    const state = {
+        get mainApi() { return appRuntimeState.generationRuntime.main_api; },
+        set mainApi(v) { setMainApi(v); },
+        oaiSettings: initial.oaiSettings,
+        textgenSettings: initial.textgenSettings,
+        powerUser: initial.powerUser,
+        selectedGroup: initial.selectedGroup,
+        get name1() { return appRuntimeState.chatSession.name1; },
+        set name1(v) { setName1(v); },
+        get name2() { return appRuntimeState.chatSession.name2; },
+        set name2(v) { setName2(v); },
+        latestPrefix: initial.latestPrefix,
+    };
+
     const mocks = {
         isDataURL: jest.fn((v) => typeof v === 'string' && v.startsWith('data:')),
         parseNovelAILogprobs: jest.fn((x) => ({ novel: x })),
@@ -196,13 +189,10 @@ function createResponseExtractorHarness(overrides = {}) {
     };
 
     const extractor = createResponseExtractor({
-        getMainApi: () => state.mainApi,
         getOaiSettings: () => state.oaiSettings,
         getTextgenSettings: () => state.textgenSettings,
         getPowerUser: () => state.powerUser,
         getSelectedGroup: () => state.selectedGroup,
-        getName1: () => state.name1,
-        getName2: () => state.name2,
         chat_completion_sources: CHAT_COMPLETION_SOURCES,
         textgen_types: TEXTGEN_TYPES,
         regex_placement: REGEX_PLACEMENT,
@@ -222,28 +212,25 @@ function createStreamingHarness(overrides = {}) {
         return originalEmit(event, ...args);
     };
 
-    const citationsWrapper = new FakeHtmlElement('div');
-    const messageDom = new FakeHtmlElement('div');
-    const messageTextDom = new FakeHtmlElement('div');
-    const messageTimerDom = new FakeHtmlElement('div');
-    const messageTokenCounterDom = new FakeHtmlElement('div');
-    const sendTextarea = new FakeHtmlElement('textarea');
-    messageDom._queryMap.set('.mes_text', messageTextDom);
-    messageDom._queryMap.set('.mes_timer', messageTimerDom);
-    messageDom._queryMap.set('.tokenCounterDisplay', messageTokenCounterDom);
-    messageDom._queryMap.set('.mes_citations_wrapper', citationsWrapper);
+    document.body.innerHTML = `
+        <textarea id="send_textarea"></textarea>
+        <div id="chat">
+            <div class="mes" mesid="0">
+                <div class="mes_text"></div>
+                <div class="mes_timer"></div>
+                <div class="tokenCounterDisplay"></div>
+                <div class="mes_citations_wrapper"></div>
+            </div>
+        </div>
+    `;
+    const sendTextarea = document.querySelector('#send_textarea');
+    const messageDom = document.querySelector('#chat .mes[mesid="0"]');
+    const messageTextDom = messageDom.querySelector('.mes_text');
+    const messageTimerDom = messageDom.querySelector('.mes_timer');
+    const messageTokenCounterDom = messageDom.querySelector('.tokenCounterDisplay');
+    const citationsWrapper = messageDom.querySelector('.mes_citations_wrapper');
 
-    const doc = createFakeDocument({
-        '#send_textarea': sendTextarea,
-        '#chat .mes[mesid="0"]': messageDom,
-    });
-    citationsWrapper.ownerDocument = doc;
-
-    const fakeMessageElement = {
-        get: (idx) => (idx === 0 ? messageDom : undefined),
-    };
-
-    const state = {
+    const initial = {
         epoch: 1,
         scrollLock: false,
         streamingProcessor: null,
@@ -260,6 +247,28 @@ function createStreamingHarness(overrides = {}) {
         lastGenerationId: 'gen-123',
         appendResult: true,
         ...overrides,
+    };
+
+    setScrollLock(initial.scrollLock);
+    setStreamingProcessor(initial.streamingProcessor);
+    setMainApi(initial.mainApi);
+    setChat(initial.chat);
+
+    const state = {
+        epoch: initial.epoch,
+        get scrollLock() { return appRuntimeState.chatSession.scrollLock; },
+        set scrollLock(v) { setScrollLock(v); },
+        get streamingProcessor() { return appRuntimeState.generationRuntime.streamingProcessor; },
+        set streamingProcessor(v) { setStreamingProcessor(v); },
+        get mainApi() { return appRuntimeState.generationRuntime.main_api; },
+        set mainApi(v) { setMainApi(v); },
+        get chat() { return appRuntimeState.chatSession.chat; },
+        set chat(v) { setChat(v); },
+        powerUser: initial.powerUser,
+        serverPersistenceEnabled: initial.serverPersistenceEnabled,
+        serverPersistedReply: initial.serverPersistedReply,
+        lastGenerationId: initial.lastGenerationId,
+        appendResult: initial.appendResult,
     };
 
     class FakeReasoningHandler {
@@ -288,16 +297,7 @@ function createStreamingHarness(overrides = {}) {
         async tick(fn) { return fn(); }
     }
 
-    const jqCalls = [];
-    const fakeJQuery = jest.fn((arg) => {
-        jqCalls.push(arg);
-        return { wrapped: arg };
-    });
-
     const host = {
-        document: doc,
-        HTMLElement: FakeHtmlElement,
-        $: fakeJQuery,
         eventSource: eventBus,
         event_types: {
             STREAM_TOKEN_RECEIVED: 'stream_token_received',
@@ -307,14 +307,8 @@ function createStreamingHarness(overrides = {}) {
         ReasoningHandler: FakeReasoningHandler,
         Stopwatch: FakeStopwatch,
         getChatTransitionEpoch: () => state.epoch,
-        getChat: () => state.chat,
-        getChatElement: () => ({ find: jest.fn(() => fakeMessageElement) }),
+        getChatElement: () => $('#chat'),
         getPowerUser: () => state.powerUser,
-        getMainApi: () => state.mainApi,
-        getScrollLock: () => state.scrollLock,
-        setScrollLock: (v) => { state.scrollLock = v; },
-        getStreamingProcessor: () => state.streamingProcessor,
-        setStreamingProcessor: (v) => { state.streamingProcessor = v; },
         deactivateSendButtons: jest.fn(),
         unblockGeneration: jest.fn(),
         saveReply: jest.fn(async ({ getMessage }) => {
@@ -372,7 +366,6 @@ function createStreamingHarness(overrides = {}) {
         eventBus,
         emitted,
         dom: {
-            doc,
             messageDom,
             messageTextDom,
             messageTimerDom,
@@ -380,10 +373,16 @@ function createStreamingHarness(overrides = {}) {
             citationsWrapper,
             sendTextarea,
         },
-        jqCalls,
-        fakeJQuery,
     };
 }
+
+beforeEach(() => {
+    resetAllRuntimeStores();
+});
+
+afterEach(() => {
+    resetAllRuntimeStores();
+});
 
 describe('createTempResponseLengthController', () => {
     afterEach(() => {
@@ -393,12 +392,10 @@ describe('createTempResponseLengthController', () => {
     test('saves, reports customization, and restores openai_max_tokens vs amount_gen', () => {
         jest.spyOn(console, 'log').mockImplementation(() => {});
         const oaiSettings = { openai_max_tokens: 300 };
-        let amountGen = 150;
+        setAmountGen(150);
         const eventBus = createEventBus();
 
         const controller = createTempResponseLengthController({
-            getAmountGen: () => amountGen,
-            setAmountGen: (v) => { amountGen = v; },
             getOaiSettings: () => oaiSettings,
             eventSource: eventBus,
             event_types: {
@@ -420,17 +417,17 @@ describe('createTempResponseLengthController', () => {
 
         controller.save('textgenerationwebui', 256);
         expect(controller.isCustomized()).toBe(true);
-        expect(amountGen).toBe(256);
+        expect(amount_gen).toBe(256);
         // Restoring with null falls back to lastApi saved by save()
         controller.restore(null);
         expect(controller.isCustomized()).toBe(false);
-        expect(amountGen).toBe(150);
+        expect(amount_gen).toBe(150);
     });
 
     test('registers and removes event hooks for openai and non-openai APIs', async () => {
         jest.spyOn(console, 'log').mockImplementation(() => {});
         const oaiSettings = { openai_max_tokens: 400 };
-        let amountGen = 200;
+        setAmountGen(200);
         const eventBus = createEventBus();
         const eventTypes = {
             CHAT_COMPLETION_SETTINGS_READY: 'chat_completion_settings_ready',
@@ -438,8 +435,6 @@ describe('createTempResponseLengthController', () => {
         };
 
         const controller = createTempResponseLengthController({
-            getAmountGen: () => amountGen,
-            setAmountGen: (v) => { amountGen = v; },
             getOaiSettings: () => oaiSettings,
             eventSource: eventBus,
             event_types: eventTypes,
@@ -467,14 +462,14 @@ describe('createTempResponseLengthController', () => {
         expect(eventBus.listenerCount(eventTypes.GENERATE_AFTER_DATA)).toBe(1);
         await eventBus.emit(eventTypes.GENERATE_AFTER_DATA);
         expect(controller.isCustomized()).toBe(false);
-        expect(amountGen).toBe(200);
+        expect(amount_gen).toBe(200);
 
         controller.save('kobold', 96);
         const removedKoboldHook = controller.setupEventHook('kobold');
         controller.removeEventHook('kobold', removedKoboldHook);
         await eventBus.emit(eventTypes.GENERATE_AFTER_DATA);
         expect(controller.isCustomized()).toBe(true);
-        expect(amountGen).toBe(96);
+        expect(amount_gen).toBe(96);
         expect(koboldHook).toBeInstanceOf(Function);
     });
 });
@@ -753,7 +748,7 @@ describe('createStreamingProcessorClass', () => {
 
     test('streams frames, tracks citations/result, respects scrollLock, and finalizes cleanly', async () => {
         jest.spyOn(console, 'warn').mockImplementation(() => {});
-        const { StreamingProcessor, host, state, emitted, dom, jqCalls } = createStreamingHarness();
+        const { StreamingProcessor, host, state, emitted, dom } = createStreamingHarness();
         const processor = new StreamingProcessor('normal', false, new Date(Date.now() - 100), '', {});
         state.streamingProcessor = processor;
         processor.generator = async function* () {
@@ -785,7 +780,6 @@ describe('createStreamingProcessorClass', () => {
         expect(returned).toBe('Hello world');
         expect(processor.result).toBe('Hello world');
         expect(processor.citations).toEqual([{ title: 'Example', url: 'https://example.com', text: 'quote' }]);
-        expect(host.setScrollLock).toBeDefined();
         expect(state.scrollLock).toBe(false);
         expect(host.scrollChatToBottom).toHaveBeenCalledTimes(3);
 
@@ -805,8 +799,10 @@ describe('createStreamingProcessorClass', () => {
         expect(state.chat[0].swipe_info[1].extra.token_count).toBeUndefined();
         expect(state.chat[0].swipe_info[1].extra.reasoning).toBeUndefined();
         expect(state.chat[0].swipe_info[1].extra.finish_reason).toBeUndefined();
-        expect(jqCalls).toContain(dom.messageDom);
-        expect(host.appendMediaToMessage).toHaveBeenCalled();
+        expect(host.appendMediaToMessage).toHaveBeenCalledWith(
+            state.chat[0],
+            expect.objectContaining({ 0: dom.messageDom, length: 1 }),
+        );
         expect(emitted.some((e) => e.event === 'message_received')).toBe(true);
         expect(emitted.some((e) => e.event === 'character_message_rendered')).toBe(true);
     });

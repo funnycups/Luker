@@ -6,6 +6,14 @@ import { t } from '../i18n.js';
 import { mergeCitations, renderMessageCitations } from '../lib/citations.js';
 import { applyCodeBlockWrapSafety } from '../lib/code-block-wrap.js';
 import { resolveStreamingFinalReturn, resolveStreamingFrameDisplay } from '../lib/streaming-tool-reply.js';
+import { chat, scrollLock, setScrollLock } from '../state/chat-session-store.js';
+import {
+    amount_gen,
+    main_api,
+    setAmountGen,
+    setStreamingProcessor,
+    streamingProcessor,
+} from '../state/generation-runtime-store.js';
 
 export function createTempResponseLengthController(host) {
     const getEventSource = () => host.eventSource ?? eventSource;
@@ -29,8 +37,8 @@ export function createTempResponseLengthController(host) {
             originalResponseLength = oaiSettings.openai_max_tokens;
             oaiSettings.openai_max_tokens = responseLength;
         } else {
-            originalResponseLength = host.getAmountGen();
-            host.setAmountGen(responseLength);
+            originalResponseLength = amount_gen;
+            setAmountGen(responseLength);
         }
 
         lastApi = api;
@@ -52,7 +60,7 @@ export function createTempResponseLengthController(host) {
         if (api === 'openai') {
             host.getOaiSettings().openai_max_tokens = originalResponseLength;
         } else {
-            host.setAmountGen(originalResponseLength);
+            setAmountGen(originalResponseLength);
         }
 
         console.log('[TempResponseLength] Restored original response length:', originalResponseLength);
@@ -114,14 +122,8 @@ export function createTempResponseLengthController(host) {
 }
 
 export function createStreamingProcessorClass(host) {
-    const getDocument = () => host.document ?? globalThis.document;
-    const getJQuery = () => host.$ ?? globalThis.$;
     const getEventSource = () => host.eventSource ?? eventSource;
     const getEventTypes = () => host.event_types ?? event_types;
-    const isHtmlElement = (el) => {
-        const Ctor = host.HTMLElement ?? globalThis.HTMLElement;
-        return Boolean(Ctor && el instanceof Ctor);
-    };
 
     class StreamingProcessor {
         /**
@@ -144,7 +146,7 @@ export function createStreamingProcessorClass(host) {
             /** @type {HTMLElement} */
             this.messageTokenCounterDom = null;
             /** @type {HTMLTextAreaElement} */
-            this.sendTextarea = getDocument().querySelector('#send_textarea');
+            this.sendTextarea = document.querySelector('#send_textarea');
             this.type = type;
             this.force_name2 = forceName2;
             this.isStopped = false;
@@ -202,7 +204,7 @@ export function createStreamingProcessorClass(host) {
          */
         async #checkDomElements(messageId, continueOnReasoning = null) {
             if (this.messageDom === null || this.messageTextDom === null) {
-                this.messageDom = getDocument().querySelector(`#chat .mes[mesid="${messageId}"]`);
+                this.messageDom = document.querySelector(`#chat .mes[mesid="${messageId}"]`);
                 this.messageTextDom = this.messageDom?.querySelector('.mes_text');
                 this.messageTimerDom = this.messageDom?.querySelector('.mes_timer');
                 this.messageTokenCounterDom = this.messageDom?.querySelector('.tokenCounterDisplay');
@@ -214,7 +216,7 @@ export function createStreamingProcessorClass(host) {
         }
 
         #updateMessageBlockVisibility() {
-            if (isHtmlElement(this.messageDom) && Array.isArray(this.toolCalls) && this.toolCalls.length > 0) {
+            if (this.messageDom instanceof HTMLElement && Array.isArray(this.toolCalls) && this.toolCalls.length > 0) {
                 const shouldHide = ['', '...'].includes(this.result) && !this.showingToolCallPreview && !this.reasoningHandler.reasoning;
                 this.messageDom.classList.toggle('displayNone', shouldHide);
             }
@@ -243,14 +245,14 @@ export function createStreamingProcessorClass(host) {
             if (this.isStaleEpoch()) {
                 return -1;
             }
-            messageId = host.getChat().length - 1;
+            messageId = chat.length - 1;
             await this.#checkDomElements(messageId, continueOnReasoning);
             if (this.isStaleEpoch()) {
                 return -1;
             }
             this.markUIGenStarted();
             host.hideSwipeButtons({ hideCounters: true });
-            host.setScrollLock(false);
+            setScrollLock(false);
             host.scrollChatToBottom({ waitForFrame: true });
             return messageId;
         }
@@ -289,67 +291,65 @@ export function createStreamingProcessorClass(host) {
                 }
             }
 
-            if (!host.getChat()[messageId]) {
+            if (!chat[messageId]) {
                 return;
             }
-            const mesChanged = host.getChat()[messageId].mes !== processedText;
+            const mesChanged = chat[messageId].mes !== processedText;
             await this.#checkDomElements(messageId);
-            if (this.isStaleEpoch() || !host.getChat()[messageId]) {
+            if (this.isStaleEpoch() || !chat[messageId]) {
                 return;
             }
             this.#updateMessageBlockVisibility();
             const currentTime = new Date();
-            const liveChat = host.getChat();
-            liveChat[messageId].mes = processedText;
-            liveChat[messageId].gen_started = this.timeStarted;
-            liveChat[messageId].gen_finished = currentTime;
-            if (!liveChat[messageId].extra) {
-                liveChat[messageId].extra = {};
+            chat[messageId].mes = processedText;
+            chat[messageId].gen_started = this.timeStarted;
+            chat[messageId].gen_finished = currentTime;
+            if (!chat[messageId].extra) {
+                chat[messageId].extra = {};
             }
-            liveChat[messageId].extra.time_to_first_token = this.timeToFirstToken;
+            chat[messageId].extra.time_to_first_token = this.timeToFirstToken;
 
             // Update reasoning
             await this.reasoningHandler.process(messageId, mesChanged, this.promptReasoning);
-            if (this.isStaleEpoch() || !host.getChat()[messageId]) {
+            if (this.isStaleEpoch() || !chat[messageId]) {
                 return;
             }
-            processedText = host.getChat()[messageId].mes;
+            processedText = chat[messageId].mes;
 
             // Token count update.
             const tokenCountText = this.reasoningHandler.reasoning + processedText;
             const powerUser = host.getPowerUser();
             const currentTokenCount = isFinal && powerUser.message_token_count_enabled ? await host.resolveAssistantTokenCount(tokenCountText) : 0;
-            if (this.isStaleEpoch() || !host.getChat()[messageId]) {
+            if (this.isStaleEpoch() || !chat[messageId]) {
                 return;
             }
-            const currentChat = host.getChat();
             if (currentTokenCount) {
-                currentChat[messageId].extra.token_count = currentTokenCount;
-                if (isHtmlElement(this.messageTokenCounterDom)) {
+                chat[messageId].extra.token_count = currentTokenCount;
+                if (this.messageTokenCounterDom instanceof HTMLElement) {
                     this.messageTokenCounterDom.textContent = `${currentTokenCount}t`;
                 }
             }
 
-            if ((this.type == 'swipe' || this.type === 'continue') && Array.isArray(currentChat[messageId].swipes)) {
-                currentChat[messageId].swipes[currentChat[messageId].swipe_id] = processedText;
-                currentChat[messageId].swipe_info[currentChat[messageId].swipe_id] = {
-                    'send_date': currentChat[messageId].send_date,
-                    'gen_started': currentChat[messageId].gen_started,
-                    'gen_finished': currentChat[messageId].gen_finished,
-                    'extra': structuredClone(currentChat[messageId].extra),
+            if ((this.type == 'swipe' || this.type === 'continue') && Array.isArray(chat[messageId].swipes)) {
+                chat[messageId].swipes[chat[messageId].swipe_id] = processedText;
+                chat[messageId].swipe_info[chat[messageId].swipe_id] = {
+                    'send_date': chat[messageId].send_date,
+                    'gen_started': chat[messageId].gen_started,
+                    'gen_finished': chat[messageId].gen_finished,
+                    'extra': structuredClone(chat[messageId].extra),
                 };
             }
 
             const formattedText = host.messageFormatting(
                 processedText,
-                currentChat[messageId].name,
-                currentChat[messageId].is_system,
-                currentChat[messageId].is_user,
+                chat[messageId].name,
+                chat[messageId].is_system,
+                chat[messageId].is_user,
                 messageId,
                 {},
                 false,
             );
-            if (isHtmlElement(this.messageTextDom)) {
+            if (this.messageTextDom instanceof HTMLElement) {
                 if (powerUser.stream_fade_in) {
                     host.applyStreamFadeIn(this.messageTextDom, formattedText);
                 } else {
@@ -359,14 +359,14 @@ export function createStreamingProcessorClass(host) {
             }
 
             const timePassed = host.formatGenerationTimer(this.timeStarted, currentTime, currentTokenCount, this.reasoningHandler.getDuration(), this.timeToFirstToken);
-            if (isHtmlElement(this.messageTimerDom)) {
+            if (this.messageTimerDom instanceof HTMLElement) {
                 this.messageTimerDom.textContent = timePassed.timerValue;
                 this.messageTimerDom.title = timePassed.timerTitle;
             }
 
             this.setFirstSwipe(messageId);
 
-            if (!host.getScrollLock() && !this.isStaleEpoch()) {
+            if (!scrollLock && !this.isStaleEpoch()) {
                 host.scrollChatToBottom({ waitForFrame: true });
             }
         }
@@ -391,7 +391,7 @@ export function createStreamingProcessorClass(host) {
                 return;
             }
             const messageElement = host.getChatElement().find(`.mes[mesid="${messageId}"]`);
-            const message = host.getChat()[messageId];
+            const message = chat[messageId];
             const prevFinishReason = message?.extra?.finish_reason ?? null;
             const isPauseTurnContinue = this.type === 'continue' && prevFinishReason === 'pause_turn';
             // Stamp before swipe_info clones extra. A non-stop reason (`tool_calls`,
@@ -492,7 +492,6 @@ export function createStreamingProcessorClass(host) {
                 if (this.isStaleEpoch()) {
                     return;
                 }
-                const $ = getJQuery();
                 host.appendMediaToMessage(message, $(this.messageDom));
             }
 
@@ -552,7 +551,7 @@ export function createStreamingProcessorClass(host) {
             const isAborted = this.abortController.signal.aborted;
             if (!isAborted && host.getPowerUser().auto_swipe && host.generatedTextFiltered(text)) {
                 this.markUIGenStopped();
-                return await host.swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.AUTO_SWIPE, repeated: true, forceMesId: host.getChat().length - 1 });
+                return await host.swipe(null, SWIPE_DIRECTION.RIGHT, { source: SWIPE_SOURCE.AUTO_SWIPE, repeated: true, forceMesId: chat.length - 1 });
             }
             // luker_generation_id is a protocol-layer ack/dedup token; it travels in
             // the request body of append/patch, not embedded in chat[i].extra. Keeping
@@ -560,14 +559,13 @@ export function createStreamingProcessorClass(host) {
             // Only types that initiated Luker server persistence own this tracker;
             // swipe/continue must never inherit the previous turn's state unless
             // explicitly forwarded via deferredGenerationIds from a prior round.
-            const liveChat = host.getChat();
             const tracksLukerPersistence = host.shouldUseLukerServerPersistenceForType(this.type);
             const serverPersistedReply = tracksLukerPersistence && host.isLastLukerReplyPersistedByServerForApi();
             const canUseIncrementalAppend = !isAborted
                 && this.type === 'normal'
                 && this.messageId >= 0
-                && this.messageId === (liveChat.length - 1)
-                && !liveChat[this.messageId]?.is_user
+                && this.messageId === (chat.length - 1)
+                && !chat[this.messageId]?.is_user
                 && !serverPersistedReply;
             const localSaveStrategy = serverPersistedReply ? 'skip_local_save' : canUseIncrementalAppend ? 'append' : 'save';
             const normalizedDeferredIds = Array.isArray(deferredGenerationIds)
@@ -586,7 +584,7 @@ export function createStreamingProcessorClass(host) {
                 ...(allGenerationIds.length > 1 ? { lukerGenerationIds: allGenerationIds } : {}),
             };
             if (tracksLukerPersistence || normalizedDeferredIds.length > 0) {
-                host.logLukerPersistenceDebug(host.getMainApi(), 'save_decision', {
+                host.logLukerPersistenceDebug(main_api, 'save_decision', {
                     type: this.type,
                     strategy: localSaveStrategy,
                     generation_id: commitGenerationId,
@@ -599,7 +597,7 @@ export function createStreamingProcessorClass(host) {
             if (serverPersistedReply) {
                 await host.reconcileServerPersistedReply(() => this.isStaleEpoch());
             } else if (canUseIncrementalAppend) {
-                const appended = await host.appendChatMessages([liveChat[this.messageId]], 0, ackSaveOptions);
+                const appended = await host.appendChatMessages([chat[this.messageId]], 0, ackSaveOptions);
                 if (!appended && !this.isStaleEpoch()) {
                     await host.saveChatConditional(ackSaveOptions);
                 }
@@ -622,15 +620,15 @@ export function createStreamingProcessorClass(host) {
 
             if (!this.isStaleEpoch()) {
                 host.playMessageSound();
-                host.notifyMessageComplete(text, String(host.getChat()[this.messageId]?.name || ''));
+                host.notifyMessageComplete(text, String(chat[this.messageId]?.name || ''));
             }
         }
 
         onErrorStreaming() {
             this.abortController.abort();
             this.isStopped = true;
-            if (host.getStreamingProcessor() === this) {
-                host.setStreamingProcessor(null);
+            if (streamingProcessor === this) {
+                setStreamingProcessor(null);
             }
 
             if (this.isStaleEpoch()) {
@@ -650,14 +648,13 @@ export function createStreamingProcessorClass(host) {
 
         setFirstSwipe(messageId) {
             if (this.type !== 'swipe') {
-                const liveChat = host.getChat();
-                if (Array.isArray(liveChat[messageId].swipes) && liveChat[messageId].swipes.length === 1 && liveChat[messageId].swipe_id === 0) {
-                    liveChat[messageId].swipes[0] = liveChat[messageId].mes;
-                    liveChat[messageId].swipe_info[0] = {
-                        'send_date': liveChat[messageId].send_date,
-                        'gen_started': liveChat[messageId].gen_started,
-                        'gen_finished': liveChat[messageId].gen_finished,
-                        'extra': structuredClone(liveChat[messageId].extra),
+                if (Array.isArray(chat[messageId].swipes) && chat[messageId].swipes.length === 1 && chat[messageId].swipe_id === 0) {
+                    chat[messageId].swipes[0] = chat[messageId].mes;
+                    chat[messageId].swipe_info[0] = {
+                        'send_date': chat[messageId].send_date,
+                        'gen_started': chat[messageId].gen_started,
+                        'gen_finished': chat[messageId].gen_finished,
+                        'extra': structuredClone(chat[messageId].extra),
                     };
                 }
             }
@@ -694,13 +691,13 @@ export function createStreamingProcessorClass(host) {
                 if (this.isStaleEpoch()) {
                     return getFinalReturn();
                 }
-                host.setScrollLock(false);
+                setScrollLock(false);
             }
 
             // Stopping strings are expensive to calculate, especially with macros enabled. To remove stopping strings
             // when streaming, we cache the result of getStoppingStrings instead of calling it once per token.
             const isContinue = this.type == 'continue';
-            this.stoppingStrings = host.getStoppingStrings(false, isContinue, host.getMainApi());
+            this.stoppingStrings = host.getStoppingStrings(false, isContinue, main_api);
 
             try {
                 const sw = new host.Stopwatch(1000 / host.getPowerUser().streaming_fps);
@@ -786,8 +783,8 @@ export function createStreamingProcessorClass(host) {
                     this.recoveredByServerPersistence = true;
                     this.abortController.abort();
                     this.isStopped = true;
-                    if (host.getStreamingProcessor() === this) {
-                        host.setStreamingProcessor(null);
+                    if (streamingProcessor === this) {
+                        setStreamingProcessor(null);
                     }
                     if (!this.isStaleEpoch()) {
                         this.markUIGenStopped();

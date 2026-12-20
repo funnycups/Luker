@@ -438,7 +438,7 @@ function buildTransitionPill(result) {
     return curVer || targetVer || '';
 }
 
-function getHeaderDescriptor(modalState, result, executionOutcome, tr) {
+function getHeaderDescriptor(modalState, executionOutcome, tr) {
     switch (modalState) {
         case 'checking':
             return { title: tr('Checking for Updates'), icon: 'refresh', tone: 'info' };
@@ -725,7 +725,7 @@ export function showUpdateCenterModal({
     const footerEl = h('footer', { class: 'popup-foot uc-foot' }, footLinksEl, footActionsEl);
 
     const renderHeader = () => {
-        const desc = getHeaderDescriptor(modalState, currentResult, executionOutcome, tr);
+        const desc = getHeaderDescriptor(modalState, executionOutcome, tr);
         headBadge.className = `uc-head-badge${desc.tone ? ` is-${desc.tone}` : ''}`;
         while (headBadge.firstChild) headBadge.removeChild(headBadge.firstChild);
         headBadge.appendChild(sharedIcon(desc.icon, { size: 15 }));
@@ -896,7 +896,8 @@ export function showUpdateCenterModal({
             const isRunning = modalState === 'running';
             let pct = null;
             if (outcome.total > 0) {
-                pct = Math.max(0, Math.min(100, Math.round((outcome.received / outcome.total) * 100))); // CSS percentage width and ARIA progressbar aria-valuemax="100" bound
+                // downstream-limit(ui-layout): CSS percentage width and ARIA progressbar aria-valuemax="100" require value within 0..100
+                pct = Math.max(0, Math.min(100, Math.round((outcome.received / outcome.total) * 100)));
             } else if (!isRunning) {
                 pct = outcome.failed ? 0 : 100;
             }

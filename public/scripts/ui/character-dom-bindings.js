@@ -3,6 +3,19 @@
 import { DragAndDropHandler } from '../dragdrop.js';
 import { event_types, eventSource } from '../events.js';
 import { t, translate } from '../i18n.js';
+import {
+    characters,
+    create_save,
+    fav_ch_checked,
+    this_chid,
+} from '../state/character-catalog-store.js';
+import {
+    animation_duration,
+    animation_easing,
+    menu_type,
+    setCharDragDropHandler,
+    setSelectedButton,
+} from '../state/ui-shell-store.js';
 
 /**
  * Creates the character DOM event bindings controller owning advanced popup
@@ -15,24 +28,9 @@ export function createCharacterDomBindings(host) {
     let isExportPopupOpen = false;
     let is_advanced_char_open = false;
 
-    const getJQuery = () => host.$ ?? globalThis.$;
-    const getDocument = () => host.document ?? globalThis.document;
-    const getWindow = () => host.window ?? globalThis.window;
-    const getHTMLInputElement = () => host.HTMLInputElement ?? globalThis.HTMLInputElement;
-    const getURL = () => host.URL ?? globalThis.URL;
-    const getToastr = () => host.toastr ?? globalThis.toastr;
-    const scheduleTimeout = (fn, ms) => (host.setTimeout ? host.setTimeout(fn, ms) : globalThis.setTimeout(fn, ms));
-    const fetchResource = (...args) => (host.fetch ? host.fetch(...args) : globalThis.fetch(...args));
-
     function cloneCharacterSnapshot(character) {
         if (!character || typeof character !== 'object') {
             return null;
-        }
-        if (typeof host.structuredClone === 'function') {
-            return host.structuredClone(character);
-        }
-        if (typeof globalThis.structuredClone === 'function') {
-            return globalThis.structuredClone(character);
         }
         return JSON.parse(JSON.stringify(character));
     }
@@ -44,7 +42,6 @@ export function createCharacterDomBindings(host) {
         if (!isExportPopupOpen) {
             return;
         }
-        const $ = getJQuery();
         $('#export_format_popup').hide();
         isExportPopupOpen = false;
         exportPopper.update();
@@ -55,31 +52,28 @@ export function createCharacterDomBindings(host) {
      * popper and character drag-and-drop handler.
      */
     function bindCharacterDomHandlers() {
-        const $ = getJQuery();
-        const doc = getDocument();
-
         exportPopper = host.Popper.createPopper(
-            doc.getElementById('export_button'),
-            doc.getElementById('export_format_popup'),
+            document.getElementById('export_button'),
+            document.getElementById('export_format_popup'),
             { placement: 'left' },
         );
 
         //menu buttons setup
 
         $('#rm_button_settings').on('click', function () {
-            host.setSelectedButton('settings');
+            setSelectedButton('settings');
             host.selectRightMenuWithAnimation('rm_api_block');
         });
         $('#rm_button_characters').on('click', function () {
-            host.setSelectedButton('characters');
+            setSelectedButton('characters');
             host.select_rm_characters();
         });
         $('#rm_button_back').on('click', function () {
-            host.setSelectedButton('characters');
+            setSelectedButton('characters');
             host.select_rm_characters();
         });
         $('#rm_button_create').on('click', function () {
-            host.setSelectedButton('create');
+            setSelectedButton('create');
             host.select_rm_create();
         });
         $('#rm_button_selected_ch').on('click', function () {
@@ -87,18 +81,18 @@ export function createCharacterDomBindings(host) {
             if (selectedGroup) {
                 host.select_group_chats(selectedGroup, false);
             } else {
-                host.setSelectedButton('character_edit');
-                host.select_selected_character(host.getThisChid());
+                setSelectedButton('character_edit');
+                host.select_selected_character(this_chid);
             }
             $('#character_search_bar').val('').trigger('input');
         });
 
-        $(doc).on('click', '.character_select', async function () {
+        $(document).on('click', '.character_select', async function () {
             const id = Number($(this).attr('data-chid'));
             await host.selectCharacterById(id);
         });
 
-        $(doc).on('click', '.bogus_folder_select', function () {
+        $(document).on('click', '.bogus_folder_select', function () {
             const tagId = $(this).attr('tagid');
             console.debug('Bogus folder clicked', tagId);
             host.chooseBogusFolder($(this), tagId);
@@ -110,8 +104,8 @@ export function createCharacterDomBindings(host) {
                 $('#character_popup').css({ 'display': 'flex', 'opacity': 0.0 }).addClass('open');
                 $('#character_popup').transition({
                     opacity: 1.0,
-                    duration: host.getAnimationDuration(),
-                    easing: host.getAnimationEasing(),
+                    duration: animation_duration,
+                    easing: animation_easing,
                 });
             } else {
                 is_advanced_char_open = false;
@@ -121,13 +115,13 @@ export function createCharacterDomBindings(host) {
 
         $('#character_cross').on('click', function () {
             is_advanced_char_open = false;
-            const animationDuration = host.getAnimationDuration();
+            const animationDuration = animation_duration;
             $('#character_popup').transition({
                 opacity: 0,
                 duration: animationDuration,
-                easing: host.getAnimationEasing(),
+                easing: animation_easing,
             });
-            scheduleTimeout(function () { $('#character_popup').css('display', 'none'); }, animationDuration);
+            setTimeout(function () { $('#character_popup').css('display', 'none'); }, animationDuration);
         });
 
         $('#character_popup_ok').on('click', function () {
@@ -143,10 +137,9 @@ export function createCharacterDomBindings(host) {
         $('#form_create').on('submit', (e) => host.createOrEditCharacter(e.originalEvent));
 
         $('#delete_button').on('click', async function () {
-            const thisChid = host.getThisChid();
-            const characters = host.getCharacters();
+            const thisChid = this_chid;
             if (thisChid === undefined || !characters[thisChid]) {
-                getToastr().warning('No character selected.');
+                globalThis.toastr.warning('No character selected.');
                 return;
             }
 
@@ -159,38 +152,38 @@ export function createCharacterDomBindings(host) {
                 return;
             }
 
-            await host.deleteCharacter(host.getCharacters()[host.getThisChid()].avatar, { deleteChats: deleteChats });
+            await host.deleteCharacter(characters[this_chid].avatar, { deleteChats: deleteChats });
         });
 
         //////// OPTIMIZED ALL CHAR CREATION/EDITING TEXTAREA LISTENERS ///////////////
 
         $('#character_name_pole').on('input', function () {
-            if (host.getMenuType() == 'create') {
-                host.getCreateSave().name = String($('#character_name_pole').val());
+            if (menu_type == 'create') {
+                create_save.name = String($('#character_name_pole').val());
             }
         });
 
         const elementsToUpdate = {
-            '#description_textarea': function () { host.getCreateSave().description = String($('#description_textarea').val()); },
-            '#creator_notes_textarea': function () { host.getCreateSave().creator_notes = String($('#creator_notes_textarea').val()); },
-            '#character_version_textarea': function () { host.getCreateSave().character_version = String($('#character_version_textarea').val()); },
-            '#system_prompt_textarea': function () { host.getCreateSave().system_prompt = String($('#system_prompt_textarea').val()); },
-            '#post_history_instructions_textarea': function () { host.getCreateSave().post_history_instructions = String($('#post_history_instructions_textarea').val()); },
-            '#creator_textarea': function () { host.getCreateSave().creator = String($('#creator_textarea').val()); },
-            '#tags_textarea': function () { host.getCreateSave().tags = String($('#tags_textarea').val()); },
-            '#personality_textarea': function () { host.getCreateSave().personality = String($('#personality_textarea').val()); },
-            '#scenario_pole': function () { host.getCreateSave().scenario = String($('#scenario_pole').val()); },
-            '#mes_example_textarea': function () { host.getCreateSave().mes_example = String($('#mes_example_textarea').val()); },
-            '#firstmessage_textarea': function () { host.getCreateSave().first_message = String($('#firstmessage_textarea').val()); },
-            '#talkativeness_slider': function () { host.getCreateSave().talkativeness = Number($('#talkativeness_slider').val()); },
-            '#depth_prompt_prompt': function () { host.getCreateSave().depth_prompt_prompt = String($('#depth_prompt_prompt').val()); },
-            '#depth_prompt_depth': function () { host.getCreateSave().depth_prompt_depth = Number($('#depth_prompt_depth').val()); },
-            '#depth_prompt_role': function () { host.getCreateSave().depth_prompt_role = String($('#depth_prompt_role').val()); },
+            '#description_textarea': function () { create_save.description = String($('#description_textarea').val()); },
+            '#creator_notes_textarea': function () { create_save.creator_notes = String($('#creator_notes_textarea').val()); },
+            '#character_version_textarea': function () { create_save.character_version = String($('#character_version_textarea').val()); },
+            '#system_prompt_textarea': function () { create_save.system_prompt = String($('#system_prompt_textarea').val()); },
+            '#post_history_instructions_textarea': function () { create_save.post_history_instructions = String($('#post_history_instructions_textarea').val()); },
+            '#creator_textarea': function () { create_save.creator = String($('#creator_textarea').val()); },
+            '#tags_textarea': function () { create_save.tags = String($('#tags_textarea').val()); },
+            '#personality_textarea': function () { create_save.personality = String($('#personality_textarea').val()); },
+            '#scenario_pole': function () { create_save.scenario = String($('#scenario_pole').val()); },
+            '#mes_example_textarea': function () { create_save.mes_example = String($('#mes_example_textarea').val()); },
+            '#firstmessage_textarea': function () { create_save.first_message = String($('#firstmessage_textarea').val()); },
+            '#talkativeness_slider': function () { create_save.talkativeness = Number($('#talkativeness_slider').val()); },
+            '#depth_prompt_prompt': function () { create_save.depth_prompt_prompt = String($('#depth_prompt_prompt').val()); },
+            '#depth_prompt_depth': function () { create_save.depth_prompt_depth = Number($('#depth_prompt_depth').val()); },
+            '#depth_prompt_role': function () { create_save.depth_prompt_role = String($('#depth_prompt_role').val()); },
         };
 
         Object.keys(elementsToUpdate).forEach(function (id) {
             $(id).on('input', function () {
-                if (host.getMenuType() == 'create') {
+                if (menu_type == 'create') {
                     elementsToUpdate[id]();
                 } else {
                     host.saveCharacterDebounced();
@@ -200,24 +193,23 @@ export function createCharacterDomBindings(host) {
 
         $('#creator_notes_textarea').on('input', function () {
             const notes = String($('#creator_notes_textarea').val());
-            const avatar = host.getMenuType() === 'create' ? '' : host.getCharacters()[host.getThisChid()]?.avatar;
+            const avatar = menu_type === 'create' ? '' : characters[this_chid]?.avatar;
             $('#creator_notes_spoiler').html(host.formatCreatorNotes(notes, avatar));
         });
 
         $('#favorite_button').on('click', function () {
-            host.updateFavButtonState(!host.getFavChChecked());
-            if (host.getMenuType() != 'create') {
+            host.updateFavButtonState(!fav_ch_checked);
+            if (menu_type != 'create') {
                 host.saveCharacterDebounced();
             }
         });
 
         // CardApp settings save handlers
         $('#card_app_enabled').on('change', function () {
-            const menuType = host.getMenuType();
-            const thisChid = host.getThisChid();
-            const characters = host.getCharacters();
+            const menuType = menu_type;
+            const thisChid = this_chid;
             if (menuType === 'create') {
-                const createSave = host.getCreateSave();
+                const createSave = create_save;
                 if (!createSave.extensions) createSave.extensions = {};
                 if (!createSave.extensions.card_app) createSave.extensions.card_app = {};
                 createSave.extensions.card_app.enabled = !!$(this).prop('checked');
@@ -230,11 +222,10 @@ export function createCharacterDomBindings(host) {
         });
         $('#card_app_entry').on('input', function () {
             const entry = String($(this).val() || 'index.js').trim();
-            const menuType = host.getMenuType();
-            const thisChid = host.getThisChid();
-            const characters = host.getCharacters();
+            const menuType = menu_type;
+            const thisChid = this_chid;
             if (menuType === 'create') {
-                const createSave = host.getCreateSave();
+                const createSave = create_save;
                 if (!createSave.extensions) createSave.extensions = {};
                 if (!createSave.extensions.card_app) createSave.extensions.card_app = {};
                 createSave.extensions.card_app.entry = entry;
@@ -254,7 +245,7 @@ export function createCharacterDomBindings(host) {
         $('#character_import_file').on('change', async function (e) {
             $('#rm_info_avatar').html('');
 
-            if (!(e.target instanceof getHTMLInputElement())) {
+            if (!(e.target instanceof HTMLInputElement)) {
                 return;
             }
 
@@ -288,7 +279,7 @@ export function createCharacterDomBindings(host) {
             exportPopper.update();
         });
 
-        $(doc).on('click', '.export_format', async function () {
+        $(document).on('click', '.export_format', async function () {
             const format = $(this).data('format');
 
             if (!format) {
@@ -306,17 +297,17 @@ export function createCharacterDomBindings(host) {
             } catch {
                 return;
             }
-            const body = { format, avatar_url: host.getCharacters()[host.getThisChid()].avatar };
+            const body = { format, avatar_url: characters[this_chid].avatar };
             try {
                 if (await host.confirmCharacterSkillsExport({ context: host.getContext(), characterFile: body.avatar_url, t: translate })) {
                     body.includeSkills = true;
                 }
             } catch (err) {
                 console.error('Failed to check character skills for export:', err);
-                getToastr().error(t`Failed to bundle this character's skills. The card was exported without them.`);
+                globalThis.toastr.error(t`Failed to bundle this character's skills. The card was exported without them.`);
             }
 
-            const response = await fetchResource('/api/characters/export', {
+            const response = await globalThis.fetch('/api/characters/export', {
                 method: 'POST',
                 headers: host.getRequestHeaders(),
                 body: JSON.stringify(body),
@@ -327,36 +318,35 @@ export function createCharacterDomBindings(host) {
                 try {
                     const warnings = host.describeCharacterExportWarnings(rawExportWarningHeader, t);
                     for (const message of warnings) {
-                        getToastr().warning(message, t`Export warning`, { timeOut: 8000, extendedTimeOut: 12000 });
+                        globalThis.toastr.warning(message, t`Export warning`, { timeOut: 8000, extendedTimeOut: 12000 });
                     }
                 } catch (err) {
                     console.error('Failed to parse character export warning header:', err, rawExportWarningHeader);
-                    getToastr().warning(
+                    globalThis.toastr.warning(
                         String(err?.message || err),
                         t`Export warning`,
                         { timeOut: 8000, extendedTimeOut: 12000 },
                     );
                 }
-                const filename = host.getCharacters()[host.getThisChid()].avatar.replace('.png', `.${format}`);
+                const filename = characters[this_chid].avatar.replace('.png', `.${format}`);
                 const blob = await response.blob();
-                const UrlCtor = getURL();
-                const a = doc.createElement('a');
-                a.href = UrlCtor.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
                 a.setAttribute('download', filename);
-                doc.body.appendChild(a);
+                document.body.appendChild(a);
                 a.click();
-                UrlCtor.revokeObjectURL(a.href);
-                doc.body.removeChild(a);
+                URL.revokeObjectURL(a.href);
+                document.body.removeChild(a);
             }
         });
 
         $('#rm_button_group_chats').on('click', function () {
-            host.setSelectedButton('group_chats');
+            setSelectedButton('group_chats');
             host.select_group_chats(null, false);
         });
 
         $('#rm_button_back_from_group').on('click', function () {
-            host.setSelectedButton('characters');
+            setSelectedButton('characters');
             host.select_rm_characters();
         });
 
@@ -364,7 +354,7 @@ export function createCharacterDomBindings(host) {
             await host.duplicateCharacter();
         });
 
-        $(doc).on('click', '.open_alternate_greetings', function (...args) {
+        $(document).on('click', '.open_alternate_greetings', function (...args) {
             return host.openAlternateGreetings.apply(this, args);
         });
 
@@ -386,23 +376,23 @@ export function createCharacterDomBindings(host) {
                         await host.importEmbeddedWorldInfo();
                     } catch (error) {
                         console.error('Failed to import embedded World/Lorebook', error);
-                        getToastr().error(String(error?.message || error), t`Failed to import World Info`);
+                        globalThis.toastr.error(String(error?.message || error), t`Failed to import World Info`);
                     }
                     break;
                 case 'character_source': {
-                    const source = host.getCharacterSource(host.getThisChid());
+                    const source = host.getCharacterSource(this_chid);
                     if (source && host.isValidUrl(source)) {
-                        const url = new (getURL())(source);
+                        const url = new URL(source);
                         const confirm = await host.Popup.show.confirm('Open Source', `<span>Do you want to open the link to ${url.hostname} in a new tab?</span><var>${url}</var>`);
                         if (confirm) {
-                            getWindow().open(source, '_blank');
+                            window.open(source, '_blank');
                         }
                     } else {
-                        getToastr().info('This character doesn\'t seem to have a source.');
+                        globalThis.toastr.info('This character doesn\'t seem to have a source.');
                     }
                 } break;
                 case 'replace_update': {
-                    let onlineUrl = host.getCharacterSource(host.getThisChid());
+                    let onlineUrl = host.getCharacterSource(this_chid);
 
                     async function captureReplaceContext(character) {
                         const snapshot = cloneCharacterSnapshot(character);
@@ -411,7 +401,7 @@ export function createCharacterDomBindings(host) {
                         let lorebookSnapshot = null;
                         if (bookName) {
                             try {
-                                const response = await fetchResource('/api/worldinfo/get', {
+                                const response = await globalThis.fetch('/api/worldinfo/get', {
                                     method: 'POST',
                                     headers: host.getRequestHeaders(),
                                     body: JSON.stringify({ name: bookName }),
@@ -444,7 +434,7 @@ export function createCharacterDomBindings(host) {
                         };
                     }
 
-                    const initialReplaceContext = await captureReplaceContext(host.getCharacters()[host.getThisChid()]);
+                    const initialReplaceContext = await captureReplaceContext(characters[this_chid]);
 
                     async function finishCharacterReplacement(importedAvatar, replaceContext) {
                         const targetAvatar = String(importedAvatar || '').trim();
@@ -470,7 +460,7 @@ export function createCharacterDomBindings(host) {
                             await host.loadCharacters({ selectActiveCharacter: false });
                         }
 
-                        const importedCharacters = host.getCharacters();
+                        const importedCharacters = characters;
                         const importedIndex = importedCharacters.findIndex(character => String(character?.avatar || '') === targetAvatar);
                         if (importedIndex >= 0) {
                             host.setCharacterId(importedIndex);
@@ -484,8 +474,8 @@ export function createCharacterDomBindings(host) {
                         // move the whole identity to that name before binding
                         // reconciliation and the single chat reload run.
                         let finalAvatar = targetAvatar;
-                        const activeCharacters = host.getCharacters();
-                        const importedCharacter = activeCharacters[host.getThisChid()]
+                        const activeCharacters = characters;
+                        const importedCharacter = activeCharacters[this_chid]
                             || activeCharacters.find(character => String(character?.avatar || '') === targetAvatar);
                         if (importedCharacter) {
                             const incomingDisplayName = host.getCharacterName(importedCharacter);
@@ -500,8 +490,8 @@ export function createCharacterDomBindings(host) {
                         host.accountStorage.setItem(`AlertWI_${finalAvatar}`, 'true');
 
                         let replacedIndex = finalAvatar
-                            ? host.getCharacters().findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
-                            : host.getThisChid();
+                            ? characters.findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
+                            : this_chid;
                         if (replacedIndex >= 0) {
                             host.setCharacterId(replacedIndex);
                         }
@@ -513,7 +503,7 @@ export function createCharacterDomBindings(host) {
                         let replacedCharacter = null;
                         if (finalAvatar) {
                             try {
-                                const response = await fetchResource('/api/characters/get', {
+                                const response = await globalThis.fetch('/api/characters/get', {
                                     method: 'POST',
                                     headers: host.getRequestHeaders(),
                                     body: JSON.stringify({ avatar_url: finalAvatar }),
@@ -522,7 +512,7 @@ export function createCharacterDomBindings(host) {
                                 if (response.ok) {
                                     replacedCharacter = await response.json();
                                     replacedCharacter.name = host.DOMPurify.sanitize(host.getCharacterName(replacedCharacter));
-                                    const currentCharacters = host.getCharacters();
+                                    const currentCharacters = characters;
                                     if (replacedIndex >= 0 && currentCharacters[replacedIndex]) {
                                         const liveChat = String(currentCharacters[replacedIndex]?.chat || currentChatFile || '');
                                         replacedCharacter.chat = liveChat || String(replacedCharacter.chat ?? '');
@@ -537,17 +527,17 @@ export function createCharacterDomBindings(host) {
                             if (finalAvatar) {
                                 await host.getOneCharacter(finalAvatar, { preserveChat: true });
                             }
-                            const currentCharacters = host.getCharacters();
+                            const currentCharacters = characters;
                             replacedIndex = finalAvatar
                                 ? currentCharacters.findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
-                                : host.getThisChid();
+                                : this_chid;
                             replacedCharacter = replacedIndex >= 0
                                 ? currentCharacters[replacedIndex]
-                                : currentCharacters[host.getThisChid()];
+                                : currentCharacters[this_chid];
                         }
 
-                        const replacedIndexFinal = replacedIndex >= 0 ? replacedIndex : host.getThisChid();
-                        const reconciledCharacters = host.getCharacters();
+                        const replacedIndexFinal = replacedIndex >= 0 ? replacedIndex : this_chid;
+                        const reconciledCharacters = characters;
                         const reconciledCharacter = (replacedIndexFinal >= 0 ? reconciledCharacters[replacedIndexFinal] : null) || replacedCharacter;
 
                         if (host.getPowerUser().tag_import_setting !== host.tag_import_setting.NONE && reconciledCharacter) {
@@ -562,7 +552,7 @@ export function createCharacterDomBindings(host) {
                             });
                         }
 
-                        const chatFile = String(host.getCharacters()[host.getThisChid()]?.chat || currentChatFile || '');
+                        const chatFile = String(characters[this_chid]?.chat || currentChatFile || '');
                         await host.openCharacterChat(chatFile, { skipSwitchGuard: true });
 
                         if (!reconciledCharacter) {
@@ -570,7 +560,7 @@ export function createCharacterDomBindings(host) {
                         }
 
                         try {
-                            const finalCharacters = host.getCharacters();
+                            const finalCharacters = characters;
                             const finalIndex = finalAvatar
                                 ? finalCharacters.findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
                                 : replacedIndexFinal;
@@ -582,7 +572,7 @@ export function createCharacterDomBindings(host) {
                                 newCharacter: liveCharacter,
                                 previousLorebookSnapshot,
                             });
-                            const emittedCharacters = host.getCharacters();
+                            const emittedCharacters = characters;
                             await eventSource.emit(event_types.CHARACTER_REPLACED, {
                                 detail: {
                                     id: targetIndex,
@@ -629,7 +619,7 @@ export function createCharacterDomBindings(host) {
                                 }
 
                                 try {
-                                    const liveCharacter = host.getCharacters()[host.getThisChid()];
+                                    const liveCharacter = characters[this_chid];
                                     const replaceContext = (liveCharacter && String(liveCharacter.avatar || '').trim() === initialReplaceContext.previousAvatar)
                                         ? initialReplaceContext
                                         : await captureReplaceContext(liveCharacter);
@@ -642,7 +632,7 @@ export function createCharacterDomBindings(host) {
                                     await finishCharacterReplacement(importedAvatars?.[0] || '', replaceContext);
                                 } catch (error) {
                                     console.error('Failed to replace the character card', error);
-                                    getToastr().error('Failed to replace the character card.', 'Something went wrong');
+                                    globalThis.toastr.error('Failed to replace the character card.', 'Something went wrong');
                                 }
                             }
                             $('#character_replace_file').off('change').on('change', uploadReplacementCard).trigger('click');
@@ -668,10 +658,10 @@ export function createCharacterDomBindings(host) {
                     }
                 } break;
                 case 'import_tags': {
-                    await host.importTags(host.getCharacters()[host.getThisChid()], { importSetting: host.tag_import_setting.ASK });
+                    await host.importTags(characters[this_chid], { importSetting: host.tag_import_setting.ASK });
                 } break;
                 case 'bind_character_chat_completion_preset': {
-                    await host.bindCurrentChatCompletionPresetToCharacter(host.getThisChid());
+                    await host.bindCurrentChatCompletionPresetToCharacter(this_chid);
                 } break;
                 case 'manage_character_bound_presets': {
                     // Grab the character through the context accessor so its proxy-wrapping
@@ -679,10 +669,10 @@ export function createCharacterDomBindings(host) {
                     // inside Layer 1's persist path. A raw `characters[this_chid]` reference
                     // misses that indexOf and Layer 1 throws.
                     const ctx = host.getContext();
-                    await host.openManageBoundPresetsDialog(ctx.characters?.[host.getThisChid()]);
+                    await host.openManageBoundPresetsDialog(ctx.characters?.[this_chid]);
                 } break;
                 case 'clear_character_chat_completion_preset': {
-                    await host.clearCharacterBoundChatCompletionPreset(host.getThisChid());
+                    await host.clearCharacterBoundChatCompletionPreset(this_chid);
                 } break;
                 default:
                     await eventSource.emit(event_types.CHARACTER_MANAGEMENT_DROPDOWN, target);
@@ -690,7 +680,7 @@ export function createCharacterDomBindings(host) {
             $('#char-management-dropdown').prop('selectedIndex', 0);
         });
 
-        $(doc).on('click', '.external_import_button, #external_import_button', async () => {
+        $(document).on('click', '.external_import_button, #external_import_button', async () => {
             const html = await host.renderTemplateAsync('importCharacters');
             const input = await host.callGenericPopup(html, host.POPUP_TYPE.INPUT, '', { allowVerticalScrolling: true, wider: true, okButton: $('#popup_template').attr('popup-button-import'), rows: 4 });
 
@@ -707,7 +697,7 @@ export function createCharacterDomBindings(host) {
             }
         });
 
-        host.setCharDragDropHandler(new DragAndDropHandler('body', async (files, event) => {
+        setCharDragDropHandler(new DragAndDropHandler('body', async (files, event) => {
             if (!files.length) {
                 await host.importFromURL(event.originalEvent.dataTransfer.items, files);
             }
@@ -722,7 +712,7 @@ export function createCharacterDomBindings(host) {
             $('#avatar-and-name-block').slideToggle();
         });
 
-        $(doc).on('click', '.open_characters_library', async function () {
+        $(document).on('click', '.open_characters_library', async function () {
             await host.loadCharacters();
             await eventSource.emit(event_types.OPEN_CHARACTER_LIBRARY);
         });

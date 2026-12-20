@@ -243,7 +243,6 @@ export const SCRIPT_EXPORT_NAMES = Object.freeze([
   "replaceCurrentChat",
   "replaceItemizedPromptText",
   "requestAsyncDiffForNextSettingsSave",
-  "resetAutoContinueOnTruncatedCounter",
   "resetChatState",
   "resolveChatStateTarget",
   "resolveChatWriteConflictForTarget",

@@ -2,6 +2,17 @@
 
 import { event_types, eventSource } from '../events.js';
 import { settleMessageDeleted } from '../floor-state.js';
+import {
+    chat,
+    chat_metadata,
+    name1,
+    name2,
+    setThisEditMesChname,
+    setThisEditMesId,
+    this_edit_mes_chname,
+    this_edit_mes_id,
+} from '../state/chat-session-store.js';
+import { is_send_press } from '../state/generation-runtime-store.js';
 
 /**
  * Creates the controller managing inline message editing, reordering, and editor teardown.
@@ -9,18 +20,13 @@ import { settleMessageDeleted } from '../floor-state.js';
  * @param {object} host Host dependency bridge
  */
 export function createMessageEditorController(host) {
-    const getJQuery = () => host.$ ?? globalThis.$;
-    const getDocument = () => host.document ?? globalThis.document;
-    const getCSS = () => host.CSS ?? globalThis.CSS;
-    const getHTMLElement = () => host.HTMLElement ?? globalThis.HTMLElement;
-
     // Common code for message editor done and auto-save
     function updateMessage(div) {
         const mesBlock = div.closest('.mes_block');
         let text = mesBlock.find('.edit_textarea').val()
             ?? mesBlock.find('.mes_text').text();
         const mesElement = div.closest('.mes');
-        const mes = host.getChat()[mesElement.attr('mesid')];
+        const mes = chat[mesElement.attr('mesid')];
 
         // editing old messages
         mes.extra ??= {};
@@ -70,7 +76,7 @@ export function createMessageEditorController(host) {
             mes.extra.bias = null;
         }
 
-        host.getChatMetadata().tainted = true;
+        chat_metadata.tainted = true;
 
         return { mesBlock, text, mes, bias };
     }
@@ -85,8 +91,7 @@ export function createMessageEditorController(host) {
      * @returns {JQuery<HTMLElement>}
      */
     function renderEditedMessage(messageId, { messageElement = null, bias = undefined, updateBias = false } = {}) {
-        const $ = getJQuery();
-        const message = host.getChat()[messageId];
+        const message = chat[messageId];
         if (!message) {
             return $();
         }
@@ -102,7 +107,7 @@ export function createMessageEditorController(host) {
         const messageBlock = resolvedMessageElement.find('.mes_block');
         messageBlock.find('.mes_edit_buttons').css('display', 'none');
         messageBlock.find('.mes_buttons').css('display', '');
-        const messageName = message.name || (message.is_user ? host.getName1() : host.getName2());
+        const messageName = message.name || (message.is_user ? name1 : name2);
         const text = message?.extra?.display_text ?? message.mes;
         messageBlock.find('.mes_text')
             .empty()
@@ -134,10 +139,10 @@ export function createMessageEditorController(host) {
         mesBlock.find('.mes_text').val('');
         mesBlock.find('.mes_text').val(host.messageFormatting(
             text,
-            host.getThisEditMesChname(),
+            this_edit_mes_chname,
             mes.is_system,
             mes.is_user,
-            host.getThisEditMesId(),
+            this_edit_mes_id,
             {},
             false,
         ));
@@ -151,7 +156,6 @@ export function createMessageEditorController(host) {
      * @param {number} editMessageId The ID of the message to edit
      */
     async function messageEdit(editMessageId) {
-        const chat = host.getChat();
         const editMessage = chat[editMessageId];
         if (!editMessage) {
             console.warn(`Message with id ${editMessageId} not found in chat array.`);
@@ -165,8 +169,8 @@ export function createMessageEditorController(host) {
             return;
         }
 
-        host.setThisEditMesId(editMessageId);
-        host.setThisEditMesChname(editMessage.name || (editMessage.is_user ? host.getName1() : host.getName2()));
+        setThisEditMesId(editMessageId);
+        setThisEditMesChname(editMessage.name || (editMessage.is_user ? name1 : name2));
 
         host.refreshSwipeButtons();
 
@@ -184,18 +188,17 @@ export function createMessageEditorController(host) {
             reasoningEdit.trigger('click');
         }
 
-        const editTextArea = getDocument().createElement('textarea');
+        const editTextArea = document.createElement('textarea');
         editTextArea.id = 'curEditTextarea';
         editTextArea.className = 'edit_textarea mdHotkeys';
         editTextArea.dataset.macros = '';
         messageText.append(editTextArea);
 
         const text = host.trimSpaces(editMessage.mes || '');
-        const $ = getJQuery();
         const $editTextArea = $(editTextArea);
         $editTextArea.val(text);
 
-        const cssAutofit = getCSS().supports('field-sizing', 'content');
+        const cssAutofit = Boolean(globalThis.CSS?.supports?.('field-sizing', 'content'));
         if (!cssAutofit) {
             $editTextArea.height(0);
             $editTextArea.height(editTextArea.scrollHeight);
@@ -206,7 +209,7 @@ export function createMessageEditorController(host) {
         // Sets the cursor at the end of the text
         editTextArea.setSelectionRange(text.length, text.length);
 
-        if (Number(host.getThisEditMesId()) === chat.length - 1) {
+        if (Number(this_edit_mes_id) === chat.length - 1) {
             chatElement.scrollTop(chatScrollPosition);
         }
 
@@ -216,17 +219,17 @@ export function createMessageEditorController(host) {
     /**
      * Close the open message editor.
      * This deletes the user's unsaved changes.
-     * @param {number} [messageId=host.getThisEditMesId()]
+     * @param {number} [messageId=this_edit_mes_id]
      */
-    async function messageEditCancel(messageId = host.getThisEditMesId()) {
-        if (!(messageId >= 0) || !host.getChat()[messageId]) {
+    async function messageEditCancel(messageId = this_edit_mes_id) {
+        if (!(messageId >= 0) || !chat[messageId]) {
             return;
         }
 
         let thisMesDiv;
         // If this is the button then select it's parent. Otherwise, select by messageId.
         if (this?.classList?.contains('mes_edit_cancel')) {
-            thisMesDiv = getJQuery()(this).closest('.mes');
+            thisMesDiv = $(this).closest('.mes');
         } else {
             thisMesDiv = host.getChatElement().children('.mes').filter(`[mesid="${messageId}"]`);
         }
@@ -246,9 +249,9 @@ export function createMessageEditorController(host) {
             reasoningEditCancel.trigger('click');
         }
 
-        const currentEditMesId = host.getThisEditMesId();
+        const currentEditMesId = this_edit_mes_id;
         if (messageId == currentEditMesId) {
-            host.setThisEditMesId(undefined);
+            setThisEditMesId(undefined);
         } else {
             console.warn(`The message editor was closed on message #${messageId} while #${currentEditMesId} is being edited.`);
         }
@@ -264,7 +267,7 @@ export function createMessageEditorController(host) {
      * @returns {Promise<boolean>} True if the messages were moved, false otherwise
      */
     async function messageEditMove(sourceId, targetId) {
-        if (host.getIsSendPress()) {
+        if (is_send_press) {
             console.warn(`The message #${sourceId} was not moved to #${targetId} because a generation is in progress.`);
             return false;
         }
@@ -294,12 +297,11 @@ export function createMessageEditorController(host) {
         sourceMessageDiv.attr('mesid', targetId);
 
         // Swap chat array entries.
-        const chat = host.getChat();
         [chat[sourceId], chat[targetId]] = [chat[targetId], chat[sourceId]];
 
         // Update edited message id
-        if (host.getThisEditMesId() === sourceId) {
-            host.setThisEditMesId(targetId);
+        if (this_edit_mes_id === sourceId) {
+            setThisEditMesId(targetId);
         }
 
         host.swapItemizedPrompts(sourceId, targetId);
@@ -317,7 +319,7 @@ export function createMessageEditorController(host) {
     }
 
     async function messageEditDone(div) {
-        const currentEditMesId = host.getThisEditMesId();
+        const currentEditMesId = this_edit_mes_id;
         if (!(currentEditMesId >= 0)) {
             console.trace('this_edit_mes_id cannot be blank when calling messageEditDone.');
             return;
@@ -334,7 +336,7 @@ export function createMessageEditorController(host) {
         // Close the editor before async MESSAGE_EDITED listeners run, so slow listeners
         // cannot leave the textarea stranded after the action buttons disappear.
         renderEditedMessage(editedMessageId, {
-            bias: host.getChat()[editedMessageId]?.extra?.bias ?? bias,
+            bias: chat[editedMessageId]?.extra?.bias ?? bias,
             updateBias: true,
         });
 
@@ -346,12 +348,12 @@ export function createMessageEditorController(host) {
             reasoningEditDone.trigger('click');
         }
 
-        host.setThisEditMesId(undefined);
+        setThisEditMesId(undefined);
 
         await eventSource.emit(event_types.MESSAGE_EDITED, editedMessageId, host.getChatMessageMutationMeta(editedMessageId));
         await eventSource.emit(event_types.MESSAGE_UPDATED, editedMessageId);
         const patched = await host.patchChatMessages([
-            { op: 'replace', path: `/${editedMessageId}`, value: host.getChat()[editedMessageId] },
+            { op: 'replace', path: `/${editedMessageId}`, value: chat[editedMessageId] },
         ]);
         if (!patched) {
             await host.saveChatConditional();
@@ -360,7 +362,7 @@ export function createMessageEditorController(host) {
     }
 
     function updateEditArrowClasses() {
-        const currentEditMesId = host.getThisEditMesId();
+        const currentEditMesId = this_edit_mes_id;
         if (!(currentEditMesId >= 0)) {
             return;
         }
@@ -390,16 +392,15 @@ export function createMessageEditorController(host) {
      */
     function closeMessageEditor(what = 'all') {
         if (what === 'message' || what === 'all') {
-            const currentEditMesId = host.getThisEditMesId();
+            const currentEditMesId = this_edit_mes_id;
             if (currentEditMesId >= 0) {
                 host.getChatElement().find(`.mes[mesid="${currentEditMesId}"] .mes_edit_cancel`).trigger('click');
             }
         }
         if (what === 'reasoning' || what === 'all') {
-            const HTMLElementCtor = getHTMLElement();
-            getDocument().querySelectorAll('.reasoning_edit_textarea').forEach((el) => {
+            document.querySelectorAll('.reasoning_edit_textarea').forEach((el) => {
                 const cancelButton = el.closest('.mes')?.querySelector('.mes_reasoning_edit_cancel');
-                if (cancelButton instanceof HTMLElementCtor) {
+                if (cancelButton instanceof HTMLElement) {
                     cancelButton.click();
                 }
             });

@@ -578,11 +578,37 @@ describe('Frontend migrations: personas.js, backgrounds.js, chats.js', () => {
         sysTile.querySelector('.jg-button[data-action="delete"]').click();
         await waitUntil(() => toastrMock.error.mock.calls.length > 0);
 
-        // Must surface error, keep tile in DOM, keep thumbnail storage, and keep file on disk!
-        expect(toastrMock.error).toHaveBeenCalled();
+        // Must surface error once, keep tile in DOM, keep thumbnail storage, and keep file on disk!
+        expect(toastrMock.error).toHaveBeenCalledTimes(1);
         expect(thumbnailStoreMap.has('Copied Glade.png')).toBe(true);
         expect(fs.existsSync(path.join(dirs.backgrounds, 'Copied Glade.png'))).toBe(true);
         expect(document.querySelector('#bg_menu_content .bg_example[bgfile="Copied Glade.png"]')).not.toBeNull();
+
+        // Also surface toastr.error when fetch itself rejects with a network failure
+        setReadOnly(false);
+        toastrMock.error.mockClear();
+        const prevFetch = globalThis.fetch;
+        globalThis.fetch = jest.fn(async (url, init) => {
+            if (String(url).includes('/api/backgrounds/delete')) {
+                throw new TypeError('Network connection lost');
+            }
+            return await prevFetch(url, init);
+        });
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            mockPopupConfirm.mockResolvedValueOnce(1);
+            sysTile.querySelector('.jg-button[data-action="delete"]').click();
+            await waitUntil(() => toastrMock.error.mock.calls.length > 0);
+            expect(toastrMock.error).toHaveBeenCalledTimes(1);
+            expect(toastrMock.error).toHaveBeenCalledWith(
+                expect.stringContaining('Network connection lost'),
+                'Failed to delete background',
+            );
+            expect(document.querySelector('#bg_menu_content .bg_example[bgfile="Copied Glade.png"]')).not.toBeNull();
+        } finally {
+            errSpy.mockRestore();
+            globalThis.fetch = prevFetch;
+        }
     });
 
     test('chats.js bulk attachment delete awaits POST /api/files/delete-batch before renderAttachments and reports failures', async () => {

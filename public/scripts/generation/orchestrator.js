@@ -26,6 +26,41 @@ import {
 } from '../message-takeover.js';
 import { classifyInvocationSummary, getOpenToolTaskTailStart } from '../tool-invocation-hide.js';
 import { peekPresetSlot } from '../util/lazy-preset-slots.js';
+import {
+    characters,
+    depth_prompt_depth_default,
+    depth_prompt_role_default,
+    this_chid,
+} from '../state/character-catalog-store.js';
+import {
+    chat,
+    chat_metadata,
+    name1,
+    name2,
+} from '../state/chat-session-store.js';
+import {
+    abortController,
+    amount_gen,
+    deliveryClient,
+    extension_prompts,
+    generation_started,
+    is_group_generating,
+    is_send_press,
+    main_api,
+    max_context,
+    online_status,
+    pendingUserInputText,
+    quietAbortController,
+    setAbortController,
+    setGenerationStarted,
+    setIsSendPress,
+    setKoboldHordeModel,
+    setPendingUserInputText,
+    setQuietAbortController,
+    setStreamingProcessor,
+    streamingProcessor,
+} from '../state/generation-runtime-store.js';
+import { menu_type } from '../state/ui-shell-store.js';
 import { shouldUseLukerServerPersistenceForType } from './recovery-client.js';
 
 const PHASE_STOP = Symbol('PHASE_STOP');
@@ -165,10 +200,6 @@ export function resolveToolInvocationOwners(rawChat, coreChat) {
  * @returns {{ generateInternal: Function }}
  */
 export function createGenerationOrchestrator(host) {
-    const getJQuery = () => host.$ ?? globalThis.$;
-    const getToastr = () => host.toastr ?? globalThis.toastr;
-    const getEventCtor = () => host.Event ?? globalThis.Event;
-
     function normalizeGenerationIdList(ids) {
         if (!Array.isArray(ids)) return [];
         return [...new Set(ids.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))];
@@ -182,10 +213,80 @@ export function createGenerationOrchestrator(host) {
         return [...new Set([...inherited, ...(current ? [current] : [])])];
     }
 
+    function acknowledgeHandledGenerationIds(generationIds) {
+        const ids = normalizeGenerationIdList(generationIds);
+        if (ids.length === 0) {
+            return;
+        }
+        const delivery = deliveryClient;
+        if (delivery && typeof delivery.ackPersist === 'function') {
+            for (const id of ids) {
+                delivery.ackPersist(id);
+            }
+        }
+    }
+
+    function deferGenerationPersist(generationIds) {
+        const delivery = deliveryClient;
+        if (!delivery || typeof delivery.deferPersist !== 'function' || !Array.isArray(generationIds)) {
+            return;
+        }
+        for (const id of generationIds) {
+            if (id) delivery.deferPersist(id);
+        }
+    }
+
+    function releaseGenerationPersistDeferral(generationIds) {
+        const delivery = deliveryClient;
+        if (!delivery || typeof delivery.releasePersistDeferral !== 'function' || !Array.isArray(generationIds)) {
+            return;
+        }
+        for (const id of generationIds) {
+            if (id) delivery.releasePersistDeferral(id);
+        }
+    }
+
+    async function persistCommittedGenerationReply(genCtx, allGenerationIds, {
+        isAborted = false,
+        messageId = chat.length - 1,
+        isStale = genCtx.isStaleEpoch,
+    } = {}) {
+        const normalizedIds = normalizeGenerationIdList(allGenerationIds);
+        const tracksLukerPersistence = shouldUseLukerServerPersistenceForType(genCtx.type);
+        const serverPersistedReply = tracksLukerPersistence && Boolean(host.isLastLukerReplyPersistedByServerForApi?.());
+        const currentRoundGenerationId = tracksLukerPersistence
+            ? String(host.getLastLukerGenerationIdForApi?.() || '').trim()
+            : '';
+        const commitGenerationId = currentRoundGenerationId || normalizedIds[normalizedIds.length - 1] || '';
+        const ackSaveOptions = {
+            ...(commitGenerationId ? { lukerGenerationId: commitGenerationId } : {}),
+            ...(normalizedIds.length > 1 ? { lukerGenerationIds: normalizedIds } : {}),
+        };
+        if (tracksLukerPersistence || normalizedIds.length > 0) {
+            host.logLukerPersistenceDebug?.(main_api, 'save_decision', {
+                type: genCtx.type,
+                strategy: serverPersistedReply ? 'skip_local_save' : 'save',
+                generation_id: commitGenerationId,
+                ...(normalizedIds.length > 1 ? { generation_ids: normalizedIds } : {}),
+                server_persisted: serverPersistedReply,
+                aborted: Boolean(isAborted),
+                message_id: messageId,
+            });
+        }
+        if (serverPersistedReply) {
+            await host.reconcileServerPersistedReply(isStale);
+        } else {
+            await host.saveChatConditional(ackSaveOptions);
+        }
+        if (isStale()) {
+            return false;
+        }
+        acknowledgeHandledGenerationIds(normalizedIds);
+        return true;
+    }
+
     function modifyLastPromptLine(genCtx, lastMesString) {
-        const name1 = host.getName1();
-        const name2 = host.getName2();
-        const currentChat = host.getChat();
+        const currentChat = chat;
 
         // Add quiet generation prompt at depth 0
         if (genCtx.quiet_prompt && genCtx.quiet_prompt.length) {
@@ -238,7 +339,7 @@ export function createGenerationOrchestrator(host) {
     }
 
     function setPromptString(genCtx) {
-        if (host.getMainApi() == 'openai') {
+        if (main_api == 'openai') {
             return;
         }
 
@@ -300,7 +401,7 @@ export function createGenerationOrchestrator(host) {
             return;
         }
 
-        const mainApi = host.getMainApi();
+        const mainApi = main_api;
         // OAI has its own prompt manager. No need to do anything here
         if (mainApi === 'openai') {
             return '';
@@ -379,8 +480,8 @@ export function createGenerationOrchestrator(host) {
             personality: genCtx.personality,
             persona: genCtx.persona,
             scenario: genCtx.scenario,
-            char: host.getName2(),
-            user: host.getName1(),
+            char: name2,
+            user: name1,
             worldInfoBefore: genCtx.worldInfoBefore,
             worldInfoAfter: genCtx.worldInfoAfter,
             beforeScenarioAnchor: genCtx.beforeScenarioAnchor,
@@ -412,11 +513,8 @@ export function createGenerationOrchestrator(host) {
             return stopPhase();
         }
 
-        const $ = getJQuery();
-        const toastr = getToastr();
-
         // Chat completion API doesn't need instruct mode; it uses its own main prompt instead.
-        genCtx.isInstruct = host.power_user.instruct.enabled && host.getMainApi() !== 'openai';
+        genCtx.isInstruct = host.power_user.instruct.enabled && main_api !== 'openai';
 
         // Occurs only if the generation is not aborted due to slash commands execution
         await eventSource.emit(event_types.GENERATION_AFTER_COMMANDS, genCtx.type, genCtx.generationEventParams, genCtx.dryRun);
@@ -432,7 +530,7 @@ export function createGenerationOrchestrator(host) {
             && !Array.isArray(genCtx.generationEventParams.llmPresetOverride)
             ? genCtx.generationEventParams.llmPresetOverride
             : null;
-        genCtx.openAiPromptPreset = host.getMainApi() === 'openai' && (effectiveLlmPresetOverride || effectiveLlmPresetName)
+        genCtx.openAiPromptPreset = main_api === 'openai' && (effectiveLlmPresetOverride || effectiveLlmPresetName)
             ? await host.prepareOpenAIPresetSettings({
                 llmPresetName: effectiveLlmPresetName,
                 llmPresetOverride: effectiveLlmPresetOverride,
@@ -453,12 +551,11 @@ export function createGenerationOrchestrator(host) {
         // textarea text in this step, sync the one-shot pending input with the rewritten value.
         if (!genCtx.dryRun && genCtx.type !== 'regenerate' && genCtx.type !== 'swipe' && genCtx.type !== 'quiet') {
             const currentTextareaText = String($('#send_textarea').val());
-            const pendingUserInputText = host.getPendingUserInputText();
             const textareaChangedAfterSnapshot = typeof pendingUserInputText === 'string'
                 && currentTextareaText !== pendingUserInputText;
 
             if (textareaChangedAfterSnapshot) {
-                host.setPendingUserInputText(currentTextareaText);
+                setPendingUserInputText(currentTextareaText);
             }
         }
 
@@ -466,8 +563,8 @@ export function createGenerationOrchestrator(host) {
         // Re-sync before every generation so the final request body cannot drift from /inject state.
         host.processChatSlashCommands();
 
-        if (host.getMainApi() == 'kobold' && host.kai_settings.streaming_kobold && !host.kai_flags.can_use_streaming) {
-            toastr.error(t`Streaming is enabled, but the version of Kobold used does not support token streaming.`, undefined, { timeOut: 10000, preventDuplicates: true });
+        if (main_api == 'kobold' && host.kai_settings.streaming_kobold && !host.kai_flags.can_use_streaming) {
+            globalThis.toastr.error(t`Streaming is enabled, but the version of Kobold used does not support token streaming.`, undefined, { timeOut: 10000, preventDuplicates: true });
             genCtx.unblockThisGeneration(genCtx.type);
             return stopPhase();
         }
@@ -486,9 +583,9 @@ export function createGenerationOrchestrator(host) {
 
             if (!pingResult) {
                 genCtx.unblockThisGeneration(genCtx.type);
-                toastr.error(t`Verify that the server is running and accessible.`, t`ST Server cannot be reached`);
+                globalThis.toastr.error(t`Verify that the server is running and accessible.`, t`ST Server cannot be reached`);
                 if (genCtx.type !== 'quiet') {
-                    host.notifyMessageFailure(t`Server cannot be reached.`, String(host.getName2() || ''));
+                    host.notifyMessageFailure(t`Server cannot be reached.`, String(name2 || ''));
                 }
                 throw new Error('Server unreachable');
             }
@@ -498,10 +595,10 @@ export function createGenerationOrchestrator(host) {
                 host.hideSwipeButtons();
             }
             // If generated any message, set the flag to indicate it can't be recreated again.
-            host.getChatMetadata().tainted = true;
+            chat_metadata.tainted = true;
         }
 
-        if (host.selected_group && !host.is_group_generating) {
+        if (host.selected_group && !is_group_generating) {
             if (!genCtx.dryRun) {
                 // Returns the promise that generateGroupWrapper returns; resolves when generation is done
                 return stopPhase(await host.generateGroupWrapper(false, genCtx.type, {
@@ -514,7 +611,6 @@ export function createGenerationOrchestrator(host) {
                 }));
             }
 
-            const characters = host.getCharacters();
             const characterIndexMap = new Map(characters.map((char, index) => [char.avatar, index]));
             const group = host.groups.find((x) => x.id === host.selected_group);
 
@@ -530,7 +626,7 @@ export function createGenerationOrchestrator(host) {
                 .filter((index) => index !== undefined && index !== null);
 
             if (memberIds.length > 0) {
-                if (host.getMenuType() != 'character_edit') host.setCharacterId(memberIds[0]);
+                if (menu_type != 'character_edit') host.setCharacterId(memberIds[0]);
                 host.setCharacterName('');
             } else {
                 console.log('No enabled members found');
@@ -542,37 +638,36 @@ export function createGenerationOrchestrator(host) {
         // Special care for novel quiet instruction prompts
         if (genCtx.quiet_prompt) {
             genCtx.quiet_prompt = host.substituteParams(genCtx.quiet_prompt);
-            genCtx.quiet_prompt = host.getMainApi() == 'novel' && !genCtx.quietToLoud
+            genCtx.quiet_prompt = main_api == 'novel' && !genCtx.quietToLoud
                 ? host.adjustNovelInstructionPrompt(genCtx.quiet_prompt)
                 : genCtx.quiet_prompt;
         }
 
-        const hasBackendConnection = host.getOnlineStatus() !== 'no_connection';
+        const hasBackendConnection = online_status !== 'no_connection';
 
         // We can't do anything because we're not in a chat right now. (Unless it's a dry run, in which case we need to
         // assemble the prompt so we can count its tokens regardless of whether a chat is active.)
         if (!genCtx.dryRun && !hasBackendConnection) {
             if (!genCtx.sharesInFlightController) {
-                host.setIsSendPress(false);
+                setIsSendPress(false);
             }
             return stopPhase();
         }
 
-        const initialChat = host.getChat();
+        const initialChat = chat;
         const lastMessage = initialChat[initialChat.length - 1];
 
         let textareaText;
         if (genCtx.type !== 'regenerate' && genCtx.type !== 'swipe' && genCtx.type !== 'quiet' && !genCtx.dryRun && !genCtx.depth) {
-            host.setIsSendPress(true);
-            const pendingText = host.getPendingUserInputText();
+            setIsSendPress(true);
+            const pendingText = pendingUserInputText;
             if (typeof pendingText === 'string') {
                 textareaText = pendingText;
             } else {
                 const textareaState = await host.getSettledSendTextareaState();
                 textareaText = textareaState.text;
             }
-            const EventCtor = getEventCtor();
-            $('#send_textarea').val('')[0].dispatchEvent(new EventCtor('input', { bubbles: true }));
+            $('#send_textarea').val('')[0].dispatchEvent(new Event('input', { bubbles: true }));
         } else {
             textareaText = '';
             if (initialChat.length && lastMessage.is_user) {
@@ -593,7 +688,7 @@ export function createGenerationOrchestrator(host) {
                 if (!patchedRemove) {
                     await host.saveChatConditional();
                 }
-                const liveChat = host.getChat();
+                const liveChat = chat;
                 await settleMessageDeleted(liveChat.length);
                 await eventSource.emit(event_types.MESSAGE_DELETED, liveChat.length, {
                     kind: 'delete',
@@ -612,10 +707,10 @@ export function createGenerationOrchestrator(host) {
         const continuedStart = computeContinuedGenerationStart({
             dryRun: genCtx.dryRun,
             isContinue: genCtx.isContinue,
-            lastMessage: host.getChat().length ? lastMessage : null,
+            lastMessage: chat.length ? lastMessage : null,
         });
         if (continuedStart) {
-            host.setGenerationStarted(continuedStart);
+            setGenerationStarted(continuedStart);
         }
 
         if (!genCtx.dryRun && !genCtx.sharesInFlightController) {
@@ -640,7 +735,7 @@ export function createGenerationOrchestrator(host) {
             } else {
                 await host.sendMessageAsUser(textareaText, messageBias);
             }
-        } else if (textareaText == '' && !genCtx.automatic_trigger && !genCtx.dryRun && [undefined, 'normal'].includes(genCtx.type) && host.getMainApi() == 'openai' && genCtx.effectiveOaiSettings.send_if_empty.trim().length > 0 && !genCtx.depth) {
+        } else if (textareaText == '' && !genCtx.automatic_trigger && !genCtx.dryRun && [undefined, 'normal'].includes(genCtx.type) && main_api == 'openai' && genCtx.effectiveOaiSettings.send_if_empty.trim().length > 0 && !genCtx.depth) {
             // Use send_if_empty if set and the user message is empty. Only when sending messages normally
             await host.sendMessageAsUser(genCtx.effectiveOaiSettings.send_if_empty.trim(), messageBias);
         }
@@ -658,7 +753,7 @@ export function createGenerationOrchestrator(host) {
 
         // Depth prompt (character-specific A/N)
         host.removeDepthPrompts();
-        const thisChid = host.getThisChid();
+        const thisChid = this_chid;
         const groupDepthPrompts = host.getGroupDepthPrompts(host.selected_group, Number(thisChid));
 
         if (host.selected_group && Array.isArray(groupDepthPrompts) && groupDepthPrompts.length > 0) {
@@ -667,15 +762,14 @@ export function createGenerationOrchestrator(host) {
                 host.setExtensionPrompt(inject_ids.DEPTH_PROMPT_INDEX(index), value.text, extension_prompt_types.IN_CHAT, value.depth, host.extension_settings.note.allowWIScan, role);
             });
         } else {
-            const characters = host.getCharacters();
             const depthPromptText = genCtx.charDepthPrompt || '';
-            const depthPromptDepth = characters[thisChid]?.data?.extensions?.depth_prompt?.depth ?? host.getDepthPromptDepthDefault();
-            const depthPromptRole = host.getExtensionPromptRoleByName(characters[thisChid]?.data?.extensions?.depth_prompt?.role ?? host.getDepthPromptRoleDefault());
+            const depthPromptDepth = characters[thisChid]?.data?.extensions?.depth_prompt?.depth ?? depth_prompt_depth_default;
+            const depthPromptRole = host.getExtensionPromptRoleByName(characters[thisChid]?.data?.extensions?.depth_prompt?.role ?? depth_prompt_role_default);
             host.setExtensionPrompt(inject_ids.DEPTH_PROMPT, depthPromptText, extension_prompt_types.IN_CHAT, depthPromptDepth, host.extension_settings.note.allowWIScan, depthPromptRole);
         }
 
         // First message in fresh 1-on-1 chat reacts to user/character settings changes
-        const rawChat = host.getChat();
+        const rawChat = chat;
         if (rawChat.length) {
             rawChat[0].mes = host.substituteParams(rawChat[0].mes);
         }
@@ -813,7 +907,7 @@ export function createGenerationOrchestrator(host) {
         const promptReasoning = new PromptReasoningCtor();
         genCtx.promptReasoning = promptReasoning;
         const ReasoningType = host.ReasoningType;
-        const activeName2 = host.getName2();
+        const activeName2 = name2;
         for (let i = coreChat.length - 1; i >= 0; i--) {
             const depth = coreChat.length - i - (genCtx.isContinue ? 2 : 1);
             const isPrefix = genCtx.isContinue && i === coreChat.length - 1;
@@ -874,9 +968,9 @@ export function createGenerationOrchestrator(host) {
 
         // Adjust token limit for Horde
         let adjustedParams;
-        if (host.getMainApi() == 'koboldhorde' && (host.horde_settings.auto_adjust_context_length || host.horde_settings.auto_adjust_response_length)) {
+        if (main_api == 'koboldhorde' && (host.horde_settings.auto_adjust_context_length || host.horde_settings.auto_adjust_response_length)) {
             try {
-                adjustedParams = await host.adjustHordeGenerationParams(host.getMaxContext(), host.getAmountGen());
+                adjustedParams = await host.adjustHordeGenerationParams(max_context, amount_gen);
             } catch {
                 genCtx.unblockThisGeneration(genCtx.type);
                 return stopPhase();
@@ -928,9 +1022,9 @@ export function createGenerationOrchestrator(host) {
         genCtx.coreChat = coreChat;
         genCtx.this_max_context = thisMaxContext;
 
-        console.log(`Core/all messages: ${genCtx.coreChat.length}/${host.getChat().length}`);
+        console.log(`Core/all messages: ${genCtx.coreChat.length}/${chat.length}`);
 
-        if ((genCtx.promptBias && !isUserPromptBias) || host.power_user.always_force_name2 || host.getMainApi() == 'novel') {
+        if ((genCtx.promptBias && !isUserPromptBias) || host.power_user.always_force_name2 || main_api == 'novel') {
             genCtx.force_name2 = true;
         }
 
@@ -1168,7 +1262,7 @@ export function createGenerationOrchestrator(host) {
         const mesExamplesRawArray = [...genCtx.mesExamplesArray];
 
         if (genCtx.mesExamplesArray && genCtx.isInstruct) {
-            genCtx.mesExamplesArray = host.formatInstructModeExamples(genCtx.mesExamplesArray, host.getName1(), host.getName2());
+            genCtx.mesExamplesArray = host.formatInstructModeExamples(genCtx.mesExamplesArray, name1, name2);
         }
 
         if (genCtx.skipWIAN !== true) {
@@ -1195,7 +1289,7 @@ export function createGenerationOrchestrator(host) {
 
         const powerUser = host.power_user;
         // Prepare the system prompt for Text Completion APIs
-        if (host.getMainApi() !== 'openai') {
+        if (main_api !== 'openai') {
             if (powerUser.sysprompt.enabled) {
                 genCtx.system = powerUser.prefer_character_prompt && genCtx.system
                     ? host.substituteParams(genCtx.system, { original: powerUser.sysprompt.content ?? '' })
@@ -1219,8 +1313,8 @@ export function createGenerationOrchestrator(host) {
             persona: host.power_user.persona_description_position == host.persona_description_positions.IN_PROMPT ? genCtx.persona : '',
             scenario: genCtx.scenario,
             system: genCtx.system,
-            char: host.getName2(),
-            user: host.getName1(),
+            char: name2,
+            user: name1,
             wiBefore: genCtx.worldInfoBefore,
             wiAfter: genCtx.worldInfoAfter,
             loreBefore: genCtx.worldInfoBefore,
@@ -1236,7 +1330,7 @@ export function createGenerationOrchestrator(host) {
         genCtx.combinedStoryString = genCtx.isInstruct ? host.formatInstructModeStoryString(genCtx.storyString) : genCtx.storyString;
 
         // Inject the story string as in-chat prompt (if needed)
-        const applyStoryStringInject = host.getMainApi() !== 'openai' && host.power_user.context.story_string_position === extension_prompt_types.IN_CHAT;
+        const applyStoryStringInject = main_api !== 'openai' && host.power_user.context.story_string_position === extension_prompt_types.IN_CHAT;
         if (applyStoryStringInject) {
             const depth = host.power_user.context.story_string_depth ?? 1;
             const role = host.power_user.context.story_string_role ?? extension_prompt_roles.SYSTEM;
@@ -1254,11 +1348,11 @@ export function createGenerationOrchestrator(host) {
 
         // Inject all Depth prompts. Chat Completion does it separately
         let injectedIndices = [];
-        if (host.getMainApi() !== 'openai') {
+        if (main_api !== 'openai') {
             injectedIndices = await host.doChatInject(genCtx.coreChat, genCtx.isContinue);
         }
 
-        if (host.getMainApi() !== 'openai' && host.power_user.sysprompt.enabled) {
+        if (main_api !== 'openai' && host.power_user.sysprompt.enabled) {
             genCtx.jailbreak = host.power_user.prefer_character_jailbreak && genCtx.jailbreak
                 ? host.substituteParams(genCtx.jailbreak, { original: host.power_user.sysprompt.post_history ?? '' })
                 : host.baseChatReplace(host.power_user.sysprompt.post_history);
@@ -1288,7 +1382,7 @@ export function createGenerationOrchestrator(host) {
         const chat2 = [];
         let continueMag = '';
         let userMessageIndices = [];
-        const mainApiAtStart = host.getMainApi();
+        const mainApiAtStart = main_api;
         const lastUserMessageIndex = genCtx.coreChat.findLastIndex(x => x.is_user);
 
         for (let i = genCtx.coreChat.length - 1, j = 0; i >= 0; i--, j++) {
@@ -1343,7 +1437,7 @@ export function createGenerationOrchestrator(host) {
 
         if (addUserAlignment) {
             const alignmentMessage = {
-                name: host.getName1(),
+                name: name1,
                 mes: host.substituteParams(host.power_user.instruct.user_alignment_message),
                 is_user: true,
             };
@@ -1353,7 +1447,7 @@ export function createGenerationOrchestrator(host) {
         genCtx.oaiMessages = [];
         genCtx.oaiMessageExamples = [];
 
-        if (host.getMainApi() === 'openai') {
+        if (main_api === 'openai') {
             genCtx.oaiMessages = host.setOpenAIMessages(genCtx.coreChat, { settings: genCtx.effectiveOaiSettings });
             genCtx.oaiMessageExamples = host.setOpenAIMessageExamples(genCtx.mesExamplesArray);
         }
@@ -1374,7 +1468,7 @@ export function createGenerationOrchestrator(host) {
         }
 
         // Only add the chat in context if past the greeting message
-        if (genCtx.isContinue && (chat2.length > 1 || host.getMainApi() === 'openai')) {
+        if (genCtx.isContinue && (chat2.length > 1 || main_api === 'openai')) {
             genCtx.cyclePrompt = chat2.shift();
             // Adjust indices to account for the shift
             genCtx.injectedIndices = genCtx.injectedIndices.map(host.shiftDownByOne).filter(x => x >= 0);
@@ -1390,7 +1484,7 @@ export function createGenerationOrchestrator(host) {
         // If it doesn't fit, leave remaining entries unallocated.
         for (const index of genCtx.injectedIndices) {
             // not needed for OAI prompting
-            if (host.getMainApi() == 'openai') {
+            if (main_api == 'openai') {
                 break;
             }
 
@@ -1411,7 +1505,7 @@ export function createGenerationOrchestrator(host) {
 
         for (let i = 0; i < chat2.length; i++) {
             // not needed for OAI prompting
-            if (host.getMainApi() == 'openai') {
+            if (main_api == 'openai') {
                 break;
             }
 
@@ -1459,7 +1553,7 @@ export function createGenerationOrchestrator(host) {
         genCtx.arrMes = newArrMes;
         genCtx.injectedIndices = newInjectedIndices;
 
-        if (host.getMainApi() !== 'openai') {
+        if (main_api !== 'openai') {
             host.setInContextMessages(genCtx.arrMes.length - genCtx.injectedIndices.length, genCtx.type);
         }
 
@@ -1482,11 +1576,11 @@ export function createGenerationOrchestrator(host) {
         console.debug('calling runGenerate');
 
         if (genCtx.isContinue) {
-            const currentChat = host.getChat();
+            const currentChat = chat;
             const isPauseTurnContinue = currentChat[currentChat.length - 1]?.extra?.finish_reason === 'pause_turn';
             // Skip spacing postfix on pause_turn continuation so server-tool turns
             // with empty initial text do not gain a stray prefix.
-            if (host.getMainApi() === 'openai' && !isPauseTurnContinue && !genCtx.cyclePrompt.endsWith(' ')) {
+            if (main_api === 'openai' && !isPauseTurnContinue && !genCtx.cyclePrompt.endsWith(' ')) {
                 genCtx.cyclePrompt += genCtx.effectiveOaiSettings.continue_postfix;
                 genCtx.continue_mag += genCtx.effectiveOaiSettings.continue_postfix;
             }
@@ -1495,7 +1589,7 @@ export function createGenerationOrchestrator(host) {
         genCtx.originalType = genCtx.type;
 
         if (!genCtx.dryRun && !genCtx.sharesInFlightController) {
-            host.setIsSendPress(true);
+            setIsSendPress(true);
         }
 
         genCtx.generatedPromptCache = genCtx.cyclePrompt || '';
@@ -1505,7 +1599,7 @@ export function createGenerationOrchestrator(host) {
             genCtx.arrMes = genCtx.arrMes.reverse();
             for (let i = 0; i < genCtx.arrMes.length; i++) {
                 // OAI doesn't need all of this
-                if (host.getMainApi() === 'openai') {
+                if (main_api === 'openai') {
                     break;
                 }
 
@@ -1525,7 +1619,7 @@ export function createGenerationOrchestrator(host) {
 
         genCtx.mesExmString = '';
 
-        if (genCtx.generatedPromptCache.length > 0 && host.getMainApi() !== 'openai') {
+        if (genCtx.generatedPromptCache.length > 0 && main_api !== 'openai') {
             console.debug('---Generated Prompt Cache length: ' + genCtx.generatedPromptCache.length);
             await checkPromptSize(genCtx);
         } else {
@@ -1548,8 +1642,8 @@ export function createGenerationOrchestrator(host) {
      * and stop cleanly on dry-run or stale epoch.
      */
     async function buildApiGenerationPayload(genCtx) {
-        const mainApi = host.getMainApi();
-        let maxLength = Number(host.getAmountGen()); // how many tokens the AI will be requested to generate
+        const mainApi = main_api;
+        let maxLength = Number(amount_gen); // how many tokens the AI will be requested to generate
         genCtx.thisPromptBits = [];
 
         let generateData;
@@ -1565,7 +1659,7 @@ export function createGenerationOrchestrator(host) {
                     prompt: genCtx.finalPrompt,
                     gui_settings: true,
                     max_length: maxLength,
-                    max_context_length: host.getMaxContext(),
+                    max_context_length: max_context,
                     api_server: host.kai_settings.api_server,
                 };
 
@@ -1575,7 +1669,7 @@ export function createGenerationOrchestrator(host) {
                         || await host.ensureKoboldPresetHydrated(host.kai_settings.preset_settings);
                     const maxContext = (genCtx.adjustedParams && host.horde_settings.auto_adjust_context_length)
                         ? genCtx.adjustedParams.maxContextLength
-                        : host.getMaxContext();
+                        : max_context;
                     generateData = host.getKoboldGenerationData(genCtx.finalPrompt, presetSettings, maxLength, maxContext, isHorde, genCtx.type);
                 }
                 break;
@@ -1597,13 +1691,13 @@ export function createGenerationOrchestrator(host) {
                 let prompt, counts;
                 try {
                     [prompt, counts] = await host.prepareOpenAIMessages({
-                        name2: host.getName2(),
+                        name2: name2,
                         charDescription: genCtx.description,
                         charPersonality: genCtx.personality,
                         scenario: genCtx.scenario,
                         worldInfoBeforeEntries: genCtx.worldInfoBeforeEntries,
                         worldInfoAfterEntries: genCtx.worldInfoAfterEntries,
-                        extensionPrompts: host.getExtensionPrompts(),
+                        extensionPrompts: extension_prompts,
                         bias: genCtx.promptBias,
                         type: genCtx.type,
                         quietPrompt: genCtx.quiet_prompt,
@@ -1618,7 +1712,7 @@ export function createGenerationOrchestrator(host) {
                 } catch (error) {
                     if (!genCtx.dryRun && !genCtx.isStaleEpoch()) {
                         if (genCtx.type !== 'quiet') {
-                            host.notifyMessageFailure(String(error?.message || error || ''), String(host.getName2() || ''));
+                            host.notifyMessageFailure(String(error?.message || error || ''), String(name2 || ''));
                         }
                         host.unblockGeneration(genCtx.type);
                     }
@@ -1675,8 +1769,8 @@ export function createGenerationOrchestrator(host) {
         if (genCtx.isStaleEpoch()) {
             return;
         }
-        const extensionPrompts = host.getExtensionPrompts();
-        const mainApi = host.getMainApi();
+        const extensionPrompts = extension_prompts;
+        const mainApi = main_api;
         const powerUser = host.power_user;
         const additionalPromptStuff = {
             ...genCtx.thisPromptBits[currentArrayEntry],
@@ -1752,7 +1846,7 @@ export function createGenerationOrchestrator(host) {
                 // CHAT_COMPLETION_SETTINGS_READY normally fires for chat-completion
                 // prompt processors. Emit it here so assembled messages still pass
                 // through those hooks before the plugin reads them.
-                if (host.getMainApi() === 'openai' && Array.isArray(genCtx.generate_data?.prompt)) {
+                if (main_api === 'openai' && Array.isArray(genCtx.generate_data?.prompt)) {
                     const hookData = { messages: genCtx.generate_data.prompt };
                     await eventSource.emit(event_types.CHAT_COMPLETION_SETTINGS_READY, hookData);
                     if (genCtx.isStaleEpoch()) {
@@ -1770,10 +1864,10 @@ export function createGenerationOrchestrator(host) {
                     isContinue: genCtx.isContinue,
                     isImpersonate: false,
                     genEpoch: genCtx.genEpoch,
-                    myAbortController: host.getAbortController(),
-                    getAbortController: () => host.getAbortController(),
+                    myAbortController: abortController,
+                    getAbortController: () => abortController,
                     getChatTransitionEpoch: host.getChatTransitionEpoch,
-                    getChat: () => host.getChat(),
+                    getChat: () => chat,
                     powerUser: host.power_user,
                     getMessageTimeStamp: host.getMessageTimeStamp,
                     getGeneratingApi: host.getGeneratingApi,
@@ -1805,14 +1899,14 @@ export function createGenerationOrchestrator(host) {
             const streamProcessor = new StreamingProcessorCtor(
                 genCtx.type,
                 genCtx.force_name2,
-                host.getGenerationStarted(),
+                generation_started,
                 genCtx.continue_mag,
                 genCtx.promptReasoning,
             );
-            host.setStreamingProcessor(streamProcessor);
+            setStreamingProcessor(streamProcessor);
             const clearStreamingProcessorIfOwned = () => {
-                if (host.getStreamingProcessor() === streamProcessor) {
-                    host.setStreamingProcessor(null);
+                if (streamingProcessor === streamProcessor) {
+                    setStreamingProcessor(null);
                 }
             };
             try {
@@ -1866,7 +1960,7 @@ export function createGenerationOrchestrator(host) {
                 const isStreamFinished = !streamProcessor.isStopped && streamProcessor.isFinished;
                 const isStreamWithToolCalls = Array.isArray(streamProcessor.toolCalls) && streamProcessor.toolCalls.length;
                 if (genCtx.canPerformToolCalls && isStreamFinished && isStreamWithToolCalls) {
-                    const currentChat = host.getChat();
+                    const currentChat = chat;
                     const lastMessage = currentChat[currentChat.length - 1];
                     const hasToolCalls = host.ToolManager.hasToolCalls(streamProcessor.toolCalls);
                     const onlyHadPreview = shouldSkipIntermediaryFinalizeForToolPreview({
@@ -1884,7 +1978,7 @@ export function createGenerationOrchestrator(host) {
                     let invocationResult;
                     let shouldContinueAfterTools = false;
                     if (toolRoundGenIds.length > 0) {
-                        host.deferGenerationPersist?.(toolRoundGenIds);
+                        deferGenerationPersist(toolRoundGenIds);
                     }
                     try {
                         hasToolCalls && shouldDeleteMessage && await host.deleteLastMessage();
@@ -1924,6 +2018,48 @@ export function createGenerationOrchestrator(host) {
                                 if (Array.isArray(invocationResult.errors) && invocationResult.errors.length) {
                                     host.ToolManager.showToolCallError(invocationResult.errors);
                                 }
+                                clearStreamingProcessorIfOwned();
+                                if (!shouldDeleteMessage) {
+                                    if (onlyHadPreview) {
+                                        await streamProcessor.finalizeIntermediaryMessage(streamProcessor.messageId, getMessage, {
+                                            unlockUI: false,
+                                            deferEmit: true,
+                                        });
+                                        if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
+                                            return Object.defineProperties(new String(''), {
+                                                'messageChunk': { value: '' },
+                                                'fromStream': { value: true },
+                                            });
+                                        }
+                                    }
+                                    const targetMessageId = Number.isInteger(streamProcessor.messageId) && streamProcessor.messageId >= 0
+                                        ? streamProcessor.messageId
+                                        : chat.length - 1;
+                                    const persistedOk = await persistCommittedGenerationReply(genCtx, toolRoundGenIds, {
+                                        isAborted: Boolean(abortController?.signal?.aborted),
+                                        messageId: targetMessageId,
+                                        isStale: () => genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch(),
+                                    });
+                                    if (!persistedOk) {
+                                        return Object.defineProperties(new String(''), {
+                                            'messageChunk': { value: '' },
+                                            'fromStream': { value: true },
+                                        });
+                                    }
+                                    genCtx.unblockThisGeneration(genCtx.type);
+                                    if (onlyHadPreview) {
+                                        await eventSource.emit(event_types.MESSAGE_RECEIVED, targetMessageId, genCtx.type);
+                                        if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
+                                            return Object.defineProperties(new String(''), {
+                                                'messageChunk': { value: '' },
+                                                'fromStream': { value: true },
+                                            });
+                                        }
+                                        await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, targetMessageId, genCtx.type);
+                                    }
+                                    return;
+                                }
+                                acknowledgeHandledGenerationIds(toolRoundGenIds);
                                 genCtx.unblockThisGeneration(genCtx.type);
                                 return;
                             }
@@ -1938,7 +2074,7 @@ export function createGenerationOrchestrator(host) {
                                 ...(shouldDeleteMessage ? {
                                     standaloneToolTurn: true,
                                     ...(deletedToolRoundReplayExtra && Object.keys(deletedToolRoundReplayExtra).length > 0 ? { replayExtra: deletedToolRoundReplayExtra } : {}),
-                                    ...(host.getName2?.() ? { originName: host.getName2() } : {}),
+                                    ...(name2 ? { originName: name2 } : {}),
                                 } : {}),
                             };
                             if (Object.keys(saveToolOptions).length > 0) {
@@ -1956,7 +2092,7 @@ export function createGenerationOrchestrator(host) {
                         }
                     } finally {
                         if (toolRoundGenIds.length > 0) {
-                            host.releaseGenerationPersistDeferral?.(toolRoundGenIds);
+                            releaseGenerationPersistDeferral(toolRoundGenIds);
                         }
                     }
                     if (shouldContinueAfterTools) {
@@ -1991,7 +2127,7 @@ export function createGenerationOrchestrator(host) {
                         // releasing the send lock, or playing the completion sound.
                         const nextDeferredIds = collectPendingGenerationIds(genCtx);
                         if (nextDeferredIds.length > 0) {
-                            host.deferGenerationPersist?.(nextDeferredIds);
+                            deferGenerationPersist(nextDeferredIds);
                         }
                         try {
                             await streamProcessor.onFinishStreaming(streamProcessor.messageId, getMessage, { suppress: true });
@@ -2003,16 +2139,29 @@ export function createGenerationOrchestrator(host) {
                                 });
                             }
                             // Re-check abort after async suppress-finalize before recursive Generate().
-                            if (host.getAbortController()?.signal?.aborted) {
+                            if (abortController?.signal?.aborted) {
                                 console.debug('[auto-continue-on-truncated] aborted between middle-round finalize and recursive Generate; honoring stop');
-                                await eventSource.emit(event_types.MESSAGE_RECEIVED, host.getChat().length - 1, genCtx.type);
+                                const targetMessageId = chat.length - 1;
+                                const persistedOk = await persistCommittedGenerationReply(genCtx, nextDeferredIds, {
+                                    isAborted: true,
+                                    messageId: targetMessageId,
+                                    isStale: () => genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch(),
+                                });
+                                if (!persistedOk) {
+                                    return Object.defineProperties(new String(''), {
+                                        'messageChunk': { value: '' },
+                                        'fromStream': { value: true },
+                                    });
+                                }
+                                genCtx.unblockThisGeneration(genCtx.type);
+                                await eventSource.emit(event_types.MESSAGE_RECEIVED, targetMessageId, genCtx.type);
                                 if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
                                     return Object.defineProperties(new String(''), {
                                         'messageChunk': { value: '' },
                                         'fromStream': { value: true },
                                     });
                                 }
-                                await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, host.getChat().length - 1, genCtx.type);
+                                await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, targetMessageId, genCtx.type);
                                 return Object.defineProperties(new String(getMessage), {
                                     'messageChunk': { value: messageChunk },
                                     'fromStream': { value: true },
@@ -2034,7 +2183,7 @@ export function createGenerationOrchestrator(host) {
                             }, genCtx.dryRun);
                         } finally {
                             if (nextDeferredIds.length > 0) {
-                                host.releaseGenerationPersistDeferral?.(nextDeferredIds);
+                                releaseGenerationPersistDeferral(nextDeferredIds);
                             }
                         }
                     }
@@ -2103,7 +2252,6 @@ export function createGenerationOrchestrator(host) {
             return;
         }
 
-        const toastr = getToastr();
         let messageChunk = '';
 
         // If an error was returned in data (textgenwebui), show it and throw it
@@ -2111,7 +2259,7 @@ export function createGenerationOrchestrator(host) {
             genCtx.unblockThisGeneration(genCtx.type);
 
             if (data?.response) {
-                toastr.error(data.response, t`API Error`, { preventDuplicates: true });
+                globalThis.toastr.error(data.response, t`API Error`, { preventDuplicates: true });
             }
             throw new Error(data?.response);
         }
@@ -2130,7 +2278,7 @@ export function createGenerationOrchestrator(host) {
         const reasoningDetails = host.extractReasoningDetailsFromData(data);
         const { nativeParts, nativeContentBlocks, responsesOutputItems } = host.extractNativeTurnFromData(data);
         const citations = extractCitationsFromData(data);
-        host.setKoboldHordeModel(title);
+        setKoboldHordeModel(title);
 
         const swipes = host.extractMultiSwipes(data, genCtx.type);
 
@@ -2228,20 +2376,30 @@ export function createGenerationOrchestrator(host) {
             if (willAutoContinue) {
                 const nextDeferredIds = collectPendingGenerationIds(genCtx);
                 if (nextDeferredIds.length > 0) {
-                    host.deferGenerationPersist?.(nextDeferredIds);
+                    deferGenerationPersist(nextDeferredIds);
                 }
                 try {
-                    if (host.getAbortController()?.signal?.aborted) {
+                    if (abortController?.signal?.aborted) {
                         console.debug('[auto-continue-on-truncated] aborted between middle-round saveReply and recursive Generate; honoring stop');
-                        await eventSource.emit(event_types.MESSAGE_RECEIVED, host.getChat().length - 1, genCtx.type);
+                        const targetMessageId = chat.length - 1;
+                        const persistedOk = await persistCommittedGenerationReply(genCtx, nextDeferredIds, {
+                            isAborted: true,
+                            messageId: targetMessageId,
+                            isStale: genCtx.isStaleEpoch,
+                        });
+                        if (!persistedOk) {
+                            return;
+                        }
+                        await eventSource.emit(event_types.MESSAGE_RECEIVED, targetMessageId, genCtx.type);
                         if (genCtx.isStaleEpoch()) {
                             return;
                         }
-                        await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, host.getChat().length - 1, genCtx.type);
+                        await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, targetMessageId, genCtx.type);
                         if (!genCtx.isStaleEpoch()) {
                             genCtx.unblockThisGeneration(genCtx.type);
+                            setStreamingProcessor(null);
                         }
-                        return;
+                        return Object.defineProperty(new String(getMessage), 'messageChunk', { value: messageChunk });
                     }
                     return await host.Generate('continue', {
                         automatic_trigger: genCtx.automatic_trigger,
@@ -2259,7 +2417,7 @@ export function createGenerationOrchestrator(host) {
                     }, genCtx.dryRun);
                 } finally {
                     if (nextDeferredIds.length > 0) {
-                        host.releaseGenerationPersistDeferral?.(nextDeferredIds);
+                        releaseGenerationPersistDeferral(nextDeferredIds);
                     }
                 }
             }
@@ -2269,7 +2427,7 @@ export function createGenerationOrchestrator(host) {
             const hasToolCalls = host.ToolManager.hasToolCalls(data);
             const shouldDeleteMessage = genCtx.type !== 'swipe' && ['', '...'].includes(getMessage) && !reasoning;
             const toolRoundGenIds = hasToolCalls ? collectPendingGenerationIds(genCtx) : [];
-            const currentChatBeforeToolDelete = host.getChat();
+            const currentChatBeforeToolDelete = chat;
             const lastMessageBeforeToolDelete = currentChatBeforeToolDelete[currentChatBeforeToolDelete.length - 1];
             const deletedToolRoundReplayExtra = hasToolCalls && shouldDeleteMessage
                 ? extractToolRoundReplayExtra({
@@ -2287,7 +2445,7 @@ export function createGenerationOrchestrator(host) {
                 : null;
             let shouldContinueAfterTools = false;
             if (toolRoundGenIds.length > 0) {
-                host.deferGenerationPersist?.(toolRoundGenIds);
+                deferGenerationPersist(toolRoundGenIds);
             }
             try {
                 hasToolCalls && shouldDeleteMessage && await host.deleteLastMessage();
@@ -2304,7 +2462,20 @@ export function createGenerationOrchestrator(host) {
                         if (Array.isArray(invocationResult.errors) && invocationResult.errors.length) {
                             host.ToolManager.showToolCallError(invocationResult.errors);
                         }
+                        if (!shouldDeleteMessage) {
+                            const persistedOk = await persistCommittedGenerationReply(genCtx, toolRoundGenIds, {
+                                isAborted: Boolean(abortController?.signal?.aborted),
+                                messageId: chat.length - 1,
+                                isStale: genCtx.isStaleEpoch,
+                            });
+                            if (!persistedOk) {
+                                return;
+                            }
+                        } else {
+                            acknowledgeHandledGenerationIds(toolRoundGenIds);
+                        }
                         genCtx.unblockThisGeneration(genCtx.type);
+                        setStreamingProcessor(null);
                         return;
                     }
 
@@ -2317,7 +2488,7 @@ export function createGenerationOrchestrator(host) {
                         ...(shouldDeleteMessage ? {
                             standaloneToolTurn: true,
                             ...(deletedToolRoundReplayExtra && Object.keys(deletedToolRoundReplayExtra).length > 0 ? { replayExtra: deletedToolRoundReplayExtra } : {}),
-                            ...(host.getName2?.() ? { originName: host.getName2() } : {}),
+                            ...(name2 ? { originName: name2 } : {}),
                         } : {}),
                     };
                     if (Object.keys(saveToolOptions).length > 0) {
@@ -2332,7 +2503,7 @@ export function createGenerationOrchestrator(host) {
                 }
             } finally {
                 if (toolRoundGenIds.length > 0) {
-                    host.releaseGenerationPersistDeferral?.(toolRoundGenIds);
+                    releaseGenerationPersistDeferral(toolRoundGenIds);
                 }
             }
             if (shouldContinueAfterTools) {
@@ -2356,16 +2527,16 @@ export function createGenerationOrchestrator(host) {
             return;
         }
 
-        const chatAfterSave = host.getChat();
+        const chatAfterSave = chat;
         if (genCtx.type !== 'quiet') {
             host.playMessageSound();
             host.notifyMessageComplete(getMessage, String(chatAfterSave[chatAfterSave.length - 1]?.name || ''));
         }
 
-        const currentAbortController = host.getAbortController();
+        const currentAbortController = abortController;
         const isAborted = currentAbortController && currentAbortController.signal.aborted;
         if (!isAborted && host.power_user.auto_swipe && host.generatedTextFiltered(getMessage)) {
-            host.setIsSendPress(false);
+            setIsSendPress(false);
             return await host.swipe(null, SWIPE_DIRECTION.RIGHT, {
                 source: SWIPE_SOURCE.AUTO_SWIPE,
                 repeated: true,
@@ -2394,7 +2565,7 @@ export function createGenerationOrchestrator(host) {
             ...(allGenerationIds.length > 1 ? { lukerGenerationIds: allGenerationIds } : {}),
         };
         if (tracksLukerPersistence || allGenerationIds.length > 0) {
-            host.logLukerPersistenceDebug(host.getMainApi(), 'save_decision', {
+            host.logLukerPersistenceDebug(main_api, 'save_decision', {
                 type: genCtx.type,
                 strategy: localSaveStrategy,
                 generation_id: commitGenerationId,
@@ -2418,7 +2589,7 @@ export function createGenerationOrchestrator(host) {
             return;
         }
         genCtx.unblockThisGeneration(genCtx.type);
-        host.setStreamingProcessor(null);
+        setStreamingProcessor(null);
 
         if (genCtx.type !== 'quiet') {
             // Truncation-driven auto-continue was already handled above before persistence.
@@ -2446,7 +2617,7 @@ export function createGenerationOrchestrator(host) {
                 host.queueReplayPersistedRecovery(host.getLastLukerGenerationIdForApi());
                 genCtx.unblockThisGeneration(genCtx.type);
                 if (!genCtx.sharesInFlightController) {
-                    host.setStreamingProcessor(null);
+                    setStreamingProcessor(null);
                 }
                 if (!host.isGenerating()) {
                     await host.drainPendingReplayPersistedRecovery();
@@ -2471,7 +2642,7 @@ export function createGenerationOrchestrator(host) {
         // A server-initiated abort arrives as an AbortError without flipping the local
         // controller. Abort the foreground controller so downstream checks see the same
         // state as a user stop; keep quiet requests isolated from foreground replies.
-        const currentAbortController = host.getAbortController();
+        const currentAbortController = abortController;
         if (genCtx.type !== 'quiet' && exception?.name === 'AbortError' && currentAbortController && !currentAbortController.signal.aborted) {
             currentAbortController.abort('Aborted by server');
         }
@@ -2482,13 +2653,13 @@ export function createGenerationOrchestrator(host) {
                 : (typeof exception?.response === 'string' ? exception.response : ''));
 
         if (genCtx.type !== 'quiet' && !isAbortedError) {
-            const chatSnapshot = host.getChat();
-            host.notifyMessageFailure(errorMessage, String(host.getName2() || chatSnapshot?.[chatSnapshot.length - 1]?.name || ''));
+            const chatSnapshot = chat;
+            host.notifyMessageFailure(errorMessage, String(name2 || chatSnapshot?.[chatSnapshot.length - 1]?.name || ''));
         }
 
         // If the response JSON was thrown (novel|textgenerationwebui|kobold), show the error message
         if (typeof exception?.error?.message === 'string') {
-            getToastr().error(exception.error.message, t`Text generation error`, { timeOut: 10000, extendedTimeOut: 20000 });
+            globalThis.toastr.error(exception.error.message, t`Text generation error`, { timeOut: 10000, extendedTimeOut: 20000 });
         }
 
         genCtx.unblockThisGeneration(genCtx.type);
@@ -2496,7 +2667,7 @@ export function createGenerationOrchestrator(host) {
         // A quiet generation never streams, so a sharing one does not own
         // the processor of the streaming turn it shares with.
         if (!genCtx.sharesInFlightController) {
-            host.setStreamingProcessor(null);
+            setStreamingProcessor(null);
         }
         throw exception;
     }
@@ -2520,8 +2691,8 @@ export function createGenerationOrchestrator(host) {
         if (isPhaseStop(p4)) return p4.value;
 
         if (genCtx.type !== 'quiet') {
-            const currentChat = host.getChat();
-            host.notifyMessageProgressStart(String(host.getName2() || currentChat?.[currentChat.length - 1]?.name || ''));
+            const currentChat = chat;
+            host.notifyMessageProgressStart(String(name2 || currentChat?.[currentChat.length - 1]?.name || ''));
         }
 
         return await dispatchGeneration(genCtx).then(
@@ -2541,17 +2712,17 @@ export function createGenerationOrchestrator(host) {
         const initialOwnership = resolveGenerationOwnership({
             type,
             dryRun,
-            isSendPress: host.getIsSendPress(),
-            abortController: host.getAbortController(),
-            quietAbortController: host.getQuietAbortController(),
+            isSendPress: is_send_press,
+            abortController: abortController,
+            quietAbortController: quietAbortController,
             externalSignal: signal,
-            generationStarted: host.getGenerationStarted(),
+            generationStarted: generation_started,
         });
         const sharesInFlightController = initialOwnership.sharesInFlightController;
         if (!sharesInFlightController) {
             host.setGenerationProgress(0);
         }
-        host.setGenerationStarted(initialOwnership.generationStarted);
+        setGenerationStarted(initialOwnership.generationStarted);
         host.setActiveWorldInfoPromptSnapshot();
         const generationEventParams = {
             automatic_trigger,
@@ -2567,7 +2738,7 @@ export function createGenerationOrchestrator(host) {
         };
 
         // Prevent generation from shallow characters
-        await host.unshallowCharacter(host.getThisChid());
+        await host.unshallowCharacter(this_chid);
 
         // Occurs every time, even if the generation is aborted due to slash commands execution
         await eventSource.emit(event_types.GENERATION_STARTED, type, generationEventParams, dryRun);
@@ -2578,14 +2749,14 @@ export function createGenerationOrchestrator(host) {
         const postStartOwnership = resolveGenerationOwnership({
             type,
             dryRun,
-            isSendPress: host.getIsSendPress(),
-            abortController: host.getAbortController(),
-            quietAbortController: host.getQuietAbortController(),
+            isSendPress: is_send_press,
+            abortController: abortController,
+            quietAbortController: quietAbortController,
             externalSignal: signal,
-            generationStarted: host.getGenerationStarted(),
+            generationStarted: generation_started,
         });
-        host.setAbortController(postStartOwnership.abortController);
-        host.setQuietAbortController(postStartOwnership.quietAbortController);
+        setAbortController(postStartOwnership.abortController);
+        setQuietAbortController(postStartOwnership.quietAbortController);
         const generationAbortController = postStartOwnership.generationAbortController;
         const unblockThisGeneration = (generationType) => host.unblockGeneration(generationType, { suppress: sharesInFlightController });
 
@@ -2608,7 +2779,7 @@ export function createGenerationOrchestrator(host) {
         };
 
         if (!(dryRun || depth || type == 'regenerate' || type == 'swipe' || type == 'quiet')) {
-            const interruptedByCommand = await host.processCommands(String(getJQuery()('#send_textarea').val()));
+            const interruptedByCommand = await host.processCommands(String($('#send_textarea').val()));
 
             if (interruptedByCommand) {
                 if (host.getChatTransitionEpoch() === genEpoch) {
@@ -2663,7 +2834,7 @@ export function createGenerationOrchestrator(host) {
                     signal: generationAbortController.signal,
                     genEpoch,
                     getChatTransitionEpoch: host.getChatTransitionEpoch,
-                    mainApi: host.getMainApi(),
+                    mainApi: main_api,
                     oaiSettings: host.oai_settings,
                     powerUser: host.power_user,
                     cleanUpMessage: host.cleanUpMessage,
@@ -2671,13 +2842,12 @@ export function createGenerationOrchestrator(host) {
                     getTokenCountAsync: host.getTokenCountAsync,
                     getTokenCountsAsync: host.getTokenCountsAsync,
                     substituteParams: host.substituteParams,
-                    notifyError: (message) => getToastr().error(message),
+                    notifyError: (message) => globalThis.toastr.error(message),
                     setTextareaValue: (value) => {
-                        const EventCtor = getEventCtor();
-                        getJQuery()('#send_textarea').val(value)[0]?.dispatchEvent(new EventCtor('input', { bubbles: true }));
+                        $('#send_textarea').val(value)[0]?.dispatchEvent(new Event('input', { bubbles: true }));
                     },
                     focusTextarea: () => {
-                        getJQuery()('#send_textarea')[0]?.focus();
+                        $('#send_textarea')[0]?.focus();
                     },
                     emitImpersonateReady: async (text) => {
                         await eventSource.emit(event_types.IMPERSONATE_READY, text);
@@ -2693,22 +2863,22 @@ export function createGenerationOrchestrator(host) {
                                 }
                                 if (!pingResult) {
                                     unblockThisGeneration(type);
-                                    getToastr().error(t`Verify that the server is running and accessible.`, t`ST Server cannot be reached`);
-                                    host.notifyMessageFailure(t`Server cannot be reached.`, String(host.getName2() || ''));
+                                    globalThis.toastr.error(t`Verify that the server is running and accessible.`, t`ST Server cannot be reached`);
+                                    host.notifyMessageFailure(t`Server cannot be reached.`, String(name2 || ''));
                                     throw new Error('Server unreachable');
                                 }
 
                                 const hasExplicitApiPreset = Boolean(String(host.power_user.impersonate?.api_preset || '').trim());
                                 const hasImpersonateConnection = hasExplicitApiPreset
-                                    || host.getMainApi() !== 'openai'
-                                    || host.getOnlineStatus() !== 'no_connection';
+                                    || main_api !== 'openai'
+                                    || online_status !== 'no_connection';
                                 if (!hasImpersonateConnection) {
                                     unblockThisGeneration(type);
                                     return null;
                                 }
 
                                 if (!sharesInFlightController) {
-                                    host.setIsSendPress(true);
+                                    setIsSendPress(true);
                                     host.hideSwipeButtons();
                                     host.deactivateSendButtons();
                                     host.showStopButton('impersonate');
@@ -2717,7 +2887,7 @@ export function createGenerationOrchestrator(host) {
                                 try {
                                     return await fn();
                                 } finally {
-                                    const currentAbortController = host.getAbortController();
+                                    const currentAbortController = abortController;
                                     if (!isStaleImpersonateEpoch() && (!currentAbortController || currentAbortController === generationAbortController)) {
                                         unblockThisGeneration('impersonate');
                                     }
@@ -2731,7 +2901,7 @@ export function createGenerationOrchestrator(host) {
                     eventTypes: event_types,
                 });
             } finally {
-                const currentAbortController = host.getAbortController();
+                const currentAbortController = abortController;
                 if (!impersonateLeaseEntered && !isStaleImpersonateEpoch() && (!currentAbortController || currentAbortController === generationAbortController)) {
                     unblockThisGeneration('impersonate');
                 }

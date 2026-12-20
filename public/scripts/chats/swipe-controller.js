@@ -5,6 +5,26 @@ import { OVERSWIPE_BEHAVIOR, SWIPE_DIRECTION, SWIPE_SOURCE, SWIPE_STATE } from '
 import { event_types, eventSource } from '../events.js';
 import { settleMessageSwipeDeleted, settleMessageSwiped } from '../floor-state.js';
 import { t } from '../i18n.js';
+import {
+    chat,
+    chat_metadata,
+    lastSwipeInfo,
+    recentSwipes,
+    setLastSwipeInfo,
+    setRecentSwipes,
+    setSwipeState,
+    setSwipesHidden,
+    swipeState,
+    swipes,
+    swipesHidden,
+    this_edit_mes_id,
+} from '../state/chat-session-store.js';
+import {
+    is_send_press,
+    setIsSendPress,
+    streamingProcessor,
+} from '../state/generation-runtime-store.js';
+import { animation_duration } from '../state/ui-shell-store.js';
 
 export const PER_SWIPE_EXTRA_FIELDS = Object.freeze([
     'token_count',
@@ -121,11 +141,6 @@ export function ensureSwipes(message) {
  * @param {object} host Host dependencies and live state accessors
  */
 export function createSwipeController(host) {
-    const getJQuery = () => host.$ ?? globalThis.$;
-    const getToastr = () => host.toastr ?? globalThis.toastr;
-    const getDocument = () => host.document ?? globalThis.document;
-    const getPerformance = () => host.performance ?? globalThis.performance;
-
     /**
      * Syncs the current message and all its data into the swipe data at the given message ID (or the last message if no ID is given).
      *
@@ -134,7 +149,6 @@ export function createSwipeController(host) {
      * @returns {boolean} Whether the message was successfully synced
      */
     function syncMesToSwipe(messageId = null) {
-        const chat = host.getChat();
         if (!chat.length) {
             return false;
         }
@@ -169,7 +183,7 @@ export function createSwipeController(host) {
             return false;
         }
 
-        const chatMetadata = host.getChatMetadata();
+        const chatMetadata = chat_metadata;
         // Only sync swipes if the chat is not pristine, so that macros in the greeting can resolve again on swipe
         if (chatMetadata.tainted || chat.length > 1) {
             targetMessage.swipes[targetMessage.swipe_id] = targetMessage.mes;
@@ -202,7 +216,6 @@ export function createSwipeController(host) {
      * @returns {boolean} Whether the swipe data was successfully synced to the message
      */
     function syncSwipeToMes(messageId = null, swipeId = null, targetMessage = null) {
-        const chat = host.getChat();
         if (!targetMessage && !chat.length) {
             return false;
         }
@@ -275,7 +288,6 @@ export function createSwipeController(host) {
      * @param {object} [options.messageElement=undefined] Target Element. Passing in the message's element will save a DOM query.
      */
     async function updateSwipeCounter(mesId, { message = undefined, messageElement = undefined } = {}) {
-        const chat = host.getChat();
         const chatElement = host.getChatElement();
         message ??= chat[mesId];
         messageElement ??= chatElement.children('.mes').filter(`[mesid="${mesId}"]`);
@@ -310,16 +322,15 @@ export function createSwipeController(host) {
      * @returns {boolean}
      */
     function isSwipingAllowed() {
-        const chat = host.getChat();
         return (
             // Swipe cannot be called on an empty chat.
             chat.length !== 0 &&
             // The swipes setting must be enabled, and swipes can't be hidden.
-            host.getSwipesEnabled() && !host.getSwipesHidden() &&
+            swipes && !swipesHidden &&
             // Cannot swipe while generating.
             !host.isGenerating() &&
             // If mid-swipe, the message cannot be swiped.
-            host.getSwipeState() === SWIPE_STATE.NONE
+            swipeState === SWIPE_STATE.NONE
         );
     }
 
@@ -332,7 +343,6 @@ export function createSwipeController(host) {
      * @returns {boolean}
      */
     function isMessageSwipeable(messageId, message = undefined) {
-        const chat = host.getChat();
         message ??= chat[messageId];
 
         // If the message does not have swipes, create them.
@@ -342,7 +352,7 @@ export function createSwipeController(host) {
 
         if (
             // Only messages below the currently edited message can be swiped, if it's not mid-swipe edit.
-            ((messageId > (host.getThisEditMesId() ?? -1)) && (host.getSwipeState() != SWIPE_STATE.EDITING)) &&
+            ((messageId > (this_edit_mes_id ?? -1)) && (swipeState != SWIPE_STATE.EDITING)) &&
 
             // If the message is the last message, and it exists.
             (messageId == chat.length - 1) &&
@@ -373,8 +383,7 @@ export function createSwipeController(host) {
      * @returns {OVERSWIPE_BEHAVIOR}
      */
     function getOverswipeBehavior(messageId, message = undefined) {
-        const chat = host.getChat();
-        const chatMetadata = host.getChatMetadata();
+        const chatMetadata = chat_metadata;
         message ??= chat[messageId];
 
         const isPristine = !chatMetadata?.tainted;
@@ -402,9 +411,7 @@ export function createSwipeController(host) {
      * @returns {boolean|undefined}
      */
     function refreshSwipeButtons(updateCounters = false, fade = true) {
-        const chat = host.getChat();
         const chatElement = host.getChatElement();
-        const $ = getJQuery();
 
         // Never show swipe buttons on an empty chat.
         if (chat?.length === 0) return false;
@@ -467,7 +474,7 @@ export function createSwipeController(host) {
      * Allows generation then refreshes the swipe buttons and counters.
      */
     function showSwipeButtons() {
-        host.setSwipesHidden(false);
+        setSwipesHidden(false);
         refreshSwipeButtons();
     }
 
@@ -477,7 +484,7 @@ export function createSwipeController(host) {
      * @param {boolean} [options.hideCounters=false] Also hide the swipes counter.
      */
     function hideSwipeButtons({ hideCounters = false } = {}) {
-        host.setSwipesHidden(true);
+        setSwipesHidden(true);
         refreshSwipeButtons();
 
         if (hideCounters === true) {
@@ -489,30 +496,28 @@ export function createSwipeController(host) {
      * Deletes a swipe from the chat.
      *
      * @param {number?} [swipeId = null] - The ID of the swipe to delete. If not provided, the current swipe will be deleted.
-     * @param {number?} [messageId = host.getChat().length - 1] - The ID of the message to delete from. If not provided, the last message will be targeted.
+     * @param {number?} [messageId = chat.length - 1] - The ID of the message to delete from. If not provided, the last message will be targeted.
      * @returns {Promise<number|undefined>} - The ID of the new swipe after deletion.
      */
-    async function deleteSwipe(swipeId = null, messageId = host.getChat().length - 1) {
-        const toastr = getToastr();
-        const chat = host.getChat();
-        const chatMetadata = host.getChatMetadata();
+    async function deleteSwipe(swipeId = null, messageId = chat.length - 1) {
+        const chatMetadata = chat_metadata;
 
         if (swipeId != null) {
             swipeId = Number(swipeId);
             if (!Number.isInteger(swipeId) || swipeId < 0) {
-                toastr.warning(t`Invalid swipe ID.`);
+                globalThis.toastr.warning(t`Invalid swipe ID.`);
                 return;
             }
         }
 
         const message = chat[messageId];
         if (!message || !Array.isArray(message.swipes) || !message.swipes.length) {
-            toastr.warning(t`No messages to delete swipes from.`);
+            globalThis.toastr.warning(t`No messages to delete swipes from.`);
             return;
         }
 
         if (message.swipes.length <= 1) {
-            toastr.warning(t`Can't delete the last swipe.`);
+            globalThis.toastr.warning(t`Can't delete the last swipe.`);
             return;
         }
 
@@ -520,7 +525,7 @@ export function createSwipeController(host) {
         const currentSwipeId = host.clamp(Number(message.swipe_id ?? 0), 0, message.swipes.length - 1);
 
         if (swipeId < 0 || swipeId >= message.swipes.length) {
-            toastr.warning(t`Invalid swipe ID: ${swipeId + 1}`);
+            globalThis.toastr.warning(t`Invalid swipe ID: ${swipeId + 1}`);
             return;
         }
 
@@ -583,11 +588,8 @@ export function createSwipeController(host) {
      * @param {number} [params.forceSwipeId] The target swipe_id. When out of range, it will be looped or clamped.
      * @param {number} [params.forceDuration] Overwrites the default swipe duration.
      */
-    async function swipe(event, direction, { source, repeated, message = host.getChat()[host.getChat().length - 1], forceMesId, forceSwipeId, forceDuration } = {}) {
-        const chat = host.getChat();
+    async function swipe(event, direction, { source, repeated, message = chat[chat.length - 1], forceMesId, forceSwipeId, forceDuration } = {}) {
         const chatElement = host.getChatElement();
-        const toastr = getToastr();
-        const doc = getDocument();
 
         if (chat.length === 0) {
             console.warn('Swipe was called on an empty chat.');
@@ -611,8 +613,8 @@ export function createSwipeController(host) {
             console.info(`The ${direction} swipe source on message #${mesId} is ${source}, Most checks have been bypassed. `);
         } else {
             // Only show an error if swipes are not hidden and a message is generating.
-            if (host.isGenerating() && (host.getSwipesEnabled() && !host.getSwipesHidden() && (host.getSwipeState() === SWIPE_STATE.NONE))) {
-                toastr.warning(t`Cannot swipe while generating. Stop the request and try again.`, t`Swipe aborted`);
+            if (host.isGenerating() && (swipes && !swipesHidden && (swipeState === SWIPE_STATE.NONE))) {
+                globalThis.toastr.warning(t`Cannot swipe while generating. Stop the request and try again.`, t`Swipe aborted`);
                 return;
             }
             // Only allow one concurrent swipe.
@@ -629,7 +631,7 @@ export function createSwipeController(host) {
         // Cancel pending save to prevent accidental swipe_id overwrites.
         host.cancelDebouncedChatSave();
 
-        host.setSwipeState(SWIPE_STATE.SWIPING);
+        setSwipeState(SWIPE_STATE.SWIPING);
         let generation;
 
         const thisMesDiv = chatElement.children('.mes').filter(`[mesid="${mesId}"]`);
@@ -638,7 +640,7 @@ export function createSwipeController(host) {
         const thisMesTextHeight = thisMesText[0]?.scrollHeight;
         if (![thisMesDiv.length, thisMesText.length].every(num => num > 0)) {
             console.error(`Message #${mesId}'s DOM element is not valid.`);
-            host.setSwipeState(SWIPE_STATE.NONE);
+            setSwipeState(SWIPE_STATE.NONE);
             return;
         }
         const originalSwipeId = Number(chat[mesId]?.swipe_id ?? 0);
@@ -650,15 +652,14 @@ export function createSwipeController(host) {
          * @returns {number} The adjusted swipe duration.
          */
         function getSwipeDuration(animationDuration) {
-            const now = getPerformance().now();
+            const now = performance.now();
             const resetTime = animationDuration * 2 + 300;
-            const lastSwipeInfo = host.getLastSwipeInfo();
 
             // Reset the counter if the last swipe was more than the reset window ago or changed direction.
-            if (now - lastSwipeInfo.now >= resetTime || direction !== lastSwipeInfo.direction) host.setRecentSwipes(0);
-            const nextRecentSwipes = host.getRecentSwipes() + 1;
-            host.setRecentSwipes(nextRecentSwipes);
-            host.setLastSwipeInfo({ now, direction });
+            if (now - lastSwipeInfo.now >= resetTime || direction !== lastSwipeInfo.direction) setRecentSwipes(0);
+            const nextRecentSwipes = recentSwipes + 1;
+            setRecentSwipes(nextRecentSwipes);
+            setLastSwipeInfo({ now, direction });
 
             // At 4 swipes, animationDuration will be halved.
             const sigmoid = 1 / (1 + Math.exp(nextRecentSwipes - 4));
@@ -666,7 +667,7 @@ export function createSwipeController(host) {
             return animationDuration * sigmoid;
         }
 
-        const animationDuration = host.getAnimationDuration();
+        const animationDuration = animation_duration;
         const swipeDuration = forceDuration ?? getSwipeDuration(animationDuration);
 
         // The offscreen messages may be visible if the user resizes the viewport during a swipe.
@@ -682,7 +683,7 @@ export function createSwipeController(host) {
             try {
                 // `mes_buttons` need to be hidden until the animation completes.
                 if (generation) {
-                    doc.body.dataset.swiping = 'true';
+                    document.body.dataset.swiping = 'true';
                     await generation;
                 }
             } catch (error) {
@@ -700,7 +701,7 @@ export function createSwipeController(host) {
             // If swipe_id has not changed, give the user feedback.
             if (clampedId == originalSwipeId && source != SWIPE_SOURCE.DELETE) {
                 try {
-                    const currentAnimDuration = host.getAnimationDuration();
+                    const currentAnimDuration = animation_duration;
                     // Shake 700/140=5px
                     host.shakeElement(thisMesDiv, -swipeRange / 140, currentAnimDuration, 'ease-in');
                     // Flash red.
@@ -750,8 +751,8 @@ export function createSwipeController(host) {
             }
 
             // Allow for another swipe.
-            host.setSwipeState(SWIPE_STATE.NONE);
-            delete doc.body.dataset.swiping;
+            setSwipeState(SWIPE_STATE.NONE);
+            delete document.body.dataset.swiping;
             showSwipeButtons();
         }
 
@@ -802,7 +803,7 @@ export function createSwipeController(host) {
             // Load from swipes.
             if (syncSwipeToMes(targetMesId, targetSwipeId) == false) {
                 const errorMessage = t`When swiping ${direction} on message ${targetMesId}, syncSwipeToMes has returned false. Attempting to swipe back!`;
-                getToastr().error(errorMessage);
+                globalThis.toastr.error(errorMessage);
 
                 chat[targetMesId].swipe_id = originalSwipeId;
                 await endSwipe(true);
@@ -816,12 +817,12 @@ export function createSwipeController(host) {
          * @param {object} [params]
          * @param {string} [params.xStart='0px']
          * @param {string} [params.xEnd='0px']
-         * @param {number} [params.duration=host.getAnimationDuration()]
+         * @param {number} [params.duration=animation_duration]
          * @param {string} [params.classes=''] Additional CSS classes to target during the swipe.
          * @param {boolean} [params.freeze=false] When true, do not remove the class from the animation, leaving it stuck at xEnd.
          * @returns {Promise<boolean|Function>} endSlide unfreezes the messages from xEnd.
          */
-        async function animateSwipeTransition(targetMesId, { xStart = '0px', xEnd = '0px', duration = host.getAnimationDuration(), classes = '', freeze = false } = {}) {
+        async function animateSwipeTransition(targetMesId, { xStart = '0px', xEnd = '0px', duration = animation_duration, classes = '', freeze = false } = {}) {
             // If the animation duration is zero, the 'animationend' promise will never resolve.
             // Skip the animation if it's faster than 50ms.
             if (duration <= 50) return;
@@ -846,9 +847,9 @@ export function createSwipeController(host) {
                 const swipedElementsDiv = swipedMessagesDiv.children(swipeClasses);
                 if (swipedElementsDiv.length > 0) {
                     // This is a global CSS variable, only one swipe transition can occur concurrently.
-                    doc.documentElement.style.setProperty('--slide-mes-x-start', xStart);
-                    doc.documentElement.style.setProperty('--slide-mes-x-end', xEnd);
-                    doc.documentElement.style.setProperty('--slide-mes-x-duration', `${duration}ms`);
+                    document.documentElement.style.setProperty('--slide-mes-x-start', xStart);
+                    document.documentElement.style.setProperty('--slide-mes-x-end', xEnd);
+                    document.documentElement.style.setProperty('--slide-mes-x-duration', `${duration}ms`);
 
                     // The class must be removed to unfreeze previous slides.
                     swipedElementsDiv.removeClass('slide');
@@ -860,9 +861,9 @@ export function createSwipeController(host) {
                         // Remove the style when done.
                         swipedElementsDiv.removeClass('slide');
 
-                        doc.documentElement.style.setProperty('--slide-mes-x-start', '');
-                        doc.documentElement.style.setProperty('--slide-mes-x-end', '');
-                        doc.documentElement.style.setProperty('--slide-mes-duration', '');
+                        document.documentElement.style.setProperty('--slide-mes-x-start', '');
+                        document.documentElement.style.setProperty('--slide-mes-x-end', '');
+                        document.documentElement.style.setProperty('--slide-mes-duration', '');
                         return true;
                     };
                     // Wait for the animation's end.
@@ -977,8 +978,8 @@ export function createSwipeController(host) {
                 nextSwipeId: newSwipeId,
             });
 
-            if (runGenerate && !host.getIsSendPress()) {
-                host.setIsSendPress(true);
+            if (runGenerate && !is_send_press) {
+                setIsSendPress(true);
                 generation = host.Generate('swipe');
             }
 
@@ -986,20 +987,20 @@ export function createSwipeController(host) {
             await animateSwipeTransition(mesId, { xStart: `${-swipeRange}px`, xEnd: `${0}px`, duration: swipeDuration });
         }
 
-        if (mesId === Number(host.getThisEditMesId())) {
+        if (mesId === Number(this_edit_mes_id)) {
             host.closeMessageEditor();
         }
-        const activeStreamingProcessor = host.getStreamingProcessor();
+        const activeStreamingProcessor = streamingProcessor;
         if (host.isStreamingEnabled() && activeStreamingProcessor) {
             activeStreamingProcessor.onStopStreaming();
         }
 
         if (host.isHordeGenerationNotAllowed()) {
-            host.setSwipeState(SWIPE_STATE.NONE);
-            delete doc.body.dataset.swiping;
+            setSwipeState(SWIPE_STATE.NONE);
+            delete document.body.dataset.swiping;
             return host.unblockGeneration();
         }
-        doc.body.dataset.swiping = 'true';
+        document.body.dataset.swiping = 'true';
         try {
             // If the swipe is not being deleted.
             if (source != SWIPE_SOURCE.DELETE && source != SWIPE_SOURCE.BACK) {
@@ -1039,7 +1040,7 @@ export function createSwipeController(host) {
                 }
                 // Limit swipe_id to swipes.
                 if (newSwipeId > chat[mesId].swipes.length - 1) {
-                    toastr.warning(`The swipe_id for message #${mesId} was ${newSwipeId}. It has been reset to ${chat[mesId].swipes.length - 1}.`);
+                    globalThis.toastr.warning(`The swipe_id for message #${mesId} was ${newSwipeId}. It has been reset to ${chat[mesId].swipes.length - 1}.`);
                     chat[mesId].swipe_id = chat[mesId].swipes.length - 1;
                     await endSwipe();
                     return;
@@ -1052,7 +1053,7 @@ export function createSwipeController(host) {
 
                 // Minimum of zero.
                 if (newSwipeId < 0) {
-                    toastr.warning(`The swipe_id for message #${mesId} was ${newSwipeId}. It has been reset to zero.`);
+                    globalThis.toastr.warning(`The swipe_id for message #${mesId} was ${newSwipeId}. It has been reset to zero.`);
                     chat[mesId].swipe_id = 0;
                     await endSwipe();
                     return;
@@ -1099,8 +1100,8 @@ export function createSwipeController(host) {
                 return;
             }
         } finally {
-            host.setSwipeState(SWIPE_STATE.NONE);
-            delete doc.body.dataset.swiping;
+            setSwipeState(SWIPE_STATE.NONE);
+            delete document.body.dataset.swiping;
         }
     }
 

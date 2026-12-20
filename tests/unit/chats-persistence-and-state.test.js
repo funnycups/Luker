@@ -29,6 +29,19 @@ import {
     validateChatWriteAcknowledgement,
 } from '../../public/scripts/chats/persistence.js';
 import { createChatIntegrityStore } from '../../public/scripts/lib/chat-integrity-recovery.js';
+import { createBeforeUnloadCoordinator } from '../../public/scripts/lib/before-unload-coordinator.js';
+import {
+    appRuntimeState,
+    resetAllRuntimeStores,
+    setActiveChatSaveContext,
+    setCharacters,
+    setChat,
+    setChatMetadata,
+    setChatSaving,
+    setMainApi,
+    setName2,
+    setThisChid,
+} from '../../public/scripts/state/index.js';
 
 function createJsonResponse(body, { status = 200, statusText = 'OK' } = {}) {
     const serialized = JSON.stringify(body);
@@ -80,7 +93,8 @@ function createFakeWorkerClass() {
 }
 
 function createTestHost(overrides = {}) {
-    const state = {
+    resetAllRuntimeStores();
+    const initial = {
         chat: overrides.chat ?? [{ mes: 'hi', is_user: true, is_system: false }],
         chatMetadata: overrides.chatMetadata ?? { integrity: 'int-1' },
         characters: overrides.characters ?? [{ avatar: 'Alice.png', chat: 'chat-1', name: 'Alice' }],
@@ -99,6 +113,35 @@ function createTestHost(overrides = {}) {
         ...overrides.state,
     };
 
+    setChat(initial.chat);
+    setChatMetadata(initial.chatMetadata);
+    setCharacters(initial.characters);
+    setThisChid(initial.thisChid);
+    setMainApi(initial.mainApi);
+
+    const state = {
+        get chat() { return appRuntimeState.chatSession.chat; },
+        set chat(v) { setChat(v); },
+        get chatMetadata() { return appRuntimeState.chatSession.chat_metadata; },
+        set chatMetadata(v) { setChatMetadata(v); },
+        get characters() { return appRuntimeState.characterCatalog.characters; },
+        set characters(v) { setCharacters(v); },
+        get thisChid() { return appRuntimeState.characterCatalog.this_chid; },
+        set thisChid(v) { setThisChid(v); },
+        selectedGroup: initial.selectedGroup,
+        groups: initial.groups,
+        get mainApi() { return appRuntimeState.generationRuntime.main_api; },
+        set mainApi(v) { setMainApi(v); },
+        presetNames: initial.presetNames,
+        selectedPresetName: initial.selectedPresetName,
+        emittedEvents: initial.emittedEvents,
+        toasts: initial.toasts,
+        invalidations: initial.invalidations,
+        floorVarOps: initial.floorVarOps,
+        metadataSaveCount: initial.metadataSaveCount,
+        chatConditionalSaveCount: initial.chatConditionalSaveCount,
+    };
+
     const presetManager = {
         getAllPresets: () => state.presetNames,
         getSelectedPresetName: () => state.selectedPresetName,
@@ -106,13 +149,8 @@ function createTestHost(overrides = {}) {
     };
 
     const host = {
-        getChat: () => state.chat,
-        getChatMetadata: () => state.chatMetadata,
-        getCharacters: () => state.characters,
-        getThisChid: () => state.thisChid,
         getSelectedGroup: () => state.selectedGroup,
         getGroups: () => state.groups,
-        getMainApi: () => state.mainApi,
         getCharacterName: (character) => character?.name || '',
         getPresetManager: () => presetManager,
         getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
@@ -139,6 +177,7 @@ function createTestHost(overrides = {}) {
 }
 
 afterEach(() => {
+    resetAllRuntimeStores();
     cleanupObjectPatchWorker();
     delete globalThis.Worker;
 });
@@ -504,6 +543,16 @@ describe('createChatStateClient', () => {
         expect(updateRes).toEqual({ ok: true, state: { count: 4 }, updated: true });
         expect(serverState).toEqual({ count: 4 });
 
+        const longReducerFailure = `boom: ${'corrupted_commit_detail_'.repeat(8)}`;
+        const thrownUpdateRes = await client.updateChatState('my-plugin', () => {
+            throw new Error(longReducerFailure);
+        });
+        expect(thrownUpdateRes).toEqual({
+            ok: false,
+            reason: 'VALIDATION_ARGS',
+            hint: `reducer threw: ${longReducerFailure}`,
+        });
+
         const deleteRes = await client.deleteChatState('my-plugin');
         expect(deleteRes).toEqual({ ok: true });
         expect(host.fetchImpl).toHaveBeenCalledWith(
@@ -602,7 +651,8 @@ describe('createChatStateClient', () => {
 });
 
 function createPersistenceHarness(overrides = {}) {
-    const state = {
+    resetAllRuntimeStores();
+    const initial = {
         chat: overrides.chat ?? [{ mes: 'hi', is_user: true, is_system: false }],
         chatMetadata: overrides.chatMetadata ?? { integrity: 'int-1' },
         characters: overrides.characters ?? [{ avatar: 'Alice.png', chat: 'chat-1', name: 'Alice' }],
@@ -610,7 +660,6 @@ function createPersistenceHarness(overrides = {}) {
         selectedGroup: overrides.selectedGroup ?? null,
         groups: overrides.groups ?? [],
         name2: overrides.name2 ?? 'Alice',
-        neutralCharacterName: overrides.neutralCharacterName ?? 'Neutral',
         isChatSaving: overrides.isChatSaving ?? false,
         activeChatSaveContext: overrides.activeChatSaveContext ?? null,
         transitionInProgress: overrides.transitionInProgress ?? false,
@@ -618,6 +667,38 @@ function createPersistenceHarness(overrides = {}) {
         toasts: { error: [], info: [], warning: [] },
         requests: [],
         ...overrides.state,
+    };
+
+    setChat(initial.chat);
+    setChatMetadata(initial.chatMetadata);
+    setCharacters(initial.characters);
+    setThisChid(initial.thisChid);
+    setName2(initial.name2);
+    setChatSaving(initial.isChatSaving);
+    setActiveChatSaveContext(initial.activeChatSaveContext);
+    setMainApi('openai');
+
+    const state = {
+        get chat() { return appRuntimeState.chatSession.chat; },
+        set chat(v) { setChat(v); },
+        get chatMetadata() { return appRuntimeState.chatSession.chat_metadata; },
+        set chatMetadata(v) { setChatMetadata(v); },
+        get characters() { return appRuntimeState.characterCatalog.characters; },
+        set characters(v) { setCharacters(v); },
+        get thisChid() { return appRuntimeState.characterCatalog.this_chid; },
+        set thisChid(v) { setThisChid(v); },
+        selectedGroup: initial.selectedGroup,
+        groups: initial.groups,
+        get name2() { return appRuntimeState.chatSession.name2; },
+        set name2(v) { setName2(v); },
+        get isChatSaving() { return appRuntimeState.chatSession.isChatSaving; },
+        set isChatSaving(v) { setChatSaving(v); },
+        get activeChatSaveContext() { return appRuntimeState.chatSession.activeChatSaveContext; },
+        set activeChatSaveContext(v) { setActiveChatSaveContext(v); },
+        transitionInProgress: initial.transitionInProgress,
+        emittedEvents: initial.emittedEvents,
+        toasts: initial.toasts,
+        requests: initial.requests,
     };
 
     const getActiveTarget = () => {
@@ -656,13 +737,8 @@ function createPersistenceHarness(overrides = {}) {
 
     const stateClient = createChatStateClient({
         chatIntegrityStore,
-        getChat: () => state.chat,
-        getChatMetadata: () => state.chatMetadata,
-        getCharacters: () => state.characters,
-        getThisChid: () => state.thisChid,
         getSelectedGroup: () => state.selectedGroup,
         getGroups: () => state.groups,
-        getMainApi: () => 'openai',
         getCharacterName: (character) => character?.name || '',
         getPresetManager: () => ({ getAllPresets: () => [], getSelectedPresetName: () => '', resolvePresetName: (n) => n }),
         getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
@@ -688,21 +764,14 @@ function createPersistenceHarness(overrides = {}) {
 
     const persistenceHost = {
         chatIntegrityStore,
-        getChat: () => state.chat,
-        getChatMetadata: () => state.chatMetadata,
-        getCharacters: () => state.characters,
-        getThisChid: () => state.thisChid,
         getSelectedGroup: () => state.selectedGroup,
         getGroups: () => state.groups,
-        getName2: () => state.name2,
-        neutralCharacterName: state.neutralCharacterName,
         getCurrentChatId: () => state.selectedGroup
             ? (state.groups.find((entry) => String(entry?.id || '') === String(state.selectedGroup))?.chat_id || '')
             : (state.characters[state.thisChid]?.chat || ''),
         getCharacterName: (character) => character?.name || '',
         getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
-        getIsChatSaving: () => state.isChatSaving,
-        getActiveChatSaveContext: () => state.activeChatSaveContext,
+        cancelDebouncedChatSave: overrides.cancelDebouncedChatSave ?? jest.fn(),
         isChatTransitionInProgress: () => state.transitionInProgress,
         resolveChatStateTarget: stateClient.resolveChatStateTarget,
         rememberChatMessageSnapshot: stateClient.rememberChatMessageSnapshot,
@@ -1208,6 +1277,306 @@ describe('createChatPersistenceController', () => {
             ]);
         } finally {
             globalThis.fetch = originalFetch;
+        }
+    });
+
+    test('positional saveChat arguments target the requested chat file, merge metadata, slice at mesId, and preserve active chat integrity', async () => {
+        const traceSpy = jest.spyOn(console, 'trace').mockImplementation(() => {});
+        const requests = [];
+        let branchSaveSeq = 0;
+        const harness = createPersistenceHarness({
+            chat: [
+                { mes: 'm0', is_user: true },
+                { mes: 'm1', is_user: false },
+                { mes: 'm2', is_user: true },
+                { mes: 'm3', is_user: false },
+            ],
+            chatMetadata: { integrity: 'int-active-1', base_note: 'keep' },
+            compressRequest: jest.fn(async (req) => req),
+            fetchImpl: jest.fn(async (url, init) => {
+                const body = JSON.parse(init.body);
+                requests.push({ url, body });
+                branchSaveSeq += 1;
+                return createJsonResponse({ ok: true, integrity: `int-branch-${branchSaveSeq}` });
+            }),
+        });
+        const activeTarget = harness.stateClient.resolveChatStateTarget();
+        harness.stateClient.seedChatMessageSnapshot(activeTarget, harness.state.chat);
+        harness.stateClient.seedChatMetadataSnapshot(activeTarget, { integrity: 'int-active-1', base_note: 'keep' });
+
+        try {
+            await harness.controller.saveChat('my_branch', { branch_note: 'b1' }, 1);
+
+            expect(requests).toHaveLength(1);
+            expect(requests[0].url).toBe('/api/chats/save');
+            expect(requests[0].body.file_name).toBe('my_branch');
+            expect(requests[0].body.chat[0].chat_metadata).toEqual({
+                base_note: 'keep',
+                branch_note: 'b1',
+            });
+            expect(requests[0].body.chat.slice(1)).toEqual([
+                { mes: 'm0', is_user: true },
+                { mes: 'm1', is_user: false },
+            ]);
+            expect(harness.state.chatMetadata.integrity).toBe('int-active-1');
+            expect(harness.stateClient.getChatMessageSnapshot(activeTarget)).toHaveLength(4);
+            expect(harness.stateClient.getChatMetadataSnapshot(activeTarget)).toEqual({
+                integrity: 'int-active-1',
+                base_note: 'keep',
+            });
+
+            const branchTarget = {
+                is_group: false,
+                avatar_url: 'Alice.png',
+                file_name: 'my_branch',
+                char_name: 'Alice',
+            };
+            expect(harness.stateClient.getChatMessageSnapshot(branchTarget)).toEqual([
+                { mes: 'm0', is_user: true },
+                { mes: 'm1', is_user: false },
+            ]);
+            expect(harness.stateClient.getChatMetadataSnapshot(branchTarget)).toEqual({
+                base_note: 'keep',
+                branch_note: 'b1',
+                integrity: 'int-branch-1',
+            });
+
+            // Follow-up positional save to the same branch uses incremental patch with the branch's own integrity.
+            await harness.controller.saveChat('my_branch', { branch_note: 'b2' }, 2);
+
+            expect(requests).toHaveLength(2);
+            expect(requests[1].url).toBe('/api/chats/patch');
+            expect(requests[1].body.file_name).toBe('my_branch');
+            expect(requests[1].body.integrity).toBe('int-branch-1');
+            expect(requests[1].body.chat_metadata).toEqual({
+                base_note: 'keep',
+                branch_note: 'b2',
+                integrity: 'int-branch-1',
+            });
+            expect(harness.state.chatMetadata.integrity).toBe('int-active-1');
+        } finally {
+            traceSpy.mockRestore();
+        }
+    });
+
+    test('saveChat honors explicit options.chatData with mesId slicing without overwriting active chat when chatName differs', async () => {
+        const requests = [];
+        const harness = createPersistenceHarness({
+            chat: [{ mes: 'live-0' }, { mes: 'live-1' }],
+            chatMetadata: { integrity: 'int-live-1', live_meta: true },
+            compressRequest: jest.fn(async (req) => req),
+            fetchImpl: jest.fn(async (url, init) => {
+                requests.push({ url, body: JSON.parse(init.body) });
+                return createJsonResponse({ ok: true, integrity: `int-resp-${requests.length}` });
+            }),
+        });
+        const activeTarget = harness.stateClient.resolveChatStateTarget();
+        harness.stateClient.seedChatMessageSnapshot(activeTarget, harness.state.chat);
+        harness.stateClient.seedChatMetadataSnapshot(activeTarget, { integrity: 'int-live-1', live_meta: true });
+
+        const customChatData = [
+            { mes: 'custom-0', is_user: true },
+            { mes: 'custom-1', is_user: false },
+            { mes: 'custom-2', is_user: true },
+        ];
+
+        await harness.controller.saveChat({
+            chatName: 'snapshot_branch',
+            withMetadata: { snapshot_tag: 'v1' },
+            mesId: 1,
+            chatData: customChatData,
+        });
+
+        expect(requests).toHaveLength(1);
+        expect(requests[0].url).toBe('/api/chats/save');
+        expect(requests[0].body.file_name).toBe('snapshot_branch');
+        expect(requests[0].body.chat[0].chat_metadata).toEqual({
+            live_meta: true,
+            snapshot_tag: 'v1',
+        });
+        expect(requests[0].body.chat.slice(1)).toEqual([
+            { mes: 'custom-0', is_user: true },
+            { mes: 'custom-1', is_user: false },
+        ]);
+        expect(harness.state.chatMetadata.integrity).toBe('int-live-1');
+
+        // Saving explicit chatData onto the active chat itself updates the active chat and rotates active integrity.
+        await harness.controller.saveChat({
+            chatData: customChatData,
+            mesId: 0,
+        });
+
+        expect(requests).toHaveLength(2);
+        expect(requests[1].body.file_name).toBe('chat-1');
+        expect(harness.state.chatMetadata.integrity).toBe('int-resp-2');
+        expect(harness.stateClient.getChatMessageSnapshot(activeTarget)).toEqual([
+            { mes: 'custom-0', is_user: true },
+        ]);
+    });
+
+    test('appendChatMessages collects all deduplicated luker_generation_id values without truncating at 8', async () => {
+        const debugSpy = jest.spyOn(console, 'debug').mockImplementation(() => {});
+        const harness = createPersistenceHarness({
+            chat: [{ mes: 'm0' }],
+            chatMetadata: { integrity: 's-1' },
+            fetchImpl: jest.fn(async () => createJsonResponse({ ok: true, appended: 12, integrity: 's-2' })),
+        });
+        const target = harness.stateClient.resolveChatStateTarget();
+        harness.stateClient.seedChatMessageSnapshot(target, [{ mes: 'm0' }]);
+
+        const twelveMessages = Array.from({ length: 12 }, (_, idx) => ({
+            mes: `msg-${idx}`,
+            extra: { luker_generation_id: `gen-${idx + 1}` },
+        }));
+
+        try {
+            await expect(harness.controller.appendChatMessages(twelveMessages)).resolves.toBe(true);
+            const appendLog = debugSpy.mock.calls.find(([tag, payload]) => tag === '[ChatWrite]' && Array.isArray(payload?.generation_ids));
+            expect(appendLog).toBeDefined();
+            expect(appendLog[1].generation_ids).toEqual(
+                Array.from({ length: 12 }, (_, idx) => `gen-${idx + 1}`),
+            );
+        } finally {
+            debugSpy.mockRestore();
+        }
+    });
+
+    test('synchronizes live isChatSaving and beforeUnload warning across all persistence entrypoints and overlapping saves', async () => {
+        const gates = [];
+        const gateWaiters = new Map();
+        const waitForGate = (index) => {
+            if (gates.length > index) {
+                return Promise.resolve(gates[index]);
+            }
+            const waiter = Promise.withResolvers();
+            gateWaiters.set(index, waiter.resolve);
+            return waiter.promise;
+        };
+        let integritySeq = 1;
+        const harness = createPersistenceHarness({
+            chat: [{ mes: 'm0', is_user: true }],
+            chatMetadata: { integrity: 'int-1', note: 'v1' },
+            compressRequest: jest.fn(async (req) => req),
+            fetchImpl: jest.fn((url, init) => {
+                const gate = Promise.withResolvers();
+                const index = gates.length;
+                const entry = { url, body: JSON.parse(init.body), ...gate };
+                gates.push(entry);
+                const notify = gateWaiters.get(index);
+                if (notify) {
+                    gateWaiters.delete(index);
+                    notify(entry);
+                }
+                return gate.promise;
+            }),
+        });
+        const target = harness.stateClient.resolveChatStateTarget();
+        harness.stateClient.seedChatMessageSnapshot(target, [{ mes: 'm0', is_user: true }]);
+        harness.stateClient.seedChatMetadataSnapshot(target, { integrity: 'int-1', note: 'v1' });
+
+        const beforeUnload = createBeforeUnloadCoordinator({
+            hasUnloadGuard: () => false,
+            isGenerationActive: () => false,
+            hasActiveMessageEdit: () => false,
+            getSendTextareaValue: () => '',
+            isChatSaving: () => harness.state.isChatSaving,
+            hasPendingChatSaveTimeout: () => false,
+            cancelTtsPlay: () => {},
+            getStreamingProcessor: () => null,
+            isStreamingRecoverable: () => false,
+            flushTokenCacheSave: () => {},
+            flushItemizedPromptsSave: () => {},
+            saveChatConditional: (...args) => harness.controller.saveChatConditional(...args),
+        });
+
+        const nextAck = (extra = {}) => {
+            integritySeq += 1;
+            return createJsonResponse({ ok: true, integrity: `int-${integritySeq}`, ...extra });
+        };
+
+        // 1. Direct appendChatMessages
+        const appendPromise = harness.controller.appendChatMessages([{ mes: 'm1', is_user: false }]);
+        expect(harness.state.isChatSaving).toBe(true);
+        expect(beforeUnload.shouldWarnBeforeUnload()).toBe(true);
+        expect(harness.controller.shouldBlockChatSwitchWhileSaving()).toBe(true);
+        (await waitForGate(0)).resolve(nextAck({ appended: 1 }));
+        await expect(appendPromise).resolves.toBe(true);
+        expect(harness.state.isChatSaving).toBe(false);
+        expect(beforeUnload.shouldWarnBeforeUnload()).toBe(false);
+
+        // 2. Direct patchChatMessages
+        const patchPromise = harness.controller.patchChatMessages([{ op: 'replace', path: '/0/mes', value: 'm0-edited' }]);
+        expect(harness.state.isChatSaving).toBe(true);
+        expect(beforeUnload.shouldWarnBeforeUnload()).toBe(true);
+        (await waitForGate(1)).resolve(nextAck());
+        await expect(patchPromise).resolves.toBe(true);
+        expect(harness.state.isChatSaving).toBe(false);
+
+        // 3. Direct saveChatMetadata
+        const metaPromise = harness.controller.saveChatMetadata({ note: 'v2' });
+        expect(harness.state.isChatSaving).toBe(true);
+        expect(beforeUnload.shouldWarnBeforeUnload()).toBe(true);
+        (await waitForGate(2)).resolve(nextAck());
+        await expect(metaPromise).resolves.toBe(true);
+        expect(harness.state.isChatSaving).toBe(false);
+
+        // 4. Direct saveChat in-flight + overlapping saveChatConditional + overlapping saveMetadata
+        const directSavePromise = harness.controller.saveChat({ force: true });
+        const gate3 = await waitForGate(3);
+        harness.state.chat.push({ mes: 'm2', is_user: true });
+        const conditionalSavePromise = harness.controller.saveChatConditional();
+        const saveMetadataPromise = harness.controller.saveMetadata({ withMetadata: { note: 'v3' } });
+
+        expect(harness.state.isChatSaving).toBe(true);
+        expect(beforeUnload.shouldWarnBeforeUnload()).toBe(true);
+        expect(harness.controller.shouldBlockChatSwitchWhileSaving()).toBe(true);
+
+        // Finish direct saveChat while conditionalSave & saveMetadata remain queued/in-flight
+        gate3.resolve(nextAck());
+        await directSavePromise;
+        expect(harness.state.isChatSaving).toBe(true);
+        expect(beforeUnload.shouldWarnBeforeUnload()).toBe(true);
+        // Only context-scoped saves remain active, so regular chat switch is unblocked while completion wait still sees saving
+        expect(harness.controller.shouldBlockChatSwitchWhileSaving()).toBe(false);
+
+        // Finish saveChatConditional while saveMetadata remains queued/in-flight
+        (await waitForGate(4)).resolve(nextAck());
+        await conditionalSavePromise;
+        expect(harness.state.isChatSaving).toBe(true);
+        expect(beforeUnload.shouldWarnBeforeUnload()).toBe(true);
+
+        // Finish saveMetadata -> all in-flight writes settle to 0
+        (await waitForGate(5)).resolve(nextAck());
+        await saveMetadataPromise;
+        expect(harness.state.isChatSaving).toBe(false);
+        expect(harness.state.activeChatSaveContext).toBeNull();
+        expect(beforeUnload.shouldWarnBeforeUnload()).toBe(false);
+    });
+
+    test('saveChatConditional surfaces an actionable toastr.error notification and resets saving state when write fails', async () => {
+        const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const harness = createPersistenceHarness({
+            selectedGroup: 'g-1',
+            groups: [{ id: 'g-1', chat_id: 'gc-1' }],
+            chat: [{ mes: 'hello' }],
+            chatMetadata: { integrity: 'g-int-1' },
+            saveGroupChat: jest.fn(async () => {
+                throw new Error('Disk quota exceeded while writing group chat');
+            }),
+        });
+
+        try {
+            await harness.controller.saveChatConditional();
+
+            expect(errorSpy).toHaveBeenCalledWith('Error saving chat', expect.any(Error));
+            expect(harness.toastr.error).toHaveBeenCalledWith(
+                'Disk quota exceeded while writing group chat',
+                'Chat could not be saved',
+            );
+            expect(harness.state.isChatSaving).toBe(false);
+            expect(harness.state.activeChatSaveContext).toBeNull();
+        } finally {
+            errorSpy.mockRestore();
         }
     });
 });

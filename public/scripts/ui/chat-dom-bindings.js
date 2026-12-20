@@ -14,6 +14,33 @@ import { event_types, eventSource } from '../events.js';
 import { settleMessageDeleted } from '../floor-state.js';
 import { t } from '../i18n.js';
 import { SimpleMutex } from '../util/SimpleMutex.js';
+import { characters, this_chid } from '../state/character-catalog-store.js';
+import {
+    chat,
+    chat_metadata,
+    is_delete_mode,
+    lastAutoScrollTop,
+    name1,
+    name2,
+    neutralCharacterName,
+    scrollLock,
+    setIsDeleteMode,
+    setLastAutoScrollTop,
+    setScrollLock,
+    setSwipesEnabled,
+    swipeState,
+    this_edit_mes_id,
+} from '../state/chat-session-store.js';
+import {
+    is_send_press,
+    setIsSendPress,
+    setIsSendTextareaComposing,
+} from '../state/generation-runtime-store.js';
+import {
+    animation_duration,
+    animation_easing,
+    setChatDragDropHandler,
+} from '../state/ui-shell-store.js';
 
 /**
  * Creates the chat DOM event bindings controller owning message-delete mode
@@ -28,28 +55,15 @@ export function createChatDomBindings(host) {
     let deleteToolCallsInDeleteMode = true;
     let css_send_form_display;
 
-    const getJQuery = () => host.$ ?? globalThis.$;
-    const getDocument = () => host.document ?? globalThis.document;
-    const getWindow = () => host.window ?? globalThis.window;
-    const getCSS = () => host.CSS ?? globalThis.CSS;
-    const getHTMLTextAreaElement = () => host.HTMLTextAreaElement ?? globalThis.HTMLTextAreaElement;
-    const getHTMLInputElement = () => host.HTMLInputElement ?? globalThis.HTMLInputElement;
-    const getHTMLFormElement = () => host.HTMLFormElement ?? globalThis.HTMLFormElement;
-    const getFormData = () => host.FormData ?? globalThis.FormData;
-    const getToastr = () => host.toastr ?? globalThis.toastr;
-    const scheduleTimeout = (fn, ms) => (host.setTimeout ? host.setTimeout(fn, ms) : globalThis.setTimeout(fn, ms));
-    const cloneValue = (value) => (host.structuredClone ? host.structuredClone(value) : globalThis.structuredClone(value));
-
     /**
      * Enters message delete mode and toggles checkbox controls when deletion is allowed.
      * @param {boolean} fromSlashCommand
      * @param {boolean} [deleteToolCalls=true]
      */
     function openMessageDelete(fromSlashCommand, deleteToolCalls = true) {
-        const $ = getJQuery();
         host.closeMessageEditor();
         host.hideSwipeButtons();
-        const isSendPress = host.getIsSendPress();
+        const isSendPress = is_send_press;
         const selectedGroup = host.getSelectedGroup();
         const isGroupGenerating = host.getIsGroupGenerating();
         if (fromSlashCommand || (!isSendPress) || (selectedGroup && !isGroupGenerating)) {
@@ -63,14 +77,14 @@ export function createChatDomBindings(host) {
         } else {
             console.debug(`
             ERR -- could not enter del mode
-            this_chid: ${host.getThisChid()}
+            this_chid: ${this_chid}
             is_send_press: ${isSendPress}
             selected_group: ${selectedGroup}
             is_group_generating: ${isGroupGenerating}`);
         }
         this_del_mes = -1;
         deleteToolCallsInDeleteMode = deleteToolCalls;
-        host.setIsDeleteMode(true);
+        setIsDeleteMode(true);
     }
 
     /**
@@ -78,9 +92,6 @@ export function createChatDomBindings(host) {
      * drag-and-drop handlers.
      */
     function bindChatDomHandlers() {
-        const $ = getJQuery();
-        const doc = getDocument();
-
         css_send_form_display = $('<div id=send_form></div>').css('display');
 
         //////////INPUT BAR FOCUS-KEEPING LOGIC/////////////
@@ -89,20 +100,20 @@ export function createChatDomBindings(host) {
             S_TAPreviouslyFocused = true;
         });
         $('#send_textarea').on('compositionstart', () => {
-            host.setIsSendTextareaComposing(true);
+            setIsSendTextareaComposing(true);
         });
         $('#send_textarea').on('compositionend', () => {
-            host.setIsSendTextareaComposing(false);
+            setIsSendTextareaComposing(false);
         });
         $('#send_textarea').on('blur', () => {
-            host.setIsSendTextareaComposing(false);
+            setIsSendTextareaComposing(false);
         });
         $('#send_but, #option_regenerate, #option_continue, #mes_continue, #mes_impersonate').on('click', () => {
             if (S_TAPreviouslyFocused) {
                 $('#send_textarea').trigger('focus');
             }
         });
-        $(doc).on('click', event => {
+        $(document).on('click', event => {
             if ($(':focus').attr('id') !== 'send_textarea') {
                 var validIDs = ['options_button', 'send_but', 'mes_impersonate', 'mes_continue', 'send_textarea', 'option_regenerate', 'option_continue'];
                 if (!validIDs.includes($(event.target).attr('id'))) {
@@ -117,7 +128,7 @@ export function createChatDomBindings(host) {
 
         $('#swipes-checkbox').on('change', function () {
             const swipes = !!$('#swipes-checkbox').prop('checked');
-            host.setSwipes(swipes);
+            setSwipesEnabled(swipes);
             if (swipes) {
                 host.showSwipeButtons();
             } else {
@@ -129,8 +140,8 @@ export function createChatDomBindings(host) {
         ///// SWIPE BUTTON CLICKS ///////
 
         //limit swiping to only last message clicks
-        $(doc).on('click', '.last_mes .swipe_right', async (e, data) => await host.swipe(e, SWIPE_DIRECTION.RIGHT, data));
-        $(doc).on('click', '.last_mes .swipe_left', async (e, data) => await host.swipe(e, SWIPE_DIRECTION.LEFT, data));
+        $(document).on('click', '.last_mes .swipe_right', async (e, data) => await host.swipe(e, SWIPE_DIRECTION.RIGHT, data));
+        $(document).on('click', '.last_mes .swipe_left', async (e, data) => await host.swipe(e, SWIPE_DIRECTION.LEFT, data));
 
         $('#mes_impersonate').on('click', function () {
             $('#option_impersonate').trigger('click');
@@ -145,7 +156,7 @@ export function createChatDomBindings(host) {
             await userInputGenerateMutex.update();
         });
 
-        const cssAutofit = getCSS().supports('field-sizing', 'content');
+        const cssAutofit = Boolean(globalThis.CSS?.supports?.('field-sizing', 'content'));
         if (!cssAutofit) {
             /**
              * Sets the scroll height of the edit textarea to fit the content.
@@ -160,16 +171,16 @@ export function createChatDomBindings(host) {
                 chatElement.scrollTop(scrollTop);
             }
             const autoFitEditTextAreaDebounced = host.debounce(autoFitEditTextArea, debounce_timeout.short);
-            doc.addEventListener('input', e => {
-                if (e.target instanceof getHTMLTextAreaElement() && e.target.classList.contains('edit_textarea')) {
-                    const scrollbarShown = e.target.clientWidth < e.target.offsetWidth && e.target.offsetHeight >= getWindow().innerHeight * 0.75;
+            document.addEventListener('input', e => {
+                if (e.target instanceof HTMLTextAreaElement && e.target.classList.contains('edit_textarea')) {
+                    const scrollbarShown = e.target.clientWidth < e.target.offsetWidth && e.target.offsetHeight >= window.innerHeight * 0.75;
                     const immediately = (e.target.scrollHeight > e.target.offsetHeight && !scrollbarShown) || e.target.value === '';
                     immediately ? autoFitEditTextArea(e.target) : autoFitEditTextAreaDebounced(e.target);
                 }
             });
         }
 
-        const chatElementScroll = doc.getElementById('chat');
+        const chatElementScroll = document.getElementById('chat');
         const chatScrollHandler = function () {
             const powerUser = host.getPowerUser();
             const scrollToMessageTop = Boolean(powerUser.auto_scroll_to_new_message_top);
@@ -177,24 +188,24 @@ export function createChatDomBindings(host) {
             const next = resolveChatScrollLock({
                 waifuMode: Boolean(powerUser.waifuMode),
                 scrollToMessageTop,
-                currentScrollLock: host.getScrollLock(),
+                currentScrollLock: scrollLock,
                 scrollTop: chatElementScroll.scrollTop,
                 scrollHeight: chatElementScroll.scrollHeight,
                 clientHeight: chatElementScroll.clientHeight,
                 lastMessageTop,
-                lastAutoScrollTop: host.getLastAutoScrollTop(),
+                lastAutoScrollTop: lastAutoScrollTop,
             });
-            host.setScrollLock(next.scrollLock);
+            setScrollLock(next.scrollLock);
             if (next.clearLastAutoScrollTop) {
-                host.setLastAutoScrollTop(null);
+                setLastAutoScrollTop(null);
             }
         };
         chatElementScroll.addEventListener('scroll', chatScrollHandler, { passive: true });
 
-        $(doc).on('click', '.mes', function () {
+        $(document).on('click', '.mes', function () {
             //when a 'delete message' parent div is clicked
             // and we are in delete mode and del_checkbox is visible
-            if (!host.getIsDeleteMode() || !$(this).children('.del_checkbox').is(':visible')) {
+            if (!is_delete_mode || !$(this).children('.del_checkbox').is(':visible')) {
                 return;
             }
             $('.mes').children('.del_checkbox').each(function () {
@@ -205,7 +216,6 @@ export function createChatDomBindings(host) {
             var i = Number($(this).attr('mesid')); //checks the message ID in the chat
             i = host.getMessageDeletionStartId(i, deleteToolCallsInDeleteMode);
             this_del_mes = i;
-            const chat = host.getChat();
             //as long as the current message ID is less than the total chat length
             while (i < chat.length) {
                 //sets the bg of the all msgs BELOW the selected .mes
@@ -227,8 +237,7 @@ export function createChatDomBindings(host) {
             const normalizedTarget = String(chatFile || '').replace(/\.jsonl$/i, '');
             const selectedGroup = host.getSelectedGroup();
             const groups = host.getGroups();
-            const thisChid = host.getThisChid();
-            const characters = host.getCharacters();
+            const thisChid = this_chid;
             const isDeletingCurrentChat = group
                 ? (selectedGroup === group && String(groups.find(x => x.id === group)?.chat_id || '').replace(/\.jsonl$/i, '') === normalizedTarget)
                 : (!selectedGroup && thisChid !== undefined && String(characters[thisChid]?.chat || '').replace(/\.jsonl$/i, '') === normalizedTarget);
@@ -262,7 +271,7 @@ export function createChatDomBindings(host) {
                 $('#options').hide();  // Hide option popup menu.
                 await loaderHandle.hide();
             } else {  // Open the history view again after 2 seconds (delay to avoid edge cases for deleting last chat).
-                scheduleTimeout(async function () {
+                setTimeout(async function () {
                     $('#option_select_chat').trigger('click');
                     $('#options').hide();  // Hide option popup menu.
                     await loaderHandle.hide();
@@ -270,7 +279,7 @@ export function createChatDomBindings(host) {
             }
         }
 
-        $(doc).on('click', '.PastChat_cross', async function (e, { fromSlashCommand = false } = {}) {
+        $(document).on('click', '.PastChat_cross', async function (e, { fromSlashCommand = false } = {}) {
             e.stopPropagation();
             const deleteFileName = $(this).attr('file_name');
             console.debug('detected cross click for' + deleteFileName);
@@ -287,7 +296,7 @@ export function createChatDomBindings(host) {
             }
         });
 
-        $(doc).on('click', '.renameChatButton', async function (e) {
+        $(document).on('click', '.renameChatButton', async function (e) {
             e.stopPropagation();
             const oldFileName = $(this).closest('.select_chat_block_wrapper').find('.select_chat_block_filename').text().replace(/\.jsonl$/i, '');
 
@@ -309,7 +318,7 @@ export function createChatDomBindings(host) {
             $('#options').hide();
         });
 
-        $(doc).on('click', '.exportChatButton, .exportRawChatButton', async function (e) {
+        $(document).on('click', '.exportChatButton, .exportRawChatButton', async function (e) {
             e.stopPropagation();
             const format = $(this).data('format') || 'txt';
             await host.saveChatConditional();
@@ -317,8 +326,7 @@ export function createChatDomBindings(host) {
             console.log(`exporting ${filename} in ${format} format`);
 
             const exportfilename = `${filename}.${format}`;
-            const characters = host.getCharacters();
-            const thisChid = host.getThisChid();
+            const thisChid = this_chid;
             const body = {
                 is_group: !!host.getSelectedGroup(),
                 avatar_url: characters[thisChid]?.avatar,
@@ -338,11 +346,11 @@ export function createChatDomBindings(host) {
             } catch (error) {
                 console.error(`Chat export failed: ${error?.message}`);
                 await host.delay(250);
-                getToastr().error(`Error: ${error?.serverMessage || error?.message || 'Unknown error'}`);
+                globalThis.toastr.error(`Error: ${error?.serverMessage || error?.message || 'Unknown error'}`);
             }
         });
 
-        optionsPopper = host.Popper.createPopper(doc.getElementById('options_button'), doc.getElementById('options'), {
+        optionsPopper = host.Popper.createPopper(document.getElementById('options_button'), document.getElementById('options'), {
             placement: 'top-start',
         });
 
@@ -352,13 +360,13 @@ export function createChatDomBindings(host) {
 
         function showMenu() {
             host.showBookmarksButtons();
-            menu.fadeIn(host.getAnimationDuration());
+            menu.fadeIn(animation_duration);
             optionsPopper.update();
             isOptionsMenuVisible = true;
         }
 
         function hideMenu() {
-            menu.fadeOut(host.getAnimationDuration());
+            menu.fadeOut(animation_duration);
             optionsPopper.update();
             isOptionsMenuVisible = false;
         }
@@ -386,10 +394,10 @@ export function createChatDomBindings(host) {
                 await host.setImmersiveMode(false);
             }
         });
-        doc.addEventListener('fullscreenchange', () => { void host.onImmersiveFullscreenChanged(); });
-        doc.addEventListener('webkitfullscreenchange', () => { void host.onImmersiveFullscreenChanged(); });
+        document.addEventListener('fullscreenchange', () => { void host.onImmersiveFullscreenChanged(); });
+        document.addEventListener('webkitfullscreenchange', () => { void host.onImmersiveFullscreenChanged(); });
         host.updateImmersiveModeUi();
-        $(doc).on('click', function () {
+        $(document).on('click', function () {
             if (!isOptionsMenuVisible) return;
             if (!isMouseOverButtonOrMenu()) { hideMenu(); }
         });
@@ -408,13 +416,13 @@ export function createChatDomBindings(host) {
             });
 
             if (id == 'option_select_chat') {
-                if (host.getThisChid() === undefined && !host.getIsSendPress() && !host.getSelectedGroup()) {
+                if (this_chid === undefined && !is_send_press && !host.getSelectedGroup()) {
                     await host.openPermanentAssistantCard();
                 }
                 const selectedGroup = host.getSelectedGroup();
                 const isGroupGenerating = host.getIsGroupGenerating();
-                const thisChid = host.getThisChid();
-                const isSendPress = host.getIsSendPress();
+                const thisChid = this_chid;
+                const isSendPress = is_send_press;
                 if ((selectedGroup && !isGroupGenerating) || (thisChid !== undefined && !isSendPress) || fromSlashCommand) {
                     await host.displayPastChats();
                     //this is just to avoid the shadow for past chat view when using /delchat
@@ -425,14 +433,14 @@ export function createChatDomBindings(host) {
                         $('#shadow_select_chat_popup').css('opacity', 0.0);
                         $('#shadow_select_chat_popup').transition({
                             opacity: 1.0,
-                            duration: host.getAnimationDuration(),
-                            easing: host.getAnimationEasing(),
+                            duration: animation_duration,
+                            easing: animation_easing,
                         });
                     }
                 }
             } else if (id == 'option_start_new_chat') {
                 const selectedGroup = host.getSelectedGroup();
-                const thisChid = host.getThisChid();
+                const thisChid = this_chid;
                 if (selectedGroup || thisChid !== undefined) {
                     if (!await host.confirmChatSwitchGuard()) {
                         return;
@@ -447,28 +455,27 @@ export function createChatDomBindings(host) {
 
                     await host.doNewChat({ deleteCurrentChat: deleteCurrentChat, skipSwitchGuard: true });
                 } else {
-                    const alreadyInTempChat = thisChid === undefined && host.getName2() === host.neutralCharacterName;
+                    const alreadyInTempChat = thisChid === undefined && name2 === neutralCharacterName;
                     await host.newAssistantChat({ temporary: alreadyInTempChat });
                 }
             } else if (id == 'option_regenerate') {
-                const chat = host.getChat();
-                const thisEditMesId = host.getThisEditMesId();
+                const thisEditMesId = this_edit_mes_id;
                 //Attempting to regenerate a user message will instead generate a new message.
                 if (chat.length && chat.length - 1 === thisEditMesId && chat[thisEditMesId]?.is_user == false) {
-                    getToastr().warning(t`Finish the edit before starting a generation.`, t`You cannot regenerate the message you are editing.`);
+                    globalThis.toastr.warning(t`Finish the edit before starting a generation.`, t`You cannot regenerate the message you are editing.`);
                     return;
                 }
-                if (host.getIsSendPress() == false) {
+                if (is_send_press == false) {
                     if (host.getSelectedGroup()) {
                         host.regenerateGroup();
                     } else {
-                        host.setIsSendPress(true);
+                        setIsSendPress(true);
                         host.Generate('regenerate', buildOrFillAdditionalArgs());
                     }
                 }
             } else if (id == 'option_impersonate') {
-                if (host.getIsSendPress() == false || fromSlashCommand) {
-                    host.setIsSendPress(true);
+                if (is_send_press == false || fromSlashCommand) {
+                    setIsSendPress(true);
                     host.Generate('impersonate', buildOrFillAdditionalArgs());
                 }
             } else if (id == 'option_impersonate_settings') {
@@ -480,22 +487,21 @@ export function createChatDomBindings(host) {
                 });
                 return;
             } else if (id == 'option_continue') {
-                if (host.getSwipeState() == SWIPE_STATE.EDITING) {
-                    getToastr().warning(t`Confirm the edit to start a generation.`, t`You cannot send a message during a swipe-edit.`);
+                if (swipeState == SWIPE_STATE.EDITING) {
+                    globalThis.toastr.warning(t`Confirm the edit to start a generation.`, t`You cannot send a message during a swipe-edit.`);
                     return;
                 }
-                const chat = host.getChat();
-                if (chat.length && chat.length - 1 === host.getThisEditMesId()) {
-                    getToastr().warning(t`Finish the edit before starting a generation.`, t`You cannot continue the message you are editing.`);
+                if (chat.length && chat.length - 1 === this_edit_mes_id) {
+                    globalThis.toastr.warning(t`Finish the edit before starting a generation.`, t`You cannot continue the message you are editing.`);
                     return;
                 }
 
-                if (host.getIsSendPress() == false || fromSlashCommand) {
-                    host.setIsSendPress(true);
+                if (is_send_press == false || fromSlashCommand) {
+                    setIsSendPress(true);
                     host.Generate('continue', buildOrFillAdditionalArgs());
                 }
             } else if (id == 'option_delete_mes') {
-                scheduleTimeout(() => openMessageDelete(fromSlashCommand, deleteToolCalls), host.getAnimationDuration());
+                setTimeout(() => openMessageDelete(fromSlashCommand, deleteToolCalls), animation_duration);
             } else if (id == 'option_search_chat') {
                 await host.toggleCurrentChatToolsPanel();
             } else if (id == 'option_close_chat') {
@@ -528,7 +534,7 @@ export function createChatDomBindings(host) {
             });
             host.showSwipeButtons();
             this_del_mes = -1;
-            host.setIsDeleteMode(false);
+            setIsDeleteMode(false);
         });
 
         //confirms message deletion with the "ok" button
@@ -545,7 +551,6 @@ export function createChatDomBindings(host) {
             });
 
             if (this_del_mes >= 0) {
-                const chat = host.getChat();
                 const deletedPlayablePrefix = chat
                     .slice(0, this_del_mes)
                     .reduce((count, message) => count + (message && !message.is_system ? 1 : 0), 0);
@@ -561,10 +566,10 @@ export function createChatDomBindings(host) {
                 chatElement.find(`.mes[mesid="${this_del_mes}"]`).nextAll('div').remove();
                 chatElement.find(`.mes[mesid="${this_del_mes}"]`).remove();
                 chat.length = this_del_mes;
-                host.getChatMetadata().tainted = true;
+                chat_metadata.tainted = true;
                 await host.saveChatConditional();
                 chatElement.scrollTop(chatElement[0].scrollHeight);
-                const updatedChatLength = host.getChat().length;
+                const updatedChatLength = chat.length;
                 await settleMessageDeleted(updatedChatLength);
                 await eventSource.emit(event_types.MESSAGE_DELETED, updatedChatLength, {
                     kind: 'delete',
@@ -582,26 +587,26 @@ export function createChatDomBindings(host) {
 
             host.showSwipeButtons();
             this_del_mes = -1;
-            host.setIsDeleteMode(false);
+            setIsDeleteMode(false);
         });
 
         $('#select_chat_cross').on('click', function () {
-            const animationDuration = host.getAnimationDuration();
+            const animationDuration = animation_duration;
             $('#shadow_select_chat_popup').transition({
                 opacity: 0,
                 duration: animationDuration,
-                easing: host.getAnimationEasing(),
+                easing: animation_easing,
             });
-            scheduleTimeout(function () { $('#shadow_select_chat_popup').css('display', 'none'); }, animationDuration);
+            setTimeout(function () { $('#shadow_select_chat_popup').css('display', 'none'); }, animationDuration);
         });
 
-        $(doc).on('pointerup', '.mes_copy', async function () {
-            if (host.getThisChid() !== undefined || host.getSelectedGroup() || host.getName2() === host.neutralCharacterName) {
+        $(document).on('pointerup', '.mes_copy', async function () {
+            if (this_chid !== undefined || host.getSelectedGroup() || name2 === neutralCharacterName) {
                 try {
                     const messageId = $(this).closest('.mes').attr('mesid');
-                    const text = host.getChat()[messageId].mes;
+                    const text = chat[messageId].mes;
                     await host.copyText(text);
-                    getToastr().info('Copied!', '', { timeOut: 2000 });
+                    globalThis.toastr.info('Copied!', '', { timeOut: 2000 });
                 } catch (err) {
                     console.error('Failed to copy: ', err);
                 }
@@ -610,13 +615,12 @@ export function createChatDomBindings(host) {
 
         //********************
         //***Message Editor***
-        $(doc).on('click', '.mes_edit', async function () {
-            if (host.getIsDeleteMode()) {
+        $(document).on('click', '.mes_edit', async function () {
+            if (is_delete_mode) {
                 return;
             }
-            if (host.getThisChid() !== undefined || host.getSelectedGroup() || host.getName2() === host.neutralCharacterName) {
-                const thisEditMesId = host.getThisEditMesId();
-                const chat = host.getChat();
+            if (this_chid !== undefined || host.getSelectedGroup() || name2 === neutralCharacterName) {
+                const thisEditMesId = this_edit_mes_id;
                 if (thisEditMesId >= 0) {
                     let mes_edited = host.getChatElement().find(`[mesid="${thisEditMesId}"]`).find('.mes_edit_done');
                     if (Number(edit_mes_id) == chat.length - 1) { //if the generating swipe (...)
@@ -638,17 +642,17 @@ export function createChatDomBindings(host) {
             }
         });
 
-        $(doc).on('input', '#curEditTextarea', function () {
+        $(document).on('input', '#curEditTextarea', function () {
             if (host.getPowerUser().auto_save_msg_edits === true) {
                 host.messageEditAuto($(this));
             }
         });
 
-        $(doc).on('click', '.extraMesButtonsHint', function (e) {
+        $(document).on('click', '.extraMesButtonsHint', function (e) {
             const $hint = $(e.target);
             const $buttons = $hint.siblings('.extraMesButtons');
-            const animationDuration = host.getAnimationDuration();
-            const animationEasing = host.getAnimationEasing();
+            const animationDuration = animation_duration;
+            const animationEasing = animation_easing;
 
             $hint.transition({
                 opacity: 0,
@@ -671,7 +675,7 @@ export function createChatDomBindings(host) {
             });
         });
 
-        $(doc).on('click', function (e) {
+        $(document).on('click', function (e) {
             // Expanded options don't need to be closed
             if (host.getPowerUser().expand_message_actions) {
                 return;
@@ -686,8 +690,8 @@ export function createChatDomBindings(host) {
                 }
 
                 const $hiddenHints = $('.extraMesButtonsHint:hidden');
-                const animationDuration = host.getAnimationDuration();
-                const animationEasing = host.getAnimationEasing();
+                const animationDuration = animation_duration;
+                const animationEasing = animation_easing;
 
                 // Transition out the .extraMesButtons first
                 $visibleButtons.transition({
@@ -716,12 +720,12 @@ export function createChatDomBindings(host) {
             }
         });
 
-        $(doc).on('click', '.mes_edit_cancel', async function () {
-            await host.messageEditCancel.call(this, host.getThisEditMesId());
+        $(document).on('click', '.mes_edit_cancel', async function () {
+            await host.messageEditCancel.call(this, this_edit_mes_id);
         });
 
-        $(doc).on('click', '.mes_edit_up', async function () {
-            const thisEditMesId = host.getThisEditMesId();
+        $(document).on('click', '.mes_edit_up', async function () {
+            const thisEditMesId = this_edit_mes_id;
             if (thisEditMesId <= 0) {
                 return;
             }
@@ -729,9 +733,9 @@ export function createChatDomBindings(host) {
             await host.messageEditMove(thisEditMesId, targetId);
         });
 
-        $(doc).on('click', '.mes_edit_down', async function () {
-            const thisEditMesId = host.getThisEditMesId();
-            if (thisEditMesId >= host.getChat().length - 1) {
+        $(document).on('click', '.mes_edit_down', async function () {
+            const thisEditMesId = this_edit_mes_id;
+            if (thisEditMesId >= chat.length - 1) {
                 return;
             }
 
@@ -739,7 +743,7 @@ export function createChatDomBindings(host) {
             await host.messageEditMove(thisEditMesId, targetId);
         });
 
-        $(doc).on('click', '.mes_edit_copy', async function () {
+        $(document).on('click', '.mes_edit_copy', async function () {
             const confirmation = await host.callGenericPopup(t`Create a copy of this message?`, host.POPUP_TYPE.CONFIRM);
             if (!confirmation) {
                 return;
@@ -748,9 +752,8 @@ export function createChatDomBindings(host) {
             host.hideSwipeButtons();
             const chatElement = host.getChatElement();
             const oldScroll = chatElement[0].scrollTop;
-            const thisEditMesId = host.getThisEditMesId();
-            const chat = host.getChat();
-            const clone = cloneValue(chat[thisEditMesId]);
+            const thisEditMesId = this_edit_mes_id;
+            const clone = globalThis.structuredClone(chat[thisEditMesId]);
             clone.send_date = Date.now();
             const this_edit_mes_element = $(this).closest('.mes');
             clone.mes = this_edit_mes_element.find('.edit_textarea').val().toString();
@@ -771,10 +774,9 @@ export function createChatDomBindings(host) {
             host.showSwipeButtons();
         });
 
-        $(doc).on('click', '.mes_edit_delete', async function (event, customData) {
+        $(document).on('click', '.mes_edit_delete', async function (event, customData) {
             const fromSlashCommand = customData?.fromSlashCommand || false;
-            const thisEditMesId = host.getThisEditMesId();
-            const chat = host.getChat();
+            const thisEditMesId = this_edit_mes_id;
             const powerUser = host.getPowerUser();
             const message = chat[thisEditMesId];
             const selectedSwipe = message.swipe_id ?? undefined;
@@ -783,7 +785,7 @@ export function createChatDomBindings(host) {
             await host.deleteMessage(Number(thisEditMesId), canDeleteSwipe ? selectedSwipe : undefined, powerUser.confirm_message_delete && fromSlashCommand !== true);
         });
 
-        $(doc).on('click', '.mes_edit_done', async function () {
+        $(document).on('click', '.mes_edit_done', async function () {
             await host.messageEditDone($(this));
         });
 
@@ -796,34 +798,32 @@ export function createChatDomBindings(host) {
 
         $('#chat_import_file').on('change', async function (e) {
             const targetElement = e.target;
-            const formElement = doc.getElementById('form_import_chat');
-            if (!(targetElement instanceof getHTMLInputElement()) || !(formElement instanceof getHTMLFormElement())) {
+            const formElement = document.getElementById('form_import_chat');
+            if (!(targetElement instanceof HTMLInputElement) || !(formElement instanceof HTMLFormElement)) {
                 return;
             }
 
             const importedFileNames = [];
-            const FormDataCtor = getFormData();
-            const toastr = getToastr();
 
             for (const file of targetElement.files) {
                 const ext = file.name.match(/\.(\w+)$/);
                 const format = ext?.[1]?.toLowerCase();
 
                 if (!['json', 'jsonl'].includes(format)) {
-                    toastr.warning(t`Only JSON and JSONL files are supported for chat imports.`);
+                    globalThis.toastr.warning(t`Only JSON and JSONL files are supported for chat imports.`);
                     continue;
                 }
 
                 const selectedGroup = host.getSelectedGroup();
                 if (selectedGroup && format === 'json') {
-                    toastr.warning(t`Only Luker's own format is supported for group chat imports. Sorry!`);
+                    globalThis.toastr.warning(t`Only Luker's own format is supported for group chat imports. Sorry!`);
                     continue;
                 }
 
-                const formData = new FormDataCtor(formElement);
+                const formData = new FormData(formElement);
                 formData.set('file_type', format);
                 formData.set('avatar', file);
-                formData.set('user_name', host.getName1());
+                formData.set('user_name', name1);
 
                 const importFn = selectedGroup ? host.importGroupChat : host.importCharacterChat;
                 const result = await importFn(formData, { refresh: false });
@@ -831,7 +831,7 @@ export function createChatDomBindings(host) {
             }
 
             if (importedFileNames.length > 0) {
-                toastr.success(t`Successfully imported ${importedFileNames.length} chat(s).`);
+                globalThis.toastr.success(t`Successfully imported ${importedFileNames.length} chat(s).`);
             }
 
             await host.displayPastChats(importedFileNames);
@@ -839,31 +839,31 @@ export function createChatDomBindings(host) {
             targetElement.value = '';
         });
 
-        $(doc).on('click', '.mes_stop', function () {
+        $(document).on('click', '.mes_stop', function () {
             host.stopGeneration();
         });
 
-        $(doc).on('click', '#form_sheld .stscript_continue', function () {
+        $(document).on('click', '#form_sheld .stscript_continue', function () {
             host.pauseScriptExecution();
         });
 
-        $(doc).on('click', '#form_sheld .stscript_pause', function () {
+        $(document).on('click', '#form_sheld .stscript_pause', function () {
             host.pauseScriptExecution();
         });
 
-        $(doc).on('click', '#form_sheld .stscript_stop', function () {
+        $(document).on('click', '#form_sheld .stscript_stop', function () {
             host.stopScriptExecution();
         });
 
-        $(doc).on('click', '.mes .avatar', function () {
+        $(document).on('click', '.mes .avatar', function () {
             const messageElement = $(this).closest('.mes');
             const thumbURL = $(this).children('img').attr('src');
             const charsPath = '/characters/';
             const targetAvatarImg = thumbURL.substring(thumbURL.lastIndexOf('=') + 1);
             const charname = targetAvatarImg.replace('.png', '');
-            const isValidCharacter = host.getCharacters().some(x => x.avatar === decodeURIComponent(targetAvatarImg));
+            const isValidCharacter = characters.some(x => x.avatar === decodeURIComponent(targetAvatarImg));
             const powerUser = host.getPowerUser();
-            const animationDuration = host.getAnimationDuration();
+            const animationDuration = animation_duration;
 
             // Remove existing zoomed avatars for characters that are not the clicked character when moving UI is not enabled
             if (!powerUser.movingUI) {
@@ -933,20 +933,20 @@ export function createChatDomBindings(host) {
             }
         });
 
-        $(doc).on('focus', 'input.auto-select, textarea.auto-select', function () {
+        $(document).on('focus', 'input.auto-select, textarea.auto-select', function () {
             if (!host.getPowerUser().enable_auto_select_input) return;
             const control = $(this)[0];
-            if (control instanceof getHTMLInputElement() || control instanceof getHTMLTextAreaElement()) {
+            if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
                 control.select();
                 console.debug('Auto-selecting content of input control', control);
             }
         });
 
-        $(doc).on('keydown', function (e) {
+        $(document).on('keydown', function (e) {
             if (e.key === 'Escape' && !e.originalEvent.isComposing) {
                 const isEditVisible = $('#curEditTextarea').is(':visible') || $('.reasoning_edit_textarea').length > 0;
                 const powerUser = host.getPowerUser();
-                const thisEditMesId = host.getThisEditMesId();
+                const thisEditMesId = this_edit_mes_id;
                 if (isEditVisible && powerUser.auto_save_msg_edits === false) {
                     host.closeMessageEditor('all');
                     $('#send_textarea').trigger('focus');
@@ -960,7 +960,6 @@ export function createChatDomBindings(host) {
                 }
                 if (thisEditMesId === undefined && $('#mes_stop').is(':visible')) {
                     $('#mes_stop').trigger('click');
-                    const chat = host.getChat();
                     if (chat.length === 0) return;
                     const lastMessage = chat[chat.length - 1];
                     if (Array.isArray(lastMessage.swipes) && lastMessage.swipe_id == lastMessage.swipes.length) {
@@ -970,15 +969,15 @@ export function createChatDomBindings(host) {
             }
         });
 
-        host.setChatDragDropHandler(new DragAndDropHandler('#select_chat_popup', async (_, event) => {
-            const importFile = doc.getElementById('chat_import_file');
-            if (importFile instanceof getHTMLInputElement()) {
+        setChatDragDropHandler(new DragAndDropHandler('#select_chat_popup', async (_, event) => {
+            const importFile = document.getElementById('chat_import_file');
+            if (importFile instanceof HTMLInputElement) {
                 importFile.files = event.originalEvent.dataTransfer.files;
                 $(importFile).trigger('change');
             }
         }));
 
-        $(doc).on('click', '#show_more_messages', async function (event) {
+        $(document).on('click', '#show_more_messages', async function (event) {
             event.stopPropagation();
             event.preventDefault();
             await host.showMoreMessages();

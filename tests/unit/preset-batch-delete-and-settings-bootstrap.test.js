@@ -1,6 +1,9 @@
+/** @jest-environment jsdom */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, expect, jest, test } from '@jest/globals';
+import { TextDecoder as NodeTextDecoder, TextEncoder as NodeTextEncoder } from 'node:util';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { Request as NodeFetchRequest, Response as NodeFetchResponse } from 'node-fetch';
 
 import {
     buildObjectPatchOperationsWithWorker,
@@ -14,6 +17,26 @@ import {
     isSettingsGetRequest,
     normalizeSettingsSaveOptions,
 } from '../../public/scripts/settings/bootstrap-hydration.js';
+import {
+    appRuntimeState,
+    resetAllRuntimeStores,
+    setMainApi,
+    setMaxContext,
+    setSelectedButton,
+} from '../../public/scripts/state/index.js';
+
+if (typeof globalThis.TextEncoder === 'undefined') {
+    globalThis.TextEncoder = NodeTextEncoder;
+}
+if (typeof globalThis.TextDecoder === 'undefined') {
+    globalThis.TextDecoder = NodeTextDecoder;
+}
+if (typeof globalThis.Request === 'undefined') {
+    globalThis.Request = NodeFetchRequest;
+}
+if (typeof globalThis.Response === 'undefined') {
+    globalThis.Response = NodeFetchResponse;
+}
 
 describe('deletePresetsBatch', () => {
     test('flushes pending settings strictly before issuing POST /api/presets/delete-batch with idempotency header', async () => {
@@ -337,6 +360,9 @@ function createMinimalJQueryStub() {
 }
 
 function createControllerHarness(overrides = {}) {
+    resetAllRuntimeStores();
+    setMainApi('openai');
+    setSelectedButton(null);
     const events = [];
     const loadedCalls = [];
     const mirrors = {
@@ -354,36 +380,12 @@ function createControllerHarness(overrides = {}) {
         proxies: [],
         selected_proxy: '',
     };
-    let active_character = '';
-    let active_group = '';
-    let username = 'User';
-    let main_api = 'openai';
-    let amount_gen = 80;
-    let max_context = 2048;
-    let swipes = true;
-    let firstRun = false;
-    let firstRunAtBoot = false;
-    let firstRunAtBootCaptured = false;
-    let firstRunOnboardingPromise = Promise.resolve();
-    let settings = undefined;
-    let settingsReady = false;
-    let selectedButton = null;
-    let userControlsReady = false;
     const debounced = Object.assign(jest.fn(), {
         pending: jest.fn(() => false),
         cancel: jest.fn(),
         flush: jest.fn(),
     });
     const host = {
-        $: createMinimalJQueryStub(),
-        windowObj: {
-            location: { origin: 'http://localhost:8000', reload: jest.fn() },
-            fetch: jest.fn(async () => new Response('other', { status: 200 })),
-        },
-        sessionStorageObj: {
-            getItem: jest.fn(() => '0'),
-            setItem: jest.fn(),
-        },
         loadSettingsEnvelope: jest.fn(async (args) => {
             loadedCalls.push(args);
             return {
@@ -430,31 +432,8 @@ function createControllerHarness(overrides = {}) {
         ensureKoboldPresetHydrated: jest.fn(async () => {}),
         ensureNovelPresetHydrated: jest.fn(async () => {}),
         ensureTextGenPresetHydrated: jest.fn(async () => {}),
-        getPersistedSettings: () => settings,
-        setPersistedSettings: (next) => { settings = next; },
-        isSettingsReady: () => settingsReady,
-        setSettingsReady: (value) => { settingsReady = value; },
-        setSelectedButton: (value) => { selectedButton = value; },
-        setUserControlsReady: (value) => { userControlsReady = value; },
-        captureFirstRunAtBoot: (value) => {
-            if (!firstRunAtBootCaptured) {
-                firstRunAtBoot = value;
-                firstRunAtBootCaptured = true;
-            }
-        },
-        setFirstRunOnboardingPromise: (promise) => { firstRunOnboardingPromise = promise; },
         getMirrors: () => mirrors,
         getPrefixMirrors: () => [['/world_info_settings/world_info', mirrors.world_info]],
-        getScalars: () => ({
-            active_character: { get: () => active_character, set: (v) => { active_character = v; } },
-            active_group: { get: () => active_group, set: (v) => { active_group = v; } },
-            username: { get: () => username, set: (v) => { username = v; } },
-            main_api: { get: () => main_api, set: (v) => { main_api = v; } },
-            amount_gen: { get: () => amount_gen, set: (v) => { amount_gen = v; } },
-            max_context: { get: () => max_context, set: (v) => { max_context = v; } },
-            swipes: { get: () => swipes, set: (v) => { swipes = v; } },
-            firstRun: { get: () => firstRun, set: (v) => { firstRun = Boolean(v); } },
-        }),
         getExtraRawSettingsFields: () => ({
             accountStorage: {},
             currentVersion: '1.0.0',
@@ -496,7 +475,7 @@ function createControllerHarness(overrides = {}) {
         loadOpenAISettings: jest.fn(),
         loadHordeSettings: jest.fn(),
         loadPowerUserSettings: jest.fn(async () => {
-            max_context = 8192;
+            setMaxContext(8192);
         }),
         applyPowerUserSettings: jest.fn(),
         loadTagsSettings: jest.fn(),
@@ -525,21 +504,21 @@ function createControllerHarness(overrides = {}) {
         mirrors,
         debounced,
         state: () => ({
-            active_character,
-            active_group,
-            username,
-            main_api,
-            amount_gen,
-            max_context,
-            swipes,
-            firstRun,
-            firstRunAtBoot,
-            firstRunAtBootCaptured,
-            firstRunOnboardingPromise,
-            settings,
-            settingsReady,
-            selectedButton,
-            userControlsReady,
+            active_character: appRuntimeState.chatSession.active_character,
+            active_group: appRuntimeState.chatSession.active_group,
+            username: appRuntimeState.chatSession.name1,
+            main_api: appRuntimeState.generationRuntime.main_api,
+            amount_gen: appRuntimeState.generationRuntime.amount_gen,
+            max_context: appRuntimeState.generationRuntime.max_context,
+            swipes: appRuntimeState.chatSession.swipes,
+            firstRun: appRuntimeState.uiShell.firstRun,
+            firstRunAtBoot: appRuntimeState.uiShell.firstRunAtBoot,
+            firstRunAtBootCaptured: appRuntimeState.uiShell.firstRunAtBootCaptured,
+            firstRunOnboardingPromise: appRuntimeState.uiShell.firstRunOnboardingPromise,
+            settings: appRuntimeState.uiShell.settings,
+            settingsReady: appRuntimeState.uiShell.settingsReady,
+            selectedButton: appRuntimeState.uiShell.selected_button,
+            userControlsReady: appRuntimeState.uiShell.userControlsReady,
         }),
     };
 }
@@ -588,6 +567,23 @@ describe('settings bootstrap-hydration helpers', () => {
 });
 
 describe('createSettingsBootstrapController', () => {
+    const originalDollar = globalThis.$;
+
+    beforeEach(() => {
+        resetAllRuntimeStores();
+        sessionStorage.clear();
+        document.body.innerHTML = '<select id="main_api"><option value="openai">OpenAI</option></select>';
+        globalThis.$ = createMinimalJQueryStub();
+    });
+
+    afterEach(() => {
+        resetAllRuntimeStores();
+        sessionStorage.clear();
+        document.body.innerHTML = '';
+        if (originalDollar === undefined) delete globalThis.$;
+        else globalThis.$ = originalDollar;
+    });
+
     test('loads bootstrap envelope, captures baseline snapshot, sets settingsReady, and coalesces ensureFullSettingsLoaded', async () => {
         let resolveBatch;
         const loadPresetResources = jest.fn(() => new Promise((resolve) => {
@@ -633,7 +629,8 @@ describe('createSettingsBootstrapController', () => {
     });
 
     test('retries read_conflict once, intercepts same-origin POST /api/settings/get, and resolves globalThis.fetch dynamically', async () => {
-        const originalFetch = globalThis.fetch;
+        const originalWindowFetch = window.fetch;
+        const originalGlobalFetch = globalThis.fetch;
         try {
             let calls = 0;
             const loadSettingsEnvelope = jest.fn(async () => {
@@ -644,24 +641,21 @@ describe('createSettingsBootstrapController', () => {
                 return { ok: true, settings: '{}' };
             });
             const baseFetch = jest.fn(async () => new Response('passthrough', { status: 200 }));
-            const windowObj = {
-                location: { origin: 'http://localhost:8000', reload: jest.fn() },
-                fetch: baseFetch,
-            };
-            const harness = createControllerHarness({ loadSettingsEnvelope, windowObj });
+            window.fetch = baseFetch;
+            const harness = createControllerHarness({ loadSettingsEnvelope });
 
             harness.controller.installSettingsGetRequestInterceptor();
-            const patchedFetch = windowObj.fetch;
+            const patchedFetch = window.fetch;
             harness.controller.installSettingsGetRequestInterceptor();
-            expect(windowObj.fetch).toBe(patchedFetch);
+            expect(window.fetch).toBe(patchedFetch);
 
-            const intercepted = await windowObj.fetch('/api/settings/get', { method: 'POST' });
+            const intercepted = await window.fetch('/api/settings/get', { method: 'POST' });
             expect(intercepted.status).toBe(200);
             expect(await intercepted.json()).toEqual({ ok: true, settings: '{}' });
             expect(loadSettingsEnvelope).toHaveBeenCalledTimes(2);
             expect(baseFetch).not.toHaveBeenCalled();
 
-            const passthrough = await windowObj.fetch('/api/other', { method: 'POST' });
+            const passthrough = await window.fetch('/api/other', { method: 'POST' });
             expect(await passthrough.text()).toBe('passthrough');
             expect(baseFetch).toHaveBeenCalledTimes(1);
 
@@ -675,7 +669,8 @@ describe('createSettingsBootstrapController', () => {
             expect(firstBootstrapFetch).toHaveBeenCalledTimes(1);
             expect(secondBootstrapFetch).toHaveBeenCalledTimes(1);
         } finally {
-            globalThis.fetch = originalFetch;
+            window.fetch = originalWindowFetch;
+            globalThis.fetch = originalGlobalFetch;
         }
     });
 
@@ -830,6 +825,39 @@ describe('createSettingsBootstrapController', () => {
         } finally {
             warnSpy.mockRestore();
             globalThis.fetch = originalFetch;
+        }
+    });
+
+    test('increments sessionStorage reloads up to MAX_RELOADS and surfaces console.error + toastr.error when reload ceiling is exhausted', async () => {
+        const bootError = new Error('HTTP 502 Bad Gateway');
+        const loadSettingsEnvelope = jest.fn(async () => {
+            throw bootError;
+        });
+        const harness = createControllerHarness({ loadSettingsEnvelope });
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+        try {
+            // Attempts 1..5 increment sessionStorage('reloads') up to 5 without terminal failure toast
+            for (let attempt = 1; attempt <= 5; attempt++) {
+                await expect(harness.controller.getSettings({ bootstrap: true })).rejects.toThrow('HTTP 502 Bad Gateway');
+                expect(sessionStorage.getItem('reloads')).toBe(String(attempt));
+                expect(harness.host.toastr.error).not.toHaveBeenCalled();
+            }
+
+            // Once reloads === 5 (MAX_RELOADS reached), reloadLoop logs console.error and surfaces toastr.error
+            errSpy.mockClear();
+            await expect(harness.controller.getSettings({ bootstrap: true })).rejects.toThrow('HTTP 502 Bad Gateway');
+            expect(sessionStorage.getItem('reloads')).toBe('5');
+            expect(errSpy).toHaveBeenCalledWith(
+                expect.stringContaining('Settings bootstrap failed after 5 reload attempts'),
+                bootError,
+            );
+            expect(harness.host.toastr.error).toHaveBeenCalledTimes(1);
+            expect(harness.host.toastr.error).toHaveBeenCalledWith(
+                'Settings could not be loaded after multiple attempts. Please try again later.',
+            );
+        } finally {
+            errSpy.mockRestore();
         }
     });
 });

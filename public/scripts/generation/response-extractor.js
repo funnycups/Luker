@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { name1, name2 } from '../state/chat-session-store.js';
+import { main_api } from '../state/generation-runtime-store.js';
+
 export function createResponseExtractor(host) {
     /**
      * Gets the generation endpoint URL for the specified API.
@@ -23,7 +26,7 @@ export function createResponseExtractor(host) {
     }
 
     function extractTitleFromData(data) {
-        if (host.getMainApi() == 'koboldhorde') {
+        if (main_api == 'koboldhorde') {
             return data.workerName;
         }
 
@@ -40,7 +43,7 @@ export function createResponseExtractor(host) {
      */
     function extractImagesFromData(data, { mainApi = null } = {}) {
         const { isDataURL } = host;
-        if ((mainApi ?? host.getMainApi()) !== 'openai') {
+        if ((mainApi ?? main_api) !== 'openai') {
             return [];
         }
 
@@ -103,7 +106,7 @@ export function createResponseExtractor(host) {
         let logprobs = null;
         const { textgen_types } = host;
 
-        switch (host.getMainApi()) {
+        switch (main_api) {
             case 'novel':
                 // parser only handles one token/logprob pair at a time
                 logprobs = data.logprobs?.map(host.parseNovelAILogprobs) || null;
@@ -145,7 +148,7 @@ export function createResponseExtractor(host) {
                 return data;
             }
 
-            switch (activeApi ?? host.getMainApi()) {
+            switch (activeApi ?? main_api) {
                 case 'kobold':
                     return data.results[0].text;
                 case 'koboldhorde':
@@ -207,7 +210,7 @@ export function createResponseExtractor(host) {
      */
     function extractJsonFromData(data, { mainApi = null, chatCompletionSource = null, returnInvalidJson = false } = {}) {
         const { chat_completion_sources } = host;
-        mainApi = mainApi ?? host.getMainApi();
+        mainApi = mainApi ?? main_api;
         chatCompletionSource = chatCompletionSource ?? host.getOaiSettings().chat_completion_source;
 
         const tryParse = (/** @type {string} */ value) => {
@@ -295,7 +298,7 @@ export function createResponseExtractor(host) {
             return swipes;
         }
 
-        const mainApi = host.getMainApi();
+        const mainApi = main_api;
         const textgenSettings = host.getTextgenSettings();
         const { textgen_types } = host;
 
@@ -367,9 +370,7 @@ export function createResponseExtractor(host) {
         }
 
         const powerUser = host.getPowerUser();
-        const mainApi = host.getMainApi();
-        const name1 = host.getName1();
-        const name2 = host.getName2();
+        const mainApi = main_api;
 
         // Add the prompt bias before anything else
         if (

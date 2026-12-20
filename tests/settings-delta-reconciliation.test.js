@@ -22,7 +22,15 @@ import {
     handleObjectPatchWorkerMessage,
 } from '../public/scripts/workers/object-patch-worker.js';
 import {
+    buildObjectPatchOperations,
+    cleanupObjectPatchWorker,
+    diffSerializedSettingsWithWorker as realDiffSerializedSettingsWithWorker,
+    getActiveObjectPatchWorker,
+    registerObjectPatchWorkerResetListener,
+} from '../public/scripts/lib/object-patch-worker.js';
+import {
     applyCommittedSnapshotOperations,
+    applyPatch,
     compare as compareJsonPatch,
 } from '../public/scripts/util/fast-json-patch.js';
 
@@ -878,6 +886,540 @@ describe('reconcileServerSettingsDelta, atomic live mirrors, and createLiveSetti
     });
 });
 
+describe('concurrent saveSettings and reconcileServerSettingsDelta interleavings (T1..T5)', () => {
+    let origFetch;
+    let origWorker;
+
+    beforeEach(() => {
+        origFetch = globalThis.fetch;
+        origWorker = globalThis.Worker;
+        cleanupObjectPatchWorker();
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+        cleanupObjectPatchWorker();
+        globalThis.fetch = origFetch;
+        if (origWorker === undefined) {
+            delete globalThis.Worker;
+        } else {
+            globalThis.Worker = origWorker;
+        }
+        jest.restoreAllMocks();
+    });
+
+    function createConcurrentStack({ enableWorker = true, interceptWorkerReply = null } = {}) {
+        const workerState = createObjectPatchWorkerState();
+        const postedToWorker = [];
+
+        if (enableWorker) {
+            globalThis.Worker = class InProcessObjectPatchWorker {
+                constructor() {
+                    this.listeners = new Map();
+                    this.terminated = false;
+                }
+
+                addEventListener(type, fn) {
+                    if (!this.listeners.has(type)) {
+                        this.listeners.set(type, new Set());
+                    }
+                    this.listeners.get(type).add(fn);
+                }
+
+                postMessage(data) {
+                    if (this.terminated) {
+                        return;
+                    }
+                    const cloned = structuredClone(data);
+                    postedToWorker.push(cloned);
+                    const reply = handleObjectPatchWorkerMessage(workerState, cloned);
+                    if (!reply) {
+                        return;
+                    }
+                    const deliver = () => {
+                        if (this.terminated) {
+                            return;
+                        }
+                        for (const listener of this.listeners.get('message') || []) {
+                            listener({ data: structuredClone(reply) });
+                        }
+                    };
+                    if (typeof interceptWorkerReply === 'function') {
+                        interceptWorkerReply({ request: cloned, reply, deliver });
+                    } else {
+                        queueMicrotask(deliver);
+                    }
+                }
+
+                terminate() {
+                    this.terminated = true;
+                }
+            };
+        } else {
+            delete globalThis.Worker;
+        }
+
+        const initialDoc = {
+            active_character: 'Alice.png',
+            amount_gen: 80,
+            tag_map: {
+                'Alice.png': ['rpg'],
+                'Bob.png': ['sci-fi'],
+            },
+            world_info_settings: {
+                world_info: {
+                    charLore: [{ name: 'Alice', extraBooks: ['BookA'] }],
+                    globalSelect: ['BookA'],
+                },
+            },
+            extension_settings: {
+                note: { chara: [{ name: 'Alice.png', prompt: 'Hello' }] },
+            },
+            power_user: {
+                theme: 'Default',
+            },
+            oai_settings: {
+                preset_settings_openai: 'Default',
+            },
+        };
+
+        let serverDoc = structuredClone(initialDoc);
+        const live = structuredClone(initialDoc);
+        let persistedSettings = structuredClone(initialDoc);
+        let persistedSynced = true;
+        const selectedWorldInfo = [...live.world_info_settings.world_info.globalSelect];
+        const saveErrors = [];
+        const updatedEvents = [];
+
+        const snapshotStore = createSettingsSnapshotStore();
+        const unregisterReset = registerObjectPatchWorkerResetListener(() => snapshotStore.markWorkerReset());
+
+        const rememberSettingsSnapshot = (nextSettings, opts = {}) => {
+            snapshotStore.remember(nextSettings, {
+                ...opts,
+                worker: getActiveObjectPatchWorker(),
+            });
+        };
+
+        const coordinator = createSettingsSaveCoordinator({
+            buildSettingsPayload: () => structuredClone(live),
+            getSettingsSnapshot: () => snapshotStore.get(),
+            rememberSettingsSnapshot,
+            onSettingsPersisted: (nextSnapshot) => {
+                persistedSettings = nextSnapshot;
+                persistedSynced = true;
+            },
+            applyPersistedSettingsPatch: (operations, serialized) => {
+                if (persistedSynced && persistedSettings && typeof persistedSettings === 'object') {
+                    persistedSettings = applyCommittedSnapshotOperations(structuredClone(persistedSettings), operations);
+                } else {
+                    persistedSettings = JSON.parse(serialized);
+                    persistedSynced = true;
+                }
+            },
+            diffSerializedSettingsWithWorker: (previousSnapshot, nextSerialized, options = {}) =>
+                realDiffSerializedSettingsWithWorker(previousSnapshot, nextSerialized, {
+                    ...options,
+                    snapshotStore,
+                }),
+            buildObjectPatchOperations,
+            applyCommittedSnapshotOperations,
+            shouldUseSettingsPatch: (ops) => ops.length > 0 && !(ops.length === 1 && ops[0].op === 'replace' && ops[0].path === ''),
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            emitSettingsUpdated: async (payload) => {
+                updatedEvents.push(payload);
+            },
+            notifySaveError: (err) => {
+                saveErrors.push(err);
+            },
+        });
+
+        const deltaController = createLiveSettingsDeltaController({
+            coordinator,
+            getMirrors: () => ({
+                tag_map: live.tag_map,
+                world_info: live.world_info_settings.world_info,
+                extension_settings: live.extension_settings,
+                power_user: live.power_user,
+                oai_settings: live.oai_settings,
+            }),
+            getPrefixMirrors: () => [
+                ['/world_info_settings/world_info', live.world_info_settings.world_info],
+            ],
+            getScalars: () => ({
+                active_character: {
+                    set: (v) => { live.active_character = v; },
+                },
+                amount_gen: {
+                    set: (v) => { live.amount_gen = v; },
+                },
+            }),
+            getSelectedWorldInfo: () => selectedWorldInfo,
+            getWorldInfo: () => live.world_info_settings.world_info,
+            getPersistedSettings: () => persistedSettings,
+            setPersistedSettings: (next) => { persistedSettings = next; },
+            isPersistedSettingsSynced: () => persistedSynced,
+            applyCommittedSnapshotOperations,
+        });
+
+        const requests = [];
+        const gates = [];
+        const gateWaiters = new Map();
+        let holdPatchRequests = false;
+
+        const waitForGate = (index) => {
+            if (gates.length > index) {
+                return Promise.resolve(gates[index]);
+            }
+            const waiter = Promise.withResolvers();
+            gateWaiters.set(index, waiter.resolve);
+            return waiter.promise;
+        };
+
+        const executeAgainstServer = (url, body) => {
+            if (url === '/api/settings/save') {
+                serverDoc = structuredClone(body);
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: 'OK',
+                    json: async () => ({ ok: true }),
+                };
+            }
+            if (url === '/api/settings/patch') {
+                try {
+                    const patched = applyPatch(structuredClone(serverDoc), body.operations, true, false);
+                    serverDoc = patched.newDocument;
+                    return {
+                        ok: true,
+                        status: 200,
+                        statusText: 'OK',
+                        json: async () => ({ ok: true }),
+                    };
+                } catch (error) {
+                    return {
+                        ok: false,
+                        status: 409,
+                        statusText: 'Conflict',
+                        json: async () => ({
+                            code: 'patch_test_failed',
+                            error: 'Settings patch test conflict.',
+                            details: String(error?.message || error),
+                        }),
+                    };
+                }
+            }
+            throw new Error(`Unexpected settings endpoint: ${url}`);
+        };
+
+        globalThis.fetch = jest.fn((url, init) => {
+            const body = JSON.parse(init.body);
+            requests.push({ url, body });
+            if (!holdPatchRequests || url !== '/api/settings/patch') {
+                return Promise.resolve(executeAgainstServer(url, body));
+            }
+            const gate = Promise.withResolvers();
+            const index = gates.length;
+            const entry = {
+                url,
+                body,
+                releaseServerResponse: () => gate.resolve(executeAgainstServer(url, body)),
+                resolveCustom: (resp) => gate.resolve(resp),
+            };
+            gates.push(entry);
+            const notify = gateWaiters.get(index);
+            if (notify) {
+                gateWaiters.delete(index);
+                notify(entry);
+            }
+            return gate.promise;
+        });
+
+        const applyAtomicServerMutation = (operations, { reconcileClient = true } = {}) => {
+            serverDoc = applyCommittedSnapshotOperations(structuredClone(serverDoc), operations);
+            if (reconcileClient) {
+                deltaController.reconcile(operations);
+            }
+        };
+
+        return {
+            live,
+            coordinator,
+            deltaController,
+            snapshotStore,
+            workerState,
+            postedToWorker,
+            requests,
+            saveErrors,
+            updatedEvents,
+            getServerDoc: () => serverDoc,
+            getPersistedSettings: () => persistedSettings,
+            setHoldPatchRequests: (hold) => { holdPatchRequests = Boolean(hold); },
+            waitForGate,
+            applyAtomicServerMutation,
+            dispose: unregisterReset,
+        };
+    }
+
+    test('T1: in-flight async worker /api/settings/patch + concurrent reconcileServerSettingsDelta merges both without tearing or resurrecting deleted keys', async () => {
+        const stack = createConcurrentStack({ enableWorker: true });
+        try {
+            // Prime baseline across server, main-thread snapshotStore, and worker
+            expect((await stack.coordinator.saveSettings(0, { directSave: true })).ok).toBe(true);
+            // Seed worker via initial incremental save
+            stack.live.amount_gen = 100;
+            expect((await stack.coordinator.saveSettings(0, { asyncDiff: true })).ok).toBe(true);
+            expect(stack.workerState.snapshots.get('settings')).toEqual(stack.snapshotStore.get());
+
+            // Start an in-flight patch modifying power_user.theme
+            stack.setHoldPatchRequests(true);
+            stack.live.power_user.theme = 'Midnight';
+            const inFlightSave = stack.coordinator.saveSettings(0, { asyncDiff: true });
+            const gate0 = await stack.waitForGate(0);
+
+            // While /api/settings/patch is in flight, server atomically deletes Alice.png and adds Carol.png
+            stack.applyAtomicServerMutation([
+                { op: 'remove', path: '/tag_map/Alice.png' },
+                { op: 'add', path: '/tag_map/Carol.png', value: ['mystery'] },
+            ]);
+            // setSnapshot from reconcile cleared worker staged state while patch was still in flight
+            expect(stack.workerState.staged.size).toBe(0);
+
+            // Release the in-flight /api/settings/patch 200 OK
+            gate0.releaseServerResponse();
+            const outcome1 = await inFlightSave;
+            expect(outcome1.ok).toBe(true);
+
+            // Main-thread snapshot, worker snapshot, persisted view, and server doc must all converge identically
+            const expectedState = stack.getServerDoc();
+            expect(expectedState.power_user.theme).toBe('Midnight');
+            expect(expectedState.tag_map).toEqual({
+                'Bob.png': ['sci-fi'],
+                'Carol.png': ['mystery'],
+            });
+            expect(stack.snapshotStore.get()).toEqual(expectedState);
+            expect(stack.workerState.snapshots.get('settings')).toEqual(expectedState);
+            expect(stack.getPersistedSettings()).toEqual(expectedState);
+            expect(outcome1.payload.tag_map['Alice.png']).toBeUndefined();
+
+            // Next saveSettings round must generate accurate test guards against Midnight with zero dead-key ops and zero spurious 409
+            stack.setHoldPatchRequests(false);
+            stack.live.power_user.theme = 'Solarized';
+            const outcome2 = await stack.coordinator.saveSettings(0, { asyncDiff: true });
+            expect(outcome2.ok).toBe(true);
+            const lastPatch = stack.requests.at(-1);
+            expect(lastPatch.url).toBe('/api/settings/patch');
+            expect(lastPatch.body.operations).toEqual([
+                { op: 'test', path: '/power_user/theme', value: 'Midnight' },
+                { op: 'replace', path: '/power_user/theme', value: 'Solarized' },
+            ]);
+            expect(stack.snapshotStore.get()).toEqual(stack.getServerDoc());
+            expect(stack.workerState.snapshots.get('settings')).toEqual(stack.getServerDoc());
+        } finally {
+            stack.dispose();
+        }
+    });
+
+    test('T2: multiple back-to-back reconcileServerSettingsDelta calls during a synchronous-diff in-flight patch discard precomputed snapshot and keep lazy worker seed aligned', async () => {
+        const stack = createConcurrentStack({ enableWorker: false });
+        try {
+            expect((await stack.coordinator.saveSettings(0, { directSave: true })).ok).toBe(true);
+
+            // Synchronous diff precomputes `nextSnapshot` before fetch('/api/settings/patch') awaits
+            stack.setHoldPatchRequests(true);
+            stack.live.oai_settings.preset_settings_openai = 'Precise';
+            const inFlightSyncSave = stack.coordinator.saveSettings(0, { asyncDiff: false });
+            const gate0 = await stack.waitForGate(0);
+
+            // Two sequential server deltas arrive during the single in-flight patch window
+            stack.applyAtomicServerMutation([
+                { op: 'remove', path: '/tag_map/Alice.png' },
+                { op: 'replace', path: '/world_info_settings/world_info/globalSelect', value: ['BookB'] },
+            ]);
+            stack.applyAtomicServerMutation([
+                { op: 'remove', path: '/tag_map/Bob.png' },
+                { op: 'add', path: '/tag_map/Bob_v2.png', value: ['sci-fi', 'space'] },
+            ]);
+
+            gate0.releaseServerResponse();
+            const outcome = await inFlightSyncSave;
+            expect(outcome.ok).toBe(true);
+
+            const expected = stack.getServerDoc();
+            expect(expected.oai_settings.preset_settings_openai).toBe('Precise');
+            expect(expected.tag_map).toEqual({ 'Bob_v2.png': ['sci-fi', 'space'] });
+            expect(expected.world_info_settings.world_info.globalSelect).toEqual(['BookB']);
+            expect(stack.snapshotStore.get()).toEqual(expected);
+            expect(stack.getPersistedSettings()).toEqual(expected);
+
+            // Lazy worker seed payload must also reflect the merged post-reconcile snapshot (zero dead keys)
+            const seedPayload = stack.snapshotStore.getWorkerSeedPayload(stack.snapshotStore.get());
+            expect(JSON.parse(seedPayload.previousSerialized)).toEqual(expected);
+
+            // Follow-up save succeeds cleanly with zero spurious 409
+            stack.setHoldPatchRequests(false);
+            stack.live.amount_gen = 256;
+            const followUp = await stack.coordinator.saveSettings(0, { asyncDiff: false });
+            expect(followUp.ok).toBe(true);
+            expect(stack.requests.at(-1).url).toBe('/api/settings/patch');
+            expect(stack.snapshotStore.get()).toEqual(stack.getServerDoc());
+        } finally {
+            stack.dispose();
+        }
+    });
+
+    test('T3: reconcileServerSettingsDelta occurring inside the async worker diff window (before fetch is dispatched) still re-syncs worker and main-thread snapshots', async () => {
+        let heldDiffReply = null;
+        const diffIntercepted = Promise.withResolvers();
+        const stack = createConcurrentStack({
+            enableWorker: true,
+            interceptWorkerReply: (info) => {
+                if (info.request.action === 'diffSerializedSnapshot' && !heldDiffReply) {
+                    heldDiffReply = info;
+                    diffIntercepted.resolve(info);
+                    return;
+                }
+                queueMicrotask(info.deliver);
+            },
+        });
+
+        try {
+            expect((await stack.coordinator.saveSettings(0, { directSave: true })).ok).toBe(true);
+
+            // Trigger save whose worker diff reply pauses in transit before reaching the main thread
+            stack.live.power_user.theme = 'Twilight';
+            const savePromise = stack.coordinator.saveSettings(0, { asyncDiff: true });
+            const intercepted = await diffIntercepted.promise;
+
+            // Server delta reconciles BEFORE diffSerializedSettingsWithWorker resolves on main thread
+            stack.applyAtomicServerMutation([
+                { op: 'remove', path: '/tag_map/Alice.png' },
+            ]);
+
+            // Now deliver the worker diff reply so saveSettingsInternal proceeds to POST /api/settings/patch
+            intercepted.deliver();
+            const outcome = await savePromise;
+            expect(outcome.ok).toBe(true);
+
+            expect(stack.getServerDoc().tag_map['Alice.png']).toBeUndefined();
+            expect(stack.getServerDoc().power_user.theme).toBe('Twilight');
+            expect(stack.snapshotStore.get()).toEqual(stack.getServerDoc());
+            expect(stack.workerState.snapshots.get('settings')).toEqual(stack.getServerDoc());
+
+            // Next worker diff save sees Twilight and omitted Alice.png with zero spurious 409
+            stack.live.power_user.theme = 'Dawn';
+            const nextOutcome = await stack.coordinator.saveSettings(0, { asyncDiff: true });
+            expect(nextOutcome.ok).toBe(true);
+            expect(stack.snapshotStore.get()).toEqual(stack.getServerDoc());
+            expect(stack.workerState.snapshots.get('settings')).toEqual(stack.getServerDoc());
+        } finally {
+            stack.dispose();
+        }
+    });
+
+    test('T4: queued Save 2 captured before an in-flight reconcile rebases server delta instead of re-adding deleted keys', async () => {
+        const stack = createConcurrentStack({ enableWorker: true });
+        try {
+            expect((await stack.coordinator.saveSettings(0, { directSave: true })).ok).toBe(true);
+
+            stack.setHoldPatchRequests(true);
+            // Save 1 modifies theme and enters in-flight /api/settings/patch
+            stack.live.power_user.theme = 'Midnight';
+            const save1 = stack.coordinator.saveSettings(0, { asyncDiff: true });
+            const gate0 = await stack.waitForGate(0);
+
+            // Save 2 modifies preset and synchronously captures live payload (which still has Alice.png) while queued behind Save 1
+            stack.live.oai_settings.preset_settings_openai = 'Creative';
+            const save2 = stack.coordinator.saveSettings(0, { asyncDiff: true });
+
+            // Reconcile removes Alice.png while Save 1 is in flight and Save 2 is already queued
+            stack.applyAtomicServerMutation([
+                { op: 'remove', path: '/tag_map/Alice.png' },
+            ]);
+
+            // Complete Save 1 -> Save 2 dequeues and dispatches its own /api/settings/patch
+            gate0.releaseServerResponse();
+            await expect(save1).resolves.toMatchObject({ ok: true });
+
+            const gate1 = await stack.waitForGate(1);
+            // Save 2 must NOT re-add /tag_map/Alice.png!
+            expect(gate1.body.operations.some((op) => op.path.startsWith('/tag_map/Alice.png'))).toBe(false);
+            expect(gate1.body.operations).toEqual([
+                { op: 'test', path: '/oai_settings/preset_settings_openai', value: 'Default' },
+                { op: 'replace', path: '/oai_settings/preset_settings_openai', value: 'Creative' },
+            ]);
+
+            gate1.releaseServerResponse();
+            await expect(save2).resolves.toMatchObject({ ok: true });
+
+            expect(stack.getServerDoc().tag_map).toEqual({ 'Bob.png': ['sci-fi'] });
+            expect(stack.getServerDoc().power_user.theme).toBe('Midnight');
+            expect(stack.getServerDoc().oai_settings.preset_settings_openai).toBe('Creative');
+            expect(stack.snapshotStore.get()).toEqual(stack.getServerDoc());
+            expect(stack.workerState.snapshots.get('settings')).toEqual(stack.getServerDoc());
+
+            // Follow-up Save 3 passes cleanly with zero 409
+            stack.setHoldPatchRequests(false);
+            stack.live.amount_gen = 160;
+            await expect(stack.coordinator.saveSettings(0, { asyncDiff: true })).resolves.toMatchObject({ ok: true });
+            expect(stack.snapshotStore.get()).toEqual(stack.getServerDoc());
+            expect(stack.workerState.snapshots.get('settings')).toEqual(stack.getServerDoc());
+        } finally {
+            stack.dispose();
+        }
+    });
+
+    test('T5: 409 patch_test_failed never falls back to full /api/settings/save overwrite and invalidates both main-thread and worker baselines cleanly even across concurrent reconcile', async () => {
+        const stack = createConcurrentStack({ enableWorker: true });
+        try {
+            expect((await stack.coordinator.saveSettings(0, { directSave: true })).ok).toBe(true);
+            const requestsAfterBaseline = stack.requests.length;
+
+            // External tab/process modifies /power_user/theme AND deletes /tag_map/Alice.png on server without local reconcile
+            stack.applyAtomicServerMutation([
+                { op: 'remove', path: '/tag_map/Alice.png' },
+                { op: 'replace', path: '/power_user/theme', value: 'ExternalTabTheme' },
+            ], { reconcileClient: false });
+
+            stack.setHoldPatchRequests(true);
+            const onSaved = jest.fn();
+            stack.live.power_user.theme = 'ConflictingLocalTheme';
+            const conflictingSave = stack.coordinator.saveSettings(0, { asyncDiff: true, onSaved });
+            const gate0 = await stack.waitForGate(0);
+
+            // Concurrent reconcile for another key arrives while the doomed patch is in flight
+            stack.applyAtomicServerMutation([
+                { op: 'add', path: '/tag_map/Carol.png', value: ['horror'] },
+            ], { reconcileClient: true });
+
+            // Server rejects the stale test(/power_user/theme === 'Default') with 409 patch_test_failed
+            gate0.releaseServerResponse();
+            const failedOutcome = await conflictingSave;
+
+            expect(failedOutcome).toMatchObject({
+                ok: false,
+                status: 'failed',
+            });
+            expect(failedOutcome.error).toContain('patch_test_failed');
+            // Strictly 1 /api/settings/patch request and ZERO /api/settings/save fallback!
+            expect(stack.requests.slice(requestsAfterBaseline).map((r) => r.url)).toEqual(['/api/settings/patch']);
+            // Server document preserved ExternalTabTheme and kept Alice.png deleted!
+            expect(stack.getServerDoc().power_user.theme).toBe('ExternalTabTheme');
+            expect(stack.getServerDoc().tag_map['Alice.png']).toBeUndefined();
+            expect(stack.getServerDoc().tag_map['Carol.png']).toEqual(['horror']);
+
+            // Both main-thread snapshotStore and worker snapshot are invalidated in lockstep (no split brain)
+            expect(stack.snapshotStore.get()).toBeNull();
+            expect(stack.workerState.snapshots.has('settings')).toBe(false);
+            expect(onSaved).not.toHaveBeenCalled();
+            expect(stack.saveErrors).toHaveLength(1);
+        } finally {
+            stack.dispose();
+        }
+    });
+});
+
 describe('idempotency client utilities', () => {
     const origCryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
 
@@ -923,9 +1465,15 @@ describe('idempotency client utilities', () => {
         expect(withExplicit['x-idempotency-key']).toBeUndefined();
         expect(withExplicit['X-Idempotency-Key']).toBe('custom-key-42');
 
-        const reusedFromHeader = createIdempotencyHeaders({ ...base, 'x-idempotency-key': 'caller-header-key' });
-        expect(reusedFromHeader['x-idempotency-key']).toBeUndefined();
-        expect(reusedFromHeader['X-Idempotency-Key']).toBe('caller-header-key');
+        const freshOverStaleHeader = createIdempotencyHeaders({ ...base, 'x-idempotency-key': 'stale-caller-header-key' });
+        expect(freshOverStaleHeader['x-idempotency-key']).toBeUndefined();
+        expect(freshOverStaleHeader['X-Idempotency-Key']).not.toBe('stale-caller-header-key');
+        expect(freshOverStaleHeader['X-Idempotency-Key']).toMatch(SERVER_IDEMPOTENCY_KEY_RE);
+
+        const hdrInstance = new Headers({ 'Content-Type': 'application/json', 'X-Idempotency-Key': 'stale-from-headers' });
+        const freshFromHeaders = createIdempotencyHeaders(hdrInstance);
+        expect(freshFromHeaders['X-Idempotency-Key']).not.toBe('stale-from-headers');
+        expect(freshFromHeaders['X-Idempotency-Key']).toMatch(SERVER_IDEMPOTENCY_KEY_RE);
 
         expect(() => createIdempotencyHeaders(base, 'invalid key with space')).toThrow();
         expect(() => createIdempotencyHeaders(base, '')).toThrow();

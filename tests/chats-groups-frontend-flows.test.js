@@ -765,4 +765,168 @@ describe.each(ENDPOINT_HARNESSES)('atomic chat and group frontend lifecycle flow
         expect(await worldRepo.get(harness.handle, 'BoundB')).not.toBeNull();
         expect(delta.settingsProxy.world_info_settings.world_info.globalSelect).toEqual(['BoundA', 'BoundB', 'StayLore']);
     });
+
+    test('aborts solo and group chat deletion with toastr.error when media lookup fails and logs non-404 trash commit errors', async () => {
+        const chatRepo = getChatRepo();
+        const groupRepo = getGroupRepo();
+
+        seedCard(harness.dirs.characters, 'Alice.png', { name: 'Alice', chat: 'GuardChat' });
+        await chatRepo.save(
+            harness.handle,
+            'Alice',
+            'GuardChat',
+            { user_name: 'User', character_name: 'Alice', chat_metadata: {} },
+            [{ name: 'Alice', is_user: false, mes: 'Keep safe' }],
+            null,
+        );
+        await groupRepo.save(harness.handle, 'g-guard', {
+            id: 'g-guard',
+            name: 'Guard Group',
+            members: [],
+            disabled_members: [],
+            chats: ['gc-guard'],
+            chat_id: 'gc-guard',
+        });
+        await chatRepo.save(
+            harness.handle,
+            '',
+            'gc-guard',
+            { chat_metadata: {} },
+            [{ name: 'A', is_user: false, mes: 'Group keep safe' }],
+            null,
+            { isGroup: true, groupId: 'gc-guard' },
+        );
+
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const soloToastr = { error: jest.fn(), warning: jest.fn(), info: jest.fn(), success: jest.fn() };
+            const soloDeps = {
+                unshallowCharacter: async () => {},
+                characters: [{ name: 'Alice', avatar: 'Alice.png', chat: 'GuardChat' }],
+                getSelectedGroup: () => null,
+                getThisChid: () => 0,
+                confirmChatSwitchGuard: async () => true,
+                fetchMediaDeletionCandidates: async () => {
+                    throw new Error('media lookup 503');
+                },
+                promptMediaDeletion: jest.fn(),
+                promptBoundLorebooksDeletion: jest.fn(),
+                flushPendingSettingsSave: async () => {},
+                getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+                reconcileServerSettingsDelta: () => {},
+                buildDefaultChatName: () => 'Alice - fallback',
+                transitionToReplacementChat: jest.fn(),
+                reopenRestoredChat: jest.fn(),
+                refreshVisibleDeletedChatViews: jest.fn(),
+                showUndoToast: jest.fn(),
+                emitEvent: async () => {},
+                eventTypes: { CHAT_DELETED: 'chat_deleted' },
+                toastr: soloToastr,
+                t: mockIdentity,
+            };
+
+            expect(await executeDeleteCharacterChatFlow(soloDeps, 0, 'GuardChat.jsonl', { mediaPrompt: true })).toBe(false);
+            expect(soloToastr.error).toHaveBeenCalledWith('media lookup 503', 'Failed to delete chat.');
+            expect(await chatRepo.exists(harness.handle, 'Alice', 'GuardChat', { isGroup: false })).toBe(true);
+
+            const groupToastr = { error: jest.fn(), warning: jest.fn(), info: jest.fn(), success: jest.fn() };
+            const groupDeps = {
+                groups: [{ id: 'g-guard', chats: ['gc-guard'], chat_id: 'gc-guard' }],
+                getSelectedGroup: () => 'g-guard',
+                confirmChatSwitchGuard: async () => true,
+                fetchMediaDeletionCandidates: async () => {
+                    throw new Error('group media lookup 500');
+                },
+                promptMediaDeletion: jest.fn(),
+                promptBoundLorebooksDeletion: jest.fn(),
+                flushPendingSettingsSave: async () => {},
+                getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+                reconcileServerSettingsDelta: () => {},
+                updateChatMetadata: jest.fn(),
+                openGroupChat: jest.fn(),
+                createNewGroupChat: jest.fn(),
+                showUndoToast: jest.fn(),
+                emitEvent: async () => {},
+                eventTypes: { GROUP_CHAT_DELETED: 'group_chat_deleted' },
+                toastr: groupToastr,
+                t: mockIdentity,
+            };
+
+            expect(await executeDeleteGroupChatFlow(groupDeps, 'g-guard', 'gc-guard', { mediaPrompt: true })).toBe(false);
+            expect(groupToastr.error).toHaveBeenCalledWith('group media lookup 500', 'Group chat could not be deleted');
+            expect(await chatRepo.exists(harness.handle, '', 'gc-guard', { isGroup: true, groupId: 'gc-guard' })).toBe(true);
+
+            // Verify non-404 trash commit failure logging across solo chat, group chat, and group deletion
+            let commitStatus = 500;
+            const makeCommitFetch = () => async (url, init) => {
+                if (String(url).includes('/api/trash/commit')) {
+                    return {
+                        ok: false,
+                        status: commitStatus,
+                        statusText: commitStatus === 404 ? 'Not Found' : 'Internal Server Error',
+                        text: async () => JSON.stringify({
+                            code: commitStatus === 404 ? 'trash_not_found' : 'commit_failed',
+                            message: commitStatus === 404 ? 'Already cleaned' : 'Commit IO failure',
+                        }),
+                    };
+                }
+                return await globalThis.fetch(url, init);
+            };
+
+            const soloToasts = [];
+            expect(await executeDeleteCharacterChatFlow({
+                ...soloDeps,
+                fetch: makeCommitFetch(),
+                showUndoToast: (opts) => soloToasts.push(opts),
+            }, 0, 'GuardChat.jsonl', { mediaPrompt: false })).toBe(true);
+
+            errSpy.mockClear();
+            await soloToasts[0].onCommit();
+            expect(errSpy).toHaveBeenCalledWith(expect.stringMatching(/HTTP 500.*Commit IO failure/), expect.any(Error));
+
+            const groupChatToasts = [];
+            expect(await executeDeleteGroupChatFlow({
+                ...groupDeps,
+                fetch: makeCommitFetch(),
+                showUndoToast: (opts) => groupChatToasts.push(opts),
+            }, 'g-guard', 'gc-guard', { mediaPrompt: false })).toBe(true);
+
+            errSpy.mockClear();
+            await groupChatToasts[0].onCommit();
+            expect(errSpy).toHaveBeenCalledWith(expect.stringMatching(/HTTP 500.*Commit IO failure/), expect.any(Error));
+
+            const groupDeleteToasts = [];
+            expect(await executeDeleteGroupFlow({
+                groups: [{ id: 'g-guard', chats: [] }],
+                getSelectedGroup: () => null,
+                getThisChid: () => undefined,
+                fetch: makeCommitFetch(),
+                getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+                flushPendingSettingsSave: async () => {},
+                reconcileServerSettingsDelta: () => {},
+                bumpChatTransitionEpoch: jest.fn(),
+                teardownDeletedGroupUI: async () => {},
+                getGroups: async () => {},
+                printCharacters: async () => {},
+                openGroupById: async () => {},
+                showUndoToast: (opts) => groupDeleteToasts.push(opts),
+                emitEvent: async () => {},
+                eventTypes: { GROUP_CHAT_DELETED: 'group_chat_deleted' },
+                toastr: groupToastr,
+                t: mockIdentity,
+            }, 'g-guard')).toBe(true);
+
+            errSpy.mockClear();
+            await groupDeleteToasts[0].onCommit();
+            expect(errSpy).toHaveBeenCalledWith(expect.stringMatching(/HTTP 500.*Commit IO failure/), expect.any(Error));
+
+            // 404 already-purged commit is ignored without console.error
+            errSpy.mockClear();
+            commitStatus = 404;
+            await groupDeleteToasts[0].onCommit();
+            expect(errSpy).not.toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
 });

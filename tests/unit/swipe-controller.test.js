@@ -1,3 +1,12 @@
+/**
+ * @jest-environment jsdom
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import v8 from 'node:v8';
+
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 import {
@@ -15,206 +24,62 @@ import {
 } from '../../public/scripts/chats/swipe-controller.js';
 import { eventSource, event_types } from '../../public/scripts/events.js';
 import { createFloorStateWithDeps } from '../../public/scripts/floor-state.js';
+import {
+    appRuntimeState,
+    resetAllRuntimeStores,
+    setAnimationDurationValue,
+    setChat,
+    setChatMetadata,
+    setIsSendPress,
+    setLastSwipeInfo,
+    setRecentSwipes,
+    setStreamingProcessor,
+    setSwipeState,
+    setSwipesEnabled,
+    setSwipesHidden,
+    setThisEditMesId,
+} from '../../public/scripts/state/index.js';
 
-function createFakeElement(tag = 'div', attrs = {}) {
-    const classes = new Set();
-    const attrMap = new Map(Object.entries(attrs).map(([k, v]) => [k, String(v)]));
-    const props = new Map();
-    const children = [];
-    const descendants = new Map();
-    const styleProps = new Map();
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-    const el = {
-        tagName: tag.toUpperCase(),
-        scrollHeight: 120,
-        offsetWidth: 320,
-        dataset: {},
-        textContent: '',
-        innerHTML: '',
-        style: {
-            setProperty(name, value) { styleProps.set(name, String(value)); },
-            getPropertyValue(name) { return styleProps.get(name) ?? ''; },
-        },
-        classList: {
-            add: (...names) => names.forEach((n) => classes.add(n)),
-            remove: (...names) => names.forEach((n) => classes.delete(n)),
-            contains: (name) => classes.has(name),
-            toggle: (name, force) => {
-                const shouldAdd = force === undefined ? !classes.has(name) : Boolean(force);
-                if (shouldAdd) classes.add(name);
-                else classes.delete(name);
-                return shouldAdd;
-            },
-        },
-        getAttribute: (name) => attrMap.has(name) ? attrMap.get(name) : null,
-        setAttribute: (name, value) => attrMap.set(name, String(value)),
-        removeAttribute: (name) => attrMap.delete(name),
-        hasAttribute: (name) => attrMap.has(name),
-        getProp: (name) => props.get(name),
-        setProp: (name, value) => props.set(name, value),
-        getChildren: () => children,
-        addChild: (child) => children.push(child),
-        setDescendant: (selector, node) => descendants.set(selector, node),
-        getDescendant: (selector) => descendants.get(selector) ?? null,
-        getAnimations: () => [],
-        getBoundingClientRect: () => ({ top: 100, bottom: 220, height: 120 }),
-        closest: (selector) => {
-            if (selector === '.mes' && classes.has('mes')) return el;
-            return null;
-        },
-        visible: true,
-        _classes: classes,
-        _styleProps: styleProps,
-        _attrs: attrMap,
-        _props: props,
-    };
-    return el;
+globalThis.structuredClone ??= (value) => v8.deserialize(v8.serialize(value));
+
+function loadRealJQuery() {
+    const jqSource = fs.readFileSync(
+        path.resolve(__dirname, '../../public/lib/jquery-3.5.1.min.js'),
+        'utf8',
+    );
+    const factory = new Function('window', 'document', jqSource);
+    factory.call(window, window, document);
+    globalThis.jQuery = window.jQuery;
+    globalThis.$ = window.$;
 }
 
-function wrapElements(items, { scrollTop = 0, height = 600, scrollHeight = 600 } = {}) {
-    const list = items.filter(Boolean);
-    const jq = {
-        length: list.length,
-        get: (idx) => list[idx],
-        first: () => wrapElements(list.length ? [list[0]] : []),
-        last: () => wrapElements(list.length ? [list[list.length - 1]] : []),
-        children: (selector) => {
-            const matched = [];
-            for (const el of list) {
-                for (const child of el.getChildren?.() ?? []) {
-                    if (matchesSelector(child, selector)) matched.push(child);
-                }
-            }
-            return wrapElements(matched);
-        },
-        filter: (selectorOrFn) => {
-            if (typeof selectorOrFn === 'function') {
-                return wrapElements(list.filter((el, idx) => selectorOrFn(idx, el)));
-            }
-            return wrapElements(list.filter((el) => matchesSelector(el, selectorOrFn)));
-        },
-        find: (selector) => {
-            if (selector === '.last_mes .swipes-counter') {
-                const matched = [];
-                for (const el of list) {
-                    for (const child of el.getChildren?.() ?? []) {
-                        if (child.classList.contains('last_mes')) {
-                            const counter = child.getDescendant?.('.swipes-counter');
-                            if (counter) matched.push(counter);
-                        }
-                    }
-                }
-                return wrapElements(matched);
-            }
-            const matched = [];
-            for (const el of list) {
-                const node = el.getDescendant?.(selector);
-                if (node) matched.push(node);
-            }
-            return wrapElements(matched);
-        },
-        each: (fn) => {
-            list.forEach((el, idx) => fn(idx, el));
-            return jq;
-        },
-        text: (val) => {
-            if (val === undefined) return list[0]?.textContent ?? '';
-            list.forEach((el) => { el.textContent = String(val); });
-            return jq;
-        },
-        html: (val) => {
-            if (val === undefined) return list[0]?.innerHTML ?? '';
-            list.forEach((el) => { el.innerHTML = String(val); });
-            return jq;
-        },
-        prop: (name, val) => {
-            if (val === undefined) {
-                if (name === 'scrollHeight') return scrollHeight;
-                return list[0]?.getProp?.(name);
-            }
-            list.forEach((el) => el.setProp?.(name, val));
-            return jq;
-        },
-        attr: (name, val) => {
-            if (val === undefined) return list[0]?.getAttribute?.(name) ?? undefined;
-            list.forEach((el) => {
-                if (val === null) el.removeAttribute?.(name);
-                else el.setAttribute?.(name, val);
-            });
-            return jq;
-        },
-        removeAttr: (name) => {
-            list.forEach((el) => el.removeAttribute?.(name));
-            return jq;
-        },
-        addClass: (cls) => {
-            list.forEach((el) => cls.split(/\s+/).filter(Boolean).forEach((c) => el.classList.add(c)));
-            return jq;
-        },
-        removeClass: (cls) => {
-            list.forEach((el) => cls.split(/\s+/).filter(Boolean).forEach((c) => el.classList.remove(c)));
-            return jq;
-        },
-        toggleClass: (cls, force) => {
-            list.forEach((el) => el.classList.toggle(cls, force));
-            return jq;
-        },
-        toggle: (show) => {
-            list.forEach((el) => { el.visible = Boolean(show); });
-            return jq;
-        },
-        width: () => 300,
-        height: () => height,
-        outerHeight: () => height,
-        scrollTop: (val) => {
-            if (val === undefined) return scrollTop;
-            scrollTop = val;
-            return jq;
-        },
-        css: () => jq,
-        is: (other) => other?.length > 0 && list.some((el) => el === other[0]),
-        animate: (_props, opts = {}) => {
-            if (typeof opts?.progress === 'function') opts.progress();
-            if (typeof opts?.complete === 'function') opts.complete();
-            return jq;
-        },
-        promise: () => Promise.resolve(),
-    };
-    list.forEach((el, idx) => { jq[idx] = el; });
-    return jq;
-}
-
-function matchesSelector(el, selector) {
-    if (!el || !selector) return false;
-    const mesidMatch = selector.match(/^\[mesid="(\d+)"\]$/);
-    if (mesidMatch) return el.getAttribute('mesid') === mesidMatch[1];
-    if (selector === '.mes') return el.classList.contains('mes');
-    if (selector === '.mes[mesid]') return el.classList.contains('mes') && el.hasAttribute('mesid');
-    if (selector === '.mes_block, .mesAvatarWrapper') return el.classList.contains('mes_block') || el.classList.contains('mesAvatarWrapper');
-    return false;
-}
+loadRealJQuery();
 
 function createMessageDom(mesId, { isLast = false } = {}) {
-    const mes = createFakeElement('div', { mesid: mesId });
-    mes.classList.add('mes');
-    if (isLast) mes.classList.add('last_mes');
-
-    const mesBlock = createFakeElement('div');
-    mesBlock.classList.add('mes_block');
-    const mesText = createFakeElement('div');
-    const mesTimer = createFakeElement('div');
-    const tokenCounter = createFakeElement('div');
-    const swipeCounter = createFakeElement('div');
-    const swipePicker = createFakeElement('div');
-
-    mes.addChild(mesBlock);
-    mes.setDescendant('.mes_block .mes_text', mesText);
-    mes.setDescendant('.mes_text', mesText);
-    mes.setDescendant('.mes_timer', mesTimer);
-    mes.setDescendant('.tokenCounterDisplay', tokenCounter);
-    mes.setDescendant('.swipes-counter', swipeCounter);
-    mes.setDescendant('.mes_swipe_picker', swipePicker);
-
+    const mes = document.createElement('div');
+    mes.className = isLast ? 'mes last_mes' : 'mes';
+    mes.setAttribute('mesid', String(mesId));
+    mes.innerHTML = `
+        <div class="mesAvatarWrapper"></div>
+        <div class="mes_block">
+            <div class="mes_text"></div>
+            <div class="mes_timer"></div>
+            <div class="tokenCounterDisplay"></div>
+        </div>
+        <div class="swipes-counter"></div>
+        <div class="mes_swipe_picker"></div>
+    `;
+    const mesBlock = mes.querySelector('.mes_block');
+    const mesText = mes.querySelector('.mes_text');
+    const mesTimer = mes.querySelector('.mes_timer');
+    const tokenCounter = mes.querySelector('.tokenCounterDisplay');
+    const swipeCounter = mes.querySelector('.swipes-counter');
+    const swipePicker = mes.querySelector('.mes_swipe_picker');
+    for (const node of [mes, mesBlock, mes.querySelector('.mesAvatarWrapper')]) {
+        node.getAnimations = () => [];
+    }
     return { mes, mesBlock, mesText, mesTimer, tokenCounter, swipeCounter, swipePicker };
 }
 
@@ -244,13 +109,15 @@ function createInMemoryFloorState(state, namespace = 'swipe_test', { onReadLog }
 }
 
 function createSwipeHarness(overrides = {}) {
-    const body = createFakeElement('body');
-    const documentElement = createFakeElement('html');
-    const chatContainer = createFakeElement('div');
-    const chatElement = wrapElements([chatContainer]);
+    resetAllRuntimeStores();
+    document.body.className = '';
+    document.body.removeAttribute('data-swiping');
+    document.body.innerHTML = '<div id="chat"></div>';
+    const chatContainer = document.getElementById('chat');
+    const chatElement = $('#chat');
     const messageDoms = [];
 
-    const state = {
+    const initial = {
         chat: [],
         chat_metadata: { tainted: false },
         swipes: true,
@@ -275,55 +142,70 @@ function createSwipeHarness(overrides = {}) {
         ...overrides,
     };
 
+    setChat(initial.chat);
+    setChatMetadata(initial.chat_metadata);
+    setSwipesEnabled(initial.swipes);
+    setSwipesHidden(initial.swipesHidden);
+    setSwipeState(initial.swipeState);
+    setThisEditMesId(initial.this_edit_mes_id);
+    setLastSwipeInfo(initial.lastSwipeInfo);
+    setRecentSwipes(initial.recentSwipes);
+    setAnimationDurationValue(initial.animation_duration);
+    setIsSendPress(initial.is_send_press);
+    setStreamingProcessor(initial.streamingProcessor);
+
+    const state = {
+        get chat() { return appRuntimeState.chatSession.chat; },
+        set chat(v) { setChat(v); },
+        get chat_metadata() { return appRuntimeState.chatSession.chat_metadata; },
+        set chat_metadata(v) { setChatMetadata(v); },
+        get swipes() { return appRuntimeState.chatSession.swipes; },
+        set swipes(v) { setSwipesEnabled(v); },
+        get swipesHidden() { return appRuntimeState.chatSession.swipesHidden; },
+        set swipesHidden(v) { setSwipesHidden(v); },
+        get swipeState() { return appRuntimeState.chatSession.swipeState; },
+        set swipeState(v) { setSwipeState(v); },
+        get this_edit_mes_id() { return appRuntimeState.chatSession.this_edit_mes_id; },
+        set this_edit_mes_id(v) { setThisEditMesId(v); },
+        get lastSwipeInfo() { return appRuntimeState.chatSession.lastSwipeInfo; },
+        set lastSwipeInfo(v) { setLastSwipeInfo(v); },
+        get recentSwipes() { return appRuntimeState.chatSession.recentSwipes; },
+        set recentSwipes(v) { setRecentSwipes(v); },
+        get animation_duration() { return appRuntimeState.uiShell.animation_duration; },
+        set animation_duration(v) { setAnimationDurationValue(v); },
+        get is_send_press() { return appRuntimeState.generationRuntime.is_send_press; },
+        set is_send_press(v) { setIsSendPress(v); },
+        get streamingProcessor() { return appRuntimeState.generationRuntime.streamingProcessor; },
+        set streamingProcessor(v) { setStreamingProcessor(v); },
+        isGenerating: initial.isGenerating,
+        isStreamingEnabled: initial.isStreamingEnabled,
+        isHordeBlocked: initial.isHordeBlocked,
+        power_user: initial.power_user,
+        canOpenPicker: initial.canOpenPicker,
+        canJumpPicker: initial.canJumpPicker,
+        patchResult: initial.patchResult,
+    };
+
     function mountMessageDom(mesId, opts) {
         const dom = createMessageDom(mesId, opts);
-        chatContainer.addChild(dom.mes);
+        chatContainer.appendChild(dom.mes);
         messageDoms[mesId] = dom;
         return dom;
     }
 
-    const fakeToastr = {
+    const toastSpy = {
         warning: jest.fn(),
         error: jest.fn(),
         info: jest.fn(),
     };
-    const fakeDocument = {
-        body,
-        documentElement,
-    };
+    globalThis.toastr = toastSpy;
     let fakeNow = 1000;
-    const fakePerformance = {
-        now: () => fakeNow,
-    };
-    const fakeJQuery = jest.fn((target) => {
-        if (target === 'body') return wrapElements([body]);
-        return wrapElements(target ? [target] : []);
-    });
+    jest.spyOn(performance, 'now').mockImplementation(() => fakeNow);
 
     const host = {
-        $: fakeJQuery,
-        toastr: fakeToastr,
-        document: fakeDocument,
-        performance: fakePerformance,
         INTERACTABLE_CONTROL_CLASS: 'interactable',
         Popup: { show: { confirm: jest.fn(async () => 1) } },
-        getChat: () => state.chat,
-        getChatMetadata: () => state.chat_metadata,
         getChatElement: () => chatElement,
-        getSwipesEnabled: () => state.swipes,
-        getSwipesHidden: () => state.swipesHidden,
-        setSwipesHidden: (v) => { state.swipesHidden = v; },
-        getSwipeState: () => state.swipeState,
-        setSwipeState: (v) => { state.swipeState = v; },
-        getThisEditMesId: () => state.this_edit_mes_id,
-        getLastSwipeInfo: () => state.lastSwipeInfo,
-        setLastSwipeInfo: (v) => { state.lastSwipeInfo = v; },
-        getRecentSwipes: () => state.recentSwipes,
-        setRecentSwipes: (v) => { state.recentSwipes = v; },
-        getAnimationDuration: () => state.animation_duration,
-        getIsSendPress: () => state.is_send_press,
-        setIsSendPress: (v) => { state.is_send_press = v; },
-        getStreamingProcessor: () => state.streamingProcessor,
         getPowerUser: () => state.power_user,
         isGenerating: () => state.isGenerating,
         isStreamingEnabled: () => state.isStreamingEnabled,
@@ -354,48 +236,38 @@ function createSwipeHarness(overrides = {}) {
         controller,
         host,
         state,
-        body,
-        documentElement,
+        body: document.body,
+        documentElement: document.documentElement,
         chatElement,
         messageDoms,
         mountMessageDom,
-        fakeToastr,
-        fakeJQuery,
+        fakeToastr: toastSpy,
         setNow: (ms) => { fakeNow = ms; },
     };
 }
 
 const activeEventCleanups = [];
 const activeFloorStates = [];
-let prevLocalStorage;
+const prevToastr = globalThis.toastr;
 
 beforeEach(() => {
-    prevLocalStorage = globalThis.localStorage;
-    Object.defineProperty(globalThis, 'localStorage', {
-        configurable: true,
-        writable: true,
-        value: { getItem: () => null },
-    });
+    resetAllRuntimeStores();
+    localStorage.clear();
 });
 
 afterEach(() => {
+    resetAllRuntimeStores();
     while (activeEventCleanups.length) {
         const cleanup = activeEventCleanups.pop();
         cleanup();
     }
     while (activeFloorStates.length) {
-        const fs = activeFloorStates.pop();
-        fs.destroy();
+        const fsInstance = activeFloorStates.pop();
+        fsInstance.destroy();
     }
-    if (prevLocalStorage === undefined) {
-        delete globalThis.localStorage;
-    } else {
-        Object.defineProperty(globalThis, 'localStorage', {
-            configurable: true,
-            writable: true,
-            value: prevLocalStorage,
-        });
-    }
+    localStorage.clear();
+    if (prevToastr === undefined) delete globalThis.toastr;
+    else globalThis.toastr = prevToastr;
     jest.restoreAllMocks();
 });
 
@@ -653,7 +525,7 @@ describe('formatSwipeCounter and swipe eligibility/behavior helpers', () => {
         expect(dom.swipeCounter.classList.contains('swipe-picker-enabled')).toBe(true);
         expect(dom.swipeCounter.classList.contains('interactable')).toBe(true);
         expect(dom.swipeCounter.getAttribute('role')).toBe('button');
-        expect(dom.swipePicker.visible).toBe(true);
+        expect(dom.swipePicker.style.display).not.toBe('none');
 
         controller.refreshSwipeButtons(false, true);
         expect(body.classList.contains('hideAllSwipeButtons')).toBe(false);
@@ -663,7 +535,7 @@ describe('formatSwipeCounter and swipe eligibility/behavior helpers', () => {
         controller.hideSwipeButtons({ hideCounters: true });
         expect(state.swipesHidden).toBe(true);
         expect(body.classList.contains('hideAllSwipeButtons')).toBe(true);
-        expect(dom.swipeCounter.getProp('hidden')).toBe(true);
+        expect(dom.swipeCounter.hidden).toBe(true);
 
         controller.showSwipeButtons();
         expect(state.swipesHidden).toBe(false);

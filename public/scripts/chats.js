@@ -1154,7 +1154,7 @@ export async function deleteMediaFromServer(url, silent = false) {
     try {
         const result = await fetch('/api/images/delete', {
             method: 'POST',
-            headers: getRequestHeaders(),
+            headers: createIdempotencyHeaders(getRequestHeaders()),
             body: JSON.stringify({ path: url }),
         });
 

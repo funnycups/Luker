@@ -128,7 +128,22 @@ export function createObjectPatchWorkerState() {
     return {
         snapshots: new Map(),
         staged: new Map(),
+        epochs: new Map(),
     };
+}
+
+function nextWorkerSnapshotEpoch(workerState, snapshotKey) {
+    const epochs = workerState.epochs instanceof Map ? workerState.epochs : null;
+    if (!epochs) {
+        return 0;
+    }
+    const next = (epochs.get(snapshotKey) || 0) + 1;
+    epochs.set(snapshotKey, next);
+    return next;
+}
+
+function getWorkerSnapshotEpoch(workerState, snapshotKey) {
+    return workerState.epochs instanceof Map ? (workerState.epochs.get(snapshotKey) || 0) : 0;
 }
 
 function clearStagedSnapshotsForKey(workerState, snapshotKey) {
@@ -147,6 +162,7 @@ export function handleObjectPatchWorkerMessage(workerState, data) {
         if (!snapshotKey) {
             return null;
         }
+        nextWorkerSnapshotEpoch(workerState, snapshotKey);
         clearStagedSnapshotsForKey(workerState, snapshotKey);
         if (typeof data?.serialized === 'string') {
             const parsed = JSON.parse(data.serialized);
@@ -168,7 +184,10 @@ export function handleObjectPatchWorkerMessage(workerState, data) {
         const staged = workerState.staged.get(stageId);
         if (staged) {
             workerState.staged.delete(stageId);
-            workerState.snapshots.set(staged.snapshotKey, staged.state);
+            if (staged.baseEpoch === undefined || getWorkerSnapshotEpoch(workerState, staged.snapshotKey) === staged.baseEpoch) {
+                nextWorkerSnapshotEpoch(workerState, staged.snapshotKey);
+                workerState.snapshots.set(staged.snapshotKey, staged.state);
+            }
         }
         return null;
     }
@@ -197,19 +216,21 @@ export function handleObjectPatchWorkerMessage(workerState, data) {
             if (!workerState.snapshots.has(snapshotKey) && typeof data?.previousSerialized === 'string') {
                 const seeded = JSON.parse(data.previousSerialized);
                 if (isDiffableContainer(seeded)) {
+                    nextWorkerSnapshotEpoch(workerState, snapshotKey);
                     workerState.snapshots.set(snapshotKey, seeded);
                 }
             }
             if (!workerState.snapshots.has(snapshotKey)) {
                 return { id, ok: false, code: 'missing_snapshot', error: `Missing worker snapshot for ${snapshotKey}` };
             }
+            const baseEpoch = getWorkerSnapshotEpoch(workerState, snapshotKey);
             const nextState = JSON.parse(String(data?.nextSerialized ?? 'null'));
             const operations = buildObjectPatchOperations(workerState.snapshots.get(snapshotKey), nextState, {
                 maxOperations: normalizedMaxOperations,
                 attachTests,
                 alreadyNormalized: true,
             });
-            workerState.staged.set(id, { snapshotKey, state: nextState });
+            workerState.staged.set(id, { snapshotKey, state: nextState, baseEpoch });
             return { id, ok: true, operations };
         } catch (error) {
             return { id, ok: false, error: String(error?.message || error) };
