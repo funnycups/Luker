@@ -320,7 +320,7 @@ All layers expose the same function:
 
 ```js
 // Layer 1 — ESM
-import { renderLukerTabs } from '/scripts/extensions/luker-tabs.js';
+import { renderLukerTabs } from '/scripts/lib/luker-tabs.js';
 
 // Layer 2 — lukerContext
 const { renderLukerTabs } = lukerContext;
@@ -368,7 +368,7 @@ All layers expose the same function:
 
 ```js
 // Layer 1 — ESM
-import { renderFieldHelpButton } from '/scripts/extensions/field-help.js';
+import { renderFieldHelpButton } from '/scripts/lib/field-help.js';
 
 // Layer 2 — lukerContext
 const { renderFieldHelpButton } = lukerContext;
@@ -391,6 +391,52 @@ const labelHtml = `<label>Query rewrite ${ctx.renderFieldHelpButton({
     bodyHtml: escapeHtml('Rewrites the raw query for better vector search…'),
 })}</label>`;
 ```
+
+### showUndoToast
+
+```ts
+showUndoToast(options: {
+    message: string,
+    title?: string,
+    timeoutMs?: number,
+    onUndo?: () => Promise<void> | void,
+    onCommit?: () => Promise<void> | void,
+}): { dismiss: () => void }
+```
+
+Displays a short-lived toast with an Undo button. If the user clicks Undo before `timeoutMs` expires, `onUndo` runs; otherwise `onCommit` runs once the window elapses. Exposed at Layer 1 from `/scripts/undo-toast.js` and on both `context.showUndoToast` and `context.ui.showUndoToast`.
+
+### Select and Tag Input Primitives
+
+```ts
+createLukerSelect(options?: object): HTMLDivElement
+enhanceLukerSelect(selectEl: HTMLSelectElement, options?: object): object
+syncLukerSelect(selectEl: HTMLSelectElement, nextValue?: string | string[]): void
+destroyLukerSelect(selectEl: HTMLSelectElement): void
+isLukerSelectActive(targetEl?: Element | null, options?: { includeFocus?: boolean }): boolean
+closeLukerSelectsIn(rootEl: Element | Document | null): void
+destroyLukerSelectsIn(rootEl: Element | Document | null): void
+
+enhanceLukerTagInput(selectEl: HTMLSelectElement, options?: object): object
+syncLukerTagInput(selectEl: HTMLSelectElement): void
+destroyLukerTagInput(selectEl: HTMLSelectElement): void
+```
+
+Progressive-enhancement and factory helpers for `<select>` dropdowns and multi-value tag inputs backed by native `<select>` elements. Each function is exposed identically at Layer 1 (`/scripts/lens-shared/select.js` and `/scripts/lens-shared/tag-input.js`), at the top level of `lukerContext` / `getContext()`, and inside the frozen `context.ui` namespace (`renderLukerTabs`, `renderFieldHelpButton`, `showUndoToast`, `createLukerSelect`, `enhanceLukerSelect`, `syncLukerSelect`, `destroyLukerSelect`, `isLukerSelectActive`, `closeLukerSelectsIn`, `destroyLukerSelectsIn`, `enhanceLukerTagInput`, `syncLukerTagInput`, `destroyLukerTagInput`).
+
+### behaviorSummary
+
+```ts
+context.behaviorSummary: {
+    createExternalFieldFocuser(): object,
+    renderTemplateParts(template: string, tokens?: Record<string, any>): DocumentFragment,
+    createBehaviorSummary(options: object): object,
+    mountBehaviorSummary(options: object): { update: () => void, destroy: () => void },
+    summaryModelToLines(model: object): string[],
+}
+```
+
+Live behavioral summary card helpers shared by Lens surfaces and classic drawers/popups. Renders structured summary sentences whose interactive tokens jump to, expand, and highlight backing form controls without `innerHTML`. Exposed identically at Layer 1 from `/scripts/lens-shared/behavior-summary.js`, `lukerContext.behaviorSummary`, and `getContext().behaviorSummary`.
 
 ## Themes
 
@@ -442,3 +488,40 @@ for (const entry of unusedUserThemes) {
     await ctx.themes.delete(entry.name);
 }
 ```
+
+### themes.rename
+
+```ts
+context.themes.rename(oldName: string, newName: string): Promise<object>
+```
+
+Atomically renames a user theme via `POST /api/themes/rename` and synchronizes client caches, `power_user.theme_overrides`, custom CSS drafts, palette preferences, and the theme selector.
+
+### themes.deleteBatch / themes.restore
+
+```ts
+context.themes.deleteBatch(
+    names: string[],
+    options?: { undoable?: boolean },
+): Promise<{
+    removed: string[],
+    failed: Array<{ name: string, error: Error }>,
+    undoToken: string | null,
+    expiresAt: number | null,
+    wasActiveName: string | null,
+    fallbackError: Error | null,
+    activeTheme: ThemeSummary | null,
+    localExtrasByName: Record<string, { cssDraft?: object | null, palettePref?: string | null }>,
+}>
+
+context.themes.restore(
+    tokenId: string,
+    context?: {
+        deletedNames?: string[],
+        wasActiveName?: string | null,
+        localExtrasByName?: Record<string, { cssDraft?: object | null, palettePref?: string | null }>,
+    },
+): Promise<object>
+```
+
+`themes.deleteBatch()` deletes one or more user themes in a single atomic request via `POST /api/themes/delete-batch`, staging a server trash token when `undoable` is not `false` and applying at most one fallback theme switch. `themes.restore()` restores themes from a server trash token returned by `themes.deleteBatch()` and rehydrates client theme caches and local overrides.

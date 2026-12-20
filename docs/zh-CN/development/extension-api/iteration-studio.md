@@ -29,7 +29,6 @@ const { runner, ui, proposalBus } = Luker.getContext().iterationLibrary;
 | `ui` | 命名空间 | 消息卡片、diff 卡片、共享样式表 |
 | `tools` | 命名空间 | 共享工具目录与执行器 |
 | `proposalBus` | 命名空间 | ProposalBus 工厂与 kind 描述符 |
-| `bindIterWorkspaceResizer` | 函数 | 双栏工作区的拖动分隔条 |
 
 ESM 入口另外导出 `createRenderScheduler`。导入 `/scripts/iteration-library/index.js` 会加载全部命名空间；只需个别辅助函数的模块直接导入该函数所在文件，例如 `/scripts/iteration-library/text-diff.js`。
 
@@ -353,7 +352,6 @@ Layer 1 模块 `/scripts/iteration-library/proposal-bus/targets/lorebook-entry.j
 
 | 成员 | 行为 |
 | --- | --- |
-| `bindIterWorkspaceResizer(workspaceRoot)` | 允许拖动 `workspaceRoot` 内的 `.luker-iter-workspace-resizer` 调整 `.luker-iter-workspace-grid` 的分栏，分栏比例不保存。返回解绑函数。 |
 | `createRenderScheduler({ handler, frameRequester, onError })` | 仅 Layer 1 提供。返回 `{ schedule, flush, dispose }`：连续的 `schedule()` 合并为下一动画帧内的 `handler()` 调用，`flush()` 立即执行已排定的调用，`dispose()` 取消待执行的任务。`onError(err)` 接收 `handler` 抛出的错误。 |
 
 ## 参考消费方

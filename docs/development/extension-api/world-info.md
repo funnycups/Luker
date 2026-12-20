@@ -112,6 +112,26 @@ Conditional deletion and existing character/settings writers share a per-user in
 
 Reference checks use the storage resolver's exact-first identity captured before deletion. Distinct exact books remain independent; an alias to the deleted book cannot retarget to another book during the overlap. Ordinary unresolved-name payloads outside that overlap and unconditional deletion retain their existing behavior.
 
+### deleteWorldBookWithUndo
+
+```ts
+deleteWorldBookWithUndo(name: string | string[]): Promise<boolean>
+```
+
+Atomically deletes one or more world books via `POST /api/worldinfo/delete-batch`, reconciles server settings deltas, refreshes editor state, and displays an undo toast backed by the server trash token. Returns `true` when at least one book was deleted.
+
+### replaceWorldBookEntries
+
+```ts
+replaceWorldBookEntries(
+    bookName: string,
+    entries: Array<Partial<WIEntry>>,
+    options?: { refreshEditor?: boolean, onSaved?: (response: Response) => void },
+): Promise<WIEntry[]>
+```
+
+Replaces every entry in an existing world book in a single immediate save. Existing entries are cleared and fresh `uid` values are assigned, ignoring any incoming `uid` field. `options.refreshEditor` defaults to `true`. Throws when the target world book does not exist.
+
 ### updateWorldInfoList
 
 ```ts

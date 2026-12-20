@@ -349,6 +349,46 @@ const state = await ctx.getCharacterState(character.avatar, 'my-plugin');
 - 角色状态（`get/setCharacterState`）是放在卡片旁边的独立文件，不会随卡片导出。
 :::
 
+## 角色生命周期
+
+### character.rename
+
+```ts
+context.character.rename(
+    name?: string | null,
+    options?: { silent?: boolean, renameChats?: boolean | null },
+): Promise<boolean>
+```
+
+原子重命名当前选中的角色，同步更新群组成员引用、绑定世界书与角色卡绑定预设。省略 `name` 且 `silent` 不为 `true` 时弹出名称输入框。
+
+### character.delete
+
+```ts
+context.character.delete(
+    characterKey: string,
+    options?: { deleteChats?: boolean, mediaPrompt?: boolean },
+): Promise<boolean>
+```
+
+按头像键名通过服务端回收站流程原子删除角色，应用服务端设置增量并在暂存成功时提供撤销提示。
+
+### character.updateFields
+
+```ts
+context.character.updateFields(
+    characterIdOrAvatar: number | string,
+    fields: Record<string, any>,
+    deps?: {
+        characters?: Character[],
+        updateCharacterData?: Function,
+        writeExtensionField?: Function,
+    },
+): Promise<void>
+```
+
+批量更新指定角色的表单字段与扩展承载字段。表单字段涵盖 `name`、`description`、`personality`、`scenario`、`first_mes`、`mes_example`、`system_prompt`、`post_history_instructions`、`creator_notes`、`creator`、`character_version` 与 `tags`，通过 `updateCharacterData` 提交；扩展承载字段涵盖 `talkativeness`、`depth_prompt_prompt`、`depth_prompt_depth` 与 `depth_prompt_role`，通过 `writeExtensionField` 写入并保留同级扩展子键。Layer 1 由 `/scripts/character/update-fields.js` 导出，与 `lukerContext.character.updateFields` 及 `getContext().character.updateFields` 保持同一引用。
+
 ## Proxy 语义
 
 `context.characters` 是 Proxy，平滑了 V2 角色格式（文本字段位于 `character.data.*` 下）和旧版根级形态（`character.name`、`character.description` 等）。理解它很重要，因为读写行为不同。

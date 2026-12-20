@@ -349,6 +349,46 @@ const state = await ctx.getCharacterState(character.avatar, 'my-plugin');
 - 角色狀態（`get/setCharacterState`）是與卡放在一起的另一個檔案。**不會**隨卡匯出。
 :::
 
+## 角色生命週期
+
+### character.rename
+
+```ts
+context.character.rename(
+    name?: string | null,
+    options?: { silent?: boolean, renameChats?: boolean | null },
+): Promise<boolean>
+```
+
+原子重新命名目前選取的角色，同步更新群組成員參照、綁定世界書與角色卡綁定預設。省略 `name` 且 `silent` 不為 `true` 時彈出名稱輸入方塊。
+
+### character.delete
+
+```ts
+context.character.delete(
+    characterKey: string,
+    options?: { deleteChats?: boolean, mediaPrompt?: boolean },
+): Promise<boolean>
+```
+
+依頭像鍵名透過伺服端回收站流程原子刪除角色，套用伺服端設定增量並在暫存成功時提供復原提示。
+
+### character.updateFields
+
+```ts
+context.character.updateFields(
+    characterIdOrAvatar: number | string,
+    fields: Record<string, any>,
+    deps?: {
+        characters?: Character[],
+        updateCharacterData?: Function,
+        writeExtensionField?: Function,
+    },
+): Promise<void>
+```
+
+批次更新指定角色的表單欄位與擴充功能承載欄位。表單欄位涵蓋 `name`、`description`、`personality`、`scenario`、`first_mes`、`mes_example`、`system_prompt`、`post_history_instructions`、`creator_notes`、`creator`、`character_version` 與 `tags`，透過 `updateCharacterData` 提交；擴充功能承載欄位涵蓋 `talkativeness`、`depth_prompt_prompt`、`depth_prompt_depth` 與 `depth_prompt_role`，透過 `writeExtensionField` 寫入並保留同級擴充功能子鍵。Layer 1 由 `/scripts/character/update-fields.js` 匯出，與 `lukerContext.character.updateFields` 及 `getContext().character.updateFields` 保持同一參照。
+
 ## Proxy 語義 {#proxy-semantics}
 
 `context.characters` 是一個 Proxy，撫平了 V2 角色格式（文字欄位放在 `character.data.*` 下）和傳統根層級結構（`character.name`、`character.description` 等）之間的差異。理解它很重要，因為讀和寫的行為並不相同。

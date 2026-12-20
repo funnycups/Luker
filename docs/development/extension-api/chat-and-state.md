@@ -1002,6 +1002,35 @@ openGroupChat(groupId: string, chatId: string): Promise<void>
 
 Switches to a specific chat within a group.
 
+### context.chats
+
+Unified namespace exposing solo and group chat lifecycle actions identically across `lukerContext` and `getContext()`:
+
+```ts
+context.chats: {
+    rename(oldFileName: string, newName: string): Promise<void>,
+    openCharacter(fileName: string): Promise<void>,
+    openGroup(groupId: string, chatId: string, options?: { skipSwitchGuard?: boolean }): Promise<boolean>,
+    close(): Promise<boolean>,
+    createNew(options?: { deleteCurrentChat?: boolean }): Promise<void>,
+    createNewGroup(groupId: string): Promise<void>,
+    getPastCharacter(characterId?: number): Promise<ChatInfo[]>,
+    getPastGroup(groupId: string): Promise<ChatInfo[]>,
+    deleteCharacter(characterId: string, fileName: string, options?: object): Promise<void>,
+    renameGroup(groupId: string, oldChatId: string, newChatId: string, updatedGroup?: object | null): Promise<void>,
+    deleteGroup(groupId: string, chatId: string, options?: { jumpToNewChat?: boolean, mediaPrompt?: boolean, skipSwitchGuard?: boolean }): Promise<void>,
+    deleteGroupByName(groupId: string, chatName: string, options?: { mediaPrompt?: boolean, skipSwitchGuard?: boolean }): Promise<void>,
+    branch(mesId: number, options?: { swipeId?: number | null }): Promise<string | null>,
+    convertSoloToGroup(): Promise<void>,
+    merge(params: { isGroup: boolean, avatarUrl?: string, groupId?: string, segments: object[], targetName: string }): Promise<string>,
+    split(params: { isGroup: boolean, avatarUrl?: string, groupId?: string, sourceFileName: string, splitPoints: number[], targetNames: string[] }): Promise<string[]>,
+}
+```
+
+- `branch` creates a branch chat from `mesId` and opens it.
+- `convertSoloToGroup` converts the active solo chat into a group chat.
+- `merge` and `split` call the atomic `/api/chats/merge`, `/api/chats/group/merge`, `/api/chats/split`, and `/api/chats/group/split` endpoints and return the created chat names.
+
 ### saveChat
 
 ```ts

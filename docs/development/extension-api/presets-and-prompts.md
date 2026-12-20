@@ -62,6 +62,49 @@ presets.save(
 
 Saves preset content.
 
+### presets.rename
+
+```ts
+presets.rename(
+  target: PresetRef | string | null,
+  newName: string,
+  options?: { collection?: string },
+): Promise<{ ok: true, oldName: string, newName: string, ref: PresetRef }>
+```
+
+Atomically renames a global preset via `POST /api/presets/rename` or a character-bound preset via `character.presets.rename`, updating local lists, group references, and state bindings.
+
+### presets.deleteBatch
+
+```ts
+presets.deleteBatch(
+  names: Array<string | PresetRef> | string | PresetRef,
+  options?: { collection?: string, undoable?: boolean, idempotencyKey?: string },
+): Promise<{
+  ok: boolean,
+  status: number,
+  isReadOnly: boolean,
+  deleted: string[],
+  failed: Array<{ name?: string, reason?: string, error?: string }>,
+  undoToken: string | null,
+  expiresAt: number | null,
+  result: any,
+}>
+```
+
+Deletes one or more global presets atomically via `POST /api/presets/delete-batch`, reconciling server settings deltas and removing deleted entries from local preset lists. When `undoable` is not `false`, returns a server trash `undoToken` that can be passed to `context.restoreTrashToken` or `context.commitTrashToken`.
+
+### presets.restoreDefault
+
+```ts
+presets.restoreDefault(
+  target?: PresetRef | string | null,
+  options?: { collection?: string, select?: boolean, idempotencyKey?: string },
+): Promise<{ ok: true, ref: PresetRef, name: string, preset: PresetBody }>
+```
+
+Restores a built-in global preset to its server default via `POST /api/presets/restore-default`, invalidates preset read caches, and updates the local preset list. Rejects character-bound references and the `'gui'` preset.
+
 ### presets.resolve
 
 ```ts

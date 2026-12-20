@@ -112,6 +112,26 @@ deleteWorldBook(name: string, options?: {
 
 引用檢查使用刪除前擷取的儲存名稱解析結果，優先比對精確名稱。不同精確名稱的世界書保持獨立，指向被刪除世界書的別名不會在重疊期間指向其他世界書。重疊期間之外的一般未解析名稱與無條件刪除保留現有行為。
 
+### deleteWorldBookWithUndo
+
+```ts
+deleteWorldBookWithUndo(name: string | string[]): Promise<boolean>
+```
+
+透過 `POST /api/worldinfo/delete-batch` 原子刪除一本或多本世界書，套用伺服端設定增量、重新整理編輯器清單，並彈出關聯伺服端回收站權杖的復原提示條。至少刪除一本時回傳 `true`。
+
+### replaceWorldBookEntries
+
+```ts
+replaceWorldBookEntries(
+    bookName: string,
+    entries: Array<Partial<WIEntry>>,
+    options?: { refreshEditor?: boolean, onSaved?: (response: Response) => void },
+): Promise<WIEntry[]>
+```
+
+清空目標世界書的現有條目並寫入新的條目清單，隨即執行一次立即儲存。所有條目均重新指派 `uid`，忽略傳入參數中的 `uid` 欄位；`options.refreshEditor` 預設為 `true`。目標世界書不存在時拋出錯誤。
+
 ### updateWorldInfoList
 
 ```ts

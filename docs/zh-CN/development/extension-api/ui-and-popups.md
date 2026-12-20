@@ -320,7 +320,7 @@ renderLukerTabs(options: {
 
 ```js
 // Layer 1 — ESM
-import { renderLukerTabs } from '/scripts/extensions/luker-tabs.js';
+import { renderLukerTabs } from '/scripts/lib/luker-tabs.js';
 
 // Layer 2 — lukerContext
 const { renderLukerTabs } = lukerContext;
@@ -368,7 +368,7 @@ renderFieldHelpButton(options: {
 
 ```js
 // Layer 1 — ESM
-import { renderFieldHelpButton } from '/scripts/extensions/field-help.js';
+import { renderFieldHelpButton } from '/scripts/lib/field-help.js';
 
 // Layer 2 — lukerContext
 const { renderFieldHelpButton } = lukerContext;
@@ -391,6 +391,52 @@ const labelHtml = `<label>Query rewrite ${ctx.renderFieldHelpButton({
     bodyHtml: escapeHtml('Rewrites the raw query for better vector search…'),
 })}</label>`;
 ```
+
+### showUndoToast
+
+```ts
+showUndoToast(options: {
+    message: string,
+    title?: string,
+    timeoutMs?: number,
+    onUndo?: () => Promise<void> | void,
+    onCommit?: () => Promise<void> | void,
+}): { dismiss: () => void }
+```
+
+显示附带撤销按钮的限时提示条。用户在 `timeoutMs` 窗口内点击撤销时执行 `onUndo`，超时未操作时执行 `onCommit`。Layer 1 由 `/scripts/undo-toast.js` 导出，同时挂载在 `context.showUndoToast` 与 `context.ui.showUndoToast`。
+
+### 选择器与标签输入原语
+
+```ts
+createLukerSelect(options?: object): HTMLDivElement
+enhanceLukerSelect(selectEl: HTMLSelectElement, options?: object): object
+syncLukerSelect(selectEl: HTMLSelectElement, nextValue?: string | string[]): void
+destroyLukerSelect(selectEl: HTMLSelectElement): void
+isLukerSelectActive(targetEl?: Element | null, options?: { includeFocus?: boolean }): boolean
+closeLukerSelectsIn(rootEl: Element | Document | null): void
+destroyLukerSelectsIn(rootEl: Element | Document | null): void
+
+enhanceLukerTagInput(selectEl: HTMLSelectElement, options?: object): object
+syncLukerTagInput(selectEl: HTMLSelectElement): void
+destroyLukerTagInput(selectEl: HTMLSelectElement): void
+```
+
+面向原生 `<select>` 下拉框与多值标签输入的创建与渐进增强原语。Layer 1 由 `/scripts/lens-shared/select.js` 与 `/scripts/lens-shared/tag-input.js` 导出，在 `lukerContext`、`getContext()` 顶层以及冻结命名空间 `context.ui` 中保持同一引用；`context.ui` 汇聚 `renderLukerTabs`、`renderFieldHelpButton`、`showUndoToast`、`createLukerSelect`、`enhanceLukerSelect`、`syncLukerSelect`、`destroyLukerSelect`、`isLukerSelectActive`、`closeLukerSelectsIn`、`destroyLukerSelectsIn`、`enhanceLukerTagInput`、`syncLukerTagInput` 与 `destroyLukerTagInput`。
+
+### behaviorSummary
+
+```ts
+context.behaviorSummary: {
+    createExternalFieldFocuser(): object,
+    renderTemplateParts(template: string, tokens?: Record<string, any>): DocumentFragment,
+    createBehaviorSummary(options: object): object,
+    mountBehaviorSummary(options: object): { update: () => void, destroy: () => void },
+    summaryModelToLines(model: object): string[],
+}
+```
+
+渲染实时行为摘要卡片的共享辅助集合，用于工作台视图、抽屉与弹窗。点击摘要中的交互标记会自动展开折叠区域、定位并高亮对应的表单控件。Layer 1 由 `/scripts/lens-shared/behavior-summary.js` 导出，与 `lukerContext.behaviorSummary` 及 `getContext().behaviorSummary` 保持同一引用。
 
 ## 主题
 
@@ -442,3 +488,40 @@ for (const entry of unusedUserThemes) {
     await ctx.themes.delete(entry.name);
 }
 ```
+
+### themes.rename
+
+```ts
+context.themes.rename(oldName: string, newName: string): Promise<object>
+```
+
+通过 `POST /api/themes/rename` 原子重命名用户主题，同步更新客户端缓存、`power_user.theme_overrides`、本地自定义 CSS 草稿、配色偏好与主题选择器。
+
+### themes.deleteBatch / themes.restore
+
+```ts
+context.themes.deleteBatch(
+    names: string[],
+    options?: { undoable?: boolean },
+): Promise<{
+    removed: string[],
+    failed: Array<{ name: string, error: Error }>,
+    undoToken: string | null,
+    expiresAt: number | null,
+    wasActiveName: string | null,
+    fallbackError: Error | null,
+    activeTheme: ThemeSummary | null,
+    localExtrasByName: Record<string, { cssDraft?: object | null, palettePref?: string | null }>,
+}>
+
+context.themes.restore(
+    tokenId: string,
+    context?: {
+        deletedNames?: string[],
+        wasActiveName?: string | null,
+        localExtrasByName?: Record<string, { cssDraft?: object | null, palettePref?: string | null }>,
+    },
+): Promise<object>
+```
+
+`themes.deleteBatch()` 通过 `POST /api/themes/delete-batch` 在单次原子请求中删除一个或多个用户主题，`undoable` 未设为 `false` 时生成服务端回收站令牌，并在删除激活主题时仅执行一次回退切换。`themes.restore()` 根据 `themes.deleteBatch()` 返回的令牌恢复主题并重新同步客户端缓存与本地覆盖配置。

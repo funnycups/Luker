@@ -417,6 +417,49 @@ context.saveSettings(loopCounter?: number, options?: object): Promise<SettingsSa
 
 預設擴充功能寫入使用設定的 JSON 傳輸表示，確認儲存內容、繼續角色卡寫入並發布讀取快取。物件中的 `undefined` 欄位省略，陣列中的空缺或 `undefined` 元素轉換為 `null`，非有限數字轉換為 `null`。條件寫入保留擷取來源的所有權與其他欄位。
 
+### flushPendingSettingsSave
+
+```ts
+context.flushPendingSettingsSave(): Promise<void>
+```
+
+立即刷出尚未落盤的防抖設定儲存，並等待進行中的設定持久化完成。呼叫會讀寫伺服端持久化設定的原子介面之前執行此方法，避免本地未儲存修改被陳舊讀取覆寫。
+
+### reconcileServerSettingsDelta
+
+```ts
+context.reconcileServerSettingsDelta(operations: Array<object> | null | undefined): void
+```
+
+將伺服端原子介面傳回的 RFC 6902 JSON Patch 增量直接套用到前端記憶體中的即時設定鏡像與基線快照，且不觸發 `saveSettingsDebounced`。
+
+### createIdempotencyHeaders
+
+```ts
+context.createIdempotencyHeaders(
+    baseHeaders?: Record<string, string> | Headers | null,
+    key?: string | null,
+): Record<string, string>
+```
+
+複製 `baseHeaders` 為一般請求標頭物件並附帶 `X-Idempotency-Key`。未顯式傳入 `key` 時產生新的 RFC 4122 v4 冪等鍵，同時清除 `baseHeaders` 中殘留的舊冪等鍵。Layer 1 由 `/scripts/lib/idempotency.js` 匯出，與 `lukerContext.createIdempotencyHeaders` 及 `getContext().createIdempotencyHeaders` 保持同一參照。
+
+### restoreTrashToken / commitTrashToken
+
+```ts
+context.restoreTrashToken(
+    tokenId: string,
+    options?: { getRequestHeaders?: () => Record<string, string>, idempotencyKey?: string, fetchImpl?: typeof fetch },
+): Promise<object>
+
+context.commitTrashToken(
+    tokenId: string,
+    options?: { getRequestHeaders?: () => Record<string, string>, fetchImpl?: typeof fetch },
+): Promise<object>
+```
+
+還原或永久清理可復原刪除操作在伺服端暫存的短期回收站項目，分別請求 `POST /api/trash/restore` 與 `POST /api/trash/commit`。還原請求會自動附帶 `X-Idempotency-Key`，兩者預設綁定 `context.getRequestHeaders` 以攜帶 CSRF 請求標頭；請求失敗時拋出攜帶 `status`、`code`、`conflicts` 與 `payload` 的結構化錯誤。
+
 ### saveMetadataDebounced
 
 ```ts
@@ -459,6 +502,29 @@ const ctx = Luker.getContext();
 ctx.accountStorage.setItem('my-extension:last-seen', String(Date.now()));
 const lastSeen = ctx.accountStorage.getItem('my-extension:last-seen');
 ```
+
+### getTaskAiAssignment / writeTaskAiAssignment
+
+```ts
+context.getTaskAiAssignment(taskId: string): {
+    connection: string,
+    preset: string,
+    defaultConnection: string,
+    defaultPreset: string,
+}
+
+context.writeTaskAiAssignment(
+    taskId: string,
+    patch: { connection?: string, preset?: string },
+): {
+    connection: string,
+    preset: string,
+    defaultConnection: string,
+    defaultPreset: string,
+}
+```
+
+讀取或更新持久化於 `extensionSettings.workbench.ai` 的平台任務 AI 指派，支援 `'memory'`、`'memory_graph'`、`'orch'`、`'card'`、`'world'`、`'preset'`、`'sd'`、`'ask'` 與 `'default'`。讀寫前自動執行冪等遷移，寫入後排程設定持久化，在 `/scripts/lens-shared/model/task-ai-assignment.js`、`lukerContext` 與 `getContext()` 保持一致。
 
 ## 除錯函式
 

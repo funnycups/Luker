@@ -29,7 +29,6 @@ const { runner, ui, proposalBus } = Luker.getContext().iterationLibrary;
 | `ui` | namespace | Message cards, diff cards, shared stylesheet |
 | `tools` | namespace | Shared tool catalogs and executors |
 | `proposalBus` | namespace | ProposalBus factory and kind descriptors |
-| `bindIterWorkspaceResizer` | function | Draggable split of the two-column workspace |
 
 The ESM entry also exports `createRenderScheduler`. Importing `/scripts/iteration-library/index.js` loads every namespace; a module that needs a single helper imports that helper's file instead, for example `/scripts/iteration-library/text-diff.js`.
 
@@ -353,7 +352,6 @@ The Layer 1 module `/scripts/iteration-library/proposal-bus/targets/lorebook-ent
 
 | Member | Behavior |
 | --- | --- |
-| `bindIterWorkspaceResizer(workspaceRoot)` | Lets the user drag `.luker-iter-workspace-resizer` to resize the columns of `.luker-iter-workspace-grid` inside `workspaceRoot`; the split is not saved. Returns an unbind function. |
 | `createRenderScheduler({ handler, frameRequester, onError })` | Layer 1 only. Returns `{ schedule, flush, dispose }`: `schedule()` calls coalesce into one `handler()` run on the next animation frame, `flush()` runs a scheduled run immediately, `dispose()` cancels pending work. `onError(err)` receives errors thrown by `handler`. |
 
 ## Reference consumers

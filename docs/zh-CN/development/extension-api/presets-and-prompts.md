@@ -62,6 +62,49 @@ presets.save(
 
 保存预设内容。
 
+### presets.rename
+
+```ts
+presets.rename(
+  target: PresetRef | string | null,
+  newName: string,
+  options?: { collection?: string },
+): Promise<{ ok: true, oldName: string, newName: string, ref: PresetRef }>
+```
+
+通过 `POST /api/presets/rename` 原子重命名全局预设，或在目标来源为角色卡绑定预设时委托 `character.presets.rename` 重命名，并同步更新本地列表、分组引用与状态绑定。
+
+### presets.deleteBatch
+
+```ts
+presets.deleteBatch(
+  names: Array<string | PresetRef> | string | PresetRef,
+  options?: { collection?: string, undoable?: boolean, idempotencyKey?: string },
+): Promise<{
+  ok: boolean,
+  status: number,
+  isReadOnly: boolean,
+  deleted: string[],
+  failed: Array<{ name?: string, reason?: string, error?: string }>,
+  undoToken: string | null,
+  expiresAt: number | null,
+  result: any,
+}>
+```
+
+通过 `POST /api/presets/delete-batch` 原子删除一个或多个全局预设，应用服务端设置增量并从本地列表移除已删除项。`undoable` 未设为 `false` 时返回服务端回收站 `undoToken`，可交由 `context.restoreTrashToken` 或 `context.commitTrashToken` 处理。
+
+### presets.restoreDefault
+
+```ts
+presets.restoreDefault(
+  target?: PresetRef | string | null,
+  options?: { collection?: string, select?: boolean, idempotencyKey?: string },
+): Promise<{ ok: true, ref: PresetRef, name: string, preset: PresetBody }>
+```
+
+通过 `POST /api/presets/restore-default` 将内置全局预设恢复为服务端默认内容，失效预设读取缓存并刷新本地预设列表。目标为角色卡绑定预设或 `'gui'` 预设时抛出错误。
+
 ### presets.resolve
 
 ```ts
@@ -498,7 +541,7 @@ if (breakdown) {
 }
 ```
 
-## 推理（Reasoning）
+## 推理
 
 推理辅助函数用于解析和渲染 reasoning 模型（Claude reasoning、DeepSeek-R1、o1 等）输出的 `<thinking>...</thinking>` 风格代码块。
 
@@ -598,7 +641,7 @@ context.openai: {
 }
 ```
 
-处理 chat completion 连接状态的辅助集合。`proxies` 是用户配置的反向代理实时列表；`ZAI_ENDPOINT` 列出已知的智谱 / Z.AI 端点 URL;`stripPresetConnectionFields` 返回去掉连接相关字段（API 源、模型、proxy 等）的预设克隆——导出「不同用户环境也能用」的预设时使用。
+处理 chat completion 连接状态的辅助集合。`proxies` 是用户配置的反向代理实时列表；`ZAI_ENDPOINT` 列出已知的智谱 / Z.AI 端点 URL；`stripPresetConnectionFields` 返回去掉连接相关字段（API 源、模型、proxy 等）的预设克隆——导出「不同用户环境也能用」的预设时使用。
 
 ```js
 const ctx = Luker.getContext();

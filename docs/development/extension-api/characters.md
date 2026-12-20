@@ -349,6 +349,46 @@ const state = await ctx.getCharacterState(character.avatar, 'my-plugin');
 - Character state (`get/setCharacterState`) is a separate file kept next to the card. It does not export with the card.
 :::
 
+## Character Lifecycle
+
+### character.rename
+
+```ts
+context.character.rename(
+    name?: string | null,
+    options?: { silent?: boolean, renameChats?: boolean | null },
+): Promise<boolean>
+```
+
+Atomically renames the currently selected character and synchronizes group memberships, bound world books, and character-bound presets. Prompts for a name when `name` is omitted and `silent` is not `true`.
+
+### character.delete
+
+```ts
+context.character.delete(
+    characterKey: string,
+    options?: { deleteChats?: boolean, mediaPrompt?: boolean },
+): Promise<boolean>
+```
+
+Atomically deletes a character identified by avatar key via the server trash flow, reconciling settings deltas and offering an undo toast when staged.
+
+### character.updateFields
+
+```ts
+context.character.updateFields(
+    characterIdOrAvatar: number | string,
+    fields: Record<string, any>,
+    deps?: {
+        characters?: Character[],
+        updateCharacterData?: Function,
+        writeExtensionField?: Function,
+    },
+): Promise<void>
+```
+
+Batch-updates both form-level character fields (`name`, `description`, `personality`, `scenario`, `first_mes`, `mes_example`, `system_prompt`, `post_history_instructions`, `creator_notes`, `creator`, `character_version`, `tags`) and extension-backed fields (`talkativeness`, `depth_prompt_prompt`, `depth_prompt_depth`, `depth_prompt_role`) in a single call. Preserves sibling keys under modified extension objects and persists form fields via `updateCharacterData` and extension fields via `writeExtensionField`. Exposed identically at Layer 1 from `/scripts/character/update-fields.js`, `lukerContext.character.updateFields`, and `getContext().character.updateFields`.
+
 ## Proxy Semantics
 
 `context.characters` is a Proxy that smooths over the V2 character format (where text fields live under `character.data.*`) and the legacy root-level shape (`character.name`, `character.description`, etc.). Understanding it is important because reads behave differently from writes.

@@ -29,7 +29,6 @@ const { runner, ui, proposalBus } = Luker.getContext().iterationLibrary;
 | `ui` | 命名空間 | 訊息卡片、diff 卡片、共用樣式表 |
 | `tools` | 命名空間 | 共用工具目錄與執行器 |
 | `proposalBus` | 命名空間 | ProposalBus 工廠與 kind 描述符 |
-| `bindIterWorkspaceResizer` | 函式 | 雙欄工作區的拖曳分隔條 |
 
 ESM 入口另外匯出 `createRenderScheduler`。匯入 `/scripts/iteration-library/index.js` 會載入全部命名空間；只需個別輔助函式的模組直接匯入該函式所在檔案，例如 `/scripts/iteration-library/text-diff.js`。
 
@@ -353,7 +352,6 @@ Layer 1 模組 `/scripts/iteration-library/proposal-bus/targets/lorebook-entry.j
 
 | 成員 | 行為 |
 | --- | --- |
-| `bindIterWorkspaceResizer(workspaceRoot)` | 允許拖曳 `workspaceRoot` 內的 `.luker-iter-workspace-resizer` 調整 `.luker-iter-workspace-grid` 的分欄，分欄比例不儲存。回傳解除綁定函式。 |
 | `createRenderScheduler({ handler, frameRequester, onError })` | 僅 Layer 1 提供。回傳 `{ schedule, flush, dispose }`：連續的 `schedule()` 合併為下一動畫影格內的 `handler()` 呼叫，`flush()` 立即執行已排定的呼叫，`dispose()` 取消待執行的工作。`onError(err)` 接收 `handler` 拋出的錯誤。 |
 
 ## 參考消費方

@@ -417,6 +417,49 @@ Conditional changes compare captured old values and missing keys with the queued
 
 Preset extension writes capture the settings JSON-wire representation for acknowledgement, card continuation and read-cache publication. Undefined object fields are omitted, sparse or undefined array entries become `null`, and non-finite numbers become `null`. Captured source ownership and unrelated fields remain part of the conditional write.
 
+### flushPendingSettingsSave
+
+```ts
+context.flushPendingSettingsSave(): Promise<void>
+```
+
+Flushes any pending debounced settings save and waits for in-flight settings persistence to settle. Call before invoking atomic server mutation endpoints that read or rewrite persisted settings so local edits are never overwritten by a stale server read.
+
+### reconcileServerSettingsDelta
+
+```ts
+context.reconcileServerSettingsDelta(operations: Array<object> | null | undefined): void
+```
+
+Applies RFC 6902 JSON Patch operations returned by a server mutation endpoint directly onto the live in-memory settings mirrors without scheduling `saveSettingsDebounced`. Keeps client settings and baseline snapshots aligned with server-side atomic mutations.
+
+### createIdempotencyHeaders
+
+```ts
+context.createIdempotencyHeaders(
+    baseHeaders?: Record<string, string> | Headers | null,
+    key?: string | null,
+): Record<string, string>
+```
+
+Clones `baseHeaders` into a plain header map and attaches `X-Idempotency-Key`. Mints a fresh RFC 4122 v4 key unless `key` is explicitly supplied, stripping any stale `X-Idempotency-Key` present on `baseHeaders`. Exposed identically at Layer 1 from `/scripts/lib/idempotency.js`, `lukerContext.createIdempotencyHeaders`, and `getContext().createIdempotencyHeaders`.
+
+### restoreTrashToken / commitTrashToken
+
+```ts
+context.restoreTrashToken(
+    tokenId: string,
+    options?: { getRequestHeaders?: () => Record<string, string>, idempotencyKey?: string, fetchImpl?: typeof fetch },
+): Promise<object>
+
+context.commitTrashToken(
+    tokenId: string,
+    options?: { getRequestHeaders?: () => Record<string, string>, fetchImpl?: typeof fetch },
+): Promise<object>
+```
+
+Restores (`POST /api/trash/restore`, with automatic `X-Idempotency-Key`) or permanently purges (`POST /api/trash/commit`) a short-term trash entry staged by undoable delete operations such as `presets.deleteBatch`, `themes.deleteBatch`, `character.delete`, or `deleteWorldBookWithUndo`. Automatically binds `context.getRequestHeaders` for CSRF headers unless overridden in `options`. Throws a structured error carrying `status`, `code`, `conflicts`, and `payload` on failure.
+
 ### saveMetadataDebounced
 
 ```ts
@@ -459,6 +502,29 @@ const ctx = Luker.getContext();
 ctx.accountStorage.setItem('my-extension:last-seen', String(Date.now()));
 const lastSeen = ctx.accountStorage.getItem('my-extension:last-seen');
 ```
+
+### getTaskAiAssignment / writeTaskAiAssignment
+
+```ts
+context.getTaskAiAssignment(taskId: string): {
+    connection: string,
+    preset: string,
+    defaultConnection: string,
+    defaultPreset: string,
+}
+
+context.writeTaskAiAssignment(
+    taskId: string,
+    patch: { connection?: string, preset?: string },
+): {
+    connection: string,
+    preset: string,
+    defaultConnection: string,
+    defaultPreset: string,
+}
+```
+
+Reads or updates a platform task AI assignment (`'memory'`, `'memory_graph'`, `'orch'`, `'card'`, `'world'`, `'preset'`, `'sd'`, `'ask'`, or `'default'`) persisted under `extensionSettings.workbench.ai`, running idempotent legacy migration automatically and scheduling settings persistence on write. Mirrors `/scripts/lens-shared/model/task-ai-assignment.js` across `lukerContext` and `getContext()`.
 
 ## Debug Functions
 

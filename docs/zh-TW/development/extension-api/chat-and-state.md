@@ -1000,6 +1000,35 @@ openGroupChat(groupId: string, chatId: string): Promise<void>
 
 切換到某個群組內的特定聊天。
 
+### context.chats
+
+在 `lukerContext` 與 `getContext()` 上統一暴露單人與群組聊天生命週期操作：
+
+```ts
+context.chats: {
+    rename(oldFileName: string, newName: string): Promise<void>,
+    openCharacter(fileName: string): Promise<void>,
+    openGroup(groupId: string, chatId: string, options?: { skipSwitchGuard?: boolean }): Promise<boolean>,
+    close(): Promise<boolean>,
+    createNew(options?: { deleteCurrentChat?: boolean }): Promise<void>,
+    createNewGroup(groupId: string): Promise<void>,
+    getPastCharacter(characterId?: number): Promise<ChatInfo[]>,
+    getPastGroup(groupId: string): Promise<ChatInfo[]>,
+    deleteCharacter(characterId: string, fileName: string, options?: object): Promise<void>,
+    renameGroup(groupId: string, oldChatId: string, newChatId: string, updatedGroup?: object | null): Promise<void>,
+    deleteGroup(groupId: string, chatId: string, options?: { jumpToNewChat?: boolean, mediaPrompt?: boolean, skipSwitchGuard?: boolean }): Promise<void>,
+    deleteGroupByName(groupId: string, chatName: string, options?: { mediaPrompt?: boolean, skipSwitchGuard?: boolean }): Promise<void>,
+    branch(mesId: number, options?: { swipeId?: number | null }): Promise<string | null>,
+    convertSoloToGroup(): Promise<void>,
+    merge(params: { isGroup: boolean, avatarUrl?: string, groupId?: string, segments: object[], targetName: string }): Promise<string>,
+    split(params: { isGroup: boolean, avatarUrl?: string, groupId?: string, sourceFileName: string, splitPoints: number[], targetNames: string[] }): Promise<string[]>,
+}
+```
+
+- `branch` 從指定訊息 `mesId` 建立分支聊天並切換開啟。
+- `convertSoloToGroup` 將目前單人聊天轉換為群組聊天。
+- `merge` 與 `split` 呼叫 `/api/chats/merge`、`/api/chats/group/merge`、`/api/chats/split` 與 `/api/chats/group/split` 原子介面並回傳新建立的聊天名稱。
+
 ### saveChat
 
 ```ts

@@ -320,7 +320,7 @@ renderLukerTabs(options: {
 
 ```js
 // Layer 1 — ESM
-import { renderLukerTabs } from '/scripts/extensions/luker-tabs.js';
+import { renderLukerTabs } from '/scripts/lib/luker-tabs.js';
 
 // Layer 2 — lukerContext
 const { renderLukerTabs } = lukerContext;
@@ -368,7 +368,7 @@ renderFieldHelpButton(options: {
 
 ```js
 // Layer 1 — ESM
-import { renderFieldHelpButton } from '/scripts/extensions/field-help.js';
+import { renderFieldHelpButton } from '/scripts/lib/field-help.js';
 
 // Layer 2 — lukerContext
 const { renderFieldHelpButton } = lukerContext;
@@ -391,6 +391,52 @@ const labelHtml = `<label>Query rewrite ${ctx.renderFieldHelpButton({
     bodyHtml: escapeHtml('Rewrites the raw query for better vector search…'),
 })}</label>`;
 ```
+
+### showUndoToast
+
+```ts
+showUndoToast(options: {
+    message: string,
+    title?: string,
+    timeoutMs?: number,
+    onUndo?: () => Promise<void> | void,
+    onCommit?: () => Promise<void> | void,
+}): { dismiss: () => void }
+```
+
+顯示附帶復原按鈕的限時提示條。使用者於 `timeoutMs` 視窗內點擊復原時執行 `onUndo`，逾時未操作時執行 `onCommit`。Layer 1 由 `/scripts/undo-toast.js` 匯出，同時掛載在 `context.showUndoToast` 與 `context.ui.showUndoToast`。
+
+### 選擇器與標籤輸入原語
+
+```ts
+createLukerSelect(options?: object): HTMLDivElement
+enhanceLukerSelect(selectEl: HTMLSelectElement, options?: object): object
+syncLukerSelect(selectEl: HTMLSelectElement, nextValue?: string | string[]): void
+destroyLukerSelect(selectEl: HTMLSelectElement): void
+isLukerSelectActive(targetEl?: Element | null, options?: { includeFocus?: boolean }): boolean
+closeLukerSelectsIn(rootEl: Element | Document | null): void
+destroyLukerSelectsIn(rootEl: Element | Document | null): void
+
+enhanceLukerTagInput(selectEl: HTMLSelectElement, options?: object): object
+syncLukerTagInput(selectEl: HTMLSelectElement): void
+destroyLukerTagInput(selectEl: HTMLSelectElement): void
+```
+
+面向原生 `<select>` 下拉選單與多值標籤輸入的建立與漸進增強原語。Layer 1 由 `/scripts/lens-shared/select.js` 與 `/scripts/lens-shared/tag-input.js` 匯出，在 `lukerContext`、`getContext()` 頂層以及凍結命名空間 `context.ui` 中保持同一參照；`context.ui` 匯聚 `renderLukerTabs`、`renderFieldHelpButton`、`showUndoToast`、`createLukerSelect`、`enhanceLukerSelect`、`syncLukerSelect`、`destroyLukerSelect`、`isLukerSelectActive`、`closeLukerSelectsIn`、`destroyLukerSelectsIn`、`enhanceLukerTagInput`、`syncLukerTagInput` 與 `destroyLukerTagInput`。
+
+### behaviorSummary
+
+```ts
+context.behaviorSummary: {
+    createExternalFieldFocuser(): object,
+    renderTemplateParts(template: string, tokens?: Record<string, any>): DocumentFragment,
+    createBehaviorSummary(options: object): object,
+    mountBehaviorSummary(options: object): { update: () => void, destroy: () => void },
+    summaryModelToLines(model: object): string[],
+}
+```
+
+渲染即時行為摘要卡片的共用輔助集合，用於工作台檢視、抽屜與彈窗。點擊摘要中的互動標記會自動展開摺疊區域、定位並高亮對應的表單控制項。Layer 1 由 `/scripts/lens-shared/behavior-summary.js` 匯出，與 `lukerContext.behaviorSummary` 及 `getContext().behaviorSummary` 保持同一參照。
 
 ## 主題
 
@@ -442,3 +488,40 @@ for (const entry of unusedUserThemes) {
     await ctx.themes.delete(entry.name);
 }
 ```
+
+### themes.rename
+
+```ts
+context.themes.rename(oldName: string, newName: string): Promise<object>
+```
+
+透過 `POST /api/themes/rename` 原子重新命名使用者主題，同步更新用戶端快取、`power_user.theme_overrides`、本機自訂 CSS 草稿、配色偏好與主題選擇器。
+
+### themes.deleteBatch / themes.restore
+
+```ts
+context.themes.deleteBatch(
+    names: string[],
+    options?: { undoable?: boolean },
+): Promise<{
+    removed: string[],
+    failed: Array<{ name: string, error: Error }>,
+    undoToken: string | null,
+    expiresAt: number | null,
+    wasActiveName: string | null,
+    fallbackError: Error | null,
+    activeTheme: ThemeSummary | null,
+    localExtrasByName: Record<string, { cssDraft?: object | null, palettePref?: string | null }>,
+}>
+
+context.themes.restore(
+    tokenId: string,
+    context?: {
+        deletedNames?: string[],
+        wasActiveName?: string | null,
+        localExtrasByName?: Record<string, { cssDraft?: object | null, palettePref?: string | null }>,
+    },
+): Promise<object>
+```
+
+`themes.deleteBatch()` 透過 `POST /api/themes/delete-batch` 在單次原子請求中刪除一個或多個使用者主題，`undoable` 未設為 `false` 時產生伺服端回收站權杖，並在刪除啟用主題時僅執行一次回退切換。`themes.restore()` 依據 `themes.deleteBatch()` 回傳的權杖還原主題並重新同步用戶端快取與本機覆寫設定。

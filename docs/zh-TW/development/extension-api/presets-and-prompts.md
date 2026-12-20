@@ -62,6 +62,49 @@ presets.save(
 
 儲存預設內容。
 
+### presets.rename
+
+```ts
+presets.rename(
+  target: PresetRef | string | null,
+  newName: string,
+  options?: { collection?: string },
+): Promise<{ ok: true, oldName: string, newName: string, ref: PresetRef }>
+```
+
+透過 `POST /api/presets/rename` 原子重新命名全域預設，或在目標來源為角色卡綁定預設時委派 `character.presets.rename` 重新命名，並同步更新本機清單、分組參照與狀態綁定。
+
+### presets.deleteBatch
+
+```ts
+presets.deleteBatch(
+  names: Array<string | PresetRef> | string | PresetRef,
+  options?: { collection?: string, undoable?: boolean, idempotencyKey?: string },
+): Promise<{
+  ok: boolean,
+  status: number,
+  isReadOnly: boolean,
+  deleted: string[],
+  failed: Array<{ name?: string, reason?: string, error?: string }>,
+  undoToken: string | null,
+  expiresAt: number | null,
+  result: any,
+}>
+```
+
+透過 `POST /api/presets/delete-batch` 原子刪除一個或多個全域預設，套用伺服端設定增量並從本機清單移除已刪除項目。`undoable` 未設為 `false` 時回傳伺服端回收站 `undoToken`，可交由 `context.restoreTrashToken` 或 `context.commitTrashToken` 處理。
+
+### presets.restoreDefault
+
+```ts
+presets.restoreDefault(
+  target?: PresetRef | string | null,
+  options?: { collection?: string, select?: boolean, idempotencyKey?: string },
+): Promise<{ ok: true, ref: PresetRef, name: string, preset: PresetBody }>
+```
+
+透過 `POST /api/presets/restore-default` 將內建全域預設還原為伺服端預設內容，失效預設讀取快取並重新整理本機預設清單。目標為角色卡綁定預設或 `'gui'` 預設時拋出錯誤。
+
 ### presets.resolve
 
 ```ts
@@ -537,6 +580,14 @@ updateReasoningUI(
 
 觸發某條訊息推理區塊的 UI 重新整理。可傳聊天索引、原始 DOM 元素或 JQuery 包裝物件。`reset: true` 會跳過讀取訊息當前的推理狀態——在 swipe 期間新推理尚未寫入時使用。
 
+### removeReasoningFromString
+
+```ts
+removeReasoningFromString(str: string): string
+```
+
+依照當前推理範本，從字串中移除推理前後綴區塊。未設定範本或未比對到推理區段時原樣回傳。僅需從可能包含 `<thinking>...</thinking>` 類區塊的模型輸出中取得面向使用者的最終回覆文字時使用。
+
 ```js
 const ctx = Luker.getContext();
 const parsed = ctx.parseReasoningFromString(modelOutput);
@@ -590,7 +641,7 @@ context.openai: {
 }
 ```
 
-處理 chat completion 連線狀態的輔助集合。`proxies` 是使用者設定的反向代理實時清單；`ZAI_ENDPOINT` 列出已知的智譜 / Z.AI 端點 URL;`stripPresetConnectionFields` 回傳去掉連線相關欄位（API source、模型、proxy 等）的預設複本——匯出「不同使用者環境也能用」的預設時使用。
+處理 chat completion 連線狀態的輔助集合。`proxies` 是使用者設定的反向代理實時清單；`ZAI_ENDPOINT` 列出已知的智譜 / Z.AI 端點 URL；`stripPresetConnectionFields` 回傳去掉連線相關欄位（API source、模型、proxy 等）的預設複本——匯出「不同使用者環境也能用」的預設時使用。
 
 ```js
 const ctx = Luker.getContext();
