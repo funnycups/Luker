@@ -1,4 +1,14 @@
+import fsPromises from 'node:fs/promises';
+import path from 'node:path';
+
 import { FsTransaction } from './fs-engine-transaction.js';
+import { PRESET_FOLDER_BY_API_ID } from '../repositories/preset-repo.js';
+import { BUCKET_TO_DIR } from '../repositories/named-doc-repo.js';
+import {
+    ENGINE_CATEGORY_KEYS,
+    hasAnyEngineCategory,
+    normalizeEngineCategories,
+} from '../migration/selection-mapping.js';
 
 export class FsEngine {
     constructor({ directoriesByHandle }) {
@@ -31,6 +41,64 @@ export class FsEngine {
      */
     async deleteUser(_handle) {
         // intentionally empty — see jsdoc above
+    }
+
+    /**
+     * Clears on-disk storage for the selected engine categories so cross-mode
+     * overwrite restores replace existing records rather than merging with them.
+     * @param {string} handle
+     * @param {Record<string, unknown>|null} [categories]
+     */
+    async clearUserCategories(handle, categories = null) {
+        const cats = categories == null
+            ? Object.fromEntries(ENGINE_CATEGORY_KEYS.map((key) => [key, true]))
+            : normalizeEngineCategories(categories);
+        if (!hasAnyEngineCategory(cats)) return;
+        const dirs = this._directoriesByHandle(handle);
+        const clearDirectoryContents = async (dirPath) => {
+            if (!dirPath) return;
+            let entries;
+            try {
+                entries = await fsPromises.readdir(dirPath);
+            } catch (err) {
+                if (err?.code === 'ENOENT') return;
+                throw err;
+            }
+            for (const name of entries) {
+                await fsPromises.rm(path.join(dirPath, name), { recursive: true, force: true });
+            }
+        };
+        if (cats.settings && dirs.root) {
+            await fsPromises.rm(path.join(dirs.root, 'settings.json'), { force: true });
+        }
+        if (cats.globalStates) {
+            await clearDirectoryContents(dirs.states);
+        }
+        if (cats.presets) {
+            const presetDirKeys = [...new Set(Object.values(PRESET_FOLDER_BY_API_ID))];
+            for (const dirKey of presetDirKeys) {
+                await clearDirectoryContents(dirs[dirKey]);
+            }
+        }
+        if (cats.namedDocs) {
+            for (const [bucket, dirKey] of Object.entries(BUCKET_TO_DIR)) {
+                if (bucket === 'globalStates') continue;
+                await clearDirectoryContents(dirs[dirKey]);
+            }
+        }
+        if (cats.worlds) {
+            await clearDirectoryContents(dirs.worlds);
+        }
+        if (cats.chats) {
+            await clearDirectoryContents(dirs.chats);
+            await clearDirectoryContents(dirs.groupChats);
+        }
+        if (cats.groups) {
+            await clearDirectoryContents(dirs.groups);
+        }
+        if (cats.stats && dirs.root) {
+            await fsPromises.rm(path.join(dirs.root, 'stats.json'), { force: true });
+        }
     }
 
     /**

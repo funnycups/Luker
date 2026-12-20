@@ -62,6 +62,29 @@ export function classifyBackupDirEntry(relPath) {
     return 'settings';
 }
 
+/**
+ * Classify a relative path inside a user's `skills/` directory into the
+ * backup selection category that owns it.
+ *
+ *   - `character/...`                  → `'characters'`
+ *   - `preset/...`, `orch-preset/...`  → `'presets'`
+ *   - everything else (`global/...`)   → `'settings'`
+ *
+ * @param {string} relPath Relative path inside `skills/` (POSIX or native separators).
+ * @returns {'characters'|'presets'|'settings'}
+ */
+export function classifySkillDirEntry(relPath) {
+    const normalized = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const firstSegment = normalized.split('/')[0];
+    if (firstSegment === 'character') {
+        return 'characters';
+    }
+    if (firstSegment === 'preset' || firstSegment === 'orch-preset') {
+        return 'presets';
+    }
+    return 'settings';
+}
+
 /** @type {ReadonlyArray<'settings'|'globalStates'|'presets'|'namedDocs'|'worlds'|'chats'|'groups'|'stats'>} */
 export const ENGINE_CATEGORY_KEYS = Object.freeze([
     'settings',

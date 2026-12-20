@@ -708,6 +708,50 @@ describe.each(ENDPOINT_HARNESSES)('backup/restore roundtrip on $name', ({ mode }
         expect(fdCountAfter).toBeLessThanOrEqual(fdCountBefore);
     });
 
+    test('REGRESSION: full backup round-trips card-apps, skills, image-metadata.json, and stats across all engines', async () => {
+        await seedAllRepos(harness.handle);
+        const extraFiles = [
+            [path.join(harness.dirs.cardApps, 'Alice', 'app.js'), 'export const app = 1;'],
+            [path.join(harness.dirs.root, 'skills', 'global', 'g-skill', 'SKILL.md'), '---\nname: g-skill\n---\nglobal'],
+            [path.join(harness.dirs.root, 'skills', 'character', 'Alice.png', 'c-skill', 'SKILL.md'), '---\nname: c-skill\n---\nchar'],
+            [path.join(harness.dirs.root, 'skills', 'preset', 'p1', 'p-skill', 'SKILL.md'), '---\nname: p-skill\n---\npreset'],
+            [path.join(harness.dirs.root, 'image-metadata.json'), '{"version":1,"images":{"user/images/a.png":{"folderIds":["f1"]}},"folders":[{"id":"f1","name":"Fav"}]}'],
+        ];
+        for (const [filePath, content] of extraFiles) {
+            fs.mkdirSync(path.dirname(filePath), { recursive: true });
+            fs.writeFileSync(filePath, content, 'utf8');
+        }
+
+        const backupRes = await postBackup(harness);
+        expect(backupRes.status).toBe(200);
+        const zipPath = path.join(harness.dataRoot, `full-extra-${randomBytes(4).toString('hex')}.zip`);
+        fs.writeFileSync(zipPath, backupRes.body);
+        const entries = await listZipEntries(zipPath);
+        expect(entries).toContain('card-apps/Alice/app.js');
+        expect(entries).toContain('skills/global/g-skill/SKILL.md');
+        expect(entries).toContain('skills/character/Alice.png/c-skill/SKILL.md');
+        expect(entries).toContain('skills/preset/p1/p-skill/SKILL.md');
+        expect(entries).toContain('image-metadata.json');
+        expect(entries.includes('stats.json')).toBe(mode === 'fs');
+
+        // Remove live files and mutate stats before overwrite restore.
+        fs.rmSync(harness.dirs.cardApps, { recursive: true, force: true });
+        fs.rmSync(path.join(harness.dirs.root, 'skills'), { recursive: true, force: true });
+        fs.rmSync(path.join(harness.dirs.root, 'image-metadata.json'), { force: true });
+        await getStatsRepo().save(harness.handle, { totalChats: 999 });
+
+        const uploadId = await uploadArchiveToSession(harness.server, backupRes.body, { handle: harness.handle });
+        const restoreRes = await request(harness.server)
+            .post('/api/users/restore-backup')
+            .send({ uploadId, handle: harness.handle, mode: 'overwrite', selection: ALL_SELECTION });
+        expect(restoreRes.status).toBe(200);
+
+        for (const [filePath, content] of extraFiles) {
+            expect(fs.readFileSync(filePath, 'utf8')).toBe(content);
+        }
+        expect((await getStatsRepo().get(harness.handle))?.totalChats).toBe(7);
+    });
+
     test('REGRESSION: /import/data-zip cleans up uploaded temp file when rejecting non-.zip extension', async () => {
         const importRes = await request(harness.server)
             .post('/api/users/import/data-zip')

@@ -11,6 +11,7 @@ import { ENGINE_DUMP_ENTRY, ENGINE_META_ENTRY } from '../storage/engine-backup-e
 import { getStorageEngine } from '../storage/index.js';
 import {
     classifyBackupDirEntry,
+    classifySkillDirEntry,
     hasAnyEngineCategory,
     selectionToEngineCategories,
 } from '../storage/migration/selection-mapping.js';
@@ -87,6 +88,14 @@ export function getUserBackupTargets(directories, selection, options = {}) {
         });
     }
 
+    if (directories.root && (selection.settings || selection.presets || selection.characters)) {
+        filteredDirectories.push({
+            directory: path.join(directories.root, 'skills'),
+            match: (relPosixPath) => Boolean(selection[classifySkillDirEntry(relPosixPath)]),
+            allMatched: Boolean(selection.settings && selection.presets && selection.characters),
+        });
+    }
+
     if (selection.secrets) {
         selectedFiles.add(path.join(directories.root, SECRETS_FILE));
     }
@@ -95,12 +104,14 @@ export function getUserBackupTargets(directories, selection, options = {}) {
         selectedDirectories.add(directories.characters);
         selectedDirectories.add(directories.avatars);
         selectedDirectories.add(directories.backgrounds);
+        selectedDirectories.add(directories.cardApps || path.join(directories.root, 'card-apps'));
     }
 
     if (selection.chats) {
         selectedDirectories.add(directories.chats);
         selectedDirectories.add(directories.groups);
         selectedDirectories.add(directories.groupChats);
+        selectedFiles.add(path.join(directories.root, 'stats.json'));
     }
 
     if (selection.lorebooks) {
@@ -126,6 +137,7 @@ export function getUserBackupTargets(directories, selection, options = {}) {
         selectedDirectories.add(directories.files);
         selectedDirectories.add(directories.userImages);
         selectedDirectories.add(directories.comfyWorkflows);
+        selectedFiles.add(path.join(directories.root, 'image-metadata.json'));
     }
 
     if (selection.extensions) {

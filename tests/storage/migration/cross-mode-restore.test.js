@@ -191,6 +191,107 @@ describe('crossModeRestore — happy path sqlite→fs', () => {
         // secrets was off — no fs-tree extract
         expect(fs.existsSync(path.join(liveDirs.root, 'secrets.json'))).toBe(false);
     });
+
+    test('overwrite mode removes stale destination DB and FS records instead of merging', async () => {
+        const zipPath = path.join(dataRoot, 'src-overwrite.zip');
+        await buildSqliteSourceZip(zipPath, path.join(dataRoot, 'src'), 'alice');
+        const liveDirs = dirsForHandle('realuser');
+        const liveChats = new ChatRepo({ engine: dstEngine });
+        const liveWorlds = new WorldInfoRepo({ engine: dstEngine });
+        await liveChats.save('realuser', 'StaleChar', 'staleChat',
+            { user_name: 'old' }, [{ name: 'User', mes: 'stale', is_user: true }], null);
+        await liveWorlds.save('realuser', 'staleWorld', { entries: { '0': { content: 'stale-lore' } } });
+        await liveWorlds.save('realuser', 'keepUnselectedWorld', { entries: { '0': { content: 'keep' } } });
+        const staleCardApp = path.join(liveDirs.cardApps, 'StaleChar', 'index.html');
+        const staleCharSkill = path.join(liveDirs.root, 'skills', 'character', 'Stale.png', 'old', 'SKILL.md');
+        const keepGlobalSkill = path.join(liveDirs.root, 'skills', 'global', 'keep', 'SKILL.md');
+        const staleImageMeta = path.join(liveDirs.root, 'image-metadata.json');
+        for (const [p, c] of [
+            [staleCardApp, 'stale-app'],
+            [staleCharSkill, 'stale-char-skill'],
+            [keepGlobalSkill, 'keep-global-skill'],
+            [staleImageMeta, '{"stale":true}'],
+        ]) {
+            fs.mkdirSync(path.dirname(p), { recursive: true });
+            fs.writeFileSync(p, c, 'utf8');
+        }
+
+        // Overwrite chats + characters + assets (leaving lorebooks & settings unselected).
+        await crossModeRestore(
+            zipPath,
+            { engineKind: 'sqlite', handle: 'alice' },
+            liveDirs,
+            {
+                chats: true, characters: true, assets: true,
+                settings: false, lorebooks: false, presets: false,
+                secrets: false, extensions: false, globalExtensions: false, vectors: false,
+            },
+            'overwrite',
+            { dataRoot, currentEngine: dstEngine },
+        );
+
+        // Selected DB category (chats) was replaced, not merged.
+        expect(await liveChats.get('realuser', 'StaleChar', 'staleChat')).toBeNull();
+        expect(await liveChats.get('realuser', 'Alice', 'c1')).not.toBeNull();
+        // Unselected DB category (lorebooks) remained untouched.
+        expect(await liveWorlds.get('realuser', 'staleWorld')).not.toBeNull();
+        expect(await liveWorlds.get('realuser', 'keepUnselectedWorld')).not.toBeNull();
+        // Selected FS categories cleared stale files; unselected global skills survived.
+        expect(fs.existsSync(staleCardApp)).toBe(false);
+        expect(fs.existsSync(staleCharSkill)).toBe(false);
+        expect(fs.existsSync(staleImageMeta)).toBe(false);
+        expect(fs.readFileSync(keepGlobalSkill, 'utf8')).toBe('keep-global-skill');
+    });
+
+    test('fs-only selection in overwrite mode takes snapshot and rolls back cleanly on extraction failure', async () => {
+        const liveDirs = dirsForHandle('realuser');
+        const keepChar = path.join(liveDirs.characters, 'Keep.png');
+        const keepCardApp = path.join(liveDirs.cardApps, 'Keep', 'index.html');
+        const keepCharSkill = path.join(liveDirs.root, 'skills', 'character', 'Keep.png', 'k1', 'SKILL.md');
+        for (const [p, c] of [
+            [keepChar, 'ORIGINAL_CHAR'],
+            [keepCardApp, 'ORIGINAL_APP'],
+            [keepCharSkill, 'ORIGINAL_SKILL'],
+        ]) {
+            fs.mkdirSync(path.dirname(p), { recursive: true });
+            fs.writeFileSync(p, c, 'utf8');
+        }
+
+        // Archive with sqlite meta + colliding character entries that fail mid-extraction.
+        const zipPath = path.join(dataRoot, 'fs-only-fail.zip');
+        await new Promise((resolve, reject) => {
+            const out = fs.createWriteStream(zipPath);
+            const arc = archiver('zip');
+            arc.on('error', reject);
+            out.on('close', resolve);
+            arc.pipe(out);
+            arc.append('{}', { name: 'manifest.json' });
+            arc.append(JSON.stringify({ engineKind: 'sqlite', schemaVersion: 1, handle: 'alice' }), { name: ENGINE_META_ENTRY });
+            arc.append('file-blocking-dir', { name: 'characters/clash' });
+            arc.append('nested-under-file', { name: 'characters/clash/child.txt' });
+            arc.finalize();
+        });
+
+        const err = await crossModeRestore(
+            zipPath,
+            { engineKind: 'sqlite', handle: 'alice' },
+            liveDirs,
+            {
+                characters: true,
+                settings: false, chats: false, lorebooks: false, presets: false,
+                secrets: false, assets: false, extensions: false, globalExtensions: false, vectors: false,
+            },
+            'overwrite',
+            { dataRoot, currentEngine: dstEngine },
+        ).then(() => null, e => e);
+
+        expect(err).toBeInstanceOf(CrossModeConversionFailedError);
+        expect(err.rollback).toBe('ok');
+        expect(fs.readFileSync(keepChar, 'utf8')).toBe('ORIGINAL_CHAR');
+        expect(fs.readFileSync(keepCardApp, 'utf8')).toBe('ORIGINAL_APP');
+        expect(fs.readFileSync(keepCharSkill, 'utf8')).toBe('ORIGINAL_SKILL');
+        expect(fs.existsSync(path.join(liveDirs.characters, 'clash'))).toBe(false);
+    });
 });
 
 describe('crossModeRestore — error paths', () => {
@@ -231,9 +332,17 @@ describe('crossModeRestore — error paths', () => {
         await settings.save('realuser', { protected: true });
         const dirs = dirsForHandle('realuser');
         const blocker = path.join(dirs.chats, 'Alice');
-        fs.writeFileSync(blocker, 'not a directory');
         const error = await crossModeRestore(zipPath, { engineKind: 'sqlite', handle: 'alice' }, dirs,
-            { settings: true, chats: true }, mode, { dataRoot, currentEngine: dstEngine }).then(() => null, err => err);
+            { settings: true, chats: true }, mode, {
+                dataRoot,
+                currentEngine: dstEngine,
+                onProgress: event => {
+                    if (event.stage === 'settings-copied') {
+                        fs.mkdirSync(dirs.chats, { recursive: true });
+                        fs.writeFileSync(blocker, 'not a directory');
+                    }
+                },
+            }).then(() => null, err => err);
         expect(error).toBeInstanceOf(CrossModeConversionFailedError);
         expect(error.rollback).toBe(mode === 'overwrite' ? 'ok' : 'merge-no-snapshot');
         expect(await settings.get('realuser')).toEqual(mode === 'overwrite' ? { protected: true } : { user_name: 'crossModeUser', custom: 'val' });
@@ -244,12 +353,13 @@ describe('crossModeRestore — error paths', () => {
         const zipPath = path.join(dataRoot, 'src.zip');
         await buildSqliteSourceZip(zipPath, path.join(dataRoot, 'src'), 'alice');
         const dirs = dirsForHandle('realuser');
-        fs.writeFileSync(path.join(dirs.chats, 'Alice'), 'not a directory');
         let movedSnapshot;
         const error = await crossModeRestore(zipPath, { engineKind: 'sqlite', handle: 'alice' }, dirs,
             { settings: true, chats: true }, 'overwrite', { dataRoot, currentEngine: dstEngine,
                 onProgress: event => {
                     if (event.stage !== 'settings-copied') return;
+                    fs.mkdirSync(dirs.chats, { recursive: true });
+                    fs.writeFileSync(path.join(dirs.chats, 'Alice'), 'not a directory');
                     const backupRoot = path.join(dataRoot, '_storage-migrations');
                     const snapshot = fs.readdirSync(backupRoot).find(name => name.endsWith('-realuser'));
                     movedSnapshot = path.join(backupRoot, snapshot + '-held');
@@ -417,6 +527,7 @@ describe('crossModeRestore — error paths', () => {
             dumpUser: (...args) => dstEngine.dumpUser(...args),
             restoreUser: (...args) => dstEngine.restoreUser(...args),
             deleteUser: (...args) => dstEngine.deleteUser(...args),
+            clearUserCategories: (...args) => dstEngine.clearUserCategories(...args),
             close: (...args) => dstEngine.close(...args),
         };
 
@@ -470,6 +581,7 @@ describe('crossModeRestore — error paths', () => {
             dumpUser: (...args) => dstEngine.dumpUser(...args),
             restoreUser: (...args) => dstEngine.restoreUser(...args),
             deleteUser: (...args) => dstEngine.deleteUser(...args),
+            clearUserCategories: (...args) => dstEngine.clearUserCategories(...args),
             close: (...args) => dstEngine.close(...args),
         };
 
@@ -798,5 +910,59 @@ describe('crossModeRestore — fs ZIP to sqlite preserves chat backups', () => {
         expect(fs.existsSync(chatBackupPath)).toBe(true);
         expect(fs.readFileSync(chatBackupPath, 'utf8')).toBe(chatBackupContent);
         expect(fs.existsSync(settingsBackupPath)).toBe(false);
+    });
+
+    test('fs ZIP to sqlite overwrite replaces stale SQL rows and extracts card-apps, skills, and image-metadata.json', async () => {
+        const zipPath = path.join(dataRoot, 'fs-to-sqlite-overwrite.zip');
+        await new Promise((resolve, reject) => {
+            const out = fs.createWriteStream(zipPath);
+            const arc = archiver('zip');
+            arc.on('error', reject);
+            out.on('close', resolve);
+            arc.pipe(out);
+            arc.append('{"chat_metadata":{}}\n{"name":"Alice","mes":"fresh"}\n', { name: 'chats/Alice/fresh.jsonl' });
+            arc.append('<h1>fresh-app</h1>', { name: 'card-apps/Alice/index.html' });
+            arc.append('---\nname: s1\n---\n', { name: 'skills/character/Alice.png/s1/SKILL.md' });
+            arc.append('{"version":1,"images":{},"folders":[]}', { name: 'image-metadata.json' });
+            arc.finalize();
+        });
+
+        const liveRoot = path.join(dataRoot, 'realuser-overwrite');
+        const liveDirs = {
+            root: liveRoot,
+            backups: path.join(liveRoot, 'backups'),
+            characters: path.join(liveRoot, 'characters'),
+            cardApps: path.join(liveRoot, 'card-apps'),
+            avatars: path.join(liveRoot, 'User Avatars'),
+            backgrounds: path.join(liveRoot, 'backgrounds'),
+            assets: path.join(liveRoot, 'assets'),
+            files: path.join(liveRoot, 'user', 'files'),
+            userImages: path.join(liveRoot, 'user', 'images'),
+            comfyWorkflows: path.join(liveRoot, 'user', 'workflows'),
+            extensions: path.join(liveRoot, 'extensions'),
+            vectors: path.join(liveRoot, 'vectors'),
+        };
+        fs.mkdirSync(liveDirs.root, { recursive: true });
+        sqliteEngine = new SqliteEngine({ directoriesByHandle: () => liveDirs });
+        const chats = new ChatRepo({ engine: sqliteEngine });
+        const worlds = new WorldInfoRepo({ engine: sqliteEngine });
+        await chats.save('realuser-overwrite', 'OldChar', 'stale', { user_name: 'u' }, [{ name: 'u', mes: 'old' }], null);
+        await worlds.save('realuser-overwrite', 'keepWorld', { entries: {} });
+
+        await crossModeRestore(
+            zipPath,
+            { engineKind: 'fs' },
+            liveDirs,
+            { chats: true, characters: true, assets: true, lorebooks: false, settings: false },
+            'overwrite',
+            { dataRoot, currentEngine: sqliteEngine },
+        );
+
+        expect(await chats.get('realuser-overwrite', 'OldChar', 'stale')).toBeNull();
+        expect(await chats.get('realuser-overwrite', 'Alice', 'fresh')).not.toBeNull();
+        expect(await worlds.get('realuser-overwrite', 'keepWorld')).not.toBeNull();
+        expect(fs.readFileSync(path.join(liveDirs.cardApps, 'Alice', 'index.html'), 'utf8')).toBe('<h1>fresh-app</h1>');
+        expect(fs.readFileSync(path.join(liveDirs.root, 'skills', 'character', 'Alice.png', 's1', 'SKILL.md'), 'utf8')).toBe('---\nname: s1\n---\n');
+        expect(fs.readFileSync(path.join(liveDirs.root, 'image-metadata.json'), 'utf8')).toBe('{"version":1,"images":{},"folders":[]}');
     });
 });

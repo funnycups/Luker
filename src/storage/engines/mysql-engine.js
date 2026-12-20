@@ -60,7 +60,7 @@ export const MYSQL_DUMP_DIALECT = Object.freeze({
 const DUMP_DIALECT = MYSQL_DUMP_DIALECT;
 
 import { deleteUserRows, isTableSelected, namedDocBucketCondition } from './user-tables.js';
-import { normalizeEngineCategories } from '../migration/selection-mapping.js';
+import { hasAnyEngineCategory, normalizeEngineCategories } from '../migration/selection-mapping.js';
 import { buildUserStorageUsage } from './storage-usage.js';
 
 // mysql2 parses JSON columns into JS objects by default; Postgres returns
@@ -372,6 +372,21 @@ export class MysqlEngine {
             }, { retries: this._retries.transient });
         } catch (err) {
             logEngineError(this.kind, 'delete-user', handle, err);
+            throw err;
+        }
+    }
+
+    async clearUserCategories(handle, categories = null) {
+        const cats = categories == null ? null : normalizeEngineCategories(categories);
+        if (cats != null && !hasAnyEngineCategory(cats)) return;
+        await this._ensureSchema();
+        try {
+            await withRetry(async () => {
+                const conn = await acquireWithTimeout(this._pool, this._acquireTimeoutMs);
+                await this._runConnTransaction(conn, handle, 'clear-categories-connection', () => deleteUserRows(conn, handle, '?', cats));
+            }, { retries: this._retries.transient });
+        } catch (err) {
+            logEngineError(this.kind, 'clear-categories', handle, err);
             throw err;
         }
     }

@@ -53,7 +53,7 @@ export const PG_DUMP_DIALECT = Object.freeze({
 const DUMP_DIALECT = PG_DUMP_DIALECT;
 
 import { deleteUserRows, isTableSelected, namedDocBucketCondition } from './user-tables.js';
-import { normalizeEngineCategories } from '../migration/selection-mapping.js';
+import { hasAnyEngineCategory, normalizeEngineCategories } from '../migration/selection-mapping.js';
 import { buildUserStorageUsage } from './storage-usage.js';
 
 // pg parses JSONB into JS objects by default; mysql2 parses JSON the same way.
@@ -304,6 +304,21 @@ export class PgEngine {
             }, { retries: this._retries.transient });
         } catch (err) {
             logEngineError(this.kind, 'delete-user', handle, err);
+            throw err;
+        }
+    }
+
+    async clearUserCategories(handle, categories = null) {
+        const cats = categories == null ? null : normalizeEngineCategories(categories);
+        if (cats != null && !hasAnyEngineCategory(cats)) return;
+        await this._ensureSchema();
+        try {
+            await withRetry(async () => {
+                const client = await this._pool.connect();
+                await this._runClientTransaction(client, handle, 'clear-categories-connection', () => deleteUserRows(client, handle, '$1', cats));
+            }, { retries: this._retries.transient });
+        } catch (err) {
+            logEngineError(this.kind, 'clear-categories', handle, err);
             throw err;
         }
     }

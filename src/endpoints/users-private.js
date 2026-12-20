@@ -20,6 +20,7 @@ import { PUBLIC_DIRECTORIES, UPLOADS_DIRECTORY } from '../constants.js';
 import { checkForNewContent } from './content-manager.js';
 import { invalidateRecentChatIndex } from '../chats/recent-index.js';
 import { invalidateLegacyThemeMigration } from '../themes/theme-migration.js';
+import { invalidateSkillMemoryIndex } from '../skills/index-invalidation.js';
 import { buildLanUrlCandidateDetails, color, Cache, getConfigValue, ensureDirectory, hasGitMetadataSegment, isMainServerLoopbackOnly, isValidUrl, normalizeZipEntryPath, trimTrailingSlash } from '../util.js';
 import {
     classifyExtensionGitPath,
@@ -2057,6 +2058,7 @@ router.post('/restore-backup', async (request, response) => {
         );
         await invalidateRecentChatIndex({ handle, directories });
         invalidateLegacyThemeMigration(handle);
+        invalidateSkillMemoryIndex(handle);
 
         const payload = { mode, ...restoreResult };
         if (stream) {
@@ -2165,6 +2167,7 @@ router.post('/lan-migration/import', async (request, response) => {
         );
         await invalidateRecentChatIndex({ handle, directories });
         invalidateLegacyThemeMigration(handle);
+        invalidateSkillMemoryIndex(handle);
 
         const payload = {
             mode,
@@ -2244,6 +2247,7 @@ router.post('/import/data-zip', async (request, response) => {
             directories: request.user.directories,
         });
         invalidateLegacyThemeMigration(request.user.profile.handle);
+        invalidateSkillMemoryIndex(request.user.profile.handle);
 
         return response.json({
             mode,

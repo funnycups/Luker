@@ -353,14 +353,7 @@ describe.each(pairs())('cross-mode restore: $src → $dst', ({ src, dst, sameMod
             expect(probe.preset?.temperature).toBe(0.7);
             expect(probe.theme?.accent).toBe('#abc');
             expect(probe.group?.id).toBe('g1');
-            if (!sameMode) {
-                // stats is migrated by MigrationRunner in cross-mode flows. The
-                // same-mode restore handler doesn't include stats.json in any
-                // selection category (it's derived from chats and intentionally
-                // omitted from the backup ZIP target list), so stats won't land
-                // back on the live engine through the same-mode path.
-                expect(probe.stats?.totalChats).toBe(5);
-            }
+            expect(probe.stats?.totalChats).toBe(5);
         } finally {
             try { await scratchTeardown(); } catch { /* best-effort */ }
         }

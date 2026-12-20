@@ -152,8 +152,75 @@ describe.each(ENDPOINT_HARNESSES)('backups/ category separation on $name', ({ mo
         expect(fs.readFileSync(restoredChatBackup, 'utf8')).toContain('restored backup');
         expect(fs.existsSync(existingSettingsBackup)).toBe(true);
         expect(fs.existsSync(path.join(harness.dirs.backups, 'settings_other_20260102-120000.json'))).toBe(false);
-        // In same-mode fs overwrite, old chat backups are replaced while settings backups stay intact.
-        expect(fs.existsSync(oldChatBackup)).toBe(mode !== 'fs');
+        // Overwrite must replace old chat backups in both same-mode and cross-mode restores while keeping settings backups intact.
+        expect(fs.existsSync(oldChatBackup)).toBe(false);
+    });
+
+    test('card-apps, skills scopes, image-metadata.json, and fs stats.json follow their owning categories', async () => {
+        const cardAppFile = path.join(harness.dirs.cardApps, 'Alice', 'index.html');
+        const charSkill = path.join(harness.dirs.root, 'skills', 'character', 'Alice.png', 's-char', 'SKILL.md');
+        const presetSkill = path.join(harness.dirs.root, 'skills', 'preset', 'Default', 's-preset', 'SKILL.md');
+        const orchSkill = path.join(harness.dirs.root, 'skills', 'orch-preset', 'spec', 'Plan', 's-orch', 'SKILL.md');
+        const globalSkill = path.join(harness.dirs.root, 'skills', 'global', 's-global', 'SKILL.md');
+        const imageMeta = path.join(harness.dirs.root, 'image-metadata.json');
+        const statsFile = path.join(harness.dirs.root, 'stats.json');
+
+        for (const [filePath, content] of [
+            [cardAppFile, '<h1>card-app</h1>'],
+            [charSkill, '---\nname: s-char\n---\n'],
+            [presetSkill, '---\nname: s-preset\n---\n'],
+            [orchSkill, '---\nname: s-orch\n---\n'],
+            [globalSkill, '---\nname: s-global\n---\n'],
+            [imageMeta, '{"version":1,"images":{},"folders":[]}'],
+            [statsFile, '{"totalChats":9}'],
+        ]) {
+            fs.mkdirSync(path.dirname(filePath), { recursive: true });
+            fs.writeFileSync(filePath, content, 'utf8');
+        }
+
+        const charRes = await postBackup(harness, emptySelection({ characters: true }));
+        expect(charRes.status).toBe(200);
+        const charZip = path.join(harness.dataRoot, 'chars-only.zip');
+        fs.writeFileSync(charZip, charRes.body);
+        const charEntries = await listZipEntries(charZip);
+        expect(charEntries).toContain('card-apps/Alice/index.html');
+        expect(charEntries).toContain('skills/character/Alice.png/s-char/SKILL.md');
+        expect(charEntries).not.toContain('skills/preset/Default/s-preset/SKILL.md');
+        expect(charEntries).not.toContain('skills/global/s-global/SKILL.md');
+        expect(charEntries).not.toContain('image-metadata.json');
+
+        const presetRes = await postBackup(harness, emptySelection({ presets: true }));
+        expect(presetRes.status).toBe(200);
+        const presetZip = path.join(harness.dataRoot, 'presets-only.zip');
+        fs.writeFileSync(presetZip, presetRes.body);
+        const presetEntries = await listZipEntries(presetZip);
+        expect(presetEntries).toContain('skills/preset/Default/s-preset/SKILL.md');
+        expect(presetEntries).toContain('skills/orch-preset/spec/Plan/s-orch/SKILL.md');
+        expect(presetEntries).not.toContain('skills/character/Alice.png/s-char/SKILL.md');
+        expect(presetEntries).not.toContain('skills/global/s-global/SKILL.md');
+
+        const settingsRes = await postBackup(harness, emptySelection({ settings: true }));
+        expect(settingsRes.status).toBe(200);
+        const settingsZip = path.join(harness.dataRoot, 'settings-only-skills.zip');
+        fs.writeFileSync(settingsZip, settingsRes.body);
+        const settingsEntries = await listZipEntries(settingsZip);
+        expect(settingsEntries).toContain('skills/global/s-global/SKILL.md');
+        expect(settingsEntries).not.toContain('skills/character/Alice.png/s-char/SKILL.md');
+        expect(settingsEntries).not.toContain('skills/preset/Default/s-preset/SKILL.md');
+
+        const assetsRes = await postBackup(harness, emptySelection({ assets: true }));
+        expect(assetsRes.status).toBe(200);
+        const assetsZip = path.join(harness.dataRoot, 'assets-only.zip');
+        fs.writeFileSync(assetsZip, assetsRes.body);
+        const assetsEntries = await listZipEntries(assetsZip);
+        expect(assetsEntries).toContain('image-metadata.json');
+
+        const chatsRes = await postBackup(harness, emptySelection({ chats: true }));
+        expect(chatsRes.status).toBe(200);
+        const chatsZip = path.join(harness.dataRoot, 'chats-stats.zip');
+        fs.writeFileSync(chatsZip, chatsRes.body);
+        const chatsEntries = await listZipEntries(chatsZip);
+        expect(chatsEntries.includes('stats.json')).toBe(true);
     });
 
     test('restoring a legacy fs ZIP with settings-only in overwrite mode preserves existing chat backups', async () => {

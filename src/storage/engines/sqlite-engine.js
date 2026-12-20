@@ -26,7 +26,7 @@ const SQLITE_PAYLOAD_ERROR_PREFIXES = Object.freeze([
 ]);
 
 import { USER_TABLES as SQLITE_USER_TABLES, isTableSelected, namedDocBucketCondition } from './user-tables.js';
-import { isFullEngineCategories, normalizeEngineCategories } from '../migration/selection-mapping.js';
+import { hasAnyEngineCategory, isFullEngineCategories, normalizeEngineCategories } from '../migration/selection-mapping.js';
 import { buildUserStorageUsage } from './storage-usage.js';
 export { SQLITE_USER_TABLES };
 
@@ -364,6 +364,66 @@ export class SqliteEngine {
             this._dbs.delete(handle);
             this._txTail.delete(handle);
         }
+    }
+
+    /**
+     * Deletes rows belonging to the selected engine categories for `handle`
+     * inside a single serialized transaction without touching unselected
+     * categories or creating a new SQLite file if none exists.
+     * @param {string} handle
+     * @param {Record<string, unknown>|null} [categories]
+     */
+    async clearUserCategories(handle, categories = null) {
+        this._assertOpen();
+        const cats = categories == null ? null : normalizeEngineCategories(categories);
+        if (cats != null && !hasAnyEngineCategory(cats)) return;
+        const prev = this._txTail.get(handle) || Promise.resolve();
+        const run = prev.then(() => {
+            this._assertOpen();
+            if (!this._dbs.has(handle)) {
+                const dbPath = path.join(this._directoriesByHandle(handle).root, 'luker-storage.sqlite');
+                if (!fs.existsSync(dbPath)) {
+                    return;
+                }
+            }
+            const db = this._dbFor(handle);
+            db.exec('BEGIN IMMEDIATE');
+            try {
+                for (const table of SQLITE_USER_TABLES) {
+                    if (cats != null && !isTableSelected(table, cats)) continue;
+                    const cond = table === 'named_docs' ? namedDocBucketCondition(cats) : null;
+                    db.prepare(
+                        cond
+                            ? `DELETE FROM ${table} WHERE handle = ? AND ${cond}`
+                            : `DELETE FROM ${table} WHERE handle = ?`,
+                    ).run(handle);
+                }
+                db.exec('COMMIT');
+                this._invalidateSettingsCache(handle);
+            } catch (err) {
+                if (db.inTransaction !== false) {
+                    try {
+                        db.exec('ROLLBACK');
+                        this._invalidateSettingsCache(handle);
+                    } catch (rollbackErr) {
+                        this._evictWedgedDb(handle, db, 'after ROLLBACK failure');
+                        throw new TransactionOutcomeUnknownError('ROLLBACK', err, rollbackErr);
+                    }
+                    if (db.inTransaction === true) {
+                        this._evictWedgedDb(handle, db, 'still in transaction after ROLLBACK');
+                    }
+                }
+                throw err;
+            }
+        });
+        const tail = run.catch(() => {});
+        this._txTail.set(handle, tail);
+        tail.finally(() => {
+            if (this._txTail.get(handle) === tail) {
+                this._txTail.delete(handle);
+            }
+        });
+        return run;
     }
 
     /**

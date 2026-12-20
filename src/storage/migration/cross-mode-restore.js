@@ -47,6 +47,7 @@ import {
     ENGINE_CATEGORY_KEYS,
     FS_TREE_CATEGORIES,
     classifyBackupDirEntry,
+    classifySkillDirEntry,
     selectionToEngineCategories,
     normalizeEngineCategories,
     intersectEngineCategories,
@@ -151,6 +152,9 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
         fs.mkdirSync(dirs.root, { recursive: true });
     }
 
+    const snapshotEngine = (shouldMigrateEngine || currentEngine.kind === 'sqlite') ? currentEngine : null;
+    const hasFsTreeWork = hasSelectedFsTreeTargets(selection, { includeGlobalExtensions: !!opts.includeGlobalExtensions });
+
     let cleanupWarning = null;
     try {
         let migrationStats = {
@@ -166,30 +170,35 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
         };
 
         if (shouldMigrateEngine) {
-            // 1. Materialize transient source engine populated from the ZIP.
+            // 1. Materialize transient source engine populated from the ZIP
+            //    before touching any live destination state.
             transient = await materializeTransientSource(engineMeta, zipPath, {
                 dataRoot, scratchHandle, scratchCreds,
             });
+        }
 
-            // 2. Snapshot live destination (overwrite mode only — merge mode
-            //    intentionally proceeds without a destination snapshot).
-            if (mode === 'overwrite') {
-                try {
-                    snapshotPath = await snapshotUser({
-                        handle,
-                        userRoot: dirs.root,
-                        backupRoot,
-                        engine: currentEngine,
-                    });
-                } catch (err) {
-                    throw new CrossModeConversionFailedError(err, {
-                        rollback: 'not-started',
-                        snapshotPath: null,
-                    });
-                }
+        // 2. Snapshot live destination unconditionally in overwrite mode so
+        //    both DB-backed and FS-only restores can roll back on failure.
+        if (mode === 'overwrite' && (shouldMigrateEngine || hasFsTreeWork)) {
+            try {
+                snapshotPath = await snapshotUser({
+                    handle,
+                    userRoot: dirs.root,
+                    backupRoot,
+                    engine: snapshotEngine,
+                });
+            } catch (err) {
+                throw new CrossModeConversionFailedError(err, {
+                    rollback: 'not-started',
+                    snapshotPath: null,
+                });
             }
+        }
 
+        if (shouldMigrateEngine) {
             // 3. MigrationRunner: scratch source → live destination.
+            //    In overwrite mode, clear existing rows/files in the selected
+            //    categories first so stale records do not survive as a merge.
             const sourceRepos = buildRepos(transient.engine);
             const destRepos = buildRepos(currentEngine);
             const runnerCategories = {
@@ -216,6 +225,9 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
             });
 
             destinationStarted = true;
+            if (mode === 'overwrite') {
+                await currentEngine.clearUserCategories(handle, effectiveCategories);
+            }
             migrationStats = await runner.migrateUser(scratchHandle, {
                 destHandle: handle,
                 onProgress: (event) => {
@@ -228,7 +240,11 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
         }
 
         // 4. Extract fs-tree categories straight into the live user's dirs.
+        if (hasFsTreeWork) {
+            destinationStarted = true;
+        }
         const extractResult = await extractFsTreeCategories(zipPath, dirs, selection, {
+            mode,
             includeGlobalExtensions: !!opts.includeGlobalExtensions,
             onProgress,
         });
@@ -283,7 +299,7 @@ export async function crossModeRestore(zipPath, engineMeta, dirs, selection, mod
         // failure). Wrapping a creds-required error in a
         // generic conversion failure would silently degrade it to 500 and
         // lose the structured payload the UI uses to prompt the operator.
-        return await recoverCrossModeFailure(err, { destinationStarted, snapshotPath, transient, handle, dirs, currentEngine });
+        return await recoverCrossModeFailure(err, { destinationStarted, snapshotPath, transient, handle, dirs, currentEngine: snapshotEngine });
     } finally {
         try { setReadOnly(false); } catch { /* best-effort */ }
         if (heartbeat) {
@@ -345,10 +361,81 @@ async function tryAcquireLock(dataRoot, holderId) {
     }
 }
 
+function hasSelectedFsTreeTargets(selection, { includeGlobalExtensions = false } = {}) {
+    for (const cat of FS_TREE_CATEGORIES) {
+        if (cat === 'globalExtensions' && !includeGlobalExtensions) continue;
+        if (selection?.[cat]) return true;
+    }
+    if (selection?.chats || selection?.settings || selection?.secrets) return true;
+    if (selection?.settings || selection?.presets || selection?.characters) return true;
+    return false;
+}
+
+async function clearDirectoryContents(dirPath) {
+    let entries;
+    try {
+        entries = await fsPromises.readdir(dirPath);
+    } catch (err) {
+        if (err?.code === 'ENOENT') return;
+        throw err;
+    }
+    for (const name of entries) {
+        await fsPromises.rm(path.join(dirPath, name), { recursive: true, force: true });
+    }
+}
+
+async function clearFilteredDirectoryEntries(rootDir, match) {
+    const walk = async (currentDir, relPrefix) => {
+        let entries;
+        try {
+            entries = await fsPromises.readdir(currentDir, { withFileTypes: true });
+        } catch (err) {
+            if (err?.code === 'ENOENT') return;
+            throw err;
+        }
+        for (const entry of entries) {
+            const fullPath = path.join(currentDir, entry.name);
+            const relPosixPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+            if (entry.isDirectory()) {
+                await walk(fullPath, relPosixPath);
+                const remaining = await fsPromises.readdir(fullPath).catch(() => null);
+                if (Array.isArray(remaining) && remaining.length === 0) {
+                    await fsPromises.rmdir(fullPath).catch(() => {});
+                }
+            } else if (match(relPosixPath)) {
+                await fsPromises.rm(fullPath, { force: true });
+            }
+        }
+    };
+    await walk(rootDir, '');
+}
+
+async function clearFsTreeTargets(rules) {
+    const clearedExact = new Set();
+    const clearedWholeDirs = new Set();
+    for (const rule of rules) {
+        if (rule.exact) {
+            if (clearedExact.has(rule.targetPath)) continue;
+            clearedExact.add(rule.targetPath);
+            await fsPromises.rm(rule.targetPath, { force: true });
+            continue;
+        }
+        if (typeof rule.match === 'function') {
+            if (clearedWholeDirs.has(rule.targetDir)) continue;
+            await clearFilteredDirectoryEntries(rule.targetDir, rule.match);
+            continue;
+        }
+        if (clearedWholeDirs.has(rule.targetDir)) continue;
+        clearedWholeDirs.add(rule.targetDir);
+        await clearDirectoryContents(rule.targetDir);
+    }
+}
+
 /**
  * Stream-extract entries from `zipPath` into the live user's `dirs`, restricted
- * to the FS_TREE_CATEGORIES the user selected. Engine sentinels and
- * non-selected paths are skipped. Returns `{restoredCount, failedCount}`.
+ * to the FS_TREE_CATEGORIES (plus filtered `backups/` and `skills/`) the user
+ * selected. Engine sentinels and non-selected paths are skipped. Returns
+ * `{restoredCount, failedCount}`.
  *
  * This is independent of users-private.js's restoreUserBackupArchive on
  * purpose: that function handles the same-mode path end-to-end (including
@@ -359,9 +446,10 @@ async function tryAcquireLock(dataRoot, holderId) {
  * @param {string} zipPath
  * @param {object} dirs            Live user directories object (root + per-category subdirs).
  * @param {object} selection
- * @param {{ includeGlobalExtensions?: boolean, onProgress?: Function }} opts
+ * @param {{ mode?: 'merge'|'overwrite', includeGlobalExtensions?: boolean, onProgress?: Function }} opts
  */
 export async function extractFsTreeCategories(zipPath, dirs, selection, opts = {}) {
+    const mode = opts.mode === 'overwrite' ? 'overwrite' : 'merge';
     const includeGlobalExtensions = !!opts.includeGlobalExtensions;
     const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
 
@@ -375,16 +463,20 @@ export async function extractFsTreeCategories(zipPath, dirs, selection, opts = {
         if (selection?.[cat]) enabled.add(cat);
     }
     const hasBackupSelection = Boolean(selection?.chats || selection?.settings || selection?.secrets);
-    if (enabled.size === 0 && !hasBackupSelection) {
+    const hasSkillSelection = Boolean(selection?.settings || selection?.presets || selection?.characters);
+    if (enabled.size === 0 && !hasBackupSelection && !hasSkillSelection) {
         return { restoredCount: 0, failedCount: 0 };
     }
 
     // Each entry: { prefix: zip-entry-prefix (relative, posix), targetDir: absolute }.
-    // Empty prefix means "exact filename" (settings.json, secrets.json, stats.json
-    // — single-file categories).
+    // Exact rules match a single root-relative file (secrets.json, image-metadata.json).
     const rules = buildFsTreeRules(enabled, dirs, selection);
     if (rules.length === 0) {
         return { restoredCount: 0, failedCount: 0 };
+    }
+
+    if (mode === 'overwrite') {
+        await clearFsTreeTargets(rules);
     }
 
     let restoredCount = 0;
@@ -502,20 +594,23 @@ function buildFsTreeRules(enabled, dirs, selection = {}) {
         rules.push({ prefix: 'secrets.json', targetPath: path.resolve(dirs.root, 'secrets.json'), exact: true });
     }
     if (enabled.has('characters')) {
-        rules.push({ prefix: 'characters/', targetDir: path.resolve(dirs.characters), exact: false });
-        rules.push({ prefix: 'User Avatars/', targetDir: path.resolve(dirs.avatars), exact: false });
-        rules.push({ prefix: 'backgrounds/', targetDir: path.resolve(dirs.backgrounds), exact: false });
+        if (dirs.characters) rules.push({ prefix: 'characters/', targetDir: path.resolve(dirs.characters), exact: false });
+        if (dirs.avatars) rules.push({ prefix: 'User Avatars/', targetDir: path.resolve(dirs.avatars), exact: false });
+        if (dirs.backgrounds) rules.push({ prefix: 'backgrounds/', targetDir: path.resolve(dirs.backgrounds), exact: false });
+        const cardAppsDir = dirs.cardApps ? path.resolve(dirs.cardApps) : (dirs.root ? path.resolve(dirs.root, 'card-apps') : null);
+        if (cardAppsDir) rules.push({ prefix: 'card-apps/', targetDir: cardAppsDir, exact: false });
     }
     if (enabled.has('assets')) {
-        rules.push({ prefix: 'assets/', targetDir: path.resolve(dirs.assets), exact: false });
-        rules.push({ prefix: 'user/files/', targetDir: path.resolve(dirs.files), exact: false });
-        rules.push({ prefix: 'user/images/', targetDir: path.resolve(dirs.userImages), exact: false });
-        rules.push({ prefix: 'user/workflows/', targetDir: path.resolve(dirs.comfyWorkflows), exact: false });
+        if (dirs.assets) rules.push({ prefix: 'assets/', targetDir: path.resolve(dirs.assets), exact: false });
+        if (dirs.files) rules.push({ prefix: 'user/files/', targetDir: path.resolve(dirs.files), exact: false });
+        if (dirs.userImages) rules.push({ prefix: 'user/images/', targetDir: path.resolve(dirs.userImages), exact: false });
+        if (dirs.comfyWorkflows) rules.push({ prefix: 'user/workflows/', targetDir: path.resolve(dirs.comfyWorkflows), exact: false });
+        if (dirs.root) rules.push({ prefix: 'image-metadata.json', targetPath: path.resolve(dirs.root, 'image-metadata.json'), exact: true });
     }
-    if (enabled.has('extensions')) {
+    if (enabled.has('extensions') && dirs.extensions) {
         rules.push({ prefix: 'extensions/', targetDir: path.resolve(dirs.extensions), exact: false, allowSanitizedGit: true });
     }
-    if (enabled.has('vectors')) {
+    if (enabled.has('vectors') && dirs.vectors) {
         rules.push({ prefix: 'vectors/', targetDir: path.resolve(dirs.vectors), exact: false });
     }
     if (enabled.has('globalExtensions')) {
@@ -534,11 +629,24 @@ function buildFsTreeRules(enabled, dirs, selection = {}) {
     if (selection?.chats || selection?.settings || selection?.secrets) {
         const backupsDir = dirs.backups ? path.resolve(dirs.backups) : (dirs.root ? path.resolve(dirs.root, 'backups') : null);
         if (backupsDir) {
+            const allBackupsMatched = Boolean(selection?.chats && selection?.settings && selection?.secrets);
             rules.push({
                 prefix: 'backups/',
                 targetDir: backupsDir,
                 exact: false,
-                match: (suffix) => Boolean(selection[classifyBackupDirEntry(suffix)]),
+                match: allBackupsMatched ? null : (suffix) => Boolean(selection[classifyBackupDirEntry(suffix)]),
+            });
+        }
+    }
+    if (selection?.settings || selection?.presets || selection?.characters) {
+        const skillsDir = dirs.root ? path.resolve(dirs.root, 'skills') : null;
+        if (skillsDir) {
+            const allSkillsMatched = Boolean(selection?.settings && selection?.presets && selection?.characters);
+            rules.push({
+                prefix: 'skills/',
+                targetDir: skillsDir,
+                exact: false,
+                match: allSkillsMatched ? null : (suffix) => Boolean(selection[classifySkillDirEntry(suffix)]),
             });
         }
     }

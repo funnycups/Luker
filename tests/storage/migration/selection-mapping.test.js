@@ -1,8 +1,25 @@
 import {
     FS_TREE_CATEGORIES,
     classifyBackupDirEntry,
+    classifySkillDirEntry,
     selectionToRunnerCategories,
 } from '../../../src/storage/migration/selection-mapping.js';
+
+describe('classifySkillDirEntry', () => {
+    test('routes character skills to characters', () => {
+        expect(classifySkillDirEntry('character/Alice.png/my-skill/SKILL.md')).toBe('characters');
+    });
+
+    test('routes preset and orch-preset skills to presets', () => {
+        expect(classifySkillDirEntry('preset/Default/my-skill/SKILL.md')).toBe('presets');
+        expect(classifySkillDirEntry('orch-preset/spec/Flow/my-skill/SKILL.md')).toBe('presets');
+    });
+
+    test('routes global and other skill entries to settings', () => {
+        expect(classifySkillDirEntry('global/my-skill/SKILL.md')).toBe('settings');
+        expect(classifySkillDirEntry('custom/other.md')).toBe('settings');
+    });
+});
 
 describe('classifyBackupDirEntry', () => {
     test('routes top-level chat_*.jsonl to chats', () => {
