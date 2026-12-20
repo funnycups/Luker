@@ -13,6 +13,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 - Added NovelAI Diffusion V5 support, covering V5 Full, V5 Curated, V5 Full Medium Effort, and multi-image Precise Reference with character, style, and outfit references.
 - Fixed opening Image Generation in Workbench freezing the application or sending repeated ComfyUI workflow requests.
+- Fixed image generation failing or aborting when switching the app to the background before the result finishes returning.
 
 ### Platform
 
