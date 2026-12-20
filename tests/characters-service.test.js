@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import AdmZip from 'adm-zip';
 
+import { USER_DIRECTORY_TEMPLATE } from '../src/constants.js';
 import encodePng from '../src/png/encode.js';
 import extractPng from '../src/png/extract.js';
 import { read as readCardChunk, stripCharacterMetadata, write as writeCardChunk } from '../src/character-card-parser.js';
@@ -83,25 +84,9 @@ afterAll(() => {
 });
 
 function buildUserDirectories(userRoot) {
-    return {
-        root: userRoot,
-        thumbnails: path.join(userRoot, 'thumbnails'),
-        thumbnailsBg: path.join(userRoot, 'thumbnails/bg'),
-        thumbnailsAvatar: path.join(userRoot, 'thumbnails/avatar'),
-        thumbnailsPersona: path.join(userRoot, 'thumbnails/persona'),
-        worlds: path.join(userRoot, 'worlds'),
-        user: path.join(userRoot, 'user'),
-        avatars: path.join(userRoot, 'User Avatars'),
-        userImages: path.join(userRoot, 'user/images'),
-        groups: path.join(userRoot, 'groups'),
-        groupChats: path.join(userRoot, 'group chats'),
-        chats: path.join(userRoot, 'chats'),
-        characters: path.join(userRoot, 'characters'),
-        backgrounds: path.join(userRoot, 'backgrounds'),
-        backups: path.join(userRoot, 'backups'),
-        cardApps: path.join(userRoot, 'card-apps'),
-        states: path.join(userRoot, 'states'),
-    };
+    return Object.fromEntries(
+        Object.entries(USER_DIRECTORY_TEMPLATE).map(([key, rel]) => [key, rel ? path.join(userRoot, rel) : userRoot]),
+    );
 }
 
 function seedCardFile(charsDir, fileName, card) {
