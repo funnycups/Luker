@@ -396,4 +396,88 @@ describe('installFetchProxy', () => {
             expect.objectContaining({ attempt: 3 }),
         );
     });
+
+    test('restores original stream terminalError across json/text/arrayBuffer/blob/bytes and chained clone() when Blink masks it as TypeError', async () => {
+        const { installFetchProxy } = await import('../public/scripts/ws-delivery.js');
+        let streamController = null;
+        let terminalError = null;
+        const origJson = Response.prototype.json;
+        const origText = Response.prototype.text;
+        const origArrayBuffer = Response.prototype.arrayBuffer;
+        const origBlob = Response.prototype.blob;
+        const simulateBlinkMask = (fn) => async function (...args) {
+            try {
+                return await fn.apply(this, args);
+            } catch {
+                throw new TypeError('Failed to fetch');
+            }
+        };
+        Response.prototype.json = simulateBlinkMask(origJson);
+        Response.prototype.text = simulateBlinkMask(origText);
+        Response.prototype.arrayBuffer = simulateBlinkMask(origArrayBuffer);
+        Response.prototype.blob = simulateBlinkMask(origBlob);
+
+        try {
+            mockDelivery.subscribe.mockImplementation(() => {
+                terminalError = null;
+                return {
+                    stream: new ReadableStream({ start(c) { streamController = c; } }),
+                    headPromise: Promise.resolve({ status: 200, headers: { 'content-type': 'application/json' } }),
+                    getTerminalError: () => terminalError,
+                    unsubscribe: jest.fn(),
+                };
+            });
+            installFetchProxy(mockDelivery, { originalFetch });
+
+            const resp = await window.fetch('/api/sd/comfy/generate', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ prompt: '{}' }),
+            });
+            const clone1 = resp.clone();
+            const clone2 = clone1.clone();
+            const pJson = resp.json().catch(err => err);
+            const pText = clone1.text().catch(err => err);
+            const pChainedJson = clone2.json().catch(err => err);
+
+            const replayErr = Object.assign(new Error('Generation replay buffer is no longer available.'), {
+                code: 'replay_unavailable',
+                nonRetryable: true,
+            });
+            terminalError = replayErr;
+            streamController.error(replayErr);
+
+            expect(await pJson).toBe(replayErr);
+            expect(await pText).toBe(replayErr);
+            expect(await pChainedJson).toBe(replayErr);
+        } finally {
+            Response.prototype.json = origJson;
+            Response.prototype.text = origText;
+            Response.prototype.arrayBuffer = origArrayBuffer;
+            Response.prototype.blob = origBlob;
+        }
+    });
+
+    test('does not mask genuine JSON SyntaxError when stream closed cleanly without a terminalError', async () => {
+        const { installFetchProxy } = await import('../public/scripts/ws-delivery.js');
+        mockDelivery.subscribe.mockImplementation(() => ({
+            stream: new ReadableStream({
+                start(c) {
+                    c.enqueue(new TextEncoder().encode('not-valid-json'));
+                    c.close();
+                },
+            }),
+            headPromise: Promise.resolve({ status: 200, headers: { 'content-type': 'application/json' } }),
+            getTerminalError: () => null,
+            unsubscribe: jest.fn(),
+        }));
+        installFetchProxy(mockDelivery, { originalFetch });
+
+        const resp = await window.fetch('/api/sd/comfy/generate', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ prompt: '{}' }),
+        });
+        await expect(resp.json()).rejects.toMatchObject({ name: 'SyntaxError' });
+    });
 });

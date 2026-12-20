@@ -584,6 +584,7 @@ export function createLukerDelivery({
                 // sees a retriable 5xx Response.
                 if (msg.code === 'aborted') {
                     const abortErr = new DOMException(msg.message || 'Aborted', 'AbortError');
+                    entry.terminalError = abortErr;
                     if (!entry.headResolved) {
                         entry.headResolved = true;
                         entry.rejectHead(abortErr);
@@ -608,6 +609,7 @@ export function createLukerDelivery({
                         'AbortError',
                     );
                     persistedErr.lukerReplayPersisted = true;
+                    entry.terminalError = persistedErr;
                     if (!entry.headResolved) {
                         entry.headResolved = true;
                         entry.rejectHead(persistedErr);
@@ -629,6 +631,7 @@ export function createLukerDelivery({
                     const unavailableErr = new Error(msg.message || 'Generation replay buffer is no longer available.');
                     unavailableErr.code = 'replay_unavailable';
                     unavailableErr.nonRetryable = true;
+                    entry.terminalError = unavailableErr;
                     if (!entry.headResolved) {
                         entry.headResolved = true;
                         entry.rejectHead(unavailableErr);
@@ -653,7 +656,9 @@ export function createLukerDelivery({
                     try { entry.controller.enqueue(new TextEncoder().encode(body)); } catch { /* ignore */ }
                     try { entry.controller.close(); } catch { /* ignore */ }
                 } else {
-                    try { entry.controller.error(new Error(msg.message || msg.code || 'ws delivery error')); } catch { /* ignore */ }
+                    const streamErr = new Error(msg.message || msg.code || 'ws delivery error');
+                    entry.terminalError = streamErr;
+                    try { entry.controller.error(streamErr); } catch { /* ignore */ }
                 }
                 pending.delete(msg.request_id);
                 entry.onSettle?.();
@@ -768,6 +773,7 @@ export function createLukerDelivery({
             initialHeaders,
             transientSessionId,
             attempt,
+            terminalError: null,
             resolveHead,
             rejectHead,
             headResolved: false,
@@ -848,6 +854,7 @@ export function createLukerDelivery({
         return {
             stream,
             headPromise,
+            getTerminalError: () => entry.terminalError,
             unsubscribe: (reason) => unsubscribe(requestId, reason, entry),
         };
     }
@@ -886,6 +893,7 @@ export function createLukerDelivery({
             if (entry.controller) {
                 try {
                     if (reason instanceof Error || (reason && typeof reason.message === 'string')) {
+                        entry.terminalError = reason;
                         entry.controller.error(reason);
                     } else {
                         entry.controller.close();
@@ -952,12 +960,14 @@ export function createLukerDelivery({
             for (const entry of pending.values()) {
                 disarmEntryTimer(entry);
                 detachAbortListener(entry);
+                const closedErr = new Error('ws-delivery: closed');
+                entry.terminalError = closedErr;
                 if (!entry.headResolved) {
                     entry.headResolved = true;
-                    entry.rejectHead(new Error('ws-delivery: closed'));
+                    entry.rejectHead(closedErr);
                 }
                 if (entry.controller) {
-                    try { entry.controller.error(new Error('ws-delivery: closed')); } catch { /* ignore */ }
+                    try { entry.controller.error(closedErr); } catch { /* ignore */ }
                 }
                 entry.onSettle?.();
             }
@@ -1036,6 +1046,50 @@ export const PROXY_PATTERNS = [
 function defaultShouldProxy(url) {
     const s = String(url || '');
     return PROXY_PATTERNS.some(p => s.includes(p));
+}
+
+const RESPONSE_BODY_CONSUMER_METHODS = ['json', 'text', 'arrayBuffer', 'blob', 'bytes'];
+
+// Chromium/Blink Response body consumers (.json(), .text(), etc.) discard
+// ReadableStream controller.error(err) and reject with a generic
+// TypeError("Failed to fetch"), stripping .code, .nonRetryable, AbortError,
+// and lukerReplayPersisted. Wrap each consumer method and .clone() so stream
+// terminal errors are preserved intact while clean-close errors (e.g., JSON
+// SyntaxError when terminalError is null) pass through untouched.
+function attachStreamErrorPreservation(response, getTerminalError) {
+    if (!response || typeof response !== 'object' || typeof getTerminalError !== 'function') {
+        return response;
+    }
+    for (const method of RESPONSE_BODY_CONSUMER_METHODS) {
+        const orig = response[method];
+        if (typeof orig !== 'function') continue;
+        Object.defineProperty(response, method, {
+            configurable: true,
+            writable: true,
+            async value(...args) {
+                try {
+                    return await orig.apply(this, args);
+                } catch (err) {
+                    const terminalErr = getTerminalError();
+                    if (terminalErr && err !== terminalErr) {
+                        throw terminalErr;
+                    }
+                    throw err;
+                }
+            },
+        });
+    }
+    if (typeof response.clone === 'function') {
+        const origClone = response.clone;
+        Object.defineProperty(response, 'clone', {
+            configurable: true,
+            writable: true,
+            value(...args) {
+                return attachStreamErrorPreservation(origClone.apply(this, args), getTerminalError);
+            },
+        });
+    }
+    return response;
 }
 
 export function installFetchProxy(delivery, options = {}) {
@@ -1178,7 +1232,7 @@ export function installFetchProxy(delivery, options = {}) {
         for (const key of metaKeys) {
             responseMetaByRequestId.set(key, metaSlot);
         }
-        const { stream, headPromise } = delivery.subscribe(requestId, initialHeaders, {
+        const { stream, headPromise, getTerminalError } = delivery.subscribe(requestId, initialHeaders, {
             transientSessionId,
             ...(attemptNumber !== undefined ? { attempt: attemptNumber } : {}),
             timeoutMs: requestTimeoutMs,
@@ -1240,6 +1294,7 @@ export function installFetchProxy(delivery, options = {}) {
             status: head.status || 200,
             headers: mergedHeaders,
         });
+        attachStreamErrorPreservation(resp, getTerminalError);
         responseMetaStore.set(resp, metaSlot);
         return resp;
     }
