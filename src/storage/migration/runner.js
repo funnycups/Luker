@@ -364,8 +364,9 @@ export class MigrationRunner {
         // Presets — iterate unique dirKeys; each dirKey may map from multiple
         // apiIds (kobold + koboldhorde share koboldAI_Settings). Use a Map from
         // dirKey to the first apiId encountered for that dirKey.
-        // Also skip preset_states when presets is off (states are meaningless
-        // without their parent preset).
+        // Preset state records are enumerated independently via listStateRecords
+        // because character-bound and standalone preset states use synthetic
+        // names with no matching parent row in presets.
         if (this._categories.presets) {
             const dirKeyToApiId = new Map();
             for (const [apiId, dirKey] of Object.entries(PRESET_FOLDER_BY_API_ID)) {
@@ -385,19 +386,22 @@ export class MigrationRunner {
                         }
                     }
                     stats.presets++;
-                    const namespaces = await this._src.preset.listStateNamespaces(srcHandle, apiId, name);
-                    for (const ns of namespaces) {
-                        const stateDoc = await this._src.preset.getState(srcHandle, apiId, name, ns);
-                        if (stateDoc == null) continue;
-                        if (!this._dryRun) {
-                            await this._dst.preset.setState(dstHandle, apiId, name, ns, stateDoc);
-                            const dstState = await this._dst.preset.getState(dstHandle, apiId, name, ns);
-                            if (!recordsEqual('preset-state', stateDoc, dstState)) {
-                                throw new Error(`preset state verify mismatch for ${apiId}/${name}/${ns}`);
-                            }
+                }
+                const stateRecords = await this._src.preset.listStateRecords(srcHandle, apiId);
+                for (const record of stateRecords) {
+                    const name = record?.name;
+                    const ns = record?.namespace;
+                    if (!name || !ns) continue;
+                    const stateDoc = await this._src.preset.getState(srcHandle, apiId, name, ns);
+                    if (stateDoc == null) continue;
+                    if (!this._dryRun) {
+                        await this._dst.preset.setState(dstHandle, apiId, name, ns, stateDoc);
+                        const dstState = await this._dst.preset.getState(dstHandle, apiId, name, ns);
+                        if (!recordsEqual('preset-state', stateDoc, dstState)) {
+                            throw new Error(`preset state verify mismatch for ${apiId}/${name}/${ns}`);
                         }
-                        stats.preset_states++;
                     }
+                    stats.preset_states++;
                 }
             }
             onProgress({ stage: 'presets-copied', handle: srcHandle, counts: snapshotCounts(stats) });
@@ -422,19 +426,13 @@ export class MigrationRunner {
             onProgress({ stage: 'worlds-copied', handle: srcHandle, counts: snapshotCounts(stats) });
         }
 
-        // Chats — split into "per-character" and "group" tracks because the FS
-        // engine's chat list only walks `chats/<charDir>/*.jsonl` and never the
-        // `group chats/` directory, while the SQLite engine returns ALL rows
-        // (including group ones). To normalize:
-        //   - Per-character: take whatever listRecent returns, but skip rows
-        //     where key.isGroup is true (a SQLite-only situation; FS already
-        //     filters this naturally).
-        //   - Group chats: enumerate via the source's group docs (each group's
-        //     `chats` array names its member chat ids) — same source-of-truth
-        //     for both engines.
-        // Group chats are also gated by `chats` (group chats are chats).
+        // Chats — enumerate all chats without an arbitrary cap. Per-character
+        // chats are copied from listAll (!key.isGroup), while group chats union
+        // member chat ids from group docs with all group chat records returned
+        // by listAll (key.isGroup) so unreferenced group chats and their state
+        // sidecars also survive migration without duplication.
         if (this._categories.chats) {
-            const allListed = await this._src.chat.listRecent(srcHandle, { limit: 1_000_000 });
+            const allListed = await this._src.chat.listAll(srcHandle);
             const perCharList = allListed.filter((item) => !item.key.isGroup);
             for (const item of perCharList) {
                 const key = item.key;
@@ -481,66 +479,78 @@ export class MigrationRunner {
                     stats.chat_states++;
                 }
             }
-            // Group chats — enumerate via group docs, then read each group chat.
+
+            const seenGroupChats = new Set();
+            const copyGroupChat = async (charDir, rawName, rawGroupId) => {
+                const name = rawName != null ? String(rawName) : '';
+                if (!name) return;
+                const groupId = rawGroupId != null && String(rawGroupId) !== '' ? String(rawGroupId) : name;
+                const dedupeKey = `${charDir ?? ''}\x00${name}\x00${groupId}`;
+                if (seenGroupChats.has(dedupeKey)) return;
+                seenGroupChats.add(dedupeKey);
+
+                const groupOpts = { isGroup: true, groupId };
+                const chat = await this._src.chat.get(srcHandle, charDir, name, groupOpts);
+                if (chat == null) return;
+                if (!this._dryRun) {
+                    await this._dst.chat.saveRaw(
+                        dstHandle, charDir, name,
+                        {
+                            header: chat.header,
+                            body: chat.body,
+                            integrity: chat.integrity,
+                            updatedAt: chat.updatedAt,
+                            createdAt: chat.createdAt,
+                        },
+                        groupOpts,
+                    );
+                    const dstChat = await this._dst.chat.get(dstHandle, charDir, name, groupOpts);
+                    if (!recordsEqual('chat', chat, dstChat)) {
+                        throw new Error(`chat verify mismatch for (group)::${name} (groupId=${groupId})`);
+                    }
+                    if (dstChat?.integrity !== chat.integrity) {
+                        throw new Error(`chat integrity drift for (group)::${name} (groupId=${groupId})`);
+                    }
+                }
+                stats.chats++;
+                const namespaces = await this._src.chat.listStateNamespaces(
+                    srcHandle, charDir, name, groupOpts,
+                );
+                for (const ns of namespaces) {
+                    const stateDoc = await this._src.chat.getState(
+                        srcHandle, charDir, name, ns, groupOpts,
+                    );
+                    if (stateDoc == null) continue;
+                    if (!this._dryRun) {
+                        await this._dst.chat.setState(
+                            dstHandle, charDir, name, ns, stateDoc, groupOpts,
+                        );
+                        const dstState = await this._dst.chat.getState(
+                            dstHandle, charDir, name, ns, groupOpts,
+                        );
+                        if (!recordsEqual('chat-state', stateDoc, dstState)) {
+                            throw new Error(`chat state verify mismatch for (group)::${name}::${ns}`);
+                        }
+                    }
+                    stats.chat_states++;
+                }
+            };
+
             const groupListForChats = await this._src.group.list(srcHandle);
             for (const groupItem of groupListForChats) {
                 const groupDoc = await this._src.group.get(srcHandle, groupItem.key.id);
                 if (groupDoc == null || !Array.isArray(groupDoc.chats)) continue;
                 for (const chatId of groupDoc.chats) {
-                    const chat = await this._src.chat.get(
-                        srcHandle, null, chatId,
-                        { isGroup: true, groupId: chatId },
-                    );
-                    if (chat == null) continue;
-                    if (!this._dryRun) {
-                        await this._dst.chat.saveRaw(
-                            dstHandle, null, chatId,
-                            {
-                                header: chat.header,
-                                body: chat.body,
-                                integrity: chat.integrity,
-                                updatedAt: chat.updatedAt,
-                                createdAt: chat.createdAt,
-                            },
-                            { isGroup: true, groupId: chatId },
-                        );
-                        const dstChat = await this._dst.chat.get(
-                            dstHandle, null, chatId,
-                            { isGroup: true, groupId: chatId },
-                        );
-                        if (!recordsEqual('chat', chat, dstChat)) {
-                            throw new Error(`chat verify mismatch for (group)::${chatId} (groupId=${chatId})`);
-                        }
-                        if (dstChat?.integrity !== chat.integrity) {
-                            throw new Error(`chat integrity drift for (group)::${chatId} (groupId=${chatId})`);
-                        }
-                    }
-                    stats.chats++;
-                    const namespaces = await this._src.chat.listStateNamespaces(
-                        srcHandle, null, chatId, { isGroup: true, groupId: chatId },
-                    );
-                    for (const ns of namespaces) {
-                        const stateDoc = await this._src.chat.getState(
-                            srcHandle, null, chatId, ns,
-                            { isGroup: true, groupId: chatId },
-                        );
-                        if (stateDoc == null) continue;
-                        if (!this._dryRun) {
-                            await this._dst.chat.setState(
-                                dstHandle, null, chatId, ns, stateDoc,
-                                { isGroup: true, groupId: chatId },
-                            );
-                            const dstState = await this._dst.chat.getState(
-                                dstHandle, null, chatId, ns,
-                                { isGroup: true, groupId: chatId },
-                            );
-                            if (!recordsEqual('chat-state', stateDoc, dstState)) {
-                                throw new Error(`chat state verify mismatch for (group)::${chatId}::${ns}`);
-                            }
-                        }
-                        stats.chat_states++;
-                    }
+                    await copyGroupChat(null, chatId, chatId);
                 }
+            }
+            for (const item of allListed) {
+                if (!item?.key?.isGroup) continue;
+                await copyGroupChat(
+                    item.key.charDir || null,
+                    item.key.name,
+                    item.key.groupId || item.key.name,
+                );
             }
             onProgress({ stage: 'chats-copied', handle: srcHandle, counts: snapshotCounts(stats) });
         }

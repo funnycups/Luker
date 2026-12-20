@@ -1,6 +1,12 @@
 import { ConflictError, NotFoundError } from '../errors.js';
 import { assertSafeRepoNameShape } from '../name-validation.js';
-import { chatHeaderWithIntegrity, chatLocation, parseChatDocument, parseChatJson } from './chat-record.js';
+import {
+    chatHeaderWithIntegrity,
+    chatLocation,
+    normalizeChatTimestampMs,
+    parseChatDocument,
+    parseChatJson,
+} from './chat-record.js';
 import { registerSqlChatMove } from './chat-move.js';
 import { randomUUID } from 'node:crypto';
 import { findNameMatch } from '../../util.js';
@@ -128,8 +134,8 @@ export function registerChatHandler(tx) {
                 header: parsed.header,
                 body: parsed.body,
                 integrity: row.integrity ?? '',
-                updatedAt: row.updated_at,
-                createdAt: row.created_at,
+                updatedAt: normalizeChatTimestampMs(row.updated_at),
+                createdAt: normalizeChatTimestampMs(row.created_at),
             };
         },
         async put(key, record, { ifAbsent = false } = {}) {
@@ -145,8 +151,8 @@ export function registerChatHandler(tx) {
             // Preserve existing created_at on upsert; only set fresh on first insert.
             const existing = await readRow(p);
             const now = Date.now();
-            const updatedAt = record.updatedAt ?? now;
-            const createdAt = record.createdAt ?? existing?.created_at ?? now;
+            const updatedAt = normalizeChatTimestampMs(record.updatedAt ?? now);
+            const createdAt = normalizeChatTimestampMs(record.createdAt ?? existing?.created_at ?? now);
             if (ifAbsent) {
                 const result = await client.query(`INSERT INTO chats (handle, char_dir, name, is_group, group_id, doc, updated_at, created_at)
                     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
@@ -203,9 +209,12 @@ export function registerChatHandler(tx) {
                 header: undefined,
                 body: undefined,
                 integrity: undefined,
-                updatedAt: row.updated_at,
-                createdAt: row.created_at,
+                updatedAt: normalizeChatTimestampMs(row.updated_at),
+                createdAt: normalizeChatTimestampMs(row.created_at),
             }));
+            if (filter.orderBy !== 'name') {
+                out.sort((a, b) => b.updatedAt - a.updatedAt);
+            }
             if (typeof filter.limit === 'number') return out.slice(0, filter.limit);
             return out;
         },
@@ -365,8 +374,13 @@ export function registerPresetHandler(tx) {
             );
             if (!r.rows.length) return null;
             const parsed = coerceJson(r.rows[0].doc);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-            return null;
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw Object.assign(
+                    new Error(`Unsupported preset document shape for ${p.dir_key}/${p.name}; expected an object`),
+                    { code: 'PRESET_DOCUMENT_INVALID' },
+                );
+            }
+            return parsed;
         },
         async read(key) {
             const p = presetKeyToParams(key);
@@ -422,8 +436,13 @@ export function registerPresetHandler(tx) {
         );
         if (!r.rows.length) return null;
         const parsed = coerceJson(r.rows[0].doc);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-        return null;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw Object.assign(
+                new Error(`Unsupported preset document shape for ${p.dir_key}/${p.name} [${namespace}]; expected an object`),
+                { code: 'PRESET_DOCUMENT_INVALID' },
+            );
+        }
+        return parsed;
     };
 
     tx.putPresetState = async (key, namespace, doc) => {
@@ -754,7 +773,8 @@ export function registerGroupHandler(tx) {
                     if (!matches) continue;
                     for (const c of matches) {
                         chat_size += Number(c.doc_len) || 0;
-                        if (c.updated_at > date_last_chat) date_last_chat = c.updated_at;
+                        const updatedAtMs = normalizeChatTimestampMs(c.updated_at);
+                        if (updatedAtMs > date_last_chat) date_last_chat = updatedAtMs;
                     }
                 }
             }

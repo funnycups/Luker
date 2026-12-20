@@ -149,9 +149,11 @@ export class PresetRepo {
         const dirKey = PRESET_FOLDER_BY_API_ID[apiId];
         if (!dirKey) throw new Error(`PresetRepo.list: invalid apiId ${apiId}`);
         // FS handler reads `apiId`; SQLite handler reads `dirKey`. Pass both so
-        // each engine picks the one it needs.
-        return this._engine.withTransaction(handle, (tx) =>
+        // each engine picks the one it needs, then sort deterministically at
+        // the repo boundary so FS and SQL engines always return identical order.
+        const entries = await this._engine.withTransaction(handle, (tx) =>
             tx.listResources({ kind: 'preset', handle, apiId, dirKey }));
+        return entries.sort((a, b) => (a.key.name < b.key.name ? -1 : (a.key.name > b.key.name ? 1 : 0)));
     }
 
     // Like list(), but also fetches each preset's full doc in the same

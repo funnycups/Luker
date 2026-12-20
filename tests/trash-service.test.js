@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, jest, test } from '@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import request from 'supertest';
@@ -10,8 +11,16 @@ import storage from 'node-persist';
 import { write as writeCardChunk } from '../src/character-card-parser.js';
 import {
     diskCache,
+    getCachedCharacterResourceView,
     getCharacterMetadataIndex,
+    readCharacterData,
 } from '../src/characters/cache.js';
+import { getCharacterResourceView } from '../src/characters/service.js';
+import {
+    createRestoreUploadSession,
+    finalizeRestoreUpload,
+    writeRestoreUploadChunk,
+} from '../src/restore-upload-sessions.js';
 import {
     ensureRecentChatIndex,
     getReadyRecentChatIndexEntry,
@@ -19,8 +28,10 @@ import {
 import {
     TRASH_TTL_MS,
     resolveUserTrashRoot,
+    withOptionalSyncGate,
     stageTrashEntry,
     restoreTrashEntry,
+    rollbackStagedTrashEntry,
     commitTrashEntry,
     purgeUserTrash,
     sweepExpiredTrashEntries,
@@ -33,14 +44,16 @@ import {
     TrashConflictError,
 } from '../src/trash/errors.js';
 import { router as trashRouter } from '../src/endpoints/trash.js';
+import { router as quickRepliesRouter } from '../src/endpoints/quick-replies.js';
 import { router as usersAdminRouter } from '../src/endpoints/users-admin.js';
 import { router as usersPrivateRouter } from '../src/endpoints/users-private.js';
-import { setupPrivateEndpoints, invalidateSkillMemoryIndex as startupInvalidateSkillMemoryIndex } from '../src/server-startup.js';
+import { setupPrivateEndpoints } from '../src/server/private-endpoints.js';
 import { setSkillMemoryIndexInvalidator, invalidateSkillMemoryIndex } from '../src/skills/index-invalidation.js';
 import { createIdempotencyMiddleware } from '../src/middleware/idempotency.js';
 import { removeColorFormatting } from '../src/util.js';
 import { storageErrorHandler } from '../src/middleware/storage-errors.js';
-import { syncWriteGateMiddleware } from '../src/sync/in-progress-gate.js';
+import { syncWriteGateMiddleware, acquireWriter, getGateState, setDirtyListener } from '../src/sync/in-progress-gate.js';
+import { applyJsonPatch } from '../src/storage/repositories/json-patch.js';
 import {
     initStorage,
     getStorageEngine,
@@ -152,7 +165,7 @@ describe('trash errors and path validation', () => {
         }
     });
 
-    test('skill index invalidation helper decouples from server-startup and wires cleanly', () => {
+    test('skill index invalidation helper decouples from server routes and wires cleanly', () => {
         const calls = [];
         const prev = setSkillMemoryIndexInvalidator((handle) => calls.push(handle));
         try {
@@ -160,7 +173,6 @@ describe('trash errors and path validation', () => {
             expect(calls).toEqual(['alice']);
             invalidateSkillMemoryIndex('');
             expect(calls).toEqual(['alice']);
-            expect(typeof startupInvalidateSkillMemoryIndex).toBe('function');
         } finally {
             setSkillMemoryIndexInvalidator(prev);
         }
@@ -1527,5 +1539,371 @@ describe('HTTP /api/trash router and user lifecycle cleanup integration', () => 
             .send({ tokenId: stagedAfter.tokenId })
             .expect(200);
         expect(commitAfter.body).toEqual({ ok: true, alreadyPurged: false });
+    });
+
+    test('users-private /restore-backup and /import/data-zip invalidate character caches, clear idempotency store, and purge trash on overwrite', async () => {
+        const restoreHandle = 'carol';
+        const carolDirs = buildDirs(path.join(dataRoot, restoreHandle));
+        await initStorage({
+            mode: 'sqlite',
+            directoriesByHandle: (h) => (h === restoreHandle ? carolDirs : owner.directories),
+        });
+        const carolOwner = { handle: restoreHandle, directories: carolDirs };
+
+        await storage.init({ dir: path.join(dataRoot, '_storage'), ttl: false, expiredInterval: 0 });
+        await storage.setItem(`user:${restoreHandle}`, {
+            handle: restoreHandle,
+            name: 'Carol',
+            created: 0,
+            password: '',
+            salt: '',
+            admin: true,
+            enabled: true,
+        });
+
+        let injectedUploadFile = null;
+        const app = express();
+        app.use(express.json());
+        idempotencyMw = createIdempotencyMiddleware();
+        app.use((req, _res, next) => {
+            req.user = {
+                profile: { handle: restoreHandle, admin: true },
+                directories: carolDirs,
+            };
+            if (injectedUploadFile) {
+                req.file = injectedUploadFile;
+                injectedUploadFile = null;
+            }
+            next();
+        });
+        app.use(syncWriteGateMiddleware());
+        app.use(idempotencyMw);
+        app.use('/api/trash', trashRouter);
+        app.use('/api/users', usersPrivateRouter);
+        app.use(storageErrorHandler);
+
+        // Seed v1 character card and create backup archive containing v1
+        const aliceCardPath = writeCardPng(carolDirs.characters, 'Alice.png', {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: 'Alice', description: 'backup-v1', extensions: {} },
+        });
+        fs.writeFileSync(path.join(carolDirs.root, 'settings.json'), '{}');
+
+        const backupRes = await request(app)
+            .post('/api/users/backup')
+            .send({ handle: restoreHandle, selection: { characters: true, settings: true } })
+            .buffer(true)
+            .parse((res, cb) => {
+                const chunks = [];
+                res.on('data', c => chunks.push(c));
+                res.on('end', () => cb(null, Buffer.concat(chunks)));
+            })
+            .expect(200);
+        const archiveBytes = backupRes.body;
+        const archivePath = path.join(dataRoot, 'carol-backup.zip');
+        fs.writeFileSync(archivePath, archiveBytes);
+
+        // Overwrite Alice.png on disk with v2 and warm character resource view + card memory cache
+        writeCardPng(carolDirs.characters, 'Alice.png', {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: 'Alice', description: 'live-v2-stale', extensions: {} },
+        });
+        await readCharacterData(aliceCardPath);
+        const cachedBefore = await getCharacterResourceView(carolOwner, 'Alice.png');
+        expect(JSON.parse(cachedBefore.raw).data.description).toBe('live-v2-stale');
+        expect(getCachedCharacterResourceView(restoreHandle, 'Alice.png')).toBeDefined();
+
+        // Stage a trash entry and cache an idempotency key before overwrite restore
+        const stagedBeforeRestore = await stageTrashEntry(carolOwner, { kind: 'world_info', repoRecords: [] });
+        await request(app)
+            .post('/api/trash/commit')
+            .set('X-Idempotency-Key', 'restore-idem-clear-1')
+            .send({ tokenId: 'probe-before-restore' })
+            .expect(200);
+
+        // Upload backup chunks and invoke POST /api/users/restore-backup in overwrite mode
+        const session = await createRestoreUploadSession({
+            dataRoot,
+            handle: restoreHandle,
+            fileName: 'carol-backup.zip',
+            size: archiveBytes.length,
+        });
+        await writeRestoreUploadChunk({
+            dataRoot,
+            uploadId: session.uploadId,
+            offset: 0,
+            stream: Readable.from([archiveBytes]),
+            declaredSize: archiveBytes.length,
+        });
+        await finalizeRestoreUpload({ dataRoot, uploadId: session.uploadId, meta: session.meta });
+
+        await request(app)
+            .post('/api/users/restore-backup')
+            .send({
+                handle: restoreHandle,
+                uploadId: session.uploadId,
+                mode: 'overwrite',
+                selection: { characters: true, settings: true },
+            })
+            .expect(200);
+
+        // 1. Character resource view & card memory caches invalidated -> reading returns restored backup-v1
+        expect(getCachedCharacterResourceView(restoreHandle, 'Alice.png')).toBeUndefined();
+        expect(JSON.parse(await readCharacterData(aliceCardPath)).data.description).toBe('backup-v1');
+
+        // 2. Old trash was purged on overwrite mode
+        expect(fs.existsSync(path.join(resolveUserTrashRoot(carolOwner), stagedBeforeRestore.tokenId))).toBe(false);
+
+        // 3. Idempotency cache was cleared for handle
+        let counterCalls = 0;
+        app.post('/api/test-counter', (_req, res) => {
+            counterCalls += 1;
+            res.json({ counterCalls });
+        });
+        const stagedAfter1 = await stageTrashEntry(carolOwner, { kind: 'world_info', repoRecords: [] });
+        await request(app).post('/api/test-counter').set('X-Idempotency-Key', 'zip-import-idem').send({}).expect(200);
+        expect(counterCalls).toBe(1);
+
+        // Warm v2 cache again before /import/data-zip
+        writeCardPng(carolDirs.characters, 'Alice.png', {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: 'Alice', description: 'before-data-zip', extensions: {} },
+        });
+        await getCharacterResourceView(carolOwner, 'Alice.png');
+        expect(getCachedCharacterResourceView(restoreHandle, 'Alice.png')).toBeDefined();
+
+        const zipCopyPath = path.join(dataRoot, 'upload-data.zip');
+        fs.copyFileSync(archivePath, zipCopyPath);
+        injectedUploadFile = { path: zipCopyPath, originalname: 'backup.zip' };
+
+        await request(app)
+            .post('/api/users/import/data-zip')
+            .send({ mode: 'overwrite' })
+            .expect(200);
+
+        expect(getCachedCharacterResourceView(restoreHandle, 'Alice.png')).toBeUndefined();
+        expect(JSON.parse(await readCharacterData(aliceCardPath)).data.description).toBe('backup-v1');
+        expect(fs.existsSync(path.join(resolveUserTrashRoot(carolOwner), stagedAfter1.tokenId))).toBe(false);
+
+        const afterZipIdem = await request(app).post('/api/test-counter').set('X-Idempotency-Key', 'zip-import-idem').send({}).expect(200);
+        expect(afterZipIdem.body.counterCalls).toBe(2);
+    });
+
+    test('stageTrashEntry, restoreTrashEntry, and rollbackStagedTrashEntry handle EXDEV cross-device moves via cp + rm', async () => {
+        const charPng = writeCardPng(owner.directories.characters, 'ExdevHero.png', {
+            spec: 'chara_card_v2',
+            data: { name: 'ExdevHero' },
+        });
+        const spriteFile = path.join(owner.directories.characters, 'ExdevHero', 'smile.png');
+        fs.mkdirSync(path.dirname(spriteFile), { recursive: true });
+        fs.writeFileSync(spriteFile, 'exdev-sprite-bytes');
+
+        const exdevError = Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' });
+        const renameSpy = jest.spyOn(fs.promises, 'rename').mockRejectedValue(exdevError);
+        const cpSpy = jest.spyOn(fs.promises, 'cp');
+
+        try {
+            const staged = await stageTrashEntry(owner, {
+                kind: 'character',
+                fsMoves: [
+                    { from: charPng, kind: 'character_png' },
+                    { from: path.join(owner.directories.characters, 'ExdevHero'), kind: 'sprite_dir' },
+                ],
+            });
+            expect(renameSpy).toHaveBeenCalled();
+            expect(cpSpy).toHaveBeenCalled();
+            expect(fs.existsSync(charPng)).toBe(false);
+            expect(fs.existsSync(spriteFile)).toBe(false);
+
+            const restored = await restoreTrashEntry(owner, staged.tokenId);
+            expect(restored.ok).toBe(true);
+            expect(fs.existsSync(charPng)).toBe(true);
+            expect(fs.readFileSync(spriteFile, 'utf8')).toBe('exdev-sprite-bytes');
+
+            // Also verify rollbackStagedTrashEntry under EXDEV
+            const staged2 = await stageTrashEntry(owner, {
+                kind: 'character',
+                fsMoves: [{ from: charPng, kind: 'character_png' }],
+            });
+            expect(fs.existsSync(charPng)).toBe(false);
+            await rollbackStagedTrashEntry(owner, staged2);
+            expect(fs.existsSync(charPng)).toBe(true);
+        } finally {
+            renameSpy.mockRestore();
+            cpSpy.mockRestore();
+        }
+    });
+
+    test('POST /api/quick-replies/rename cascades SettingsRepo updates atomically and POST /api/quick-replies/delete supports undoable trash restore with 409 collision check', async () => {
+        const app = buildTrashApp();
+        app.use('/api/quick-replies', quickRepliesRouter);
+        app.use(storageErrorHandler);
+
+        const qrDoc = {
+            version: 2,
+            name: 'CombatMacros',
+            disableSend: false,
+            placeBeforeInput: false,
+            injectInput: false,
+            qrList: [
+                {
+                    id: 1,
+                    label: 'Slash',
+                    message: '/send Attack!',
+                    contextList: [{ set: 'CombatMacros', isChained: true }],
+                },
+            ],
+        };
+        await request(app).post('/api/quick-replies/save').send(qrDoc).expect(200);
+        await request(app).post('/api/quick-replies/save').send({ name: 'ExistingSet', qrList: [] }).expect(200);
+
+        const initialSettings = {
+            extension_settings: {
+                quickReplyV2: {
+                    isEnabled: true,
+                    config: {
+                        setList: [
+                            { set: 'CombatMacros', isVisible: true },
+                            { set: 'ExistingSet', isVisible: false },
+                        ],
+                    },
+                    characterConfigs: {
+                        'Alice.png': {
+                            setList: [{ set: 'CombatMacros', isVisible: true }],
+                        },
+                    },
+                },
+                quickReply: {
+                    selectedPreset: 'CombatMacros',
+                    config: {
+                        setList: [{ set: 'CombatMacros', name: 'CombatMacros' }],
+                    },
+                    charConfig: {
+                        'Alice.png': {
+                            name: 'CombatMacros',
+                            setList: [{ name: 'CombatMacros' }],
+                        },
+                    },
+                },
+            },
+        };
+        await getSettingsRepo().save(handle, initialSettings);
+
+        // Read-only rejection on rename and delete
+        setReadOnly(true);
+        const roRename = await request(app)
+            .post('/api/quick-replies/rename')
+            .send({ oldName: 'CombatMacros', newName: 'BattleMacros' })
+            .expect(503);
+        expect(roRename.body.error).toBe('storage_read_only');
+        const roDelete = await request(app)
+            .post('/api/quick-replies/delete')
+            .send({ name: 'CombatMacros', undoable: true })
+            .expect(503);
+        expect(roDelete.body.error).toBe('storage_read_only');
+        setReadOnly(false);
+
+        // 404 when oldName does not exist; 409 when newName collides
+        await request(app)
+            .post('/api/quick-replies/rename')
+            .send({ oldName: 'MissingSet', newName: 'Anything' })
+            .expect(404);
+        await request(app)
+            .post('/api/quick-replies/rename')
+            .send({ oldName: 'CombatMacros', newName: 'ExistingSet' })
+            .expect(409);
+
+        // Valid atomic rename
+        const renameRes = await request(app)
+            .post('/api/quick-replies/rename')
+            .send({ oldName: 'CombatMacros', newName: 'BattleMacros' })
+            .expect(200);
+        expect(renameRes.body).toMatchObject({
+            ok: true,
+            oldName: 'CombatMacros',
+            newName: 'BattleMacros',
+            settingsDelta: { operations: expect.any(Array) },
+        });
+        expect(await getNamedDocRepo().get(handle, 'quickReplies', 'CombatMacros')).toBeNull();
+        const renamedDoc = await getNamedDocRepo().get(handle, 'quickReplies', 'BattleMacros');
+        expect(renamedDoc).toMatchObject({
+            name: 'BattleMacros',
+            qrList: [
+                expect.objectContaining({
+                    contextList: [{ set: 'BattleMacros', isChained: true }],
+                }),
+            ],
+        });
+
+        const liveAfterRename = await getSettingsRepo().get(handle);
+        expect(liveAfterRename.extension_settings.quickReplyV2.config.setList[0].set).toBe('BattleMacros');
+        expect(liveAfterRename.extension_settings.quickReplyV2.characterConfigs['Alice.png'].setList[0].set).toBe('BattleMacros');
+        expect(liveAfterRename.extension_settings.quickReply.selectedPreset).toBe('BattleMacros');
+        expect(liveAfterRename.extension_settings.quickReply.config.setList[0]).toEqual({
+            set: 'BattleMacros',
+            name: 'BattleMacros',
+        });
+        expect(liveAfterRename.extension_settings.quickReply.charConfig['Alice.png']).toEqual({
+            name: 'BattleMacros',
+            setList: [{ name: 'BattleMacros' }],
+        });
+        expect(applyJsonPatch(initialSettings, renameRes.body.settingsDelta.operations)).toEqual(liveAfterRename);
+
+        // Undoable delete -> trash restore
+        const delUndoRes = await request(app)
+            .post('/api/quick-replies/delete')
+            .send({ name: 'BattleMacros', undoable: true })
+            .expect(200);
+        expect(delUndoRes.body.ok).toBe(true);
+        expect(typeof delUndoRes.body.trashToken).toBe('string');
+        expect(typeof delUndoRes.body.expiresAt).toBe('number');
+        expect(await getNamedDocRepo().get(handle, 'quickReplies', 'BattleMacros')).toBeNull();
+
+        const restoreRes = await request(app)
+            .post('/api/trash/restore')
+            .send({ tokenId: delUndoRes.body.trashToken })
+            .expect(200);
+        expect(restoreRes.body.ok).toBe(true);
+        expect(await getNamedDocRepo().get(handle, 'quickReplies', 'BattleMacros')).toEqual(renamedDoc);
+
+        // Collision check on restore when target recreated
+        const delUndoRes2 = await request(app)
+            .post('/api/quick-replies/delete')
+            .send({ name: 'BattleMacros', undoable: true })
+            .expect(200);
+        await request(app)
+            .post('/api/quick-replies/save')
+            .send({ name: 'BattleMacros', qrList: [{ id: 99, label: 'New' }] })
+            .expect(200);
+        const collideRes = await request(app)
+            .post('/api/trash/restore')
+            .send({ tokenId: delUndoRes2.body.trashToken })
+            .expect(409);
+        expect(collideRes.body.code).toBe('restore_collision');
+    });
+
+    test('withOptionalSyncGate resolves userRoot from handle-only owner and enforces writer lock and dirty notification', async () => {
+        const dirtyCalls = [];
+        setDirtyListener((info) => dirtyCalls.push(info));
+        try {
+            const releaseWriter = await acquireWriter(owner.directories.root);
+            let settled = false;
+            const pending = withOptionalSyncGate({ handle }, true, async () => {
+                settled = true;
+                return 'ok-handle-only';
+            });
+            while (getGateState(owner.directories.root).waitingReaders === 0) {
+                await new Promise((resolve) => setImmediate(resolve));
+            }
+            expect(settled).toBe(false);
+            releaseWriter();
+            expect(await pending).toBe('ok-handle-only');
+            expect(dirtyCalls).toEqual([{ handle, userRoot: owner.directories.root }]);
+        } finally {
+            setDirtyListener(null);
+        }
     });
 });

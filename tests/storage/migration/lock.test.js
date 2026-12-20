@@ -192,4 +192,48 @@ describe('migration lock', () => {
         expect(acquiredAt).toBeGreaterThanOrEqual(before);
         expect(acquiredAt).toBeLessThanOrEqual(after);
     });
+
+    test('concurrent heartbeat refreshes never expose a 0-byte window to a competitor', async () => {
+        const holderA = makeHolderId();
+        const holderB = makeHolderId();
+        await acquireMigrationLock({ dataRoot, holderId: holderA, ttlMs: 10_000 });
+
+        for (let i = 0; i < 40; i++) {
+            const [refreshResult, competitorResult] = await Promise.allSettled([
+                acquireMigrationLock({ dataRoot, holderId: holderA, ttlMs: 10_000 }),
+                acquireMigrationLock({ dataRoot, holderId: holderB, ttlMs: 10_000 }),
+            ]);
+            expect(refreshResult.status).toBe('fulfilled');
+            expect(competitorResult.status).toBe('rejected');
+            expect(competitorResult.reason?.message).toMatch(/another holder is migrating/);
+        }
+
+        const parsed = JSON.parse(fs.readFileSync(path.join(dataRoot, '_migration.lock'), 'utf8'));
+        expect(parsed.holderId).toBe(holderA);
+    });
+
+    test('fresh 0-byte lock file waits briefly before evicting and respects late-finished writer', async () => {
+        const lockPath = path.join(dataRoot, '_migration.lock');
+        fs.writeFileSync(lockPath, '', { mode: 0o600 });
+
+        const holderA = makeHolderId();
+        const holderB = makeHolderId();
+        const writerTimer = setTimeout(() => {
+            const now = Date.now();
+            fs.writeFileSync(lockPath, JSON.stringify({
+                holderId: holderA,
+                host: 'test-host',
+                pid: process.pid,
+                acquiredAt: new Date(now).toISOString(),
+                expiresAt: new Date(now + 60_000).toISOString(),
+            }, null, 2), { mode: 0o600 });
+        }, 10);
+
+        try {
+            await expect(acquireMigrationLock({ dataRoot, holderId: holderB, ttlMs: 60_000 }))
+                .rejects.toThrow(new RegExp(`another holder is migrating: ${holderA.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+        } finally {
+            clearTimeout(writerTimer);
+        }
+    });
 });

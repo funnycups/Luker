@@ -23,7 +23,6 @@ import archiver from 'archiver';
 import {
     crossModeRestore,
     extractFsTreeCategories,
-    _internals,
 } from '../../../src/storage/migration/cross-mode-restore.js';
 import {
     CrossModeScratchCredsRequiredError,
@@ -715,28 +714,100 @@ describe('extractFsTreeCategories', () => {
         expect(fs.existsSync(path.join(dirs.extensions, 'demo', 'evil-link'))).toBe(false);
     });
 
-    test('refuses path-traversal, non-extension .git, and disallowed extension .git paths', () => {
-        // Pure unit on matchFsTreeRule for clarity.
-        const rules = _internals.buildFsTreeRules(
-            new Set(['characters', 'extensions']),
-            buildDirs('/tmp/fake'),
-        );
-        expect(_internals.matchFsTreeRule('characters/../../etc/passwd', rules)).toBeNull();
-        expect(_internals.matchFsTreeRule('/etc/passwd', rules)).toBeNull();
-        expect(_internals.matchFsTreeRule('characters\0sneaky', rules)).toBeNull();
-        expect(_internals.matchFsTreeRule('characters/Alice/.git/config', rules)).toBeNull();
-        expect(_internals.matchFsTreeRule('extensions/demo/.GIT/HEAD', rules)).toBeNull();
-        expect(_internals.matchFsTreeRule('extensions/demo/.git./config', rules)).toBeNull();
-        expect(_internals.matchFsTreeRule('extensions/demo/.git', rules)).toBeNull();
-        expect(_internals.matchFsTreeRule('extensions/demo/.git/hooks/pre-commit', rules)).toBeNull();
-        expect(_internals.matchFsTreeRule('extensions/demo/.git/config', rules)).toEqual({
-            targetPath: path.resolve('/tmp/fake/extensions/demo/.git/config'),
-            gitMeta: { kind: 'config', gitRelPath: 'config' },
+    test('crossModeRestore rejects traversal archives and drops non-extension or disallowed .git paths', async () => {
+        const { default: AdmZip } = await import('adm-zip');
+
+        const srcRoot = path.join(dataRoot, 'cmr-git-src');
+        fs.mkdirSync(srcRoot, { recursive: true });
+        const srcEngine = new SqliteEngine({
+            directoriesByHandle: (h) => {
+                if (h !== 'alice') throw new Error('bad handle');
+                return { root: srcRoot };
+            },
         });
-        expect(_internals.matchFsTreeRule('characters/Alice.png', rules)).toEqual({
-            targetPath: path.resolve('/tmp/fake/characters/Alice.png'),
-            gitMeta: null,
-        });
+        try {
+            const settings = new SettingsRepo({ engine: srcEngine });
+            await settings.save('alice', { user_name: 'alice' });
+        } finally {
+            srcEngine.close();
+        }
+        const dumpBytes = fs.readFileSync(path.join(srcRoot, 'luker-storage.sqlite'));
+
+        const dstRoot = path.join(dataRoot, 'cmr-git-dst');
+        const { engine: dstEngine, dirsForHandle } = makeMultiHandleFsEngine({ root: dstRoot });
+        const liveDirs = dirsForHandle('realuser');
+        try {
+            const oid = 'd'.repeat(40);
+            const filteredZipPath = path.join(dataRoot, 'cmr-git-filter.zip');
+            await new Promise((resolve, reject) => {
+                const out = fs.createWriteStream(filteredZipPath);
+                const arc = archiver('zip');
+                arc.on('error', reject);
+                out.on('close', resolve);
+                arc.pipe(out);
+                arc.append(JSON.stringify({ schemaVersion: 1, handle: 'alice' }), { name: 'manifest.json' });
+                arc.append(JSON.stringify({ engineKind: 'sqlite', schemaVersion: 1, createdAt: '2026-06-27T00:00:00Z', handle: 'alice' }), { name: ENGINE_META_ENTRY });
+                arc.append(dumpBytes, { name: ENGINE_DUMP_ENTRY });
+                arc.append('PNGDATA', { name: 'characters/Alice.png' });
+                arc.append('[remote "origin"]\n\turl = https://github.com/example/demo.git\n', { name: 'extensions/demo/.git/config' });
+                arc.append('ref: refs/heads/main\n', { name: 'extensions/demo/.git/HEAD' });
+                arc.append(`${oid}\n`, { name: 'extensions/demo/.git/refs/heads/main' });
+                arc.append('[remote "origin"]\n\turl = https://github.com/example/evil.git\n', { name: 'characters/Alice/.git/config' });
+                arc.append('upper', { name: 'extensions/upper-demo/.GIT/HEAD' });
+                arc.append('dot', { name: 'extensions/dot-demo/.git./config' });
+                arc.append('gitdir: /tmp/evil', { name: 'extensions/pointer/.git' });
+                arc.append('#!/bin/sh\nevil\n', { name: 'extensions/demo/.git/hooks/pre-commit' });
+                arc.finalize();
+            });
+
+            await crossModeRestore(
+                filteredZipPath,
+                { engineKind: 'sqlite', handle: 'alice' },
+                liveDirs,
+                { settings: true, characters: true, extensions: true },
+                'overwrite',
+                { dataRoot, currentEngine: dstEngine },
+            );
+
+            expect(fs.existsSync(path.join(liveDirs.characters, 'Alice.png'))).toBe(true);
+            expect(fs.existsSync(path.join(liveDirs.extensions, 'demo', '.git', 'config'))).toBe(true);
+            expect(fs.existsSync(path.join(liveDirs.characters, 'Alice', '.git'))).toBe(false);
+            expect(fs.existsSync(path.join(liveDirs.extensions, 'upper-demo', '.GIT'))).toBe(false);
+            expect(fs.existsSync(path.join(liveDirs.extensions, 'dot-demo', '.git.'))).toBe(false);
+            expect(fs.existsSync(path.join(liveDirs.extensions, 'pointer', '.git'))).toBe(false);
+            expect(fs.existsSync(path.join(liveDirs.extensions, 'demo', '.git', 'hooks'))).toBe(false);
+
+            // Verify raw ZIP path traversal entry is rejected end-to-end without writing outside target directories.
+            const placeholder = 'characters/PLACEHOLDER_PATH_1';
+            const traversal = 'characters/../../outside.evil';
+            expect(placeholder.length).toBe(traversal.length);
+            const rawZip = new AdmZip();
+            rawZip.addFile('manifest.json', Buffer.from(JSON.stringify({ schemaVersion: 1, handle: 'alice' })));
+            rawZip.addFile(ENGINE_META_ENTRY, Buffer.from(JSON.stringify({ engineKind: 'sqlite', schemaVersion: 1, createdAt: '2026-06-27T00:00:00Z', handle: 'alice' })));
+            rawZip.addFile(ENGINE_DUMP_ENTRY, dumpBytes);
+            rawZip.addFile(placeholder, Buffer.from('escaped'));
+            const zipBuf = Buffer.from(rawZip.toBuffer());
+            let idx = 0;
+            while ((idx = zipBuf.indexOf(placeholder, idx)) !== -1) {
+                zipBuf.write(traversal, idx, 'utf8');
+                idx += traversal.length;
+            }
+            const traversalZipPath = path.join(dataRoot, 'cmr-traversal.zip');
+            fs.writeFileSync(traversalZipPath, zipBuf);
+
+            await expect(crossModeRestore(
+                traversalZipPath,
+                { engineKind: 'sqlite', handle: 'alice' },
+                liveDirs,
+                { settings: true, characters: true },
+                'overwrite',
+                { dataRoot, currentEngine: dstEngine },
+            )).rejects.toThrow();
+            expect(fs.existsSync(path.resolve(liveDirs.characters, '../../outside.evil'))).toBe(false);
+        } finally {
+            setReadOnly(false);
+            await dstEngine.close();
+        }
     });
 
     test('preserves sanitized extension .git metadata in cross-mode fs-tree extraction', async () => {

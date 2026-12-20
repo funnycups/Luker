@@ -60,12 +60,6 @@ import {
     CrossModeConversionFailedError,
 } from './cross-mode-errors.js';
 
-const CONVERT_STAGES = [
-    'snapshotted', 'settings-copied', 'presets-copied', 'worlds-copied',
-    'chats-copied', 'named-docs-copied', 'groups-copied', 'stats-copied',
-    'verifying', 'verified', 'done',
-];
-
 /**
  * @typedef {object} CrossModeRestoreOpts
  * @property {string} dataRoot
@@ -694,9 +688,3 @@ function matchFsTreeRule(zipEntryName, rules) {
     }
     return null;
 }
-
-export const _internals = {
-    CONVERT_STAGES,
-    buildFsTreeRules,
-    matchFsTreeRule,
-};

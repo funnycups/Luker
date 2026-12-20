@@ -16,10 +16,9 @@ import { encodePresetRecordRelativePath, presetRecordIdentity } from '../preset-
 import { readPresetInventory, selectPresetEntry, readPresetEntry } from '../preset-inventory.js';
 import { assertConfinedPath } from '../path-confinement.js';
 import { assertDistinctFsDestinations } from '../path-identity.js';
-import { ConflictError, UnreadableResourceError } from '../errors.js';
-import { chatHeaderWithIntegrity, parseChatJson } from './chat-record.js';
+import { ConflictError, InvalidArgumentError, NotFoundError, UnreadableResourceError } from '../errors.js';
+import { chatHeaderWithIntegrity, normalizeChatTimestampMs, parseChatJson } from './chat-record.js';
 import { STAGING_PREFIX } from '../../sync/staging.js';
-import { failpoint, FAILPOINTS } from '../../sync/pipeline/failpoints.js';
 import { invalidateCurrentJsonFile, readCurrentJsonFile, readCurrentJsonFileEntry } from './current-json-file.js';
 import { jsonTypeOf } from './json-value.js';
 import { HAS_WASM } from '../../runtime-capabilities.js';
@@ -184,8 +183,10 @@ function registerChatHandler(tx) {
             const openFd = fd;
             fd = undefined;
             fs.closeSync(openFd);
-            if (typeof updatedAt === 'number' && Number.isFinite(updatedAt)) fs.utimesSync(temporary, updatedAt / 1000, updatedAt / 1000);
-            failpoint(FAILPOINTS.CHAT_PUBLICATION_BEFORE_LINK);
+            if (typeof updatedAt === 'number' && Number.isFinite(updatedAt)) {
+                const secs = normalizeChatTimestampMs(updatedAt) / 1000;
+                fs.utimesSync(temporary, secs, secs);
+            }
             // State writers and this publication are synchronous in the server.
             // Keep the complete namespace check, target absence check, and rename in one local epoch.
             if (requireEmptyState && listNamespaces(key).length > 0) return false;
@@ -254,8 +255,8 @@ function registerChatHandler(tx) {
                 header,
                 body,
                 integrity: header.chat_metadata?.integrity ?? '',
-                updatedAt: Math.floor(stat.mtimeMs),
-                createdAt: Math.floor(stat.birthtimeMs || stat.ctimeMs),
+                updatedAt: normalizeChatTimestampMs(Math.floor(stat.mtimeMs)),
+                createdAt: normalizeChatTimestampMs(Math.floor(stat.birthtimeMs || stat.ctimeMs)),
             },
         };
     };
@@ -341,7 +342,7 @@ function registerChatHandler(tx) {
             // to ctime there, and a migrated chat will report the migration
             // moment as createdAt. The user payload is unaffected.
             if (typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)) {
-                const secs = record.updatedAt / 1000;
+                const secs = normalizeChatTimestampMs(record.updatedAt) / 1000;
                 try { fs.utimesSync(filePath, secs, secs); } catch { /* best-effort */ }
             }
         },
@@ -384,8 +385,8 @@ function registerChatHandler(tx) {
                             header: undefined,
                             body: undefined,
                             integrity: undefined,
-                            updatedAt: Math.floor(fileStat.mtimeMs),
-                            createdAt: Math.floor(fileStat.birthtimeMs || fileStat.ctimeMs),
+                            updatedAt: normalizeChatTimestampMs(Math.floor(fileStat.mtimeMs)),
+                            createdAt: normalizeChatTimestampMs(Math.floor(fileStat.birthtimeMs || fileStat.ctimeMs)),
                         });
                     }
                 }
@@ -418,8 +419,8 @@ function registerChatHandler(tx) {
                         header: undefined,
                         body: undefined,
                         integrity: undefined,
-                        updatedAt: Math.floor(fileStat.mtimeMs),
-                        createdAt: Math.floor(fileStat.birthtimeMs || fileStat.ctimeMs),
+                        updatedAt: normalizeChatTimestampMs(Math.floor(fileStat.mtimeMs)),
+                        createdAt: normalizeChatTimestampMs(Math.floor(fileStat.birthtimeMs || fileStat.ctimeMs)),
                     });
                 }
             };
@@ -464,6 +465,13 @@ function registerChatHandler(tx) {
             return parseChatJson(owned.raw, sp);
         },
         putSidecar(key, ns, doc, { ifAbsent = false } = {}) {
+            if (statEntry(key, chatFilePath(key)) === null) {
+                throw new NotFoundError('chat', {
+                    handle: key.handle,
+                    charDir: key.charDir,
+                    name: key.name,
+                });
+            }
             const sp = sidecarPath(key, ns);
             if (ifAbsent) {
                 if (!createOnly(key, sp, JSON.stringify(doc))) throw new ConflictError('rename_target_exists', { ...key, namespace: ns });
@@ -890,8 +898,10 @@ function registerNamedDocHandler(tx) {
     const folderPath = (key) => tx._directoriesByHandle(key.handle)[BUCKET_TO_DIR[key.bucket]];
     const filePath = (key) => {
         // Existing keys come from filenames; rewriting them can select a sibling.
-        const name = String(key.name || '');
-        if (!name || /[/\\\0]/.test(name)) throw new Error(`named-doc: invalid name ${key.name}`);
+        const name = String(key.name ?? '');
+        if (!name || /^\.+$/.test(name) || /[/\\\0]/.test(name)) {
+            throw new InvalidArgumentError(`named-doc: invalid name ${key.name}`);
+        }
         const fp = path.join(folderPath(key), `${name}.json`);
         assertConfinedPath({ boundary: tx._directoriesByHandle(key.handle).root, absolutePath: fp });
         return fp;
@@ -969,13 +979,13 @@ function registerNamedDocHandler(tx) {
 function registerGroupHandler(tx) {
     const folderPath = (handle) => tx._directoriesByHandle(handle).groups;
     const filePath = (key) => {
-        const requested = String(key.id || '').trim();
-        if (!requested || /^\.+$/.test(requested)) throw new Error(`group: invalid id ${key.id}`);
-        const filename = sanitizeFilename(`${requested}.json`);
-        if (!filename.toLowerCase().endsWith('.json') || filename.length <= '.json'.length) {
-            throw new Error(`group: invalid id ${key.id}`);
+        const requested = String(key.id ?? '').trim();
+        if (!requested || /^\.+$/.test(requested) || /[/\\\0]/.test(requested)) {
+            throw new InvalidArgumentError(`group: invalid id ${key.id}`);
         }
-        return path.join(folderPath(key.handle), filename);
+        const fp = path.join(folderPath(key.handle), `${requested}.json`);
+        assertConfinedPath({ boundary: tx._directoriesByHandle(key.handle).root, absolutePath: fp });
+        return fp;
     };
 
     tx._handlers.set('group', {
@@ -1049,7 +1059,7 @@ function registerGroupHandler(tx) {
                         if (group.chats.includes(path.parse(chat).name)) {
                             const chatStat = fs.statSync(path.join(dirs.groupChats, chat));
                             chat_size += chatStat.size;
-                            date_last_chat = Math.max(date_last_chat, chatStat.mtimeMs);
+                            date_last_chat = Math.max(date_last_chat, normalizeChatTimestampMs(chatStat.mtimeMs));
                         }
                     }
                 }

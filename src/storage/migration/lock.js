@@ -16,20 +16,21 @@
 //
 // Acquisition is atomic: `fs.openSync(path, 'wx')` either creates the file
 // or throws EEXIST in one syscall, so two concurrent acquirers can't both
-// claim a fresh lock. The "lock already exists but is expired/corrupt"
-// recovery path falls back to a non-atomic overwrite — that's fine because
-// by definition the prior holder is either dead (TTL elapsed) or never wrote
-// a valid file (corrupt). Same-holder re-acquire (heartbeat) is also an
-// overwrite, which is safe by construction since we're racing with ourselves.
+// claim a fresh lock. Heartbeat refreshes and expired/corrupt recovery writes
+// go through `writeFileAtomicSync` (temp file + rename) so a concurrent reader
+// never sees a 0-byte truncated lockfile during a heartbeat tick.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 const LOCK_FILENAME = '_migration.lock';
 const DEFAULT_TTL_MS = 60_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 20_000;
+const FRESH_LOCK_GRACE_MS = 1_000;
+const FRESH_LOCK_RETRY_DELAYS_MS = [15, 30, 50];
 
 /**
  * Build a holder identifier suitable for `acquireMigrationLock`. The id
@@ -64,11 +65,55 @@ function writeLockFileAtomic(lockPath, payload) {
 }
 
 function writeLockFileOverwrite(lockPath, payload) {
-    // Used for two recovery paths only: (1) prior holder's TTL expired or
-    // file was corrupt, (2) same holder is refreshing TTL (heartbeat). Both
-    // are by-construction safe to overwrite; the atomic 'wx' path is reserved
-    // for the fresh-acquire case where another process might be racing us.
-    fs.writeFileSync(lockPath, JSON.stringify(payload, null, 2), { mode: 0o600 });
+    // Used for two paths: (1) prior holder's TTL expired or file was corrupt,
+    // (2) same holder is refreshing TTL (heartbeat). Atomic temp-file + rename
+    // guarantees a concurrent reader never observes an O_TRUNC 0-byte window
+    // and mistakenly evicts a live holder.
+    writeFileAtomicSync(lockPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+}
+
+function tryReadLockPayload(lockPath) {
+    const raw = fs.readFileSync(lockPath, 'utf8');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === 'object') ? parsed : null;
+}
+
+function isFreshLockFile(lockPath) {
+    try {
+        const stat = fs.statSync(lockPath);
+        return (Date.now() - stat.mtimeMs) < FRESH_LOCK_GRACE_MS;
+    } catch {
+        return false;
+    }
+}
+
+async function readExistingLockWithGrace(lockPath) {
+    try {
+        const parsed = tryReadLockPayload(lockPath);
+        if (parsed) return { status: 'parsed', payload: parsed };
+    } catch (err) {
+        if (err?.code === 'ENOENT') return { status: 'missing', payload: null };
+    }
+
+    // A brand-new lockfile created by `openSync(lockPath, 'wx')` can be
+    // transiently empty or partially written before `writeSync` finishes.
+    // Re-read after brief backoffs while the file is still fresh so we do not
+    // misclassify an in-flight acquisition as corrupt.
+    if (isFreshLockFile(lockPath)) {
+        for (const delayMs of FRESH_LOCK_RETRY_DELAYS_MS) {
+            await new Promise(resolve => setTimeout(resolve, delayMs));
+            try {
+                const parsed = tryReadLockPayload(lockPath);
+                if (parsed) return { status: 'parsed', payload: parsed };
+            } catch (err) {
+                if (err?.code === 'ENOENT') return { status: 'missing', payload: null };
+            }
+            if (!isFreshLockFile(lockPath)) break;
+        }
+    }
+
+    return { status: 'corrupt', payload: null };
 }
 
 /**
@@ -102,19 +147,34 @@ export async function acquireMigrationLock({ dataRoot, holderId, ttlMs = DEFAULT
     // Slow path: a file is already there. Inspect it and decide whether
     // we're allowed to overwrite (same-holder refresh / expired / corrupt)
     // or must refuse (different holder, still live).
-    let existing = null;
-    try {
-        existing = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-    } catch {
-        // Corrupt or unreadable lockfile — fall through to overwrite. This
-        // is the same recovery class as TTL expiry: by definition no valid
-        // holder is here.
-    }
-
-    if (existing && typeof existing === 'object') {
+    const inspected = await readExistingLockWithGrace(lockPath);
+    if (inspected.status === 'missing') {
+        const freshNow = Date.now();
+        const freshPayload = buildLockPayload(holderId, ttlMs, freshNow);
+        try {
+            writeLockFileAtomic(lockPath, freshPayload);
+            return { holderId, expiresAt: new Date(freshPayload.expiresAt) };
+        } catch (err) {
+            if (err?.code !== 'EEXIST') throw err;
+            const reinspected = await readExistingLockWithGrace(lockPath);
+            if (reinspected.status === 'parsed') {
+                const existing = reinspected.payload;
+                const existingExpiresAt = new Date(existing.expiresAt).getTime();
+                const sameHolder = existing.holderId === holderId;
+                const stillLive = Number.isFinite(existingExpiresAt) && existingExpiresAt > Date.now();
+                if (!sameHolder && stillLive) {
+                    throw new Error(
+                        `acquireMigrationLock: another holder is migrating: ${existing.holderId}`
+                        + ` (expires ${existing.expiresAt})`,
+                    );
+                }
+            }
+        }
+    } else if (inspected.status === 'parsed') {
+        const existing = inspected.payload;
         const existingExpiresAt = new Date(existing.expiresAt).getTime();
         const sameHolder = existing.holderId === holderId;
-        const stillLive = Number.isFinite(existingExpiresAt) && existingExpiresAt > now;
+        const stillLive = Number.isFinite(existingExpiresAt) && existingExpiresAt > Date.now();
         if (!sameHolder && stillLive) {
             throw new Error(
                 `acquireMigrationLock: another holder is migrating: ${existing.holderId}`

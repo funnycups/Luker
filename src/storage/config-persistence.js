@@ -1,5 +1,6 @@
 import { promises as fsPromises } from 'node:fs';
 import path from 'node:path';
+import writeFileAtomic from 'write-file-atomic';
 import yaml from 'yaml';
 import { withConfigWriteLock } from '../config-write-queue.js';
 import { getConfigFilePath, reloadConfigCache } from '../util/config.js';
@@ -100,7 +101,7 @@ export async function persistStorageBackendToConfig(opts) {
                 return { ok: false, error: `config_safety: ${errors.join(' ')}` };
             }
 
-            await fsPromises.writeFile(resolvedPath, newContent, 'utf8');
+            await writeFileAtomic(resolvedPath, newContent, { encoding: 'utf8' });
             const activeConfigPath = getConfigFilePath();
             if (activeConfigPath && path.resolve(activeConfigPath) === resolvedPath) {
                 reloadConfigCache();

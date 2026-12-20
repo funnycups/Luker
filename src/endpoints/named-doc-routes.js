@@ -1,3 +1,4 @@
+import { InvalidArgumentError } from '../storage/errors.js';
 import { getNamedDocRepo } from '../storage/index.js';
 import { sendJsonResource, sendResourceReadError } from '../http-resource-cache.js';
 
@@ -62,6 +63,14 @@ export function registerNamedDocReadRoutes(router, bucket) {
                 cacheEntry: result.cacheEntry,
             });
         } catch (error) {
+            if (error instanceof InvalidArgumentError) {
+                return sendResourceReadError(response, {
+                    code: 'not_found',
+                    resource: `${bucket}:${name}`,
+                    detail: 'Document does not exist.',
+                    status: 404,
+                });
+            }
             console.error(`Error reading ${bucket} document:`, error);
             return sendResourceReadError(response, {
                 code: 'read_failed',

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import _ from 'lodash';
 import { ConflictError, NotFoundError, UnreadableResourceError } from '../errors.js';
+import { normalizeChatTimestampMs } from '../engines/chat-record.js';
 import { assertWritable } from '../read-only-mode.js';
 import { applyJsonPatch } from './json-patch.js';
 
@@ -154,6 +155,7 @@ export class ChatRepo {
         assertWritable();
         const key = this._key(handle, charDir, name, { isGroup, groupId });
         return this._engine.withTransaction(handle, async (tx) => {
+            if (!await tx.hasChatResource(key)) throw new NotFoundError('chat', { handle, charDir, name });
             const existing = await tx.getChatState(key, namespace);
             const existed = existing !== null && existing !== undefined;
             const seed = (_.isObjectLike(existing) && !Array.isArray(existing)) ? existing : {};
@@ -333,8 +335,8 @@ export class ChatRepo {
             byteSize,
             lastMessage,
             chatMetadata: chat.header?.chat_metadata ?? {},
-            updatedAt: chat.updatedAt,
-            createdAt: chat.createdAt,
+            updatedAt: normalizeChatTimestampMs(chat.updatedAt),
+            createdAt: normalizeChatTimestampMs(chat.createdAt),
             integrity: chat.integrity,
         };
     }
@@ -409,7 +411,7 @@ export class ChatRepo {
                         isGroup: !!e.key.isGroup,
                         groupId: e.key.groupId,
                         snippets: hits,
-                        updatedAt: e.updatedAt,
+                        updatedAt: normalizeChatTimestampMs(e.updatedAt),
                     });
                 }
             }

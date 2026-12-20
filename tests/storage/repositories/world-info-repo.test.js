@@ -145,16 +145,16 @@ describe.each(CONTRACT_HARNESSES)('WorldInfoRepo on $name — list and resolveNa
     afterEach(() => h.cleanup());
 
     test('list returns sorted entries with name + extensions', async () => {
-        await repo.save(h.handle, 'B', { entries: {}, name: 'Bee', extensions: { tag: 'x' } });
-        await repo.save(h.handle, 'A', { entries: {} });
+        await repo.save(h.handle, 'zeta', { entries: {} });
+        await repo.save(h.handle, 'Beta', { entries: {}, name: 'Bee', extensions: { tag: 'x' } });
+        await repo.save(h.handle, 'amber', { entries: {} });
+        await repo.save(h.handle, 'Apex', { entries: {} });
         const list = await repo.list(h.handle);
-        expect(list).toHaveLength(2);
-        expect(list[0].key.name).toBe('A');
-        expect(list[1].key.name).toBe('B');
+        expect(list.map((e) => e.key.name)).toEqual(['Apex', 'Beta', 'amber', 'zeta']);
         expect(list[1].name).toBe('Bee');
         expect(list[1].extensions).toEqual({ tag: 'x' });
         // fallback name when parsed.name is absent
-        expect(list[0].name).toBe('A');
+        expect(list[0].name).toBe('Apex');
         expect(list[0].extensions).toEqual({});
     });
 

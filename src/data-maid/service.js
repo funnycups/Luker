@@ -21,6 +21,7 @@ import {
 import { assertWritable } from '../storage/read-only-mode.js';
 import { PRESET_FOLDER_BY_API_ID } from '../storage/repositories/preset-repo.js';
 import { SIDECAR_EXT, SIDECAR_INFIX, parseSidecarFilename } from '../storage/engines/sidecar-naming.js';
+import { TRANSIENT_MEDIA_DIRECTORY } from '../transient-sessions.js';
 
 const sha256 = str => crypto.createHash('sha256').update(str).digest('hex');
 const isEnoent = error => error?.code === 'ENOENT';
@@ -426,16 +427,12 @@ export class DataMaidService {
             for (const [apiId, dirKey] of Object.entries(PRESET_FOLDER_BY_API_ID)) {
                 if (seenDirKeys.has(dirKey)) continue;
                 seenDirKeys.add(dirKey);
-                const presetEntries = await presetRepo.list(this.handle, apiId);
-                for (const entry of Array.isArray(presetEntries) ? presetEntries : []) {
-                    const name = entry?.key?.name;
-                    if (!name) continue;
-                    const namespaces = await presetRepo.listStateNamespaces(this.handle, apiId, name);
-                    for (const ns of Array.isArray(namespaces) ? namespaces : []) {
-                        const stateDoc = await presetRepo.getState(this.handle, apiId, name, ns);
-                        if (stateDoc) {
-                            collectFromText(JSON.stringify(stateDoc));
-                        }
+                const stateRecords = await presetRepo.listStateRecords(this.handle, apiId);
+                for (const record of Array.isArray(stateRecords) ? stateRecords : []) {
+                    if (!record?.name || !record?.namespace) continue;
+                    const stateDoc = await presetRepo.getState(this.handle, apiId, record.name, record.namespace);
+                    if (stateDoc) {
+                        collectFromText(JSON.stringify(stateDoc));
                     }
                 }
             }
@@ -635,6 +632,9 @@ export class DataMaidService {
         const result = [];
         const images = await readdirIfExists(this.directories.userImages);
         for (const dirent of images) {
+            if (dirent.name.toLowerCase() === TRANSIENT_MEDIA_DIRECTORY) {
+                continue;
+            }
             const direntPath = path.normalize(path.join(this.directories.userImages, dirent.name));
             if (dirent.isFile() && !knownImageFullPaths.has(direntPath)) {
                 result.push(direntPath);

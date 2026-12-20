@@ -142,6 +142,15 @@ describe.each(CONTRACT_HARNESSES)('GroupRepo on $name', ({ make }) => {
         expect(typeof g.date_added).toBe('number');
         expect(typeof g.create_date).toBe('string');
     });
+
+    test.each(['', '.', '..', 'foo/bar', 'foo\\bar', 'foo\0bar'])('rejects unsafe group id %j consistently without aliasing', async (badId) => {
+        const { InvalidArgumentError } = await import('../../../src/storage/errors.js');
+        await repo.save(h.handle, 'foobar', { id: 'foobar', name: 'Safe' });
+        await expect(repo.get(h.handle, badId)).rejects.toBeInstanceOf(InvalidArgumentError);
+        await expect(repo.delete(h.handle, badId)).rejects.toBeInstanceOf(InvalidArgumentError);
+        await expect(repo.save(h.handle, badId, { id: badId })).rejects.toBeInstanceOf(InvalidArgumentError);
+        expect(await repo.get(h.handle, 'foobar')).toMatchObject({ id: 'foobar', name: 'Safe' });
+    });
 });
 
 describe('GroupRepo — FS-only on-disk verification', () => {

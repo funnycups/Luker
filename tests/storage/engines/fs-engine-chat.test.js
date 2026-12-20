@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { FsEngine } from '../../../src/storage/engines/fs-engine.js';
 import { ChatRepo } from '../../../src/storage/repositories/chat-repo.js';
 import { parseChatDocument } from '../../../src/storage/engines/chat-record.js';
-import { ConflictError, UnreadableResourceError } from '../../../src/storage/errors.js';
+import { ConflictError, NotFoundError, UnreadableResourceError } from '../../../src/storage/errors.js';
 import { currentScopeForResources } from '../../harness/storage-scope.js';
 
 describe('FsEngine chat handler — selected document validation', () => {
@@ -596,9 +596,19 @@ describe('ChatRepo unreadable recovery, BOM, and patchState', () => {
         expect(fs.readFileSync(outside, 'utf8')).toBe('keep-me');
     });
 
-    test('repo.patchState creates and updates sidecar state permissively even when parent chat does not exist', async () => {
+    test('repo.patchState throws NotFoundError without creating orphan sidecar when parent chat does not exist', async () => {
+        await expect(
+            repo.patchState(
+                handle, 'TestChar', 'orphan-chat', 'notes',
+                (seed) => ({ state: { ...seed, ok: true }, applied: 1 }),
+            ),
+        ).rejects.toThrow(NotFoundError);
+        expect(fs.existsSync(path.join(chatsDir, 'orphan-chat.luker-state.notes.json'))).toBe(false);
+        expect(await repo.getState(handle, 'TestChar', 'orphan-chat', 'notes')).toBeNull();
+
+        await repo.save(handle, 'TestChar', 'existing-chat', { chat_metadata: {} }, [], null);
         const first = await repo.patchState(
-            handle, 'TestChar', 'orphan-chat', 'notes',
+            handle, 'TestChar', 'existing-chat', 'notes',
             (seed) => ({ state: { ...seed, ok: true }, applied: 1 }),
         );
         expect(first).toEqual({
@@ -606,10 +616,8 @@ describe('ChatRepo unreadable recovery, BOM, and patchState', () => {
             state: { ok: true },
             meta: { applied: 1 },
         });
-        expect(await repo.getState(handle, 'TestChar', 'orphan-chat', 'notes')).toEqual({ ok: true });
-
         const second = await repo.patchState(
-            handle, 'TestChar', 'orphan-chat', 'notes',
+            handle, 'TestChar', 'existing-chat', 'notes',
             (seed) => ({ state: { ...seed, count: 2 }, applied: 1 }),
         );
         expect(second).toEqual({
@@ -617,13 +625,13 @@ describe('ChatRepo unreadable recovery, BOM, and patchState', () => {
             state: { ok: true, count: 2 },
             meta: { applied: 1 },
         });
-        expect(await repo.getState(handle, 'TestChar', 'orphan-chat', 'notes')).toEqual({ ok: true, count: 2 });
     });
 
     test('repo.patchState seeds {} for non-object existing sidecar and supports group chats', async () => {
-        fs.writeFileSync(path.join(chatsDir, 'orphan-chat.luker-state.arr.json'), '[1, 2, 3]');
+        await repo.save(handle, 'TestChar', 'chat-arr', { chat_metadata: {} }, [], null);
+        fs.writeFileSync(path.join(chatsDir, 'chat-arr.luker-state.arr.json'), '[1, 2, 3]');
         const patchedArr = await repo.patchState(
-            handle, 'TestChar', 'orphan-chat', 'arr',
+            handle, 'TestChar', 'chat-arr', 'arr',
             (seed) => ({ state: { ...seed, reset: true }, applied: 1 }),
         );
         expect(patchedArr).toEqual({
@@ -631,18 +639,19 @@ describe('ChatRepo unreadable recovery, BOM, and patchState', () => {
             state: { reset: true },
             meta: { applied: 1 },
         });
-        expect(await repo.getState(handle, 'TestChar', 'orphan-chat', 'arr')).toEqual({ reset: true });
+        expect(await repo.getState(handle, 'TestChar', 'chat-arr', 'arr')).toEqual({ reset: true });
 
+        await repo.save(handle, '', 'group-chat-1', { chat_metadata: {} }, [], null, { isGroup: true, groupId: 'group-chat-1' });
         const groupPatch = await repo.patchState(
-            handle, '', 'orphan-group', 'notes',
+            handle, '', 'group-chat-1', 'notes',
             (seed) => ({ state: { ...seed, pinned: true }, applied: 1 }),
-            { isGroup: true, groupId: 'orphan-group' },
+            { isGroup: true, groupId: 'group-chat-1' },
         );
         expect(groupPatch).toEqual({
             created: true,
             state: { pinned: true },
             meta: { applied: 1 },
         });
-        expect(await repo.getState(handle, '', 'orphan-group', 'notes', { isGroup: true, groupId: 'orphan-group' })).toEqual({ pinned: true });
+        expect(await repo.getState(handle, '', 'group-chat-1', 'notes', { isGroup: true, groupId: 'group-chat-1' })).toEqual({ pinned: true });
     });
 });

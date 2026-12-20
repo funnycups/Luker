@@ -17,13 +17,22 @@ export class NamedDocRepo {
         if (!Object.prototype.hasOwnProperty.call(BUCKET_TO_DIR, bucket)) {
             throw new Error(`NamedDocRepo: invalid bucket ${bucket}`);
         }
-        return { kind: 'named-doc', handle, bucket, name };
+        const rawName = String(name ?? '');
+        if (!rawName || /^\.+$/.test(rawName.trim()) || /[/\\\0]/.test(rawName)) {
+            throw new InvalidArgumentError(`named-doc.name is invalid: ${name}`);
+        }
+        return { kind: 'named-doc', handle, bucket, name: rawName };
     }
 
     async save(handle, bucket, name, doc) {
         assertWritable();
+        if (!Object.prototype.hasOwnProperty.call(BUCKET_TO_DIR, bucket)) {
+            throw new Error(`NamedDocRepo: invalid bucket ${bucket}`);
+        }
+        assertSafeRepoNameShape(name, { field: 'named-doc.name' });
+        const key = this._key(handle, bucket, name);
         await this._engine.withTransaction(handle, (tx) =>
-            tx.putResource(this._key(handle, bucket, name), { doc }));
+            tx.putResource(key, { doc }));
     }
 
     // Migration needs to enumerate + read named-docs cross-engine. Earlier

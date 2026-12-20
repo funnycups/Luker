@@ -21,6 +21,7 @@ import {
     getReadyRecentChatIndexEntry,
 } from '../../../src/chats/recent-index.js';
 import { buildSidecarFilename } from '../../../src/storage/engines/sidecar-naming.js';
+import { TRANSIENT_MEDIA_DIRECTORY } from '../../../src/transient-sessions.js';
 import { currentScopeForResources } from '../../harness/storage-scope.js';
 
 function ensureFile(filePath, content = 'stub') {
@@ -265,6 +266,44 @@ describe.each(['fs', 'sqlite'])('Data Maid parity on %s', (mode) => {
 
         expect(report.chats).toEqual([]);
         expect(report.groupChats).toEqual([]);
+    });
+
+    test('protects images referenced in standalone character-bound preset states and excludes transient media directory', async () => {
+        const { dirs } = harness;
+
+        const charBoundPresetImg = ensureFile(
+            path.join(dirs.userImages, '_ai_attachments', 'char-bound-preset-ref.png'),
+            'bound-img',
+        );
+        const transientRootFile = ensureFile(
+            path.join(dirs.userImages, TRANSIENT_MEDIA_DIRECTORY, 'staged-direct.png'),
+            'transient-direct',
+        );
+        const transientSessionFile = ensureFile(
+            path.join(dirs.userImages, TRANSIENT_MEDIA_DIRECTORY, '11111111-2222-4333-8444-555555555555', 'candidate.png'),
+            'transient-nested',
+        );
+        const trueOrphanImg = ensureFile(
+            path.join(dirs.userImages, '_ai_attachments', 'true-orphan.png'),
+            'orphan-img',
+        );
+
+        // Save preset state under a synthetic character-bound key with NO parent preset row.
+        await getPresetRepo().setState(handle, 'openai', '__char_bound__Alice.png', 'cpa_iter', {
+            turns: [{ attachments: [{ path: '/user/images/_ai_attachments/char-bound-preset-ref.png' }] }],
+        });
+        expect(await getPresetRepo().get(handle, 'openai', '__char_bound__Alice.png')).toBeNull();
+
+        const res = await request(harness.server)
+            .post('/api/data-maid/report')
+            .send({})
+            .expect(200);
+
+        const reportedImages = res.body.report.images.map(r => r.name);
+        expect(reportedImages).not.toContain(path.basename(charBoundPresetImg));
+        expect(reportedImages).not.toContain(path.basename(transientRootFile));
+        expect(reportedImages).not.toContain(path.basename(transientSessionFile));
+        expect(reportedImages).toEqual([path.basename(trueOrphanImg)]);
     });
 
     test('detects, views, and deletes orphan solo and group chats with sidecar cascade and recentChatIndex invalidation', async () => {

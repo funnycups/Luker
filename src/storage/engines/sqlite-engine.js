@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { pipeline } from 'node:stream/promises';
 import { SqliteTransaction } from './sqlite-engine-transaction.js';
+import { EPOCH_SECONDS_LOWER_BOUND, EPOCH_SECONDS_UPPER_BOUND } from './chat-record.js';
 import { initSchema, CURRENT_SCHEMA_VERSION } from './sqlite-schema.js';
 import { resolveDefaultJsonFileCacheBytes } from './current-json-file.js';
 import { ByteBoundedLruMap, createTrackedDerivedMap, estimateHeapBytes } from '../../util/byte-budget.js';
@@ -178,6 +179,17 @@ export async function assertValidSqliteFile(filePath) {
  * @param {string} filePath
  * @param {string} handle
  */
+function normalizeLegacySqliteChatTimestamps(db) {
+    db.exec(`
+        UPDATE chats
+        SET created_at = created_at * 1000
+        WHERE created_at >= ${EPOCH_SECONDS_LOWER_BOUND} AND created_at < ${EPOCH_SECONDS_UPPER_BOUND};
+        UPDATE chats
+        SET updated_at = updated_at * 1000
+        WHERE updated_at >= ${EPOCH_SECONDS_LOWER_BOUND} AND updated_at < ${EPOCH_SECONDS_UPPER_BOUND};
+    `);
+}
+
 export function rewriteSqliteHandle(filePath, handle) {
     const db = new Database(filePath, { fileMustExist: true });
     try {
@@ -190,6 +202,7 @@ export function rewriteSqliteHandle(filePath, handle) {
             }
             // Restoring data does not restore an earlier cleanup's ownership.
             db.prepare('UPDATE worlds SET revision = NULL').run();
+            normalizeLegacySqliteChatTimestamps(db);
         })();
         db.pragma('foreign_keys = ON');
         const fkViolations = db.pragma('foreign_key_check');
@@ -325,6 +338,7 @@ export class SqliteEngine {
         db.pragma('synchronous = NORMAL');
         db.pragma('foreign_keys = ON');
         initSchema(db);
+        normalizeLegacySqliteChatTimestamps(db);
         this._dbs.set(handle, db);
         return db;
     }

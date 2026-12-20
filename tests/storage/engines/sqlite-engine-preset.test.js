@@ -132,4 +132,26 @@ describe('SqliteEngine preset handler', () => {
             tx.listPresetStateNamespaces(presetKey('X')));
         expect(ns.sort()).toEqual(['a', 'b']);
     });
+
+    test('get and getPresetState throw PRESET_DOCUMENT_INVALID on corrupt or non-object JSON', async () => {
+        await engine.withTransaction(handle, (tx) => {
+            tx._db.prepare('INSERT INTO presets (handle, dir_key, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)')
+                .run(handle, 'openAI_Settings', 'CorruptJson', '{not-json', Date.now());
+            tx._db.prepare('INSERT INTO presets (handle, dir_key, name, doc, updated_at) VALUES (?, ?, ?, ?, ?)')
+                .run(handle, 'openAI_Settings', 'ArrayDoc', '[1,2,3]', Date.now());
+            tx._db.prepare('INSERT INTO preset_states (handle, dir_key, name, namespace, doc) VALUES (?, ?, ?, ?, ?)')
+                .run(handle, 'openAI_Settings', 'StateTest', 'bad-json', '{broken');
+            tx._db.prepare('INSERT INTO preset_states (handle, dir_key, name, namespace, doc) VALUES (?, ?, ?, ?, ?)')
+                .run(handle, 'openAI_Settings', 'StateTest', 'bad-shape', '["arr"]');
+        });
+
+        await expect(engine.withTransaction(handle, (tx) => tx.getResource(presetKey('CorruptJson'))))
+            .rejects.toMatchObject({ code: 'PRESET_DOCUMENT_INVALID' });
+        await expect(engine.withTransaction(handle, (tx) => tx.getResource(presetKey('ArrayDoc'))))
+            .rejects.toMatchObject({ code: 'PRESET_DOCUMENT_INVALID' });
+        await expect(engine.withTransaction(handle, (tx) => tx.getPresetState(presetKey('StateTest'), 'bad-json')))
+            .rejects.toMatchObject({ code: 'PRESET_DOCUMENT_INVALID' });
+        await expect(engine.withTransaction(handle, (tx) => tx.getPresetState(presetKey('StateTest'), 'bad-shape')))
+            .rejects.toMatchObject({ code: 'PRESET_DOCUMENT_INVALID' });
+    });
 });

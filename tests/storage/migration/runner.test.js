@@ -909,3 +909,116 @@ describe('MigrationRunner: destHandle', () => {
         }
     });
 });
+
+describe.each([
+    ['fs', 'sqlite'],
+    ['sqlite', 'fs'],
+])('MigrationRunner standalone preset states and orphan group chats (%s -> %s)', (srcKind, dstKind) => {
+    let tmpRoot, src, dst;
+
+    beforeEach(() => {
+        tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), `luker-runner-${srcKind}2${dstKind}-`));
+        src = buildHarness(srcKind, path.join(tmpRoot, 'src'));
+        dst = buildHarness(dstKind, path.join(tmpRoot, 'dst'));
+    });
+
+    afterEach(() => {
+        setReadOnly(false);
+        src.cleanup();
+        dst.cleanup();
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    });
+
+    test('preserves character-bound preset states without parent presets and unreferenced group chats with sidecars', async () => {
+        await src.repos.preset.save(src.handle, 'openai', 'Default', { temperature: 0.8 });
+        await src.repos.preset.setState(src.handle, 'openai', 'Default', 'workbench', { turns: 2 });
+        // Character-bound preset states stored under synthetic keys with no parent preset row.
+        await src.repos.preset.setState(src.handle, 'openai', '__char_bound__Alice.png', 'cpa_iter', {
+            sessions: [{ id: 's1', draft: 'bound-alice' }],
+        });
+        await src.repos.preset.setState(src.handle, 'kobold', '__char_bound__Bob.png', 'cpa_iter', {
+            sessions: [{ id: 's2', draft: 'bound-bob' }],
+        });
+
+        // Group referencing gc-linked (with duplicate entry to verify deduplication) plus an orphan group chat not listed in any group doc.
+        await src.repos.group.save(src.handle, 'grp-linked', {
+            id: 'grp-linked',
+            name: 'Linked Group',
+            chats: ['gc-linked', 'gc-linked'],
+        });
+        await src.repos.chat.save(
+            src.handle, null, 'gc-linked',
+            { chat_metadata: { note: 'linked' }, user_name: 'U' },
+            [{ name: 'U', mes: 'linked message' }],
+            null,
+            { isGroup: true, groupId: 'gc-linked' },
+        );
+        await src.repos.chat.setState(
+            src.handle, null, 'gc-linked', 'memory-graph',
+            { nodes: ['linked-node'] },
+            { isGroup: true, groupId: 'gc-linked' },
+        );
+
+        await src.repos.chat.save(
+            src.handle, null, 'gc-orphan',
+            { chat_metadata: { note: 'orphan' }, user_name: 'U' },
+            [{ name: 'U', mes: 'orphan group message' }],
+            null,
+            { isGroup: true, groupId: 'gc-orphan' },
+        );
+        await src.repos.chat.setState(
+            src.handle, null, 'gc-orphan', 'memory-graph',
+            { nodes: ['orphan-node'] },
+            { isGroup: true, groupId: 'gc-orphan' },
+        );
+
+        const listAllCalls = [];
+        const origListAll = src.repos.chat.listAll.bind(src.repos.chat);
+        src.repos.chat.listAll = async (...args) => {
+            listAllCalls.push(args);
+            return origListAll(...args);
+        };
+
+        const backupRoot = path.join(tmpRoot, '_storage-migrations');
+        const runner = new MigrationRunner({
+            sourceRepos: src.repos,
+            destRepos: dst.repos,
+            snapshotPaths: {
+                dataRoot: tmpRoot,
+                backupRoot,
+                getUserRoot: () => src.userDir,
+            },
+        });
+
+        const result = await runner.migrateUser(src.handle);
+        expect(result.verified).toBe(true);
+        expect(result.presets).toBe(1);
+        expect(result.preset_states).toBe(3);
+        expect(result.chats).toBe(2);
+        expect(result.chat_states).toBe(2);
+
+        // Uncapped chat enumeration without arbitrary limit parameter.
+        expect(listAllCalls).toEqual([[src.handle]]);
+
+        // Standalone preset states exist on destination without creating phantom parent presets.
+        expect(await dst.repos.preset.get(dst.handle, 'openai', '__char_bound__Alice.png')).toBeNull();
+        expect(await dst.repos.preset.getState(dst.handle, 'openai', '__char_bound__Alice.png', 'cpa_iter')).toEqual({
+            sessions: [{ id: 's1', draft: 'bound-alice' }],
+        });
+        expect(await dst.repos.preset.getState(dst.handle, 'koboldhorde', '__char_bound__Bob.png', 'cpa_iter')).toEqual({
+            sessions: [{ id: 's2', draft: 'bound-bob' }],
+        });
+
+        // Orphan group chat and its sidecar are preserved alongside linked group chat.
+        const dstOrphanChat = await dst.repos.chat.get(
+            dst.handle, null, 'gc-orphan',
+            { isGroup: true, groupId: 'gc-orphan' },
+        );
+        expect(dstOrphanChat).not.toBeNull();
+        expect(dstOrphanChat.body).toEqual([{ name: 'U', mes: 'orphan group message' }]);
+        expect(await dst.repos.chat.getState(
+            dst.handle, null, 'gc-orphan', 'memory-graph',
+            { isGroup: true, groupId: 'gc-orphan' },
+        )).toEqual({ nodes: ['orphan-node'] });
+    });
+});

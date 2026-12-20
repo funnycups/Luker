@@ -68,7 +68,8 @@ export class WorldInfoRepo {
     }
 
     async list(handle) {
-        return this._engine.withTransaction(handle, (tx) => tx.listResources({ kind: 'world', handle }));
+        const entries = await this._engine.withTransaction(handle, (tx) => tx.listResources({ kind: 'world', handle }));
+        return entries.sort((a, b) => (a.key.name < b.key.name ? -1 : (a.key.name > b.key.name ? 1 : 0)));
     }
 
     // Convenience: just the canonical names, sorted. Used by buildSettingsResponse

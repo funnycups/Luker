@@ -57,6 +57,13 @@ describe.each(CONTRACT_HARNESSES)('NamedDocRepo on $name', ({ make }) => {
     test('list throws on invalid bucket', async () => {
         await expect(repo.list(h.handle, 'invalid')).rejects.toThrow(/invalid bucket/);
     });
+
+    test.each(['', '.', '..', 'foo/bar', 'foo\\bar', 'foo\0bar'])('rejects unsafe name %j on get/delete consistently across engines', async (badName) => {
+        await repo.save(h.handle, 'themes', 'foobar', { bg: '#111' });
+        await expect(repo.get(h.handle, 'themes', badName)).rejects.toBeInstanceOf(InvalidArgumentError);
+        await expect(repo.delete(h.handle, 'themes', badName)).rejects.toBeInstanceOf(InvalidArgumentError);
+        expect(await repo.get(h.handle, 'themes', 'foobar')).toEqual({ bg: '#111' });
+    });
 });
 
 describe('NamedDocRepo — FS-only observation', () => {

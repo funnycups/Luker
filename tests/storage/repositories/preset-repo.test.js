@@ -211,4 +211,12 @@ describe.each(CONTRACT_HARNESSES)('PresetRepo on $name — renameStates', ({ mak
         expect(await repo.getState(h.handle, 'openai', 'old', 'a')).toEqual({ v: 1 });
         expect(await repo.getState(h.handle, 'openai', 'new', 'a')).toEqual({ v: 'pre-existing' });
     });
+
+    test('list returns presets in deterministic code-point order across engines', async () => {
+        for (const name of ['zeta', 'Beta', 'amber', 'Apex']) {
+            await repo.save(h.handle, 'openai', name, { name });
+        }
+        const entries = await repo.list(h.handle, 'openai');
+        expect(entries.map((e) => e.key.name)).toEqual(['Apex', 'Beta', 'amber', 'zeta']);
+    });
 });

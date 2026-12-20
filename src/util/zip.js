@@ -11,55 +11,64 @@ import mime from 'mime-types';
  * @returns {Promise<Buffer|null>} Buffer containing the extracted file. Null if the file was not found.
  */
 export async function extractFileFromZipBuffer(archiveBuffer, fileExtension) {
-    return await new Promise((resolve) => {
+    return await new Promise((resolve, reject) => {
+        let settled = false;
+        const settleResolve = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+        const settleReject = (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err instanceof Error ? err : new Error(String(err)));
+        };
+
         try {
             yauzl.fromBuffer(Buffer.from(archiveBuffer), { lazyEntries: true }, (err, zipfile) => {
                 if (err) {
-                    console.warn(`Error opening ZIP file: ${err.message}`);
-                    return resolve(null);
+                    return settleReject(err);
                 }
 
                 zipfile.readEntry();
 
                 zipfile.on('entry', (entry) => {
                     if (entry.fileName.endsWith(fileExtension) && !entry.fileName.startsWith('__MACOSX')) {
-                        zipfile.openReadStream(entry, (err, readStream) => {
-                            if (err) {
-                                console.warn(`Error opening read stream: ${err.message}`);
-                                return zipfile.readEntry();
-                            } else {
-                                const chunks = [];
-                                readStream.on('data', (chunk) => {
-                                    chunks.push(chunk);
-                                });
-
-                                readStream.on('end', () => {
-                                    const buffer = Buffer.concat(chunks);
-                                    resolve(buffer);
-                                    zipfile.readEntry(); // Continue to the next entry
-                                });
-
-                                readStream.on('error', (err) => {
-                                    console.warn(`Error reading stream: ${err.message}`);
-                                    zipfile.readEntry();
-                                });
+                        zipfile.openReadStream(entry, (streamErr, readStream) => {
+                            if (streamErr) {
+                                zipfile.close();
+                                return settleReject(streamErr);
                             }
+
+                            const chunks = [];
+                            readStream.on('data', (chunk) => {
+                                chunks.push(chunk);
+                            });
+
+                            readStream.on('end', () => {
+                                const buffer = Buffer.concat(chunks);
+                                settleResolve(buffer);
+                                zipfile.close();
+                            });
+
+                            readStream.on('error', (readErr) => {
+                                zipfile.close();
+                                settleReject(readErr);
+                            });
                         });
                     } else {
                         zipfile.readEntry();
                     }
                 });
 
-                zipfile.on('error', (err) => {
-                    console.warn('ZIP processing error', err);
-                    resolve(null);
+                zipfile.on('error', (zipErr) => {
+                    settleReject(zipErr);
                 });
 
-                zipfile.on('end', () => resolve(null));
+                zipfile.on('end', () => settleResolve(null));
             });
         } catch (error) {
-            console.warn('Failed to process ZIP buffer', error);
-            resolve(null);
+            settleReject(error);
         }
     });
 }
@@ -116,24 +125,25 @@ export async function extractFilesFromZipBuffer(archiveBuffer, fileNames) {
         return new Map();
     }
 
-    return await new Promise((resolve) => {
+    return await new Promise((resolve, reject) => {
         const results = new Map();
+        let settled = false;
+        const settleResolve = () => {
+            if (settled) return;
+            settled = true;
+            resolve(results);
+        };
+        const settleReject = (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err instanceof Error ? err : new Error(String(err)));
+        };
 
         try {
             yauzl.fromBuffer(Buffer.from(archiveBuffer), { lazyEntries: true }, (err, zipfile) => {
                 if (err) {
-                    console.warn(`Error opening ZIP file: ${err.message}`);
-                    return resolve(results);
+                    return settleReject(err);
                 }
-
-                let finished = false;
-                const finalize = () => {
-                    if (finished) {
-                        return;
-                    }
-                    finished = true;
-                    resolve(results);
-                };
 
                 zipfile.readEntry();
 
@@ -145,8 +155,8 @@ export async function extractFilesFromZipBuffer(archiveBuffer, fileNames) {
 
                     zipfile.openReadStream(entry, (streamErr, readStream) => {
                         if (streamErr) {
-                            console.warn(`Error opening read stream: ${streamErr.message}`);
-                            return zipfile.readEntry();
+                            zipfile.close();
+                            return settleReject(streamErr);
                         }
 
                         const chunks = [];
@@ -159,35 +169,30 @@ export async function extractFilesFromZipBuffer(archiveBuffer, fileNames) {
                             targets.delete(normalizedEntry);
 
                             if (targets.size === 0) {
-                                finalize();
+                                settleResolve();
+                                zipfile.close();
                             } else {
                                 zipfile.readEntry();
                             }
                         });
 
                         readStream.on('error', (streamError) => {
-                            console.warn(`Error reading stream: ${streamError.message}`);
-                            zipfile.readEntry();
+                            zipfile.close();
+                            settleReject(streamError);
                         });
                     });
                 });
 
                 zipfile.on('error', (zipError) => {
-                    console.warn('ZIP processing error', zipError);
-                    finalize();
-                });
-
-                zipfile.on('close', () => {
-                    finalize();
+                    settleReject(zipError);
                 });
 
                 zipfile.on('end', () => {
-                    finalize();
+                    settleResolve();
                 });
             });
         } catch (error) {
-            console.warn('Failed to process ZIP buffer', error);
-            resolve(results);
+            settleReject(error);
         }
     });
 }

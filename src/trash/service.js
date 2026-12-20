@@ -33,6 +33,7 @@ import { BUCKET_TO_DIR } from '../storage/repositories/named-doc-repo.js';
 import { PRESET_FOLDER_BY_API_ID } from '../storage/repositories/preset-repo.js';
 import { withCompositeWorldMutation, withWorldReferenceOperation } from '../storage/world-reference-coordination.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
+import { getUserDirectories } from '../users/directories.js';
 import { isPathUnderParent, resolvePathWithinParent } from '../util.js';
 import {
     TrashConflictError,
@@ -56,6 +57,8 @@ const VALID_TRASH_KINDS = new Set([
     'world_info',
     'preset',
     'theme',
+    'quick_reply',
+    'named_doc',
 ]);
 
 const SAFE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -87,6 +90,68 @@ function resolveOwnerHandle(owner) {
     return assertValidHandle(raw);
 }
 
+export function resolveOwnerDirectories(owner) {
+    if (owner?.directories && typeof owner.directories === 'object') {
+        return owner.directories;
+    }
+    const rawHandle = owner?.handle ?? owner?.profile?.handle;
+    const handle = typeof rawHandle === 'string' ? rawHandle.trim() : '';
+    if (!handle || handle === '.' || handle === '..' || handle.includes('..') || /[/\\\x00]/.test(handle)) {
+        return null;
+    }
+    if (isStorageInitialized()) {
+        try {
+            const engineDirs = getStorageEngine()?._directoriesByHandle?.(handle);
+            if (engineDirs && typeof engineDirs === 'object') {
+                return engineDirs;
+            }
+        } catch {
+            // Fall through to DATA_ROOT directory lookup.
+        }
+    }
+    if (typeof globalThis.DATA_ROOT === 'string' && globalThis.DATA_ROOT.trim().length > 0) {
+        const fallbackDirs = getUserDirectories(handle);
+        if (fallbackDirs && typeof fallbackDirs === 'object') {
+            return fallbackDirs;
+        }
+    }
+    return null;
+}
+
+export function resolveOwnerUserRoot(owner) {
+    const directRoot = resolveOwnerDirectories(owner)?.root;
+    if (typeof directRoot === 'string' && directRoot.trim().length > 0 && !directRoot.includes('\0')) {
+        return directRoot;
+    }
+    const rawHandle = owner?.handle ?? owner?.profile?.handle;
+    const handle = typeof rawHandle === 'string' ? rawHandle.trim() : '';
+    if (!handle || handle === '.' || handle === '..' || handle.includes('..') || /[/\\\x00]/.test(handle)) {
+        return null;
+    }
+    if (typeof globalThis.DATA_ROOT === 'string' && globalThis.DATA_ROOT.trim().length > 0) {
+        const fallbackRoot = getUserDirectories(handle)?.root;
+        if (typeof fallbackRoot === 'string' && fallbackRoot.trim().length > 0 && !fallbackRoot.includes('\0')) {
+            return fallbackRoot;
+        }
+    }
+    return null;
+}
+
+function resolveRequiredOwnerUserRoot(owner) {
+    if (owner?.directories !== undefined) {
+        const explicitRoot = owner.directories?.root;
+        if (typeof explicitRoot !== 'string' || !explicitRoot.trim() || explicitRoot.includes('\0')) {
+            throw new TrashValidationError('Invalid trash owner: missing user root directory.');
+        }
+        return explicitRoot;
+    }
+    const inferredRoot = resolveOwnerUserRoot(owner);
+    if (typeof inferredRoot !== 'string' || !inferredRoot.trim() || inferredRoot.includes('\0')) {
+        throw new TrashValidationError('Invalid trash owner: missing user root directory.');
+    }
+    return inferredRoot;
+}
+
 function resolveDataRootFromOwnerOrRoot(ownerOrRoot) {
     if (typeof ownerOrRoot === 'string') {
         if (!ownerOrRoot.trim() || ownerOrRoot.includes('\0')) {
@@ -94,7 +159,10 @@ function resolveDataRootFromOwnerOrRoot(ownerOrRoot) {
         }
         return path.resolve(ownerOrRoot);
     }
-    const userRoot = ownerOrRoot?.directories?.root ?? ownerOrRoot?.root;
+    const directRoot = ownerOrRoot?.directories?.root ?? ownerOrRoot?.root;
+    const userRoot = (typeof directRoot === 'string' && directRoot.trim() && !directRoot.includes('\0'))
+        ? directRoot
+        : (ownerOrRoot?.directories === undefined ? resolveOwnerUserRoot(ownerOrRoot) : null);
     if (typeof userRoot !== 'string' || !userRoot.trim() || userRoot.includes('\0')) {
         throw new TrashValidationError('Invalid trash owner: missing user root directory.');
     }
@@ -104,15 +172,12 @@ function resolveDataRootFromOwnerOrRoot(ownerOrRoot) {
 /**
  * Resolves the per-user trash root directory (`<dataRoot>/_trash/<handle>`) outside `owner.directories.root`.
  * Rejects any handle or root path that could escape `<dataRoot>/_trash`.
- * @param {object} owner User owner `{ handle | profile.handle, directories: { root } }`
+ * @param {object} owner User owner `{ handle | profile.handle, directories?: { root } }`
  * @returns {string} Absolute path to `<dataRoot>/_trash/<handle>`
  */
 export function resolveUserTrashRoot(owner) {
     const handle = resolveOwnerHandle(owner);
-    const userRoot = owner?.directories?.root;
-    if (typeof userRoot !== 'string' || !userRoot.trim() || userRoot.includes('\0')) {
-        throw new TrashValidationError('Invalid trash owner: missing user root directory.');
-    }
+    const userRoot = resolveRequiredOwnerUserRoot(owner);
     const resolvedUserRoot = path.resolve(userRoot);
     const dataRoot = path.resolve(resolvedUserRoot, '..');
     const trashBase = path.resolve(dataRoot, '_trash');
@@ -155,13 +220,39 @@ async function withTrashTokenLock(handle, tokenId, task) {
     }
 }
 
-async function withOptionalSyncGate(owner, syncGate, task) {
-    const userRoot = owner?.directories?.root;
-    if (syncGate !== false && typeof userRoot === 'string' && userRoot.length > 0) {
+export async function withOptionalSyncGate(owner, syncGate, task, gateOptions = undefined) {
+    if (syncGate === false) {
+        return task();
+    }
+    const userRoot = resolveOwnerUserRoot(owner);
+    if (typeof userRoot === 'string' && userRoot.length > 0) {
         const handle = String(owner?.handle ?? owner?.profile?.handle ?? '').trim() || null;
-        return runGatedWrite({ userRoot, handle }, task);
+        return gateOptions !== undefined
+            ? runGatedWrite({ userRoot, handle }, task, gateOptions)
+            : runGatedWrite({ userRoot, handle }, task);
     }
     return task();
+}
+
+async function movePathCrossDevice(src, dst) {
+    try {
+        await fs.promises.rename(src, dst);
+    } catch (err) {
+        if (err?.code !== 'EXDEV') {
+            throw err;
+        }
+        try {
+            await fs.promises.cp(src, dst, {
+                recursive: true,
+                preserveTimestamps: true,
+                verbatimSymlinks: true,
+            });
+        } catch (cpErr) {
+            await fs.promises.rm(dst, { recursive: true, force: true }).catch(() => {});
+            throw cpErr;
+        }
+        await fs.promises.rm(src, { recursive: true, force: true });
+    }
 }
 
 async function pathExists(targetPath) {
@@ -334,8 +425,9 @@ function normalizeRepoRecord(raw, index) {
         };
     }
 
-    if (kind === 'theme' || kind === 'named_doc' || kind === 'named-doc') {
-        const bucket = String(raw.bucket || (kind === 'theme' ? 'themes' : '')).trim();
+    if (kind === 'theme' || kind === 'quick_reply' || kind === 'named_doc' || kind === 'named-doc') {
+        const defaultBucket = kind === 'theme' ? 'themes' : (kind === 'quick_reply' ? 'quickReplies' : '');
+        const bucket = String(raw.bucket || defaultBucket).trim();
         if (!Object.prototype.hasOwnProperty.call(BUCKET_TO_DIR, bucket)) {
             throw new TrashValidationError(`repoRecords[${index}] named-doc has invalid bucket.`);
         }
@@ -345,7 +437,7 @@ function normalizeRepoRecord(raw, index) {
             throw new TrashValidationError(`repoRecords[${index}] ${kind} doc must be an object.`);
         }
         return {
-            kind: kind === 'theme' ? 'theme' : 'named_doc',
+            kind: kind === 'theme' ? 'theme' : (kind === 'quick_reply' ? 'quick_reply' : 'named_doc'),
             bucket,
             name,
             doc,
@@ -939,8 +1031,8 @@ async function collectRestoreCollisions(handle, filesDir, manifest) {
                     break;
                 }
             }
-        } else if (rec.kind === 'theme' || rec.kind === 'named_doc') {
-            const bucket = rec.bucket || 'themes';
+        } else if (rec.kind === 'theme' || rec.kind === 'quick_reply' || rec.kind === 'named_doc') {
+            const bucket = rec.bucket || (rec.kind === 'quick_reply' ? 'quickReplies' : 'themes');
             const readRes = await namedDocRepo.read(handle, bucket, rec.name);
             if (readRes?.exists) {
                 conflicts.push({
@@ -1030,7 +1122,7 @@ export async function stageTrashEntry(owner, spec) {
 
     const handle = resolveOwnerHandle(owner);
     const userTrashRoot = resolveUserTrashRoot(owner);
-    const resolvedUserRoot = path.resolve(owner.directories.root);
+    const resolvedUserRoot = path.resolve(resolveRequiredOwnerUserRoot(owner));
 
     const tokenId = spec.tokenId !== undefined
         ? assertValidTokenId(spec.tokenId)
@@ -1104,7 +1196,7 @@ export async function stageTrashEntry(owner, spec) {
                 for (const move of validatedFsMoves) {
                     const destPath = path.resolve(filesDir, move.trashRelPath);
                     await fs.promises.mkdir(path.dirname(destPath), { recursive: true, mode: 0o700 });
-                    await fs.promises.rename(move.from, destPath);
+                    await movePathCrossDevice(move.from, destPath);
                     completedMoves.push({ from: move.from, trashPath: destPath });
                 }
             }
@@ -1137,7 +1229,7 @@ export async function stageTrashEntry(owner, spec) {
                 const moved = completedMoves[i];
                 try {
                     await fs.promises.mkdir(path.dirname(moved.from), { recursive: true });
-                    await fs.promises.rename(moved.trashPath, moved.from);
+                    await movePathCrossDevice(moved.trashPath, moved.from);
                 } catch (rollbackErr) {
                     rollbackFailed = true;
                     console.error('[trash] failed to roll back fsMove during stage:', moved.from, rollbackErr);
@@ -1198,7 +1290,7 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
                 throw new TrashNotFoundError('Trash entry has expired.');
             }
 
-            const resolvedUserRoot = path.resolve(owner.directories.root);
+            const resolvedUserRoot = path.resolve(resolveRequiredOwnerUserRoot(owner));
             const filesDir = path.join(entryDir, FILES_DIRNAME);
             if (manifest.fsMoves !== undefined && !Array.isArray(manifest.fsMoves)) {
                 throw new TrashValidationError('Trash manifest fsMoves must be an array.');
@@ -1248,10 +1340,10 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
                     for (const move of validatedManifest.fsMoves || []) {
                         const trashPath = resolvePathWithinParent(filesDir, move.trashRelPath);
                         await fs.promises.mkdir(path.dirname(move.from), { recursive: true });
-                        await fs.promises.rename(trashPath, move.from);
+                        await movePathCrossDevice(trashPath, move.from);
                         rollbackActions.push(async () => {
                             await fs.promises.mkdir(path.dirname(trashPath), { recursive: true });
-                            await fs.promises.rename(move.from, trashPath);
+                            await movePathCrossDevice(move.from, trashPath);
                         });
                         restored.fsMoves.push({ from: move.from, kind: move.kind || 'file' });
                     }
@@ -1266,6 +1358,7 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
                         group_chat: 2,
                         preset: 3,
                         theme: 4,
+                        quick_reply: 4,
                         named_doc: 4,
                     };
                     const orderedRecords = [...rawRecords].sort(
@@ -1321,9 +1414,9 @@ export async function restoreTrashEntry(owner, tokenId, { syncGate = true } = {}
                                 }
                             });
                             restored.repoRecords.push({ kind: 'preset_state', apiId: rec.apiId, name: rec.name });
-                        } else if (rec.kind === 'theme' || rec.kind === 'named_doc') {
+                        } else if (rec.kind === 'theme' || rec.kind === 'quick_reply' || rec.kind === 'named_doc') {
                             const repo = getNamedDocRepo();
-                            const bucket = rec.bucket || 'themes';
+                            const bucket = rec.bucket || (rec.kind === 'quick_reply' ? 'quickReplies' : 'themes');
                             await repo.save(handle, bucket, rec.name, rec.doc);
                             rollbackActions.push(() => repo.delete(handle, bucket, rec.name));
                             restored.repoRecords.push({ kind: rec.kind, bucket, name: rec.name });
@@ -1543,7 +1636,7 @@ export async function rollbackStagedTrashEntry(owner, staged) {
             }
             try {
                 await fs.promises.mkdir(path.dirname(move.from), { recursive: true });
-                await fs.promises.rename(stagedPath, move.from);
+                await movePathCrossDevice(stagedPath, move.from);
             } catch (err) {
                 allRestored = false;
                 console.error('[trash] failed to roll back staged trash move:', move.from, err);
@@ -1564,7 +1657,10 @@ export async function rollbackStagedTrashEntry(owner, staged) {
  */
 export async function purgeUserTrash(ownerOrRoot, handle) {
     assertWritable();
-    const safeHandle = assertValidHandle(handle);
+    const resolvedHandle = handle !== undefined
+        ? handle
+        : (ownerOrRoot?.handle ?? ownerOrRoot?.profile?.handle);
+    const safeHandle = assertValidHandle(resolvedHandle);
     const dataRoot = resolveDataRootFromOwnerOrRoot(ownerOrRoot);
     const trashBase = path.resolve(dataRoot, '_trash');
     const userTrashRoot = path.resolve(trashBase, safeHandle);

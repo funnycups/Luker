@@ -49,4 +49,16 @@ describe.each(CONTRACT_HARNESSES)('ChatRepo on $name — state (sidecar) operati
             repo.setState(h.handle, 'A', 'ghost', 'ns', { v: 1 }),
         ).rejects.toThrow(NotFoundError);
     });
+
+    test('patchState on a non-existent chat throws NotFoundError consistently across engines', async () => {
+        const { NotFoundError } = await import('../../../src/storage/errors.js');
+        let patchFnCalled = false;
+        await expect(
+            repo.patchState(h.handle, 'A', 'ghost', 'ns', (seed) => {
+                patchFnCalled = true;
+                return { state: { ...seed, v: 1 } };
+            }),
+        ).rejects.toThrow(NotFoundError);
+        expect(patchFnCalled).toBe(false);
+    });
 });
