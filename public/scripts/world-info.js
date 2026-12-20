@@ -5,7 +5,7 @@ import { readWorldInfoDocument } from './named-resource-read.js';
 import { invalidateResourceReadsByPrefix } from './resource-read.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
-import { areLookupNamesEqual, download, debounce, findCanonicalIndexInList, findCanonicalNameInList, initScrollHeight, resetScrollHeight, parseJsonFile, extractDataFromPng, getFileBuffer, getCharaFilename, PAGINATION_TEMPLATE, navigation_option, waitUntilCondition, isTrueBoolean, setValueByPath, flashHighlight, select2ModifyOptions, getSelect2OptionId, dynamicSelect2DataViaAjax, highlightRegex, select2ChoiceClickSubscribe, isFalseBoolean, getSanitizedFilename, checkOverwriteExistingData, getStringHash, parseStringArray, cancelDebounce, findChar, onlyUnique, equalsIgnoreCaseAndAccents, uuidv4, normalizeArray, getUniqueName, logSlashCommandWarn, addLongPressEvent, escapeHtml, setInfoBlock, clearInfoBlock } from './utils.js';
+import { areLookupNamesEqual, download, debounce, findCanonicalIndexInList, findCanonicalNameInList, initScrollHeight, resetScrollHeight, parseJsonFile, extractDataFromPng, getFileBuffer, getCharaFilename, PAGINATION_TEMPLATE, navigation_option, waitUntilCondition, isTrueBoolean, setValueByPath, flashHighlight, getSelect2OptionId, highlightRegex, isFalseBoolean, getSanitizedFilename, checkOverwriteExistingData, getStringHash, parseStringArray, cancelDebounce, findChar, onlyUnique, equalsIgnoreCaseAndAccents, uuidv4, normalizeArray, getUniqueName, logSlashCommandWarn, addLongPressEvent, escapeHtml, setInfoBlock, clearInfoBlock } from './utils.js';
 import { extension_settings, getContext, writeExtensionField } from './extensions.js';
 import { NOTE_MODULE_NAME, metadata_keys, shouldWIAddPrompt } from './authors-note.js';
 import { isMobile } from './RossAscends-mods.js';
@@ -37,6 +37,7 @@ import { getOrCreatePersonaDescriptor, setPersonaDescription, user_avatar } from
 import { initActionableSingleSelect, refreshOpenDropdown } from './select2-actionable-single.js';
 import { buildBulkDeleteConfirmBody } from './select2-multiselect.js';
 import { downloadTextFilesAsZip } from './zip-export.js';
+import { enhanceLukerTagInput, destroyLukerTagInput } from './lens-shared/tag-input.js';
 import { showUndoToast } from './undo-toast.js';
 import {
     createWorldInfoPersistenceCoordinator,
@@ -2727,7 +2728,7 @@ function cleanupEntryList($list, { measure = true } = {}) {
         return;
     }
 
-    // Only destroy Select2 instances that were actually initialized (expanded editors).
+    // Only destroy Select2 and tag-input instances that were actually initialized (expanded editors).
     const select2Els = listEl.querySelectorAll('select.select2-hidden-accessible');
     for (const selectEl of select2Els) {
         const $select = $(selectEl);
@@ -2738,6 +2739,10 @@ function cleanupEntryList($list, { measure = true } = {}) {
                 console.debug('Select2 destroy failed:', e);
             }
         }
+    }
+    const tagInputSelectEls = listEl.querySelectorAll('select.luker-tag-input-native');
+    for (const selectEl of tagInputSelectEls) {
+        destroyLukerTagInput(selectEl);
     }
 
     const entryEls = listEl.querySelectorAll(':scope > .world_entry');
@@ -5369,6 +5374,10 @@ function destroyWorldEntryBlock($block) {
             }
         }
     }
+    const tagInputSelectEls = root.querySelectorAll('select.luker-tag-input-native');
+    for (const selectEl of tagInputSelectEls) {
+        destroyLukerTagInput(selectEl);
+    }
     const outlet = root.querySelector('.inline-drawer-outlet');
     if (outlet && outlet.firstChild) {
         $(outlet).empty();
@@ -5398,7 +5407,7 @@ function isWorldEntryBlockInteractive(entryEl) {
         return true;
     }
 
-    return $(root).find('.inline-drawer-content:visible, .select2-container--open').length > 0;
+    return $(root).find('.inline-drawer-content:visible, .select2-container--open, .luker-select.is-open, .luker-tag-input.is-open').length > 0;
 }
 
 function getWorldEntryRenderContextKey({ isCustomOrder }) {
@@ -6890,7 +6899,7 @@ function customTokenizer(input, _selection, callback) {
             current = current.slice(i + 1);
             insideRegex = false;
             regexClosed = false;
-            i = 0;
+            i = -1;
         }
     }
 
@@ -6921,7 +6930,7 @@ function isValidRegex(input) {
  * @param {object} params.data - The data object containing entries.
  */
 function enableKeysInputHelper({ template, entry, entryPropName, originalDataValueName, name, data }) {
-    const isFancyInput = !isMobile() && !power_user.wi_key_input_plaintext;
+    const isFancyInput = !power_user.wi_key_input_plaintext;
     const input = isFancyInput ? template.find(`select[name="${entryPropName}"]`) : template.find(`textarea[name="${entryPropName}"]`);
     input.data('uid', entry.uid);
     input[0].dataset.macros = ''; // active
@@ -6929,72 +6938,82 @@ function enableKeysInputHelper({ template, entry, entryPropName, originalDataVal
         event.stopPropagation();
     });
 
-    function templateStyling(item, { searchStyle = false } = {}) {
-        const content = $('<span>').addClass('item').text(item.text).attr('title', `${item.text}\n\nClick to edit`);
-        const isRegex = isValidRegex(item.text);
-        if (isRegex) {
-            content.html(highlightRegex(item.text));
-            content.addClass('regex_item').prepend($('<span>').addClass('regex_icon').text('•*').attr('title', 'Regex'));
-        }
-        if (searchStyle && item.count) {
-            const wrapper = $('<span>').addClass('result_block').append(content);
-            wrapper.append($('<span>').addClass('item_count').text(item.count).attr('title', `Used as a key ${item.count} ${item.count != 1 ? 'times' : 'time'} in this lorebook`));
-            return wrapper;
+    function buildKeyNode(text) {
+        const content = document.createElement('span');
+        content.className = 'item';
+        content.title = `${text}\n\nClick to edit`;
+        if (isValidRegex(text)) {
+            content.innerHTML = highlightRegex(text);
+            content.classList.add('regex_item');
+            const icon = document.createElement('span');
+            icon.className = 'regex_icon';
+            icon.textContent = '•*';
+            icon.title = 'Regex';
+            content.prepend(icon);
+        } else {
+            content.textContent = text;
         }
         return content;
     }
 
-    if (isFancyInput) {
-        select2ModifyOptions(input, entry[entryPropName], { select: true, changeEventArgs: { skipReset: true, noSave: true } });
-        input.select2({
-            ajax: dynamicSelect2DataViaAjax(() => worldEntryKeyOptionsCache),
-            tags: true,
-            tokenSeparators: [','],
-            // @ts-ignore
-            tokenizer: customTokenizer,
-            placeholder: input.attr('placeholder'),
-            templateResult: item => templateStyling(item, { searchStyle: true }),
-            templateSelection: item => templateStyling(item),
-        });
+    function tokenizeKeywordInput(rawText) {
+        const tokens = [];
+        const { term } = customTokenizer(
+            { _type: 'custom_call', term: rawText },
+            undefined,
+            (item) => {
+                const text = String(item?.text ?? '').trim();
+                if (text) tokens.push(text);
+            },
+        );
+        return { tokens, remainder: term };
+    }
 
-        // TypeScript-safe event handler
-        /**
-         * @param {Event} _event
-         * @param {{ skipReset?: boolean, noSave?: boolean }} [arg]
-         */
-        input.on('change', async function (_event, arg) {
-            const uid = $(this).data('uid');
-            const keys = ($(this).select2('data')).map(x => x.text);
-            const skipReset = arg?.skipReset ?? false;
-            const noSave = arg?.noSave ?? false;
-            if (!skipReset) await resetScrollHeight(this);
-            if (!noSave) {
-                data.entries[uid][entryPropName] = keys;
+    if (isFancyInput) {
+        template.find(`textarea[name="${entryPropName}"]`).hide();
+        input.show();
+        const selectEl = /** @type {HTMLSelectElement} */ (input[0]);
+        const tagHandle = enhanceLukerTagInput(selectEl, {
+            placeholder: selectEl.getAttribute('placeholder') || '',
+            getValueId: getSelect2OptionId,
+            tokenize: tokenizeKeywordInput,
+            getSuggestions: (query) => {
+                const trimmed = String(query ?? '').trim().toLowerCase();
+                if (!trimmed) return worldEntryKeyOptionsCache;
+                return worldEntryKeyOptionsCache.filter((item) =>
+                    String(item?.text ?? '').toLowerCase().includes(trimmed),
+                );
+            },
+            renderChip: (text) => buildKeyNode(text),
+            renderSuggestion: (item) => {
+                const content = buildKeyNode(item.text);
+                if (item.count) {
+                    const wrapper = document.createElement('span');
+                    wrapper.className = 'result_block';
+                    wrapper.appendChild(content);
+                    const countEl = document.createElement('span');
+                    countEl.className = 'item_count';
+                    countEl.textContent = String(item.count);
+                    countEl.title = `Used as a key ${item.count} ${item.count != 1 ? 'times' : 'time'} in this lorebook`;
+                    wrapper.appendChild(countEl);
+                    return wrapper;
+                }
+                return content;
+            },
+            onAdd: (token) => updateWorldEntryKeyOptionsCache([token]),
+            onRemove: (token) => updateWorldEntryKeyOptionsCache([token], { remove: true }),
+            onChange: async (values) => {
+                const uid = input.data('uid');
+                data.entries[uid][entryPropName] = values;
                 setWIOriginalDataValue(data, uid, originalDataValueName, data.entries[uid][entryPropName]);
                 await saveWorldInfo(name, data);
-            }
-            $(this).toggleClass('empty', !data.entries[uid][entryPropName].length);
-            // Update the commentInput's placeholder for primary keys
-            if (entryPropName === 'key') {
-                const commentInput = $(_event.currentTarget).closest('.world_entry_form').find('textarea[name="comment"]');
-                setCommentPlaceholder(data.entries[uid][entryPropName].join(', '), commentInput);
-            }
+                if (entryPropName === 'key') {
+                    const commentInput = input.closest('.world_entry_form').find('textarea[name="comment"]');
+                    setCommentPlaceholder(data.entries[uid][entryPropName].join(', '), commentInput);
+                }
+            },
         });
-
-        input.toggleClass('empty', !entry[entryPropName].length);
-        input.on('select2:select', event => updateWorldEntryKeyOptionsCache([event.params.data]));
-        input.on('select2:unselect', event => updateWorldEntryKeyOptionsCache([event.params.data], { remove: true }));
-
-        select2ChoiceClickSubscribe(input, target => {
-            const key = $(target.closest('.regex-highlight, .item')).text();
-            const selected = input.val();
-            if (!Array.isArray(selected)) return;
-            var index = selected.indexOf(getSelect2OptionId(key));
-            if (index > -1) selected.splice(index, 1);
-            input.val(selected).trigger('change');
-            updateWorldEntryKeyOptionsCache([key], { remove: true });
-            input.next('span.select2-container').find('textarea').val(key).trigger('input');
-        }, { openDrawer: true });
+        tagHandle.setValues(entry[entryPropName], { silent: true });
     } else {
         template.find(`select[name="${entryPropName}"]`).hide();
         input.show();
