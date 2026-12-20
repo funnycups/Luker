@@ -47,7 +47,13 @@ import { createIdempotencyHeaders } from './lib/idempotency.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from './util/concurrent-map.js';
 import { peekPresetSlot, removeLazyPresetSlot, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
-import { getTrackedPresetApplicationPromise, lookupPresetInRawList, synthesizeCardBoundPresetList } from './util/preset-hydration.js';
+import {
+    clearPresetDeleted,
+    getTrackedPresetApplicationPromise,
+    lookupPresetInRawList,
+    markPresetDeleted,
+    synthesizeCardBoundPresetList,
+} from './util/preset-hydration.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup } from './popup.js';
 import { context_presets, getContextSettings, power_user } from './power-user.js';
 import { reasoning_templates } from './reasoning.js';
@@ -1110,6 +1116,9 @@ class PresetManager {
             const canonicalOldName = result.oldName || oldName;
             const canonicalNewName = result.newName || newName;
 
+            markPresetDeleted(this.apiId, canonicalOldName);
+            clearPresetDeleted(this.apiId, canonicalNewName);
+
             reconcileServerSettingsDelta(result.settingsDelta?.operations || []);
             invalidateResourceReadsByPrefix('/api/presets/');
 
@@ -1325,6 +1334,7 @@ class PresetManager {
      * @param {object} preset Preset object
      */
     updateList(name, preset, { select = true } = {}) {
+        clearPresetDeleted(this.apiId, name);
         // MUST go against the raw arrays — `getPresetList()` returns
         // fresh shallow copies of the arrays and name map when a
         // card-bound ghost is active, so pushing/replacing entries
@@ -1718,6 +1728,7 @@ class PresetManager {
         const isAdvanced = this.isAdvancedFormatting();
 
         for (const nameToDelete of deletedNames) {
+            markPresetDeleted(this.apiId, nameToDelete);
             if (this.isKeyedApi()) {
                 $(this.select).find('option').filter(function () {
                     if (this.dataset?.presetGroupHeader === 'true') {

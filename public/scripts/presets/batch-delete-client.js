@@ -8,6 +8,7 @@
  */
 
 import { createIdempotencyHeaders } from '../lib/idempotency.js';
+import { markPresetDeleted } from '../util/preset-hydration.js';
 
 function isReadOnlyPayload(payload) {
     return payload?.error === 'storage_read_only' || payload?.code === 'storage_read_only';
@@ -95,11 +96,16 @@ export async function deletePresetsBatch({
         invalidateResourceReadsByPrefix('/api/presets/');
     }
 
+    const deleted = Array.isArray(result.deleted) ? result.deleted : [];
+    for (const deletedName of deleted) {
+        markPresetDeleted(apiId, deletedName);
+    }
+
     return {
         ok: true,
         status: response.status,
         isReadOnly: false,
-        deleted: Array.isArray(result.deleted) ? result.deleted : [],
+        deleted,
         failed: Array.isArray(result.failed) ? result.failed : [],
         undoToken: typeof result.undoToken === 'string' && result.undoToken ? result.undoToken : null,
         expiresAt: result.expiresAt ?? null,

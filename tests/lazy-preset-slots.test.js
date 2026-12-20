@@ -115,9 +115,81 @@ describe('lazy preset slots', () => {
 
         const cloned = cloneLazyPresetArray(raw, { append: { value: 99 } });
         expect(loadSync).not.toHaveBeenCalled();
-        expect(cloned[0]).toEqual({ apiId: 'openai', name: 'Deferred', value: 42 });
+        const loaded = cloned[0];
+        expect(loaded).toEqual({ apiId: 'openai', name: 'Deferred', value: 42 });
         expect(loadSync).toHaveBeenCalledTimes(1);
         expect(cloned[2]).toEqual({ value: 99 });
+
+        // Write-through: underlying source array must now hold the hydrated document
+        // so subsequent reads and clones never issue redundant synchronous XHRs.
+        expect(peekPresetSlot(raw, 0)).toBe(loaded);
+        expect(hasLazyPresetSlots(raw)).toBe(false);
+        expect(raw[0]).toBe(loaded);
+
+        const secondClone = cloneLazyPresetArray(raw, { append: { value: 100 } });
+        expect(peekPresetSlot(secondClone, 0)).toBe(loaded);
+        expect(secondClone[0]).toBe(loaded);
+        expect(loadSync).toHaveBeenCalledTimes(1);
+    });
+
+    test('chained lazy clones cascade write-through back to root and reuse async-hydrated root slots', () => {
+        const loadSync = jest.fn((apiId, name) => ({ apiId, name, hydratedBy: 'sync' }));
+        const raw = [null, null];
+        installLazyPresetSlots(raw, {
+            apiId: 'openai',
+            nameForIndex: (i) => (i === 0 ? 'First' : 'Second'),
+            loadSync,
+        });
+
+        const clone1 = cloneLazyPresetArray(raw);
+        const clone2 = cloneLazyPresetArray(clone1);
+
+        const first = clone2[0];
+        expect(first).toEqual({ apiId: 'openai', name: 'First', hydratedBy: 'sync' });
+        expect(peekPresetSlot(clone1, 0)).toBe(first);
+        expect(peekPresetSlot(raw, 0)).toBe(first);
+        expect(loadSync).toHaveBeenCalledTimes(1);
+
+        // If root slot 1 is hydrated asynchronously before clone2[1] is read, clone2 reuses it without calling loadSync.
+        const asyncDoc = { temperature: 0.65, hydratedBy: 'async' };
+        raw[1] = asyncDoc;
+        expect(clone2[1]).toBe(asyncDoc);
+        expect(peekPresetSlot(clone2, 1)).toBe(asyncDoc);
+        expect(loadSync).toHaveBeenCalledTimes(1);
+    });
+
+    test('lazy clone respects source removal/shift without corrupting shifted slots or re-fetching cleared slots', () => {
+        const loadSync = jest.fn((apiId, name) => ({ apiId, name }));
+
+        // Case 1: source array shifted via removeLazyPresetSlot after clone creation.
+        const shiftedSource = [null, null];
+        installLazyPresetSlots(shiftedSource, {
+            apiId: 'textgenerationwebui',
+            nameForIndex: (i) => (i === 0 ? 'Alpha' : 'Beta'),
+            loadSync,
+        });
+        const staleClone = cloneLazyPresetArray(shiftedSource);
+        removeLazyPresetSlot(shiftedSource, 0); // index 0 in shiftedSource is now 'Beta'
+
+        const alphaFromStaleClone = staleClone[0];
+        expect(alphaFromStaleClone).toEqual({ apiId: 'textgenerationwebui', name: 'Alpha' });
+        // Shifted source slot 0 must still be lazy 'Beta', NOT overwritten by 'Alpha'!
+        expect(getLazyPresetSlotName(shiftedSource, 0)).toBe('Beta');
+        expect(shiftedSource[0]).toEqual({ apiId: 'textgenerationwebui', name: 'Beta' });
+
+        // Case 2: source slot explicitly cleared to undefined (indexed deletion) before clone read.
+        loadSync.mockClear();
+        const clearedSource = [null];
+        installLazyPresetSlots(clearedSource, {
+            apiId: 'openai',
+            nameForIndex: () => 'DeletedPreset',
+            loadSync,
+        });
+        const cloneBeforeClear = cloneLazyPresetArray(clearedSource);
+        setPresetSlotHydrated(clearedSource, 0, undefined);
+
+        expect(cloneBeforeClear[0]).toBeNull();
+        expect(loadSync).not.toHaveBeenCalled();
     });
 
     test('readPresetDocumentSync issues synchronous GET with account query and handles 200, 404, and 500', () => {

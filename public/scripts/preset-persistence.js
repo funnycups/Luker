@@ -1,4 +1,5 @@
 import { getRequestHeaders } from '../script.js';
+import { clearPresetDeleted } from './util/preset-hydration.js';
 
 /**
  * Saves a preset to the server with a full write.
@@ -23,6 +24,9 @@ export async function persistPreset(options) {
     });
 
     const data = response.ok ? await response.json() : null;
+    if (response.ok) {
+        clearPresetDeleted(apiId, data?.name || name);
+    }
     return {
         ok: response.ok,
         response,

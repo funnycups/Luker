@@ -25,7 +25,7 @@ import { getEventSourceStream } from './sse-stream.js';
 import { onLukerResponseMeta } from './ws-delivery.js';
 import { attachStreamingResponseMeta } from './lib/response-meta-subscription.js';
 import { peekPresetSlot, readPresetDocumentSync } from './util/lazy-preset-slots.js';
-import { hydrateIndexedPresetEntries, trackPresetApplication } from './util/preset-hydration.js';
+import { hydrateIndexedPresetEntries, syncIndexedPresetSelectOptionValues, trackPresetApplication } from './util/preset-hydration.js';
 import { getOrderedPresetNames, getSortableDelay, versionCompare } from './utils.js';
 import { unescapeMacroBracesInRequestData } from './macros/util/escape.js';
 
@@ -113,6 +113,13 @@ export function hydrateKoboldPresetData(data = {}, options = {}) {
     });
     koboldai_setting_names = hydrated.names;
     koboldai_settings = hydrated.bodies;
+    if (typeof document !== 'undefined') {
+        syncIndexedPresetSelectOptionValues(
+            /** @type {HTMLSelectElement | null} */ (document.getElementById('settings_preset')),
+            koboldai_setting_names,
+            { skipOption: (opt) => opt.value === 'gui' },
+        );
+    }
 }
 
 export async function ensureKoboldPresetHydrated(name, { signal } = {}) {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { getCachedResourceAccount } from '../resource-read.js';
 
-/** @type {WeakMap<any[], { apiId: string, loadSync: (apiId: string, name: string) => any, slots: Map<number, string> }>} */
+/** @type {WeakMap<any[], { apiId: string, loadSync: (apiId: string, name: string) => any, slots: Map<number, string>, layoutVersion: number }>} */
 const lazyArrayMeta = new WeakMap();
 
 /**
@@ -137,13 +137,15 @@ export function readPresetDocumentSync(apiId, name, {
     return parsed;
 }
 
-function defineLazySlot(bodies, meta, index, presetName) {
+function defineLazySlot(bodies, meta, index, presetName, resolveValue = null) {
     meta.slots.set(index, presetName);
     Object.defineProperty(bodies, index, {
         enumerable: true,
         configurable: true,
         get() {
-            const loaded = meta.loadSync(meta.apiId, presetName);
+            const loaded = typeof resolveValue === 'function'
+                ? resolveValue(index, presetName)
+                : meta.loadSync(meta.apiId, presetName);
             if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) {
                 setPresetSlotHydrated(bodies, index, loaded);
                 return loaded;
@@ -177,7 +179,7 @@ export function installLazyPresetSlots(bodies, {
     }
 
     const slots = new Map();
-    const meta = { apiId: String(apiId), loadSync, slots };
+    const meta = { apiId: String(apiId), loadSync, slots, layoutVersion: 0 };
     lazyArrayMeta.set(bodies, meta);
 
     for (let index = 0; index < bodies.length; index += 1) {
@@ -208,10 +210,14 @@ export function removeLazyPresetSlot(bodies, index) {
     }
     const meta = lazyArrayMeta.get(bodies);
     if (!meta || meta.slots.size === 0) {
+        if (meta) {
+            meta.layoutVersion += 1;
+        }
         bodies.splice(index, 1);
         return;
     }
 
+    meta.layoutVersion += 1;
     meta.slots.delete(index);
     const oldLength = bodies.length;
     for (let cursor = index + 1; cursor < oldLength; cursor += 1) {
@@ -233,7 +239,11 @@ export function removeLazyPresetSlot(bodies, index) {
 
 /**
  * Shallow-clones a preset array without evaluating unhydrated lazy getters,
- * re-installing lazy slots on the clone for any remaining unhydrated indices.
+ * re-installing write-through lazy slots on the clone for any remaining
+ * unhydrated indices. When a clone slot is read synchronously, hydration writes
+ * back through to the underlying source array (unless the source array has
+ * since been structurally shifted) so subsequent reads and clones reuse the
+ * hydrated object without redundant synchronous XHR calls.
  *
  * @param {any[]} bodies
  * @param {{ replaceAt?: { index: number, value: any } | null, append?: any, hasAppend?: boolean }} [options]
@@ -244,6 +254,7 @@ export function cloneLazyPresetArray(bodies, { replaceAt = null, append = undefi
         return [];
     }
     const meta = lazyArrayMeta.get(bodies);
+    const sourceLayoutVersion = meta ? meta.layoutVersion : 0;
     const shouldAppend = hasAppend || append !== undefined;
     const next = new Array(bodies.length + (shouldAppend ? 1 : 0));
     const lazyNames = new Map();
@@ -266,11 +277,33 @@ export function cloneLazyPresetArray(bodies, { replaceAt = null, append = undefi
     }
 
     if (meta && lazyNames.size > 0) {
-        installLazyPresetSlots(next, {
+        const nextSlots = new Map();
+        const nextMeta = {
             apiId: meta.apiId,
-            nameForIndex: (idx) => lazyNames.get(idx) ?? '',
             loadSync: meta.loadSync,
-        });
+            slots: nextSlots,
+            layoutVersion: 0,
+        };
+        lazyArrayMeta.set(next, nextMeta);
+
+        const resolveThroughSource = (idx, presetName) => {
+            if (meta.layoutVersion === sourceLayoutVersion && idx < bodies.length) {
+                if (!meta.slots.has(idx)) {
+                    const existing = peekPresetSlot(bodies, idx);
+                    return existing && typeof existing === 'object' && !Array.isArray(existing)
+                        ? existing
+                        : null;
+                }
+                if (meta.slots.get(idx) === presetName) {
+                    return bodies[idx];
+                }
+            }
+            return meta.loadSync(meta.apiId, presetName);
+        };
+
+        for (const [idx, presetName] of lazyNames.entries()) {
+            defineLazySlot(next, nextMeta, idx, presetName, resolveThroughSource);
+        }
     }
 
     return next;

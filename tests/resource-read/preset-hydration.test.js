@@ -1,12 +1,16 @@
 import { describe, expect, jest, test } from '@jest/globals';
 
 import {
+    clearDeletedPresetTombstones,
+    clearPresetDeleted,
     getTrackedPresetApplicationPromise,
     hydrateIndexedPresetEntries,
     hydrateOrderedPresetEntries,
     hydrateSummaryTemplateList,
     listHydratedIndexedPresetNames,
     listHydratedOrderedPresetNames,
+    markPresetDeleted,
+    syncIndexedPresetSelectOptionValues,
     synthesizeCardBoundPresetList,
     trackPresetApplication,
 } from '../../public/scripts/util/preset-hydration.js';
@@ -231,5 +235,155 @@ describe('preset hydration helpers', () => {
         expect(list[1]).toEqual({ name: 'StubA', prefix: '<a>', suffix: '</a>' });
         expect(list[2]).toEqual({ name: 'EditedMidFlight', prefix: '<user-edit>', suffix: '</user-edit>' });
         expect(list[3]).toEqual({ name: 'MissingDoc', _summary: true });
+    });
+
+    test('prevents locally deleted indexed presets from resurrecting during preserveExisting preload and clears tombstones on recreate, undo, or full reload', () => {
+        clearDeletedPresetTombstones('openai');
+        clearDeletedPresetTombstones('kobold');
+
+        const activeBody = { temperature: 0.7 };
+        markPresetDeleted('openai', 'DeletedDuringPreload');
+
+        const merged = hydrateIndexedPresetEntries({
+            currentNames: { Active: 0, KeptUnhydrated: 2 },
+            currentBodies: [activeBody, undefined, null],
+            nextNamesInput: ['Active', 'DeletedDuringPreload', 'KeptUnhydrated'],
+            nextBodiesInput: [
+                JSON.stringify({ temperature: 0.1 }),
+                JSON.stringify({ temperature: 0.9 }),
+                JSON.stringify({ temperature: 0.5 }),
+            ],
+            preserveExisting: true,
+            lazy: { apiId: 'openai' },
+        });
+
+        expect(merged.names).toEqual({ Active: 0, KeptUnhydrated: 1 });
+        expect(merged.bodies).toHaveLength(2);
+        expect(merged.bodies[0]).toBe(activeBody);
+        expect(merged.bodies[1]).toEqual({ temperature: 0.5 });
+
+        // Alias normalization: koboldhorde deletion blocks kobold preload resurrection.
+        markPresetDeleted('koboldhorde', 'GoneKobold');
+        const koboldMerged = hydrateIndexedPresetEntries({
+            currentNames: { Keep: 0 },
+            currentBodies: [{ temp: 0.8 }],
+            nextNamesInput: ['GoneKobold', 'Keep'],
+            nextBodiesInput: [JSON.stringify({ temp: 0.2 }), JSON.stringify({ temp: 0.8 })],
+            preserveExisting: true,
+            lazy: { apiId: 'kobold' },
+        });
+        expect(koboldMerged.names).toEqual({ Keep: 0 });
+        expect(koboldMerged.bodies).toHaveLength(1);
+
+        // Undo restore puts the preset back into currentNames/currentBodies -> preserved and tombstone cleared.
+        const restoredBody = { temperature: 0.91, restored: true };
+        const afterUndo = hydrateIndexedPresetEntries({
+            currentNames: { Active: 0, DeletedDuringPreload: 1 },
+            currentBodies: [activeBody, restoredBody],
+            nextNamesInput: ['Active', 'DeletedDuringPreload'],
+            nextBodiesInput: [JSON.stringify({ temperature: 0.1 }), JSON.stringify({ temperature: 0.9 })],
+            preserveExisting: true,
+            lazy: { apiId: 'openai' },
+        });
+        expect(afterUndo.names).toEqual({ Active: 0, DeletedDuringPreload: 1 });
+        expect(afterUndo.bodies[1]).toBe(restoredBody);
+
+        // Explicit clearPresetDeleted allows recreated preset to load.
+        markPresetDeleted('openai', 'Recreated');
+        clearPresetDeleted('openai', 'Recreated');
+        const recreated = hydrateIndexedPresetEntries({
+            currentNames: { Active: 0 },
+            currentBodies: [activeBody],
+            nextNamesInput: ['Active', 'Recreated'],
+            nextBodiesInput: [null, JSON.stringify({ temperature: 0.4 })],
+            preserveExisting: true,
+            lazy: { apiId: 'openai' },
+        });
+        expect(recreated.names).toEqual({ Active: 0, Recreated: 1 });
+        expect(recreated.bodies[1]).toEqual({ temperature: 0.4 });
+
+        // Authoritative full reload (preserveExisting: false) resets tombstones for that API.
+        markPresetDeleted('openai', 'ReloadReset');
+        const fullReload = hydrateIndexedPresetEntries({
+            nextNamesInput: ['ReloadReset'],
+            nextBodiesInput: [JSON.stringify({ temperature: 0.6 })],
+            preserveExisting: false,
+            lazy: { apiId: 'openai' },
+        });
+        expect(fullReload.names).toEqual({ ReloadReset: 0 });
+        expect(fullReload.bodies).toEqual([{ temperature: 0.6 }]);
+    });
+
+    test('prevents locally deleted ordered presets from resurrecting during preserveExisting preload', () => {
+        clearDeletedPresetTombstones('textgenerationwebui');
+        const keepBody = { temp: 0.6 };
+        markPresetDeleted('textgenerationwebui', 'RemovedTG');
+
+        const merged = hydrateOrderedPresetEntries({
+            currentNames: ['KeepTG'],
+            currentBodies: [keepBody],
+            nextNamesInput: ['RemovedTG', 'KeepTG', 'FreshTG'],
+            nextBodiesInput: [
+                JSON.stringify({ temp: 0.1 }),
+                JSON.stringify({ temp: 0.2 }),
+                JSON.stringify({ temp: 0.3 }),
+            ],
+            preserveExisting: true,
+            lazy: { apiId: 'textgenerationwebui' },
+        });
+
+        expect(merged.names).toEqual(['KeepTG', 'FreshTG']);
+        expect(merged.bodies).toHaveLength(2);
+        expect(merged.bodies[0]).toBe(keepBody);
+        expect(merged.bodies[1]).toEqual({ temp: 0.3 });
+    });
+
+    test('syncIndexedPresetSelectOptionValues remaps option values, skips special options, and keeps selected preset by name', () => {
+        const makeOption = (value, text, { selected = false, groupHeader = false, charBound = false } = {}) => ({
+            value,
+            textContent: text,
+            selected,
+            dataset: groupHeader ? { presetGroupHeader: 'true' } : {},
+            getAttribute: (attr) => (attr === 'data-luker-char-bound' && charBound ? '1' : null),
+        });
+
+        const optGui = makeOption('gui', 'GUI KoboldAI Settings');
+        const optHeader = makeOption('__header__', 'Group 1', { groupHeader: true });
+        const optBound = makeOption('__luker_card__::a::b', 'Default', { charBound: true });
+        const optDefault = makeOption('0', '\u00A0\u00A0Default', { selected: true });
+        const optCustom = makeOption('1', 'Custom');
+        const options = [optGui, optHeader, optBound, optDefault, optCustom];
+
+        let selectValue = '0';
+        const selectEl = {
+            querySelectorAll: () => options,
+            get selectedOptions() {
+                return options.filter((o) => o.selected);
+            },
+            get value() {
+                return selectValue;
+            },
+            set value(next) {
+                selectValue = String(next);
+                for (const opt of options) {
+                    opt.selected = opt.value === selectValue;
+                }
+            },
+        };
+
+        const updatedVal = syncIndexedPresetSelectOptionValues(
+            selectEl,
+            { Alpha: 0, Default: 1, Custom: 2 },
+            { skipOption: (opt) => opt.value === 'gui' },
+        );
+
+        expect(updatedVal).toBe('1');
+        expect(optGui.value).toBe('gui');
+        expect(optHeader.value).toBe('__header__');
+        expect(optBound.value).toBe('__luker_card__::a::b');
+        expect(optDefault.value).toBe('1');
+        expect(optCustom.value).toBe('2');
+        expect(selectEl.value).toBe('1');
+        expect(optDefault.selected).toBe(true);
     });
 });

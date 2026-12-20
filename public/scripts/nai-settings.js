@@ -17,7 +17,7 @@ import { getEventSourceStream } from './sse-stream.js';
 import { onLukerResponseMeta } from './ws-delivery.js';
 import { attachStreamingResponseMeta } from './lib/response-meta-subscription.js';
 import { peekPresetSlot, readPresetDocumentSync } from './util/lazy-preset-slots.js';
-import { hydrateIndexedPresetEntries, trackPresetApplication } from './util/preset-hydration.js';
+import { hydrateIndexedPresetEntries, syncIndexedPresetSelectOptionValues, trackPresetApplication } from './util/preset-hydration.js';
 import {
     getSortableDelay,
     getOrderedPresetNames,
@@ -232,6 +232,12 @@ export function hydrateNovelPresetData(data = {}, options = {}) {
     });
     novelai_setting_names = hydrated.names;
     novelai_settings = hydrated.bodies;
+    if (typeof document !== 'undefined') {
+        syncIndexedPresetSelectOptionValues(
+            /** @type {HTMLSelectElement | null} */ (document.getElementById('settings_preset_novel')),
+            novelai_setting_names,
+        );
+    }
 }
 
 export async function ensureNovelPresetHydrated(name, { signal } = {}) {
