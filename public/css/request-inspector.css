@@ -131,6 +131,12 @@
     flex-shrink: 0;
 }
 
+.ri-detail-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
 .ri-detail-header {
     display: flex;
     gap: 8px;

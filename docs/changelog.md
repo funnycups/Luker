@@ -72,6 +72,10 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Simplified background AI routing to per-target overrides, shared Workbench defaults, and global auxiliary settings, removing duplicate model and preset slots from Memory Graph, Multi-Agent Orchestrator, and Character Editor Assistant.
 - Extended Config snapshot backups to preserve per-target preset overrides and dropped deprecated request-binding fields from Preset Packs and backup imports.
 
+### Request Inspector
+
+- Fixed Request Inspector live updates, abort refreshes, and back navigation resetting list and detail scroll positions, expanded sections, and view states.
+
 ### Storage & Sync
 
 - Fixed S3 sync failing to reach endpoints on Android and bypassing configured system or request proxies.

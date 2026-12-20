@@ -103,8 +103,9 @@ export function extractMessageReasoning(msg) {
  * @param {object} item
  * @param {string} q search query for highlighting
  * @param {(parts: TemplateStringsArray, ...values: unknown[]) => string} t i18n tag
+ * @param {string} [key=''] optional stable DOM key for preserving open/closed state across live updates
  */
-export function renderReasoningItem(item, q, t) {
+export function renderReasoningItem(item, q, t, key = '') {
     if (!item) return '';
     const kind = String(item.kind || '');
     let badge = t`Reasoning`;
@@ -170,8 +171,9 @@ export function renderReasoningItem(item, q, t) {
 
     const sourceLabel = item.source ? `<span class="ri-reasoning-source">${escapeHtml(item.source)}</span>` : '';
     const metaLabel = extraMeta ? `<span class="ri-reasoning-meta">${escapeHtml(extraMeta)}</span>` : '';
+    const keyAttr = key ? ` data-ri-key="${escapeHtml(key)}"` : '';
     return `
- <details class="ri-reasoning" open>
+ <details class="ri-reasoning"${keyAttr} open>
  <summary class="ri-reasoning-header">
  <span class="ri-reasoning-badge">${escapeHtml(badge)}</span>
  ${sourceLabel}
@@ -181,7 +183,7 @@ export function renderReasoningItem(item, q, t) {
  </details>`;
 }
 
-export function renderReasoningItems(items, q, t) {
+export function renderReasoningItems(items, q, t, keyPrefix = '') {
     if (!Array.isArray(items) || !items.length) return '';
-    return items.map(it => renderReasoningItem(it, q, t)).join('\n');
+    return items.map((it, idx) => renderReasoningItem(it, q, t, keyPrefix ? `${keyPrefix}-${idx}` : '')).join('\n');
 }
