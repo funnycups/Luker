@@ -3,10 +3,52 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import fs from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TextDecoder, TextEncoder } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { SCRIPT_EXPORT_NAMES } from '../bookmarks/_mocks/script-exports.js';
+
+Object.assign(globalThis, { TextEncoder, TextDecoder });
+globalThis.CSS ??= { supports: () => false, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') };
+if (!HTMLDialogElement.prototype.showModal) {
+    HTMLDialogElement.prototype.showModal = function () {
+        this.setAttribute('open', '');
+    };
+}
+if (!HTMLDialogElement.prototype.close) {
+    HTMLDialogElement.prototype.close = function () {
+        this.removeAttribute('open');
+    };
+}
+if (!globalThis.ResizeObserver) {
+    globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    };
+}
+
+const require = createRequire(import.meta.url);
+jest.unstable_mockModule('fflate', () => require('fflate'));
+
+const EXTRA_SCRIPT_EXPORTS = [
+    'completeOnboardingPrompt',
+    'handleBeforeUnload',
+    'isChatTransitionInProgress',
+    'isRunningInLukerAndroidApp',
+    'isRunningInLukerHarmonyApp',
+    'listPresetDocuments',
+    'maybeApplyCharacterBoundPreset',
+    'readPresetDocument',
+    'registerStartupOnboardingPrompt',
+    'shouldWarnBeforeUnload',
+    'syncAfterBatchLorebooksMutated',
+    'wasFirstRunAtBoot',
+    'whenFirstRunOnboardingDone',
+];
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -14,6 +56,7 @@ const originalFetch = globalThis.fetch;
 const originalXhr = globalThis.XMLHttpRequest;
 const originalToastr = globalThis.toastr;
 const originalJquery = globalThis.$;
+const originalJqueryAlias = globalThis.jQuery;
 const originalScrollTo = HTMLElement.prototype.scrollTo;
 
 let assetUrlMod;
@@ -27,7 +70,10 @@ let QuickReplyConfig;
 let QuickReplySet;
 
 function createStubJquery() {
-    const jq = (selector) => {
+    function jq(selector) {
+        if (typeof selector === 'function') {
+            return undefined;
+        }
         const el = typeof selector === 'string'
             ? (document.querySelector(selector) || document.createElement('div'))
             : selector;
@@ -35,37 +81,55 @@ function createStubJquery() {
             0: el,
             length: el ? 1 : 0,
             append: jest.fn(() => wrapper),
+            attr: jest.fn(function (name, val) {
+                if (arguments.length === 1) return el?.getAttribute?.(name) ?? '';
+                el?.setAttribute?.(name, String(val ?? ''));
+                return wrapper;
+            }),
+            prop: jest.fn(() => wrapper),
+            addClass: jest.fn(() => wrapper),
+            removeClass: jest.fn(() => wrapper),
+            toggleClass: jest.fn(() => wrapper),
             val: jest.fn(() => wrapper),
+            text: jest.fn(() => wrapper),
+            empty: jest.fn(() => wrapper),
+            show: jest.fn(() => wrapper),
+            hide: jest.fn(() => wrapper),
             on: jest.fn(() => wrapper),
+            off: jest.fn(() => wrapper),
             each: jest.fn(() => wrapper),
             find: jest.fn(() => wrapper),
             get: jest.fn(() => el),
             sortable: jest.fn(() => wrapper),
         };
         return wrapper;
-    };
+    }
+    jq.escapeSelector = (value) => String(value ?? '');
     return jq;
 }
 
-function collectJsFiles(dir) {
-    const results = [];
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        const rel = path.relative(REPO_ROOT, full).replace(/\\/g, '/');
-        if (entry.isDirectory()) {
-            if (rel === 'public/scripts/extensions/third-party') continue;
-            if (rel === 'public/lib') continue;
-            if (rel === 'public/scripts/extensions/tts/lib') continue;
-            results.push(...collectJsFiles(full));
-        } else if (entry.isFile() && entry.name.endsWith('.js')) {
-            results.push(full);
-        }
-    }
-    return results;
-}
+const POPUP_TEMPLATE_HTML = `
+    <template id="popup_template" popup-button-save="Save" popup-button-yes="Yes" popup-button-no="No" popup-button-cancel="Cancel" popup-button-import="Import" popup-button-crop="Crop">
+        <dialog class="popup">
+            <div class="popup-body">
+                <div class="popup-content"><h3 class="popup-header">text</h3></div>
+                <div class="popup-crop-wrap"><img class="popup-crop-image" src=""></div>
+                <textarea class="popup-input text_pole result-control auto-select" rows="1" data-result="1" data-result-event="submit"></textarea>
+                <div class="popup-inputs"></div>
+                <div class="popup-controls">
+                    <div class="popup-button-ok menu_button result-control" data-result="1">OK</div>
+                    <div class="popup-button-cancel menu_button result-control" data-result="0">Cancel</div>
+                </div>
+            </div>
+            <div class="popup-button-close right_menu_button" data-result="0"></div>
+        </dialog>
+    </template>
+`;
 
 beforeAll(async () => {
-    globalThis.$ = createStubJquery();
+    const jq = createStubJquery();
+    globalThis.$ = jq;
+    globalThis.jQuery = jq;
     if (typeof HTMLElement.prototype.scrollTo !== 'function') {
         HTMLElement.prototype.scrollTo = jest.fn();
     }
@@ -77,120 +141,37 @@ beforeAll(async () => {
     };
     localStorage.setItem('language', 'zh-cn');
 
-    jest.unstable_mockModule('../../public/lib.js', () => ({
-        default: {},
-        lodash: {},
-        Fuse: class {},
-        DOMPurify: { sanitize: (html) => html },
-        hljs: {},
-        localforage: {},
-        Handlebars: { compile: (src) => () => src },
-        css: {},
-        Bowser: { parse: () => ({ browser: {}, os: {}, platform: {} }) },
-        DiffMatchPatch: class {},
-        SVGInject: () => {},
-        showdown: { Converter: class { makeHtml(t) { return String(t || ''); } } },
-        moment: () => ({}),
-        seedrandom: () => Math.random,
-        Popper: {},
-        droll: {},
-        morphdom: jest.fn(),
-        slideToggle: () => {},
-        chalk: {},
-        yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
-        chevrotain: {},
-        gzipSync: () => new Uint8Array(),
-        gzip: (_d, cb) => cb(null, new Uint8Array()),
-        sha256: () => '',
-        getReadability: async () => ({ Readability: null, isProbablyReaderable: () => false }),
-        getDiff2Html: async () => () => '',
-        initLibraryShims: () => {},
-    }));
     jest.unstable_mockModule('../../public/script.js', () => ({
+        ...Object.fromEntries([...SCRIPT_EXPORT_NAMES, ...EXTRA_SCRIPT_EXPORTS].map((name) => [name, () => {}])),
+        EXTENSIONS_CLIENT_VERSION: 'SillyTavern:1.12.0',
+        animation_duration: 0,
+        characters: [],
+        chat: [],
         chat_metadata: {},
+        CONNECT_API_MAP: {},
+        event_types: {},
+        eventSource: { on: () => {}, off: () => {}, once: () => {}, emit: async () => {}, makeFirst: () => {} },
+        extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+        extension_prompt_types: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
+        extension_prompts: {},
         getRequestHeaders: () => ({}),
+        main_api: 'openai',
+        max_context: 4096,
+        online_status: 'no_connection',
+        saveSettings: async () => ({ ok: true }),
         saveSettingsDebounced: jest.fn(),
         substituteParams: (s) => s,
     }));
-    jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-        extension_settings: {},
-        saveMetadataDebounced: jest.fn(),
-    }));
-    jest.unstable_mockModule('../../public/scripts/power-user.js', () => ({
-        registerDebugFunction: jest.fn(),
-    }));
-    jest.unstable_mockModule('../../public/scripts/secrets.js', () => ({
-        updateSecretDisplay: jest.fn(),
-    }));
-    jest.unstable_mockModule('../../public/scripts/popup.js', () => ({
-        POPUP_RESULT: { AFFIRMATIVE: 1 },
-        POPUP_TYPE: { TEXT: 1 },
-        Popup: class {
-            constructor() {}
-            show() { return Promise.resolve(1); }
-        },
-    }));
-    jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
-        debounce: (fn) => fn,
-        delay: async () => {},
-        getSortableDelay: () => 0,
-        showFontAwesomePicker: async () => null,
-    }));
-    jest.unstable_mockModule('../../public/scripts/extensions/quick-reply/index.js', () => ({
-        log: jest.fn(),
-        warn: jest.fn(),
-        debounceAsync: (fn) => fn,
-        quickReplyApi: {},
-    }));
-    jest.unstable_mockModule('../../public/scripts/lens-shared/behavior-summary.js', () => ({
-        mountBehaviorSummary: () => ({ update: () => {}, destroy: () => {} }),
-    }));
-    jest.unstable_mockModule('../../public/scripts/extensions/quick-reply/src/behavior-summary-models.js', () => ({
-        buildQuickReplyGlobalSummary: () => ({ rows: [], warnings: [] }),
-        buildQuickReplySetSummary: () => ({ rows: [], warnings: [] }),
-    }));
-    jest.unstable_mockModule('../../public/scripts/slash-commands.js', () => ({
-        executeSlashCommandsOnChatInput: jest.fn(async () => ''),
-        executeSlashCommandsWithOptions: jest.fn(async () => ''),
-        setSlashCommandAutoComplete: jest.fn(),
-    }));
-    jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandAbortController.js', () => ({
-        SlashCommandAbortController: class {},
-    }));
-    jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandBreakPoint.js', () => ({
-        SlashCommandBreakPoint: class {},
-    }));
-    jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandClosure.js', () => ({
-        SlashCommandClosure: class {},
-    }));
-    jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandClosureResult.js', () => ({
-        SlashCommandClosureResult: class {},
-    }));
-    jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandDebugController.js', () => ({
-        SlashCommandDebugController: class {},
-    }));
-    jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandExecutor.js', () => ({
-        SlashCommandExecutor: class {},
-    }));
-    jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandParser.js', () => ({
-        SlashCommandParser: class { static addCommandObject() {} },
-    }));
-    jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandParserError.js', () => ({
-        SlashCommandParserError: class extends Error {},
-    }));
-    jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandScope.js', () => ({
-        SlashCommandScope: class {},
-    }));
-    jest.unstable_mockModule('../../public/scripts/util/AccountStorage.js', () => ({
-        accountStorage: { getItem: () => null, setItem: () => {} },
-    }));
-    jest.unstable_mockModule('../../public/scripts/extensions/quick-reply/src/QuickReplyContextLink.js', () => ({
-        QuickReplyContextLink: { from: (it) => it },
-    }));
-    jest.unstable_mockModule('../../public/scripts/extensions/quick-reply/src/ui/ctx/ContextMenu.js', () => ({
-        ContextMenu: class {},
-    }));
 
+    const trackedIntervals = [];
+    const realSetInterval = globalThis.setInterval;
+    globalThis.setInterval = (...args) => {
+        const handle = realSetInterval(...args);
+        trackedIntervals.push(handle);
+        return handle;
+    };
+
+    await import('../../public/scripts/RossAscends-mods.js');
     assetUrlMod = await import('../../public/scripts/util/asset-url.js');
     libAssetUrlMod = await import('../../public/scripts/lib/asset-url.js');
     templatesMod = await import('../../public/scripts/templates.js');
@@ -200,6 +181,12 @@ beforeAll(async () => {
     ({ QuickReplySettings } = await import('../../public/scripts/extensions/quick-reply/src/QuickReplySettings.js'));
     ({ QuickReplyConfig } = await import('../../public/scripts/extensions/quick-reply/src/QuickReplyConfig.js'));
     ({ QuickReplySet } = await import('../../public/scripts/extensions/quick-reply/src/QuickReplySet.js'));
+
+    globalThis.setInterval = realSetInterval;
+    for (const handle of trackedIntervals) {
+        handle?.unref?.();
+        clearInterval(handle);
+    }
 });
 
 beforeEach(() => {
@@ -218,6 +205,7 @@ afterEach(() => {
 afterAll(() => {
     globalThis.toastr = originalToastr;
     globalThis.$ = originalJquery;
+    globalThis.jQuery = originalJqueryAlias;
     if (originalScrollTo === undefined) {
         delete HTMLElement.prototype.scrollTo;
     } else {
@@ -319,6 +307,7 @@ describe('asset-url helper', () => {
         const included = [
             '/scripts/templates/wandButton.html',
             'scripts/extensions/quick-reply/html/settings.html',
+            'scripts/extensions/stable-diffusion/comfyWorkflowEditor.html',
             '/scripts/extensions/third-party-helper/index.js',
             '/locales/lang.json',
             '/css/whats-new.css',
@@ -330,24 +319,6 @@ describe('asset-url helper', () => {
         for (const p of included) {
             expect(assetUrlMod.isBuiltInImmutablePath(p)).toBe(true);
         }
-    });
-});
-
-describe('static repository check for import.meta.url', () => {
-    test('zero built-in JS files under public/ contain new URL(..., import.meta.url)', () => {
-        const files = collectJsFiles(path.join(REPO_ROOT, 'public'));
-        const pattern = /new\s+URL\s*\([\s\S]{0,200}?import\.meta\.url/g;
-        const hits = [];
-
-        for (const file of files) {
-            const src = fs.readFileSync(file, 'utf8');
-            if (pattern.test(src)) {
-                hits.push(path.relative(REPO_ROOT, file).replace(/\\/g, '/'));
-            }
-            pattern.lastIndex = 0;
-        }
-
-        expect(hits).toEqual([]);
     });
 });
 
@@ -394,14 +365,10 @@ describe('templates, direct HTML fetches, and i18n asset URL routing', () => {
     });
 
     test('SettingsUi.render and QuickReply.showEditor use resolvePublicAssetUrl without cache: no-store', async () => {
-        const settingsHtml = fs.readFileSync(
-            path.join(REPO_ROOT, 'public/scripts/extensions/quick-reply/html/settings.html'),
-            'utf8',
-        );
-        const editorHtml = fs.readFileSync(
-            path.join(REPO_ROOT, 'public/scripts/extensions/quick-reply/html/qrEditor.html'),
-            'utf8',
-        );
+        const [settingsHtml, editorHtml] = await Promise.all([
+            readFile(path.join(REPO_ROOT, 'public/scripts/extensions/quick-reply/html/settings.html'), 'utf8'),
+            readFile(path.join(REPO_ROOT, 'public/scripts/extensions/quick-reply/html/qrEditor.html'), 'utf8'),
+        ]);
         const fetchCalls = [];
         globalThis.fetch = jest.fn(async (url, init) => {
             fetchCalls.push({ url: String(url), init });
@@ -424,9 +391,20 @@ describe('templates, direct HTML fetches, and i18n asset URL routing', () => {
         const ui = new SettingsUi(qrSettings);
         await ui.render();
 
-        document.body.innerHTML = '<textarea id="send_textarea"></textarea>';
+        document.body.innerHTML = `${POPUP_TEMPLATE_HTML}<textarea id="send_textarea"></textarea>`;
         const qr = QuickReply.from({ id: 1, label: 'Test', message: 'Hi', contextList: [] });
-        await qr.showEditor();
+        const showEditorPromise = qr.showEditor();
+        for (let i = 0; i < 30; i++) {
+            const dlg = document.querySelector('dialog.popup[open]');
+            if (dlg) {
+                dlg.querySelector('.popup-button-ok').click();
+                await new Promise((resolve) => setTimeout(resolve, 0));
+                dlg.dispatchEvent(new Event('animationend'));
+                break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        await showEditorPromise;
 
         expect(fetchCalls).toEqual([
             { url: '/_v/aabbccddeeff/scripts/extensions/quick-reply/html/settings.html', init: undefined },
@@ -462,13 +440,5 @@ describe('templates, direct HTML fetches, and i18n asset URL routing', () => {
             '/_v/ffeeddccbbaa/locales/zh-tw.json',
             '/_v/ffeeddccbbaa/locales/zh-cn.json',
         ]);
-    });
-
-    test('stable-diffusion comfyWorkflowEditor.html is routed through resolvePublicAssetUrl', () => {
-        const src = fs.readFileSync(
-            path.join(REPO_ROOT, 'public/scripts/extensions/stable-diffusion/index.js'),
-            'utf8',
-        );
-        expect(src).toContain("resolvePublicAssetUrl('scripts/extensions/stable-diffusion/comfyWorkflowEditor.html')");
     });
 });

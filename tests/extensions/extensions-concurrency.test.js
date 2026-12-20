@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { loadCharacterResource } from '../../public/scripts/character/resource-read.js';
 import { createExtensionFieldWriter } from '../../public/scripts/lib/extension-field-writer.js';
+import { resetResourceReads } from '../../public/scripts/resource-read.js';
 
 function deleteByPath(obj, path) {
     const parts = path.split('.');
@@ -66,6 +68,7 @@ describe('extension-field-writer writeExtensionField & writeExtensionFieldBulk c
 
     afterEach(() => {
         globalThis.fetch = origFetch;
+        resetResourceReads();
     });
 
     test('writeExtensionField publishes locally even when character index shifts while request is in flight', async () => {
@@ -260,6 +263,141 @@ describe('extension-field-writer writeExtensionField & writeExtensionFieldBulk c
         expect(parseSpy).toHaveBeenCalledTimes(1);
         expect(liveState.characters[0].data.extensions.mod).toEqual({ v: 2 });
         expect('drop' in liveState.characters[0].data.extensions.mod).toBe(false);
+
+        jest.restoreAllMocks();
+    });
+
+    test('writeExtensionField and writeExtensionFieldBulk hydrate shallow characters first and refuse whole-key overwrite if hydration fails', async () => {
+        jest.spyOn(console, 'info').mockImplementation(() => {});
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+
+        const mergeBodies = [];
+        globalThis.fetch = jest.fn(async (_url, init) => {
+            const parsed = JSON.parse(init.body);
+            mergeBodies.push(parsed);
+            if (Array.isArray(parsed.avatars)) {
+                return makeResponse(true, { updated: parsed.avatars, skipped: [], failed: [] });
+            }
+            return makeResponse(true);
+        });
+
+        // 1. Hydration failure (remains shallow) -> must reject and issue zero merge-attributes requests
+        liveState.characters = [{
+            avatar: 'alice.png',
+            shallow: true,
+            data: { extensions: { luker: { dedicated_personas: ['persona-a'] } } },
+        }];
+        liveState.unshallowCharacter = jest.fn(async () => {
+            // Simulates failed hydration leaving shallow: true
+        });
+
+        await expect(
+            writeExtensionField(0, 'luker', (cur) => ({ ...cur, dedicated_personas: ['persona-b'] })),
+        ).rejects.toThrow(/shallow/i);
+        await expect(
+            writeExtensionFieldBulk(['alice.png'], 'luker', { dedicated_personas: ['persona-c'] }),
+        ).rejects.toThrow(/shallow/i);
+        expect(mergeBodies).toHaveLength(0);
+
+        // 2. Hydration succeeds -> replaces liveState.characters[0] with full card preserving sibling fields across concurrent updaters
+        const fullHydratedCard = {
+            avatar: 'alice.png',
+            data: {
+                name: 'Alice',
+                extensions: {
+                    luker: {
+                        dedicated_personas: ['persona-a'],
+                        chat_completion_preset: { defaultPresetName: 'KeeperPreset' },
+                        embedded_skills_source: { version: 1, items: ['skill-1'] },
+                    },
+                },
+            },
+            json_data: JSON.stringify({
+                spec: 'chara_card_v2',
+                data: {
+                    name: 'Alice',
+                    extensions: {
+                        luker: {
+                            dedicated_personas: ['persona-a'],
+                            chat_completion_preset: { defaultPresetName: 'KeeperPreset' },
+                            embedded_skills_source: { version: 1, items: ['skill-1'] },
+                        },
+                    },
+                },
+            }),
+        };
+
+        liveState.characters = [{
+            avatar: 'alice.png',
+            shallow: true,
+            data: { extensions: { luker: { dedicated_personas: ['persona-a'] } } },
+        }];
+        liveState.unshallowCharacter = jest.fn(async (idx) => {
+            await Promise.resolve();
+            liveState.characters[idx] = structuredClone(fullHydratedCard);
+        });
+
+        const [ok1, ok2] = await Promise.all([
+            writeExtensionField(0, 'luker', (cur) => ({ ...cur, dedicated_personas: ['persona-b'] })),
+            writeExtensionField(0, 'luker', (cur) => ({ ...cur, custom_flag: true })),
+        ]);
+
+        expect(ok1).toBe(true);
+        expect(ok2).toBe(true);
+        expect(liveState.unshallowCharacter).toHaveBeenCalledTimes(1);
+        expect(mergeBodies).toHaveLength(2);
+        expect(liveState.characters[0].data.extensions.luker).toEqual({
+            dedicated_personas: ['persona-b'],
+            chat_completion_preset: { defaultPresetName: 'KeeperPreset' },
+            embedded_skills_source: { version: 1, items: ['skill-1'] },
+            custom_flag: true,
+        });
+        expect(JSON.parse(liveState.characters[0].json_data).data.extensions.luker).toEqual(
+            liveState.characters[0].data.extensions.luker,
+        );
+
+        jest.restoreAllMocks();
+    });
+
+    test('persistExtensionField invalidates in-flight loadCharacterResource reads after a successful save', async () => {
+        jest.spyOn(console, 'info').mockImplementation(() => {});
+        let markReadStarted;
+        const readStarted = new Promise((resolve) => {
+            markReadStarted = resolve;
+        });
+
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const u = String(url);
+            if (u.startsWith('/api/bootstrap/metadata')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: 'OK',
+                    headers: new Headers({ 'content-type': 'application/json' }),
+                    json: async () => ({ account: 'u1' }),
+                    text: async () => JSON.stringify({ account: 'u1' }),
+                };
+            }
+            if (u.startsWith('/api/characters/fields') || u.startsWith('/api/characters/meta')) {
+                markReadStarted();
+                return new Promise((_resolve, reject) => {
+                    init.signal?.addEventListener('abort', () => {
+                        reject(new DOMException('Aborted', 'AbortError'));
+                    }, { once: true });
+                });
+            }
+            if (u === '/api/characters/merge-attributes') {
+                return makeResponse(true);
+            }
+            throw new Error(`Unexpected URL: ${u}`);
+        });
+
+        const inFlightRead = loadCharacterResource('alice.png');
+        await readStarted;
+
+        const saved = await writeExtensionField(0, 'mod', { v: 77 });
+        expect(saved).toBe(true);
+        await expect(inFlightRead).rejects.toMatchObject({ name: 'AbortError' });
 
         jest.restoreAllMocks();
     });

@@ -32,7 +32,10 @@ import {
     loadExtensionStylesheet,
     normalizeExtensionLoadingOrder,
 } from './lib/extension-loading.js';
+import { ensureLegacySelect2Loaded, installLazySelect2Hook } from './lib/legacy-select2-loader.js';
 import { startupDiagnostics } from './lib/startup-diagnostics.js';
+
+installLazySelect2Hook();
 
 export {
     UNSET_VALUE,
@@ -452,6 +455,9 @@ async function callExtensionHook(name, hookName) {
     console.debug(`callExtensionHook: Calling hook "${hookName}" (function "${hookFunctionName}") for extension "${name}"`);
 
     try {
+        if (isThirdPartyExtension(name)) {
+            await ensureLegacySelect2Loaded();
+        }
         const module = await import(url);
 
         if (typeof module[hookFunctionName] !== 'function') {
@@ -996,43 +1002,64 @@ function addExtensionStyle(name, manifest) {
     });
 }
 
+/** @type {Map<string, Promise<void>>} */
+const extensionScriptLoadPromises = new Map();
+
 /**
- * Loads a JS file for an extension.
+ * Loads a JS file for an extension with single-flight deduplication per URL.
  * @param {string} name Extension name
  * @param {object} manifest Extension manifest
  * @returns {Promise<void>} When the script is loaded
  */
-function addExtensionScript(name, manifest) {
+async function addExtensionScript(name, manifest) {
     if (!manifest.js) {
-        return Promise.resolve();
+        return;
     }
 
     const { url, originalUrl } = resolveExtensionJsUrl(name, manifest.js);
-    const id = sanitizeSelector(`${name}-js`);
-
-    if (findLoadedExtensionScript({ doc: document, url: originalUrl })) {
-        return Promise.resolve();
+    const inFlight = extensionScriptLoadPromises.get(originalUrl);
+    if (inFlight) {
+        return inFlight;
     }
 
-    // Marker element for de-dup + DOM inspection. The real load semantics
-    // (error detail) still go through import() below; marker.src is set to the
-    // resolved load URL so third-party extensions that self-locate by scanning
-    // document.scripts for their own src keep working. Module map is URL-keyed
-    // and shared with import(), so the module still evaluates exactly once.
-    const marker = document.createElement('script');
-    marker.id = id;
-    marker.type = 'module';
-    marker.src = url;
-    marker.dataset.extensionSrc = originalUrl;
-    document.body.appendChild(marker);
+    if (findLoadedExtensionScript({ doc: document, url: originalUrl })) {
+        return;
+    }
 
-    return import(new URL(url, window.location.href).href).then(
-        () => undefined,
-        (err) => {
+    const loadPromise = (async () => {
+        if (isThirdPartyExtension(name)) {
+            await ensureLegacySelect2Loaded();
+            if (findLoadedExtensionScript({ doc: document, url: originalUrl })) {
+                return;
+            }
+        }
+
+        const id = sanitizeSelector(`${name}-js`);
+        // Non-executable marker element for de-dup + DOM inspection. Setting a
+        // non-JS MIME type prevents the browser from fetching/evaluating the
+        // script a second time while keeping `src` on `document.scripts` for
+        // third-party extensions that self-locate by scanning their own src.
+        const marker = document.createElement('script');
+        marker.id = id;
+        marker.type = 'application/x-luker-extension-marker';
+        marker.src = url;
+        marker.dataset.extensionSrc = originalUrl;
+        document.body.appendChild(marker);
+
+        try {
+            await import(new URL(url, window.location.href).href);
+        } catch (err) {
             marker.remove();
             throw err;
-        },
-    );
+        }
+    })().finally(() => {
+        if (extensionScriptLoadPromises.get(originalUrl) === loadPromise) {
+            extensionScriptLoadPromises.delete(originalUrl);
+        }
+    });
+
+    extensionScriptLoadPromises.set(originalUrl, loadPromise);
+    return loadPromise;
 }
 
 /**
@@ -2049,6 +2076,7 @@ export async function bootstrapExtensions(options = null) {
     }
 
     extensionBootstrapPromise = (async () => {
+        installLazySelect2Hook();
         const { enableAutoUpdate, versionChanged } = bootstrapOptions;
 
         // Activate offline extensions

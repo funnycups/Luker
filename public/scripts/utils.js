@@ -20,6 +20,7 @@ import { transientSessionHeaders } from './lib/transient-session.js';
 import { escapeHtml } from './lib/html-escape.js';
 import { fetchWithImportHostApproval, readImportErrorPayload } from './lib/import-host-approval.js';
 import { getStringHash } from './lib/string-hash.js';
+import { ensureLegacySelect2Loaded } from './lib/legacy-select2-loader.js';
 import { normalizeSearchText, paginateSelect2Options } from './lib/search-normalize.js';
 import {
     areLookupNamesEqual,
@@ -2504,26 +2505,35 @@ export function select2ChoiceClickSubscribe(control, action, { buttonStyle = fal
     control.addClass('select2_choice_clickable');
     if (buttonStyle) control.addClass('select2_choice_clickable_buttonstyle');
 
+    const bindContainerClick = (select2Container) => {
+        if (!select2Container?.length) return false;
+        select2Container.on('click', function (event) {
+            const isChoice = isSelect2ChoiceElement(event.target);
+            if (isChoice) {
+                event.preventDefault();
+
+                // select2 still bubbles the event to open the dropdown. So we close it here and remove focus if we want that
+                if (closeDrawer) {
+                    control.select2('close');
+                    setTimeout(() => select2Container.find('textarea').trigger('blur'), debounce_timeout.quick);
+                }
+                if (openDrawer) {
+                    control.select2('open');
+                }
+
+                // Now execute the actual action that was subscribed
+                action(event.target);
+            }
+        });
+        return true;
+    };
+
     // Get the real container below and create a click handler on that one
-    const select2Container = control.next('span.select2-container');
-    select2Container.on('click', function (event) {
-        const isChoice = isSelect2ChoiceElement(event.target);
-        if (isChoice) {
-            event.preventDefault();
-
-            // select2 still bubbles the event to open the dropdown. So we close it here and remove focus if we want that
-            if (closeDrawer) {
-                control.select2('close');
-                setTimeout(() => select2Container.find('textarea').trigger('blur'), debounce_timeout.quick);
-            }
-            if (openDrawer) {
-                control.select2('open');
-            }
-
-            // Now execute the actual action that was subscribed
-            action(event.target);
-        }
-    });
+    if (!bindContainerClick(control.next('span.select2-container'))) {
+        void ensureLegacySelect2Loaded().then(() => {
+            bindContainerClick(control.next('span.select2-container'));
+        });
+    }
 }
 
 /**

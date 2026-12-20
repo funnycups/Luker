@@ -5,19 +5,41 @@
 
 import fs from 'node:fs';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { TextDecoder, TextEncoder } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { SCRIPT_EXPORT_NAMES } from '../bookmarks/_mocks/script-exports.js';
+
+Object.assign(globalThis, { TextEncoder, TextDecoder });
+globalThis.CSS ??= { supports: () => false, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') };
 
 process.env.SILLYTAVERN_GIT_BACKEND = 'auto';
 process.env.SILLYTAVERN_EXTENSIONS_ENABLED = 'true';
 
+const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const originalCwd = process.cwd();
+
+const EXTRA_SCRIPT_EXPORTS = [
+    'completeOnboardingPrompt',
+    'handleBeforeUnload',
+    'isChatTransitionInProgress',
+    'isRunningInLukerAndroidApp',
+    'isRunningInLukerHarmonyApp',
+    'listPresetDocuments',
+    'maybeApplyCharacterBoundPreset',
+    'readPresetDocument',
+    'registerStartupOnboardingPrompt',
+    'shouldWarnBeforeUnload',
+    'syncAfterBatchLorebooksMutated',
+    'wasFirstRunAtBoot',
+    'whenFirstRunOnboardingDone',
+];
 
 function createDeferred() {
     let resolve;
@@ -202,235 +224,116 @@ describe('GET /api/extensions/discover includeManifests', () => {
     });
 });
 
-async function loadExtensionsModuleInVm({ dynamicImportHandler, locale = 'zh-cn' }) {
-    const extensionLoadingCode = fs.readFileSync(
-        path.join(REPO_ROOT, 'public/scripts/lib/extension-loading.js'),
-        'utf8',
-    );
-    const concurrentMapCode = fs.readFileSync(
-        path.join(REPO_ROOT, 'public/scripts/util/concurrent-map.js'),
-        'utf8',
-    );
-    const extensionsCode = fs.readFileSync(
-        path.join(REPO_ROOT, 'public/scripts/extensions.js'),
-        'utf8',
-    );
+async function loadRealExtensionsRuntime({ virtualModules = {}, locale = 'zh-cn' } = {}) {
+    jest.resetModules();
+    localStorage.setItem('language', locale);
 
-    const localeCalls = [];
-    const diagnostics = {
-        discovery: null,
-        started: [],
-        done: [],
-        skipped: [],
-        failed: [],
-    };
+    function fakeJQuery(target) {
+        if (typeof target === 'function') {
+            return undefined;
+        }
+        const api = {
+            length: 0,
+            children: () => ({ filter: () => ({ length: 0 }) }),
+            toggle: () => api,
+            prop: () => api,
+            attr: () => '',
+            toggleClass: () => api,
+            addClass: () => api,
+            removeClass: () => api,
+            val: () => api,
+            text: () => api,
+            empty: () => api,
+            append: () => api,
+            show: () => api,
+            hide: () => api,
+            on: () => api,
+            off: () => api,
+            each: () => api,
+            find: () => api,
+        };
+        return api;
+    }
+    fakeJQuery.fn = {};
+    fakeJQuery.escapeSelector = (s) => String(s ?? '');
+    globalThis.$ = fakeJQuery;
+    globalThis.jQuery = fakeJQuery;
+
+    jest.unstable_mockModule('fflate', () => require('fflate'));
+    jest.unstable_mockModule('../../public/script.js', () => ({
+        ...Object.fromEntries([...SCRIPT_EXPORT_NAMES, ...EXTRA_SCRIPT_EXPORTS].map((name) => [name, () => {}])),
+        eventSource: { emit: async () => {}, on: () => {}, off: () => {}, once: () => {}, makeFirst: () => {} },
+        event_types: {
+            EXTENSIONS_FIRST_LOAD: 'extensions_first_load',
+            EXTENSION_SETTINGS_LOADED: 'extension_settings_loaded',
+        },
+        saveSettings: async () => ({ ok: true }),
+        saveSettingsDebounced: () => {},
+        getRequestHeaders: () => ({}),
+        animation_duration: 0,
+        EXTENSIONS_CLIENT_VERSION: 'SillyTavern:1.12.0',
+        CONNECT_API_MAP: {},
+        characters: [],
+        chat: [],
+        chat_metadata: {},
+        extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+        extension_prompt_types: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
+        extension_prompts: {},
+        main_api: 'openai',
+        max_context: 4096,
+        online_status: 'no_connection',
+        buildObjectPatchOperationsAsync: async () => [],
+        buildObjectPatchOperations: () => [],
+        cloneAsJsonWire: (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))),
+    }));
+
+    for (const [specifier, factory] of Object.entries(virtualModules)) {
+        let cachedPromise = null;
+        const memoizedFactory = () => {
+            if (!cachedPromise) {
+                cachedPromise = Promise.resolve().then(() => factory());
+            }
+            return cachedPromise;
+        };
+        const aliases = new Set([specifier]);
+        try {
+            const parsed = new URL(specifier);
+            aliases.add(path.join(REPO_ROOT, 'public', parsed.pathname));
+            if (!parsed.pathname.startsWith('/scripts/')) {
+                aliases.add(parsed.pathname);
+            }
+        } catch {
+            // Non-URL specifier
+        }
+        for (const alias of aliases) {
+            jest.mock(alias, () => ({}), { virtual: true });
+            jest.unstable_mockModule(alias, memoizedFactory, { virtual: true });
+        }
+    }
+
     const trackedIntervals = [];
-    const fakeJQuery = () => ({
-        children: () => ({ filter: () => ({ length: 0 }) }),
-        toggle: () => fakeJQuery(),
-        prop: () => fakeJQuery(),
-        toggleClass: () => fakeJQuery(),
-    });
-
-    const vmContext = vm.createContext({
-        window,
-        document,
-        location: window.location,
-        console,
-        AbortController,
-        fetch: (...args) => globalThis.fetch(...args),
-        URL,
-        CSS: { escape: (s) => String(s).replace(/[^a-zA-Z0-9_-]/g, '_') },
-        Element: window.Element,
-        Event: window.Event,
-        Promise,
-        Map,
-        Set,
-        Object,
-        Array,
-        String,
-        Number,
-        Boolean,
-        JSON,
-        RegExp,
-        Error,
-        setTimeout,
-        clearTimeout,
-        setInterval: (...args) => {
-            const handle = setInterval(...args);
-            trackedIntervals.push(handle);
-            return handle;
-        },
-        clearInterval,
-        structuredClone: (value) => JSON.parse(JSON.stringify(value)),
-        $: fakeJQuery,
-        jQuery: fakeJQuery,
-        get __LUKER_ASSET_BASE__() {
-            return window.__LUKER_ASSET_BASE__;
-        },
-        get __LUKER_EXT_BUNDLES__() {
-            return window.__LUKER_EXT_BUNDLES__;
-        },
-    });
-
-    const moduleCache = new Map();
-    const createSynthetic = (identifier, exportsMap) => {
-        const keys = Object.keys(exportsMap);
-        const mod = new vm.SyntheticModule(
-            keys,
-            function () {
-                for (const key of keys) {
-                    this.setExport(key, exportsMap[key]);
-                }
-            },
-            { context: vmContext, identifier },
-        );
-        moduleCache.set(identifier, mod);
-        return mod;
+    const realSetInterval = globalThis.setInterval;
+    globalThis.setInterval = (...args) => {
+        const handle = realSetInterval(...args);
+        trackedIntervals.push(handle);
+        return handle;
     };
 
-    const syntheticExports = {
-        '../lib.js': { Popper: { createPopper: () => ({ update: () => {} }) } },
-        '../script.js': {
-            eventSource: { emit: async () => {}, on: () => {} },
-            event_types: {
-                EXTENSIONS_FIRST_LOAD: 'extensions_first_load',
-                EXTENSION_SETTINGS_LOADED: 'extension_settings_loaded',
-            },
-            saveSettings: async () => ({ ok: true }),
-            saveSettingsDebounced: () => {},
-            getRequestHeaders: () => ({}),
-            animation_duration: 0,
-            EXTENSIONS_CLIENT_VERSION: 'SillyTavern:1.12.0',
-            buildObjectPatchOperationsAsync: async () => [],
-            buildObjectPatchOperations: () => [],
-            cloneAsJsonWire: (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))),
-        },
-        './popup.js': {
-            POPUP_RESULT: {},
-            POPUP_TYPE: {},
-            Popup: class {},
-            callGenericPopup: async () => null,
-        },
-        './templates.js': {
-            renderTemplate: () => '',
-            renderTemplateAsync: async () => '',
-        },
-        './utils.js': {
-            delay: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
-            deleteValueByPath: () => {},
-            equalsIgnoreCaseAndAccents: (a, b) => String(a).toLowerCase() === String(b).toLowerCase(),
-            escapeHtml: (s) => String(s),
-            isSubsetOf: (superset, subset) => subset.every(item => superset.includes(item)),
-            sanitizeSelector: (s) => String(s).replace(/[^a-zA-Z0-9_-]/g, '_'),
-            setValueByPath: () => {},
-            versionCompare: (current, required) => {
-                const parse = (v) => String(v).split('.').map(n => Number.parseInt(n, 10) || 0);
-                const a = parse(current);
-                const b = parse(required);
-                for (let i = 0; i < Math.max(a.length, b.length); i++) {
-                    if ((a[i] || 0) !== (b[i] || 0)) {
-                        return (a[i] || 0) > (b[i] || 0);
-                    }
-                }
-                return true;
-            },
-        },
-        './st-context.js': { getContext: () => ({}) },
-        './user.js': { isAdmin: () => true },
-        './i18n.js': {
-            addLocaleData: (loc, data) => localeCalls.push({ loc, data }),
-            getCurrentLocale: () => locale,
-            t: (strings, ...values) => strings.reduce((acc, str, i) => acc + str + (values[i] ?? ''), ''),
-        },
-        './constants.js': { debounce_timeout: { relaxed: 0 } },
-        './util/AccountStorage.js': { accountStorage: {} },
-        './util/SimpleMutex.js': { SimpleMutex: class {} },
-        './lib/state-errors.js': {
-            STATE_ERROR_REASONS: {},
-            makeStateError: () => ({}),
-            makeStateOk: () => ({}),
-        },
-        './state-resource.js': {
-            invalidateStateResources: () => {},
-            readStateEnvelope: async () => ({}),
-        },
-        './lib/transient-session.js': { transientSessionHeaders: () => ({}) },
-        './lib/state-errors-format.js': {
-            formatHttpErrorHint: () => '',
-            formatTransportErrorHint: () => '',
-            formatConflictHint: () => '',
-            formatValidationArgsHint: () => '',
-        },
-        './lib/extension-field-writer.js': {
-            UNSET_VALUE: Symbol('unset'),
-            createExtensionFieldWriter: () => ({
-                writeExtensionField: async () => true,
-                writeExtensionFieldBulk: async () => true,
-            }),
-        },
-        './lib/startup-diagnostics.js': {
-            startupDiagnostics: {
-                recordExtensionDiscovery: (info) => { diagnostics.discovery = info; },
-                setExtensionAutoUpdateStatus: () => {},
-                extensionStart: (name, order) => diagnostics.started.push({ name, order }),
-                extensionStep: () => {},
-                extensionDone: (name) => diagnostics.done.push(name),
-                extensionSkipped: (name, order, reason) => diagnostics.skipped.push({ name, order, reason }),
-                extensionFailed: (name, err) => diagnostics.failed.push({ name, err }),
-                markExtensionsActivated: () => {},
-                markExtensionSettingsLoaded: () => {},
-            },
-        },
-    };
+    await import('../../public/scripts/RossAscends-mods.js');
+    const i18nMod = await import('../../public/scripts/i18n.js');
+    const { startupDiagnostics } = await import('../../public/scripts/lib/startup-diagnostics.js');
+    const extensionsMod = await import('../../public/scripts/extensions.js');
 
-    const sourceModules = {
-        './lib/extension-loading.js': extensionLoadingCode,
-        './util/concurrent-map.js': concurrentMapCode,
-    };
-
-    const importModuleDynamically = async (specifier) => {
-        const exportsObj = await dynamicImportHandler(specifier);
-        const mod = createSynthetic(`dynamic:${specifier}:${Math.random()}`, exportsObj || {});
-        await mod.link(() => {
-            throw new Error('Unexpected link in dynamic module');
-        });
-        await mod.evaluate();
-        return mod;
-    };
-
-    const extensionsModule = new vm.SourceTextModule(extensionsCode, {
-        context: vmContext,
-        identifier: 'public/scripts/extensions.js',
-        importModuleDynamically,
-    });
-
-    await extensionsModule.link(async (specifier) => {
-        if (moduleCache.has(specifier)) {
-            return moduleCache.get(specifier);
-        }
-        if (Object.hasOwn(sourceModules, specifier)) {
-            const mod = new vm.SourceTextModule(sourceModules[specifier], {
-                context: vmContext,
-                identifier: specifier,
-            });
-            moduleCache.set(specifier, mod);
-            return mod;
-        }
-        if (Object.hasOwn(syntheticExports, specifier)) {
-            return createSynthetic(specifier, syntheticExports[specifier]);
-        }
-        throw new Error(`Unhandled specifier in test linker: ${specifier}`);
-    });
-
-    await extensionsModule.evaluate();
+    globalThis.setInterval = realSetInterval;
 
     return {
-        namespace: extensionsModule.namespace,
-        localeCalls,
-        diagnostics,
+        namespace: extensionsMod,
+        i18nMod,
+        startupDiagnostics,
+        jQuery: fakeJQuery,
         cleanup() {
             for (const handle of trackedIntervals) {
+                handle?.unref?.();
                 clearInterval(handle);
             }
         },
@@ -487,9 +390,7 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
         });
 
         jest.spyOn(console, 'warn').mockImplementation(() => {});
-        instance = await loadExtensionsModuleInVm({
-            dynamicImportHandler: async () => ({}),
-        });
+        instance = await loadRealExtensionsRuntime();
 
         await instance.namespace.bootstrapExtensions({ enableAutoUpdate: false, versionChanged: false });
 
@@ -498,7 +399,7 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
             '/scripts/extensions/third-party/omitted/manifest.json',
         ]);
         expect(instance.namespace.extensionNames).toEqual(['alpha', 'third-party/omitted']);
-        expect(instance.diagnostics.discovery).toEqual({
+        expect(instance.startupDiagnostics.getSnapshot().extensions).toMatchObject({
             discoveredCount: 3,
             manifestCount: 2,
             missingManifests: ['third-party/broken'],
@@ -514,6 +415,46 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
         const events = [];
         const fetchedUrls = [];
 
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+        jest.spyOn(console, 'log').mockImplementation(() => {});
+
+        instance = await loadRealExtensionsRuntime({
+            virtualModules: {
+                'http://localhost/scripts/extensions/regex/index.js': async () => {
+                    events.push('import:http://localhost/scripts/extensions/regex/index.js');
+                    wave0ImportStarted.resolve();
+                    await wave0ImportDeferred.promise;
+                    return {
+                        onActivate: () => {
+                            events.push('activate:wave0:start');
+                            wave0HookStarted.resolve();
+                            return wave0HookDeferred.promise.then(() => {
+                                events.push('activate:wave0:end');
+                            });
+                        },
+                    };
+                },
+                'http://localhost/scripts/extensions/quick-reply/index.js': async () => {
+                    events.push('import:http://localhost/scripts/extensions/quick-reply/index.js');
+                    return {
+                        onActivate: () => {
+                            events.push('activate:wave1');
+                        },
+                    };
+                },
+            },
+        });
+
+        // Prime real i18n locale table so addLocaleData records translations sequentially
+        globalThis.fetch = jest.fn(async (url) => {
+            const u = String(url);
+            if (u.endsWith('/locales/lang.json')) {
+                return makeJsonResponse([{ lang: 'zh-cn', display: '中文' }]);
+            }
+            return makeJsonResponse({});
+        });
+        await instance.i18nMod.initLocales();
+
         globalThis.fetch = jest.fn(async (url) => {
             const urlStr = String(url);
             fetchedUrls.push(urlStr);
@@ -521,7 +462,7 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
                 return makeJsonResponse([
                     {
                         type: 'system',
-                        name: 'wave0',
+                        name: 'regex',
                         manifest: {
                             display_name: 'Wave 0',
                             loading_order: 1,
@@ -533,7 +474,7 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
                     },
                     {
                         type: 'system',
-                        name: 'wave1',
+                        name: 'quick-reply',
                         manifest: {
                             display_name: 'Wave 1',
                             loading_order: 10,
@@ -592,18 +533,16 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
                     },
                 ]);
             }
-            if (urlStr === '/scripts/extensions/wave0/i18n/zh-cn.json') {
+            if (urlStr === '/scripts/extensions/regex/i18n/zh-cn.json') {
                 events.push('fetch-locale:wave0');
-                return makeJsonResponse({ hello: '你好0' });
+                return makeJsonResponse({ wave0_key: '你好0' });
             }
-            if (urlStr === '/scripts/extensions/wave1/i18n/zh-cn.json') {
+            if (urlStr === '/scripts/extensions/quick-reply/i18n/zh-cn.json') {
                 events.push('fetch-locale:wave1');
                 return wave1LocaleDeferred.promise;
             }
             throw new Error(`Unexpected fetch: ${urlStr}`);
         });
-
-        jest.spyOn(console, 'warn').mockImplementation(() => {});
 
         const originalAppendHead = document.head.appendChild.bind(document.head);
         jest.spyOn(document.head, 'appendChild').mockImplementation((el) => {
@@ -615,33 +554,6 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
             return appended;
         });
 
-        instance = await loadExtensionsModuleInVm({
-            dynamicImportHandler: async (specifier) => {
-                events.push(`import:${specifier}`);
-                if (specifier.endsWith('/scripts/extensions/wave0/index.js')) {
-                    wave0ImportStarted.resolve();
-                    await wave0ImportDeferred.promise;
-                    return {
-                        onActivate: () => {
-                            events.push('activate:wave0:start');
-                            wave0HookStarted.resolve();
-                            return wave0HookDeferred.promise.then(() => {
-                                events.push('activate:wave0:end');
-                            });
-                        },
-                    };
-                }
-                if (specifier.endsWith('/scripts/extensions/wave1/index.js')) {
-                    return {
-                        onActivate: () => {
-                            events.push('activate:wave1');
-                        },
-                    };
-                }
-                throw new Error(`Unexpected import: ${specifier}`);
-            },
-        });
-
         instance.namespace.extension_settings.disabledExtensions = ['disabled-ext'];
         const bootstrapPromise = instance.namespace.bootstrapExtensions({
             enableAutoUpdate: false,
@@ -649,7 +561,6 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
         });
 
         try {
-            // Deterministically wait until wave 0 has entered its dynamic import
             await wave0ImportStarted.promise;
 
             const modulePreloads = [...document.head.querySelectorAll('link[rel="modulepreload"]')]
@@ -657,66 +568,61 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
             const stylePreloads = [...document.head.querySelectorAll('link[rel="preload"][as="style"]')]
                 .map(el => el.getAttribute('href'));
 
-            // All eligible extensions (wave0 + wave1) are prefetched before wave0 finishes
             expect(modulePreloads).toEqual([
-                '/scripts/extensions/wave0/index.js',
-                '/scripts/extensions/wave1/index.js',
+                '/scripts/extensions/regex/index.js',
+                '/scripts/extensions/quick-reply/index.js',
             ]);
             expect(stylePreloads).toEqual([
-                '/scripts/extensions/wave0/style.css',
-                '/scripts/extensions/wave1/style.css',
+                '/scripts/extensions/regex/style.css',
+                '/scripts/extensions/quick-reply/style.css',
             ]);
-            expect(fetchedUrls).toContain('/scripts/extensions/wave0/i18n/zh-cn.json');
-            expect(fetchedUrls).toContain('/scripts/extensions/wave1/i18n/zh-cn.json');
+            expect(fetchedUrls).toContain('/scripts/extensions/regex/i18n/zh-cn.json');
+            expect(fetchedUrls).toContain('/scripts/extensions/quick-reply/i18n/zh-cn.json');
 
-            // Disabled and unsatisfied extensions are excluded from prefetch
             for (const skipped of ['disabled-ext', 'missing-dep-ext', 'disabled-dep-ext', 'too-new-ext']) {
                 expect(modulePreloads.some(href => href.includes(skipped))).toBe(false);
                 expect(stylePreloads.some(href => href.includes(skipped))).toBe(false);
                 expect(fetchedUrls.some(url => url.includes(skipped))).toBe(false);
             }
 
-            // Preload links must not carry data-extension-src so stylesheet loading is not skipped
             for (const el of document.head.querySelectorAll('link[rel="preload"]')) {
                 expect(el.dataset.extensionSrc).toBeUndefined();
             }
 
-            // Wave 1 side effects must NOT run before wave 0 settles
             expect(events).toContain('fetch-locale:wave0');
             expect(events).toContain('fetch-locale:wave1');
-            expect(events.some(e => e.includes('wave1') && e.startsWith('import:'))).toBe(false);
-            expect(events.some(e => e.includes('wave1') && e.startsWith('stylesheet:'))).toBe(false);
-            expect(instance.localeCalls.map(c => c.data.hello)).toEqual(['你好0']);
+            expect(events.some(e => e.includes('quick-reply') && e.startsWith('import:'))).toBe(false);
+            expect(events.some(e => e.includes('quick-reply') && e.startsWith('stylesheet:'))).toBe(false);
+            expect(instance.i18nMod.translate('wave0_key')).toBe('你好0');
+            expect(instance.i18nMod.translate('wave1_key')).toBe('wave1_key');
 
-            // Finish wave 0 import, keep wave 0 activate hook pending -> wave 1 still waits
             wave0ImportDeferred.resolve();
             await wave0HookStarted.promise;
             expect(events).toContain('activate:wave0:start');
-            expect(events.some(e => e.includes('wave1') && e.startsWith('import:'))).toBe(false);
+            expect(events.some(e => e.includes('quick-reply') && e.startsWith('import:'))).toBe(false);
 
-            // Now resolve wave 0 hook and wave 1 locale -> wave 1 finishes strictly afterwards
             wave0HookDeferred.resolve();
-            wave1LocaleDeferred.resolve(makeJsonResponse({ hello: '你好1' }));
+            wave1LocaleDeferred.resolve(makeJsonResponse({ wave1_key: '你好1' }));
             await bootstrapPromise;
         } finally {
             wave0ImportDeferred.resolve();
             wave0HookDeferred.resolve();
-            wave1LocaleDeferred.resolve(makeJsonResponse({ hello: '你好1' }));
+            wave1LocaleDeferred.resolve(makeJsonResponse({ wave1_key: '你好1' }));
             await bootstrapPromise;
         }
 
         const wave0ActivateEndIdx = events.indexOf('activate:wave0:end');
-        const wave1StylesheetIdx = events.findIndex(e => e.startsWith('stylesheet:') && e.includes('wave1'));
-        const wave1ImportIdx = events.findIndex(e => e.startsWith('import:') && e.includes('wave1'));
+        const wave1StylesheetIdx = events.findIndex(e => e.startsWith('stylesheet:') && e.includes('quick-reply'));
+        const wave1ImportIdx = events.findIndex(e => e.startsWith('import:') && e.includes('quick-reply'));
         const wave1ActivateIdx = events.indexOf('activate:wave1');
 
         expect(wave0ActivateEndIdx).toBeGreaterThan(-1);
         expect(wave1StylesheetIdx).toBeGreaterThan(wave0ActivateEndIdx);
         expect(wave1ImportIdx).toBeGreaterThan(wave0ActivateEndIdx);
         expect(wave1ActivateIdx).toBeGreaterThan(wave1ImportIdx);
-        expect(instance.localeCalls.map(c => c.data.hello)).toEqual(['你好0', '你好1']);
-        // Each locale file fetched exactly once (reused from prefetch map)
-        expect(fetchedUrls.filter(u => u === '/scripts/extensions/wave1/i18n/zh-cn.json')).toHaveLength(1);
+        expect(instance.i18nMod.translate('wave0_key')).toBe('你好0');
+        expect(instance.i18nMod.translate('wave1_key')).toBe('你好1');
+        expect(fetchedUrls.filter(u => u === '/scripts/extensions/quick-reply/i18n/zh-cn.json')).toHaveLength(1);
     });
 
     test('uses bundled JS and asset base prefix for built-in extensions while keeping third-party URLs untouched', async () => {
@@ -728,6 +634,8 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
 
         const fetchedUrls = [];
         const importedUrls = [];
+
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
 
         globalThis.fetch = jest.fn(async (url) => {
             const urlStr = String(url);
@@ -764,7 +672,6 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
                             js: 'index.js',
                             css: 'style.css',
                             i18n: { 'zh-cn': 'i18n/zh-cn.json' },
-                            hooks: { activate: 'onActivate' },
                         },
                     },
                 ]);
@@ -780,11 +687,33 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
             }
             return appended;
         });
+        const originalAppendBody = document.body.appendChild.bind(document.body);
+        jest.spyOn(document.body, 'appendChild').mockImplementation((el) => {
+            const appended = originalAppendBody(el);
+            if (el.tagName === 'SCRIPT' && el.id?.startsWith('luker-legacy-select2-')) {
+                queueMicrotask(() => el.dispatchEvent(new Event('load')));
+            }
+            return appended;
+        });
 
-        instance = await loadExtensionsModuleInVm({
-            dynamicImportHandler: async (specifier) => {
-                importedUrls.push(specifier);
-                return { onActivate: () => {} };
+        instance = await loadRealExtensionsRuntime({
+            virtualModules: {
+                'http://localhost/_assets/ext.builtin-bundled.abcdef123456.js': () => {
+                    importedUrls.push('http://localhost/_assets/ext.builtin-bundled.abcdef123456.js');
+                    return { onActivate: () => {} };
+                },
+                'http://localhost/scripts/extensions/builtin-unbundled/main.js': () => {
+                    importedUrls.push('http://localhost/scripts/extensions/builtin-unbundled/main.js');
+                    return { onActivate: () => {} };
+                },
+                'http://localhost/scripts/extensions/third-party/my-plugin/index.js': () => {
+                    importedUrls.push('http://localhost/scripts/extensions/third-party/my-plugin/index.js');
+                    return { onActivate: () => {} };
+                },
+                'http://localhost/_assets/ext.should-never-be-used.000000000000.js': () => {
+                    importedUrls.push('http://localhost/_assets/ext.should-never-be-used.000000000000.js');
+                    return { onActivate: () => {} };
+                },
             },
         });
 
@@ -795,8 +724,9 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
         const stylePreloads = [...document.head.querySelectorAll('link[rel="preload"][as="style"]')]
             .map(el => el.getAttribute('href'));
         const stylesheets = [...document.head.querySelectorAll('link[rel="stylesheet"]')]
+            .filter(el => !el.id?.startsWith('luker-legacy-select2-'))
             .map(el => el.getAttribute('href'));
-        const markers = [...document.body.querySelectorAll('script[type="module"]')].map(el => ({
+        const markers = [...document.body.querySelectorAll('script[type="application/x-luker-extension-marker"]')].map(el => ({
             src: el.getAttribute('src'),
             extensionSrc: el.dataset.extensionSrc,
         }));
@@ -835,5 +765,102 @@ describe('extensions.js inline discovery, parallel prefetch, wave order, and bun
         expect(importedUrls).toContain('http://localhost/scripts/extensions/builtin-unbundled/main.js');
         expect(importedUrls).toContain('http://localhost/scripts/extensions/third-party/my-plugin/index.js');
         expect(importedUrls.some(u => u.includes('should-never-be-used'))).toBe(false);
+    });
+
+    test('skips Select2 loading when only built-in extensions are active and awaits ensureLegacySelect2Loaded before evaluating any third-party extension', async () => {
+        // Case 1: Only built-in extensions enabled (third-party disabled) -> 0 Select2 script/stylesheet tags injected
+        globalThis.fetch = jest.fn(async (url) => {
+            if (String(url) === '/api/extensions/discover?includeManifests=true') {
+                return makeJsonResponse([
+                    {
+                        type: 'system',
+                        name: 'memory',
+                        manifest: { display_name: 'Memory', loading_order: 1, js: 'index.js' },
+                    },
+                    {
+                        type: 'local',
+                        name: 'third-party/disabled-plugin',
+                        manifest: { display_name: 'Disabled Plugin', loading_order: 2, js: 'index.js' },
+                    },
+                ]);
+            }
+            return makeJsonResponse({});
+        });
+
+        instance = await loadRealExtensionsRuntime({
+            virtualModules: {
+                'http://localhost/scripts/extensions/memory/index.js': async () => ({}),
+            },
+        });
+        expect(typeof instance.jQuery.fn.select2).toBe('function');
+        expect(instance.jQuery.fn.select2.__lukerLazySelect2Stub).toBe(true);
+        instance.namespace.extension_settings.disabledExtensions.push('third-party/disabled-plugin');
+        await instance.namespace.bootstrapExtensions({ enableAutoUpdate: false, versionChanged: false });
+        expect(document.getElementById('luker-legacy-select2-js')).toBeNull();
+        expect(document.getElementById('luker-legacy-select2-css')).toBeNull();
+        instance.cleanup();
+        instance = null;
+
+        // Case 2: Enabled third-party extension -> real Select2 classic scripts finish loading BEFORE third-party import() evaluates
+        document.head.innerHTML = '';
+        document.body.innerHTML = '';
+        const select2Gate = createDeferred();
+        const sequence = [];
+
+        globalThis.fetch = jest.fn(async (url) => {
+            if (String(url) === '/api/extensions/discover?includeManifests=true') {
+                return makeJsonResponse([
+                    {
+                        type: 'local',
+                        name: 'third-party/active-plugin',
+                        manifest: {
+                            display_name: 'Active Plugin',
+                            loading_order: 5,
+                            js: 'index.js',
+                            hooks: { enable: 'onEnable' },
+                        },
+                    },
+                ]);
+            }
+            return makeJsonResponse({});
+        });
+
+        const originalAppendBody = document.body.appendChild.bind(document.body);
+        jest.spyOn(document.body, 'appendChild').mockImplementation((el) => {
+            const appended = originalAppendBody(el);
+            if (el.tagName === 'SCRIPT' && el.id === 'luker-legacy-select2-js') {
+                sequence.push('select2:start');
+                select2Gate.promise.then(() => {
+                    el.dispatchEvent(new Event('load'));
+                });
+            } else if (el.tagName === 'SCRIPT' && el.id === 'luker-legacy-select2-placeholder-js') {
+                queueMicrotask(() => {
+                    sequence.push('select2:ready');
+                    el.dispatchEvent(new Event('load'));
+                });
+            }
+            return appended;
+        });
+
+        instance = await loadRealExtensionsRuntime({
+            virtualModules: {
+                'http://localhost/scripts/extensions/third-party/active-plugin/index.js': async () => {
+                    sequence.push('import:http://localhost/scripts/extensions/third-party/active-plugin/index.js');
+                    return { onEnable: () => { sequence.push('hook:enable'); } };
+                },
+            },
+        });
+
+        const bootPromise = instance.namespace.bootstrapExtensions({ enableAutoUpdate: false, versionChanged: false });
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        expect(sequence).toEqual(['select2:start']);
+
+        select2Gate.resolve();
+        await bootPromise;
+        expect(sequence).toEqual([
+            'select2:start',
+            'select2:ready',
+            'import:http://localhost/scripts/extensions/third-party/active-plugin/index.js',
+        ]);
     });
 });

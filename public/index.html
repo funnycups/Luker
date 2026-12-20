@@ -32,7 +32,6 @@
     <link href="css/jquery-ui.min.css" rel="stylesheet">
     <link href="css/bright.min.css" rel="stylesheet">
     <link href="css/cropper.min.css" rel="stylesheet">
-    <link href="css/select2.min.css" rel="stylesheet">
     <link rel="apple-touch-icon" sizes="57x57" href="img/apple-icon-57x57.png" />
     <link rel="apple-touch-icon" sizes="72x72" href="img/apple-icon-72x72.png" />
     <link rel="apple-touch-icon" sizes="114x114" href="img/apple-icon-114x114.png" />
@@ -53,7 +52,6 @@
     <link rel="stylesheet" type="text/css" href="scripts/lens-shared/select.css">
     <link rel="stylesheet" type="text/css" href="scripts/lens-shared/tag-input.css">
     <link rel="stylesheet" type="text/css" href="scripts/lens-shared/grouped-preset-select.css">
-    <link rel="stylesheet" type="text/css" href="css/select2-overrides.css">
     <link rel="stylesheet" type="text/css" href="css/mobile-styles.css">
     <link rel="stylesheet" type="text/css" href="css/macros.css">
     <link rel="stylesheet" type="text/css" href="scripts/variable-op-log/panel.css">
@@ -5359,7 +5357,9 @@
                                         <span class="luker-us-row-desc" data-i18n="Width of the main chat window as a percentage of screen width.">Width of the main chat window as a percentage of screen width.</span>
                                     </div>
                                     <div class="luker-us-row-control luker-us-slider-control">
+                                        <!-- downstream-limit(ui-layout): chat window width percentage cannot exceed 100% of viewport without horizontal overflow -->
                                         <input class="neo-range-slider" type="range" id="chat_width_slider" name="chat_width_slider" min="25" max="100" step="1">
+                                        <!-- downstream-limit(ui-layout): chat window width percentage cannot exceed 100% of viewport without horizontal overflow -->
                                         <input class="neo-range-input" type="number" min="25" max="100" step="1" data-for="chat_width_slider" id="chat_width_slider_counter">
                                     </div>
                                 </div>
@@ -5410,7 +5410,9 @@
                                                 <span class="luker-us-row-desc" data-i18n="Adjust background blur strength on translucent UI panels.">Adjust background blur strength on translucent UI panels.</span>
                                             </div>
                                             <div class="luker-us-row-control luker-us-slider-control">
+                                                <!-- downstream-limit(ui-layout): HTML range slider and CSS backdrop-filter blur radius bounded to 30px to avoid compositor texture overflow -->
                                                 <input class="neo-range-slider" type="range" id="blur_strength" name="blur_strength" min="0" max="30" step="1">
+                                                <!-- downstream-limit(ui-layout): paired numeric input mirrors CSS backdrop-filter blur radius 30px compositor bound -->
                                                 <input class="neo-range-input" type="number" min="0" max="30" step="1" data-for="blur_strength" id="blur_strength_counter">
                                             </div>
                                         </div>
@@ -5427,7 +5429,9 @@
                                                 <span class="luker-us-row-desc" data-i18n="Adjust the spread width of text shadows.">Adjust the spread width of text shadows.</span>
                                             </div>
                                             <div class="luker-us-row-control luker-us-slider-control">
+                                                <!-- downstream-limit(ui-layout): HTML range slider and CSS text-shadow spread bounded to 5px so adjacent chat lines remain legible -->
                                                 <input class="neo-range-slider" type="range" id="shadow_width" name="shadow_width" min="0" max="5" step="1">
+                                                <!-- downstream-limit(ui-layout): paired numeric input mirrors CSS text-shadow spread 5px legibility bound -->
                                                 <input class="neo-range-input" type="number" min="0" max="5" step="1" data-for="shadow_width" id="shadow_width_counter">
                                             </div>
                                         </div>
@@ -5726,6 +5730,7 @@
                                             <span class="luker-us-row-desc" data-i18n="Control how fast buffered characters reveal during smooth streaming.">Control how fast buffered characters reveal during smooth streaming.</span>
                                         </div>
                                         <div class="luker-us-row-control luker-us-slider-stack">
+                                            <!-- downstream-limit(ui-layout): HTML range slider requires a finite 0..100 percentage scale for smooth streaming speed -->
                                             <input type="range" id="smooth_streaming_speed" name="smooth_streaming_speed" min="0" max="100" step="10" value="50">
                                             <div class="slider_hint">
                                                 <span data-i18n="Slow">Slow</span>
@@ -5741,7 +5746,9 @@
                                         <span class="luker-us-row-desc" data-i18n="How many times per second the UI repaints incoming streamed text.">How many times per second the UI repaints incoming streamed text.</span>
                                     </div>
                                     <div class="luker-us-row-control luker-us-slider-control">
+                                        <!-- downstream-limit(ui-layout): HTML range slider repaint rate bounded to 100 FPS within browser requestAnimationFrame refresh ceiling -->
                                         <input class="neo-range-slider" type="range" id="streaming_fps" name="streaming_fps" min="5" max="100" step="5">
+                                        <!-- downstream-limit(ui-layout): paired numeric input mirrors 100 FPS browser repaint rate range ceiling -->
                                         <input class="neo-range-input" type="number" min="5" max="100" step="5" data-for="streaming_fps" id="streaming_fps_counter">
                                     </div>
                                 </div>
@@ -5862,7 +5869,9 @@
                                                 <span class="luker-us-row-desc" data-i18n="Number of recent chat messages loaded before pagination. Set 0 to load all.">Number of recent chat messages loaded before pagination. Set 0 to load all.</span>
                                             </div>
                                             <div class="luker-us-row-control luker-us-slider-control">
+                                                <!-- downstream-limit(ui-layout): HTML range slider pagination window bounded to 1000 messages per page (0 loads all) for WebView DOM layer budget -->
                                                 <input class="neo-range-slider" type="range" id="chat_truncation" name="chat_truncation" min="0" max="1000" step="5">
+                                                <!-- downstream-limit(ui-layout): paired numeric input mirrors 1000-message pagination window ceiling (0 loads all) -->
                                                 <input class="neo-range-input" type="number" min="0" max="1000" step="5" data-for="chat_truncation" id="chat_truncation_counter">
                                             </div>
                                         </div>
@@ -6036,7 +6045,7 @@
                                                         <span class="luker-us-row-desc" data-i18n="Desired minimum length in tokens before Auto-Continue stops extending.">Desired minimum length in tokens before Auto-Continue stops extending.</span>
                                                     </div>
                                                     <div class="luker-us-row-control">
-                                                        <input id="auto_continue_target_length" type="number" class="text_pole textarea_compact" min="0" max="1024" />
+                                                        <input id="auto_continue_target_length" type="number" class="text_pole textarea_compact" min="0" />
                                                     </div>
                                                 </div>
                                             </div>
@@ -6470,7 +6479,9 @@
                                                 <span class="luker-us-row-desc" data-i18n="Sets the font size inside the autocomplete popup.">Sets the font size inside the autocomplete popup.</span>
                                             </div>
                                             <div class="luker-us-row-control luker-us-slider-control">
+                                                <!-- downstream-limit(ui-layout): HTML range slider autocomplete popup font scale bounded to 2x so popup stays within viewport -->
                                                 <input class="neo-range-slider" type="range" id="stscript_autocomplete_font_scale" min="0.5" max="2" step="0.01">
+                                                <!-- downstream-limit(ui-layout): paired numeric input mirrors 2x autocomplete popup font scale viewport bound -->
                                                 <input class="neo-range-input" type="number" min="0.5" max="2" step="0.01" data-for="stscript_autocomplete_font_scale" id="stscript_autocomplete_font_scale_counter">
                                             </div>
                                         </div>
@@ -6482,6 +6493,7 @@
                                             <div class="luker-us-row-control">
                                                 <div class="doubleRangeContainer">
                                                     <div class="doubleRangeInputContainer">
+                                                        <!-- downstream-limit(ui-layout): discrete 3-stop enum slider (0=input, 1=chat, 2=full) matching datalist options -->
                                                         <input type="range" id="stscript_autocomplete_width_left" min="0" max="2" step="1">
                                                         <datalist id="stscript_autocomplete_width_left_values">
                                                             <option value="0" label="input" title="chat input box" data-i18n="[title]chat input box"></option>
@@ -6490,6 +6502,7 @@
                                                         </datalist>
                                                     </div>
                                                     <div class="doubleRangeInputContainer">
+                                                        <!-- downstream-limit(ui-layout): discrete 3-stop enum slider (0=input, 1=chat, 2=full) matching datalist options -->
                                                         <input type="range" id="stscript_autocomplete_width_right" min="0" max="2" step="1">
                                                         <datalist id="stscript_autocomplete_width_right_values">
                                                             <option value="0" label="input" title="chat input box" data-i18n="[title]chat input box"></option>
@@ -9245,8 +9258,6 @@
     <script src="lib/jquery.ui.touch-punch.min.js"></script>
     <script src="lib/cropper.min.js"></script>
     <script src="lib/jquery-cropper.min.js"></script>
-    <script src="lib/select2.min.js"></script>
-    <script src="lib/select2-search-placeholder.js"></script>
     <script src="lib/pagination.js"></script>
     <script src="lib/toolcool-color-picker.js"></script>
     <script src="lib/jquery.izoomify.js"></script>

@@ -1,123 +1,99 @@
+/**
+ * @jest-environment jsdom
+ */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 FunnyCups
 
-import { jest } from '@jest/globals';
-import { applyPatch as applyJsonPatch, compare as compareJsonPatch } from '../public/scripts/util/fast-json-patch.js';
+import { jest, describe, test, expect, beforeEach } from '@jest/globals';
+import { createRequire } from 'node:module';
+import { TextDecoder, TextEncoder } from 'node:util';
+import { SCRIPT_EXPORT_NAMES } from './bookmarks/_mocks/script-exports.js';
+import {
+    buildObjectPatchOperations as realBuildObjectPatchOperations,
+    buildObjectPatchOperationsAsync as realBuildObjectPatchOperationsAsync,
+} from '../public/scripts/lib/object-patch-worker.js';
 import { cloneAsJsonWire } from '../public/scripts/util/json-clone.js';
 import { STATE_ERROR_REASONS } from '../public/scripts/lib/state-errors.js';
 import { resetResourceReads } from '../public/scripts/resource-read.js';
 
-function isPlainObject(value) {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
+Object.assign(globalThis, { TextEncoder, TextDecoder });
+globalThis.CSS ??= { supports: () => false, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') };
+const require = createRequire(import.meta.url);
+jest.unstable_mockModule('fflate', () => require('fflate'));
 
-function getJsonPointerValue(root, path) {
-    if (path === '') return { found: true, value: root };
-    if (typeof path !== 'string' || !path.startsWith('/')) return { found: false, value: undefined };
-    const segments = path.slice(1).split('/').map(s => s.replace(/~1/g, '/').replace(/~0/g, '~'));
-    let cursor = root;
-    for (const segment of segments) {
-        if (!cursor || typeof cursor !== 'object' || !(segment in cursor)) {
-            return { found: false, value: undefined };
+const EXTRA_SCRIPT_EXPORTS = [
+    'completeOnboardingPrompt',
+    'handleBeforeUnload',
+    'isChatTransitionInProgress',
+    'isRunningInLukerAndroidApp',
+    'isRunningInLukerHarmonyApp',
+    'listPresetDocuments',
+    'maybeApplyCharacterBoundPreset',
+    'readPresetDocument',
+    'registerStartupOnboardingPrompt',
+    'shouldWarnBeforeUnload',
+    'syncAfterBatchLorebooksMutated',
+    'wasFirstRunAtBoot',
+    'whenFirstRunOnboardingDone',
+];
+
+function installDomReadyJQuery() {
+    function jQuery(target) {
+        if (typeof target === 'function') {
+            return undefined;
         }
-        cursor = cursor[segment];
+        const wrapper = {
+            length: 0,
+            on() { return wrapper; },
+            off() { return wrapper; },
+            prop() { return wrapper; },
+            toggle() { return wrapper; },
+            toggleClass() { return wrapper; },
+            children() { return { filter: () => ({ length: 0 }) }; },
+        };
+        return wrapper;
     }
-    return { found: true, value: cursor };
+    jQuery.escapeSelector = (value) => String(value ?? '');
+    globalThis.$ = jQuery;
+    globalThis.jQuery = jQuery;
 }
 
-function attachObjectPatchTests(previousState, operations) {
-    let workingState = cloneAsJsonWire(previousState);
-    let lastTestedPath = null;
-    const guarded = [];
-    for (const op of operations) {
-        const opName = String(op.op || '').trim().toLowerCase();
-        const path = typeof op.path === 'string' ? op.path : null;
-        if ((opName === 'replace' || opName === 'remove') && path && path !== lastTestedPath) {
-            const resolved = getJsonPointerValue(workingState, path);
-            if (resolved.found) {
-                guarded.push({ op: 'test', path, value: cloneAsJsonWire(resolved.value) });
-                lastTestedPath = path;
-            }
-        }
-        guarded.push(op);
-        try {
-            workingState = applyJsonPatch(workingState, [op], true, false)?.newDocument;
-        } catch {
-            // Keep operation list intact.
-        }
-        if (opName === 'add' || opName === 'remove') {
-            lastTestedPath = null;
-        }
-    }
-    return guarded;
-}
+installDomReadyJQuery();
 
-function buildObjectPatchOperations(previousState, nextState, options = {}) {
-    const maxOperations = Number.isInteger(options?.maxOperations) && options.maxOperations > 0
-        ? options.maxOperations
-        : 2000;
-    const next = isPlainObject(nextState) ? nextState : null;
-    if (!next) return [];
-    const previous = isPlainObject(previousState) ? previousState : {};
-    const operations = compareJsonPatch(previous, next);
-    if (operations.length > maxOperations) {
-        return [{ op: 'replace', path: '', value: cloneAsJsonWire(next) }];
-    }
-    return attachObjectPatchTests(previous, operations);
-}
-
-async function buildObjectPatchOperationsAsync(previousState, nextState, options = {}) {
-    return buildObjectPatchOperations(previousState, nextState, options);
-}
-
-const buildObjectPatchOperationsSpy = jest.fn(buildObjectPatchOperations);
-const buildObjectPatchOperationsAsyncSpy = jest.fn(buildObjectPatchOperationsAsync);
+const buildObjectPatchOperationsSpy = jest.fn(realBuildObjectPatchOperations);
+const buildObjectPatchOperationsAsyncSpy = jest.fn(realBuildObjectPatchOperationsAsync);
 
 const character = { avatar: 'Alice.png', data: { extensions: {} } };
 const charactersArray = [character];
 
-const mockPresetManager = {
-    getPresetList: () => ({ preset_names: ['Default'] }),
-    getPresetListRaw: () => ({ preset_names: ['Default'] }),
-    getSelectedPresetName: () => 'Default',
-    getStoredPreset: () => ({}),
-    getPresetSettings: () => ({}),
-    getCompletionPresetByName: () => null,
-    readPresetExtensionField: () => null,
-    writePresetExtensionField: async () => {},
-    updateList: () => {},
-};
-
 jest.unstable_mockModule('../public/script.js', () => ({
+    ...Object.fromEntries([...SCRIPT_EXPORT_NAMES, ...EXTRA_SCRIPT_EXPORTS].map((name) => [name, () => {}])),
     characters: charactersArray,
     this_chid: 0,
     animation_duration: 0,
-    EXTENSIONS_CLIENT_VERSION: '1.0.0',
+    EXTENSIONS_CLIENT_VERSION: 'SillyTavern:1.12.0',
     ensureFullSettingsLoaded: async () => {},
     cloneAsJsonWire,
     buildObjectPatchOperations: buildObjectPatchOperationsSpy,
     buildObjectPatchOperationsAsync: buildObjectPatchOperationsAsyncSpy,
-    activateSendButtons: () => {},
-    addOneMessage: () => {},
-    appendMediaToMessage: () => {},
-    callPopup: () => Promise.resolve(''),
     chat: [],
     chat_metadata: {},
     CONNECT_API_MAP: {},
     create_save: {},
-    deactivateSendButtons: () => {},
     event_types: {},
-    eventSource: { on: () => {}, off: () => {}, emit: () => {}, once: () => {}, emitAndWait: () => Promise.resolve() },
+    eventSource: {
+        on: () => {},
+        off: () => {},
+        emit: async () => {},
+        once: () => {},
+        makeFirst: () => {},
+        emitAndWait: () => Promise.resolve(),
+    },
     extension_prompts: {},
     extension_prompt_types: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
     extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
-    extractMessageFromData: () => '',
-    Generate: () => Promise.resolve(),
-    generateQuietPrompt: () => Promise.resolve(''),
-    getCharacters: () => Promise.resolve(),
     getCurrentChatId: () => null,
     getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'ctx-csrf-token' }),
-    getThumbnailUrl: () => '',
     flushPendingSettingsSave: async () => {},
     reconcileServerSettingsDelta: () => {},
     main_api: 'openai',
@@ -127,331 +103,14 @@ jest.unstable_mockModule('../public/script.js', () => ({
     name1: 'You',
     name2: 'Char',
     online_status: 'no_connection',
-    openCharacterChat: () => Promise.resolve(),
-    reloadCurrentChat: () => Promise.resolve(),
-    renameChat: () => Promise.resolve(),
-    saveChatConditional: () => Promise.resolve(),
-    saveChatDebounced: () => {},
-    saveMetadata: () => Promise.resolve(),
-    saveReply: () => Promise.resolve(),
-    saveSettingsDebounced: () => {},
-    selectCharacterById: () => Promise.resolve(),
-    sendGenerationRequest: () => Promise.resolve(),
-    sendStreamingRequest: () => Promise.resolve(),
-    sendSystemMessage: () => {},
-    setExtensionPrompt: () => {},
-    stopGeneration: () => {},
-    streamingProcessor: null,
     substituteParams: (s) => String(s ?? ''),
     substituteParamsExtended: (s) => String(s ?? ''),
-    updateChatMetadata: () => {},
-    updateMessageBlock: () => {},
-    printMessages: () => {},
-    clearChat: () => {},
-    unshallowCharacter: () => Promise.resolve(),
-    deleteLastMessage: () => Promise.resolve(),
-    getCharacterCardFields: () => ({}),
-    buildWorldInfoChatInput: () => ({}),
-    buildWorldInfoGlobalScanData: () => ({}),
-    simulateWorldInfoActivation: () => Promise.resolve({}),
-    getActiveWorldInfoPromptFields: () => ({}),
-    appendChatMessages: () => {},
-    patchChatMessages: () => {},
-    saveChatMetadata: () => Promise.resolve(),
-    getChatState: () => null,
-    getChatStateBatch: () => ({}),
-    patchChatState: () => Promise.resolve(),
-    updateChatState: () => Promise.resolve(),
-    setVariable: () => {},
-    getPresetState: () => null,
-    listPresetDocuments: () => Promise.resolve([]),
-    readPresetDocument: () => Promise.resolve(null),
-    getPresetStateBatch: () => ({}),
-    patchPresetState: () => Promise.resolve(),
-    updatePresetState: () => Promise.resolve(),
-    deleteChatState: () => Promise.resolve(),
-    deletePresetState: () => Promise.resolve(),
-    deleteAllPresetState: () => Promise.resolve(),
-    renamePresetStateTarget: () => Promise.resolve(true),
-    swipe_right: () => {},
-    swipe_left: () => {},
-    generateRaw: () => Promise.resolve(''),
-    generateRawData: () => Promise.resolve({}),
-    showSwipeButtons: () => {},
-    hideSwipeButtons: () => {},
-    deleteMessage: () => Promise.resolve(),
-    refreshSwipeButtons: () => {},
-    swipe: () => {},
-    isSwipingAllowed: () => false,
-    swipeState: {},
-    ensureMessageMediaIsArray: () => [],
-    getMediaDisplay: () => '',
-    getMediaIndex: () => -1,
-    scrollChatToBottom: () => {},
-    scrollOnMediaLoad: () => {},
-    getOneCharacter: () => Promise.resolve(),
-    getCharacterSource: () => '',
-    createRawPrompt: () => '',
-    getGenerateUrl: () => '',
-    amount_gen: 100,
-    closeCurrentChat: () => Promise.resolve(),
-    doNewChat: () => Promise.resolve(),
-    getPastCharacterChats: () => Promise.resolve([]),
-    deleteCharacterChatByName: () => Promise.resolve(),
-    updateCharacterData: () => {},
-    persistCharacterData: () => Promise.resolve(),
-    persistCharacterDataDebounced: () => {},
-    saveSettings: () => Promise.resolve(),
-    createModelIcon: () => '',
     resolveChatStateTarget: () => ({ is_group: false, avatar_url: 'a.png', file_name: 'chat' }),
     converter: { makeHtml: (s) => String(s ?? '') },
-    sendTextareaMessage: () => Promise.resolve(),
     settingsReady: false,
     wasFirstRunAtBoot: () => false,
     registerStartupOnboardingPrompt: () => () => {},
     completeOnboardingPrompt: () => Promise.resolve({ ok: true, persisted: true }),
-}));
-
-function nsStub(extra = {}) {
-    return Object.assign(Object.create(null), { __esModule: true, ...extra });
-}
-
-jest.unstable_mockModule('../public/scripts/lib/edits/index.js', () => nsStub());
-jest.unstable_mockModule('../public/scripts/iteration-library/index.js', () => nsStub());
-jest.unstable_mockModule('../public/scripts/extensions/luker-tabs.js', () => nsStub());
-jest.unstable_mockModule('../public/scripts/extensions/field-help.js', () => nsStub());
-jest.unstable_mockModule('../public/scripts/run-panel/index.js', () => nsStub());
-
-jest.unstable_mockModule('../public/scripts/preset-manager.js', () => ({
-    getPresetManager: () => mockPresetManager,
-    presetManagerRegistry: { openai: mockPresetManager },
-}));
-jest.unstable_mockModule('../public/scripts/preset-persistence.js', () => ({
-    persistPreset: async () => ({ ok: true }),
-}));
-jest.unstable_mockModule('../public/scripts/openai.js', () => ({
-    getChatCompletionModel: () => 'test-model',
-    oai_settings: {},
-    openai_settings: [],
-    openai_setting_names: {},
-    sendOpenAIRequest: () => Promise.resolve(''),
-    proxies: [],
-    ZAI_ENDPOINT: '',
-    stripOpenAIConnectionFieldsFromPreset: (p) => p,
-    saveOpenAIPreset: () => Promise.resolve(),
-    hasUnsavedOpenAIPresetChanges: () => false,
-    promptManager: {},
-    applyPresetByName: () => Promise.resolve(),
-    syncSavedCharacterBoundPreset: () => Promise.resolve(false),
-    maybeApplyCharacterBoundPreset: () => Promise.resolve(),
-    parseExampleIntoIndividual: () => [],
-    getChatCompletionPreset: () => null,
-    chat_completion_sources: {},
-    MINIMAX_ENDPOINT: '',
-    SILICONFLOW_ENDPOINT: '',
-    model_list: [],
-    custom_prompt_post_processing_types: {},
-    tryParseStreamingError: () => null,
-    createGenerationParameters: () => ({}),
-    isOpenAIConnectionPresetField: () => false,
-    settingsToUpdate: {},
-    Message: class {},
-    MessageCollection: class {},
-    TokenHandler: class {},
-    OpenAITtsProvider: class {},
-}));
-jest.unstable_mockModule('../public/scripts/templates.js', () => ({
-    renderTemplate: () => '',
-    renderTemplateAsync: async () => '',
-}));
-jest.unstable_mockModule('../public/scripts/user.js', () => ({
-    isAdmin: () => true,
-    accountsEnabled: false,
-    currentUser: null,
-}));
-jest.unstable_mockModule('../public/scripts/group-chats.js', () => ({
-    groups: [], openGroupChat: () => Promise.resolve(), selected_group: null, unshallowGroupMembers: () => Promise.resolve(),
-}));
-jest.unstable_mockModule('../public/scripts/i18n.js', () => ({
-    addLocaleData: () => {},
-    getCurrentLocale: () => 'en-US',
-    t: (k) => k,
-    translate: (k) => k,
-    createScopedI18n: () => ({ i18n: (k) => String(k ?? ''), i18nFormat: (k) => String(k ?? '') }),
-}));
-jest.unstable_mockModule('../public/scripts/loader.js', () => ({
-    hideLoader: () => {}, showLoader: () => {},
-}));
-jest.unstable_mockModule('../public/scripts/action-loader.js', () => ({
-    loader: {},
-}));
-jest.unstable_mockModule('../public/scripts/macros.js', () => ({
-    MacrosParser: { registerMacro: () => {}, unregisterMacro: () => {} },
-}));
-jest.unstable_mockModule('../public/scripts/personas.js', () => ({
-    getDedicatedPersonaEntriesFromCharacter: () => null,
-    setCharacterDedicatedPersonaEntries: async () => {},
-}));
-jest.unstable_mockModule('../public/scripts/popup.js', () => ({
-    callGenericPopup: () => Promise.resolve(''),
-    Popup: class {},
-    POPUP_RESULT: { CANCELLED: 0, AFFIRMATIVE: 1 },
-    POPUP_TYPE: { DISPLAY: 0 },
-    PopupUtils: { BuildTextWithHeader: (header, text) => `${header}\n${text ?? ''}` },
-}));
-jest.unstable_mockModule('../public/scripts/power-user.js', () => ({
-    power_user: {},
-    registerDebugFunction: () => {},
-    performFuzzySearch: () => [],
-    listThemes: () => [],
-    getActiveTheme: () => null,
-    deleteUserTheme: async () => ({ deleted: true, name: '', wasActive: false, activeTheme: null, fallbackError: null }),
-}));
-jest.unstable_mockModule('../public/scripts/RossAscends-mods.js', () => ({
-    humanizedDateTime: () => '', isMobile: () => false, shouldSendOnEnter: () => true,
-}));
-jest.unstable_mockModule('../public/scripts/scrapers.js', () => ({
-    ScraperManager: { registerDataBankScraper: () => {} },
-}));
-jest.unstable_mockModule('../public/scripts/slash-commands.js', () => ({
-    executeSlashCommands: () => Promise.resolve({}),
-    executeSlashCommandsWithOptions: () => Promise.resolve({}),
-    registerSlashCommand: () => {},
-}));
-jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommand.js', () => ({
-    SlashCommand: class {},
-}));
-jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandArgument.js', () => ({
-    ARGUMENT_TYPE: {}, SlashCommandArgument: class {}, SlashCommandNamedArgument: class {},
-}));
-jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandEnumValue.js', () => ({
-    SlashCommandEnumValue: class {},
-}));
-jest.unstable_mockModule('../public/scripts/slash-commands/SlashCommandParser.js', () => ({
-    SlashCommandParser: { addCommandObject: () => {} },
-}));
-jest.unstable_mockModule('../public/scripts/tags.js', () => ({
-    tag_map: {}, tags: [], importTags: () => {},
-}));
-jest.unstable_mockModule('../public/scripts/textgen-settings.js', () => ({
-    getTextGenServer: () => '', getTextGenGenerationData: () => ({}), textgenerationwebui_settings: {}, textgen_types: {},
-}));
-jest.unstable_mockModule('../public/scripts/tokenizers.js', () => ({
-    tokenizers: {}, tokenizer_settings: {}, getTextTokens: () => [], getTokenCount: () => 0, getTokenCountAsync: async () => 0, getTokenizerModel: () => '',
-}));
-jest.unstable_mockModule('../public/scripts/tool-calling.js', () => ({
-    ToolManager: {
-        registerFunctionTool: () => {}, unregisterFunctionTool: () => {},
-        isToolCallingSupported: () => false, canPerformToolCalls: () => false,
-    },
-}));
-jest.unstable_mockModule('../public/scripts/util/AccountStorage.js', () => ({
-    accountStorage: {},
-}));
-jest.unstable_mockModule('../public/scripts/utils.js', () => ({
-    areLookupNamesEqual: (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase(),
-    findCanonicalNameInList: () => '',
-    timestampToMoment: () => null,
-    uuidv4: () => 'test-uuid',
-    getUniqueName: (name) => name,
-    importFromExternalUrl: () => Promise.resolve(),
-    getCharaFilename: () => '',
-    escapeHtml: (s) => String(s ?? ''),
-    download: () => {},
-    getFileText: () => Promise.resolve(''),
-    getStringHash: () => '',
-    createThumbnail: () => Promise.resolve(''),
-    isValidUrl: () => false,
-    equalsIgnoreCaseAndAccents: (a, b) => a === b,
-    delay: () => Promise.resolve(),
-    deleteValueByPath: () => {},
-    isSubsetOf: () => false,
-    sanitizeSelector: (s) => s,
-    setValueByPath: () => {},
-    versionCompare: () => 0,
-}));
-jest.unstable_mockModule('../public/scripts/variables.js', () => ({
-    addGlobalVariable: () => {}, addLocalVariable: () => {},
-    decrementGlobalVariable: () => {}, decrementLocalVariable: () => {},
-    deleteGlobalVariable: () => {}, deleteLocalVariable: () => {},
-    existsGlobalVariable: () => false, existsLocalVariable: () => false,
-    getGlobalVariable: () => null, getLocalVariable: () => null,
-    incrementGlobalVariable: () => {}, incrementLocalVariable: () => {},
-    popLocalVariable: () => null, pushLocalVariable: () => {},
-    setGlobalVariable: () => {}, setLocalVariable: () => {},
-}));
-jest.unstable_mockModule('../public/scripts/world-info.js', () => ({
-    convertCharacterBook: () => ({}), getWorldInfoPrompt: () => Promise.resolve(''),
-    loadWorldInfo: () => Promise.resolve({}), loadWorldInfoBatch: () => Promise.resolve({}),
-    reloadEditor: () => {}, saveWorldInfo: () => Promise.resolve(),
-    updateWorldInfoList: () => Promise.resolve(),
-    wi_anchor_position: {}, world_info_position: {}, world_names: [],
-    getCharaAuxWorlds: () => [], createNewWorldInfo: () => Promise.resolve(),
-    importEmbeddedWorldInfo: () => Promise.resolve(),
-    charUpdatePrimaryWorld: () => Promise.resolve(),
-    getCharacterEmbeddedWorld: () => null,
-    newWorldInfoEntryTemplate: () => ({}), createWorldInfoEntry: () => Promise.resolve(),
-    setWorldInfoButtonClass: () => {}, setGlobalWorldInfoSelection: () => {},
-    deleteWorldInfoEntry: () => Promise.resolve(), deleteWorldInfo: () => Promise.resolve(),
-    selected_world_info: [],
-    getChatWorldInfoNames: () => [], setChatWorldInfoSelection: () => {},
-    getSortedEntries: () => Promise.resolve([]),
-}));
-jest.unstable_mockModule('../public/scripts/custom-request.js', () => ({
-    ChatCompletionService: {}, TextCompletionService: {},
-}));
-jest.unstable_mockModule('../public/scripts/extensions/shared.js', () => ({
-    ConnectionManagerRequestService: {},
-}));
-jest.unstable_mockModule('../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
-    getChatCompletionConnectionProfiles: () => [], resolveChatCompletionRequestProfile: () => null,
-}));
-jest.unstable_mockModule('../public/scripts/reasoning.js', () => ({
-    updateReasoningUI: () => {}, parseReasoningFromString: () => ({ reasoning: '', content: '' }),
-    getReasoningTemplateByName: () => null, removeReasoningFromString: (s) => String(s ?? ''),
-}));
-jest.unstable_mockModule('../public/scripts/constants.js', () => ({
-    IGNORE_SYMBOL: Symbol('IGNORE'),
-    inject_ids: {},
-    debounce_timeout: { relaxed: 0 },
-}));
-jest.unstable_mockModule('../public/scripts/macros/macro-system.js', () => ({
-    macros: { register: () => {}, registry: { unregisterMacro: () => {} } },
-}));
-jest.unstable_mockModule('../public/scripts/extensions/regex/engine.js', () => ({
-    getRegexedString: (s) => String(s ?? ''), regex_placement: {},
-}));
-jest.unstable_mockModule('../public/scripts/messages.js', () => ({
-    addMessages: () => {}, updateMessages: () => {}, deleteMessages: () => {},
-    getMessage: () => null, getMessageCount: () => 0,
-}));
-jest.unstable_mockModule('../public/scripts/floor-state.js', () => ({
-    createFloorState: () => ({}),
-}));
-jest.unstable_mockModule('../public/scripts/generate-task.js', () => ({
-    generateTask: () => Promise.resolve({}), generateTaskStream: () => Promise.resolve({}),
-    GenerateTaskError: class extends Error {}, resolveOpenAiStreamFlag: () => false,
-}));
-jest.unstable_mockModule('../public/scripts/message-takeover.js', () => ({
-    createMessageEditorHandle: () => null, TakeoverError: class extends Error {},
-}));
-jest.unstable_mockModule('../public/scripts/horde.js', () => ({
-    generateHorde: () => Promise.resolve(''),
-}));
-jest.unstable_mockModule('../public/scripts/kai-settings.js', () => ({
-    getKoboldGenerationData: () => ({}), kai_settings: {}, koboldai_settings: {}, koboldai_setting_names: {},
-}));
-jest.unstable_mockModule('../public/scripts/nai-settings.js', () => ({
-    getNovelGenerationData: () => ({}), nai_settings: {}, novelai_settings: {}, novelai_setting_names: {},
-}));
-jest.unstable_mockModule('../public/scripts/skills/api.js', () => ({
-    skillsApi: {},
-}));
-jest.unstable_mockModule('../public/scripts/secrets.js', () => ({
-    SECRET_KEYS: {}, secret_state: {},
-}));
-jest.unstable_mockModule('../public/scripts/embedding-service.js', () => ({
-    EmbeddingService: class {},
 }));
 
 const trackedIntervals = [];
@@ -462,6 +121,7 @@ globalThis.setInterval = (...args) => {
     return handle;
 };
 
+await import('../public/scripts/RossAscends-mods.js');
 const extensionsMod = await import('../public/scripts/extensions.js');
 const { getContext } = await import('../public/scripts/st-context.js');
 globalThis.Luker = { getContext };
@@ -759,7 +419,6 @@ describe('global state client helpers', () => {
             data: { theme: 'dark' },
         });
 
-        // Bootstrap was fetched to invalidate '/api/state/get?account=default-user&namespace=Workbench'
         expect(calls.some(c => c.url === '/api/bootstrap/metadata')).toBe(true);
 
         fetchMock.mockResolvedValueOnce(makeJsonResponse({ error: 'Expected body.data object.' }, { status: 400, statusText: 'Bad Request' }));
@@ -977,7 +636,6 @@ describe('global state client helpers', () => {
         });
 
         const slowReadPromise = getGlobalState('MixedCaseNs');
-        // Wait until the slow GET has actually started
         await new Promise((r) => setTimeout(r, 10));
 
         const writeRes = await setGlobalState('MixedCaseNs', { fresh: true });
@@ -988,7 +646,6 @@ describe('global state client helpers', () => {
         expect(slowReadResult.ok).toBe(false);
         expect(slowReadResult.reason).toBe(STATE_ERROR_REASONS.TRANSPORT_ERROR);
 
-        // Character state still normalizes namespace to lowercase
         expect(await extensionsMod.getCharacterState('Alice.png', 'MixedCaseNs')).toEqual({
             ok: true,
             state: { char: true },
