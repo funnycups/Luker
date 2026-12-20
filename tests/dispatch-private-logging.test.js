@@ -27,7 +27,10 @@ describe('private dispatch logging boundaries', () => {
         ...providerFiles,
         path.join(dispatchDirectory, 'runner.js'),
         path.join(dispatchDirectory, 'context.js'),
-        path.join(dispatchDirectory, '../endpoints/backends/luker-generation.js'),
+        path.join(dispatchDirectory, 'text-stream-parser.js'),
+        path.join(dispatchDirectory, 'chat-persistence.js'),
+        path.join(dispatchDirectory, 'text-pipeline.js'),
+        path.join(dispatchDirectory, '../ws-delivery/task-store.js'),
         path.join(dispatchDirectory, '../endpoints/generation-control.js'),
     ])('console calls in %s use the scoped logger', (filename) => {
         const ast = parse(fs.readFileSync(filename, 'utf8'), { sourceType: 'module', ecmaVersion: 'latest' });

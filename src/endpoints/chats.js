@@ -6,7 +6,10 @@ import sanitize from 'sanitize-filename';
 import _ from 'lodash';
 
 import validateAvatarUrlMiddleware from '../middleware/validateFileName.js';
-import { acknowledgeGenerationJobsForPersistTarget, acknowledgeGenerationJobsForRequest } from './backends/luker-generation.js';
+import {
+    acknowledgePersistedTasksById,
+    acknowledgePersistedTasksByTarget,
+} from '../luker-dispatch/chat-persistence.js';
 import { isPathUnderParent } from '../util.js';
 import { ConflictError, InvalidArgumentError, NotFoundError, StorageReadOnlyError } from '../storage/errors.js';
 import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
@@ -214,7 +217,7 @@ function acknowledgeGenerationIdsFromValue(request, value, { includeBodyGenerati
     if (ids.length === 0) {
         return [];
     }
-    return acknowledgeGenerationJobsForRequest(request, ids);
+    return acknowledgePersistedTasksById(request, ids);
 }
 
 function acknowledgeGenerationFromValueOrPersistTarget(request, value, persistTarget) {
@@ -223,7 +226,7 @@ function acknowledgeGenerationFromValueOrPersistTarget(request, value, persistTa
         return explicitAcknowledged;
     }
 
-    return acknowledgeGenerationJobsForPersistTarget(request, persistTarget, {
+    return acknowledgePersistedTasksByTarget(request, persistTarget, {
         statuses: ['awaiting_ack'],
         maxJobs: 1,
     });

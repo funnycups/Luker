@@ -3,12 +3,14 @@ import { WebSocketServer } from 'ws';
 import { getUserDirectories } from './users.js';
 import { closeTransientOwnerSessions, closeTransientSession, createTransientSession } from './transient-sessions.js';
 import {
+    acknowledgeDeliveredTask,
     getTaskByRequestId,
-    subscribeToJob,
-} from './endpoints/backends/luker-generation.js';
+    subscribeToTask,
+    TERMINAL_DELIVERY_STATUSES,
+} from './ws-delivery/task-store.js';
 
 const TICKET_PROTOCOL_PREFIX = 'luker-ws-ticket.';
-const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+const TERMINAL_JOB_STATUSES = TERMINAL_DELIVERY_STATUSES;
 
 // App-level heartbeat cadence. We don't rely on TCP keepalive (Linux default
 // 2h) or WebSocket protocol ping (browser doesn't expose the pong to JS,
@@ -330,7 +332,7 @@ export function createDeliveryServer({
                         activeSubscriptions.delete(key);
                     }
                 };
-                rawUnsub = subscribeToJob(requestId, (payload) => {
+                rawUnsub = subscribeToTask(requestId, (payload) => {
                     if (deliveredTerminal) return;
                     if (payload.type !== 'event') return;
                     const frame = eventToFrame(requestId, payload.entry, job);
@@ -409,6 +411,20 @@ export function createDeliveryServer({
 
                 ws.subscriptions.set(requestId, cleanupSub);
                 activeSubscriptions.set(key, { ws, unsub: cleanupSub });
+            } else if (msg.type === 'ack') {
+                const requestId = String(msg.request_id || '');
+                const seq = Number(msg.seq || 0);
+                const attempt = msg.attempt != null ? Number(msg.attempt) : null;
+                if (!requestId || !Number.isInteger(seq) || seq <= 0) return;
+                let task;
+                try {
+                    task = getTaskByRequestId(requestId, ws.userHandle, msg.transient_session_id);
+                } catch {
+                    return;
+                }
+                if (!task) return;
+                acknowledgeDeliveredTask(task, seq, attempt);
+                return;
             } else if (msg.type === 'unsubscribe') {
                 const requestId = String(msg.request_id || '');
                 const unsub = ws.subscriptions.get(requestId);

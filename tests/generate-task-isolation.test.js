@@ -208,7 +208,9 @@ describe('real isolated task transport', () => {
 
     test('releasesTransientTransportJobs without removing ordinary recovery', async () => {
         const delivery = await openDelivery();
-        const ordinary = await startGeneration();
+        const ordinary = await startGeneration({
+            persistTarget: { kind: 'group', id: `ord-keep-${randomUUID()}`, char_name: 'Assistant' },
+        });
         await receiveGeneration(delivery, ordinary);
         const owner = await openOwner();
         const isolated = await startGeneration({ owner });
@@ -223,10 +225,12 @@ describe('real isolated task transport', () => {
 
     test('private rounds do not consume the ordinary recovery retention budget', async () => {
         const delivery = await openDelivery();
-        const ordinary = await startGeneration();
+        const ordinary = await startGeneration({
+            persistTarget: { kind: 'group', id: `ord-budget-${randomUUID()}`, char_name: 'Assistant' },
+        });
         await receiveGeneration(delivery, ordinary);
         const owner = await openOwner();
-        // The existing ordinary recovery store retains 128 jobs. Private jobs
+        // The ordinary delivery store retains 128 jobs. Private jobs
         // must instead remain owned by their explicit session lifecycle.
         for (let round = 0; round < 128; round++) {
             const isolated = await startGeneration({ owner });
@@ -294,7 +298,7 @@ describe('real isolated task transport', () => {
         expect(wrongScope.status()).toBe(404);
         const matching = await post('/api/backends/chat-completions/jobs/status', { id }, owner.headers);
         expect(matching.status()).toBe(200);
-        expect((await matching.json()).text).toBe('The shoreline is quiet.');
+        expect(await matching.json()).toMatchObject({ id, status: 'completed', persisted: false, text: '' });
     });
 
     test.each([
@@ -353,7 +357,7 @@ describe('real isolated task transport', () => {
         expect(upstream.requests).toHaveLength(before);
         const original = await post('/api/backends/chat-completions/jobs/status', { id }, owner.headers);
         expect(original.status()).toBe(200);
-        expect((await original.json()).text).toBe('The shoreline is quiet.');
+        expect(await original.json()).toMatchObject({ id, status: 'completed', persisted: false, text: '' });
     });
 });
 

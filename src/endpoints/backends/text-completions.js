@@ -9,6 +9,7 @@ import { setAdditionalHeaders } from '../../additional-headers.js';
 import { SecretResolutionError } from '../secrets.js';
 import { createHash } from 'node:crypto';
 import { runLukerDispatch } from '../../luker-dispatch/runner.js';
+import { createTextDispatchPipeline } from '../../luker-dispatch/text-pipeline.js';
 import { dispatchTextCompletions } from '../../luker-dispatch/providers/text-completions/dispatch.js';
 
 export const router = express.Router();
@@ -207,6 +208,7 @@ router.post('/props', async function (request, response) {
 router.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'text-completions',
     select: () => dispatchTextCompletions,
+    pipeline: createTextDispatchPipeline({ endpoint: 'text-completions' }),
 }));
 
 const ollama = express.Router();

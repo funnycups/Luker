@@ -562,6 +562,17 @@ export function createLukerDelivery({
                 try { entry.controller.close(); } catch { /* ignore */ }
                 pending.delete(msg.request_id);
                 entry.onSettle?.();
+                if (socket.readyState === WebSocket.OPEN && typeof msg.seq === 'number' && msg.seq > 0) {
+                    try {
+                        socket.send(JSON.stringify({
+                            type: 'ack',
+                            request_id: msg.request_id,
+                            seq: msg.seq,
+                            ...(entry.attempt ? { attempt: entry.attempt } : {}),
+                            ...(entry.transientSessionId ? { transient_session_id: entry.transientSessionId } : {}),
+                        }));
+                    } catch { /* best-effort delivery ack */ }
+                }
             } else if (msg.type === 'error') {
                 disarmEntryTimer(entry);
                 detachAbortListener(entry);
@@ -749,11 +760,14 @@ export function createLukerDelivery({
         const transientSessionId = typeof options.transientSessionId === 'string' && options.transientSessionId.trim()
             ? options.transientSessionId.trim()
             : undefined;
+        const parsedAttempt = Number(options.attempt);
+        const attempt = Number.isInteger(parsedAttempt) && parsedAttempt > 0 ? parsedAttempt : null;
         entry = {
             controller,
             lastSeq: fromSeq > 0 ? fromSeq - 1 : 0,
             initialHeaders,
             transientSessionId,
+            attempt,
             resolveHead,
             rejectHead,
             headResolved: false,
@@ -1134,6 +1148,8 @@ export function installFetchProxy(delivery, options = {}) {
             requestId = serverJobId;
         }
         const serverAttempt = String(httpResp.headers.get('x-luker-generation-attempt') || '').trim();
+        const parsedAttempt = Number(serverAttempt);
+        const attemptNumber = Number.isInteger(parsedAttempt) && parsedAttempt > 0 ? parsedAttempt : undefined;
         const initialHeaders = {};
         httpResp.headers.forEach((v, k) => {
             if (k.toLowerCase().startsWith('x-luker-')) initialHeaders[k] = v;
@@ -1164,6 +1180,7 @@ export function installFetchProxy(delivery, options = {}) {
         }
         const { stream, headPromise } = delivery.subscribe(requestId, initialHeaders, {
             transientSessionId,
+            ...(attemptNumber !== undefined ? { attempt: attemptNumber } : {}),
             timeoutMs: requestTimeoutMs,
             onTimeout: () => sendAbortNotification(requestId, transientSessionId, serverAttempt),
             // Caller-supplied AbortSignal is wired inside the delivery so the

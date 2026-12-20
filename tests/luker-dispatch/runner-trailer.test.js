@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Focused tests for the dedicated out-of-band `meta` channel emitted by the
-// runner after dispatch completes. Internal metadata (`generation_id`,
-// `persisted`, `status`) travels on its own WS `meta` frame strictly before the
-// terminal `end` frame, leaving response.body 100% verbatim upstream bytes for
-// both streaming and non-streaming requests.
 
-import { getTaskByRequestId } from '../../src/endpoints/backends/luker-generation.js';
+import { getTaskByRequestId } from '../../src/ws-delivery/task-store.js';
+import { runLukerDispatch } from '../../src/luker-dispatch/runner.js';
 
 function fakeRequest({ requestId, body = {}, handle = 'meta-alice' } = {}) {
     return {
@@ -28,7 +24,6 @@ function fakeResponse() {
 
 describe('runLukerDispatch — dedicated out-of-band meta frame', () => {
     test('streaming: emits meta frame after chunks and strictly before end, with zero synthetic luker bytes in chunks', async () => {
-        const { runLukerDispatch } = await import('../../src/luker-dispatch/runner.js');
         const req = fakeRequest({ requestId: 'meta-stream-1', body: { stream: true } });
         const res = fakeResponse();
         const chunkFrames = [];
@@ -44,20 +39,18 @@ describe('runLukerDispatch — dedicated out-of-band meta frame', () => {
         expect(chunkFrames).toHaveLength(1);
         expect(new TextDecoder().decode(chunkFrames[0])).toBe('data: {"delta":"x"}\n\n');
 
-        const job = getTaskByRequestId('meta-stream-1', 'meta-alice');
-        expect(job).not.toBeNull();
-        expect(job.events.map(e => e.data?.kind)).toEqual(['chunk', 'meta', 'end']);
-        const metaEntry = job.events.find(e => e.data?.kind === 'meta');
-        expect(metaEntry.data.data).toEqual(expect.objectContaining({
+        const task = getTaskByRequestId('meta-stream-1', 'meta-alice');
+        expect(task).not.toBeNull();
+        expect(task.events.map(e => e.data?.kind)).toEqual(['chunk', 'meta', 'end']);
+        const metaEntry = task.events.find(e => e.data?.kind === 'meta');
+        expect(metaEntry.data.data).toEqual({
             generation_id: 'meta-stream-1',
-            persisted: expect.any(Boolean),
-            status: expect.any(String),
-        }));
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
+            persisted: false,
+            status: 'completed',
+        });
     });
 
     test('non-streaming: emits meta frame before end without touching the raw JSON chunk body', async () => {
-        const { runLukerDispatch } = await import('../../src/luker-dispatch/runner.js');
         const req = fakeRequest({ requestId: 'meta-nonstream-1', body: { stream: false } });
         const res = fakeResponse();
         const select = () => async (ctx) => {
@@ -67,21 +60,19 @@ describe('runLukerDispatch — dedicated out-of-band meta frame', () => {
         await runLukerDispatch(req, res, { endpoint: 'test', select });
         await new Promise(r => setTimeout(r, 20));
 
-        const job = getTaskByRequestId('meta-nonstream-1', 'meta-alice');
-        expect(job).not.toBeNull();
-        expect(job.events.map(e => e.data?.kind)).toEqual(['chunk', 'meta', 'end']);
-        const chunkPayload = new TextDecoder().decode(job.events[0].data.data);
+        const task = getTaskByRequestId('meta-nonstream-1', 'meta-alice');
+        expect(task).not.toBeNull();
+        expect(task.events.map(e => e.data?.kind)).toEqual(['chunk', 'meta', 'end']);
+        const chunkPayload = new TextDecoder().decode(task.events[0].data.data);
         expect(chunkPayload).toBe('{"content":"non-stream body"}');
-        expect(job.events[1].data.data).toEqual(expect.objectContaining({
+        expect(task.events[1].data.data).toEqual({
             generation_id: 'meta-nonstream-1',
-            persisted: expect.any(Boolean),
-            status: expect.any(String),
-        }));
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
+            persisted: false,
+            status: 'completed',
+        });
     });
 
-    test('ordering: head -> chunks -> meta -> end is strictly preserved in job.events', async () => {
-        const { runLukerDispatch } = await import('../../src/luker-dispatch/runner.js');
+    test('ordering: head -> chunks -> meta -> end is strictly preserved in task.events', async () => {
         const req = fakeRequest({ requestId: 'meta-order-1', body: { stream: true } });
         const res = fakeResponse();
         const select = () => async (ctx) => {
@@ -93,8 +84,7 @@ describe('runLukerDispatch — dedicated out-of-band meta frame', () => {
         await runLukerDispatch(req, res, { endpoint: 'test', select });
         await new Promise(r => setTimeout(r, 20));
 
-        const job = getTaskByRequestId('meta-order-1', 'meta-alice');
-        expect(job.events.map(e => e.data?.kind)).toEqual(['head', 'chunk', 'chunk', 'meta', 'end']);
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
+        const task = getTaskByRequestId('meta-order-1', 'meta-alice');
+        expect(task.events.map(e => e.data?.kind)).toEqual(['head', 'chunk', 'chunk', 'meta', 'end']);
     });
 });

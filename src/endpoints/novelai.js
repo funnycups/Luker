@@ -6,6 +6,7 @@ import express from 'express';
 import { requireRequestSecret, SECRET_KEYS } from './secrets.js';
 import { readAllChunks, trimTrailingSlash } from '../util.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
+import { createTextDispatchPipeline } from '../luker-dispatch/text-pipeline.js';
 import { dispatchNovelAI } from '../luker-dispatch/providers/novelai.js';
 import { dispatchSdNovelImage, importNovelVibeFile } from '../luker-dispatch/providers/sd/novel-image.js';
 
@@ -47,6 +48,7 @@ router.post('/status', requireRequestSecret(SECRET_KEYS.NOVEL), async function (
 router.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'novelai',
     select: () => dispatchNovelAI,
+    pipeline: createTextDispatchPipeline({ endpoint: 'novelai' }),
 }));
 
 router.post('/generate-image', (req, res) => runLukerDispatch(req, res, {

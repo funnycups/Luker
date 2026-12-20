@@ -372,4 +372,28 @@ describe('installFetchProxy', () => {
             status: 'completed',
         });
     });
+
+    test('forwards x-luker-generation-attempt as integer attempt to delivery.subscribe', async () => {
+        const { installFetchProxy } = await import('../public/scripts/ws-delivery.js');
+        originalFetch.mockResolvedValueOnce(
+            new Response('{}', {
+                status: 200,
+                headers: {
+                    'x-luker-generation-id': 'attempt-job-1',
+                    'x-luker-generation-attempt': '3',
+                },
+            }),
+        );
+        installFetchProxy(mockDelivery, { originalFetch });
+        await window.fetch(PROXY_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ stream: false }),
+        });
+        expect(mockDelivery.subscribe).toHaveBeenCalledWith(
+            'attempt-job-1',
+            expect.any(Object),
+            expect.objectContaining({ attempt: 3 }),
+        );
+    });
 });

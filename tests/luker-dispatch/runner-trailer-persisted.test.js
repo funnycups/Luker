@@ -1,73 +1,14 @@
-// Isolated trailer test — mocks `completeGenerationJobFromText` at
-// module-import time so we can prove the runner reads `job.persisted` /
-// `job.status` from the job AFTER completeGenerationJobFromText runs,
-// not before. In prod the flag stays false until the 15s auto-persist
-// grace timer fires; here we short-circuit and flip it synchronously.
-//
-// Kept in its own file because the mock must be registered before any
-// import of the mocked module and applies to every test in the file —
-// mixing mocked and non-mocked runs of luker-generation.js under one
-// describe block trips over jest.resetModules + src/util.js's config
-// path init in tests/jest.setup.js.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Verifies runLukerDispatch reads `task.persisted` and `task.status` AFTER the
+// pipeline's `completeTask` hook finishes, running the real Layer 1 task-store
+// and runner with zero module mocks.
 
-import { describe, test, expect, jest } from '@jest/globals';
-
-// Mock BEFORE importing anything downstream that would pull the real
-// luker-generation.js. We hand-list only the symbols runner.js consumes.
-// If runner.js gains a new import from this module, add a matching key
-// here or the mock will resolve `undefined` and the runner will throw.
-jest.unstable_mockModule('../../src/endpoints/backends/luker-generation.js', () => ({
-    createGenerationJob: (request, { job_id, persist_target }) => ({
-        id: String(job_id || 'mock-id'),
-        handle: request?.user?.profile?.handle || '',
-        status: 'running',
-        text: '',
-        events: [],
-        lastSeq: 0,
-        persisted: false,
-        persistTarget: persist_target || null,
-        modelName: String(request?.body?.model || ''),
-        persistenceTimer: null,
-        persistenceInFlight: false,
-        updatedAt: Date.now(),
-        finishedAt: null,
-        abortController: null,
-        requestMeta: { api: '', model: '', directories: {}, char_name: '' },
-    }),
-    attachJobToRequest: (request, job) => { request.lukerGenerationJob = job || null; },
-    getJobFromRequest: (request) => request?.lukerGenerationJob || null,
-    appendGenerationEvent: (job, rawData) => {
-        if (!job) return;
-        const seq = Number(job.lastSeq || 0) + 1;
-        job.lastSeq = seq;
-        job.events.push({ seq, data: rawData, ts: Date.now() });
-    },
-    // Runner calls this on every chunk envelope to accumulate `job.text`
-    // independently of `job.events` (which now holds envelopes for WS
-    // delivery). Best-effort text extraction from decoded bytes; the
-    // full-featured implementation lives in luker-generation.js and does
-    // CRLF-normalise + SSE frame split + provider-specific text pulls.
-    // This mock is a no-op because the persisted-trailer test only cares
-    // about `job.persisted` and `job.status` values on the trailer frame.
-    accumulateChunkTextIntoJob: () => {},
-    finalizeJobProtocolStream: () => {},
-    // Throttled live-text status push (no-op here; this file only asserts
-    // the trailer frame's persisted/status values).
-    notifyJobTextProgress: () => {},
-    failGenerationJob: (job, err) => { if (job) { job.status = 'failed'; job.error = String(err || ''); } },
-    releaseTransientGenerationJobs: () => {},
-    // The whole point of this test file: force-complete synchronously
-    // with persisted=true so the trailer envelope carries a real value.
-    completeGenerationJobFromText: async (_req, job) => {
-        if (job) {
-            job.status = 'completed';
-            job.persisted = true;
-        }
-        return true;
-    },
-}));
-
-const { runLukerDispatch } = await import('../../src/luker-dispatch/runner.js');
+import { describe, test, expect } from '@jest/globals';
+import { runLukerDispatch } from '../../src/luker-dispatch/runner.js';
+import {
+    completeDeliveryTask,
+    markDeliveryTaskPersisted,
+} from '../../src/ws-delivery/task-store.js';
 
 function fakeRequest({ requestId, body = {}, handle = 'trailer-persisted-alice' } = {}) {
     return {
@@ -88,18 +29,30 @@ function fakeResponse() {
     };
 }
 
-describe('runLukerDispatch — meta frame reads job.persisted AFTER completeGenerationJobFromText', () => {
+describe('runLukerDispatch — meta frame reads task.persisted AFTER pipeline completeTask', () => {
     test('persisted=true + status=completed round-trip into the out-of-band meta frame before end', async () => {
         const req = fakeRequest({ requestId: 'meta-persisted-1', body: { stream: true } });
         const res = fakeResponse();
         const metaFrames = [];
+        const pipeline = {
+            async finalizeSuccess(_runState, { task }) {
+                return {
+                    failedReason: null,
+                    extraMeta: null,
+                    async completeTask() {
+                        markDeliveryTaskPersisted(task);
+                        completeDeliveryTask(task);
+                    },
+                };
+            },
+        };
         const select = () => async (ctx) => {
             const orig = ctx.emit.meta;
             ctx.emit.meta = (metaObj) => { metaFrames.push(metaObj); orig(metaObj); };
             ctx.emit.chunk(new TextEncoder().encode('data: {"delta":"y"}\n\n'));
             ctx.emit.end();
         };
-        await runLukerDispatch(req, res, { endpoint: 'test', select });
+        await runLukerDispatch(req, res, { endpoint: 'test', pipeline, select });
         await new Promise(r => setTimeout(r, 20));
         expect(metaFrames).toHaveLength(1);
         expect(metaFrames[0]).toEqual({

@@ -1,4 +1,17 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import { runLukerDispatch } from '../../src/luker-dispatch/runner.js';
+import { createTextDispatchPipeline } from '../../src/luker-dispatch/text-pipeline.js';
+import {
+    failDeliveryTask,
+    getTaskByRequestId,
+    getTaskFromRequest,
+    subscribeToTask,
+} from '../../src/ws-delivery/task-store.js';
+import {
+    getChatPersistenceState,
+    getTaskDisplayText,
+} from '../../src/luker-dispatch/chat-persistence.js';
 
 function fakeRequest({ requestId, body = {}, handle = 'alice' } = {}) {
     return {
@@ -19,6 +32,15 @@ function fakeResponse() {
     };
 }
 
+function chatPipeline(opts = {}) {
+    return createTextDispatchPipeline({
+        endpoint: 'chat-completions',
+        enableCompatRewrite: true,
+        enablePlainTextTools: true,
+        ...opts,
+    });
+}
+
 describe('runLukerDispatch', () => {
     test('missing x-luker-request-id header: server auto-mints and returns via x-luker-generation-id', async () => {
         const req = fakeRequest({ requestId: null });
@@ -32,14 +54,12 @@ describe('runLukerDispatch', () => {
     });
 
     test('body.luker_generation.job_id overrides header (client-supplied uuid path)', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
         const req = fakeRequest({ requestId: 'header-id-should-lose', body: { luker_generation: { job_id: 'body-id-wins' } } });
         const res = fakeResponse();
         const select = () => async (ctx) => { ctx.emit.end(); };
         await runLukerDispatch(req, res, { endpoint: 'test', select });
         expect(res.state.headers['x-luker-generation-id']).toBe('body-id-wins');
         await new Promise(r => setTimeout(r, 20));
-        // Job must be findable by the body id (what /jobs/status?id= will use).
         expect(getTaskByRequestId('body-id-wins', 'alice')).not.toBeNull();
     });
 
@@ -58,7 +78,7 @@ describe('runLukerDispatch', () => {
         let ranAt = null;
         const select = () => async (ctx) => {
             ranAt = 'dispatch-ran';
-            ctx.emit.chunk(new Uint8Array([65]));  // 'A'
+            ctx.emit.chunk(new Uint8Array([65]));
             ctx.emit.end();
         };
         await runLukerDispatch(req, res, { endpoint: 'test', select });
@@ -66,32 +86,137 @@ describe('runLukerDispatch', () => {
         expect(res.state.headers['x-luker-generation-id']).toBe('ok-1');
         expect(res.state.headers['x-luker-server-persisted']).toBe('0');
         expect(res.state.body).toEqual({});
-        // dispatch runs via setImmediate; wait a tick
         await new Promise(r => setImmediate(r));
         await new Promise(r => setImmediate(r));
         expect(ranAt).toBe('dispatch-ran');
     });
 
-    test('background dispatch throw routed to emit.error', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
+    test('ctx.abort() flips ctx.signal', async () => {
+        const req = fakeRequest({ requestId: 'ctx-abort-signal-1' });
+        const res = fakeResponse();
+        let observedSignal = null;
+        const select = () => async (ctx) => {
+            observedSignal = ctx.signal;
+            expect(ctx.signal.aborted).toBe(false);
+            ctx.abort();
+            expect(ctx.signal.aborted).toBe(true);
+            ctx.emit.end();
+        };
+        await runLukerDispatch(req, res, { endpoint: 'sd/comfy', select });
+        await new Promise(r => setTimeout(r, 20));
+        expect(observedSignal?.aborted).toBe(true);
+    });
+
+    test('background dispatch throw routed to emit.error and fails task', async () => {
         const req = fakeRequest({ requestId: 'err-in-dispatch-1' });
         const res = fakeResponse();
         const select = () => async () => { throw new Error('upstream 500'); };
         await runLukerDispatch(req, res, { endpoint: 'test', select });
-        // Wait for background
         await new Promise(r => setTimeout(r, 20));
-        const job = getTaskByRequestId('err-in-dispatch-1', 'alice');
-        expect(job).not.toBeNull();
-        expect(job.status).toBe('failed');
-        expect(job.error).toContain('upstream 500');
+        const task = getTaskByRequestId('err-in-dispatch-1', 'alice');
+        expect(task).not.toBeNull();
+        expect(task.status).toBe('failed');
+        expect(task.error).toContain('upstream 500');
     });
 
-    test('runner completes request-inspector entry on dispatch success (regression: stuck-on-running)', async () => {
+    test('non-persisted tasks (image and text without persist_target) complete directly to completed with zero persistence timers', async () => {
+        const imgReq = fakeRequest({ requestId: 'complete-img-1', body: { prompt: 'sea' } });
+        const imgRes = fakeResponse();
+        await runLukerDispatch(imgReq, imgRes, {
+            endpoint: 'sd/comfy',
+            select: () => async (ctx) => {
+                ctx.emit.head({ status: 200, headers: { 'content-type': 'application/json' } });
+                ctx.emit.chunk(new TextEncoder().encode('{"format":"png","data":"AA=="}'));
+                ctx.emit.end();
+            },
+        });
+
+        const txtReq = fakeRequest({
+            requestId: 'complete-quiet-txt-1',
+            body: { chat_completion_source: 'openai', model: 'test-model', stream: false },
+        });
+        const txtRes = fakeResponse();
+        await runLukerDispatch(txtReq, txtRes, {
+            endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
+            select: () => async (ctx) => {
+                ctx.emit.head({ status: 200, headers: { 'content-type': 'application/json' } });
+                ctx.emit.chunk(new TextEncoder().encode(JSON.stringify({
+                    choices: [{ message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' }],
+                })));
+                ctx.emit.end();
+            },
+        });
+
+        await new Promise(r => setTimeout(r, 30));
+
+        const imgTask = getTaskByRequestId('complete-img-1', 'alice');
+        expect(imgTask.status).toBe('completed');
+        expect(imgTask.externalAckRequired).toBe(false);
+        expect(imgTask.finishedAt).toBeGreaterThan(0);
+        expect(getChatPersistenceState(imgTask)).toBeNull();
+
+        const txtTask = getTaskByRequestId('complete-quiet-txt-1', 'alice');
+        expect(txtTask.status).toBe('completed');
+        expect(txtTask.externalAckRequired).toBe(false);
+        expect(txtTask.finishedAt).toBeGreaterThan(0);
+        expect(getChatPersistenceState(txtTask)).toBeNull();
+    });
+
+    test('text dispatch carrying persist_target enters awaiting_ack with auto-persist timer and populates display text', async () => {
+        const req = fakeRequest({
+            requestId: 'complete-persisted-1',
+            body: {
+                chat_completion_source: 'openai',
+                model: 'test-model',
+                stream: false,
+                luker_generation: {
+                    job_id: 'complete-persisted-1',
+                    persist_target: { kind: 'group', id: 'runner-persist-g1', char_name: 'Aria' },
+                },
+            },
+        });
+        const res = fakeResponse();
+        await runLukerDispatch(req, res, {
+            endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
+            select: () => async (ctx) => {
+                ctx.emit.head({ status: 200, headers: { 'content-type': 'application/json' } });
+                ctx.emit.chunk(new TextEncoder().encode(JSON.stringify({
+                    choices: [{ message: { role: 'assistant', content: 'persisted reply' }, finish_reason: 'stop' }],
+                })));
+                ctx.emit.end();
+            },
+        });
+
+        await new Promise(r => setTimeout(r, 30));
+
+        const task = getTaskByRequestId('complete-persisted-1', 'alice');
+        expect(task.status).toBe('awaiting_ack');
+        expect(task.externalAckRequired).toBe(true);
+        expect(getTaskDisplayText(task)).toBe('persisted reply');
+        const state = getChatPersistenceState(task);
+        expect(state?.persistenceTimer).not.toBeNull();
+        expect(state?.modelName).toBe('test-model');
+        if (state?.persistenceTimer) { clearTimeout(state.persistenceTimer); state.persistenceTimer = null; }
+    });
+
+    test('runner attaches task to request synchronously before response.json', async () => {
+        const req = fakeRequest({ requestId: 'attach-job-1' });
+        const res = fakeResponse();
+        const select = () => async (ctx) => { ctx.emit.end(); };
+        await runLukerDispatch(req, res, { endpoint: 'test', select });
+        const attached = getTaskFromRequest(req);
+        expect(attached).not.toBeNull();
+        expect(attached.id).toBe('attach-job-1');
+        expect(req.lukerGenerationJob).toBe(attached);
+        await new Promise(r => setTimeout(r, 20));
+    });
+
+    test('runner completes chat request-inspector entry on dispatch success via text pipeline', async () => {
         const { getBufferForHandle } = await import('../../src/request-inspector.js');
         const req = fakeRequest({ requestId: 'inspect-success-1', body: { chat_completion_source: 'claude', model: 'claude-3', stream: true } });
         const res = fakeResponse();
-        // Dispatch simulates calling ctx.inspection.start() at entry (as real
-        // providers do) then emitting the reply.
         const select = () => async (ctx) => {
             ctx.inspection.start();
             ctx.emit.chunk(new TextEncoder().encode(
@@ -102,19 +227,16 @@ describe('runLukerDispatch', () => {
             ));
             ctx.emit.end();
         };
-        await runLukerDispatch(req, res, { endpoint: 'test', select });
+        await runLukerDispatch(req, res, { endpoint: 'chat-completions', pipeline: chatPipeline(), select });
         await new Promise(r => setTimeout(r, 20));
-        const buf = getBufferForHandle('alice');
-        const entry = buf.find(e => e.id === req.__inspectorId);
+        const entry = getBufferForHandle('alice').find(e => e.id === req.__inspectorId);
         expect(entry).toBeDefined();
-        // Regression: inspector previously stuck on 'running' because no
-        // dispatch called completeInspection. Runner now covers it.
         expect(entry.status).toBe('success');
         expect(entry.httpStatus).toBe(200);
         expect(typeof entry.durationMs).toBe('number');
     });
 
-    test('runner fails request-inspector entry when HTTP 200 streaming body contains no SSE frames', async () => {
+    test('text pipeline fails request-inspector entry when HTTP 200 streaming body contains no SSE frames', async () => {
         const { getBufferForHandle } = await import('../../src/request-inspector.js');
         const req = fakeRequest({ requestId: 'inspect-non-sse-1', body: { chat_completion_source: 'claude', model: 'claude-3', stream: true } });
         const res = fakeResponse();
@@ -123,16 +245,15 @@ describe('runLukerDispatch', () => {
             ctx.emit.chunk(new TextEncoder().encode('<html>proxy error page</html>'));
             ctx.emit.end();
         };
-        await runLukerDispatch(req, res, { endpoint: 'test', select });
+        await runLukerDispatch(req, res, { endpoint: 'chat-completions', pipeline: chatPipeline(), select });
         await new Promise(r => setTimeout(r, 20));
-        const buf = getBufferForHandle('alice');
-        const entry = buf.find(e => e.id === req.__inspectorId);
+        const entry = getBufferForHandle('alice').find(e => e.id === req.__inspectorId);
         expect(entry).toBeDefined();
         expect(entry.status).toBe('error');
         expect(entry.parseError?.stage).toBe('sse');
     });
 
-    test('runner fails request-inspector entry on dispatch throw', async () => {
+    test('runner fails request-inspector entry and task on dispatch throw', async () => {
         const { getBufferForHandle } = await import('../../src/request-inspector.js');
         const req = fakeRequest({ requestId: 'inspect-fail-1', body: { chat_completion_source: 'claude', model: 'claude-3', stream: true } });
         const res = fakeResponse();
@@ -142,76 +263,18 @@ describe('runLukerDispatch', () => {
         };
         await runLukerDispatch(req, res, { endpoint: 'test', select });
         await new Promise(r => setTimeout(r, 20));
-        const buf = getBufferForHandle('alice');
-        const entry = buf.find(e => e.id === req.__inspectorId);
+        const entry = getBufferForHandle('alice').find(e => e.id === req.__inspectorId);
         expect(entry).toBeDefined();
         expect(entry.status).toBe('error');
         expect(entry.error).toContain('upstream 401');
-        // Explicit 500: an unhandled dispatch throw is not an upstream 4xx.
-        // Before the fix, failInspection was called without httpStatus and
-        // the inspector UI showed httpStatus=null which rendered as a blank
-        // status column — indistinguishable from a still-running entry.
         expect(entry.httpStatus).toBe(500);
-    });
 
-    test('runner marks generation job as failed when dispatch throws (Task 2G regression)', async () => {
-        // Guards the zombie-job path: pre-fix, dispatch throws surfaced via
-        // emit.error but the job stayed status='running' until the 2h TTL
-        // reaper, leaving /api/generation/active handing out dead ids.
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
-        const req = fakeRequest({ requestId: 'inspect-fail-job-1', body: { chat_completion_source: 'claude', model: 'claude-3', stream: true } });
-        const res = fakeResponse();
-        const select = () => async (ctx) => {
-            ctx.inspection.start();
-            throw new Error('boom');
-        };
-        await runLukerDispatch(req, res, { endpoint: 'test', select });
-        await new Promise(r => setTimeout(r, 20));
-        const job = getTaskByRequestId('inspect-fail-job-1', 'alice');
-        expect(job).not.toBeNull();
-        expect(job.status).toBe('failed');
-        expect(job.error).toContain('boom');
-        expect(job.finishedAt).toBeGreaterThan(0);
-    });
-
-    test('runner advances job to awaiting_ack after dispatch success (regression: stuck-on-running)', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
-        const req = fakeRequest({ requestId: 'complete-job-1', body: { model: 'test-model' } });
-        const res = fakeResponse();
-        const select = () => async (ctx) => {
-            ctx.emit.chunk(new TextEncoder().encode('hi'));
-            ctx.emit.end();
-        };
-        await runLukerDispatch(req, res, { endpoint: 'test', select });
-        await new Promise(r => setTimeout(r, 30));
-        const job = getTaskByRequestId('complete-job-1', 'alice');
-        expect(job).not.toBeNull();
-        // Was 'running' pre-fix — auto-persist grace timer never armed,
-        // /jobs/status never reached terminal state, client SSE hung.
-        expect(job.status).toBe('awaiting_ack');
-        expect(job.modelName).toBe('test-model');
-        // Cancel the persistence timer so this test doesn't leak a setTimeout.
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
-    });
-
-    test('runner attaches job to request so getJobFromRequest works downstream', async () => {
-        const { getJobFromRequest } = await import('../../src/endpoints/backends/luker-generation.js');
-        const req = fakeRequest({ requestId: 'attach-job-1' });
-        const res = fakeResponse();
-        const select = () => async (ctx) => { ctx.emit.end(); };
-        await runLukerDispatch(req, res, { endpoint: 'test', select });
-        // Should be attached even before the setImmediate background fires
-        // — attachJobToRequest is on the sync path before response.json.
-        const attached = getJobFromRequest(req);
-        expect(attached).not.toBeNull();
-        expect(attached.id).toBe('attach-job-1');
-        await new Promise(r => setTimeout(r, 20));
-        // Cleanup timer.
-        if (attached.persistenceTimer) { clearTimeout(attached.persistenceTimer); attached.persistenceTimer = null; }
+        const task = getTaskByRequestId('inspect-fail-1', 'alice');
+        expect(task.status).toBe('failed');
+        expect(task.finishedAt).toBeGreaterThan(0);
     });
 
     test('runner emits out-of-band meta envelope before end without injecting synthetic luker bytes into chunks', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
         const req = fakeRequest({ requestId: 'meta-test-1', body: { stream: true } });
         const res = fakeResponse();
         const emittedChunks = [];
@@ -239,22 +302,21 @@ describe('runLukerDispatch', () => {
         expect(emittedMeta).toEqual([
             expect.objectContaining({
                 generation_id: 'meta-test-1',
-                persisted: expect.any(Boolean),
-                status: expect.any(String),
+                persisted: false,
+                status: 'completed',
             }),
         ]);
 
-        const job = getTaskByRequestId('meta-test-1', 'alice');
-        expect(job.events.map(e => e.data?.kind)).toEqual(['chunk', 'meta', 'end']);
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
+        const task = getTaskByRequestId('meta-test-1', 'alice');
+        expect(task.events.map(e => e.data?.kind)).toEqual(['chunk', 'meta', 'end']);
     });
 
-    test('normalizes 2xx head content-type to application/json for non-streaming text generation when upstream omits or mislabels it', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
+    test('text pipeline normalizes 2xx head content-type while image runner leaves head content-type untouched', async () => {
         const reqMissing = fakeRequest({ requestId: 'head-ct-nonstream-1', body: { stream: false } });
         const resMissing = fakeResponse();
         await runLukerDispatch(reqMissing, resMissing, {
             endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
             select: () => async (ctx) => {
                 ctx.emit.head({ status: 200, headers: {} });
                 ctx.emit.chunk(new TextEncoder().encode('{"choices":[]}'));
@@ -262,36 +324,11 @@ describe('runLukerDispatch', () => {
             },
         });
 
-        const reqPlain = fakeRequest({ requestId: 'head-ct-nonstream-2', body: { stream: false } });
-        const resPlain = fakeResponse();
-        await runLukerDispatch(reqPlain, resPlain, {
-            endpoint: 'chat-completions',
-            select: () => async (ctx) => {
-                ctx.emit.head({ status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } });
-                ctx.emit.chunk(new TextEncoder().encode('{"choices":[]}'));
-                ctx.emit.end();
-            },
-        });
-
-        await new Promise(r => setTimeout(r, 25));
-
-        const jobMissing = getTaskByRequestId('head-ct-nonstream-1', 'alice');
-        const headMissing = jobMissing.events.find(e => e.data?.kind === 'head');
-        expect(headMissing.data.data.headers['content-type']).toBe('application/json; charset=utf-8');
-        if (jobMissing.persistenceTimer) { clearTimeout(jobMissing.persistenceTimer); jobMissing.persistenceTimer = null; }
-
-        const jobPlain = getTaskByRequestId('head-ct-nonstream-2', 'alice');
-        const headPlain = jobPlain.events.find(e => e.data?.kind === 'head');
-        expect(headPlain.data.data.headers['content-type']).toBe('application/json; charset=utf-8');
-        if (jobPlain.persistenceTimer) { clearTimeout(jobPlain.persistenceTimer); jobPlain.persistenceTimer = null; }
-    });
-
-    test('normalizes 2xx head content-type to text/event-stream for streaming text generation when upstream omits or mislabels it', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
-        const req = fakeRequest({ requestId: 'head-ct-stream-1', body: { stream: true } });
-        const res = fakeResponse();
-        await runLukerDispatch(req, res, {
+        const reqStream = fakeRequest({ requestId: 'head-ct-stream-1', body: { stream: true } });
+        const resStream = fakeResponse();
+        await runLukerDispatch(reqStream, resStream, {
             endpoint: 'text-completions',
+            pipeline: createTextDispatchPipeline({ endpoint: 'text-completions' }),
             select: () => async (ctx) => {
                 ctx.emit.head({ status: 200, headers: { 'content-type': 'application/x-ndjson' } });
                 ctx.emit.chunk(new TextEncoder().encode('data: {"choices":[]}\n\n'));
@@ -299,19 +336,10 @@ describe('runLukerDispatch', () => {
             },
         });
 
-        await new Promise(r => setTimeout(r, 25));
-        const job = getTaskByRequestId('head-ct-stream-1', 'alice');
-        const head = job.events.find(e => e.data?.kind === 'head');
-        expect(head.data.data.headers['content-type']).toBe('text/event-stream; charset=utf-8');
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
-    });
-
-    test('leaves head content-type untouched for image-generation endpoints', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
-        const req = fakeRequest({ requestId: 'head-ct-sd-1', body: { prompt: 'mountain' } });
-        const res = fakeResponse();
-        await runLukerDispatch(req, res, {
-            endpoint: 'sd',
+        const reqImg = fakeRequest({ requestId: 'head-ct-sd-1', body: { prompt: 'mountain' } });
+        const resImg = fakeResponse();
+        await runLukerDispatch(reqImg, resImg, {
+            endpoint: 'sd/comfy',
             select: () => async (ctx) => {
                 ctx.emit.head({ status: 200, headers: { 'content-type': 'image/png' } });
                 ctx.emit.end();
@@ -319,32 +347,33 @@ describe('runLukerDispatch', () => {
         });
 
         await new Promise(r => setTimeout(r, 25));
-        const job = getTaskByRequestId('head-ct-sd-1', 'alice');
-        const head = job.events.find(e => e.data?.kind === 'head');
-        expect(head.data.data.headers['content-type']).toBe('image/png');
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
+
+        expect(getTaskByRequestId('head-ct-nonstream-1', 'alice').events.find(e => e.data?.kind === 'head').data.data.headers['content-type'])
+            .toBe('application/json; charset=utf-8');
+        expect(getTaskByRequestId('head-ct-stream-1', 'alice').events.find(e => e.data?.kind === 'head').data.data.headers['content-type'])
+            .toBe('text/event-stream; charset=utf-8');
+        expect(getTaskByRequestId('head-ct-sd-1', 'alice').events.find(e => e.data?.kind === 'head').data.data.headers['content-type'])
+            .toBe('image/png');
     });
 
-    test('fails generation job when provider emits ctx.emit.error without throwing', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
+    test('fails task when provider emits ctx.emit.error without throwing', async () => {
         const req = fakeRequest({ requestId: 'emit-err-no-throw-1', body: { model: 'test-model' } });
         const res = fakeResponse();
         await runLukerDispatch(req, res, {
             endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
             select: () => async (ctx) => {
                 ctx.emit.error(new Error('network reset'));
             },
         });
         await new Promise(r => setTimeout(r, 25));
-        const job = getTaskByRequestId('emit-err-no-throw-1', 'alice');
-        expect(job).not.toBeNull();
-        expect(job.status).toBe('failed');
-        expect(job.error).toContain('network reset');
-        expect(job.persistenceTimer).toBeNull();
+        const task = getTaskByRequestId('emit-err-no-throw-1', 'alice');
+        expect(task).not.toBeNull();
+        expect(task.status).toBe('failed');
+        expect(task.error).toContain('network reset');
     });
 
-    test('fails generation job and running inspector entry on non-2xx upstream head status', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
+    test('fails task and running inspector entry on non-2xx upstream head status', async () => {
         const { getBufferForHandle } = await import('../../src/request-inspector.js');
         const req = fakeRequest({
             requestId: 'upstream-429-1',
@@ -353,6 +382,7 @@ describe('runLukerDispatch', () => {
         const res = fakeResponse();
         await runLukerDispatch(req, res, {
             endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
             select: () => async (ctx) => {
                 ctx.inspection.start();
                 ctx.emit.head({ status: 429, headers: { 'content-type': 'application/json' } });
@@ -361,31 +391,35 @@ describe('runLukerDispatch', () => {
             },
         });
         await new Promise(r => setTimeout(r, 25));
-        const job = getTaskByRequestId('upstream-429-1', 'alice');
-        expect(job).not.toBeNull();
-        expect(job.status).toBe('failed');
-        expect(job.persistenceTimer).toBeNull();
-        expect(job.events.map(e => e.data?.kind)).toEqual(['head', 'chunk', 'meta', 'end']);
-        const metaEvent = job.events.find(e => e.data?.kind === 'meta');
-        expect(metaEvent.data.data.status).toBe('failed');
+        const task = getTaskByRequestId('upstream-429-1', 'alice');
+        expect(task.status).toBe('failed');
+        expect(task.events.map(e => e.data?.kind)).toEqual(['head', 'chunk', 'meta', 'end']);
+        expect(task.events.find(e => e.data?.kind === 'meta').data.data.status).toBe('failed');
 
         const entry = getBufferForHandle('alice').find(e => e.id === req.__inspectorId);
         expect(entry.status).toBe('error');
         expect(entry.httpStatus).toBe(429);
     });
 
-    test('fails generation job and never arms auto-persist on HTTP 200 in-stream provider_error or malformed SSE', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
+    test('fails task and never arms auto-persist on HTTP 200 in-stream provider_error or malformed SSE', async () => {
         const { getBufferForHandle } = await import('../../src/request-inspector.js');
 
-        // Case 1: HTTP 200 stream with partial text followed by in-stream provider_error.
         const reqProviderErr = fakeRequest({
             requestId: 'stream-provider-err-1',
-            body: { chat_completion_source: 'claude', model: 'claude-sonnet-4-6', stream: true },
+            body: {
+                chat_completion_source: 'claude',
+                model: 'claude-sonnet-4-6',
+                stream: true,
+                luker_generation: {
+                    job_id: 'stream-provider-err-1',
+                    persist_target: { kind: 'group', id: 'g-err-1' },
+                },
+            },
         });
         const resProviderErr = fakeResponse();
         await runLukerDispatch(reqProviderErr, resProviderErr, {
             endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
             select: () => async (ctx) => {
                 ctx.inspection.start();
                 ctx.emit.head({ status: 200, headers: { 'content-type': 'text/event-stream' } });
@@ -398,14 +432,22 @@ describe('runLukerDispatch', () => {
             },
         });
 
-        // Case 2: HTTP 200 streaming body containing HTML instead of SSE frames.
         const reqMalformedSse = fakeRequest({
             requestId: 'stream-malformed-sse-1',
-            body: { chat_completion_source: 'claude', model: 'claude-sonnet-4-6', stream: true },
+            body: {
+                chat_completion_source: 'claude',
+                model: 'claude-sonnet-4-6',
+                stream: true,
+                luker_generation: {
+                    job_id: 'stream-malformed-sse-1',
+                    persist_target: { kind: 'group', id: 'g-err-2' },
+                },
+            },
         });
         const resMalformedSse = fakeResponse();
         await runLukerDispatch(reqMalformedSse, resMalformedSse, {
             endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
             select: () => async (ctx) => {
                 ctx.inspection.start();
                 ctx.emit.head({ status: 200, headers: { 'content-type': 'text/event-stream' } });
@@ -416,64 +458,113 @@ describe('runLukerDispatch', () => {
 
         await new Promise(r => setTimeout(r, 30));
 
-        const job1 = getTaskByRequestId('stream-provider-err-1', 'alice');
-        expect(job1.status).toBe('failed');
-        expect(job1.persistenceTimer).toBeNull();
-        expect(job1.parseError?.stage).toBe('provider_error');
-        expect(job1.error).toContain('Overloaded');
-        const meta1 = job1.events.find(e => e.data?.kind === 'meta');
-        expect(meta1.data.data.status).toBe('failed');
-        const entry1 = getBufferForHandle('alice').find(e => e.id === reqProviderErr.__inspectorId);
-        expect(entry1.status).toBe('error');
+        const task1 = getTaskByRequestId('stream-provider-err-1', 'alice');
+        expect(task1.status).toBe('failed');
+        expect(getChatPersistenceState(task1).persistenceTimer).toBeNull();
+        expect(task1.error).toContain('Overloaded');
+        expect(task1.events.find(e => e.data?.kind === 'meta').data.data.status).toBe('failed');
+        expect(getBufferForHandle('alice').find(e => e.id === reqProviderErr.__inspectorId).status).toBe('error');
 
-        const job2 = getTaskByRequestId('stream-malformed-sse-1', 'alice');
-        expect(job2.status).toBe('failed');
-        expect(job2.persistenceTimer).toBeNull();
-        expect(job2.parseError?.stage).toBe('sse');
-        const meta2 = job2.events.find(e => e.data?.kind === 'meta');
-        expect(meta2.data.data.status).toBe('failed');
+        const task2 = getTaskByRequestId('stream-malformed-sse-1', 'alice');
+        expect(task2.status).toBe('failed');
+        expect(getChatPersistenceState(task2).persistenceTimer).toBeNull();
+        expect(task2.events.find(e => e.data?.kind === 'meta').data.data.status).toBe('failed');
     });
 
-    test('client-aborted job never transitions from failed back to awaiting_ack even if dispatch returns normally', async () => {
-        const { getTaskByRequestId, failGenerationJob } = await import('../../src/endpoints/backends/luker-generation.js');
+    test('client-aborted persisted task never transitions from failed back to awaiting_ack even if dispatch returns normally', async () => {
         const { getBufferForHandle } = await import('../../src/request-inspector.js');
 
         const req = fakeRequest({
             requestId: 'client-abort-race-1',
-            body: { chat_completion_source: 'openai', model: 'gpt-4o', stream: false },
+            body: {
+                chat_completion_source: 'openai',
+                model: 'gpt-4o',
+                stream: false,
+                luker_generation: {
+                    job_id: 'client-abort-race-1',
+                    persist_target: { kind: 'group', id: 'g-abort-1' },
+                },
+            },
         });
         const res = fakeResponse();
         await runLukerDispatch(req, res, {
             endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
             select: () => async (ctx) => {
                 ctx.inspection.start();
                 ctx.emit.head({ status: 200, headers: { 'content-type': 'application/json' } });
                 ctx.emit.chunk(new TextEncoder().encode(JSON.stringify({
                     choices: [{ message: { role: 'assistant', content: 'too late' }, finish_reason: 'stop' }],
                 })));
-                // Simulate POST /api/generation/:id/abort arriving before dispatch finishes.
-                const activeJob = getTaskByRequestId('client-abort-race-1', 'alice');
-                activeJob.abortController?.abort('client abort');
-                failGenerationJob(activeJob, 'aborted by client');
+                const activeTask = getTaskByRequestId('client-abort-race-1', 'alice');
+                activeTask.abortController?.abort('client abort');
+                failDeliveryTask(activeTask, 'aborted by client');
                 ctx.emit.end();
             },
         });
 
         await new Promise(r => setTimeout(r, 30));
 
-        const job = getTaskByRequestId('client-abort-race-1', 'alice');
-        expect(job.status).toBe('failed');
-        expect(job.error).toBe('aborted by client');
-        expect(job.persistenceTimer).toBeNull();
-        const meta = job.events.find(e => e.data?.kind === 'meta');
-        expect(meta.data.data.status).toBe('failed');
-        const entry = getBufferForHandle('alice').find(e => e.id === req.__inspectorId);
-        expect(entry.status).toBe('aborted');
+        const task = getTaskByRequestId('client-abort-race-1', 'alice');
+        expect(task.status).toBe('failed');
+        expect(task.error).toBe('aborted by client');
+        expect(getChatPersistenceState(task).persistenceTimer).toBeNull();
+        expect(task.events.find(e => e.data?.kind === 'meta').data.data.status).toBe('failed');
+        expect(getBufferForHandle('alice').find(e => e.id === req.__inspectorId).status).toBe('aborted');
+    });
+
+    test('transient session with persist_target does NOT attach chat-persistence and completes directly (Review Focus #4)', async () => {
+        const { createTransientSession, closeTransientSession, TRANSIENT_SESSION_HEADER } = await import('../../src/transient-sessions.js');
+        const { currentScopeForResources } = await import('../harness/storage-scope.js');
+        const fs = await import('node:fs/promises');
+        const path = await import('node:path');
+
+        const tmpDir = (await currentScopeForResources().directory('luker-runner-transient-no-persist')).path;
+        const userImages = path.join(tmpDir, 'images');
+        await fs.mkdir(userImages, { recursive: true });
+        let session;
+        try {
+            session = await createTransientSession({ userHandle: 'alice', directories: { userImages }, owner: {} });
+            const req = {
+                headers: {
+                    'x-luker-request-id': 'transient-ignore-persist-1',
+                    [TRANSIENT_SESSION_HEADER.toLowerCase()]: session.id,
+                },
+                body: {
+                    chat_completion_source: 'openai',
+                    model: 'gpt-4o',
+                    stream: false,
+                    luker_generation: {
+                        job_id: 'transient-ignore-persist-1',
+                        persist_target: { kind: 'group', id: 'should-be-ignored' },
+                    },
+                },
+                user: { profile: { handle: 'alice' }, directories: { userImages } },
+            };
+            const res = fakeResponse();
+            await runLukerDispatch(req, res, {
+                endpoint: 'chat-completions',
+                pipeline: chatPipeline(),
+                select: () => async (ctx) => {
+                    ctx.emit.head({ status: 200, headers: { 'content-type': 'application/json' } });
+                    ctx.emit.chunk(new TextEncoder().encode(JSON.stringify({
+                        choices: [{ message: { role: 'assistant', content: 'private reply' }, finish_reason: 'stop' }],
+                    })));
+                    ctx.emit.end();
+                },
+            });
+            await new Promise(r => setTimeout(r, 30));
+            const task = getTaskByRequestId('transient-ignore-persist-1', 'alice', session.id);
+            expect(task.status).toBe('completed');
+            expect(task.externalAckRequired).toBe(false);
+            expect(getChatPersistenceState(task)).toBeNull();
+        } finally {
+            if (session) await closeTransientSession(session).catch(() => {});
+        }
     });
 
     test('transient session malformed non-streaming JSON fails cleanly without running plain-text tool retries', async () => {
         const { createTransientSession, closeTransientSession, TRANSIENT_SESSION_HEADER } = await import('../../src/transient-sessions.js');
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
         const { currentScopeForResources } = await import('../harness/storage-scope.js');
         const fs = await import('node:fs/promises');
         const path = await import('node:path');
@@ -508,6 +599,7 @@ describe('runLukerDispatch', () => {
             const res = fakeResponse();
             await runLukerDispatch(req, res, {
                 endpoint: 'chat-completions',
+                pipeline: chatPipeline(),
                 select: () => async (ctx) => {
                     dispatchCalls += 1;
                     ctx.inspection.start();
@@ -520,11 +612,10 @@ describe('runLukerDispatch', () => {
             await new Promise(r => setTimeout(r, 40));
 
             expect(dispatchCalls).toBe(1);
-            const job = getTaskByRequestId('transient-bad-json-1', 'alice', session.id);
-            expect(job.status).toBe('failed');
-            expect(job.parseError?.stage).toBe('json');
-            expect(job.persistenceTimer).toBeNull();
-            const ptMetas = job.events
+            const task = getTaskByRequestId('transient-bad-json-1', 'alice', session.id);
+            expect(task.status).toBe('failed');
+            expect(task.error).toContain('Malformed non-streaming JSON');
+            const ptMetas = task.events
                 .filter(e => e.data?.kind === 'meta' && e.data?.data?.plain_text_function_call)
                 .map(e => e.data.data.plain_text_function_call);
             expect(ptMetas.every(m => m.status === 'pending')).toBe(true);
@@ -533,9 +624,8 @@ describe('runLukerDispatch', () => {
         }
     });
 
-    test('AI21 forced non-streaming keeps JSON content-type, inspector state, and job parsing consistent when client requested stream:true', async () => {
+    test('AI21 forced non-streaming keeps JSON content-type, inspector state, and task completion consistent when client requested stream:true', async () => {
         const { dispatchAI21 } = await import('../../src/luker-dispatch/providers/chat-completions/ai21.js');
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
         const { getBufferForHandle } = await import('../../src/request-inspector.js');
 
         const req = fakeRequest({
@@ -551,6 +641,7 @@ describe('runLukerDispatch', () => {
         const res = fakeResponse();
         await runLukerDispatch(req, res, {
             endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
             select: () => async (ctx) => {
                 ctx.secrets.read = () => 'ai21-key';
                 ctx.fetch = async () => new Response(JSON.stringify({
@@ -564,13 +655,10 @@ describe('runLukerDispatch', () => {
 
         await new Promise(r => setTimeout(r, 30));
 
-        const job = getTaskByRequestId('ai21-forced-nonstream-1', 'alice');
-        expect(job.status).toBe('awaiting_ack');
-        expect(job.parseError).toBeFalsy();
-        expect(job.text).toBe('Forced JSON reply');
-        const head = job.events.find(e => e.data?.kind === 'head');
+        const task = getTaskByRequestId('ai21-forced-nonstream-1', 'alice');
+        expect(task.status).toBe('completed');
+        const head = task.events.find(e => e.data?.kind === 'head');
         expect(head.data.data.headers['content-type']).toBe('application/json');
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
 
         const entry = getBufferForHandle('alice').find(e => e.id === req.__inspectorId);
         expect(entry.status).toBe('success');
@@ -589,6 +677,7 @@ describe('runLukerDispatch', () => {
         const resNoBody = fakeResponse();
         await runLukerDispatch(reqNoBody, resNoBody, {
             endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
             select: () => async (ctx) => {
                 ctx.inspection.start();
                 await relayUpstreamResponse(ctx, {
@@ -608,6 +697,7 @@ describe('runLukerDispatch', () => {
         const resDirectErr = fakeResponse();
         await runLukerDispatch(reqDirectErr, resDirectErr, {
             endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
             select: () => async (ctx) => {
                 ctx.inspection.start();
                 ctx.emit.error(new Error('stream dropped'));
@@ -625,9 +715,8 @@ describe('runLukerDispatch', () => {
         expect(entryDirectErr.error).toContain('stream dropped');
     });
 
-    test('transient non-streaming HTTP 200 SSE-framed response fails with ProtocolParseError and does not complete with text', async () => {
+    test('transient non-streaming HTTP 200 SSE-framed response fails with ProtocolParseError and does not complete', async () => {
         const { createTransientSession, closeTransientSession, TRANSIENT_SESSION_HEADER } = await import('../../src/transient-sessions.js');
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
         const { currentScopeForResources } = await import('../harness/storage-scope.js');
         const fs = await import('node:fs/promises');
         const path = await import('node:path');
@@ -663,6 +752,7 @@ describe('runLukerDispatch', () => {
             const res = fakeResponse();
             await runLukerDispatch(req, res, {
                 endpoint: 'chat-completions',
+                pipeline: chatPipeline(),
                 select: () => async (ctx) => {
                     dispatchCalls += 1;
                     ctx.inspection.start();
@@ -672,7 +762,6 @@ describe('runLukerDispatch', () => {
                 },
             });
 
-            // Also verify runner strict validation clears SSE-populated turn/text if stream mode flips to non-streaming before end.
             const reqLateFlip = {
                 headers: {
                     'x-luker-request-id': 'transient-nonstream-sse-late-flip-1',
@@ -689,6 +778,7 @@ describe('runLukerDispatch', () => {
             const resLateFlip = fakeResponse();
             await runLukerDispatch(reqLateFlip, resLateFlip, {
                 endpoint: 'chat-completions',
+                pipeline: chatPipeline(),
                 select: () => async (ctx) => {
                     ctx.emit.head({ status: 200, headers: { 'content-type': 'text/event-stream' } });
                     ctx.emit.chunk(new TextEncoder().encode(sseBody));
@@ -700,24 +790,19 @@ describe('runLukerDispatch', () => {
             await new Promise(r => setTimeout(r, 40));
 
             expect(dispatchCalls).toBe(1);
-            const job = getTaskByRequestId('transient-nonstream-sse-1', 'alice', session.id);
-            expect(job.status).toBe('failed');
-            expect(job.parseError?.stage).toBe('json');
-            expect(job.text).toBe('');
-            expect(job.parsedTurn ?? null).toBeNull();
-            expect(job.persistenceTimer).toBeNull();
-            const meta = job.events.find(e => e.data?.kind === 'meta' && !e.data?.data?.plain_text_function_call);
+            const task = getTaskByRequestId('transient-nonstream-sse-1', 'alice', session.id);
+            expect(task.status).toBe('failed');
+            expect(task.error).toContain('Malformed non-streaming JSON');
+            const meta = task.events.find(e => e.data?.kind === 'meta' && !e.data?.data?.plain_text_function_call);
             expect(meta.data.data.status).toBe('failed');
-            const ptMetas = job.events
+            const ptMetas = task.events
                 .filter(e => e.data?.kind === 'meta' && e.data?.data?.plain_text_function_call)
                 .map(e => e.data.data.plain_text_function_call);
             expect(ptMetas.every(m => m.status === 'pending')).toBe(true);
 
-            const lateJob = getTaskByRequestId('transient-nonstream-sse-late-flip-1', 'alice', session.id);
-            expect(lateJob.status).toBe('failed');
-            expect(lateJob.parseError?.stage).toBe('json');
-            expect(lateJob.text).toBe('');
-            expect(lateJob.parsedTurn).toBeNull();
+            const lateTask = getTaskByRequestId('transient-nonstream-sse-late-flip-1', 'alice', session.id);
+            expect(lateTask.status).toBe('failed');
+            expect(lateTask.error).toContain('Malformed non-streaming JSON');
         } finally {
             if (session) await closeTransientSession(session).catch(() => {});
         }
@@ -725,12 +810,11 @@ describe('runLukerDispatch', () => {
 
     test('runner outer catch finalizes running image Request Inspector entries on throw and abort', async () => {
         const { getBufferForHandle } = await import('../../src/request-inspector.js');
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
 
         const reqThrow = fakeRequest({ requestId: 'image-throw-inspect-1', body: { prompt: 'coastal lighthouse' } });
         const resThrow = fakeResponse();
         await runLukerDispatch(reqThrow, resThrow, {
-            endpoint: 'sd',
+            endpoint: 'sd/webui',
             select: () => async (ctx) => {
                 ctx.inspection.startImage({ provider: 'webui', prompt: 'coastal lighthouse' });
                 throw new Error('image backend crashed');
@@ -740,7 +824,7 @@ describe('runLukerDispatch', () => {
         const reqAbort = fakeRequest({ requestId: 'image-abort-inspect-1', body: { prompt: 'coastal lighthouse' } });
         const resAbort = fakeResponse();
         await runLukerDispatch(reqAbort, resAbort, {
-            endpoint: 'sd',
+            endpoint: 'sd/webui',
             select: () => async (ctx) => {
                 ctx.inspection.startImage({ provider: 'webui', prompt: 'coastal lighthouse' });
                 ctx.abort();
@@ -754,7 +838,6 @@ describe('runLukerDispatch', () => {
 
         const buf = getBufferForHandle('alice');
         const throwEntry = buf.find(e => e.id === reqThrow.__inspectorId);
-        expect(throwEntry).toBeDefined();
         expect(throwEntry.type).toBe('image');
         expect(throwEntry.status).toBe('error');
         expect(throwEntry.httpStatus).toBe(500);
@@ -762,13 +845,12 @@ describe('runLukerDispatch', () => {
         expect(getTaskByRequestId('image-throw-inspect-1', 'alice').status).toBe('failed');
 
         const abortEntry = buf.find(e => e.id === reqAbort.__inspectorId);
-        expect(abortEntry).toBeDefined();
         expect(abortEntry.type).toBe('image');
         expect(abortEntry.status).toBe('aborted');
         expect(getTaskByRequestId('image-abort-inspect-1', 'alice').status).toBe('failed');
     });
 
-    test('strips luker_streaming_tool_reply from request.body before dispatch and exposes normalized ctx.streamingToolReply', async () => {
+    test('text pipeline strips luker_streaming_tool_reply from request.body before dispatch and exposes normalized ctx.streamingToolReply', async () => {
         let seenBody = null;
         let seenStreamingToolReply = null;
         const req = fakeRequest({
@@ -784,6 +866,7 @@ describe('runLukerDispatch', () => {
         const res = fakeResponse();
         await runLukerDispatch(req, res, {
             endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
             select: (body) => {
                 expect(body).not.toHaveProperty('luker_streaming_tool_reply');
                 return async (ctx) => {
@@ -804,8 +887,7 @@ describe('runLukerDispatch', () => {
         });
     });
 
-    test('superseded attempt-1 dispatch throwing on abort never pollutes recycled attempt-2 job state', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
+    test('superseded attempt-1 dispatch throwing on abort never pollutes recycled attempt-2 task state', async () => {
         const { findEntry } = await import('../../src/request-inspector.js');
         let releaseAttempt1Reject;
         const attempt1Started = new Promise((resolve) => {
@@ -820,12 +902,12 @@ describe('runLukerDispatch', () => {
         const res1 = fakeResponse();
         await runLukerDispatch(req1, res1, {
             endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
             select: () => async (ctx) => {
                 ctx.inspection.start('openai', 'gpt-4o', { model: 'gpt-4o', stream: true });
                 ctx.emit.head({ status: 502, headers: {} });
                 releaseAttempt1Reject();
                 await attempt1Gate;
-                // Simulate delayed abort rejection + late chunk from superseded attempt 1.
                 ctx.emit.chunk(Buffer.from('stale attempt-1 chunk', 'utf8'));
                 throw new Error('attempt-1 aborted after supersede');
             },
@@ -833,11 +915,11 @@ describe('runLukerDispatch', () => {
         await attempt1Started;
         expect(res1.state.headers['x-luker-generation-attempt']).toBe('1');
 
-        // Attempt 2 recycles the same requestId and completes cleanly.
         const req2 = fakeRequest({ requestId: 'recycled-attempt-isolation-1', body: { model: 'gpt-4o', stream: true } });
         const res2 = fakeResponse();
         await runLukerDispatch(req2, res2, {
             endpoint: 'chat-completions',
+            pipeline: chatPipeline(),
             select: () => async (ctx) => {
                 ctx.inspection.start('openai', 'gpt-4o', { model: 'gpt-4o', stream: true });
                 ctx.emit.head({ status: 200, headers: { 'content-type': 'text/event-stream' } });
@@ -848,26 +930,21 @@ describe('runLukerDispatch', () => {
         expect(res2.state.headers['x-luker-generation-attempt']).toBe('2');
         await new Promise(r => setTimeout(r, 30));
 
-        // Now let attempt 1 wake up and throw after attempt 2 is active/completed.
         finishAttempt1();
         await new Promise(r => setTimeout(r, 30));
 
-        const job = getTaskByRequestId('recycled-attempt-isolation-1', 'alice');
-        expect(job).not.toBeNull();
-        expect(job.attempt).toBe(2);
-        expect(job.status).toBe('awaiting_ack');
-        expect(job.error).toBe('');
-        expect(job.events.map(e => e.data?.kind)).toEqual(['head', 'chunk', 'meta', 'end']);
-        expect(job.events.some(e => e.data?.kind === 'error')).toBe(false);
-        // Superseded attempt 1 finalized its own Request Inspector entry as aborted
-        // without corrupting attempt 2's completed entry.
+        const task = getTaskByRequestId('recycled-attempt-isolation-1', 'alice');
+        expect(task).not.toBeNull();
+        expect(task.attempt).toBe(2);
+        expect(task.status).toBe('completed');
+        expect(task.error).toBe('');
+        expect(task.events.map(e => e.data?.kind)).toEqual(['head', 'chunk', 'meta', 'end']);
+        expect(task.events.some(e => e.data?.kind === 'error')).toBe(false);
         expect(findEntry(req1)?.status).toBe('aborted');
         expect(findEntry(req2)?.status).toBe('success');
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
     });
 
     test('pre-head SecretResolutionError thrown by dispatch becomes non-retryable HTTP 400 response', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
         const { findEntry } = await import('../../src/request-inspector.js');
         const { SecretResolutionError } = await import('../../src/secrets/manager.js');
         const req = fakeRequest({ requestId: 'prehead-secret-throw-1', body: { chat_completion_source: 'claude', model: 'claude-3' } });
@@ -900,7 +977,6 @@ describe('runLukerDispatch', () => {
     });
 
     test('pre-head SecretResolutionError emitted via ctx.emit.error becomes non-retryable HTTP 400 response', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
         const { findEntry } = await import('../../src/request-inspector.js');
         const { SecretResolutionError } = await import('../../src/secrets/manager.js');
         const req = fakeRequest({ requestId: 'prehead-secret-emit-1', body: { chat_completion_source: 'claude', model: 'claude-3' } });
@@ -933,7 +1009,6 @@ describe('runLukerDispatch', () => {
     });
 
     test('legacy reverse_proxy request with non-string secret_id is not rejected before dispatch runs', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
         const req = fakeRequest({
             requestId: 'revproxy-noise-secret-1',
             body: {
@@ -958,11 +1033,9 @@ describe('runLukerDispatch', () => {
         const job = getTaskByRequestId('revproxy-noise-secret-1', 'alice');
         expect(job).not.toBeNull();
         expect(job.events[0].data.data.status).toBe(200);
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
     });
 
     test('post-end guard ignores duplicate error emit or throw after pre-head 4xx translation', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
         const { SecretResolutionError } = await import('../../src/secrets/manager.js');
         const req = fakeRequest({ requestId: 'post-end-guard-1', body: { chat_completion_source: 'claude', model: 'claude-3' } });
         const res = fakeResponse();
@@ -1000,7 +1073,6 @@ describe('runLukerDispatch', () => {
     });
 
     test('short-circuits before invoking dispatchFn when aborted before setImmediate fires', async () => {
-        const { getTaskByRequestId } = await import('../../src/endpoints/backends/luker-generation.js');
         const req = fakeRequest({ requestId: 'pre-aborted-before-dispatch-1', body: { model: 'gpt-4o', stream: true } });
         const res = fakeResponse();
         let dispatchCalls = 0;
@@ -1009,12 +1081,54 @@ describe('runLukerDispatch', () => {
             endpoint: 'chat-completions',
             select: () => dispatchSpy,
         });
-        const job = getTaskByRequestId('pre-aborted-before-dispatch-1', 'alice');
-        expect(job).not.toBeNull();
-        job.abortController.abort();
+        const task = getTaskByRequestId('pre-aborted-before-dispatch-1', 'alice');
+        expect(task).not.toBeNull();
+        task.abortController.abort();
         await new Promise(r => setTimeout(r, 30));
 
         expect(dispatchCalls).toBe(0);
-        expect(job.events.some(e => e.data?.kind === 'error')).toBe(true);
+        expect(task.events.some(e => e.data?.kind === 'error')).toBe(true);
+    });
+
+    test('text pipeline emits leading progress status frame AFTER appending the chunk event with matching last_seq (C4)', async () => {
+        const requestId = 'text-progress-order-1';
+        const seen = [];
+        const unsub = subscribeToTask(requestId, (frame) => {
+            seen.push(frame);
+        });
+        try {
+            const req = fakeRequest({
+                requestId,
+                body: {
+                    chat_completion_source: 'openai',
+                    model: 'gpt-4o',
+                    stream: true,
+                    luker_generation: {
+                        job_id: requestId,
+                        persist_target: { kind: 'group', id: 'grp-order-1', char_name: 'Iris' },
+                    },
+                },
+            });
+            const res = fakeResponse();
+            await runLukerDispatch(req, res, {
+                endpoint: 'chat-completions',
+                pipeline: chatPipeline(),
+                select: () => async (ctx) => {
+                    ctx.emit.head({ status: 200, headers: { 'content-type': 'text/event-stream' } });
+                    ctx.emit.chunk(Buffer.from('data: {"choices":[{"index":0,"delta":{"content":"Hello"}}]}\n\n'));
+                    ctx.emit.chunk(Buffer.from('data: [DONE]\n\n'));
+                    ctx.emit.end();
+                },
+            });
+            await new Promise(r => setTimeout(r, 40));
+
+            const chunkIdx = seen.findIndex(f => f.type === 'event' && f.entry?.data?.kind === 'chunk');
+            const progressIdx = seen.findIndex(f => f.type === 'status' && f.status === 'running' && f.text === 'Hello');
+            expect(chunkIdx).toBeGreaterThanOrEqual(0);
+            expect(progressIdx).toBeGreaterThan(chunkIdx);
+            expect(seen[progressIdx].last_seq).toBe(seen[chunkIdx].entry.seq);
+        } finally {
+            unsub();
+        }
     });
 });

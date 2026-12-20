@@ -24,7 +24,7 @@ describe('ComfyUI generation', () => {
     beforeAll(async () => {
         const { default: express } = await import('express');
         const { router } = await import('../src/endpoints/stable-diffusion.js');
-        ({ getTaskByRequestId } = await import('../src/endpoints/backends/luker-generation.js'));
+        ({ getTaskByRequestId } = await import('../src/ws-delivery/task-store.js'));
 
         wsServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
         await new Promise(resolve => wsServer.once('listening', resolve));
@@ -126,7 +126,8 @@ describe('ComfyUI generation', () => {
             .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => Uint8Array.from([1, 2, 3]).buffer });
 
         const job = await runComfy('comfy-images-1', 'prompt-1');
-        expect(job.status).toBe('awaiting_ack');
+        expect(job.status).toBe('completed');
+        expect(job.externalAckRequired).toBe(false);
         expect(findChunkPayload(job)).toEqual({ format: 'png', data: 'AQID' });
     });
 
@@ -148,7 +149,8 @@ describe('ComfyUI generation', () => {
             .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => Uint8Array.from([4, 5, 6]).buffer });
 
         const job = await runComfy('comfy-gifs-1', 'prompt-2');
-        expect(job.status).toBe('awaiting_ack');
+        expect(job.status).toBe('completed');
+        expect(job.externalAckRequired).toBe(false);
         expect(findChunkPayload(job)).toEqual({ format: 'webp', data: 'BAUG' });
     });
 

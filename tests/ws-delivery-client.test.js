@@ -570,6 +570,30 @@ describe('lukerDelivery request inactivity timeout', () => {
         });
     });
 
+    test('sends ws ack carrying request_id, seq, attempt, and transient_session_id when end frame arrives', async () => {
+        const { delivery, ws } = await fixture.connect();
+        const { stream, headPromise } = delivery.subscribe('req-ack-1', {}, {
+            attempt: 2,
+            transientSessionId: 'sess-ack-1',
+        });
+        ws._receive({ type: 'head', request_id: 'req-ack-1', seq: 1, status: 200, headers: {} });
+        ws._receive({ type: 'chunk', request_id: 'req-ack-1', seq: 2, data: 'b2s=' });
+        ws._receive({ type: 'end', request_id: 'req-ack-1', seq: 3 });
+
+        await expect(headPromise).resolves.toEqual({ status: 200, headers: {} });
+        const { value } = await stream.getReader().read();
+        expect(new TextDecoder().decode(value)).toBe('ok');
+
+        const sentFrames = ws.sent.map(raw => JSON.parse(raw));
+        expect(sentFrames).toContainEqual({
+            type: 'ack',
+            request_id: 'req-ack-1',
+            seq: 3,
+            attempt: 2,
+            transient_session_id: 'sess-ack-1',
+        });
+    });
+
     test('visibilitychange:visible probes live socket and detaches half-open zombie stuck in CLOSING', async () => {
         const docListeners = new Map();
         const winListeners = new Map();

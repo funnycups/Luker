@@ -20,10 +20,10 @@ import {
     startInspection,
 } from '../src/request-inspector.js';
 import {
-    accumulateChunkTextIntoJob,
-    createGenerationJob,
-    finalizeJobProtocolStream,
-} from '../src/endpoints/backends/luker-generation.js';
+    createTextStreamState,
+    feedTextStreamChunk,
+    finalizeTextStream,
+} from '../src/luker-dispatch/text-stream-parser.js';
 
 let counter = 0;
 function makeInspectorRequest(source) {
@@ -140,15 +140,14 @@ describe('Shared fixture parity across parser, luker-generation, and Request Ins
             cache_write: null,
         });
 
-        // 3. luker-generation job accumulation
-        const jobReq = makeInspectorRequest('makersuite');
-        const job = createGenerationJob(jobReq, { job_id: `pp-gem-${counter}` });
+        // 3. text-stream-parser accumulation
+        const streamState = createTextStreamState({ api: 'makersuite', isStream: true });
         const sseWire = frames.map(f => `data: ${f}\n\n`).join('');
-        accumulateChunkTextIntoJob(job, Buffer.from(sseWire, 'utf8'));
-        finalizeJobProtocolStream(job);
-        expect(job.text).toBe('Visible answer part 2.');
-        expect(job.parsedTurn.reasoning).toBe('Private chain of thought.');
-        expect(job.parsedTurn.nativeParts).toHaveLength(3);
+        feedTextStreamChunk(streamState, Buffer.from(sseWire, 'utf8'));
+        finalizeTextStream(streamState);
+        expect(streamState.text).toBe('Visible answer part 2.');
+        expect(streamState.parsedTurn.reasoning).toBe('Private chain of thought.');
+        expect(streamState.parsedTurn.nativeParts).toHaveLength(3);
     });
 
     test('Claude streaming parity preserves ordered blocks, disjoint usage, and signatures across consumers', () => {
@@ -199,12 +198,11 @@ describe('Shared fixture parity across parser, luker-generation, and Request Ins
         expect(entry.finishReason).toBe('tool_calls');
         expect(entry.nativeFinishReason).toBe('tool_use');
 
-        const jobReq = makeInspectorRequest('claude');
-        const job = createGenerationJob(jobReq, { job_id: `pp-claude-${counter}` });
-        accumulateChunkTextIntoJob(job, Buffer.from(frames.map(f => `data: ${f}\n\n`).join(''), 'utf8'));
-        finalizeJobProtocolStream(job);
-        expect(job.text).toBe('Answer.');
-        expect(job.parsedTurn.reasoningBlocks).toEqual([{ type: 'thinking', thinking: 'Let me think', signature: 'sig-abc' }]);
+        const streamState = createTextStreamState({ api: 'claude', isStream: true });
+        feedTextStreamChunk(streamState, Buffer.from(frames.map(f => `data: ${f}\n\n`).join(''), 'utf8'));
+        finalizeTextStream(streamState);
+        expect(streamState.text).toBe('Answer.');
+        expect(streamState.parsedTurn.reasoningBlocks).toEqual([{ type: 'thinking', thinking: 'Let me think', signature: 'sig-abc' }]);
     });
 
     test('Cohere v2 streaming and non-streaming parse cleanly', () => {
@@ -477,12 +475,8 @@ describe('Strict protocol mismatch, malformed JSON, tool correlation, and premat
         expect(turn.refusal).toBe('Cannot comply.');
     });
 
-    test('accumulateChunkTextIntoJob decodes multi-byte UTF-8 split across chunk boundaries without replacement characters', () => {
-        const req = {
-            user: { profile: { handle: 'utf8-user' }, directories: {} },
-            body: { chat_completion_source: 'openai', model: 'gpt-5.6-terra', stream: true },
-        };
-        const job = createGenerationJob(req, { job_id: 'utf8-split-job' });
+    test('feedTextStreamChunk decodes multi-byte UTF-8 split across chunk boundaries without replacement characters', () => {
+        const state = createTextStreamState({ api: 'openai', isStream: true });
         const sseBuf = Buffer.from(
             `data: ${JSON.stringify({ choices: [{ delta: { content: '海潮🌊灯塔' }, finish_reason: null }] })}\n\n`
             + `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`,
@@ -490,11 +484,11 @@ describe('Strict protocol mismatch, malformed JSON, tool correlation, and premat
         );
         // Cut straight through the middle of the 3-byte UTF-8 sequence for '海' (0xE6 0xB5 0xB7).
         const cut = sseBuf.indexOf(0xE6) + 1;
-        accumulateChunkTextIntoJob(job, sseBuf.subarray(0, cut));
-        accumulateChunkTextIntoJob(job, sseBuf.subarray(cut));
-        finalizeJobProtocolStream(job);
-        expect(job.text).toBe('海潮🌊灯塔');
-        expect(job.text).not.toContain('\uFFFD');
+        feedTextStreamChunk(state, sseBuf.subarray(0, cut));
+        feedTextStreamChunk(state, sseBuf.subarray(cut));
+        finalizeTextStream(state);
+        expect(state.text).toBe('海潮🌊灯塔');
+        expect(state.text).not.toContain('\uFFFD');
     });
 
     test('Request Inspector transitions pending plainTextFunctionCall status on HTTP 200 provider_error', () => {

@@ -9,6 +9,7 @@ import { setAdditionalHeaders, setAdditionalHeadersByType } from '../../addition
 import { parseRequestedSecretId, SecretResolutionError } from '../secrets.js';
 import { TEXTGEN_TYPES } from '../../constants.js';
 import { runLukerDispatch } from '../../luker-dispatch/runner.js';
+import { createTextDispatchPipeline } from '../../luker-dispatch/text-pipeline.js';
 import { dispatchKobold } from '../../luker-dispatch/providers/kobold.js';
 import {
     attachInspectionEndpoint,
@@ -31,6 +32,7 @@ export const router = express.Router();
 router.post('/generate', (req, res) => runLukerDispatch(req, res, {
     endpoint: 'kobold',
     select: () => dispatchKobold,
+    pipeline: createTextDispatchPipeline({ endpoint: 'kobold' }),
 }));
 
 router.post('/status', async function (request, response) {

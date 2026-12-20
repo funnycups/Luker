@@ -6,13 +6,15 @@ import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 
 import { createDeliveryServer } from '../src/ws-delivery.js';
 import { runLukerDispatch } from '../src/luker-dispatch/runner.js';
+import { createTextDispatchPipeline } from '../src/luker-dispatch/text-pipeline.js';
 import { dispatchClaude } from '../src/luker-dispatch/providers/chat-completions/claude.js';
 import { dispatchMakerSuite } from '../src/luker-dispatch/providers/chat-completions/makersuite.js';
 import { dispatchCohere } from '../src/luker-dispatch/providers/chat-completions/cohere.js';
 import { dispatchOpenAIResponses } from '../src/luker-dispatch/providers/chat-completions/openai-responses.js';
 import { dispatchOpenAICompatible } from '../src/luker-dispatch/providers/chat-completions/openai-compatible.js';
 import { getBufferForHandle } from '../src/request-inspector.js';
-import { getTaskByRequestId } from '../src/endpoints/backends/luker-generation.js';
+import { getTaskByRequestId } from '../src/ws-delivery/task-store.js';
+import { getChatPersistenceState, getTaskDisplayText } from '../src/luker-dispatch/chat-persistence.js';
 import {
     createLukerDelivery,
     getLukerResponseMeta,
@@ -106,6 +108,11 @@ function startLukerApp(upstreamBaseUrl) {
     app.post('/api/backends/chat-completions/generate', (req, res) =>
         runLukerDispatch(req, res, {
             endpoint: 'chat-completions',
+            pipeline: createTextDispatchPipeline({
+                endpoint: 'chat-completions',
+                enableCompatRewrite: true,
+                enablePlainTextTools: true,
+            }),
             select: (body) => selectProviderForTest(body, upstreamBaseUrl),
         }));
 
@@ -181,7 +188,10 @@ describe('Native HTTP passthrough + out-of-band WS meta channel', () => {
             },
             body: JSON.stringify({
                 ...body,
-                luker_generation: { job_id: requestId },
+                luker_generation: {
+                    job_id: requestId,
+                    persist_target: { kind: 'group', id: `np-${requestId}`, char_name: 'Assistant' },
+                },
             }),
         });
         pluginObserved.status = resp.status;
@@ -193,9 +203,10 @@ describe('Native HTTP passthrough + out-of-band WS meta channel', () => {
         ]);
         pluginObserved.rawBodyText = rawBodyText;
         const job = getTaskByRequestId(requestId, HANDLE);
-        if (job?.persistenceTimer) {
-            clearTimeout(job.persistenceTimer);
-            job.persistenceTimer = null;
+        const pState = getChatPersistenceState(job);
+        if (pState?.persistenceTimer) {
+            clearTimeout(pState.persistenceTimer);
+            pState.persistenceTimer = null;
         }
         return {
             resp,
@@ -348,7 +359,7 @@ describe('Native HTTP passthrough + out-of-band WS meta channel', () => {
             expect(parsed.text).toBe(tc.expectedText);
             expect(parsed.reasoning).toBe(tc.expectedReasoning);
 
-            expect(job?.text).toBe(tc.expectedText);
+            expect(getTaskDisplayText(job)).toBe(tc.expectedText);
             const inspectorEntry = getBufferForHandle(HANDLE).find(e => e.model === tc.model && e.responseText === tc.expectedText);
             expect(inspectorEntry).toBeDefined();
             expect(inspectorEntry.status).toBe('success');
@@ -476,7 +487,7 @@ describe('Native HTTP passthrough + out-of-band WS meta channel', () => {
             expect(parsed.text).toBe(tc.expectedText);
             expect(parsed.reasoning).toBe(tc.expectedReasoning);
 
-            expect(job?.text).toBe(tc.expectedText);
+            expect(getTaskDisplayText(job)).toBe(tc.expectedText);
         });
     }
 

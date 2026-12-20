@@ -1,0 +1,612 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
+
+import path from 'node:path';
+import sanitize from 'sanitize-filename';
+
+import { appendMessages } from '../chats/service.js';
+import { resolveAvatarDirectoryName } from '../chats/transforms.js';
+import { getConfigValue } from '../util.js';
+import { stripJsonlExt } from '../storage/name-validation.js';
+import {
+    TERMINAL_DELIVERY_STATUSES,
+    completeDeliveryTask,
+    failDeliveryTask,
+    markDeliveryTaskExternallyAcked,
+    markDeliveryTaskPersisted,
+    notifyTaskStatus,
+    pruneDeliveryTasks,
+    registerTaskHooks,
+    setDeliveryTaskStatus,
+    setTaskExternalAckRequired,
+} from '../ws-delivery/task-store.js';
+
+const LUKER_GENERATION_ACK_GRACE_MS = Math.max(1000, Number(getConfigValue('generationAckGraceMs', 15_000, 'number')) || 15_000);
+
+// Live-text progress feed for recovery subscribers (/jobs/events-stream).
+// Every status frame carries the FULL accumulated text, so notifying on each
+// chunk would scale wire bytes quadratically with reply length. Throttling to
+// one frame per interval with a trailing edge guarantees the final partial
+// segment is delivered promptly without flooding subscribers.
+const LUKER_GENERATION_TEXT_PROGRESS_NOTIFY_MS = 300;
+
+const persistenceStates = new WeakMap();
+const persistedTasksById = new Map();
+
+function normalizePersistJsonlFileName(fileName) {
+    const raw = String(fileName || '').trim();
+    if (!raw) {
+        return '';
+    }
+    const withExt = path.extname(raw) ? raw : `${raw}.jsonl`;
+    return sanitize(path.basename(withExt));
+}
+
+function normalizePersistAvatarDirectory(avatarUrl) {
+    const raw = resolveAvatarDirectoryName(avatarUrl).trim();
+    if (!raw) {
+        return '';
+    }
+    return sanitize(raw);
+}
+
+function buildRequestMeta(request, persistTarget) {
+    return {
+        api: String(request?.body?.chat_completion_source || request?.body?.api_type || request?.body?.api || 'unknown'),
+        char_name: String(persistTarget?.char_name || request?.body?.char_name || 'Assistant'),
+        model: String(request?.body?.model || ''),
+        directories: {
+            chats: String(request?.user?.directories?.chats || ''),
+            groupChats: String(request?.user?.directories?.groupChats || ''),
+            backups: String(request?.user?.directories?.backups || ''),
+        },
+    };
+}
+
+function clearPersistenceTimers(state) {
+    if (!state) return;
+    if (state._textNotifyTimer) {
+        clearTimeout(state._textNotifyTimer);
+        state._textNotifyTimer = null;
+    }
+    if (state.persistenceTimer) {
+        clearTimeout(state.persistenceTimer);
+        state.persistenceTimer = null;
+    }
+}
+
+export function getPersistChatKey(persistTarget) {
+    if (!persistTarget || typeof persistTarget !== 'object') {
+        return '';
+    }
+
+    if (persistTarget.kind === 'group') {
+        return `group:${stripJsonlExt(persistTarget.id)}`;
+    }
+
+    const avatar = String(persistTarget.avatar_url || '');
+    const fileName = String(persistTarget.file_name || '');
+    if (!avatar || !fileName) {
+        return '';
+    }
+    return `char:${avatar}:${stripJsonlExt(fileName)}`;
+}
+
+export function getChatPersistenceState(task) {
+    if (!task || typeof task !== 'object') {
+        return null;
+    }
+    return persistenceStates.get(task) || null;
+}
+
+export function getTaskDisplayText(task) {
+    const state = getChatPersistenceState(task);
+    if (!state) {
+        return '';
+    }
+    if (state.plainTextMaskActive) {
+        const visible = String(state.plainTextVisibleText || '');
+        if (visible.trim().length > 0) {
+            return visible;
+        }
+        return typeof state.toolCallPreview === 'string' ? state.toolCallPreview : '';
+    }
+    const committed = String(state.text || '');
+    if (committed.trim().length > 0) {
+        return committed;
+    }
+    const hasCompletedToolCalls = Boolean(
+        state.hasCompletedToolCalls
+        || (Array.isArray(state.parsedTurn?.toolCalls) && state.parsedTurn.toolCalls.length > 0),
+    );
+    if (!hasCompletedToolCalls && typeof state.toolCallPreview === 'string' && state.toolCallPreview.length > 0) {
+        return state.toolCallPreview;
+    }
+    return committed;
+}
+
+/**
+ * Opt-in attachment of chat disconnect persistence and page-reload recovery
+ * state onto a Layer 1 DeliveryTask. Only attaches for non-transient tasks
+ * carrying an explicit `persist_target`.
+ *
+ * @param {object} task
+ * @param {{ request: object, persistTarget: object }} options
+ * @returns {object | null}
+ */
+export function attachChatPersistence(task, { request, persistTarget } = {}) {
+    if (!task || typeof task !== 'object' || task.transientSessionId) {
+        return null;
+    }
+    if (!persistTarget || typeof persistTarget !== 'object') {
+        return null;
+    }
+
+    const existing = persistenceStates.get(task);
+    if (existing) {
+        clearPersistenceTimers(existing);
+    }
+
+    const state = {
+        persistTarget,
+        chatKey: getPersistChatKey(persistTarget),
+        requestMeta: buildRequestMeta(request, persistTarget),
+        userRoot: String(request?.user?.directories?.root || ''),
+        modelName: String(request?.body?.model || ''),
+        text: '',
+        parsedTurn: null,
+        toolCallPreview: '',
+        hasCompletedToolCalls: false,
+        plainTextMaskActive: false,
+        plainTextVisibleText: '',
+        persistenceTimer: null,
+        persistenceInFlight: false,
+        _textNotifyTimer: null,
+        _lastTextNotifyAt: 0,
+        _lastNotifiedDisplayText: '',
+    };
+
+    persistenceStates.set(task, state);
+    persistedTasksById.set(task.id, task);
+    setTaskExternalAckRequired(task, true);
+
+    if (!existing) {
+        registerTaskHooks(task, {
+            getStatusSnapshot: (currentTask) => ({
+                text: getTaskDisplayText(currentTask),
+            }),
+            onReset: (currentTask) => {
+                const st = persistenceStates.get(currentTask);
+                if (st) {
+                    clearPersistenceTimers(st);
+                    st.parsedTurn = null;
+                    st.persistenceInFlight = false;
+                }
+                persistenceStates.delete(currentTask);
+                if (persistedTasksById.get(currentTask.id) === currentTask) {
+                    persistedTasksById.delete(currentTask.id);
+                }
+            },
+            onTerminal: (currentTask) => {
+                const st = persistenceStates.get(currentTask);
+                if (!st) return;
+                clearPersistenceTimers(st);
+                st.persistenceInFlight = false;
+                if (currentTask.status === 'failed' || currentTask.status === 'cancelled') {
+                    if (st.plainTextMaskActive) {
+                        st.text = st.plainTextVisibleText || '';
+                    }
+                    st.parsedTurn = null;
+                    st.plainTextMaskActive = false;
+                    st.plainTextVisibleText = '';
+                    st.toolCallPreview = '';
+                }
+            },
+            onEvict: (currentTask) => {
+                const st = persistenceStates.get(currentTask);
+                if (st) {
+                    clearPersistenceTimers(st);
+                    st.parsedTurn = null;
+                    st.persistenceInFlight = false;
+                }
+                persistenceStates.delete(currentTask);
+                if (persistedTasksById.get(currentTask.id) === currentTask) {
+                    persistedTasksById.delete(currentTask.id);
+                }
+            },
+        });
+    }
+
+    return state;
+}
+
+export function syncPersistedTaskPreview(task, patch = {}) {
+    const state = getChatPersistenceState(task);
+    if (!state || !patch || typeof patch !== 'object') {
+        return;
+    }
+    if (patch.text !== undefined) state.text = String(patch.text || '');
+    if (patch.toolCallPreview !== undefined) state.toolCallPreview = String(patch.toolCallPreview || '');
+    if (patch.hasCompletedToolCalls !== undefined) state.hasCompletedToolCalls = Boolean(patch.hasCompletedToolCalls);
+    if (patch.plainTextMaskActive !== undefined) state.plainTextMaskActive = Boolean(patch.plainTextMaskActive);
+    if (patch.plainTextVisibleText !== undefined) state.plainTextVisibleText = String(patch.plainTextVisibleText || '');
+    notifyTaskTextProgress(task);
+}
+
+export function clearPersistedTaskLiveMask(task, { clearText = false } = {}) {
+    const state = getChatPersistenceState(task);
+    if (!state) return;
+    if (clearText) {
+        state.text = '';
+        state.parsedTurn = null;
+    } else if (state.plainTextMaskActive) {
+        state.text = state.plainTextVisibleText || '';
+    }
+    state.plainTextMaskActive = false;
+    state.plainTextVisibleText = '';
+    state.toolCallPreview = '';
+}
+
+export function notifyTaskTextProgress(task) {
+    const state = getChatPersistenceState(task);
+    if (!state || String(task.status || '') !== 'running') {
+        return;
+    }
+    const displayText = getTaskDisplayText(task);
+    if (!displayText.length || displayText === String(state._lastNotifiedDisplayText || '')) {
+        return;
+    }
+    const now = Date.now();
+    const elapsed = now - Number(state._lastTextNotifyAt || 0);
+    if (elapsed >= LUKER_GENERATION_TEXT_PROGRESS_NOTIFY_MS) {
+        if (state._textNotifyTimer) {
+            clearTimeout(state._textNotifyTimer);
+            state._textNotifyTimer = null;
+        }
+        state._lastTextNotifyAt = now;
+        state._lastNotifiedDisplayText = displayText;
+        notifyTaskStatus(task);
+        return;
+    }
+    if (state._textNotifyTimer) {
+        return;
+    }
+    state._textNotifyTimer = setTimeout(() => {
+        state._textNotifyTimer = null;
+        if (String(task.status || '') !== 'running') {
+            return;
+        }
+        const textNow = getTaskDisplayText(task);
+        if (!textNow.length || textNow === String(state._lastNotifiedDisplayText || '')) {
+            return;
+        }
+        state._lastTextNotifyAt = Date.now();
+        state._lastNotifiedDisplayText = textNow;
+        notifyTaskStatus(task);
+    }, LUKER_GENERATION_TEXT_PROGRESS_NOTIFY_MS - elapsed);
+    state._textNotifyTimer.unref?.();
+}
+
+async function persistGeneratedReply(task, state, text, generationId = '', modelName = '') {
+    const persistTarget = state?.persistTarget;
+    if (!persistTarget || typeof persistTarget !== 'object') {
+        return false;
+    }
+
+    const turn = state?.parsedTurn || null;
+    const finalText = String(text || '') || String(turn?.refusal || '');
+    if (!finalText) {
+        return false;
+    }
+
+    const messageExtra = {
+        api: String(state?.requestMeta?.api || 'unknown'),
+        model: modelName || state?.modelName || state?.requestMeta?.model || '',
+        luker_server_persisted: true,
+        ...(generationId ? { luker_generation_id: generationId } : {}),
+    };
+    if (turn) {
+        if (typeof turn.reasoning === 'string' && turn.reasoning.length > 0) {
+            messageExtra.reasoning = turn.reasoning;
+        }
+        if (typeof turn.signature === 'string' && turn.signature.length > 0) {
+            messageExtra.reasoning_signature = turn.signature;
+        }
+        if (Array.isArray(turn.reasoningBlocks) && turn.reasoningBlocks.length > 0) {
+            messageExtra.reasoning_blocks = turn.reasoningBlocks;
+        }
+        if (Array.isArray(turn.reasoningDetails) && turn.reasoningDetails.length > 0) {
+            messageExtra.reasoning_details = turn.reasoningDetails;
+        }
+        if (Array.isArray(turn.nativeParts) && turn.nativeParts.length > 0) {
+            messageExtra.native_parts = turn.nativeParts;
+        }
+        if (Array.isArray(turn.nativeContentBlocks) && turn.nativeContentBlocks.length > 0) {
+            messageExtra.native_content_blocks = turn.nativeContentBlocks;
+        }
+        if (Array.isArray(turn.responsesOutputItems) && turn.responsesOutputItems.length > 0) {
+            messageExtra.responses_output_items = turn.responsesOutputItems;
+        }
+        if (Array.isArray(turn.citations) && turn.citations.length > 0) {
+            messageExtra.citations = turn.citations;
+        }
+        if (typeof turn.finishReason === 'string' && turn.finishReason.length > 0) {
+            messageExtra.finish_reason = turn.finishReason;
+        }
+        if (typeof turn.refusal === 'string' && turn.refusal.length > 0) {
+            messageExtra.refusal = turn.refusal;
+        }
+        if (Number.isFinite(turn.usage?.completion_tokens)) {
+            messageExtra.token_count = turn.usage.completion_tokens;
+        }
+    }
+
+    const message = {
+        name: String(state?.requestMeta?.char_name || persistTarget.char_name || 'Assistant'),
+        is_user: false,
+        is_system: false,
+        send_date: new Date().toISOString(),
+        mes: finalText,
+        extra: messageExtra,
+    };
+
+    const directories = state?.requestMeta?.directories;
+    const chatsDirectory = String(directories?.chats || '');
+    const groupChatsDirectory = String(directories?.groupChats || '');
+    const owner = {
+        handle: task?.owner || state?.requestMeta?.handle,
+        directories: {
+            ...(directories && typeof directories === 'object' ? directories : {}),
+            ...(state?.userRoot ? { root: state.userRoot } : {}),
+        },
+    };
+
+    if (persistTarget.kind === 'group') {
+        const groupId = String(persistTarget.id || '');
+        if (!groupId || !groupChatsDirectory) {
+            return false;
+        }
+
+        await appendMessages(
+            owner,
+            { isGroup: true, groupId },
+            {
+                messages: [message],
+                chatMetadata: persistTarget.chat_metadata || {},
+                integrity: persistTarget.integrity || '',
+                force: Boolean(persistTarget.force),
+                incomingGenerationId: generationId,
+            },
+        );
+        return true;
+    }
+
+    if (persistTarget.kind === 'character') {
+        const avatar = normalizePersistAvatarDirectory(persistTarget.avatar_url);
+        const fileName = normalizePersistJsonlFileName(persistTarget.file_name);
+        if (!avatar || !fileName || !chatsDirectory) {
+            return false;
+        }
+
+        const baseName = fileName.replace(/\.jsonl$/i, '');
+        await appendMessages(
+            owner,
+            { isGroup: false, charDir: avatar, avatarUrl: persistTarget.avatar_url, name: baseName },
+            {
+                messages: [message],
+                chatMetadata: persistTarget.chat_metadata || {},
+                integrity: persistTarget.integrity || '',
+                force: Boolean(persistTarget.force),
+                incomingGenerationId: generationId,
+            },
+        );
+        return true;
+    }
+
+    return false;
+}
+
+export async function completePersistedTask(task, { text, parsedTurn = null, modelName = '', toolCallPreview = '', hasCompletedToolCalls = false } = {}) {
+    const state = getChatPersistenceState(task);
+    if (!task || !state) {
+        return false;
+    }
+    if (task.status === 'cancelled' || task.status === 'failed') {
+        clearPersistenceTimers(state);
+        state.persistenceInFlight = false;
+        task.abortController = null;
+        return false;
+    }
+    if (task.status === 'completed') {
+        clearPersistenceTimers(state);
+        task.abortController = null;
+        return Boolean(task.persisted);
+    }
+    if (task.abortController?.signal?.aborted) {
+        const reason = task.abortController.signal.reason;
+        failDeliveryTask(task, reason instanceof Error ? reason.message : String(reason || 'Aborted'));
+        return false;
+    }
+
+    clearPersistenceTimers(state);
+    if (text !== undefined && text !== null) {
+        state.text = String(text);
+    }
+    if (parsedTurn !== undefined) {
+        state.parsedTurn = parsedTurn;
+    }
+    state.toolCallPreview = String(toolCallPreview || '');
+    state.hasCompletedToolCalls = Boolean(hasCompletedToolCalls);
+    state.plainTextMaskActive = false;
+    state.plainTextVisibleText = '';
+    if (modelName) {
+        state.modelName = String(modelName);
+    }
+    state.persistenceInFlight = false;
+    task.abortController = null;
+    setDeliveryTaskStatus(task, 'awaiting_ack');
+
+    state.persistenceTimer = setTimeout(() => {
+        void persistTaskIfUnacked(task);
+    }, LUKER_GENERATION_ACK_GRACE_MS);
+    // A pending grace period must not keep the process alive during shutdown.
+    state.persistenceTimer.unref?.();
+
+    notifyTaskStatus(task);
+    return false;
+}
+
+export async function persistTaskIfUnacked(task) {
+    const state = getChatPersistenceState(task);
+    if (!task
+        || !state
+        || state.persistenceInFlight
+        || TERMINAL_DELIVERY_STATUSES.has(String(task.status || ''))
+        || task.persisted
+        || task.acked
+        || task.abortController?.signal?.aborted) {
+        clearPersistenceTimers(state);
+        return Boolean(task?.persisted);
+    }
+
+    clearPersistenceTimers(state);
+
+    const persistableText = state.text || String(state.parsedTurn?.refusal || '');
+    if (!persistableText) {
+        state.parsedTurn = null;
+        completeDeliveryTask(task);
+        return false;
+    }
+
+    setDeliveryTaskStatus(task, 'persisting');
+    state.persistenceInFlight = true;
+    notifyTaskStatus(task);
+
+    try {
+        const persisted = await persistGeneratedReply(task, state, persistableText, task.id, state.modelName);
+        state.parsedTurn = null;
+        if (getChatPersistenceState(task) !== state) {
+            return false;
+        }
+        if (persisted) {
+            markDeliveryTaskPersisted(task);
+            completeDeliveryTask(task);
+        } else {
+            failDeliveryTask(task, 'Generation could not be persisted on server.');
+        }
+        return Boolean(task.persisted);
+    } catch (error) {
+        state.parsedTurn = null;
+        if (getChatPersistenceState(task) !== state) {
+            return false;
+        }
+        failDeliveryTask(task, String(error?.message || 'Generation could not be persisted on server.'));
+        return false;
+    } finally {
+        state.persistenceInFlight = false;
+    }
+}
+
+export function acknowledgePersistedTasksById(request, generationIds = []) {
+    pruneDeliveryTasks();
+    const handle = String(request?.user?.profile?.handle || '');
+    const ids = Array.from(new Set(
+        Array.isArray(generationIds)
+            ? generationIds.map(id => String(id || '').trim()).filter(Boolean)
+            : [],
+    ));
+
+    /** @type {string[]} */
+    const acknowledged = [];
+    const acknowledgedAt = Date.now();
+
+    for (const id of ids) {
+        const task = persistedTasksById.get(id);
+        const state = getChatPersistenceState(task);
+        if (!task || !state || task.owner !== handle) {
+            continue;
+        }
+        if (task.persisted || state.persistenceInFlight) {
+            continue;
+        }
+        if (!['awaiting_ack', 'completed'].includes(String(task.status || ''))) {
+            continue;
+        }
+
+        clearPersistenceTimers(state);
+        state.parsedTurn = null;
+        markDeliveryTaskExternallyAcked(task, acknowledgedAt);
+        acknowledged.push(id);
+    }
+
+    return acknowledged;
+}
+
+/**
+ * Acknowledge a single unpersisted generation task for a persist target when
+ * the client saved chat state without forwarding an explicit generation id.
+ *
+ * @param {import('express').Request} request
+ * @param {object} persistTarget
+ * @param {{statuses?: string[], maxJobs?: number}} [options]
+ * @returns {string[]}
+ */
+export function acknowledgePersistedTasksByTarget(request, persistTarget, options = {}) {
+    pruneDeliveryTasks();
+    const handle = String(request?.user?.profile?.handle || '');
+    const chatKey = getPersistChatKey(persistTarget);
+    if (!handle || !chatKey) {
+        return [];
+    }
+
+    const statuses = new Set(
+        Array.isArray(options?.statuses) && options.statuses.length
+            ? options.statuses.map(status => String(status || '').trim()).filter(Boolean)
+            : ['awaiting_ack'],
+    );
+    const maxJobs = Math.max(1, Number(options?.maxJobs) || 1);
+
+    const candidates = Array.from(persistedTasksById.values())
+        .filter((task) => {
+            const state = getChatPersistenceState(task);
+            return Boolean(state)
+                && task.owner === handle
+                && state.chatKey === chatKey
+                && !task.persisted
+                && !state.persistenceInFlight
+                && statuses.has(String(task.status || ''));
+        })
+        .sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0));
+
+    if (candidates.length === 0 || candidates.length > maxJobs) {
+        return [];
+    }
+
+    return acknowledgePersistedTasksById(request, candidates.map(task => task.id));
+}
+
+export function getActivePersistedTasks(request, persistTarget) {
+    pruneDeliveryTasks();
+    const chatKey = getPersistChatKey(persistTarget);
+    if (!chatKey) {
+        return [];
+    }
+    const handle = String(request?.user?.profile?.handle || '');
+    return Array.from(persistedTasksById.values())
+        .filter((task) => {
+            const state = getChatPersistenceState(task);
+            return Boolean(state)
+                && task.owner === handle
+                && state.chatKey === chatKey
+                && ['running', 'queued', 'awaiting_ack', 'persisting'].includes(String(task.status || ''));
+        })
+        .sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0))
+        .map(task => ({
+            id: task.id,
+            status: task.status,
+            text: getTaskDisplayText(task),
+            last_seq: task.lastSeq,
+            created_at: task.createdAt,
+            updated_at: task.updatedAt,
+        }));
+}

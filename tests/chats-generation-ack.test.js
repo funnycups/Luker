@@ -11,12 +11,15 @@ import { flushChatBackups } from '../src/chats/backups.js';
 import { patchOperationsTouchMessageContent } from '../src/chats/transforms.js';
 import { initStorage } from '../src/storage/index.js';
 import {
-    acknowledgeGenerationJobsForRequest,
-    appendGenerationEvent,
-    completeGenerationJobFromText,
-    createGenerationJob,
-    persistGenerationJobIfUnacked,
-} from '../src/endpoints/backends/luker-generation.js';
+    appendDeliveryEvent,
+    createDeliveryTask,
+} from '../src/ws-delivery/task-store.js';
+import {
+    acknowledgePersistedTasksById,
+    attachChatPersistence,
+    completePersistedTask,
+    persistTaskIfUnacked,
+} from '../src/luker-dispatch/chat-persistence.js';
 import { currentScopeForResources } from './harness/storage-scope.js';
 
 async function createChatRouteHarness(label) {
@@ -118,13 +121,15 @@ describe('chats endpoint generation ACK and dedup precision', () => {
 
         const jobId1 = `ack-body-1-${randomUUID()}`;
         const jobId2 = `ack-body-2-${randomUUID()}`;
-        const job1 = createGenerationJob(mockReq, { job_id: jobId1, persist_target: persistTarget });
-        const job2 = createGenerationJob(mockReq, { job_id: jobId2, persist_target: persistTarget });
+        const job1 = createDeliveryTask(mockReq, { taskId: jobId1, endpoint: 'chat-completions' });
+        const job2 = createDeliveryTask(mockReq, { taskId: jobId2, endpoint: 'chat-completions' });
+        attachChatPersistence(job1, { request: mockReq, persistTarget });
+        attachChatPersistence(job2, { request: mockReq, persistTarget });
         try {
-            appendGenerationEvent(job1, { kind: 'chunk', data: Buffer.from('one') });
-            appendGenerationEvent(job2, { kind: 'chunk', data: Buffer.from('two') });
-            await completeGenerationJobFromText(mockReq, job1, 'one');
-            await completeGenerationJobFromText(mockReq, job2, 'two');
+            appendDeliveryEvent(job1, { kind: 'chunk', data: Buffer.from('one') });
+            appendDeliveryEvent(job2, { kind: 'chunk', data: Buffer.from('two') });
+            await completePersistedTask(job1, { text: 'one' });
+            await completePersistedTask(job2, { text: 'two' });
 
             const res = await request(app)
                 .post('/api/chats/append')
@@ -144,7 +149,7 @@ describe('chats endpoint generation ACK and dedup precision', () => {
             expect(job2.status).toBe('awaiting_ack');
             expect(job2.events).toHaveLength(1);
         } finally {
-            acknowledgeGenerationJobsForRequest(mockReq, [jobId1, jobId2]);
+            acknowledgePersistedTasksById(mockReq, [jobId1, jobId2]);
             flushChatBackups(backupsDir);
         }
     });
@@ -153,10 +158,11 @@ describe('chats endpoint generation ACK and dedup precision', () => {
         const { app, mockReq, persistTarget, chatFile, backupsDir, initialMessage } = await createChatRouteHarness('chats-ack-guarded-meta');
 
         const jobId = `ack-guarded-meta-${randomUUID()}`;
-        const job = createGenerationJob(mockReq, { job_id: jobId, persist_target: persistTarget });
+        const job = createDeliveryTask(mockReq, { taskId: jobId, endpoint: 'chat-completions' });
+        attachChatPersistence(job, { request: mockReq, persistTarget });
         try {
-            appendGenerationEvent(job, { kind: 'chunk', data: Buffer.from('pending reply') });
-            await completeGenerationJobFromText(mockReq, job, 'pending reply');
+            appendDeliveryEvent(job, { kind: 'chunk', data: Buffer.from('pending reply') });
+            await completePersistedTask(job, { text: 'pending reply' });
 
             // Mirrors real frontend saveChat()/patchChatMessages() output for updating
             // an existing extra key: prepends `{ op: 'test', path: '/0', value }`.
@@ -197,7 +203,7 @@ describe('chats endpoint generation ACK and dedup precision', () => {
             expect(job.acked).toBe(true);
             expect(job.status).toBe('completed');
         } finally {
-            acknowledgeGenerationJobsForRequest(mockReq, [jobId]);
+            acknowledgePersistedTasksById(mockReq, [jobId]);
             flushChatBackups(backupsDir);
         }
     });
@@ -206,10 +212,11 @@ describe('chats endpoint generation ACK and dedup precision', () => {
         const { app, mockReq, persistTarget, chatFile, backupsDir, initialMessage } = await createChatRouteHarness('chats-ack-content');
 
         const jobId = `ack-content-${randomUUID()}`;
-        const job = createGenerationJob(mockReq, { job_id: jobId, persist_target: persistTarget });
+        const job = createDeliveryTask(mockReq, { taskId: jobId, endpoint: 'chat-completions' });
+        attachChatPersistence(job, { request: mockReq, persistTarget });
         try {
-            appendGenerationEvent(job, { kind: 'chunk', data: Buffer.from('reply') });
-            await completeGenerationJobFromText(mockReq, job, 'reply');
+            appendDeliveryEvent(job, { kind: 'chunk', data: Buffer.from('reply') });
+            await completePersistedTask(job, { text: 'reply' });
 
             const contentRes = await request(app)
                 .post('/api/chats/patch')
@@ -227,7 +234,7 @@ describe('chats endpoint generation ACK and dedup precision', () => {
             expect(job.acked).toBe(true);
             expect(job.status).toBe('completed');
         } finally {
-            acknowledgeGenerationJobsForRequest(mockReq, [jobId]);
+            acknowledgePersistedTasksById(mockReq, [jobId]);
             flushChatBackups(backupsDir);
         }
     });
@@ -246,10 +253,11 @@ describe('chats endpoint generation ACK and dedup precision', () => {
         );
         const groupTarget = { kind: 'group', id: groupId, char_name: 'Hero' };
         const jobId = `ack-group-meta-id-${randomUUID()}`;
-        const job = createGenerationJob(mockReq, { job_id: jobId, persist_target: groupTarget });
+        const job = createDeliveryTask(mockReq, { taskId: jobId, endpoint: 'chat-completions' });
+        attachChatPersistence(job, { request: mockReq, persistTarget: groupTarget });
         try {
-            appendGenerationEvent(job, { kind: 'chunk', data: Buffer.from('group reply') });
-            await completeGenerationJobFromText(mockReq, job, 'group reply');
+            appendDeliveryEvent(job, { kind: 'chunk', data: Buffer.from('group reply') });
+            await completePersistedTask(job, { text: 'group reply' });
 
             const docMetaRes = await request(app)
                 .post('/api/chats/group/patch')
@@ -294,7 +302,7 @@ describe('chats endpoint generation ACK and dedup precision', () => {
             expect(job.acked).toBe(true);
             expect(job.status).toBe('completed');
         } finally {
-            acknowledgeGenerationJobsForRequest(mockReq, [jobId]);
+            acknowledgePersistedTasksById(mockReq, [jobId]);
             flushChatBackups(backupsDir);
         }
     });
@@ -303,14 +311,14 @@ describe('chats endpoint generation ACK and dedup precision', () => {
         const { app, mockReq, persistTarget, chatFile, backupsDir } = await createChatRouteHarness('chats-fallback-dedup');
 
         const jobId = `fallback-dedup-${randomUUID()}`;
-        const job = createGenerationJob(mockReq, {
-            job_id: jobId,
+        const job = createDeliveryTask(mockReq, {
+            taskId: jobId,
             endpoint: 'chat-completions',
-            persist_target: persistTarget,
         });
+        attachChatPersistence(job, { request: mockReq, persistTarget });
         try {
-            await completeGenerationJobFromText(mockReq, job, 'persisted by server');
-            const persisted = await persistGenerationJobIfUnacked(job);
+            await completePersistedTask(job, { text: 'persisted by server' });
+            const persisted = await persistTaskIfUnacked(job);
             expect(persisted).toBe(true);
 
             // Racing client appends the same generation with different send_date/extra formatting.
@@ -336,7 +344,7 @@ describe('chats endpoint generation ACK and dedup precision', () => {
             expect(racingAppend.body.skipped).toBe(1);
             expect(racingAppend.body.matched_existing_generation_id).toBe(true);
         } finally {
-            acknowledgeGenerationJobsForRequest(mockReq, [jobId]);
+            acknowledgePersistedTasksById(mockReq, [jobId]);
             flushChatBackups(backupsDir);
         }
     });
@@ -358,14 +366,14 @@ describe('chats endpoint generation ACK and dedup precision', () => {
             });
         expect(seedRes.status).toBe(200);
 
-        const job = createGenerationJob(mockReq, {
-            job_id: jobId,
+        const job = createDeliveryTask(mockReq, {
+            taskId: jobId,
             endpoint: 'chat-completions',
-            persist_target: persistTarget,
         });
+        attachChatPersistence(job, { request: mockReq, persistTarget });
         try {
-            appendGenerationEvent(job, { kind: 'chunk', data: Buffer.from('pending reply') });
-            await completeGenerationJobFromText(mockReq, job, 'pending reply');
+            appendDeliveryEvent(job, { kind: 'chunk', data: Buffer.from('pending reply') });
+            await completePersistedTask(job, { text: 'pending reply' });
 
             const res = await request(app)
                 .post('/api/chats/patch')
@@ -384,7 +392,7 @@ describe('chats endpoint generation ACK and dedup precision', () => {
             expect(job.acked).toBe(false);
             expect(job.status).toBe('awaiting_ack');
         } finally {
-            acknowledgeGenerationJobsForRequest(mockReq, [jobId]);
+            acknowledgePersistedTasksById(mockReq, [jobId]);
             flushChatBackups(backupsDir);
         }
     });

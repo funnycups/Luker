@@ -47,12 +47,15 @@ import {
 } from '../tokenizers.js';
 import { getVertexAIAuth } from '../google.js';
 import {
-    cancelGenerationJobForRequest,
-    getActiveGenerationJobsForRequest,
-    getGenerationJobForRequest,
-    getJobDisplayText,
-    subscribeToJob,
-} from './luker-generation.js';
+    cancelDeliveryTaskForRequest,
+    getDeliveryTaskForRequest,
+    subscribeToTask,
+} from '../../ws-delivery/task-store.js';
+import {
+    getActivePersistedTasks,
+    getTaskDisplayText,
+} from '../../luker-dispatch/chat-persistence.js';
+import { createTextDispatchPipeline } from '../../luker-dispatch/text-pipeline.js';
 import { runLukerDispatch } from '../../luker-dispatch/runner.js';
 import { dispatchClaude } from '../../luker-dispatch/providers/chat-completions/claude.js';
 import { dispatchAI21 } from '../../luker-dispatch/providers/chat-completions/ai21.js';
@@ -112,7 +115,7 @@ router.post('/jobs/status', async function (request, response) {
             return response.sendStatus(400);
         }
 
-        const job = getGenerationJobForRequest(request, jobId);
+        const job = getDeliveryTaskForRequest(request, jobId);
         if (!job) {
             return response.sendStatus(404);
         }
@@ -120,7 +123,7 @@ router.post('/jobs/status', async function (request, response) {
         return response.send({
             id: job.id,
             status: job.status,
-            text: getJobDisplayText(job),
+            text: getTaskDisplayText(job),
             last_seq: job.lastSeq,
             persisted: Boolean(job.persisted),
             error: job.error || '',
@@ -142,7 +145,7 @@ router.post('/jobs/events', async function (request, response) {
             return response.sendStatus(400);
         }
 
-        const job = getGenerationJobForRequest(request, jobId);
+        const job = getDeliveryTaskForRequest(request, jobId);
         if (!job) {
             return response.sendStatus(404);
         }
@@ -154,7 +157,7 @@ router.post('/jobs/events', async function (request, response) {
         return response.send({
             id: job.id,
             status: job.status,
-            text: getJobDisplayText(job),
+            text: getTaskDisplayText(job),
             last_seq: job.lastSeq,
             persisted: Boolean(job.persisted),
             events: events,
@@ -168,7 +171,7 @@ router.post('/jobs/events', async function (request, response) {
 
 router.post('/jobs/active', async function (request, response) {
     try {
-        const jobs = getActiveGenerationJobsForRequest(request, request.body?.persist_target);
+        const jobs = getActivePersistedTasks(request, request.body?.persist_target);
         return response.send({ jobs });
     } catch (error) {
         console.error(error);
@@ -195,7 +198,7 @@ router.get('/jobs/events-stream', function (request, response) {
             return;
         }
 
-        const job = getGenerationJobForRequest(request, jobId);
+        const job = getDeliveryTaskForRequest(request, jobId);
         if (!job) {
             response.sendStatus(404);
             return;
@@ -231,7 +234,7 @@ router.get('/jobs/events-stream', function (request, response) {
         // Initial status snapshot so the client immediately has full text + status.
         writeFrame('status', {
             status: job.status,
-            text: getJobDisplayText(job),
+            text: getTaskDisplayText(job),
             last_seq: job.lastSeq,
             error: job.error || '',
             finished_at: job.finishedAt || null,
@@ -244,7 +247,7 @@ router.get('/jobs/events-stream', function (request, response) {
         }
 
         let unsubscribed = false;
-        const unsubscribe = subscribeToJob(jobId, (payload) => {
+        const unsubscribe = subscribeToTask(jobId, (payload) => {
             if (unsubscribed) return;
             if (payload?.type === 'status') {
                 writeFrame('status', payload);
@@ -275,7 +278,7 @@ router.get('/jobs/events-stream', function (request, response) {
 
 router.post('/jobs/cancel', async function (request, response) {
     try {
-        const result = cancelGenerationJobForRequest(request, request.body?.id, 'Cancelled by user');
+        const result = cancelDeliveryTaskForRequest(request, request.body?.id, 'Cancelled by user');
         if (!result.ok) {
             return response.status(result.status).send({ error: { message: result.message } });
         }
@@ -1409,7 +1412,12 @@ router.post('/generate', (req, res) => {
     return runLukerDispatch(req, res, {
         endpoint: 'chat-completions',
         select: (b) => selectChatCompletionDispatch(b),
-        postProcessMessages,
+        pipeline: createTextDispatchPipeline({
+            endpoint: 'chat-completions',
+            enableCompatRewrite: true,
+            enablePlainTextTools: true,
+            postProcessMessages,
+        }),
     });
 });
 

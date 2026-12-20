@@ -6,13 +6,22 @@ import { describe, expect, test } from '@jest/globals';
 import { flushChatBackups } from '../../src/chats/backups.js';
 import { initStorage, getChatRepo, getStorageEngine } from '../../src/storage/index.js';
 import {
-    accumulateChunkTextIntoJob,
-    completeGenerationJobFromText,
-    createGenerationJob,
-    failGenerationJob,
-    finalizeJobProtocolStream,
-    persistGenerationJobIfUnacked,
-} from '../../src/endpoints/backends/luker-generation.js';
+    createDeliveryTask,
+    failDeliveryTask,
+    markDeliveryTaskPersisted,
+    completeDeliveryTask,
+} from '../../src/ws-delivery/task-store.js';
+import {
+    createTextStreamState,
+    feedTextStreamChunk,
+    finalizeTextStream,
+} from '../../src/luker-dispatch/text-stream-parser.js';
+import {
+    attachChatPersistence,
+    completePersistedTask,
+    getChatPersistenceState,
+    persistTaskIfUnacked,
+} from '../../src/luker-dispatch/chat-persistence.js';
 
 let seq = 0;
 function makeReq(body = {}) {
@@ -22,134 +31,126 @@ function makeReq(body = {}) {
     };
 }
 
-describe('luker-generation SSE framing detection & terminal job guards', () => {
+describe('text-stream-parser SSE framing detection & chat-persistence terminal guards', () => {
     test('non-streaming JSON with blank-line keepalives or pretty-printed blank lines is not misclassified as SSE', () => {
-        const chatReq = makeReq({ chat_completion_source: 'openai', stream: false });
-        const chatJob = createGenerationJob(chatReq, { job_id: `json-keepalive-${++seq}` });
-        accumulateChunkTextIntoJob(chatJob, Buffer.from('\n\n'));
-        accumulateChunkTextIntoJob(chatJob, Buffer.from(
+        const chatState = createTextStreamState({ api: 'openai', isStream: false });
+        feedTextStreamChunk(chatState, Buffer.from('\n\n'));
+        feedTextStreamChunk(chatState, Buffer.from(
             '{\n\n  "choices": [\n\n    { "message": { "role": "assistant", "content": "Clean JSON reply" } }\n  ]\n}',
         ));
-        finalizeJobProtocolStream(chatJob);
-        expect(chatJob.parseError).toBeFalsy();
-        expect(chatJob._streamMode).toBe('json');
-        expect(chatJob.text).toBe('Clean JSON reply');
+        finalizeTextStream(chatState);
+        expect(chatState.parseError).toBeFalsy();
+        expect(chatState.streamMode).toBe('json');
+        expect(chatState.text).toBe('Clean JSON reply');
 
-        const legacyReq = makeReq({ api_type: 'kobold', streaming: false });
-        const legacyJob = createGenerationJob(legacyReq, { job_id: `legacy-keepalive-${++seq}` });
-        accumulateChunkTextIntoJob(legacyJob, Buffer.from('\n\n{\n\n  "results": [{ "text": "Legacy JSON reply" }]\n}'));
-        finalizeJobProtocolStream(legacyJob);
-        expect(legacyJob._streamMode).not.toBe('sse');
-        expect(legacyJob.text).toBe('Legacy JSON reply');
+        const legacyState = createTextStreamState({ api: 'kobold', isStream: false });
+        feedTextStreamChunk(legacyState, Buffer.from('\n\n{\n\n  "results": [{ "text": "Legacy JSON reply" }]\n}'));
+        finalizeTextStream(legacyState);
+        expect(legacyState.streamMode).not.toBe('sse');
+        expect(legacyState.text).toBe('Legacy JSON reply');
     });
 
     test('genuine SSE frames preceded by blank lines are still detected as SSE', () => {
-        const req = makeReq({ chat_completion_source: 'openai' });
-        const job = createGenerationJob(req, { job_id: `sse-leading-blank-${++seq}` });
-        accumulateChunkTextIntoJob(job, Buffer.from('\n\n'));
-        accumulateChunkTextIntoJob(job, Buffer.from('data: {"choices":[{"delta":{"content":"Streamed"}}]}\n\ndata: [DONE]\n\n'));
-        finalizeJobProtocolStream(job);
-        expect(job._streamMode).toBe('sse');
-        expect(job.parseError).toBeFalsy();
-        expect(job.text).toBe('Streamed');
+        const state = createTextStreamState({ api: 'openai' });
+        feedTextStreamChunk(state, Buffer.from('\n\n'));
+        feedTextStreamChunk(state, Buffer.from('data: {"choices":[{"delta":{"content":"Streamed"}}]}\n\ndata: [DONE]\n\n'));
+        finalizeTextStream(state);
+        expect(state.streamMode).toBe('sse');
+        expect(state.parseError).toBeFalsy();
+        expect(state.text).toBe('Streamed');
     });
 
-    test('finalizeJobProtocolStream records json parseError for malformed non-streaming response bodies', () => {
-        const htmlReq = makeReq({ chat_completion_source: 'openai', stream: false });
-        const htmlJob = createGenerationJob(htmlReq, { job_id: `bad-html-${++seq}` });
-        accumulateChunkTextIntoJob(htmlJob, Buffer.from('<html>502 Bad Gateway</html>'));
-        finalizeJobProtocolStream(htmlJob);
-        expect(htmlJob.parseError?.stage).toBe('json');
+    test('finalizeTextStream records json parseError for malformed non-streaming response bodies', () => {
+        const htmlState = createTextStreamState({ api: 'openai', isStream: false });
+        feedTextStreamChunk(htmlState, Buffer.from('<html>502 Bad Gateway</html>'));
+        finalizeTextStream(htmlState);
+        expect(htmlState.parseError?.stage).toBe('json');
 
-        const truncReq = makeReq({ chat_completion_source: 'openai', stream: false });
-        const truncJob = createGenerationJob(truncReq, { job_id: `bad-trunc-${++seq}` });
-        accumulateChunkTextIntoJob(truncJob, Buffer.from('{"choices": ['));
-        finalizeJobProtocolStream(truncJob);
-        expect(truncJob.parseError?.stage).toBe('json');
+        const truncState = createTextStreamState({ api: 'openai', isStream: false });
+        feedTextStreamChunk(truncState, Buffer.from('{"choices": ['));
+        finalizeTextStream(truncState);
+        expect(truncState.parseError?.stage).toBe('json');
     });
 
-    test('explicit non-streaming job rejects SSE-framed response body instead of switching to SSE mode', () => {
-        const req = makeReq({ chat_completion_source: 'openai', stream: false });
-        const job = createGenerationJob(req, { job_id: `nonstream-sse-${++seq}` });
-        accumulateChunkTextIntoJob(job, Buffer.from('data: {"choices":[{"delta":{"content":"leaked"}}]}\n\ndata: [DONE]\n\n'));
-        finalizeJobProtocolStream(job);
-        expect(job._streamMode).not.toBe('sse');
-        expect(job.text).toBe('');
-        expect(job.parsedTurn ?? null).toBeNull();
-        expect(job.parseError?.stage).toBe('json');
+    test('explicit non-streaming state rejects SSE-framed response body instead of switching to SSE mode', () => {
+        const state = createTextStreamState({ api: 'openai', isStream: false });
+        feedTextStreamChunk(state, Buffer.from('data: {"choices":[{"delta":{"content":"leaked"}}]}\n\ndata: [DONE]\n\n'));
+        finalizeTextStream(state);
+        expect(state.streamMode).not.toBe('sse');
+        expect(state.text).toBe('');
+        expect(state.parsedTurn ?? null).toBeNull();
+        expect(state.parseError?.stage).toBe('json');
     });
 
-    test('completeGenerationJobFromText guards failed, cancelled, completed, and aborted jobs', async () => {
+    test('completePersistedTask guards failed, cancelled, completed, and aborted tasks', async () => {
         const req = makeReq({ model: 'gpt-4o' });
+        const target = { kind: 'group', id: 'guard-g1' };
 
-        const failedJob = createGenerationJob(req, { job_id: `guard-failed-${++seq}` });
-        failGenerationJob(failedJob, 'aborted by client');
-        await completeGenerationJobFromText(req, failedJob, 'should not overwrite', 'gpt-4o');
-        expect(failedJob.status).toBe('failed');
-        expect(failedJob.error).toBe('aborted by client');
-        expect(failedJob.persistenceTimer).toBeNull();
+        const failedTask = createDeliveryTask(req, { taskId: `guard-failed-${++seq}` });
+        attachChatPersistence(failedTask, { request: req, persistTarget: target });
+        failDeliveryTask(failedTask, 'aborted by client');
+        await completePersistedTask(failedTask, { text: 'should not overwrite', modelName: 'gpt-4o' });
+        expect(failedTask.status).toBe('failed');
+        expect(failedTask.error).toBe('aborted by client');
+        expect(getChatPersistenceState(failedTask).persistenceTimer).toBeNull();
 
-        const abortedJob = createGenerationJob(req, { job_id: `guard-aborted-${++seq}` });
+        const abortedTask = createDeliveryTask(req, { taskId: `guard-aborted-${++seq}` });
+        attachChatPersistence(abortedTask, { request: req, persistTarget: target });
         const ac = new AbortController();
-        abortedJob.abortController = ac;
+        abortedTask.abortController = ac;
         ac.abort('user stopped');
-        await completeGenerationJobFromText(req, abortedJob, 'partial', 'gpt-4o');
-        expect(abortedJob.status).toBe('failed');
-        expect(abortedJob.persistenceTimer).toBeNull();
+        await completePersistedTask(abortedTask, { text: 'partial', modelName: 'gpt-4o' });
+        expect(abortedTask.status).toBe('failed');
+        expect(getChatPersistenceState(abortedTask).persistenceTimer).toBeNull();
 
-        const completedJob = createGenerationJob(req, { job_id: `guard-completed-${++seq}` });
-        completedJob.status = 'completed';
-        completedJob.persisted = true;
-        const result = await completeGenerationJobFromText(req, completedJob, 'duplicate', 'gpt-4o');
+        const completedTask = createDeliveryTask(req, { taskId: `guard-completed-${++seq}` });
+        attachChatPersistence(completedTask, { request: req, persistTarget: target });
+        markDeliveryTaskPersisted(completedTask);
+        completeDeliveryTask(completedTask);
+        const result = await completePersistedTask(completedTask, { text: 'duplicate', modelName: 'gpt-4o' });
         expect(result).toBe(true);
-        expect(completedJob.status).toBe('completed');
-        expect(completedJob.persistenceTimer).toBeNull();
+        expect(completedTask.status).toBe('completed');
+        expect(getChatPersistenceState(completedTask).persistenceTimer).toBeNull();
     });
 
-    test('failGenerationJob does not overwrite terminal jobs and persistGenerationJobIfUnacked skips jobs with parseError', async () => {
+    test('failDeliveryTask does not overwrite terminal tasks and persistTaskIfUnacked skips failed tasks', async () => {
         const req = makeReq({ chat_completion_source: 'openai', model: 'gpt-4o' });
 
-        const doneJob = createGenerationJob(req, { job_id: `term-done-${++seq}` });
-        doneJob.status = 'completed';
-        failGenerationJob(doneJob, 'late error');
-        expect(doneJob.status).toBe('completed');
+        const doneTask = createDeliveryTask(req, { taskId: `term-done-${++seq}` });
+        completeDeliveryTask(doneTask);
+        failDeliveryTask(doneTask, 'late error');
+        expect(doneTask.status).toBe('completed');
 
-        const failedJob = createGenerationJob(req, { job_id: `term-failed-${++seq}` });
-        failGenerationJob(failedJob, 'first error');
-        failGenerationJob(failedJob, 'second error');
-        expect(failedJob.error).toBe('first error');
+        const failedTask = createDeliveryTask(req, { taskId: `term-failed-${++seq}` });
+        failDeliveryTask(failedTask, 'first error');
+        failDeliveryTask(failedTask, 'second error');
+        expect(failedTask.error).toBe('first error');
 
-        const errJob = createGenerationJob(req, {
-            job_id: `parse-err-persist-${++seq}`,
-            persist_target: { kind: 'group', id: 'g1', char_name: 'Iris' },
+        const errTask = createDeliveryTask(req, { taskId: `parse-err-persist-${++seq}` });
+        attachChatPersistence(errTask, {
+            request: req,
+            persistTarget: { kind: 'group', id: 'g1', char_name: 'Iris' },
         });
-        errJob.text = 'partial text before error';
-        errJob.parseError = { protocol: 'openai_chat', stage: 'provider_error', message: 'Overloaded' };
-        const persisted = await persistGenerationJobIfUnacked(errJob);
+        failDeliveryTask(errTask, 'Overloaded');
+        const persisted = await persistTaskIfUnacked(errTask);
         expect(persisted).toBe(false);
     });
 
-    test('updates _parsedRawNonStreamPayload on buffered JSON chunks and resets it when recycling a job_id', () => {
-        const req = makeReq({ chat_completion_source: 'openai', stream: false });
-        const jobId = `recycle-raw-${++seq}`;
-        const job = createGenerationJob(req, { job_id: jobId });
-        expect(job._parsedRawNonStreamPayload).toBeNull();
+    test('updates parsedRawNonStreamPayload on buffered JSON chunks', () => {
+        const state = createTextStreamState({ api: 'openai', isStream: false });
+        expect(state.parsedRawNonStreamPayload).toBeNull();
 
         const firstPayload = { id: 'resp_1', choices: [{ message: { role: 'assistant', content: 'first' } }] };
         const secondPayload = { id: 'resp_2', choices: [{ message: { role: 'assistant', content: 'second' } }] };
-        accumulateChunkTextIntoJob(job, Buffer.from(JSON.stringify(firstPayload)));
-        expect(job._streamMode).toBe('json');
-        expect(job._parsedRawNonStreamPayload).toEqual(firstPayload);
+        feedTextStreamChunk(state, Buffer.from(JSON.stringify(firstPayload)));
+        expect(state.streamMode).toBe('json');
+        expect(state.parsedRawNonStreamPayload).toEqual(firstPayload);
 
-        accumulateChunkTextIntoJob(job, Buffer.from(JSON.stringify(secondPayload)));
-        expect(job._parsedRawNonStreamPayload).toEqual(secondPayload);
-
-        const recycled = createGenerationJob(req, { job_id: jobId });
-        expect(recycled).toBe(job);
-        expect(recycled._parsedRawNonStreamPayload).toBeNull();
+        feedTextStreamChunk(state, Buffer.from(JSON.stringify(secondPayload)));
+        expect(state.parsedRawNonStreamPayload).toEqual(secondPayload);
     });
 
-    test('persistGenerationJobIfUnacked strips uppercase .PNG extension when persisting character chats', async () => {
+    test('persistTaskIfUnacked strips uppercase .PNG extension when persisting character chats', async () => {
         const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-gen-upper-png-'));
         const handle = 'proto-upper-png';
         const directories = {
@@ -171,19 +172,19 @@ describe('luker-generation SSE framing detection & terminal job guards', () => {
                 user: { profile: { handle }, directories },
                 body: { chat_completion_source: 'openai', model: 'gpt-4o' },
             };
-            const job = createGenerationJob(req, {
-                job_id: `upper-png-persist-${++seq}`,
-                persist_target: {
+            const task = createDeliveryTask(req, { taskId: `upper-png-persist-${++seq}` });
+            attachChatPersistence(task, {
+                request: req,
+                persistTarget: {
                     kind: 'character',
                     avatar_url: 'Alice.PNG',
                     file_name: 'session-1.jsonl',
                     char_name: 'Alice',
                 },
             });
-            job.status = 'awaiting_ack';
-            job.text = 'Persisted reply';
+            await completePersistedTask(task, { text: 'Persisted reply', modelName: 'gpt-4o' });
 
-            const persisted = await persistGenerationJobIfUnacked(job);
+            const persisted = await persistTaskIfUnacked(task);
             expect(persisted).toBe(true);
 
             const saved = await getChatRepo().get(handle, 'Alice', 'session-1', { isGroup: false });

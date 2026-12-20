@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 
 import { createDeliveryServer } from '../src/ws-delivery.js';
 import { runLukerDispatch } from '../src/luker-dispatch/runner.js';
+import { createTextDispatchPipeline } from '../src/luker-dispatch/text-pipeline.js';
 import { dispatchOpenAICompatible } from '../src/luker-dispatch/providers/chat-completions/openai-compatible.js';
 import {
     applyPlainTextResultToResponseParts,
@@ -13,7 +14,8 @@ import {
     preparePlainTextToolRequest,
 } from '../src/luker-dispatch/plain-text-tool-calling.js';
 import { getBufferForHandle } from '../src/request-inspector.js';
-import { getTaskByRequestId } from '../src/endpoints/backends/luker-generation.js';
+import { getTaskByRequestId } from '../src/ws-delivery/task-store.js';
+import { getChatPersistenceState, getTaskDisplayText } from '../src/luker-dispatch/chat-persistence.js';
 import {
     createLukerDelivery,
     getLukerResponseMeta,
@@ -88,6 +90,11 @@ function startLukerApp(upstreamBaseUrl) {
     app.post('/api/backends/chat-completions/generate', (req, res) =>
         runLukerDispatch(req, res, {
             endpoint: 'chat-completions',
+            pipeline: createTextDispatchPipeline({
+                endpoint: 'chat-completions',
+                enableCompatRewrite: true,
+                enablePlainTextTools: true,
+            }),
             select: () => async (ctx) => {
                 ctx.body.reverse_proxy = `${upstreamBaseUrl}/v1`;
                 ctx.body.proxy_password = 'test-key';
@@ -314,17 +321,21 @@ describe('Plain-text backend orchestration end-to-end (HTTP passthrough + WS met
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
                 ...body,
-                luker_generation: { job_id: requestId },
+                luker_generation: {
+                    job_id: requestId,
+                    persist_target: { kind: 'group', id: `pt-${requestId}`, char_name: 'Assistant' },
+                },
             }),
         });
         const rawBodyText = await resp.text();
         const meta = getLukerResponseMeta(resp);
         const job = getTaskByRequestId(requestId, HANDLE);
-        if (job?.persistenceTimer) {
-            clearTimeout(job.persistenceTimer);
-            job.persistenceTimer = null;
+        const pState = getChatPersistenceState(job);
+        if (pState?.persistenceTimer) {
+            clearTimeout(pState.persistenceTimer);
+            pState.persistenceTimer = null;
         }
-        return { resp, rawBodyText, meta, job };
+        return { resp, rawBodyText, meta, job, pState };
     }
 
     test('streaming plain-text call: strips internal config upstream, preserves native SSE bytes, delivers parsed calls via WS meta, and preserves Inspector reasoning + text + call region', async () => {
@@ -378,8 +389,8 @@ describe('Plain-text backend orchestration end-to-end (HTTP passthrough + WS met
             arguments: '{"city":"Bergen"}',
         });
 
-        // Job text keeps only displayText (never raw XML).
-        expect(job.text).toBe('Looking that up.');
+        // Persisted recovery text keeps only displayText (never raw XML).
+        expect(getTaskDisplayText(job)).toBe('Looking that up.');
 
         // Inspector entry preserves reasoning -> text -> plain_text_tool_calls order.
         const entry = getBufferForHandle(HANDLE).find(e => e.id === meta.plain_text_function_call.inspectorEntryId);
@@ -456,7 +467,7 @@ describe('Plain-text backend orchestration end-to-end (HTTP passthrough + WS met
         expect(ptMeta.originalError).toContain('not valid JSON');
         expect(ptMeta.displayText).toBe('Checking fixed.');
         expect(ptMeta.toolCalls[0].function).toEqual({ name: 'get_weather', arguments: '{"city":"Oslo"}' });
-        expect(job.text).toBe('Checking fixed.');
+        expect(getTaskDisplayText(job)).toBe('Checking fixed.');
 
         // Request Inspector preserves BOTH original failure and linked retry entry.
         const buf = getBufferForHandle(HANDLE);
@@ -499,7 +510,7 @@ describe('Plain-text backend orchestration end-to-end (HTTP passthrough + WS met
             res.end(JSON.stringify({ error: { message: 'upstream retry exploded' } }));
         });
 
-        const { meta, job } = await sendProxied('pt-e2e-retry-http500', {
+        const { meta, job, pState } = await sendProxied('pt-e2e-retry-http500', {
             chat_completion_source: 'openai',
             model: 'gpt-4o',
             stream: false,
@@ -521,8 +532,8 @@ describe('Plain-text backend orchestration end-to-end (HTTP passthrough + WS met
         expect(ptMeta.error).toContain('upstream retry exploded');
         expect(ptMeta.originalError).toContain('not valid JSON');
         expect(ptMeta.toolCalls).toEqual([]);
-        expect(job.text).toBe('');
-        expect(job.parsedTurn).toBeNull();
+        expect(getTaskDisplayText(job)).toBe('');
+        expect(pState.parsedTurn).toBeNull();
         expect(job.status).toBe('failed');
 
         const buf = getBufferForHandle(HANDLE);
@@ -556,7 +567,7 @@ describe('Plain-text backend orchestration end-to-end (HTTP passthrough + WS met
             res.end(JSON.stringify({ error: { message: 'rate limit exceeded' } }));
         });
 
-        const { meta, job } = await sendProxied('pt-e2e-retry-provider-err', {
+        const { meta, job, pState } = await sendProxied('pt-e2e-retry-provider-err', {
             chat_completion_source: 'openai',
             model: 'gpt-4o',
             stream: false,
@@ -577,8 +588,8 @@ describe('Plain-text backend orchestration end-to-end (HTTP passthrough + WS met
         expect(ptMeta.attempt).toBe(2);
         expect(ptMeta.error).toContain('rate limit exceeded');
         expect(job.status).toBe('failed');
-        expect(job.parsedTurn).toBeNull();
-        expect(job.text).toBe('');
+        expect(pState.parsedTurn).toBeNull();
+        expect(getTaskDisplayText(job)).toBe('');
 
         const buf = getBufferForHandle(HANDLE);
         const retryEntry = buf.find(e => e.id === ptMeta.inspectorEntryId);
@@ -643,7 +654,7 @@ describe('Plain-text backend orchestration end-to-end (HTTP passthrough + WS met
         expect(ptMeta.attempt).toBe(2);
         expect(ptMeta.displayText).toBe('I do not need a tool; the sky is clear.');
         expect(ptMeta.replacedTurn).toEqual(expect.objectContaining({ finishReason: 'stop' }));
-        expect(job.text).toBe('I do not need a tool; the sky is clear.');
+        expect(getTaskDisplayText(job)).toBe('I do not need a tool; the sky is clear.');
     });
 
     test('preparePlainTextToolRequest strips native replay envelopes carrying tool calls or stale triggers while keeping normal thinking envelopes', () => {
@@ -705,7 +716,7 @@ describe('Plain-text backend orchestration end-to-end (HTTP passthrough + WS met
         const receivedPayloads = [];
         const { postProcessPrompt, PROMPT_PROCESSING_TYPE } = await import('../src/prompt-converters.js');
         const { runLukerDispatch } = await import('../src/luker-dispatch/runner.js');
-        const { getTaskByRequestId } = await import('../src/endpoints/backends/luker-generation.js');
+        const { getTaskByRequestId } = await import('../src/ws-delivery/task-store.js');
 
         let attemptIdx = 0;
         const req = {
@@ -745,7 +756,12 @@ describe('Plain-text backend orchestration end-to-end (HTTP passthrough + WS met
 
         await runLukerDispatch(req, res, {
             endpoint: 'chat-completions',
-            postProcessMessages: (msgs) => postProcessPrompt(msgs, PROMPT_PROCESSING_TYPE.MERGE),
+            pipeline: createTextDispatchPipeline({
+                endpoint: 'chat-completions',
+                enableCompatRewrite: true,
+                enablePlainTextTools: true,
+                postProcessMessages: (msgs) => postProcessPrompt(msgs, PROMPT_PROCESSING_TYPE.MERGE),
+            }),
             select: () => async (ctx) => {
                 attemptIdx += 1;
                 receivedPayloads.push(structuredClone(ctx.body.messages));

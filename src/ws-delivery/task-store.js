@@ -1,0 +1,633 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
+
+import { redactText } from '../util/redact.js';
+import { dispatchLog as console, withDispatchLogging } from '../luker-dispatch/logging.js';
+import {
+    getRequestTransientSession,
+    getTransientSessionForUser,
+    TRANSIENT_SESSION_HEADER,
+    TransientSessionError,
+} from '../transient-sessions.js';
+
+const deliveryTasks = new Map();
+const taskSubscribers = new Map();
+const taskHooks = new WeakMap();
+
+// In-memory delivery task registry bounds: cap retained task snapshots,
+// per-task event replay queues, and total retained payload bytes so multi-MB
+// image/multimodal responses cannot exhaust Node V8 old-space heap on
+// long-running servers or mobile runtimes.
+const DELIVERY_TASK_MAX_ITEMS = 128;
+const DELIVERY_TASK_TTL_MS = 2 * 60 * 60 * 1000;
+const DELIVERY_TASK_MAX_EVENTS = 8000;
+const DEFAULT_DELIVERY_TASK_BYTE_BUDGET_BYTES = 64 * 1024 * 1024;
+let deliveryTaskByteBudgetBytes = DEFAULT_DELIVERY_TASK_BYTE_BUDGET_BYTES;
+let totalDeliveryTaskBytes = 0;
+
+export const TERMINAL_DELIVERY_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+
+function estimateEventBytes(rawData) {
+    if (typeof rawData === 'string') {
+        return rawData.length * 2;
+    }
+    if (rawData && typeof rawData === 'object') {
+        const inner = rawData.data;
+        if (Buffer.isBuffer(inner) || ArrayBuffer.isView(inner)) {
+            return inner.byteLength + 64;
+        }
+        if (typeof inner === 'string') {
+            return inner.length * 2 + 64;
+        }
+        return 128;
+    }
+    return 64;
+}
+
+function adjustTaskPayloadBytes(task, delta) {
+    if (!task || !Number.isFinite(delta) || delta === 0) {
+        return;
+    }
+    const prev = Number(task._payloadBytes || 0);
+    const next = Math.max(0, prev + delta);
+    task._payloadBytes = next;
+    totalDeliveryTaskBytes = Math.max(0, totalDeliveryTaskBytes + (next - prev));
+}
+
+function getOrCreateHookLists(task) {
+    let lists = taskHooks.get(task);
+    if (!lists) {
+        lists = {
+            onReset: [],
+            onTerminal: [],
+            onEvict: [],
+            getStatusSnapshot: [],
+        };
+        taskHooks.set(task, lists);
+    }
+    return lists;
+}
+
+function invokeTaskHooks(task, hookName) {
+    const lists = taskHooks.get(task);
+    if (!lists) return;
+    const handlers = lists[hookName];
+    if (!Array.isArray(handlers) || handlers.length === 0) return;
+    for (const handler of [...handlers]) {
+        try {
+            handler(task);
+        } catch (error) {
+            console.warn(`[DeliveryTaskStore] ${hookName} hook threw`, error);
+        }
+    }
+}
+
+export function registerTaskHooks(task, hooks = {}) {
+    if (!task || typeof task !== 'object' || !hooks || typeof hooks !== 'object') {
+        return;
+    }
+    const lists = getOrCreateHookLists(task);
+    if (typeof hooks.onReset === 'function') lists.onReset.push(hooks.onReset);
+    if (typeof hooks.onTerminal === 'function') lists.onTerminal.push(hooks.onTerminal);
+    if (typeof hooks.onEvict === 'function') lists.onEvict.push(hooks.onEvict);
+    if (typeof hooks.getStatusSnapshot === 'function') lists.getStatusSnapshot.push(hooks.getStatusSnapshot);
+}
+
+export function releaseTaskPayloadBuffers(task) {
+    if (!task || typeof task !== 'object') {
+        return;
+    }
+    const prev = Number(task._payloadBytes || 0);
+    if (prev > 0) {
+        task._payloadBytes = 0;
+        totalDeliveryTaskBytes = Math.max(0, totalDeliveryTaskBytes - prev);
+    }
+    if (Array.isArray(task.events)) {
+        task.events.length = 0;
+    }
+}
+
+function deleteDeliveryTask(id, task) {
+    if (task) {
+        invokeTaskHooks(task, 'onEvict');
+        taskHooks.delete(task);
+        releaseTaskPayloadBuffers(task);
+    }
+    taskSubscribers.delete(id);
+    deliveryTasks.delete(id);
+}
+
+function evictTerminalTasksForByteBudget() {
+    if (totalDeliveryTaskBytes <= deliveryTaskByteBudgetBytes) {
+        return;
+    }
+    for (const [key, task] of deliveryTasks.entries()) {
+        if (totalDeliveryTaskBytes <= deliveryTaskByteBudgetBytes) {
+            break;
+        }
+        if (!TERMINAL_DELIVERY_STATUSES.has(String(task?.status || ''))) {
+            continue;
+        }
+        deleteDeliveryTask(key, task);
+    }
+}
+
+export function pruneDeliveryTasks() {
+    const now = Date.now();
+    const ordinaryKeys = [];
+    for (const [key, task] of deliveryTasks.entries()) {
+        if (task.transientSessionId) continue;
+        const updatedAt = Number(task?.updatedAt || task?.createdAt || 0);
+        if (!updatedAt || (now - updatedAt) > DELIVERY_TASK_TTL_MS) {
+            deleteDeliveryTask(key, task);
+        } else {
+            ordinaryKeys.push(key);
+        }
+    }
+
+    for (const oldestKey of ordinaryKeys.slice(0, Math.max(0, ordinaryKeys.length - DELIVERY_TASK_MAX_ITEMS))) {
+        deleteDeliveryTask(oldestKey, deliveryTasks.get(oldestKey));
+    }
+
+    evictTerminalTasksForByteBudget();
+}
+
+export function setDeliveryTaskByteBudgetForTest(budgetBytes) {
+    deliveryTaskByteBudgetBytes = budgetBytes == null
+        ? DEFAULT_DELIVERY_TASK_BYTE_BUDGET_BYTES
+        : Math.max(1, Math.floor(Number(budgetBytes) || 1));
+}
+
+export function getDeliveryTaskByteBudgetStats() {
+    return {
+        totalBytes: totalDeliveryTaskBytes,
+        budgetBytes: deliveryTaskByteBudgetBytes,
+        taskCount: deliveryTasks.size,
+    };
+}
+
+export function getTaskByRequestId(requestId, expectedOwner, transientSessionId) {
+    const id = String(requestId || '');
+    if (!id) return null;
+    const task = deliveryTasks.get(id);
+    if (!task) return null;
+    if (String(expectedOwner || '') !== String(task.owner || '')) {
+        throw new Error('forbidden');
+    }
+    const session = getTransientSessionForUser(transientSessionId, expectedOwner);
+    if (task.transientSessionId !== session?.id) {
+        throw new Error('forbidden');
+    }
+    return task;
+}
+
+export function getDeliveryTaskForRequest(request, taskId) {
+    pruneDeliveryTasks();
+    const task = deliveryTasks.get(String(taskId || ''));
+    if (!task || task.owner !== request?.user?.profile?.handle) {
+        return null;
+    }
+    const sessionId = request.headers?.[TRANSIENT_SESSION_HEADER.toLowerCase()];
+    const session = getTransientSessionForUser(sessionId, request.user.profile.handle);
+    if (task.transientSessionId !== session?.id) {
+        return null;
+    }
+    return task;
+}
+
+export function createDeliveryTask(request, options) {
+    if (!options || typeof options !== 'object') {
+        return null;
+    }
+
+    const rawId = options.taskId ?? options.job_id;
+    const taskId = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : '';
+    if (!taskId) {
+        return null;
+    }
+
+    const now = Date.now();
+    const owner = String(request?.user?.profile?.handle || '');
+    const session = getRequestTransientSession(request);
+    const existing = deliveryTasks.get(taskId);
+    if (existing && (existing.owner !== owner || existing.transientSessionId !== session?.id)) {
+        throw new TransientSessionError(409, 'TRANSIENT_JOB_SCOPE_CONFLICT', 'The generation job belongs to a different request scope.');
+    }
+
+    const task = existing || {
+        id: taskId,
+        attempt: 1,
+        owner,
+        endpoint: String(options.endpoint || ''),
+        createdAt: now,
+        updatedAt: now,
+        finishedAt: null,
+        status: 'running',
+        error: '',
+        cancelledByUser: false,
+        abortController: null,
+        events: [],
+        lastSeq: 0,
+        _payloadBytes: 0,
+        externalAckRequired: false,
+        persisted: false,
+        acked: false,
+        ackedAt: null,
+        ...(session ? { transientSessionId: session.id } : {}),
+    };
+
+    // A recycled taskId (client retry re-POSTing the same requestId) must
+    // start from a clean stream state and isolate superseded attempt-bound WS
+    // subscribers while keeping unbound recovery subscribers attached.
+    if (existing) {
+        try { existing.abortController?.abort('superseded by retry'); } catch { /* ignore */ }
+        task.attempt = Number(task.attempt || 1) + 1;
+        invokeTaskHooks(task, 'onReset');
+        taskHooks.delete(task);
+        releaseTaskPayloadBuffers(task);
+        task.events = [];
+        task.lastSeq = 0;
+    }
+
+    task.endpoint = String(options.endpoint || task.endpoint || '');
+    task.status = 'running';
+    task.updatedAt = now;
+    task.finishedAt = null;
+    task.error = '';
+    task.cancelledByUser = false;
+    task.abortController = null;
+    task.externalAckRequired = false;
+    task.persisted = false;
+    task.acked = false;
+    task.ackedAt = null;
+    if (!Array.isArray(task.events)) {
+        task.events = [];
+    }
+
+    deliveryTasks.set(taskId, task);
+    if (existing) {
+        notifyTaskStatus(task);
+    }
+    pruneDeliveryTasks();
+    return task;
+}
+
+export function attachTaskToRequest(request, task) {
+    if (!request || typeof request !== 'object') {
+        return;
+    }
+    request.lukerGenerationJob = task || null;
+}
+
+export function getTaskFromRequest(request) {
+    return request?.lukerGenerationJob || null;
+}
+
+function notifyTaskSubscribers(task, payload) {
+    if (!task) return;
+    const set = taskSubscribers.get(String(task.id));
+    if (!set || set.size === 0) return;
+    for (const cb of Array.from(set)) {
+        try {
+            cb(payload, task);
+        } catch (error) {
+            console.warn('[DeliveryTaskStore] subscriber threw', error);
+        }
+    }
+}
+
+export function notifyTaskStatus(task) {
+    if (!task) return;
+    const payload = {
+        type: 'status',
+        status: task.status,
+        text: '',
+        last_seq: task.lastSeq,
+        error: task.error || '',
+        finished_at: task.finishedAt || null,
+    };
+    const lists = taskHooks.get(task);
+    if (lists && lists.getStatusSnapshot.length > 0) {
+        for (const fn of [...lists.getStatusSnapshot]) {
+            try {
+                const extra = fn(task);
+                if (extra && typeof extra === 'object') {
+                    Object.assign(payload, extra);
+                }
+            } catch (error) {
+                console.warn('[DeliveryTaskStore] getStatusSnapshot hook threw', error);
+            }
+        }
+    }
+    notifyTaskSubscribers(task, payload);
+}
+
+export function appendDeliveryEvent(task, event) {
+    if (!task) {
+        return;
+    }
+
+    const nextSeq = Number(task.lastSeq || 0) + 1;
+    task.lastSeq = nextSeq;
+    const entry = { seq: nextSeq, data: event, ts: Date.now() };
+    task.events.push(entry);
+    adjustTaskPayloadBytes(task, estimateEventBytes(event));
+
+    if (!task.transientSessionId && task.events.length > DELIVERY_TASK_MAX_EVENTS) {
+        const evicted = task.events.splice(0, task.events.length - DELIVERY_TASK_MAX_EVENTS);
+        let evictedBytes = 0;
+        for (const item of evicted) {
+            evictedBytes += estimateEventBytes(item.data);
+        }
+        adjustTaskPayloadBytes(task, -evictedBytes);
+    }
+    if (totalDeliveryTaskBytes > deliveryTaskByteBudgetBytes) {
+        evictTerminalTasksForByteBudget();
+    }
+    task.updatedAt = Date.now();
+    notifyTaskSubscribers(task, { type: 'event', entry });
+}
+
+export function subscribeToTask(taskId, callback, options = {}) {
+    const id = String(taskId || '');
+    if (!id || typeof callback !== 'function') {
+        return () => {};
+    }
+    const fromSeq = Number(options.fromSeq || 0);
+    const bindAttempt = Boolean(options.bindAttempt);
+    const initialTask = deliveryTasks.get(id);
+    const boundAttempt = bindAttempt ? Number(initialTask?.attempt || 1) : null;
+
+    if (fromSeq > 0 && initialTask && Array.isArray(initialTask.events)) {
+        for (const entry of initialTask.events) {
+            if (entry.seq >= fromSeq) {
+                try {
+                    callback({ type: 'event', entry });
+                } catch (error) {
+                    console.warn('[DeliveryTaskStore] subscriber threw during replay', error);
+                }
+            }
+        }
+    }
+
+    const subscriber = boundAttempt !== null
+        ? (payload, task) => {
+            if (task && Number(task.attempt || 1) !== boundAttempt) {
+                return;
+            }
+            callback(payload);
+        }
+        : callback;
+
+    let set = taskSubscribers.get(id);
+    if (!set) {
+        set = new Set();
+        taskSubscribers.set(id, set);
+    }
+    set.add(subscriber);
+    return () => {
+        const current = taskSubscribers.get(id);
+        if (current) {
+            current.delete(subscriber);
+            if (current.size === 0) taskSubscribers.delete(id);
+        }
+    };
+}
+
+export function completeDeliveryTask(task) {
+    if (!task) {
+        return false;
+    }
+    if (task.status === 'cancelled' || task.status === 'failed') {
+        task.abortController = null;
+        invokeTaskHooks(task, 'onTerminal');
+        return false;
+    }
+    if (task.status === 'completed') {
+        task.abortController = null;
+        return true;
+    }
+    if (task.abortController?.signal?.aborted) {
+        const reason = task.abortController.signal.reason;
+        failDeliveryTask(task, reason instanceof Error ? reason.message : String(reason || 'Aborted'));
+        return false;
+    }
+
+    const now = Date.now();
+    task.status = 'completed';
+    task.error = '';
+    task.updatedAt = now;
+    task.finishedAt = now;
+    task.abortController = null;
+    invokeTaskHooks(task, 'onTerminal');
+    notifyTaskStatus(task);
+    return true;
+}
+
+export function failDeliveryTask(task, errorMessage = 'Unknown error occurred') {
+    if (!task) {
+        return;
+    }
+    if (TERMINAL_DELIVERY_STATUSES.has(String(task.status || ''))) {
+        task.abortController = null;
+        invokeTaskHooks(task, 'onTerminal');
+        return;
+    }
+    const now = Date.now();
+    task.status = 'failed';
+    task.error = redactText(errorMessage || 'Unknown error occurred');
+    task.updatedAt = now;
+    task.finishedAt = now;
+    task.abortController = null;
+    invokeTaskHooks(task, 'onTerminal');
+    notifyTaskStatus(task);
+}
+
+/**
+ * Abort a running delivery task from the request inspector or transient
+ * cancellation path. Appends `{ kind: 'error', data: { code: 'aborted' } }`
+ * BEFORE firing `abortController.abort()` so WS subscribers always receive a
+ * real client-side AbortError even when an upstream dispatch catches abort and
+ * returns quietly.
+ *
+ * @param {object} task
+ * @param {string} [reason]
+ * @returns {boolean}
+ */
+export function abortDeliveryTaskForInspector(task, reason = 'Aborted from request inspector') {
+    if (!task) return false;
+    if (!['running', 'queued'].includes(String(task.status || ''))) return false;
+
+    const now = Date.now();
+    task.status = 'cancelled';
+    task.cancelledByUser = true;
+    task.error = String(reason || 'Aborted from request inspector');
+    task.updatedAt = now;
+    task.finishedAt = now;
+    task.persisted = false;
+
+    appendDeliveryEvent(task, {
+        kind: 'error',
+        data: { code: 'aborted', message: task.error },
+    });
+
+    if (task.abortController && !task.abortController.signal?.aborted) {
+        try { task.abortController.abort(task.error); } catch { /* already aborted */ }
+    }
+    task.abortController = null;
+    invokeTaskHooks(task, 'onTerminal');
+    notifyTaskStatus(task);
+    return true;
+}
+
+export function cancelDeliveryTaskForRequest(request, taskId, reason = 'Cancelled by user') {
+    pruneDeliveryTasks();
+    const id = String(taskId || '').trim();
+    if (!id) {
+        return { ok: false, status: 400, message: 'Job id is required.' };
+    }
+
+    let task;
+    try {
+        task = getDeliveryTaskForRequest(request, id);
+    } catch (error) {
+        if (error instanceof TransientSessionError) {
+            return { ok: false, status: error.status, message: error.message };
+        }
+        throw error;
+    }
+    if (!task) {
+        return { ok: false, status: 404, message: 'Job not found.' };
+    }
+
+    if (task.transientSessionId) {
+        const cancelled = withDispatchLogging(true, () => abortDeliveryTaskForInspector(task, reason));
+        return { ok: true, status: 200, cancelled, job: task };
+    }
+
+    if (TERMINAL_DELIVERY_STATUSES.has(String(task.status || ''))) {
+        return { ok: true, status: 200, cancelled: false, job: task };
+    }
+
+    const now = Date.now();
+    task.status = 'cancelled';
+    task.cancelledByUser = true;
+    task.error = String(reason || 'Cancelled by user');
+    task.updatedAt = now;
+    task.finishedAt = now;
+    task.persisted = false;
+
+    if (task.abortController && !task.abortController.signal?.aborted) {
+        try {
+            task.abortController.abort(task.error);
+        } catch {
+            // ignore abort propagation failures
+        }
+    }
+    task.abortController = null;
+    invokeTaskHooks(task, 'onTerminal');
+    notifyTaskStatus(task);
+
+    return { ok: true, status: 200, cancelled: true, job: task };
+}
+
+/**
+ * Release buffered WS replay payloads once the client confirms receipt of the
+ * terminal `end` frame. Ignored for tasks managed by an external persistence
+ * ACK (such as main-chat requests with `persist_target`), already-persisted
+ * tasks, non-terminal tasks, or stale `seq`/`attempt` acknowledgements.
+ *
+ * @param {object} task
+ * @param {number} expectedSeq
+ * @param {number|null} [expectedAttempt]
+ * @returns {boolean}
+ */
+export function acknowledgeDeliveredTask(task, expectedSeq, expectedAttempt = null) {
+    if (!task || typeof task !== 'object') {
+        return false;
+    }
+    if (task.externalAckRequired || task.persisted) {
+        return false;
+    }
+    if (task.status !== 'completed' && task.status !== 'failed') {
+        return false;
+    }
+    const seq = Number(expectedSeq);
+    if (!Number.isInteger(seq) || seq <= 0 || seq !== Number(task.lastSeq || 0)) {
+        return false;
+    }
+    if (expectedAttempt !== null && expectedAttempt !== undefined) {
+        const attempt = Number(expectedAttempt);
+        if (!Number.isInteger(attempt) || attempt <= 0 || attempt !== Number(task.attempt || 1)) {
+            return false;
+        }
+    }
+
+    const now = Date.now();
+    task.acked = true;
+    task.ackedAt = now;
+    task.updatedAt = now;
+    releaseTaskPayloadBuffers(task);
+    return true;
+}
+
+export function setTaskExternalAckRequired(task, required) {
+    if (!task || typeof task !== 'object') {
+        return;
+    }
+    task.externalAckRequired = Boolean(required);
+}
+
+export function setDeliveryTaskStatus(task, status) {
+    if (!task || typeof task !== 'object') {
+        return;
+    }
+    const nextStatus = String(status || '');
+    task.status = nextStatus;
+    task.updatedAt = Date.now();
+    if (TERMINAL_DELIVERY_STATUSES.has(nextStatus)) {
+        task.finishedAt = task.finishedAt || task.updatedAt;
+        task.abortController = null;
+        invokeTaskHooks(task, 'onTerminal');
+    } else {
+        task.finishedAt = null;
+    }
+}
+
+export function markDeliveryTaskPersisted(task) {
+    if (!task || typeof task !== 'object') {
+        return;
+    }
+    task.persisted = true;
+    task.updatedAt = Date.now();
+}
+
+export function markDeliveryTaskExternallyAcked(task, acknowledgedAt = Date.now()) {
+    if (!task || typeof task !== 'object') {
+        return false;
+    }
+    const shouldNotify = !task.acked || task.status !== 'completed';
+    task.acked = true;
+    task.ackedAt = acknowledgedAt;
+    task.status = 'completed';
+    task.error = '';
+    task.updatedAt = acknowledgedAt;
+    task.finishedAt = acknowledgedAt;
+    task.abortController = null;
+    releaseTaskPayloadBuffers(task);
+    invokeTaskHooks(task, 'onTerminal');
+    if (shouldNotify) {
+        notifyTaskStatus(task);
+    }
+    return true;
+}
+
+export function releaseTransientDeliveryTasks(session) {
+    if (!session) return;
+    for (const [id, task] of deliveryTasks.entries()) {
+        if (task.transientSessionId !== session.id || task.owner !== session.userHandle) {
+            continue;
+        }
+        deleteDeliveryTask(id, task);
+    }
+}

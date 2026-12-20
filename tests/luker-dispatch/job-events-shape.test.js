@@ -1,37 +1,15 @@
-// Regression tests for the `job.events` envelope contract.
-//
-// `job.events[i].data` MUST hold the runner envelope
-// `{kind: 'head'|'chunk'|'end'|'error', data: <payload>}` — NOT decoded
-// SSE payload strings. The primary consumer is `ws-delivery.js:eventToFrame`,
-// which dispatches on `data.kind` to build the wire frame the browser's
-// WS handler routes by `msg.type`. If entries held payload strings, that
-// guard (`typeof data !== 'object'` at ws-delivery.js:28) rejects every
-// entry, eventToFrame returns null, no frame is ever sent on the socket,
-// and every proxied fetch Response body stays pending forever.
-//
-// A prior iteration of the runner decoded chunks and pushed SSE payload
-// strings into `job.events` directly (commit ce0a43053) to preserve a
-// so-called "legacy" replay shape. That silently killed WS delivery for
-// every proxied request. This test locks the envelope contract so the
-// regression cannot recur.
-//
-// Recovery-path consumers (`/api/backends/chat-completions/jobs/events{-stream}`)
-// only read `entry.seq` off each event (public/script.js:815 `handleEvent`)
-// and rely on the periodic `status` frame carrying `job.text` for the
-// authoritative recovery text feed. The envelope shape does not regress
-// that path.
-//
-// Independent side channels covered by their own assertions:
-//   - `inspectionEvents` (local to the runner, feeds
-//     completeInspectionFromStream) still receives decoded SSE payload
-//     strings, one per fully-received `data:` frame.
-//   - `job.text` accumulates via `accumulateChunkTextIntoJob` on chunk
-//     bytes, matching the legacy `forwardStreamingWithGenerationJob`
-//     path (CRLF-normalise, `\n\n` framing, partial-chunk reassembly).
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Regression tests for the `task.events` envelope contract and persisted
+// recovery text accumulation via Layer 2 text-pipeline + chat-persistence.
 
 import { describe, test, expect } from '@jest/globals';
 import { runLukerDispatch } from '../../src/luker-dispatch/runner.js';
-import { getTaskByRequestId } from '../../src/endpoints/backends/luker-generation.js';
+import { createTextDispatchPipeline } from '../../src/luker-dispatch/text-pipeline.js';
+import { getTaskByRequestId } from '../../src/ws-delivery/task-store.js';
+import {
+    getChatPersistenceState,
+    getTaskDisplayText,
+} from '../../src/luker-dispatch/chat-persistence.js';
 
 function fakeRequest({ requestId, body = {}, handle = 'events-shape-alice' } = {}) {
     return {
@@ -52,7 +30,15 @@ function fakeResponse() {
     };
 }
 
-describe('runLukerDispatch — job.events envelope shape (WS delivery contract)', () => {
+function cleanupTimer(task) {
+    const st = getChatPersistenceState(task);
+    if (st?.persistenceTimer) {
+        clearTimeout(st.persistenceTimer);
+        st.persistenceTimer = null;
+    }
+}
+
+describe('runLukerDispatch — task.events envelope shape (WS delivery contract)', () => {
     test('every chunk emitted by dispatch lands as a `{kind:"chunk", data:<bytes>}` envelope entry', async () => {
         const req = fakeRequest({ requestId: 'events-envelope-chunk-1', body: { stream: true } });
         const res = fakeResponse();
@@ -64,26 +50,17 @@ describe('runLukerDispatch — job.events envelope shape (WS delivery contract)'
         await runLukerDispatch(req, res, { endpoint: 'test', select });
         await new Promise(r => setTimeout(r, 30));
 
-        const job = getTaskByRequestId('events-envelope-chunk-1', 'events-shape-alice');
-        expect(job).not.toBeNull();
+        const task = getTaskByRequestId('events-envelope-chunk-1', 'events-shape-alice');
+        expect(task).not.toBeNull();
 
-        // Expected sequence:
-        //   1. chunk (dispatch)
-        //   2. chunk (dispatch)
-        //   3. meta (runner-emitted out-of-band metadata)
-        //   4. end (runner-emitted terminal envelope)
-        const kinds = job.events.map(e => e?.data?.kind);
+        const kinds = task.events.map(e => e?.data?.kind);
         expect(kinds).toEqual(['chunk', 'chunk', 'meta', 'end']);
 
-        // Each chunk entry's `data.data` is a Uint8Array / Buffer, NOT a
-        // string. WS delivery `eventToFrame` base64-encodes bytes before
-        // wire; passing a string would double-encode.
-        for (const entry of job.events.filter(e => e.data.kind === 'chunk')) {
+        for (const entry of task.events.filter(e => e.data.kind === 'chunk')) {
             const payload = entry.data.data;
             const isBytes = payload instanceof Uint8Array || Buffer.isBuffer(payload);
             expect(isBytes).toBe(true);
         }
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
     });
 
     test('emit.end lands as a `{kind:"end", data:null}` envelope entry', async () => {
@@ -96,17 +73,13 @@ describe('runLukerDispatch — job.events envelope shape (WS delivery contract)'
         await runLukerDispatch(req, res, { endpoint: 'test', select });
         await new Promise(r => setTimeout(r, 30));
 
-        const job = getTaskByRequestId('events-envelope-end-1', 'events-shape-alice');
-        expect(job).not.toBeNull();
-        // Streaming case: runner emits out-of-band `meta` then `end` as the
-        // terminal envelope.
-        const endEntry = job.events[job.events.length - 1];
+        const task = getTaskByRequestId('events-envelope-end-1', 'events-shape-alice');
+        const endEntry = task.events[task.events.length - 1];
         expect(endEntry?.data?.kind).toBe('end');
         expect(endEntry.data.data).toBeNull();
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
     });
 
-    test('emit.head lands as a `{kind:"head", data:{status, headers}}` envelope entry that ws-delivery eventToFrame turns into a head wire frame', async () => {
+    test('emit.head lands as a `{kind:"head", data:{status, headers}}` envelope entry', async () => {
         const req = fakeRequest({ requestId: 'events-envelope-head-1', body: { stream: true } });
         const res = fakeResponse();
         const select = () => async (ctx) => {
@@ -117,32 +90,19 @@ describe('runLukerDispatch — job.events envelope shape (WS delivery contract)'
         await runLukerDispatch(req, res, { endpoint: 'test', select });
         await new Promise(r => setTimeout(r, 30));
 
-        const job = getTaskByRequestId('events-envelope-head-1', 'events-shape-alice');
-        expect(job).not.toBeNull();
-        const headEntry = job.events.find(e => e?.data?.kind === 'head');
+        const task = getTaskByRequestId('events-envelope-head-1', 'events-shape-alice');
+        const headEntry = task.events.find(e => e?.data?.kind === 'head');
         expect(headEntry).toBeDefined();
         expect(headEntry.data.data.status).toBe(200);
         expect(headEntry.data.data.headers['content-type']).toBe('text/event-stream');
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
     });
 
-    test('ws-delivery eventToFrame produces non-null wire frames for every stored entry (integration guard against regression to string-payload shape)', async () => {
-        // Cross-module sanity: pipe every stored entry through the real
-        // eventToFrame helper and assert none return null. This is the
-        // symptom the audit caught in prod — `typeof data !== 'object'`
-        // dropped every string-payload entry, so client Response bodies
-        // never received a byte on the WS.
-        const { runLukerDispatch: run } = await import('../../src/luker-dispatch/runner.js');
-        // ws-delivery internals aren't exported directly, so re-import
-        // the frame builder by reading the module source. Simpler:
-        // reproduce the exact guard here so the test doesn't couple to
-        // an unexported symbol. Any future change that renames the guard
-        // will show up in the ws-delivery tests, not here.
+    test('every stored envelope entry matches ws-delivery wire frame kinds', async () => {
         function eventToFrameGuardMirror(entry) {
             const data = entry?.data;
             if (!data || typeof data !== 'object') return null;
             if (!['head', 'chunk', 'meta', 'end', 'error'].includes(data.kind)) return null;
-            return { type: data.kind };  // shape-check only
+            return { type: data.kind };
         }
 
         const req = fakeRequest({ requestId: 'events-envelope-wsguard-1', body: { stream: true } });
@@ -153,101 +113,129 @@ describe('runLukerDispatch — job.events envelope shape (WS delivery contract)'
             ctx.emit.chunk(new TextEncoder().encode('data: {"delta":"2"}\n\n'));
             ctx.emit.end();
         };
-        await run(req, res, { endpoint: 'test', select });
+        await runLukerDispatch(req, res, { endpoint: 'test', select });
         await new Promise(r => setTimeout(r, 30));
 
-        const job = getTaskByRequestId('events-envelope-wsguard-1', 'events-shape-alice');
-        expect(job).not.toBeNull();
-        // Every entry must survive the ws-delivery guard.
-        const survived = job.events.map(e => eventToFrameGuardMirror(e));
+        const task = getTaskByRequestId('events-envelope-wsguard-1', 'events-shape-alice');
+        const survived = task.events.map(e => eventToFrameGuardMirror(e));
         expect(survived.every(Boolean)).toBe(true);
-        // And the type mix contains at least head, chunk, end.
         const types = new Set(survived.map(f => f.type));
         expect(types.has('head')).toBe(true);
         expect(types.has('chunk')).toBe(true);
         expect(types.has('end')).toBe(true);
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
     });
 
-    test('job.text is still accumulated from streaming chunks via accumulateChunkTextIntoJob (envelope shape does not break the recovery text feed)', async () => {
-        const req = fakeRequest({ requestId: 'events-envelope-text-1', body: { stream: true, chat_completion_source: 'openai' } });
-        const res = fakeResponse();
-        const select = () => async (ctx) => {
-            ctx.emit.chunk(new TextEncoder().encode(
-                'data: {"choices":[{"delta":{"content":"Hello, "}}]}\n\n' +
-                'data: {"choices":[{"delta":{"content":"world!"},"finish_reason":"stop"}]}\n\n',
-            ));
-            ctx.emit.end();
-        };
-        await runLukerDispatch(req, res, { endpoint: 'test', select });
+    test('persisted streaming text accumulates into chat-persistence recovery text across split chunks and CRLF endings', async () => {
+        const persistTarget = { kind: 'group', id: 'events-shape-g1' };
+        const pipeline = createTextDispatchPipeline({ endpoint: 'chat-completions', enableCompatRewrite: true });
+
+        const req1 = fakeRequest({
+            requestId: 'events-envelope-text-1',
+            body: {
+                stream: true,
+                chat_completion_source: 'openai',
+                luker_generation: { job_id: 'events-envelope-text-1', persist_target: persistTarget },
+            },
+        });
+        await runLukerDispatch(req1, fakeResponse(), {
+            endpoint: 'chat-completions',
+            pipeline,
+            select: () => async (ctx) => {
+                ctx.emit.chunk(new TextEncoder().encode(
+                    'data: {"choices":[{"delta":{"content":"Hello, "}}]}\n\n' +
+                    'data: {"choices":[{"delta":{"content":"world!"},"finish_reason":"stop"}]}\n\n',
+                ));
+                ctx.emit.end();
+            },
+        });
+
+        const req2 = fakeRequest({
+            requestId: 'events-envelope-split-1',
+            body: {
+                stream: true,
+                chat_completion_source: 'openai',
+                luker_generation: { job_id: 'events-envelope-split-1', persist_target: persistTarget },
+            },
+        });
+        await runLukerDispatch(req2, fakeResponse(), {
+            endpoint: 'chat-completions',
+            pipeline,
+            select: () => async (ctx) => {
+                ctx.emit.chunk(new TextEncoder().encode('data: {"choices":[{"delta":{"conte'));
+                ctx.emit.chunk(new TextEncoder().encode('nt":"reassembled"},"finish_reason":"stop"}]}\n\n'));
+                ctx.emit.end();
+            },
+        });
+
+        const req3 = fakeRequest({
+            requestId: 'events-envelope-crlf-1',
+            body: {
+                stream: true,
+                chat_completion_source: 'openai',
+                luker_generation: { job_id: 'events-envelope-crlf-1', persist_target: persistTarget },
+            },
+        });
+        await runLukerDispatch(req3, fakeResponse(), {
+            endpoint: 'chat-completions',
+            pipeline,
+            select: () => async (ctx) => {
+                ctx.emit.chunk(new TextEncoder().encode(
+                    'data: {"choices":[{"delta":{"content":"crlf"},"finish_reason":"stop"}]}\r\n\r\n',
+                ));
+                ctx.emit.end();
+            },
+        });
+
         await new Promise(r => setTimeout(r, 30));
 
-        const job = getTaskByRequestId('events-envelope-text-1', 'events-shape-alice');
-        expect(job).not.toBeNull();
-        expect(job.text).toBe('Hello, world!');
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
+        const t1 = getTaskByRequestId('events-envelope-text-1', 'events-shape-alice');
+        const t2 = getTaskByRequestId('events-envelope-split-1', 'events-shape-alice');
+        const t3 = getTaskByRequestId('events-envelope-crlf-1', 'events-shape-alice');
+        try {
+            expect(getTaskDisplayText(t1)).toBe('Hello, world!');
+            expect(getTaskDisplayText(t2)).toBe('reassembled');
+            expect(t2.events.filter(e => e?.data?.kind === 'chunk').length).toBeGreaterThanOrEqual(2);
+            expect(getTaskDisplayText(t3)).toBe('crlf');
+        } finally {
+            cleanupTimer(t1);
+            cleanupTimer(t2);
+            cleanupTimer(t3);
+        }
     });
 
-    test('SSE frame split across two chunks reassembles for text accumulation (partial-chunk buffer on job._sseBuffer)', async () => {
-        const req = fakeRequest({ requestId: 'events-envelope-split-1', body: { stream: true, chat_completion_source: 'openai' } });
-        const res = fakeResponse();
-        const select = () => async (ctx) => {
-            ctx.emit.chunk(new TextEncoder().encode('data: {"choices":[{"delta":{"conte'));
-            ctx.emit.chunk(new TextEncoder().encode('nt":"reassembled"},"finish_reason":"stop"}]}\n\n'));
-            ctx.emit.end();
-        };
-        await runLukerDispatch(req, res, { endpoint: 'test', select });
-        await new Promise(r => setTimeout(r, 30));
-
-        const job = getTaskByRequestId('events-envelope-split-1', 'events-shape-alice');
-        expect(job).not.toBeNull();
-        expect(job.text).toBe('reassembled');
-        // Both chunks land as separate envelope entries (WS delivery
-        // preserves per-emit granularity; the browser side reassembles
-        // per its own SSE parser).
-        const chunkEntries = job.events.filter(e => e?.data?.kind === 'chunk');
-        expect(chunkEntries.length).toBeGreaterThanOrEqual(2);
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
-    });
-
-    test('CRLF line endings from proxy-wrapped upstreams are normalized before text extraction', async () => {
-        const req = fakeRequest({ requestId: 'events-envelope-crlf-1', body: { stream: true, chat_completion_source: 'openai' } });
-        const res = fakeResponse();
-        const select = () => async (ctx) => {
-            ctx.emit.chunk(new TextEncoder().encode(
-                'data: {"choices":[{"delta":{"content":"crlf"},"finish_reason":"stop"}]}\r\n\r\n',
-            ));
-            ctx.emit.end();
-        };
-        await runLukerDispatch(req, res, { endpoint: 'test', select });
-        await new Promise(r => setTimeout(r, 30));
-
-        const job = getTaskByRequestId('events-envelope-crlf-1', 'events-shape-alice');
-        expect(job).not.toBeNull();
-        expect(job.text).toBe('crlf');
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
-    });
-
-    test('non-streaming request stores a single chunk envelope + end, and job.text extracts the response content', async () => {
-        const req = fakeRequest({ requestId: 'events-envelope-nonstream-1', body: { stream: false, chat_completion_source: 'openai' } });
-        const res = fakeResponse();
+    test('non-streaming persisted request stores verbatim JSON chunk + meta + end and extracts recovery text', async () => {
+        const req = fakeRequest({
+            requestId: 'events-envelope-nonstream-1',
+            body: {
+                stream: false,
+                chat_completion_source: 'openai',
+                luker_generation: {
+                    job_id: 'events-envelope-nonstream-1',
+                    persist_target: { kind: 'group', id: 'events-shape-g2' },
+                },
+            },
+        });
         const nonStreamBody = JSON.stringify({
             choices: [{ message: { content: 'the whole message at once' } }],
             usage: { total_tokens: 7 },
         });
-        const select = () => async (ctx) => {
-            ctx.emit.chunk(new TextEncoder().encode(nonStreamBody));
-            ctx.emit.end();
-        };
-        await runLukerDispatch(req, res, { endpoint: 'test', select });
+        await runLukerDispatch(req, fakeResponse(), {
+            endpoint: 'chat-completions',
+            pipeline: createTextDispatchPipeline({ endpoint: 'chat-completions', enableCompatRewrite: true }),
+            select: () => async (ctx) => {
+                ctx.emit.chunk(new TextEncoder().encode(nonStreamBody));
+                ctx.emit.end();
+            },
+        });
         await new Promise(r => setTimeout(r, 30));
 
-        const job = getTaskByRequestId('events-envelope-nonstream-1', 'events-shape-alice');
-        expect(job).not.toBeNull();
-        // Non-stream emits verbatim JSON chunk, out-of-band meta, and terminal end.
-        expect(job.events.map(e => e.data?.kind)).toEqual(['chunk', 'meta', 'end']);
-        expect(new TextDecoder().decode(job.events[0].data.data)).toBe(nonStreamBody);
-        expect(job.text).toBe('the whole message at once');
-        if (job.persistenceTimer) { clearTimeout(job.persistenceTimer); job.persistenceTimer = null; }
+        const task = getTaskByRequestId('events-envelope-nonstream-1', 'events-shape-alice');
+        try {
+            expect(task.events.map(e => e.data?.kind)).toEqual(['chunk', 'meta', 'end']);
+            expect(new TextDecoder().decode(task.events[0].data.data)).toBe(nonStreamBody);
+            expect(getTaskDisplayText(task)).toBe('the whole message at once');
+        } finally {
+            cleanupTimer(task);
+        }
     });
 });

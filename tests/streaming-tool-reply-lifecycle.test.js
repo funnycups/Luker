@@ -7,13 +7,20 @@ import {
     shouldSkipIntermediaryFinalizeForToolPreview,
 } from '../public/scripts/lib/streaming-tool-reply.js';
 import {
-    accumulateChunkTextIntoJob,
-    createGenerationJob,
-    finalizeJobProtocolStream,
-    getJobDisplayText,
-    notifyJobTextProgress,
-    subscribeToJob,
-} from '../src/endpoints/backends/luker-generation.js';
+    createDeliveryTask,
+    subscribeToTask,
+} from '../src/ws-delivery/task-store.js';
+import {
+    createTextStreamState,
+    feedTextStreamChunk,
+    finalizeTextStream,
+    getTextStreamDisplayText,
+} from '../src/luker-dispatch/text-stream-parser.js';
+import {
+    attachChatPersistence,
+    getTaskDisplayText,
+    syncPersistedTaskPreview,
+} from '../src/luker-dispatch/chat-persistence.js';
 
 describe('streaming tool-reply target resolution', () => {
     const activeTools = [
@@ -166,8 +173,8 @@ describe('StreamingProcessor preview vs committed output separation', () => {
     });
 });
 
-describe('luker-generation live recovery preview for streaming tool replies', () => {
-    test('surfaces streaming tool preview over live status notifications without polluting persisted job.text on completed calls', () => {
+describe('chat-persistence live recovery preview for streaming tool replies', () => {
+    test('surfaces streaming tool preview over live status notifications without polluting persisted text on completed calls', () => {
         const req = {
             user: { profile: { handle: 'preview-recovery-user' }, directories: {} },
             body: {
@@ -176,50 +183,61 @@ describe('luker-generation live recovery preview for streaming tool replies', ()
                 messages: [{ role: 'user', content: 'hi' }],
             },
         };
-        const job = createGenerationJob(req, {
-            job_id: 'preview-recovery-job-1',
-            streaming_tool_reply: { name: 'reply', argument: 'body', path: ['body'] },
+        const task = createDeliveryTask(req, {
+            taskId: 'preview-recovery-job-1',
+            endpoint: 'chat-completions',
+        });
+        attachChatPersistence(task, {
+            request: req,
+            persistTarget: { kind: 'group', id: 'preview-group-1' },
+        });
+        const parserState = createTextStreamState({
+            api: 'openai',
+            isStream: true,
+            streamingToolReply: { name: 'reply', argument: 'body', path: ['body'] },
         });
         const statusFrames = [];
-        const unsub = subscribeToJob(job.id, (msg) => {
+        const unsub = subscribeToTask(task.id, (msg) => {
             if (msg.type === 'status') statusFrames.push(msg);
         });
         try {
-            accumulateChunkTextIntoJob(job, Buffer.from(
+            feedTextStreamChunk(parserState, Buffer.from(
                 'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"reply","arguments":"{\\"body\\":\\"你好"}}]}}]}\n\n',
                 'utf8',
             ));
-            notifyJobTextProgress(job);
-            expect(job._toolCallPreview).toBe('你好');
-            expect(job.text).toBe('');
-            expect(getJobDisplayText(job)).toBe('你好');
+            syncPersistedTaskPreview(task, {
+                text: parserState.text,
+                toolCallPreview: parserState.toolCallPreview,
+                hasCompletedToolCalls: Boolean(parserState.parsedTurn?.toolCalls?.length),
+            });
+            expect(parserState.toolCallPreview).toBe('你好');
+            expect(parserState.text).toBe('');
+            expect(getTaskDisplayText(task)).toBe('你好');
             expect(statusFrames.at(-1)?.text).toBe('你好');
 
-            accumulateChunkTextIntoJob(job, Buffer.from(
+            feedTextStreamChunk(parserState, Buffer.from(
                 'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"世界\\"}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n',
                 'utf8',
             ));
-            finalizeJobProtocolStream(job);
-            expect(job.parsedTurn.toolCalls).toHaveLength(1);
-            expect(job.text).toBe('');
-            expect(getJobDisplayText(job)).toBe('');
+            finalizeTextStream(parserState);
+            syncPersistedTaskPreview(task, {
+                text: parserState.text,
+                toolCallPreview: parserState.toolCallPreview,
+                hasCompletedToolCalls: Boolean(parserState.parsedTurn?.toolCalls?.length),
+            });
+            expect(parserState.parsedTurn.toolCalls).toHaveLength(1);
+            expect(parserState.text).toBe('');
+            expect(getTaskDisplayText(task)).toBe('');
         } finally {
             unsub();
         }
     });
 
-    test('preserves partial preview on length-truncated generation job when no tool call completed', () => {
-        const req = {
-            user: { profile: { handle: 'preview-recovery-user-2' }, directories: {} },
-            body: {
-                chat_completion_source: 'claude',
-                model: 'claude-sonnet-4-5',
-                messages: [{ role: 'user', content: 'hi' }],
-            },
-        };
-        const job = createGenerationJob(req, {
-            job_id: 'preview-recovery-job-2',
-            streaming_tool_reply: { name: 'reply', argument: 'body', path: ['body'] },
+    test('preserves partial preview on length-truncated stream when no tool call completed', () => {
+        const parserState = createTextStreamState({
+            api: 'claude',
+            isStream: true,
+            streamingToolReply: { name: 'reply', argument: 'body', path: ['body'] },
         });
         const sse = [
             'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu1","name":"reply","input":{}}}\n\n',
@@ -228,12 +246,12 @@ describe('luker-generation live recovery preview for streaming tool replies', ()
             'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}\n\n',
             'event: message_stop\ndata: {"type":"message_stop"}\n\n',
         ].join('');
-        accumulateChunkTextIntoJob(job, Buffer.from(sse, 'utf8'));
-        finalizeJobProtocolStream(job);
-        expect(job.parseError ?? null).toBeNull();
-        expect(job.parsedTurn.toolCalls).toEqual([]);
-        expect(job.parsedTurn.finishReason).toBe('length');
-        expect(job._toolCallPreview).toBe('半截预览');
-        expect(getJobDisplayText(job)).toBe('半截预览');
+        feedTextStreamChunk(parserState, Buffer.from(sse, 'utf8'));
+        finalizeTextStream(parserState);
+        expect(parserState.parseError ?? null).toBeNull();
+        expect(parserState.parsedTurn.toolCalls).toEqual([]);
+        expect(parserState.parsedTurn.finishReason).toBe('length');
+        expect(parserState.toolCallPreview).toBe('半截预览');
+        expect(getTextStreamDisplayText(parserState)).toBe('半截预览');
     });
 });

@@ -1,10 +1,10 @@
 import express from 'express';
 import {
     getTaskByRequestId,
-    failGenerationJob,
-    getActiveGenerationJobsForRequest,
-    abortGenerationJobForInspector,
-} from './backends/luker-generation.js';
+    failDeliveryTask,
+    abortDeliveryTaskForInspector,
+} from '../ws-delivery/task-store.js';
+import { getActivePersistedTasks } from '../luker-dispatch/chat-persistence.js';
 import { abortInspectionByJobId } from '../request-inspector.js';
 import { TRANSIENT_SESSION_HEADER } from '../transient-sessions.js';
 import { withDispatchLogging } from '../luker-dispatch/logging.js';
@@ -47,7 +47,7 @@ generationControlRouter.post('/:request_id/abort', (req, res) => {
         // Mark the inspector entry first so the dispatch's own
         // `inspection.fail(AbortError)` cannot overwrite the aborted state.
         abortInspectionByJobId(ownerHandle, requestId, 'Aborted from request inspector');
-        const aborted = withDispatchLogging(Boolean(job.transientSessionId), () => abortGenerationJobForInspector(job, 'Aborted from request inspector'));
+        const aborted = withDispatchLogging(Boolean(job.transientSessionId), () => abortDeliveryTaskForInspector(job, 'Aborted from request inspector'));
         if (!aborted) {
             return res.status(409).json({ aborted: false, error: 'not_running' });
         }
@@ -59,7 +59,7 @@ generationControlRouter.post('/:request_id/abort', (req, res) => {
         return res.json({ aborted: false });
     }
     if (job.transientSessionId) {
-        const aborted = withDispatchLogging(true, () => abortGenerationJobForInspector(job, 'Aborted by caller'));
+        const aborted = withDispatchLogging(true, () => abortDeliveryTaskForInspector(job, 'Aborted by caller'));
         return res.json({ aborted });
     }
     if (['completed', 'failed', 'cancelled'].includes(String(job.status || ''))) {
@@ -68,7 +68,7 @@ generationControlRouter.post('/:request_id/abort', (req, res) => {
     if (job.abortController) {
         try { job.abortController.abort('client abort'); } catch { /* already aborted */ }
     }
-    failGenerationJob(job, 'aborted by client');
+    failDeliveryTask(job, 'aborted by client');
     return res.json({ aborted: true });
 });
 
@@ -77,6 +77,6 @@ generationControlRouter.get('/active', (req, res) => {
     // params are ignored by getPersistChatKey. When neither is present the
     // helper returns [] (no chat key = no jobs).
     const persistTarget = (req.query && typeof req.query === 'object') ? req.query : null;
-    const jobs = getActiveGenerationJobsForRequest(req, persistTarget);
+    const jobs = getActivePersistedTasks(req, persistTarget);
     return res.json({ jobs });
 });
