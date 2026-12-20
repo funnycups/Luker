@@ -71,6 +71,7 @@
     { "name": "endpoint_failure_cancel", "value": "取消" },
     { "name": "webview_crashed_title", "value": "頁面意外退出" },
     { "name": "webview_crashed_message", "value": "網頁渲染進程已退出（錯誤碼 %s）。請重新載入頁面，或匯出診斷包回饋問題。" },
-    { "name": "webview_crashed_reload", "value": "重新載入" }
+    { "name": "webview_crashed_reload", "value": "重新載入" },
+    { "name": "camera_permission_reason", "value": "Luker 需要使用相機以掃描配對 QR 碼或拍攝影像。" }
   ]
 }

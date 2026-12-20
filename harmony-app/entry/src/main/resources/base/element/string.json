@@ -71,6 +71,7 @@
     { "name": "endpoint_failure_cancel", "value": "Cancel" },
     { "name": "webview_crashed_title", "value": "Page Stopped Responding" },
     { "name": "webview_crashed_message", "value": "The web renderer exited (code %s). Reload the page or export a diagnostics bundle." },
-    { "name": "webview_crashed_reload", "value": "Reload Page" }
+    { "name": "webview_crashed_reload", "value": "Reload Page" },
+    { "name": "camera_permission_reason", "value": "Luker uses the camera to scan pairing QR codes and capture images." }
   ]
 }

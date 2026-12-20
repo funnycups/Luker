@@ -1619,6 +1619,30 @@ extension ViewController: WKDownloadDelegate {
 // MARK: - WKUIDelegate
 
 extension ViewController: WKUIDelegate {
+    @available(iOS 15.0, *)
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        let activeEndpointURL = LukerEndpointConfig.shared.selection.reportedBaseURLString.isEmpty
+            ? nil
+            : runtime.serverURL
+        let allowed = LukerMediaPermissionPolicy.shouldAllowCameraCapture(
+            originHost: origin.host,
+            port: origin.port,
+            scheme: origin.protocol,
+            activeEndpointURL: activeEndpointURL
+        )
+        guard allowed else {
+            decisionHandler(.deny)
+            return
+        }
+        decisionHandler(type == .camera ? .grant : .prompt)
+    }
+
     /// JS alert()/confirm()/prompt() land here; show them natively so the web
     /// UI can use the same dialogs it uses on Android.
     func webView(

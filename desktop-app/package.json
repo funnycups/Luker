@@ -38,6 +38,7 @@
       "http-auth.html",
       "http-auth-preload.js",
       "install-flavour.js",
+      "media-permission.js",
       "startup-config.js",
       "window-behaviour.js",
       "preload.js",
@@ -74,7 +75,10 @@
         }
       ],
       "icon": "build/icon.png",
-      "identity": "-"
+      "identity": "-",
+      "extendInfo": {
+        "NSCameraUsageDescription": "Luker uses the camera to scan pairing QR codes and capture images."
+      }
     },
     "win": {
       "target": [

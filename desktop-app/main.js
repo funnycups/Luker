@@ -28,6 +28,10 @@ import {
 import { createHttpAuthController, HttpAuthStore } from './http-auth.js';
 import { detectInstallFlavour } from './install-flavour.js';
 import {
+    isAllowedSessionPermission,
+    resolvePermissionRequestUrl,
+} from './media-permission.js';
+import {
     cleanBootLog,
     isSameFileUrl,
     pickPort,
@@ -590,6 +594,19 @@ function popupWindowOptions(win, features) {
         height: Math.min(requested.get('height') ?? 640, bounds.height),
         autoHideMenuBar: true,
     };
+}
+
+function installSessionPermissionHandlers() {
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+        const originUrl = resolvePermissionRequestUrl(details, webContents);
+        callback(isAllowedSessionPermission(permission, originUrl, backendOrigin, details?.embeddingOrigin));
+    });
+    session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+        const originUrl = typeof requestingOrigin === 'string' && requestingOrigin.length > 0
+            ? requestingOrigin
+            : resolvePermissionRequestUrl(details, webContents);
+        return isAllowedSessionPermission(permission, originUrl, backendOrigin, details?.embeddingOrigin);
+    });
 }
 
 function routeExternalNavigation(win) {
@@ -1679,6 +1696,7 @@ if (hasSingleInstanceLock) {
             await runMigrationSession(location, strings, locale);
             return;
         }
+        installSessionPermissionHandlers();
         const win = new BrowserWindow({
             width: 1024,
             height: 768,

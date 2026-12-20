@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 FunnyCups (https://github.com/funnycups)
+
+import Foundation
+
+enum LukerMediaPermissionPolicy {
+    /// Returns true only when `originHost`/`port`/`scheme` match the scheme,
+    /// host, and effective port of an `http`/`https` `activeEndpointURL`.
+    static func shouldAllowCameraCapture(
+        originHost: String?,
+        port: Int?,
+        scheme: String?,
+        activeEndpointURL: URL?
+    ) -> Bool {
+        guard let originScheme = normalizedHttpScheme(scheme),
+              let originHost = normalizedHost(originHost),
+              let normalizedOriginPort = normalizedPort(port, scheme: originScheme),
+              let activeEndpointURL,
+              let activeScheme = normalizedHttpScheme(activeEndpointURL.scheme),
+              let activeHost = normalizedHost(activeEndpointURL.host),
+              let normalizedActivePort = normalizedPort(activeEndpointURL.port, scheme: activeScheme) else {
+            return false
+        }
+
+        return originScheme == activeScheme
+            && originHost == activeHost
+            && normalizedOriginPort == normalizedActivePort
+    }
+
+    private static func normalizedHttpScheme(_ raw: String?) -> String? {
+        guard let scheme = raw?.lowercased(), scheme == "http" || scheme == "https" else {
+            return nil
+        }
+        return scheme
+    }
+
+    private static func normalizedHost(_ raw: String?) -> String? {
+        guard let trimmed = raw?.lowercased(), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed.hasPrefix("["), trimmed.hasSuffix("]"), trimmed.count > 2 {
+            return String(trimmed.dropFirst().dropLast())
+        }
+        return trimmed
+    }
+
+    /// Normalizes omitted, zero (`WKSecurityOrigin.port`), and scheme default
+    /// ports to `nil`. Rejects out-of-range ports.
+    private static func normalizedPort(_ raw: Int?, scheme: String) -> Int?? {
+        guard let raw else {
+            return .some(nil)
+        }
+        if raw < 0 || raw > 65535 {
+            return nil
+        }
+        if raw == 0
+            || (scheme == "http" && raw == 80)
+            || (scheme == "https" && raw == 443) {
+            return .some(nil)
+        }
+        return .some(raw)
+    }
+}

@@ -1,5 +1,5 @@
 import { webview } from '@kit.ArkWeb';
-import { common } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { picker, fileIo } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -33,6 +33,7 @@ import {
   routeTopLevelNavigation,
 } from '../ExternalLinkPolicy';
 import { FileSelectionPlan, MediaKind, planFileSelection } from '../FileSelectionPlanner';
+import { filterAllowedCameraResources } from '../MediaPermissionPolicy';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { AppConfig } from '../AppConfig';
 import { HttpAuthCredentials, HttpAuthDecision, decideHttpAuth, httpAuthKey } from '../HttpAuth';
@@ -596,6 +597,34 @@ struct Index {
     this.controllerAttached = next.controllerAttached;
     this.webInstanceKey = next.webInstanceKey;
     this.reloadWhenReady = next.reloadWhenReady;
+  }
+
+  private handlePermissionRequest(request: PermissionRequest): void {
+    const allowed: Array<string> = filterAllowedCameraResources(
+      request.getOrigin(),
+      this.serverUrl,
+      request.getAccessibleResource(),
+    );
+    if (allowed.length === 0) {
+      request.deny();
+      return;
+    }
+    const context = getContext(this) as common.UIAbilityContext;
+    const atManager = abilityAccessCtrl.createAtManager();
+    atManager.requestPermissionsFromUser(context, ['ohos.permission.CAMERA'])
+      .then((result) => {
+        const granted: boolean = result.authResults.length > 0 &&
+          result.authResults[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+        if (granted) {
+          request.grant(allowed);
+        } else {
+          request.deny();
+        }
+      })
+      .catch((error: BusinessError) => {
+        hilog.error(DOMAIN, TAG, 'Camera permission request failed: %{public}s', error.message);
+        request.deny();
+      });
   }
 
   private reloadWeb(): void {
@@ -1289,6 +1318,11 @@ struct Index {
             })
             .onHttpAuthRequest((event) => {
               return this.handleHttpAuthRequest(event);
+            })
+            .onPermissionRequest((event) => {
+              if (event && event.request) {
+                this.handlePermissionRequest(event.request);
+              }
             })
             .onPageEnd((event) => {
               // A finished page proves the accepted credentials work; the next

@@ -263,6 +263,7 @@ targets:
       - path: Luker/LukerOSLogTail.swift
       - path: Luker/LukerForegroundRecovery.swift
       - path: Luker/LukerSafeAreaLayout.swift
+      - path: Luker/LukerMediaPermissionPolicy.swift
       - path: Luker/LukerDataDirectoryMigration.swift
       - path: Tests
 

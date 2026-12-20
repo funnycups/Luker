@@ -482,7 +482,17 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
 
-                val requiredRuntimePermissions = requestedResources
+                val allowedResources = LukerMediaPermissionPolicy.filterAllowedMediaResources(
+                    requestOrigin = request.origin?.toString(),
+                    activeEndpointOrigin = resolveAppOrigin(),
+                    requestedResources = requestedResources,
+                )
+                if (allowedResources.isEmpty()) {
+                    request.deny()
+                    return
+                }
+
+                val requiredRuntimePermissions = allowedResources
                     .flatMap { resource ->
                         when (resource) {
                             PermissionRequest.RESOURCE_AUDIO_CAPTURE -> listOf(Manifest.permission.RECORD_AUDIO)
@@ -492,22 +502,17 @@ class MainActivity : AppCompatActivity() {
                     }
                     .distinct()
 
-                if (requiredRuntimePermissions.isEmpty()) {
-                    request.grant(requestedResources)
-                    return
-                }
-
                 val allGranted = requiredRuntimePermissions.all { permission ->
                     ContextCompat.checkSelfPermission(this@MainActivity, permission) == PackageManager.PERMISSION_GRANTED
                 }
                 if (allGranted) {
-                    request.grant(requestedResources)
+                    request.grant(allowedResources.toTypedArray())
                     return
                 }
 
                 pendingWebPermissionRequest?.deny()
                 pendingWebPermissionRequest = request
-                pendingWebPermissionResources = requestedResources
+                pendingWebPermissionResources = allowedResources.toTypedArray()
                 webPermissionLauncher.launch(requiredRuntimePermissions.toTypedArray())
             }
 
