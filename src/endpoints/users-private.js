@@ -66,6 +66,7 @@ import {
 } from '../restore-upload-sessions.js';
 import { getAdminSettings } from '../admin-settings.js';
 import { STAGING_PREFIX, isStagingEntryName } from '../sync/staging.js';
+import { runWholesaleWrite } from '../sync/in-progress-gate.js';
 import { clearIdempotencyStoreForHandle } from '../middleware/idempotency.js';
 import { purgeUserTrash } from '../trash/service.js';
 
@@ -2045,20 +2046,23 @@ router.post('/restore-backup', async (request, response) => {
             stream = beginRestoreProgressStream(response);
         }
 
-        const restoreResult = await restoreUserBackupArchive(
-            uploadPath,
-            directories,
-            selection,
-            mode,
-            {
-                includeGlobalExtensions: isAdminUser,
-                onProgress: stream?.onProgress,
-                scratchCreds,
-            },
-        );
-        await invalidateRecentChatIndex({ handle, directories });
-        invalidateLegacyThemeMigration(handle);
-        invalidateSkillMemoryIndex(handle);
+        const restoreResult = await runWholesaleWrite({ handle, userRoot: directories.root }, async () => {
+            const restored = await restoreUserBackupArchive(
+                uploadPath,
+                directories,
+                selection,
+                mode,
+                {
+                    includeGlobalExtensions: isAdminUser,
+                    onProgress: stream?.onProgress,
+                    scratchCreds,
+                },
+            );
+            await invalidateRecentChatIndex({ handle, directories });
+            invalidateLegacyThemeMigration(handle);
+            invalidateSkillMemoryIndex(handle);
+            return restored;
+        });
 
         const payload = { mode, ...restoreResult };
         if (stream) {
@@ -2158,16 +2162,19 @@ router.post('/lan-migration/import', async (request, response) => {
 
         const directories = handle === request.user.profile.handle ? request.user.directories : getUserDirectories(handle);
         const scratchCreds = parseScratchCreds(request.body);
-        const restoreResult = await restoreUserBackupArchive(
-            downloadPath,
-            directories,
-            selection,
-            mode,
-            { includeGlobalExtensions: isAdminUser, onProgress: stream?.onProgress, scratchCreds },
-        );
-        await invalidateRecentChatIndex({ handle, directories });
-        invalidateLegacyThemeMigration(handle);
-        invalidateSkillMemoryIndex(handle);
+        const restoreResult = await runWholesaleWrite({ handle, userRoot: directories.root }, async () => {
+            const restored = await restoreUserBackupArchive(
+                downloadPath,
+                directories,
+                selection,
+                mode,
+                { includeGlobalExtensions: isAdminUser, onProgress: stream?.onProgress, scratchCreds },
+            );
+            await invalidateRecentChatIndex({ handle, directories });
+            invalidateLegacyThemeMigration(handle);
+            invalidateSkillMemoryIndex(handle);
+            return restored;
+        });
 
         const payload = {
             mode,
@@ -2238,16 +2245,18 @@ router.post('/import/data-zip', async (request, response) => {
 
         const mode = String(request.body.mode || 'merge').toLowerCase() === 'overwrite' ? 'overwrite' : 'merge';
         const scratchCreds = parseScratchCreds(request.body);
-        const restoreResult = await restoreUserBackupArchive(
-            uploadPath, request.user.directories, FULL_IMPORT_SELECTION, mode,
-            { includeGlobalExtensions: false, scratchCreds },
-        );
-        await invalidateRecentChatIndex({
-            handle: request.user.profile.handle,
-            directories: request.user.directories,
+        const handle = request.user.profile.handle;
+        const directories = request.user.directories;
+        const restoreResult = await runWholesaleWrite({ handle, userRoot: directories.root }, async () => {
+            const restored = await restoreUserBackupArchive(
+                uploadPath, directories, FULL_IMPORT_SELECTION, mode,
+                { includeGlobalExtensions: false, scratchCreds },
+            );
+            await invalidateRecentChatIndex({ handle, directories });
+            invalidateLegacyThemeMigration(handle);
+            invalidateSkillMemoryIndex(handle);
+            return restored;
         });
-        invalidateLegacyThemeMigration(request.user.profile.handle);
-        invalidateSkillMemoryIndex(request.user.profile.handle);
 
         return response.json({
             mode,
@@ -2398,17 +2407,20 @@ router.post('/reset-step2', async (request, response) => {
 
         const handle = request.user.profile.handle;
         console.info('Resetting account data:', handle);
-        evictStatsForHandle(handle);
-        await getStorageEngine().deleteUser(handle);
-        await fsPromises.rm(request.user.directories.root, { recursive: true, force: true });
-        await invalidateRecentChatIndex({ handle, directories: request.user.directories });
-        invalidateLegacyThemeMigration(handle);
-        await purgeUserTrash(request.user, handle);
-        clearIdempotencyStoreForHandle(handle);
+        await runWholesaleWrite({ handle, userRoot: request.user.directories.root }, async () => {
+            evictStatsForHandle(handle);
+            await getStorageEngine().deleteUser(handle);
+            await fsPromises.rm(request.user.directories.root, { recursive: true, force: true });
+            await invalidateRecentChatIndex({ handle, directories: request.user.directories });
+            invalidateLegacyThemeMigration(handle);
+            invalidateSkillMemoryIndex(handle);
+            await purgeUserTrash(request.user, handle);
+            clearIdempotencyStoreForHandle(handle);
 
-        await ensurePublicDirectoriesExist();
-        await checkForNewContent([request.user.directories]);
-        invalidateLegacyThemeMigration(handle);
+            await ensurePublicDirectoriesExist();
+            await checkForNewContent([request.user.directories]);
+            invalidateLegacyThemeMigration(handle);
+        });
 
         await resetLimiter.delete(ip);
         RESET_CACHE.remove(request.user.profile.handle);

@@ -755,6 +755,8 @@ const RUN_GATED_WRITE_ROUTES = [
     /^\/api\/extensions\/(install|update)\/?$/,
     /^\/api\/assets\/download\/?$/,
     /^\/api\/stats\/update\/?$/,
+    /^\/api\/data-maid\/delete\/?$/,
+    /^\/api\/users\/(reset-step2|restore-backup|import\/data-zip|lan-migration\/import)\/?$/,
 ];
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 

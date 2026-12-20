@@ -33,30 +33,25 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-import { SYNC_CATEGORIES } from './categories.js';
-
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /**
- * @typedef {{ pattern: RegExp, categories: readonly string[], dirty: boolean, wholesale: boolean }} GatedRoute
+ * @typedef {{ pattern: RegExp, categories: readonly string[], dirty: boolean }} GatedRoute
  */
 
 /**
  * Express matches `/api/x/save/` to a `/save` route, so every pattern also
- * accepts one trailing slash. `wholesale` marks routes that rewrite the
- * whole user root (restore, reset, data cleanup) rather than one category.
+ * accepts one trailing slash.
  *
  * @param {RegExp} pattern
  * @param {string[]} categories
- * @param {{ dirty?: boolean, wholesale?: boolean }} [options]
+ * @param {{ dirty?: boolean }} [options]
  * @returns {GatedRoute}
  */
-function route(pattern, categories, { dirty = true, wholesale = false } = {}) {
+function route(pattern, categories, { dirty = true } = {}) {
     const withSlash = new RegExp(pattern.source.replace(/\$$/, '\\/?$'), pattern.flags);
-    return Object.freeze({ pattern: withSlash, categories: Object.freeze([...categories]), dirty, wholesale });
+    return Object.freeze({ pattern: withSlash, categories: Object.freeze([...categories]), dirty });
 }
-
-const ALL_CATEGORY_IDS = SYNC_CATEGORIES.map(category => category.id);
 
 const PRESET_CATEGORY_IDS = ['openai-presets', 'novelai-presets', 'koboldai-presets', 'textgen-presets', 'instruct', 'context', 'sysprompt', 'reasoning'];
 
@@ -81,7 +76,6 @@ export const GATED_ROUTES = Object.freeze([
     route(/^\/api\/state\/(set|patch|delete)$/i, ['global-states']),
     route(/^\/api\/users\/me\/settings\/save$/i, ['settings']),
     route(/^\/api\/users\/reset-settings$/i, ['settings']),
-    route(/^\/api\/users\/(reset-step2|restore-backup|restore-backup\/uploads\/[^/]+\/finalize|import\/data-zip|lan-migration\/import)$/i, ALL_CATEGORY_IDS, { wholesale: true }),
     route(/^\/api\/presets\/(rename|delete-batch)$/i, [...PRESET_CATEGORY_IDS, 'skills', 'settings']),
     route(/^\/api\/presets\/import-url$/i, PRESET_CATEGORY_IDS, { dirty: false }),
     route(/^\/api\/presets\/delete$/i, [...PRESET_CATEGORY_IDS, 'skills']),
@@ -118,7 +112,6 @@ export const GATED_ROUTES = Object.freeze([
     route(/^\/api\/secrets\/(read|view|find|settings)$/i, ['secrets'], { dirty: false }),
     route(/^\/api\/extensions\/(branches|switch|move|delete)$/i, ['extensions']),
     route(/^\/api\/stats\/recreate$/i, ['stats']),
-    route(/^\/api\/data-maid\/delete$/i, ALL_CATEGORY_IDS, { wholesale: true }),
 ]);
 
 /** @typedef {{ readers: number, writerHeld: boolean, readerWaiters: Array<() => void>, writerWaiters: Array<() => void> }} Gate */
@@ -333,6 +326,30 @@ export async function runGatedWrite({ userRoot, handle = null }, fn, { dirty = t
     } finally {
         token.held = false;
         release();
+        if (succeeded && dirty) notifyDirty({ handle, userRoot: key });
+    }
+}
+
+/**
+ * Run a wholesale per-user mutation (backup restore, LAN migration import,
+ * account reset, bulk data cleanup) under the target user's exclusive writer
+ * lock so no concurrent gated request or sync cycle overlaps it, then mark the
+ * target user dirty on success once the lock is released.
+ *
+ * @template T
+ * @param {{ userRoot: string, handle?: string|null }} owner
+ * @param {() => Promise<T>} fn
+ * @param {{ dirty?: boolean }} [options]
+ * @returns {Promise<T>}
+ */
+export async function runWholesaleWrite({ userRoot, handle = null }, fn, { dirty = true } = {}) {
+    const key = gateKey(userRoot);
+    let succeeded = false;
+    try {
+        const result = await withWriterLock(userRoot, fn);
+        succeeded = true;
+        return result;
+    } finally {
         if (succeeded && dirty) notifyDirty({ handle, userRoot: key });
     }
 }

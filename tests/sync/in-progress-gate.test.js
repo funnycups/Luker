@@ -19,6 +19,7 @@ import {
     acquireWriter,
     withWriterLock,
     runGatedWrite,
+    runWholesaleWrite,
     getGateState,
     setDirtyListener,
     isGatedPath,
@@ -324,6 +325,81 @@ describe('runGatedWrite', () => {
     });
 });
 
+describe('runWholesaleWrite', () => {
+    test('acquires exclusive writer lock and notifies dirty only after releasing the lock', async () => {
+        const statesAtNotify = [];
+        const events = [];
+        setDirtyListener((info) => {
+            statesAtNotify.push(getGateState(ROOT));
+            events.push(info);
+        });
+
+        let releaseInner;
+        const innerHeld = new Promise(resolve => { releaseInner = resolve; });
+        let insideState = null;
+
+        const wholesale = track(runWholesaleWrite({ userRoot: ROOT, handle: 'bob' }, async () => {
+            insideState = getGateState(ROOT);
+            await innerHeld;
+            return 'done';
+        }));
+        await until(() => getGateState(ROOT).writerHeld);
+        expect(insideState).toEqual({ readers: 0, writerHeld: true, waitingReaders: 0, waitingWriters: 0 });
+
+        const reader = track(acquireReader(ROOT));
+        const writer = track(acquireWriter(ROOT));
+        await until(() => getGateState(ROOT).waitingReaders === 1 && getGateState(ROOT).waitingWriters === 1);
+        expect(reader.done).toBe(false);
+        expect(writer.done).toBe(false);
+        expect(events).toEqual([]);
+
+        releaseInner();
+        await expect(wholesale.promise).resolves.toBe('done');
+        expect(events).toEqual([{ handle: 'bob', userRoot: ROOT }]);
+        expect(statesAtNotify).toEqual([
+            { readers: 1, writerHeld: false, waitingReaders: 0, waitingWriters: 1 },
+        ]);
+
+        const releaseReader = await reader.promise;
+        releaseReader();
+        const releaseWriter = await writer.promise;
+        releaseWriter();
+        expect(getGateState(ROOT)).toEqual(IDLE);
+    });
+
+    test('does not mark dirty when callback throws and releases writer lock', async () => {
+        const probe = jest.fn();
+        setDirtyListener(probe);
+        await expect(runWholesaleWrite({ userRoot: ROOT, handle: 'bob' }, async () => {
+            throw new Error('restore failed');
+        })).rejects.toThrow('restore failed');
+        expect(probe).not.toHaveBeenCalled();
+        expect(getGateState(ROOT)).toEqual(IDLE);
+    });
+
+    test('nested runGatedWrite executes inline without deadlocking and notifies dirty once', async () => {
+        const probe = jest.fn();
+        setDirtyListener(probe);
+        const result = await runWholesaleWrite({ userRoot: ROOT, handle: 'bob' }, async () => {
+            const nested = await runGatedWrite({ userRoot: ROOT, handle: 'bob' }, async () => 'nested-ok');
+            expect(probe).not.toHaveBeenCalled();
+            return nested;
+        });
+        expect(result).toBe('nested-ok');
+        expect(probe).toHaveBeenCalledTimes(1);
+        expect(probe).toHaveBeenCalledWith({ handle: 'bob', userRoot: ROOT });
+        expect(getGateState(ROOT)).toEqual(IDLE);
+    });
+
+    test('dirty: false suppresses dirty notification', async () => {
+        const probe = jest.fn();
+        setDirtyListener(probe);
+        await runWholesaleWrite({ userRoot: ROOT, handle: 'bob' }, async () => 'ok', { dirty: false });
+        expect(probe).not.toHaveBeenCalled();
+        expect(getGateState(ROOT)).toEqual(IDLE);
+    });
+});
+
 describe('isGatedPath', () => {
     test('matches the explicit examples', () => {
         expect(isGatedPath('/api/chats/save')).toBe(true);
@@ -534,13 +610,13 @@ describe('gate coverage', () => {
     const read = rel => fs.readFileSync(fileURLToPath(new URL(`../../src/${rel}`, import.meta.url)), 'utf8');
 
     test('every sync category has at least one dirty route of its own', () => {
-        const covered = new Set(GATED_ROUTES.filter(r => r.dirty && !r.wholesale).flatMap(r => r.categories));
+        const covered = new Set(GATED_ROUTES.filter(r => r.dirty).flatMap(r => r.categories));
         expect(SYNC_CATEGORIES.map(c => c.id).filter(id => !covered.has(id))).toEqual([]);
     });
 
-    test('wholesale routes are the only ones tagged with every category', () => {
+    test('no middleware-gated route tags every sync category (wholesale routes lock target users explicitly)', () => {
         const all = SYNC_CATEGORIES.length;
-        for (const r of GATED_ROUTES) expect(r.categories.length === all).toBe(r.wholesale);
+        for (const r of GATED_ROUTES) expect(r.categories.length).toBeLessThan(all);
     });
 
     test.each([
@@ -562,9 +638,8 @@ describe('gate coverage', () => {
         ['/api/stats/recreate', true],
         ['/api/sd/comfy/save-workflow', true], ['/api/sd/comfy/rename-workflow', true],
         ['/api/assets/get', false], ['/api/assets/delete', true],
-        ['/api/media/delete', true], ['/api/data-maid/delete', true],
-        ['/api/users/restore-backup', true], ['/api/users/restore-backup/uploads/abc123/finalize', true],
-        ['/api/users/import/data-zip', true], ['/api/users/reset-settings', true],
+        ['/api/media/delete', true],
+        ['/api/users/reset-settings', true],
         ['/api/groups/create/', true], ['/api/vector/delete/', true],
     ])('%s is gated with dirty=%s', (requestPath, dirty) => {
         expect(matchGatedRoute(requestPath)).toEqual(expect.objectContaining({ dirty }));
@@ -588,6 +663,8 @@ describe('gate coverage', () => {
         '/api/assets/download', '/api/content/importURL', '/api/content/importUUID', '/api/skills/import-from-url', '/api/skills/import-from-url/',
         '/api/stats/update', '/api/stats/get', '/api/images/list', '/api/images/folders', '/api/backgrounds/folders',
         '/api/sd/comfy/workflows', '/api/image-metadata-other',
+        '/api/data-maid/delete', '/api/users/restore-backup', '/api/users/restore-backup/uploads/abc123/finalize',
+        '/api/users/import/data-zip', '/api/users/lan-migration/import', '/api/users/reset-step2',
     ])('%s is not gated by the middleware', (requestPath) => {
         expect(matchGatedRoute(requestPath)).toBeNull();
     });
@@ -605,6 +682,8 @@ describe('gate coverage', () => {
         expect(extensions).toMatch(/await git\.clone\(url, clonePath, cloneOptions\)/);
         expect(read('endpoints/assets.js')).toMatch(/runGatedWrite\(syncOwner,\s*async \(\) => \{\s*fs\.copyFileSync\(tempPath, file_path\);/);
         expect(read('endpoints/skills.js')).toMatch(/runGatedWrite\(owner,\s*\(\) => repo\.install\(args\)\)/);
+        expect(read('endpoints/users-private.js').match(/runWholesaleWrite\(/g)).toHaveLength(4);
+        expect(read('endpoints/data-maid.js').match(/runWholesaleWrite\(/g)).toHaveLength(1);
     });
 
     test('POST /api/trash/restore emits dirty notification exactly once', async () => {

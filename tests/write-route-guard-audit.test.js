@@ -144,6 +144,17 @@ const INTERNAL_RUN_GATED_WRITE_ROUTES = new Set([
     'POST /api/vector/insert',
 ]);
 
+// Endpoints that invoke runWholesaleWrite(...) internally around the resolved
+// target user's exclusive writer lock (supporting cross-user admin restores and
+// preventing concurrent readers during destructive restore/reset/cleanup).
+const INTERNAL_WHOLESALE_WRITE_ROUTES = new Set([
+    'POST /api/data-maid/delete',
+    'POST /api/users/import/data-zip',
+    'POST /api/users/lan-migration/import',
+    'POST /api/users/reset-step2',
+    'POST /api/users/restore-backup',
+]);
+
 // Transient, ephemeral, or explicitly unsynced local-only state (outside synced categories).
 const TRANSIENT_OR_UNSYNCED_ROUTES = new Set([
     'POST /api/backups/chat/delete',
@@ -157,6 +168,7 @@ const TRANSIENT_OR_UNSYNCED_ROUTES = new Set([
     'POST /api/users/lan-migration/offer',
     'POST /api/users/restore-backup/uploads',
     'PUT /api/users/restore-backup/uploads/:uploadId/chunks/:offset',
+    'POST /api/users/restore-backup/uploads/:uploadId/finalize',
     'DELETE /api/users/restore-backup/uploads/:uploadId',
     'POST /api/ws-ticket',
 ]);
@@ -281,6 +293,7 @@ function isExplicitlyExempt(route) {
     const key = `${route.method} ${route.path}`;
     if (READ_ONLY_POST_ROUTES.has(key)) return true;
     if (INTERNAL_RUN_GATED_WRITE_ROUTES.has(key)) return true;
+    if (INTERNAL_WHOLESALE_WRITE_ROUTES.has(key)) return true;
     if (TRANSIENT_OR_UNSYNCED_ROUTES.has(key)) return true;
     if (ACCOUNT_AND_ADMIN_GLOBAL_ROUTES.has(key)) return true;
     if (SD_PROXY_ROUTES.has(key)) return true;
@@ -329,6 +342,7 @@ describe('Express mutating route sync-write-gate audit', () => {
         const staleExemptions = [
             ...READ_ONLY_POST_ROUTES,
             ...INTERNAL_RUN_GATED_WRITE_ROUTES,
+            ...INTERNAL_WHOLESALE_WRITE_ROUTES,
             ...TRANSIENT_OR_UNSYNCED_ROUTES,
             ...ACCOUNT_AND_ADMIN_GLOBAL_ROUTES,
             ...SD_PROXY_ROUTES,
