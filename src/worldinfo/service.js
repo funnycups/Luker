@@ -41,7 +41,7 @@ import {
     WorldInfoValidationError,
 } from './errors.js';
 
-const MAX_LOCK_EXPANSION_RETRIES = 8; // cap-ok: Express HTTP request timeout / socket livelock bound under continuous concurrent binding churn
+const MAX_LOCK_EXPANSION_RETRIES = 8; // Express HTTP request timeout / socket livelock bound under continuous concurrent binding churn
 
 function resolveOwner(owner) {
     const handle = String(owner?.handle || '').trim();

@@ -135,7 +135,7 @@ export function createSkillRepository(dataRoot) {
                 const handle = await fs.open(join(abs, entry.name), 'r');
                 let isBinary = false;
                 try {
-                    const sample = Buffer.alloc(Math.min(512, stat.size)); // cap-ok: binary detector sample window
+                    const sample = Buffer.alloc(Math.min(512, stat.size)); // binary detector sample window
                     const { bytesRead } = await handle.read(sample, 0, sample.length, 0);
                     isBinary = isBinaryBuffer(sample.subarray(0, bytesRead));
                 } finally {

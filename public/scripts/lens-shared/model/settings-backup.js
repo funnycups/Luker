@@ -5,7 +5,7 @@
 // Backups, and extension `hooks.backup` / `hooks.presetPack` implementations.
 
 // Guards V8 JS call stack against pathological nesting in untrusted JSON imports.
-export const MAX_PARSE_DEPTH = 32; // cap-ok: V8 call-stack guard for untrusted JSON nesting
+export const MAX_PARSE_DEPTH = 32; // V8 call-stack guard for untrusted JSON nesting
 
 export const PROTOTYPE_POLLUTION_KEYS = Object.freeze(new Set(['__proto__', 'constructor', 'prototype']));
 

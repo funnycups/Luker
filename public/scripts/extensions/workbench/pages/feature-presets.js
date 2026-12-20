@@ -22,8 +22,8 @@ import {
 } from '../../../lens-shared/preset-examples.js';
 import { suggestCopyName } from '../../../lens-shared/builtin-preset-viewer.js';
 
-export const MAX_LOCAL_PRESET_BYTES = 2 * 1024 * 1024; // cap-ok: matches server MAX_PRESET_BYTES limit for OOM protection before JSON.parse
-export const MAX_JSON_DEPTH = 32; // cap-ok: matches server MAX_JSON_DEPTH stack-overflow guard for recursive preset serializers
+export const MAX_LOCAL_PRESET_BYTES = 2 * 1024 * 1024; // matches server MAX_PRESET_BYTES limit for OOM protection before JSON.parse
+export const MAX_JSON_DEPTH = 32; // matches server MAX_JSON_DEPTH stack-overflow guard for recursive preset serializers
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 

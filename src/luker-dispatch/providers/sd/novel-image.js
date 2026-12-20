@@ -25,8 +25,8 @@ const SIGMA_MAGIC_NUMBER_V4_5 = 58;
 const V5_MEDIUM_STEPS = 14;
 const V5_MEDIUM_SAMPLER = 'k_euler_ancestral';
 
-const MAX_NOVEL_PRECISE_REFERENCES = 16; // cap-ok: NovelAI API rejects requests with more than 16 director_reference entries
-const MAX_NOVEL_VIBE_REFERENCES = 16; // cap-ok: NovelAI API accepts at most 16 reference_image_multiple entries
+const MAX_NOVEL_PRECISE_REFERENCES = 16; // NovelAI API rejects requests with more than 16 director_reference entries
+const MAX_NOVEL_VIBE_REFERENCES = 16; // NovelAI API accepts at most 16 reference_image_multiple entries
 
 const DIRECTOR_TARGET_SIZES = Object.freeze([
     { width: 1024, height: 1536 },

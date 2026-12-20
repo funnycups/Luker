@@ -26,7 +26,7 @@ import sanitizeFilename from 'sanitize-filename';
 
 import { InvalidArgumentError } from './errors.js';
 
-export const MAX_NAME_LEN = 128; // cap-ok: MySQL and Postgres VARCHAR(128) PK width limit
+export const MAX_NAME_LEN = 128; // MySQL and Postgres VARCHAR(128) PK width limit
 const FORBIDDEN_SUFFIXES = ['.json', '.jsonl'];
 
 // Shape-only check: trims, then rejects empty / dot-only / filename-shaped /

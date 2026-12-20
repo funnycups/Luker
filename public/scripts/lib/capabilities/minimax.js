@@ -21,7 +21,7 @@ const MINIMAX_TABLE = {
         contextWindow: 204800,
         maxOutputTokens: null,
         bounds: {
-            temperature: { min: Number.EPSILON, max: 1.0 }, // cap-ok: MiniMax documented temperature range (0, 1]
+            temperature: { min: Number.EPSILON, max: 1.0 }, // MiniMax documented temperature range (0, 1]
         },
         reasoning: {
             mode: 'hybrid',
@@ -36,7 +36,7 @@ const MINIMAX_TABLE = {
             match: /^(?:minimax-)?m2-her$/i,
             family: 'm2-her',
             contextWindow: 65536,
-            maxOutputTokens: 2048, // cap-ok: MiniMax M2-her documented max_tokens ceiling (platform.minimax.io)
+            maxOutputTokens: 2048, // MiniMax M2-her documented max_tokens ceiling (platform.minimax.io)
             retired: true,
         },
         {

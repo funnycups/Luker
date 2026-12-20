@@ -10,7 +10,7 @@ import { buildRunView, displayStatus, formatDuration, formatTokens } from '../mo
 import { emptyState, segmented, button, confirmDialog } from '../ui/components.js';
 import { agentAvatar } from './flow-view.js';
 
-const ANCHOR_PAGE_SIZE = 50; // cap-ok: initial viewport pagination size with explicit Load more button
+const ANCHOR_PAGE_SIZE = 50; // initial viewport pagination size with explicit Load more button
 
 function dayLabel(ms) {
     const d = new Date(ms);

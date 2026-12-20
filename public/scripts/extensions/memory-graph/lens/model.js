@@ -160,7 +160,7 @@ function splitAnchorValue(rest) {
         return [words.slice(0, end).join(' '), words.slice(end).join(' ')];
     }
     let end = 0;
-    // cap-ok: header anchor phrase token span for flattened single-line summary recovery
+    // header anchor phrase token span for flattened single-line summary recovery
     for (let i = 0; i < Math.min(words.length - 1, 6); i++) {
         const word = words[i];
         const capital = /^[A-Z0-9]/.test(word);
@@ -628,7 +628,7 @@ export function searchNodes(model, query, { limit = 30 } = {}) {
         }
         if (!ok) continue;
         if (node.archived) score -= 4;
-        // cap-ok: degree tiebreak bonus bounded below substring title match weight of 9
+        // degree tiebreak bonus bounded below substring title match weight of 9
         score += Math.min(4, node.degree * 0.25);
         if (isInContext(model, node.id)) score += 1;
         const bodySource = node.type === 'event' ? (node.parsed?.prose.join(' ') || node.summaryText) : Object.values(node.fields).map(fieldText).join(' · ');

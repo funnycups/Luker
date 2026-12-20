@@ -27,7 +27,7 @@ const DEEPSEEK_TABLE = {
         },
         bounds: {
             temperature: { min: 0, max: 2.0 },
-            topP: { min: Number.EPSILON }, // cap-ok: DeepSeek requires top_p > 0
+            topP: { min: Number.EPSILON }, // DeepSeek requires top_p > 0
         },
         reasoning: {
             mode: 'hybrid',

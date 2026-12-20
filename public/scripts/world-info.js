@@ -5777,7 +5777,7 @@ function ensureWorldEntriesListDelegation(worldEntriesList) {
         const value = Number($(this).val());
         data.entries[uid].probability = !isNaN(value) ? value : null;
         if (data.entries[uid].probability !== null) {
-            data.entries[uid].probability = Math.min(100, Math.max(0, data.entries[uid].probability)); // cap-ok: trigger probability is a percentage in [0, 100]
+            data.entries[uid].probability = Math.min(100, Math.max(0, data.entries[uid].probability)); // trigger probability is a percentage in [0, 100]
             if (data.entries[uid].probability !== value) {
                 $(this).val(data.entries[uid].probability);
             }
@@ -7162,7 +7162,7 @@ function handleProbabilityInputHelper({ probabilityInput, data, entry, name }) {
         const value = Number($(this).val());
         data.entries[uid].probability = !isNaN(value) ? value : null;
         if (data.entries[uid].probability !== null) {
-            data.entries[uid].probability = Math.min(100, Math.max(0, data.entries[uid].probability)); // cap-ok: trigger probability is a percentage in [0, 100]
+            data.entries[uid].probability = Math.min(100, Math.max(0, data.entries[uid].probability)); // trigger probability is a percentage in [0, 100]
             if (data.entries[uid].probability !== value) {
                 $(this).val(data.entries[uid].probability);
             }

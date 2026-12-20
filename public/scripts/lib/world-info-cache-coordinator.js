@@ -39,7 +39,7 @@ function normalizeWorldInfoSaveOptions(options = null) {
     };
 }
 
-const MAX_WORLD_BOOK_NAME_BYTES = 128; // cap-ok: MySQL/Postgres VARCHAR(128) PK limit enforced by `assertSafeRepoName` in `src/storage/name-validation.js`
+const MAX_WORLD_BOOK_NAME_BYTES = 128; // MySQL/Postgres VARCHAR(128) PK limit enforced by `assertSafeRepoName` in `src/storage/name-validation.js`
 const ILLEGAL_FILENAME_CHARS = /[/?<>\\:*|"]/g;
 const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
 const FORBIDDEN_BOOK_SUFFIXES = ['.json', '.jsonl'];

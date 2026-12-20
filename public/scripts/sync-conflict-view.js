@@ -14,8 +14,8 @@ const ENDPOINTS = {
     value: '/api/sync/v1/conflicts/value',
 };
 
-const DIFF_AUTO_OPEN_CHANGES = 50; // cap-ok: the conflict panel opens by itself only when the file has at most 50 change leaves; a larger tree waits for one click
-const SECTION_AUTO_OPEN = 8; // cap-ok: a section opens by itself only when it has at most 8 direct changes; more rows would push the rest of the card off a phone viewport
+const DIFF_AUTO_OPEN_CHANGES = 50; // the conflict panel opens by itself only when the file has at most 50 change leaves; a larger tree waits for one click
+const SECTION_AUTO_OPEN = 8; // a section opens by itself only when it has at most 8 direct changes; more rows would push the rest of the card off a phone viewport
 
 const KIND_LABELS = {
     preset: () => t`Preset`,

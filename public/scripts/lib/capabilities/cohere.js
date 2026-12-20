@@ -22,9 +22,9 @@ const COHERE_TABLE = {
         contextWindow: 131072,
         bounds: {
             temperature: { min: 0, max: 1.0 },
-            topP: { min: 0.01, max: 0.99 }, // cap-ok: Cohere v2 documented p range [0.01, 0.99]
-            penalty: { min: 0, max: 1, omitZero: true, mutuallyExclusive: true }, // cap-ok: Cohere v2 documented penalty range [0, 1]
-            maxStopSequences: 5, // cap-ok: Cohere v2 documented maximum of 5 stop_sequences
+            topP: { min: 0.01, max: 0.99 }, // Cohere v2 documented p range [0.01, 0.99]
+            penalty: { min: 0, max: 1, omitZero: true, mutuallyExclusive: true }, // Cohere v2 documented penalty range [0, 1]
+            maxStopSequences: 5, // Cohere v2 documented maximum of 5 stop_sequences
         },
         reasoning: { mode: 'thinking_toggle', canDisable: true, offBehavior: 'disabled' },
     },

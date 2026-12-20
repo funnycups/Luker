@@ -5,7 +5,7 @@ import { ProxyAgent, proxies } from 'proxy-agent';
 import { getConfigValue } from '../../util.js';
 import { redactError, redactText } from '../../util/redact.js';
 
-export const MAX_MODEL_LIST_BYTES = 10 * 1024 * 1024; // cap-ok: protects Node.js V8 heap from OOM when reading untrusted or misconfigured model catalog responses
+export const MAX_MODEL_LIST_BYTES = 10 * 1024 * 1024; // protects Node.js V8 heap from OOM when reading untrusted or misconfigured model catalog responses
 
 const ENDPOINT_SUFFIXES = [
     '/chat/completions',

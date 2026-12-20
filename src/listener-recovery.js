@@ -1,7 +1,7 @@
 import net from 'node:net';
 
 const TCP_PORT_MIN = 1;
-const TCP_PORT_MAX = 65535; // cap-ok: TCP 16-bit port number range
+const TCP_PORT_MAX = 65535; // TCP 16-bit port number range
 
 /**
  * Maps wildcard bind addresses (`0.0.0.0`, `::`, empty) to local loopback

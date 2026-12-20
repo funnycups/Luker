@@ -1,7 +1,7 @@
 import { MAX_FILE_NAME_BYTES } from './pipeline/chat-fork.js';
 
 /**
- * cap-ok: a label is part of a branch chat's file name, which holds at most
+ * A label is part of a branch chat's file name, which holds at most
  * `MAX_FILE_NAME_BYTES` bytes, and every character takes at least one byte,
  * so a longer label never fits.
  */

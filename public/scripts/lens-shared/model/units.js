@@ -56,7 +56,7 @@ export function diffUnits(before, after) {
 export function lineDiff(a, b, { context = 2 } = {}) {
     const x = String(a || '').split('\n');
     const y = String(b || '').split('\n');
-    // cap-ok: quadratic DP matrix guard for extreme inputs (~1MB cell table)
+    // quadratic DP matrix guard for extreme inputs (~1MB cell table)
     if (x.length * y.length > 250000) {
         return [...x.map(text => ({ type: 'del', text })), ...y.map(text => ({ type: 'add', text }))];
     }

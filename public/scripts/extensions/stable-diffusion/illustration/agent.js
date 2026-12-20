@@ -21,7 +21,7 @@ import {
     selectPromptCalls,
 } from './tools.js';
 
-const MAX_VALIDATION_SELF_HEAL_RETRIES = 2; // cap-ok: bounds consecutive anchor or reference validation retries when model repeats invalid add_image_prompt arguments
+const MAX_VALIDATION_SELF_HEAL_RETRIES = 2; // bounds consecutive anchor or reference validation retries when model repeats invalid add_image_prompt arguments
 
 function abortError() {
     const error = new Error('Illustration task cancelled.');

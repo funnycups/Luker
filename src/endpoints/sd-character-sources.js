@@ -30,10 +30,10 @@ import {
 
 export const router = express.Router();
 
-const MIN_REFERENCE_DIMENSION_PX = 64; // cap-ok: rejects <64px UI icons unusable as model reference inputs
-const MAX_REFERENCE_DOWNLOAD_BYTES = 25 * 1024 * 1024; // cap-ok: bounds untrusted remote image buffering in server RAM to 25 MiB
-const SHA256_FILENAME_PREFIX_LEN = 16; // cap-ok: 64-bit SHA-256 hex prefix keeps _references filenames under OS 255-byte path limits
-const DEFAULT_BOORU_POST_FETCH_COUNT = 20; // cap-ok: upstream Safebooru/Danbooru single-page API batch size for tag frequency aggregation
+const MIN_REFERENCE_DIMENSION_PX = 64; // rejects <64px UI icons unusable as model reference inputs
+const MAX_REFERENCE_DOWNLOAD_BYTES = 25 * 1024 * 1024; // bounds untrusted remote image buffering in server RAM to 25 MiB
+const SHA256_FILENAME_PREFIX_LEN = 16; // 64-bit SHA-256 hex prefix keeps _references filenames under OS 255-byte path limits
+const DEFAULT_BOORU_POST_FETCH_COUNT = 20; // upstream Safebooru/Danbooru single-page API batch size for tag frequency aggregation
 
 const SOURCE_USER_AGENT = 'Luker-Character-Reference/1.0';
 
@@ -366,7 +366,7 @@ async function decodeAndPersistReferenceImage({ directories, buffer, profileId, 
     const safeStem = sanitize(String(profileId || 'char'))
         .replace(/[^a-zA-Z0-9_-]+/g, '_')
         .replace(/^_+|_+$/g, '') || 'char';
-    const filename = `${safeStem}_${sha256.slice(0, SHA256_FILENAME_PREFIX_LEN)}.${finalExt}`; // cap-ok: 64-bit SHA-256 hex prefix keeps _references filenames under OS 255-byte path limits
+    const filename = `${safeStem}_${sha256.slice(0, SHA256_FILENAME_PREFIX_LEN)}.${finalExt}`; // 64-bit SHA-256 hex prefix keeps _references filenames under OS 255-byte path limits
 
     let imagePath;
     if (transientSession) {

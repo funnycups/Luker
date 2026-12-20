@@ -1131,7 +1131,7 @@ function canUseNativeSystemBarsColorBridge() {
 }
 
 function clampUnitChannel(value) {
-    // cap-ok: CSS normalized sRGB/alpha channel range is [0, 1]
+    // CSS normalized sRGB/alpha channel range is [0, 1]
     return Math.min(1, Math.max(0, value));
 }
 

@@ -10,7 +10,7 @@
 import { i18n } from '../i18n.js';
 
 const KEY = 'workbench.history.v1';
-// cap-ok: downstream browser localStorage (~5 MiB per-origin UTF-16 quota shared across all account keys); bounds synchronous JSON serialization growth ahead of QuotaExceededError eviction.
+// downstream browser localStorage (~5 MiB per-origin UTF-16 quota shared across all account keys); bounds synchronous JSON serialization growth ahead of QuotaExceededError eviction.
 const MAX_HISTORY_ENTRIES = 100;
 
 function isQuotaError(err) {

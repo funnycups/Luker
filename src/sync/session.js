@@ -46,7 +46,7 @@ export const PAIR_SHORT_TOKEN_HEADER = 'X-Sync-Pair-Short-Token';
  */
 export const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
 
-export const MAX_SHORT_TOKEN_ATTEMPTS = 5; // cap-ok: cryptographic online brute-force bound (5 / 2^25 < 1.5e-7) against 25-bit one-time short tokens
+export const MAX_SHORT_TOKEN_ATTEMPTS = 5; // cryptographic online brute-force bound (5 / 2^25 < 1.5e-7) against 25-bit one-time short tokens
 
 const PAIRING_CODES = new Cache(PAIR_CODE_TTL_MS);
 const SHORT_PAIRING_TOKENS = new Cache(PAIR_CODE_TTL_MS);

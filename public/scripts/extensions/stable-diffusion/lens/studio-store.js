@@ -15,7 +15,7 @@ import {
 import { makeIllustrationId } from '../illustration/presets.js';
 
 export const STUDIO_SESSIONS_NAMESPACE = 'sd_studio_sessions';
-export const STUDIO_TITLE_LENGTH = 60; // cap-ok: bounds sidebar session row title to 60 chars so long prompts do not overflow rail layout
+export const STUDIO_TITLE_LENGTH = 60; // bounds sidebar session row title to 60 chars so long prompts do not overflow rail layout
 
 export function sessionTitleFromText(text) {
     return String(text ?? '').trim().slice(0, STUDIO_TITLE_LENGTH);

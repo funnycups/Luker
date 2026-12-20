@@ -102,7 +102,7 @@ describe.each(pairs)('cross-engine sync %s ↔ %s', (nameA, nameB) => {
         remote.cleanup();
     });
 
-    // cap-ok: Jest test timeout. A fresh database per device and several
+    // Jest test timeout. A fresh database per device and several
     // cycles take well over the default while the suite runs in parallel.
     test('a device pulling the other engine\'s records commits nothing afterwards', async () => {
         const A = await device(nameA);

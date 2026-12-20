@@ -431,7 +431,7 @@ export function createToastEngine() {
                 : Math.max(0, Math.floor(viewport.width - rect.right - VIEWPORT_EDGE_MARGIN_PX));
         } else {
             const pos = String(positionClass || '');
-            // cap-ok: mirrors #toast-container CSS min(560px/340px/320px, 100vw - margin) container width in public/css/luker-toast.css when layout rect is unmeasured
+            // mirrors #toast-container CSS min(560px/340px/320px, 100vw - margin) container width in public/css/luker-toast.css when layout rect is unmeasured
             const cssMaxWidth = pos.includes('full-width') ? 560 : (viewport.width <= 480 ? 320 : 340);
             const cssMargin = (!pos.includes('full-width') && viewport.width <= 480) ? 20 : 24;
             const defaultWidth = Math.min(cssMaxWidth, viewport.width - cssMargin);

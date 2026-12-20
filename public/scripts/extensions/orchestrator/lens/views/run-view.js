@@ -73,7 +73,7 @@ export function createRunView(app) {
     function timeline(run) {
         const selected = app.state().selectedSegment;
         const duration = Math.max(run.duration, 1);
-        const pct = (ms) => `${Math.min(100, Math.max(0, (ms / duration) * 100))}%`; // cap-ok: CSS percentage width within 0-100% track bounds
+        const pct = (ms) => `${Math.min(100, Math.max(0, (ms / duration) * 100))}%`; // CSS percentage width within 0-100% track bounds
         const ticks = ticksFor(duration);
         const axis = h('div', { class: 'ol-tl-axis', 'aria-hidden': 'true' },
             ticks.map(at => h('span', { class: 'ol-tl-tick', style: { left: pct(at) }, text: tickLabel(at) })));

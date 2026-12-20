@@ -16,7 +16,7 @@ import {
     executeExplorationToolCall,
 } from './tools.js';
 
-const VISUAL_PREVIEW_MAX_EDGE_PX = 512; // cap-ok: downscales local reference preview sent to multimodal LLM inspection to keep vision token cost low
+const VISUAL_PREVIEW_MAX_EDGE_PX = 512; // downscales local reference preview sent to multimodal LLM inspection to keep vision token cost low
 
 /**
  * Resolves paired `{ apiPresetName, llmPresetName }` for the exploration agent.

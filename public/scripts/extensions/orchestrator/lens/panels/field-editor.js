@@ -76,12 +76,12 @@ export function textField({ app, title, value, original, editable, onChange, ful
             const note = el.querySelector('.ol-insp-note');
             if (note) note.textContent = i18nFormat('${0} characters', area.value.length);
             area.style.height = 'auto';
-            area.style.height = `${Math.min(Math.max(area.scrollHeight + 2, 140), 560)}px`; // cap-ok: viewport inspector textarea height
+            area.style.height = `${Math.min(Math.max(area.scrollHeight + 2, 140), 560)}px`; // viewport inspector textarea height
         });
         area.focus({ preventScroll: true });
         area.setSelectionRange(area.value.length, area.value.length);
         requestAnimationFrame(() => {
-            area.style.height = `${Math.min(Math.max(area.scrollHeight + 2, 140), 560)}px`; // cap-ok: viewport inspector textarea height
+            area.style.height = `${Math.min(Math.max(area.scrollHeight + 2, 140), 560)}px`; // viewport inspector textarea height
         });
     }
 

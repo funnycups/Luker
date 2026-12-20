@@ -896,7 +896,7 @@ export function showUpdateCenterModal({
             const isRunning = modalState === 'running';
             let pct = null;
             if (outcome.total > 0) {
-                pct = Math.max(0, Math.min(100, Math.round((outcome.received / outcome.total) * 100))); // cap-ok: CSS percentage width and ARIA progressbar aria-valuemax="100" bound
+                pct = Math.max(0, Math.min(100, Math.round((outcome.received / outcome.total) * 100))); // CSS percentage width and ARIA progressbar aria-valuemax="100" bound
             } else if (!isRunning) {
                 pct = outcome.failed ? 0 : 100;
             }

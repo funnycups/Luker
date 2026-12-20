@@ -175,7 +175,7 @@ export function validatePackIndex({ pack, index, inspection }) {
     if (index.length < offsetStart + count * 4 + 40) invalid();
     for (let i = 0; i < count; i++) {
         if (index.readUInt32BE(offsetStart + i * 4) >= 0x80000000) {
-            // cap-ok: installed isomorphic-git GitPackIndex.fromIdx has no large-offset table decoder.
+            // installed isomorphic-git GitPackIndex.fromIdx has no large-offset table decoder.
             throw syncError('S3_GIT_FORMAT_UNSUPPORTED', 'Installed isomorphic-git cannot read IDX 64-bit offset tables');
         }
     }

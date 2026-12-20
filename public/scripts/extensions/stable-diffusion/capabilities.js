@@ -3,8 +3,8 @@
 import { resolveAspectRatioDimensions } from './aspect-ratio.js';
 import { CHARACTER_REFERENCE_MODES, normalizeReferenceSettings } from './generation-presets.js';
 
-const NOVEL_PROTOCOL_PRECISE_CAP = 16; // cap-ok: NovelAI API rejects requests with more than 16 director_reference entries
-const NOVEL_PROTOCOL_VIBE_CAP = 16; // cap-ok: NovelAI API accepts at most 16 reference_image_multiple entries
+const NOVEL_PROTOCOL_PRECISE_CAP = 16; // NovelAI API rejects requests with more than 16 director_reference entries
+const NOVEL_PROTOCOL_VIBE_CAP = 16; // NovelAI API accepts at most 16 reference_image_multiple entries
 
 function isGeminiNativeImageModel(model) {
     const m = String(model || '').trim().toLowerCase();

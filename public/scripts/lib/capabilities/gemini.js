@@ -35,7 +35,7 @@ const GEMINI_TABLE = {
         },
         bounds: {
             temperature: { min: 0, max: 2.0 },
-            maxStopSequences: 5, // cap-ok: Gemini API allows up to 5 stopSequences
+            maxStopSequences: 5, // Gemini API allows up to 5 stopSequences
         },
         systemMessage: 'supported',
         reasoning: { mode: 'none', canDisable: false },

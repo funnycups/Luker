@@ -383,7 +383,7 @@ export function isLoopbackBaseUrl(value) {
 }
 
 const TCP_PORT_MIN = 1;
-const TCP_PORT_MAX = 65535; // cap-ok: the TCP port number range
+const TCP_PORT_MAX = 65535; // the TCP port number range
 
 /**
  * Checks whether a value is a valid dotted-quad IPv4 address in `127.0.0.0/8`.

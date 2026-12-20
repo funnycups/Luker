@@ -26,8 +26,8 @@ const ZAI_TABLE = {
         },
         bounds: {
             temperature: { min: 0, max: 1.0 },
-            topP: { min: 0.01 }, // cap-ok: Z.AI documented minimum top_p is 0.01
-            maxStopSequences: 1, // cap-ok: Z.AI documented maximum of 1 stop sequence
+            topP: { min: 0.01 }, // Z.AI documented minimum top_p is 0.01
+            maxStopSequences: 1, // Z.AI documented maximum of 1 stop sequence
         },
         reasoning: {
             mode: 'unknown',

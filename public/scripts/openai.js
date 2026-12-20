@@ -4037,7 +4037,7 @@ export async function createGenerationParameters(settings, model, type, messages
     }
 
     if ([chat_completion_sources.MAKERSUITE, chat_completion_sources.VERTEXAI].includes(settings.chat_completion_source)) {
-        const stopStringsLimit = 5; // cap-ok: Gemini API allows up to 5 stopSequences
+        const stopStringsLimit = 5; // Gemini API allows up to 5 stopSequences
         generate_data.top_k = Number(settings.top_k_openai);
         generate_data.stop = getCustomStoppingStrings(stopStringsLimit).slice(0, stopStringsLimit).filter(x => x.length >= 1);
         generate_data.use_sysprompt = settings.use_sysprompt;
@@ -4068,7 +4068,7 @@ export async function createGenerationParameters(settings, model, type, messages
 
     if (settings.chat_completion_source === chat_completion_sources.COHERE) {
         generate_data.top_k = Number(settings.top_k_openai);
-        generate_data.stop = getCustomStoppingStrings(5); // cap-ok: Cohere v2 documented maximum of 5 stop_sequences
+        generate_data.stop = getCustomStoppingStrings(5); // Cohere v2 documented maximum of 5 stop_sequences
     }
 
     // https://docs.electronhub.ai/api-reference/chat/completions
@@ -4085,7 +4085,7 @@ export async function createGenerationParameters(settings, model, type, messages
 
     // https://docs.z.ai/api-reference/llm/chat-completion
     if (settings.chat_completion_source === chat_completion_sources.ZAI) {
-        generate_data.stop = getCustomStoppingStrings(1); // cap-ok: Z.AI documented maximum of 1 stop sequence
+        generate_data.stop = getCustomStoppingStrings(1); // Z.AI documented maximum of 1 stop sequence
         generate_data.zai_endpoint = settings.zai_endpoint || ZAI_ENDPOINT.COMMON;
     }
 
@@ -4111,7 +4111,7 @@ export async function createGenerationParameters(settings, model, type, messages
         if (/deepseek/i.test(model)) {
             generate_data.seed = settings.seed >= 1 ? Number(settings.seed) : undefined;
         } else {
-            generate_data.top_k = settings.top_k_openai > 0 ? Math.min(Number(settings.top_k_openai), 50) : undefined; // cap-ok: Cloudflare Workers AI top_k range is 1-50
+            generate_data.top_k = settings.top_k_openai > 0 ? Math.min(Number(settings.top_k_openai), 50) : undefined; // Cloudflare Workers AI top_k range is 1-50
             generate_data.repetition_penalty = Number(settings.repetition_penalty_openai);
             generate_data.seed = settings.seed >= 1 ? Number(settings.seed) : undefined;
             generate_data.top_p = Math.max(Number(settings.top_p_openai), 0.001);

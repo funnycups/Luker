@@ -39,7 +39,7 @@ const MIN_HEIGHT = 160;
 const NARROW_WIDTH = 280;
 const DEFAULT_POS = { right: 20, bottom: 84 };
 const DEFAULT_MOBILE_POS = { right: 12, bottom: 150 };
-const MOBILE_COMPOSER_MAX_WIDTH = 1000; // cap-ok: viewport hardware breakpoint matching mobile-styles.css and lens.css full-width composer
+const MOBILE_COMPOSER_MAX_WIDTH = 1000; // viewport hardware breakpoint matching mobile-styles.css and lens.css full-width composer
 const MOBILE_DEFAULT_WIDTH = 356;
 const SHRINK_AFTER_MS = 4000;
 
@@ -353,11 +353,11 @@ export function createDock({
         const st = root.style;
         if (size === 'large') {
             const marginX = compact ? 24 : 48;
-            const maxW = compact ? 560 : 820; // cap-ok: viewport hardware dimensions for centered modal readability
-            const maxH = compact ? 680 : 920; // cap-ok: viewport hardware height limit for centered modal
+            const maxW = compact ? 560 : 820; // viewport hardware dimensions for centered modal readability
+            const maxH = compact ? 680 : 920; // viewport hardware height limit for centered modal
             const ratioH = compact ? 0.78 : 0.86;
-            const width = Math.max(240, Math.min(maxW, vw - marginX)); // cap-ok: viewport hardware dimensions for centered modal readability
-            const height = Math.max(200, Math.min(Math.round(vh * ratioH), maxH)); // cap-ok: viewport hardware height limit for centered modal
+            const width = Math.max(240, Math.min(maxW, vw - marginX)); // viewport hardware dimensions for centered modal readability
+            const height = Math.max(200, Math.min(Math.round(vh * ratioH), maxH)); // viewport hardware height limit for centered modal
             applyStylePatch(st, {
                 left: `${ox + Math.round((vw - width) / 2)}px`,
                 top: `${oy + Math.round((vh - height) / 2)}px`,
@@ -371,7 +371,7 @@ export function createDock({
             return;
         }
         if (compact) {
-            const maxH = clampNum(Math.min(Math.round(vh * 0.46), 340), 140, Math.max(140, vh - mobileFloatPos.bottom - 12)); // cap-ok: viewport hardware height limit for mobile floating card
+            const maxH = clampNum(Math.min(Math.round(vh * 0.46), 340), 140, Math.max(140, vh - mobileFloatPos.bottom - 12)); // viewport hardware height limit for mobile floating card
             const vvRight = Math.max(0, Math.round((globalThis.innerWidth || vw) - (ox + vw)));
             const vvBottom = Math.max(0, Math.round((globalThis.innerHeight || vh) - (oy + vh)));
             applyStylePatch(st, {

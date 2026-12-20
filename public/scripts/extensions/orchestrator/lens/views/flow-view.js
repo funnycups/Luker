@@ -252,7 +252,7 @@ export function createFlowView(app) {
                 const x1 = ra.right - base.left;
                 const y1 = ra.top + ra.height / 2 - base.top;
                 const x2 = rb.left - base.left;
-                const y2 = rb.top + (kind === 'team' ? Math.min(22, rb.height / 2) : rb.height / 2) - base.top; // cap-ok: SVG connector anchor stays inside card header height
+                const y2 = rb.top + (kind === 'team' ? Math.min(22, rb.height / 2) : rb.height / 2) - base.top; // SVG connector anchor stays inside card header height
                 const dx = Math.max(28, (x2 - x1) * 0.5);
                 d = `M${x1} ${y1}C${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}`;
             }

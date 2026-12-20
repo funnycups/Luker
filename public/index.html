@@ -5356,8 +5356,8 @@
                                         <span class="luker-us-row-desc" data-i18n="Width of the main chat window as a percentage of screen width.">Width of the main chat window as a percentage of screen width.</span>
                                     </div>
                                     <div class="luker-us-row-control luker-us-slider-control">
-                                        <input class="neo-range-slider" type="range" id="chat_width_slider" name="chat_width_slider" min="25" max="100" step="1"> <!-- cap-ok: --sheldWidth viewport width percentage cannot exceed 100vw -->
-                                        <input class="neo-range-input" type="number" min="25" max="100" step="1" data-for="chat_width_slider" id="chat_width_slider_counter"> <!-- cap-ok: --sheldWidth viewport width percentage cannot exceed 100vw -->
+                                        <input class="neo-range-slider" type="range" id="chat_width_slider" name="chat_width_slider" min="25" max="100" step="1">
+                                        <input class="neo-range-input" type="number" min="25" max="100" step="1" data-for="chat_width_slider" id="chat_width_slider_counter">
                                     </div>
                                 </div>
                                 <div class="luker-us-row luker-us-row--control" data-us-item data-us-keywords="font scale font size 字号 字体比例">
@@ -5407,8 +5407,8 @@
                                                 <span class="luker-us-row-desc" data-i18n="Adjust background blur strength on translucent UI panels.">Adjust background blur strength on translucent UI panels.</span>
                                             </div>
                                             <div class="luker-us-row-control luker-us-slider-control">
-                                                <input class="neo-range-slider" type="range" id="blur_strength" name="blur_strength" min="0" max="30" step="1"> <!-- cap-ok: CSS --blurStrength px radius range bound paired with counter -->
-                                                <input class="neo-range-input" type="number" min="0" max="30" step="1" data-for="blur_strength" id="blur_strength_counter"> <!-- cap-ok: CSS --blurStrength px radius range bound paired with slider -->
+                                                <input class="neo-range-slider" type="range" id="blur_strength" name="blur_strength" min="0" max="30" step="1">
+                                                <input class="neo-range-input" type="number" min="0" max="30" step="1" data-for="blur_strength" id="blur_strength_counter">
                                             </div>
                                         </div>
                                         <label for="fast_ui_mode" class="checkbox_label luker-us-row" data-us-item data-us-keywords="no blur effect fast ui mode 禁用模糊 性能">
@@ -5424,8 +5424,8 @@
                                                 <span class="luker-us-row-desc" data-i18n="Adjust the spread width of text shadows.">Adjust the spread width of text shadows.</span>
                                             </div>
                                             <div class="luker-us-row-control luker-us-slider-control">
-                                                <input class="neo-range-slider" type="range" id="shadow_width" name="shadow_width" min="0" max="5" step="1"> <!-- cap-ok: CSS --shadowWidth px radius range bound paired with counter -->
-                                                <input class="neo-range-input" type="number" min="0" max="5" step="1" data-for="shadow_width" id="shadow_width_counter"> <!-- cap-ok: CSS --shadowWidth px radius range bound paired with slider -->
+                                                <input class="neo-range-slider" type="range" id="shadow_width" name="shadow_width" min="0" max="5" step="1">
+                                                <input class="neo-range-input" type="number" min="0" max="5" step="1" data-for="shadow_width" id="shadow_width_counter">
                                             </div>
                                         </div>
                                         <label for="noShadowsmode" class="checkbox_label luker-us-row" data-us-item data-us-keywords="no text shadows 禁用文本阴影">
@@ -5723,7 +5723,7 @@
                                             <span class="luker-us-row-desc" data-i18n="Control how fast buffered characters reveal during smooth streaming.">Control how fast buffered characters reveal during smooth streaming.</span>
                                         </div>
                                         <div class="luker-us-row-control luker-us-slider-stack">
-                                            <input type="range" id="smooth_streaming_speed" name="smooth_streaming_speed" min="0" max="100" step="10" value="50"> <!-- cap-ok: 0-100 scale consumed by sse-stream speedFactor = Math.max(100 - speed, 1) -->
+                                            <input type="range" id="smooth_streaming_speed" name="smooth_streaming_speed" min="0" max="100" step="10" value="50">
                                             <div class="slider_hint">
                                                 <span data-i18n="Slow">Slow</span>
                                                 <span></span>
@@ -5738,8 +5738,8 @@
                                         <span class="luker-us-row-desc" data-i18n="How many times per second the UI repaints incoming streamed text.">How many times per second the UI repaints incoming streamed text.</span>
                                     </div>
                                     <div class="luker-us-row-control luker-us-slider-control">
-                                        <input class="neo-range-slider" type="range" id="streaming_fps" name="streaming_fps" min="5" max="100" step="5"> <!-- cap-ok: 1000/fps repaint interval approaches 10ms browser timer floor at 100 FPS -->
-                                        <input class="neo-range-input" type="number" min="5" max="100" step="5" data-for="streaming_fps" id="streaming_fps_counter"> <!-- cap-ok: 1000/fps repaint interval approaches 10ms browser timer floor at 100 FPS -->
+                                        <input class="neo-range-slider" type="range" id="streaming_fps" name="streaming_fps" min="5" max="100" step="5">
+                                        <input class="neo-range-input" type="number" min="5" max="100" step="5" data-for="streaming_fps" id="streaming_fps_counter">
                                     </div>
                                 </div>
                                 <label for="stream_fade_in" class="checkbox_label luker-us-row" data-us-item data-us-keywords="stream fade in 流式渐显">
@@ -5859,8 +5859,8 @@
                                                 <span class="luker-us-row-desc" data-i18n="Number of recent chat messages loaded before pagination. Set 0 to load all.">Number of recent chat messages loaded before pagination. Set 0 to load all.</span>
                                             </div>
                                             <div class="luker-us-row-control luker-us-slider-control">
-                                                <input class="neo-range-slider" type="range" id="chat_truncation" name="chat_truncation" min="0" max="1000" step="5"> <!-- cap-ok: HTML range track bound paired with #chat_truncation_counter (0 = load all) -->
-                                                <input class="neo-range-input" type="number" min="0" max="1000" step="5" data-for="chat_truncation" id="chat_truncation_counter"> <!-- cap-ok: HTML range track bound paired with #chat_truncation (0 = load all) -->
+                                                <input class="neo-range-slider" type="range" id="chat_truncation" name="chat_truncation" min="0" max="1000" step="5">
+                                                <input class="neo-range-input" type="number" min="0" max="1000" step="5" data-for="chat_truncation" id="chat_truncation_counter">
                                             </div>
                                         </div>
                                         <label for="expandMessageActions" class="checkbox_label luker-us-row" data-us-item data-us-keywords="auto expand message actions 展开消息操作菜单">
@@ -6033,7 +6033,7 @@
                                                         <span class="luker-us-row-desc" data-i18n="Desired minimum length in tokens before Auto-Continue stops extending.">Desired minimum length in tokens before Auto-Continue stops extending.</span>
                                                     </div>
                                                     <div class="luker-us-row-control">
-                                                        <input id="auto_continue_target_length" type="number" class="text_pole textarea_compact" min="0" max="1024" /> <!-- cap-ok: preserved Auto-Continue target token ceiling for existing presets -->
+                                                        <input id="auto_continue_target_length" type="number" class="text_pole textarea_compact" min="0" max="1024" />
                                                     </div>
                                                 </div>
                                             </div>
@@ -6467,8 +6467,8 @@
                                                 <span class="luker-us-row-desc" data-i18n="Sets the font size inside the autocomplete popup.">Sets the font size inside the autocomplete popup.</span>
                                             </div>
                                             <div class="luker-us-row-control luker-us-slider-control">
-                                                <input class="neo-range-slider" type="range" id="stscript_autocomplete_font_scale" min="0.5" max="2" step="0.01"> <!-- cap-ok: CSS --ac-font-scale multiplier bound (2x) paired with counter -->
-                                                <input class="neo-range-input" type="number" min="0.5" max="2" step="0.01" data-for="stscript_autocomplete_font_scale" id="stscript_autocomplete_font_scale_counter"> <!-- cap-ok: CSS --ac-font-scale multiplier bound (2x) paired with slider -->
+                                                <input class="neo-range-slider" type="range" id="stscript_autocomplete_font_scale" min="0.5" max="2" step="0.01">
+                                                <input class="neo-range-input" type="number" min="0.5" max="2" step="0.01" data-for="stscript_autocomplete_font_scale" id="stscript_autocomplete_font_scale_counter">
                                             </div>
                                         </div>
                                         <div class="luker-us-row luker-us-row--control" data-us-item data-us-keywords="autocomplete width 宽度">
@@ -6479,7 +6479,7 @@
                                             <div class="luker-us-row-control">
                                                 <div class="doubleRangeContainer">
                                                     <div class="doubleRangeInputContainer">
-                                                        <input type="range" id="stscript_autocomplete_width_left" min="0" max="2" step="1"> <!-- cap-ok: 3-stop enum index (0=input, 1=chat, 2=full) matching AUTOCOMPLETE_WIDTH -->
+                                                        <input type="range" id="stscript_autocomplete_width_left" min="0" max="2" step="1">
                                                         <datalist id="stscript_autocomplete_width_left_values">
                                                             <option value="0" label="input" title="chat input box" data-i18n="[title]chat input box"></option>
                                                             <option value="1" label="chat" title="entire chat width" data-i18n="[title]entire chat width"></option>
@@ -6487,7 +6487,7 @@
                                                         </datalist>
                                                     </div>
                                                     <div class="doubleRangeInputContainer">
-                                                        <input type="range" id="stscript_autocomplete_width_right" min="0" max="2" step="1"> <!-- cap-ok: 3-stop enum index (0=input, 1=chat, 2=full) matching AUTOCOMPLETE_WIDTH -->
+                                                        <input type="range" id="stscript_autocomplete_width_right" min="0" max="2" step="1">
                                                         <datalist id="stscript_autocomplete_width_right_values">
                                                             <option value="0" label="input" title="chat input box" data-i18n="[title]chat input box"></option>
                                                             <option value="1" label="chat" title="entire chat width" data-i18n="[title]entire chat width"></option>

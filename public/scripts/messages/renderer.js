@@ -1052,7 +1052,7 @@ export function createMessageRenderer(host) {
         }
 
         function incrementAndCheck() {
-            const MAX_DELAY = 1000; // cap-ok: existing post-render media-load scroll settle window preserved verbatim.
+            const MAX_DELAY = 1000;
             if ((Date.now() - started) > MAX_DELAY) {
                 return;
             }

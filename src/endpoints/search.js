@@ -1476,7 +1476,7 @@ const IMAGE_SEARCH_ADAPTERS = {
     },
 };
 
-const MIN_CANDIDATE_IMAGE_DIMENSION_PX = 64; // cap-ok: filters <64px UI badges and emoticons from portrait candidate extraction
+const MIN_CANDIDATE_IMAGE_DIMENSION_PX = 64; // filters <64px UI badges and emoticons from portrait candidate extraction
 
 function pickBestSrcsetCandidate(srcsetRaw) {
     const entries = String(srcsetRaw || '')

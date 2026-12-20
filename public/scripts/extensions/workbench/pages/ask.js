@@ -216,7 +216,7 @@ export function createAskPage(app) {
 
     function grow() {
         input.style.height = 'auto';
-        input.style.height = `${Math.min(120, input.scrollHeight)}px`; // cap-ok: matches .wb-input max-height: 120px viewport layout constraint in css/chat.css
+        input.style.height = `${Math.min(120, input.scrollHeight)}px`; // matches .wb-input max-height: 120px viewport layout constraint in css/chat.css
     }
     input.addEventListener('input', grow);
     input.addEventListener('keydown', (event) => {

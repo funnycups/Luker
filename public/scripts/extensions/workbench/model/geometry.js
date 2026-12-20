@@ -15,8 +15,8 @@ const clamp01 = (n) => Math.min(1, Math.max(0, Number.isFinite(n) ? n : 1));
 
 /** Default box: centred, up to 960×640, leaving room around it. */
 export function defaultBox(vw, vh) {
-    const width = Math.min(960, Math.max(MIN_W, vw - 64)); // cap-ok: viewport hardware default window size
-    const height = Math.min(640, Math.max(MIN_H, vh - 96)); // cap-ok: viewport hardware default window size
+    const width = Math.min(960, Math.max(MIN_W, vw - 64)); // viewport hardware default window size
+    const height = Math.min(640, Math.max(MIN_H, vh - 96)); // viewport hardware default window size
     return { left: Math.round((vw - width) / 2), top: Math.round(Math.max(16, (vh - height) / 2)), width, height };
 }
 
@@ -28,7 +28,7 @@ export function defaultBox(vw, vh) {
 export function clampBox(box, vw, vh) {
     const width = Math.round(Math.min(Math.max(Number(box?.width) || 0, Math.min(MIN_W, vw)), vw));
     const height = Math.round(Math.min(Math.max(Number(box?.height) || 0, Math.min(MIN_H, vh)), vh));
-    const keep = Math.min(120, width); // cap-ok: viewport hardware grab-handle minimum width
+    const keep = Math.min(120, width); // viewport hardware grab-handle minimum width
     const left = Math.round(Math.min(Math.max(Number(box?.left) || 0, keep - width), vw - keep));
     const top = Math.round(Math.min(Math.max(Number(box?.top) || 0, 0), vh - 46));
     return { left, top, width, height };
@@ -43,10 +43,10 @@ export function maxBox(vw, vh) {
 /** Phone floating window default box: centred with breathing margin, expanding to fit short IME viewports. */
 export function compactDefaultBox(vw, vh) {
     const width = Math.max(Math.min(MIN_COMPACT_W, vw), vw - 24);
-    const shortViewport = vh <= 540; // cap-ok: viewport hardware threshold where mobile IME or landscape leaves no room for floating margins
+    const shortViewport = vh <= 540; // viewport hardware threshold where mobile IME or landscape leaves no room for floating margins
     const height = shortViewport
-        ? Math.min(520, vh) // cap-ok: viewport hardware default compact floating window size
-        : Math.min(520, Math.max(Math.min(MIN_COMPACT_H, vh), Math.round(vh * 0.62))); // cap-ok: viewport hardware default compact floating window size
+        ? Math.min(520, vh) // viewport hardware default compact floating window size
+        : Math.min(520, Math.max(Math.min(MIN_COMPACT_H, vh), Math.round(vh * 0.62))); // viewport hardware default compact floating window size
     return {
         left: Math.round((vw - width) / 2),
         top: shortViewport ? Math.max(0, Math.round((vh - height) / 2)) : Math.round(Math.max(16, (vh - height) * 0.42)),

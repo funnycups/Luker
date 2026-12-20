@@ -7,7 +7,7 @@ import { getConfigEnvKeys, getConfigValue, reloadConfigCache } from './util.js';
 export const IMPORT_WHITELIST_CONFIG_KEY = 'whitelistImportDomains';
 export const HOST_NOT_WHITELISTED_ERROR = 'host_not_whitelisted';
 
-export const MAX_REDIRECT_HOPS = 20; // cap-ok: WHATWG Fetch Standard (and node-fetch default) 20-hop redirect limit prevents infinite HTTP 30x loops.
+export const MAX_REDIRECT_HOPS = 20; // WHATWG Fetch Standard (and node-fetch default) 20-hop redirect limit prevents infinite HTTP 30x loops.
 
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 

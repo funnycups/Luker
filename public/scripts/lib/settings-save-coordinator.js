@@ -734,7 +734,7 @@ export function createSettingsSaveCoordinator({
             return { ok: false, status: 'deferred', reason: 'not_ready' };
         }
 
-        const MAX_RETRIES = 3; // cap-ok: existing temporary-generation override recovery policy, not a request retry limit.
+        const MAX_RETRIES = 3;
         if (isTempResponseLengthCustomized()) {
             if (loopCounter < MAX_RETRIES) {
                 console.warn('Response length is currently being overridden, scheduling another save');

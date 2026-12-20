@@ -158,7 +158,7 @@ export function createSettingsBootstrapController(host) {
     function reloadLoop() {
         const storage = host.sessionStorageObj ?? globalThis.sessionStorage;
         const targetWindow = host.windowObj ?? globalThis.window;
-        const MAX_RELOADS = 5; // cap-ok: existing browser reload-loop safeguard preserved verbatim.
+        const MAX_RELOADS = 5;
         let reloads = Number(storage?.getItem('reloads') || 0);
         if (reloads < MAX_RELOADS) {
             reloads++;

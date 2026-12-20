@@ -39,7 +39,7 @@ export const LAN_PROTOCOL = 2;
 
 const CALLBACK_SCHEMES = ['http', 'https'];
 const TCP_PORT_MIN = 1;
-const TCP_PORT_MAX = 65535; // cap-ok: the TCP port number range
+const TCP_PORT_MAX = 65535; // the TCP port number range
 
 /**
  * @typedef {{ scheme: string, port: number, baseUrls: string[] }} SyncCallback
