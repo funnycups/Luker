@@ -12,7 +12,9 @@ import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { SWIPE_DIRECTION, SWIPE_STATE } from '../../public/scripts/constants.js';
 import { DragAndDropHandler } from '../../public/scripts/dragdrop.js';
 import { event_types, eventSource } from '../../public/scripts/events.js';
+import { createCharacterDomBindings } from '../../public/scripts/ui/character-dom-bindings.js';
 import { createChatDomBindings } from '../../public/scripts/ui/chat-dom-bindings.js';
+import { createShellDomBindings } from '../../public/scripts/ui/shell-dom-bindings.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -653,5 +655,738 @@ describe('chat DOM bindings', () => {
         expect(setTimeoutSpy).toHaveBeenCalled();
         expect(harness.state.is_delete_mode).toBe(true);
         setTimeoutSpy.mockRestore();
+    });
+});
+
+function buildCharacterDomFixture() {
+    document.body.innerHTML = `
+        <button id="rm_button_settings"></button>
+        <button id="rm_button_characters"></button>
+        <button id="rm_button_back"></button>
+        <button id="rm_button_create"></button>
+        <button id="rm_button_selected_ch"></button>
+        <button id="rm_button_group_chats"></button>
+        <button id="rm_button_back_from_group"></button>
+        <button id="dupe_button"></button>
+        <button id="charListGridToggle"></button>
+        <button id="hideCharPanelAvatarButton"></button>
+        <div id="avatar-and-name-block"></div>
+        <button class="open_characters_library"></button>
+        <button class="open_alternate_greetings"></button>
+        <button class="external_import_button"></button>
+        <div id="popup_template" popup-button-import="Import"></div>
+        <div class="character_select" data-chid="2"></div>
+        <div class="bogus_folder_select" tagid="tag-1"></div>
+        <input id="character_search_bar" value="query" />
+        <button id="advanced_div"></button>
+        <div id="character_popup" style="display: none;">
+            <button id="character_cross"></button>
+            <button id="character_popup_ok"></button>
+        </div>
+        <form id="form_create">
+            <input id="add_avatar_button" type="file" />
+            <button id="delete_button" type="button"></button>
+            <input id="character_name_pole" />
+            <textarea id="description_textarea"></textarea>
+            <textarea id="creator_notes_textarea"></textarea>
+            <div id="creator_notes_spoiler"></div>
+            <input id="character_version_textarea" />
+            <textarea id="system_prompt_textarea"></textarea>
+            <textarea id="post_history_instructions_textarea"></textarea>
+            <input id="creator_textarea" />
+            <input id="tags_textarea" />
+            <textarea id="personality_textarea"></textarea>
+            <textarea id="scenario_pole"></textarea>
+            <textarea id="mes_example_textarea"></textarea>
+            <textarea id="firstmessage_textarea"></textarea>
+            <input id="talkativeness_slider" />
+            <textarea id="depth_prompt_prompt"></textarea>
+            <input id="depth_prompt_depth" />
+            <select id="depth_prompt_role"><option value="system">system</option></select>
+            <input id="card_app_enabled" type="checkbox" />
+            <input id="card_app_entry" value="index.js" />
+            <button id="favorite_button" type="button"></button>
+        </form>
+        <div id="rm_info_avatar"><span>stale</span></div>
+        <button id="character_import_button"></button>
+        <input id="character_import_file" type="file" />
+        <input id="character_replace_file" type="file" />
+        <button id="export_button"></button>
+        <div id="export_format_popup" style="display: none;">
+            <button class="export_format" data-format="png"></button>
+        </div>
+        <select id="char-management-dropdown">
+            <option id="placeholder">More</option>
+            <option id="replace_update">Replace</option>
+            <option id="import_tags">Import Tags</option>
+            <option id="bind_character_chat_completion_preset">Bind Preset</option>
+            <option id="manage_character_bound_presets">Manage Presets</option>
+            <option id="clear_character_chat_completion_preset">Clear Preset</option>
+            <option id="custom_plugin_action">Custom</option>
+        </select>
+    `;
+}
+
+function createCharacterDomHarness(overrides = {}) {
+    buildCharacterDomFixture();
+
+    const state = {
+        characters: overrides.characters ?? [
+            {
+                name: 'Alice',
+                avatar: 'alice.png',
+                chat: 'alice-chat-1',
+                data: {
+                    name: 'Alice',
+                    extensions: { world: 'alice-book' },
+                },
+            },
+        ],
+        this_chid: overrides.this_chid !== undefined ? overrides.this_chid : 0,
+        selected_group: overrides.selected_group ?? null,
+        selected_button: overrides.selected_button ?? '',
+        menu_type: overrides.menu_type ?? 'character_edit',
+        create_save: overrides.create_save ?? {},
+        fav_ch_checked: overrides.fav_ch_checked ?? false,
+        charDragDropHandler: null,
+        animation_duration: overrides.animation_duration ?? 0,
+        animation_easing: overrides.animation_easing ?? 'ease-in-out',
+        power_user: overrides.power_user ?? { tag_import_setting: 'ask' },
+    };
+
+    const popperUpdate = jest.fn();
+    const createPopper = jest.fn(() => ({ update: popperUpdate }));
+    const toastr = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), success: jest.fn() };
+    const accountStorage = { setItem: jest.fn(), getItem: jest.fn() };
+    const tag_import_setting = Object.freeze({ NONE: 'none', ASK: 'ask', ALL: 'all' });
+    const POPUP_RESULT_EXT = Object.freeze({ AFFIRMATIVE: 1, NEGATIVE: 0, CUSTOM1: 101, CUSTOM2: 102 });
+    const openAlternateGreetingsCalls = [];
+    const fetchMock = overrides.fetch ?? jest.fn(async (url) => {
+        if (url === '/api/worldinfo/get') {
+            return {
+                ok: true,
+                json: async () => ({ entries: { 0: { uid: 0, content: 'lore' } } }),
+            };
+        }
+        if (url === '/api/characters/get') {
+            return {
+                ok: true,
+                json: async () => ({
+                    name: 'Alice v2',
+                    avatar: 'alice.png',
+                    chat: 'alice-chat-1',
+                    data: { name: 'Alice v2', extensions: { world: 'alice-book-v2' } },
+                }),
+            };
+        }
+        return {
+            ok: true,
+            headers: { get: () => null },
+            blob: async () => new Blob(['png-bytes'], { type: 'image/png' }),
+        };
+    });
+
+    const host = {
+        Popper: { createPopper },
+        Popup: {
+            show: {
+                confirm: jest.fn(async () => POPUP_RESULT_EXT.CUSTOM2),
+                input: jest.fn(async () => ''),
+            },
+        },
+        POPUP_TYPE,
+        POPUP_RESULT: POPUP_RESULT_EXT,
+        DOMPurify: { sanitize: jest.fn((value) => String(value)) },
+        toastr,
+        accountStorage,
+        tag_import_setting,
+        fetch: fetchMock,
+        getCharacters: () => state.characters,
+        getThisChid: () => state.this_chid,
+        setCharacterId: (index) => { state.this_chid = index; },
+        getSelectedGroup: () => state.selected_group,
+        setSelectedButton: (value) => { state.selected_button = value; },
+        getMenuType: () => state.menu_type,
+        getCreateSave: () => state.create_save,
+        getFavChChecked: () => state.fav_ch_checked,
+        getAnimationDuration: () => state.animation_duration,
+        getAnimationEasing: () => state.animation_easing,
+        getPowerUser: () => state.power_user,
+        setCharDragDropHandler: (handler) => { state.charDragDropHandler = handler; },
+        selectRightMenuWithAnimation: jest.fn(),
+        select_rm_characters: jest.fn(),
+        select_rm_create: jest.fn(),
+        select_group_chats: jest.fn(),
+        select_selected_character: jest.fn(),
+        selectCharacterById: jest.fn(async () => {}),
+        chooseBogusFolder: jest.fn(),
+        read_avatar_load: jest.fn(),
+        createOrEditCharacter: jest.fn(async () => {}),
+        renderTemplateAsync: jest.fn(async () => '<div></div>'),
+        deleteCharacter: jest.fn(async () => {}),
+        saveCharacterDebounced: jest.fn(),
+        formatCreatorNotes: jest.fn((notes, avatar) => `<p>${avatar}:${notes}</p>`),
+        updateFavButtonState: jest.fn((checked) => { state.fav_ch_checked = checked; }),
+        importCharacter: jest.fn(async (file) => `${file.name}.png`),
+        importCharactersTags: jest.fn(async () => {}),
+        selectImportedChar: jest.fn(),
+        confirmCharacterSkillsExport: jest.fn(async () => false),
+        describeCharacterExportWarnings: jest.fn(() => []),
+        getContext: jest.fn(() => ({ characters: state.characters })),
+        getRequestHeaders: jest.fn(() => ({ 'Content-Type': 'application/json' })),
+        duplicateCharacter: jest.fn(async () => {}),
+        openAlternateGreetings(...args) {
+            openAlternateGreetingsCalls.push({ receiver: this, args });
+        },
+        openCharacterWorldPopup: jest.fn(async () => {}),
+        setCharacterSettingsOverrides: jest.fn(async () => {}),
+        renameCharacter: jest.fn(async () => {}),
+        importEmbeddedWorldInfo: jest.fn(async () => {}),
+        getCharacterSource: jest.fn(() => ''),
+        isValidUrl: jest.fn(() => false),
+        getCharacterName: jest.fn((character) => String(character?.name || '')),
+        getOneCharacter: jest.fn(async (avatar) => {
+            if (avatar === 'alice.png') {
+                state.characters[0] = {
+                    name: 'Alice v2',
+                    avatar: 'alice.png',
+                    chat: 'alice-chat-1',
+                    data: { name: 'Alice v2', extensions: { world: 'alice-book-v2' } },
+                };
+            }
+            return true;
+        }),
+        loadCharacters: jest.fn(async () => {}),
+        renameReplacedCharacter: jest.fn(async () => null),
+        printCharacters: jest.fn(async () => {}),
+        importTags: jest.fn(async () => {}),
+        handlePostReplaceBindings: jest.fn(async () => {}),
+        openCharacterChat: jest.fn(async () => {}),
+        handlePostReplaceWorldBook: jest.fn(async () => {}),
+        processDroppedFiles: jest.fn(async () => ['alice.png']),
+        importFromExternalUrl: jest.fn(async () => 'alice.png'),
+        importFromURL: jest.fn(async () => {}),
+        bindCurrentChatCompletionPresetToCharacter: jest.fn(async () => {}),
+        openManageBoundPresetsDialog: jest.fn(async () => {}),
+        clearCharacterBoundChatCompletionPreset: jest.fn(async () => {}),
+        callGenericPopup: jest.fn(async () => ''),
+        doCharListDisplaySwitch: jest.fn(),
+        ...overrides.host,
+    };
+
+    const bindings = createCharacterDomBindings(host);
+
+    return {
+        bindings,
+        host,
+        state,
+        popperUpdate,
+        createPopper,
+        toastr,
+        accountStorage,
+        fetchMock,
+        openAlternateGreetingsCalls,
+    };
+}
+
+describe('character DOM bindings', () => {
+    const registeredEventListeners = [];
+
+    function onEvent(event, fn) {
+        eventSource.on(event, fn);
+        registeredEventListeners.push([event, fn]);
+    }
+
+    afterEach(() => {
+        $(document).off();
+        $(document.body).off();
+        while (registeredEventListeners.length > 0) {
+            const [event, fn] = registeredEventListeners.pop();
+            eventSource.removeListener(event, fn);
+        }
+        jest.useRealTimers();
+    });
+
+    test('createCharacterDomBindings does not read host properties or query the DOM during construction', () => {
+        document.body.innerHTML = '';
+        const querySpy = jest.spyOn(document, 'getElementById');
+        const tdzHost = new Proxy({}, {
+            get(_target, prop) {
+                throw new ReferenceError(`Cannot access '${String(prop)}' before initialization`);
+            },
+        });
+
+        expect(() => createCharacterDomBindings(tdzHost)).not.toThrow();
+        expect(querySpy).not.toHaveBeenCalled();
+        querySpy.mockRestore();
+    });
+
+    test('closeExportPopupIfOpen toggles closed, updates popper, and stays a no-op when closed', () => {
+        const harness = createCharacterDomHarness();
+        // Safe no-op before binding when popup is closed
+        expect(() => harness.bindings.closeExportPopupIfOpen()).not.toThrow();
+
+        harness.bindings.bindCharacterDomHandlers();
+        expect(harness.createPopper).toHaveBeenCalledWith(
+            document.getElementById('export_button'),
+            document.getElementById('export_format_popup'),
+            { placement: 'left' },
+        );
+
+        harness.bindings.closeExportPopupIfOpen();
+        expect(harness.popperUpdate).not.toHaveBeenCalled();
+
+        $('#export_button').trigger('click');
+        expect($('#export_format_popup').css('display')).not.toBe('none');
+        expect(harness.popperUpdate).toHaveBeenCalledTimes(1);
+
+        harness.bindings.closeExportPopupIfOpen();
+        expect($('#export_format_popup').css('display')).toBe('none');
+        expect(harness.popperUpdate).toHaveBeenCalledTimes(2);
+    });
+
+    test('character_import_file imports files, applies tags, selects last imported card, emits CHARACTER_IMPORTED, and clears input', async () => {
+        const importedEvents = [];
+        onEvent(event_types.CHARACTER_IMPORTED, (payload) => importedEvents.push(payload));
+
+        const harness = createCharacterDomHarness();
+        harness.bindings.bindCharacterDomHandlers();
+
+        const file1 = new File(['a'], 'first', { type: 'image/png' });
+        const file2 = new File(['b'], 'second', { type: 'image/png' });
+        const input = document.getElementById('character_import_file');
+        Object.defineProperty(input, 'files', { value: [file1, file2], configurable: true });
+
+        $('#character_import_file').trigger('change');
+        await flushAsync();
+
+        expect($('#rm_info_avatar').html()).toBe('');
+        expect(harness.host.importCharacter).toHaveBeenNthCalledWith(1, file1);
+        expect(harness.host.importCharacter).toHaveBeenNthCalledWith(2, file2);
+        expect(harness.host.importCharactersTags).toHaveBeenCalledWith(['first.png', 'second.png']);
+        expect(harness.host.selectImportedChar).toHaveBeenCalledWith('second.png');
+        expect(importedEvents).toEqual([
+            { avatar: 'first.png' },
+            { avatar: 'second.png' },
+        ]);
+        expect(input.value).toBe('');
+    });
+
+    test('character form inputs update create_save in create mode, debounce saves in edit mode, and toggle favorite/CardApp fields', () => {
+        const harness = createCharacterDomHarness({ menu_type: 'create', fav_ch_checked: false });
+        harness.bindings.bindCharacterDomHandlers();
+
+        $('#character_name_pole').val('Nova').trigger('input');
+        $('#description_textarea').val('Starship pilot').trigger('input');
+        $('#creator_notes_textarea').val('hello').trigger('input');
+        $('#card_app_enabled').prop('checked', true).trigger('change');
+        $('#card_app_entry').val('  custom.js  ').trigger('input');
+        $('#favorite_button').trigger('click');
+
+        expect(harness.state.create_save.name).toBe('Nova');
+        expect(harness.state.create_save.description).toBe('Starship pilot');
+        expect(harness.state.create_save.extensions.card_app).toEqual({ enabled: true, entry: 'custom.js' });
+        expect(harness.host.formatCreatorNotes).toHaveBeenCalledWith('hello', '');
+        expect($('#creator_notes_spoiler').html()).toBe('<p>:hello</p>');
+        expect(harness.host.updateFavButtonState).toHaveBeenCalledWith(true);
+        expect(harness.host.saveCharacterDebounced).not.toHaveBeenCalled();
+
+        harness.state.menu_type = 'character_edit';
+        $('#description_textarea').val('Updated').trigger('input');
+        $('#favorite_button').trigger('click');
+        $('#card_app_enabled').prop('checked', false).trigger('change');
+        $('#card_app_entry').val('').trigger('input');
+
+        expect(harness.host.updateFavButtonState).toHaveBeenLastCalledWith(false);
+        expect(harness.state.characters[0].data.extensions.card_app).toEqual({ enabled: false, entry: 'index.js' });
+        expect(harness.host.saveCharacterDebounced).toHaveBeenCalledTimes(4);
+    });
+
+    test('char-management-dropdown replace_update captures lorebook context, uploads replacement card, and reconciles bindings/world book', async () => {
+        const replacedEvents = [];
+        onEvent(event_types.CHARACTER_REPLACED, (payload) => replacedEvents.push(payload));
+
+        const harness = createCharacterDomHarness();
+        harness.bindings.bindCharacterDomHandlers();
+
+        const dropdown = document.getElementById('char-management-dropdown');
+        dropdown.selectedIndex = 1; // #replace_update
+        $(dropdown).trigger('change');
+        await flushAsync();
+
+        expect(harness.fetchMock).toHaveBeenCalledWith(
+            '/api/worldinfo/get',
+            expect.objectContaining({ method: 'POST' }),
+        );
+        expect(dropdown.selectedIndex).toBe(0);
+
+        const replacementFile = new File(['card'], 'alice-v2.png', { type: 'image/png' });
+        const replaceInput = document.getElementById('character_replace_file');
+        Object.defineProperty(replaceInput, 'files', { value: [replacementFile], configurable: true });
+        $(replaceInput).trigger('change');
+        await flushAsync();
+
+        expect(harness.host.processDroppedFiles).toHaveBeenCalledWith(
+            [replacementFile],
+            expect.any(Map),
+            { preserveChat: 'alice-chat-1', replaceMode: true },
+        );
+        expect(harness.accountStorage.setItem).toHaveBeenCalledWith('AlertWI_alice.png', 'true');
+        expect(harness.host.getOneCharacter).toHaveBeenCalledWith('alice.png', { preserveChat: true });
+        expect(harness.host.renameReplacedCharacter).toHaveBeenCalledWith('alice.png', 'Alice v2', 'Alice');
+        expect(harness.host.importTags).toHaveBeenCalledTimes(1);
+        expect(harness.host.handlePostReplaceBindings).toHaveBeenCalledWith(expect.objectContaining({
+            characterId: 0,
+            previousCharacter: expect.objectContaining({ avatar: 'alice.png', name: 'Alice' }),
+            newCharacter: expect.objectContaining({ avatar: 'alice.png', name: 'Alice v2' }),
+        }));
+        expect(harness.host.openCharacterChat).toHaveBeenCalledWith('alice-chat-1', { skipSwitchGuard: true });
+        expect(harness.host.handlePostReplaceWorldBook).toHaveBeenCalledWith(expect.objectContaining({
+            characterId: 0,
+            previousLorebookSnapshot: expect.objectContaining({
+                avatar: 'alice.png',
+                bookName: 'alice-book',
+                entries: { 0: { uid: 0, content: 'lore' } },
+            }),
+        }));
+        expect(replacedEvents).toHaveLength(1);
+        expect(replacedEvents[0].detail.source).toBe('replace_update');
+    });
+
+    test('bindCharacterDomHandlers registers charDragDropHandler and routes empty-file drops through importFromURL', async () => {
+        const harness = createCharacterDomHarness();
+        harness.bindings.bindCharacterDomHandlers();
+
+        expect(harness.state.charDragDropHandler).toBeInstanceOf(DragAndDropHandler);
+        const items = [{ kind: 'string' }];
+        $(document.body).trigger($.Event('drop', {
+            originalEvent: {
+                preventDefault: () => {},
+                stopPropagation: () => {},
+                dataTransfer: { files: [], items },
+            },
+        }));
+        await flushAsync();
+
+        expect(harness.host.importFromURL).toHaveBeenCalledWith(items, []);
+        expect(harness.host.processDroppedFiles).toHaveBeenCalledWith([]);
+    });
+
+    test('character_cross schedules hide with globalThis.setTimeout when host.setTimeout is omitted', () => {
+        jest.useFakeTimers();
+        const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+        const harness = createCharacterDomHarness({ animation_duration: 150 });
+        harness.bindings.bindCharacterDomHandlers();
+
+        $('#advanced_div').trigger('click');
+        expect($('#character_popup').css('display')).toBe('flex');
+
+        $('#character_cross').trigger('click');
+        expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 150);
+        jest.advanceTimersByTime(150);
+        expect($('#character_popup').css('display')).toBe('none');
+        setTimeoutSpy.mockRestore();
+    });
+
+    test('export_format hides popup, calls createOrEditCharacter, reports export warnings, downloads blob, and revokes object URL', async () => {
+        const createObjectURL = jest.fn(() => 'blob:mock-card');
+        const revokeObjectURL = jest.fn();
+        class MockURL extends URL {
+            static createObjectURL = createObjectURL;
+            static revokeObjectURL = revokeObjectURL;
+        }
+        const fetchMock = jest.fn(async () => ({
+            ok: true,
+            headers: { get: (name) => (name === 'X-Luker-Export-Warning' ? 'encoded-warning' : null) },
+            blob: async () => new Blob(['png-bytes'], { type: 'image/png' }),
+        }));
+        const clickSpy = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        const harness = createCharacterDomHarness({
+            fetch: fetchMock,
+            host: {
+                URL: MockURL,
+                confirmCharacterSkillsExport: jest.fn(async () => true),
+                describeCharacterExportWarnings: jest.fn(() => ['Skill warning']),
+            },
+        });
+        harness.bindings.bindCharacterDomHandlers();
+
+        $('#export_button').trigger('click');
+        $('.export_format').trigger('click');
+        await flushAsync();
+
+        expect($('#export_format_popup').css('display')).toBe('none');
+        expect(harness.host.createOrEditCharacter).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledWith(
+            '/api/characters/export',
+            expect.objectContaining({
+                method: 'POST',
+                body: JSON.stringify({ format: 'png', avatar_url: 'alice.png', includeSkills: true }),
+            }),
+        );
+        expect(harness.host.describeCharacterExportWarnings).toHaveBeenCalledWith('encoded-warning', expect.any(Function));
+        expect(harness.toastr.warning).toHaveBeenCalledWith('Skill warning', expect.any(String), { timeOut: 8000, extendedTimeOut: 12000 });
+        expect(clickSpy).toHaveBeenCalledTimes(1);
+        expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-card');
+        clickSpy.mockRestore();
+    });
+});
+
+function buildShellDomFixture() {
+    document.body.innerHTML = `
+        <div id="shadow_popup" style="display: block;">
+            <div id="dialogue_popup" class="large_dialogue_popup wide_dialogue_popup">
+                <textarea id="dialogue_popup_input"></textarea>
+                <button id="dialogue_popup_ok"></button>
+                <button id="dialogue_popup_cancel"></button>
+            </div>
+        </div>
+        <select id="main_api">
+            <option value="openai">OpenAI</option>
+            <option value="kobold">Kobold</option>
+        </select>
+        <input id="amount_gen" type="range" min="16" max="512" value="100" />
+        <input id="amount_gen_counter" type="number" data-for="amount_gen" min="16" max="512" value="100" />
+        <input id="max_context" type="range" min="512" max="8192" value="2048" />
+        <input id="max_context_counter" type="number" data-for="max_context" min="512" max="8192" value="2048" />
+        <div class="range-block-counter">
+            <input id="temp_counter" type="number" data-for="temp_slider" min="0" max="2" value="1" />
+        </div>
+        <input id="temp_slider" type="range" min="0" max="2" value="1" />
+        <button id="export_button"></button>
+        <div id="export_format_popup"></div>
+        <div id="outside_area"></div>
+        <div class="drawer">
+            <button class="drawer-opener" data-target="panel-a"></button>
+            <button class="drawer-toggle"><span class="drawer-icon openIcon"></span></button>
+            <div id="panel-a" class="drawer-content openDrawer"></div>
+        </div>
+        <div id="world_popup_entries_list">
+            <div class="inline-drawer" data-id="1"></div>
+            <div class="inline-drawer" data-id="2"></div>
+        </div>
+        <button id="OpenAllWIEntries"></button>
+        <button id="CloseAllWIEntries"></button>
+        <button class="user_stats_button"></button>
+    `;
+}
+
+function createShellDomHarness(overrides = {}) {
+    buildShellDomFixture();
+
+    const state = {
+        dialogueResolve: overrides.dialogueResolve ?? null,
+        dialogueCloseStop: overrides.dialogueCloseStop ?? false,
+        popup_type: overrides.popup_type ?? '',
+        main_api: overrides.main_api ?? 'openai',
+        amount_gen: overrides.amount_gen ?? 100,
+        max_context: overrides.max_context ?? 2048,
+        animation_duration: overrides.animation_duration ?? 0,
+        animation_easing: overrides.animation_easing ?? 'ease-in-out',
+    };
+
+    const toastr = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), success: jest.fn() };
+    const drawerOpenerCalls = [];
+    const navbarIconCalls = [];
+
+    const host = {
+        toastr,
+        CSS: { supports: jest.fn(() => true) },
+        getDialogueResolve: () => state.dialogueResolve,
+        setDialogueResolve: (fn) => { state.dialogueResolve = fn; },
+        getDialogueCloseStop: () => state.dialogueCloseStop,
+        setDialogueCloseStop: (value) => { state.dialogueCloseStop = value; },
+        getPopupType: () => state.popup_type,
+        setPopupType: (value) => { state.popup_type = value; },
+        getMainApi: () => state.main_api,
+        setAmountGen: (value) => { state.amount_gen = value; },
+        setMaxContext: (value) => { state.max_context = value; },
+        getAnimationDuration: () => state.animation_duration,
+        getAnimationEasing: () => state.animation_easing,
+        cancelStatusCheck: jest.fn(),
+        changeMainAPI: jest.fn(),
+        saveSettingsDebounced: jest.fn(),
+        doDrawerOpenClick(...args) {
+            drawerOpenerCalls.push({ receiver: this, args });
+        },
+        doNavbarIconClick(...args) {
+            navbarIconCalls.push({ receiver: this, args });
+        },
+        closeExportPopupIfOpen: jest.fn(),
+        resetScrollHeights: jest.fn(),
+        resetMovableStyles: jest.fn(),
+        flushPendingWorldEntries: jest.fn(),
+        delay: jest.fn(() => Promise.resolve()),
+        toggleDrawer: jest.fn(),
+        userStatsHandler: jest.fn(),
+        ...overrides.host,
+    };
+
+    const bindings = createShellDomBindings(host);
+
+    return {
+        bindings,
+        host,
+        state,
+        toastr,
+        drawerOpenerCalls,
+        navbarIconCalls,
+    };
+}
+
+describe('shell DOM bindings', () => {
+    const registeredEventListeners = [];
+
+    function onEvent(event, fn) {
+        eventSource.on(event, fn);
+        registeredEventListeners.push([event, fn]);
+    }
+
+    afterEach(() => {
+        $('html').off();
+        $(document).off();
+        $(document.body).off();
+        while (registeredEventListeners.length > 0) {
+            const [event, fn] = registeredEventListeners.pop();
+            eventSource.removeListener(event, fn);
+        }
+        jest.useRealTimers();
+    });
+
+    test('createShellDomBindings does not read host properties or query the DOM during construction', () => {
+        document.body.innerHTML = '';
+        const querySpy = jest.spyOn(document, 'getElementById');
+        const tdzHost = new Proxy({}, {
+            get(_target, prop) {
+                throw new ReferenceError(`Cannot access '${String(prop)}' before initialization`);
+            },
+        });
+
+        expect(() => createShellDomBindings(tdzHost)).not.toThrow();
+        expect(querySpy).not.toHaveBeenCalled();
+        querySpy.mockRestore();
+    });
+
+    test('global outside-click invokes closeExportPopupIfOpen and closes unpinned drawers without closing when clicking export controls', () => {
+        const harness = createShellDomHarness();
+        harness.bindings.bindShellDomHandlers();
+
+        $('#export_button').trigger('mousedown');
+        $('#export_format_popup').trigger('mousedown');
+        expect(harness.host.closeExportPopupIfOpen).not.toHaveBeenCalled();
+
+        $('#outside_area').trigger('mousedown');
+        expect(harness.host.closeExportPopupIfOpen).toHaveBeenCalledTimes(1);
+        expect($('#panel-a').hasClass('closedDrawer')).toBe(true);
+        expect($('.drawer-icon').hasClass('closedIcon')).toBe(true);
+    });
+
+    test('dialogue_popup_ok and dialogue_popup_cancel sync dialogueResolve, dialogueCloseStop, and popup_type', () => {
+        jest.useFakeTimers();
+        const resolveInput = jest.fn();
+        const harness = createShellDomHarness({
+            dialogueResolve: resolveInput,
+            dialogueCloseStop: true,
+            popup_type: 'input',
+            animation_duration: 100,
+        });
+        harness.bindings.bindShellDomHandlers();
+
+        $('#dialogue_popup_input').val('entered text');
+        $('#dialogue_popup_ok').trigger('click');
+
+        expect(harness.state.dialogueCloseStop).toBe(false);
+        expect(resolveInput).toHaveBeenCalledWith('entered text');
+        expect($('#dialogue_popup_input').val()).toBe('');
+        expect(harness.state.dialogueResolve).toBeNull();
+
+        jest.advanceTimersByTime(100);
+        expect($('#shadow_popup').css('display')).toBe('none');
+        expect($('#dialogue_popup').hasClass('large_dialogue_popup')).toBe(false);
+        expect($('#dialogue_popup').hasClass('wide_dialogue_popup')).toBe(false);
+
+        const resolveCancel = jest.fn();
+        harness.state.dialogueResolve = resolveCancel;
+        harness.state.popup_type = 'confirm';
+        harness.state.dialogueCloseStop = true;
+        $('#dialogue_popup_cancel').trigger('click');
+
+        expect(harness.state.dialogueCloseStop).toBe(false);
+        expect(harness.state.popup_type).toBe('');
+        expect(resolveCancel).toHaveBeenCalledWith(false);
+        expect(harness.state.dialogueResolve).toBeNull();
+    });
+
+    test('amount_gen and max_context sliders update live host values, counters, and trigger debounced save', () => {
+        const harness = createShellDomHarness();
+        harness.bindings.bindShellDomHandlers();
+
+        $('#amount_gen').val('256').trigger('input');
+        $('#max_context').val('4096').trigger('input');
+
+        expect(harness.state.amount_gen).toBe(256);
+        expect($('#amount_gen_counter').val()).toBe('256');
+        expect(harness.state.max_context).toBe(4096);
+        expect($('#max_context_counter').val()).toBe('4096');
+        expect(harness.host.saveSettingsDebounced).toHaveBeenCalledTimes(2);
+    });
+
+    test('range-block-counter clamps out-of-range manual input on Enter and blur and forwards valid values to master slider', () => {
+        const harness = createShellDomHarness();
+        harness.bindings.bindShellDomHandlers();
+
+        const sliderEvents = [];
+        $('#temp_slider').on('input', (_e, extra) => sliderEvents.push({ value: $('#temp_slider').val(), extra }));
+
+        const counter = $('#temp_counter');
+        // Enter valid value
+        counter.val('1.5').trigger('keyup');
+        counter.trigger($.Event('keydown', { key: 'Enter' }));
+        expect(sliderEvents).toEqual([{ value: '1.5', extra: { forced: true } }]);
+
+        // Enter out-of-range value -> warns and resets to valueBeforeManualInput captured on keyup/Enter
+        counter.val('99');
+        counter.trigger($.Event('keydown', { key: 'Enter' }));
+        expect(harness.toastr.warning).toHaveBeenCalledWith('Invalid value. Must be between 0 and 2');
+        expect(counter.val()).toBe('1.5');
+
+        // Blur with out-of-range value also warns and resets
+        counter.val('99');
+        counter.trigger('blur');
+        expect(harness.toastr.warning).toHaveBeenCalledTimes(2);
+        expect(counter.val()).toBe('1.5');
+    });
+
+    test('main_api change, drawer callbacks, WI expand/collapse, and user_stats_button delegate cleanly', async () => {
+        const apiEvents = [];
+        onEvent(event_types.MAIN_API_CHANGED, (payload) => apiEvents.push(payload));
+
+        const harness = createShellDomHarness({ main_api: 'kobold' });
+        harness.bindings.bindShellDomHandlers();
+
+        $('#main_api').trigger('change');
+        await flushAsync();
+        expect(harness.host.cancelStatusCheck).toHaveBeenCalledWith('Canceled because main api changed');
+        expect(harness.host.changeMainAPI).toHaveBeenCalledTimes(1);
+        expect(harness.host.saveSettingsDebounced).toHaveBeenCalledTimes(1);
+        expect(apiEvents).toEqual([{ apiId: 'kobold' }]);
+
+        const opener = $('.drawer-opener')[0];
+        const toggle = $('.drawer-toggle')[0];
+        $(opener).trigger('click');
+        $(toggle).trigger('click');
+        expect(harness.drawerOpenerCalls[0].receiver).toBe(opener);
+        expect(harness.navbarIconCalls[0].receiver).toBe(toggle);
+
+        document.getElementById('OpenAllWIEntries').click();
+        await flushAsync();
+        expect(harness.host.flushPendingWorldEntries).toHaveBeenCalledTimes(1);
+        expect(harness.host.toggleDrawer).toHaveBeenCalledTimes(2);
+
+        document.getElementById('CloseAllWIEntries').click();
+        expect(harness.host.toggleDrawer).toHaveBeenCalledTimes(4);
+
+        $('.user_stats_button').trigger('click');
+        expect(harness.host.userStatsHandler).toHaveBeenCalledTimes(1);
     });
 });

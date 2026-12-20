@@ -342,7 +342,6 @@ import { POPUP_RESULT, POPUP_TYPE, Popup, callGenericPopup, fixToastrForDialogs 
 import { renderTemplate, renderTemplateAsync } from './scripts/templates.js';
 import { initScrapers } from './scripts/scrapers.js';
 import { initCustomSelectedSamplers, validateDisabledSamplers } from './scripts/samplerSelect.js';
-import { DragAndDropHandler } from './scripts/dragdrop.js';
 import { INTERACTABLE_CONTROL_CLASS, initKeyboard } from './scripts/keyboard.js';
 import { initDynamicStyles } from './scripts/dynamic-styles.js';
 import { initInputMarkdown } from './scripts/input-md-formatting.js';
@@ -438,6 +437,8 @@ import {
 import { createMessageEditorController } from './scripts/messages/editor.js';
 import { createCurrentChatToolsController } from './scripts/ui/current-chat-tools.js';
 import { createChatDomBindings } from './scripts/ui/chat-dom-bindings.js';
+import { createCharacterDomBindings } from './scripts/ui/character-dom-bindings.js';
+import { createShellDomBindings } from './scripts/ui/shell-dom-bindings.js';
 import { createCharacterCatalogController } from './scripts/character/catalog-controller.js';
 import { createCharacterEditorController } from './scripts/character/editor-controller.js';
 import { createChatSessionController } from './scripts/chats/session-controller.js';
@@ -647,10 +648,6 @@ export const comment_avatar = 'img/quill.png';
 export const default_user_avatar = 'img/user-default.png';
 export let CLIENT_VERSION = 'Luker:UNKNOWN:Cohee#1207'; // For Horde header
 export let EXTENSIONS_CLIENT_VERSION = 'Luker:1.19.1:Cohee#1207';
-let exportPopper = Popper.createPopper(document.getElementById('export_button'), document.getElementById('export_format_popup'), {
-    placement: 'left',
-});
-let isExportPopupOpen = false;
 const nativeMobileShell = createNativeMobileShellController({
     getPowerUser: () => power_user,
     saveSettingsDebounced: () => saveSettingsDebounced(),
@@ -863,8 +860,6 @@ export const talkativeness_default = 0.5;
 export const depth_prompt_depth_default = 4;
 export const depth_prompt_role_default = 'system';
 const per_page_default = 50;
-
-var is_advanced_char_open = false;
 
 /**
  * The type of the right menu
@@ -1668,15 +1663,8 @@ const characterCatalog = createCharacterCatalogController({
 
 const {
     sanitizeDefaultChatPrefix,
-    select_rm_create,
     select_rm_characters,
-    updateFavButtonState,
     performCharacterRename,
-    importCharactersTags,
-    selectImportedChar,
-    importCharacter,
-    importFromURL,
-    doCharListDisplaySwitch,
 } = characterCatalog;
 
 export async function selectCharacterById(id, options = {}) {
@@ -8892,8 +8880,6 @@ const characterEditor = createCharacterEditorController({
 
 const {
     read_avatar_load,
-    openCharacterWorldPopup,
-    openAlternateGreetings,
 } = characterEditor;
 
 export async function updateCharacterData(charId, patch, options = {}) {
@@ -9388,6 +9374,100 @@ const chatDomBindings = createChatDomBindings({
     showMoreMessages,
 });
 
+const characterDomBindings = createCharacterDomBindings({
+    get Popper() { return Popper; },
+    get Popup() { return Popup; },
+    get POPUP_TYPE() { return POPUP_TYPE; },
+    get POPUP_RESULT() { return POPUP_RESULT; },
+    get DOMPurify() { return DOMPurify; },
+    get accountStorage() { return accountStorage; },
+    get tag_import_setting() { return tag_import_setting; },
+    getCharacters: () => characters,
+    getThisChid: () => this_chid,
+    setCharacterId,
+    getSelectedGroup: () => selected_group,
+    setSelectedButton: (value) => { selected_button = value; },
+    getMenuType: () => menu_type,
+    getCreateSave: () => create_save,
+    getFavChChecked: () => fav_ch_checked,
+    getAnimationDuration: () => animation_duration,
+    getAnimationEasing: () => animation_easing,
+    getPowerUser: () => power_user,
+    setCharDragDropHandler: (handler) => { charDragDropHandler = handler; },
+    selectRightMenuWithAnimation,
+    select_rm_characters: (...args) => select_rm_characters(...args),
+    select_rm_create: (...args) => characterCatalog.select_rm_create(...args),
+    select_group_chats,
+    select_selected_character,
+    selectCharacterById,
+    chooseBogusFolder,
+    read_avatar_load: (...args) => read_avatar_load(...args),
+    createOrEditCharacter,
+    renderTemplateAsync,
+    deleteCharacter,
+    saveCharacterDebounced: (...args) => saveCharacterDebounced(...args),
+    formatCreatorNotes,
+    updateFavButtonState: (...args) => characterCatalog.updateFavButtonState(...args),
+    importCharacter: (...args) => characterCatalog.importCharacter(...args),
+    importCharactersTags: (...args) => characterCatalog.importCharactersTags(...args),
+    selectImportedChar: (...args) => characterCatalog.selectImportedChar(...args),
+    confirmCharacterSkillsExport,
+    describeCharacterExportWarnings,
+    getContext,
+    getRequestHeaders,
+    duplicateCharacter,
+    openAlternateGreetings(...args) { return characterEditor.openAlternateGreetings.apply(this, args); },
+    openCharacterWorldPopup: (...args) => characterEditor.openCharacterWorldPopup(...args),
+    setCharacterSettingsOverrides,
+    renameCharacter,
+    importEmbeddedWorldInfo,
+    getCharacterSource,
+    isValidUrl,
+    getCharacterName,
+    getOneCharacter,
+    loadCharacters: (...args) => getCharacters(...args),
+    renameReplacedCharacter,
+    printCharacters,
+    importTags,
+    handlePostReplaceBindings,
+    openCharacterChat,
+    handlePostReplaceWorldBook,
+    processDroppedFiles,
+    importFromExternalUrl,
+    importFromURL: (...args) => characterCatalog.importFromURL(...args),
+    bindCurrentChatCompletionPresetToCharacter,
+    openManageBoundPresetsDialog,
+    clearCharacterBoundChatCompletionPreset,
+    callGenericPopup,
+    doCharListDisplaySwitch: (...args) => characterCatalog.doCharListDisplaySwitch(...args),
+});
+
+const shellDomBindings = createShellDomBindings({
+    getDialogueResolve: () => dialogueResolve,
+    setDialogueResolve: (fn) => { dialogueResolve = fn; },
+    getDialogueCloseStop: () => dialogueCloseStop,
+    setDialogueCloseStop: (value) => { dialogueCloseStop = value; },
+    getPopupType: () => popup_type,
+    setPopupType: (value) => { popup_type = value; },
+    getMainApi: () => main_api,
+    setAmountGen: (value) => { amount_gen = value; },
+    setMaxContext: (value) => { max_context = value; },
+    getAnimationDuration: () => animation_duration,
+    getAnimationEasing: () => animation_easing,
+    cancelStatusCheck,
+    changeMainAPI,
+    saveSettingsDebounced: (...args) => saveSettingsDebounced(...args),
+    doDrawerOpenClick(...args) { return doDrawerOpenClick.apply(this, args); },
+    doNavbarIconClick(...args) { return doNavbarIconClick.apply(this, args); },
+    closeExportPopupIfOpen: () => characterDomBindings.closeExportPopupIfOpen(),
+    resetScrollHeights,
+    resetMovableStyles,
+    flushPendingWorldEntries,
+    delay,
+    toggleDrawer,
+    userStatsHandler,
+});
+
 // MARK: DOM Handlers Start
 jQuery(async function () {
     await waitForPageLoad();
@@ -9424,938 +9504,17 @@ jQuery(async function () {
         stopLukerGenerationRecovery();
     });
 
-    //menu buttons setup
-
-    $('#rm_button_settings').on('click', function () {
-        selected_button = 'settings';
-        selectRightMenuWithAnimation('rm_api_block');
-    });
-    $('#rm_button_characters').on('click', function () {
-        selected_button = 'characters';
-        select_rm_characters();
-    });
-    $('#rm_button_back').on('click', function () {
-        selected_button = 'characters';
-        select_rm_characters();
-    });
-    $('#rm_button_create').on('click', function () {
-        selected_button = 'create';
-        select_rm_create();
-    });
-    $('#rm_button_selected_ch').on('click', function () {
-        if (selected_group) {
-            select_group_chats(selected_group, false);
-        } else {
-            selected_button = 'character_edit';
-            select_selected_character(this_chid);
-        }
-        $('#character_search_bar').val('').trigger('input');
-    });
-
-    $(document).on('click', '.character_select', async function () {
-        const id = Number($(this).attr('data-chid'));
-        await selectCharacterById(id);
-    });
-
-    $(document).on('click', '.bogus_folder_select', function () {
-        const tagId = $(this).attr('tagid');
-        console.debug('Bogus folder clicked', tagId);
-        chooseBogusFolder($(this), tagId);
-    });
-
-    $('#advanced_div').on('click', function () {
-        if (!is_advanced_char_open) {
-            is_advanced_char_open = true;
-            $('#character_popup').css({ 'display': 'flex', 'opacity': 0.0 }).addClass('open');
-            $('#character_popup').transition({
-                opacity: 1.0,
-                duration: animation_duration,
-                easing: animation_easing,
-            });
-        } else {
-            is_advanced_char_open = false;
-            $('#character_popup').css('display', 'none').removeClass('open');
-        }
-    });
-
-    $('#character_cross').on('click', function () {
-        is_advanced_char_open = false;
-        $('#character_popup').transition({
-            opacity: 0,
-            duration: animation_duration,
-            easing: animation_easing,
-        });
-        setTimeout(function () { $('#character_popup').css('display', 'none'); }, animation_duration);
-    });
-
-    $('#character_popup_ok').on('click', function () {
-        is_advanced_char_open = false;
-        $('#character_popup').css('display', 'none');
-    });
-
-    $('#dialogue_popup_ok').on('click', async function (_e) {
-        dialogueCloseStop = false;
-        $('#shadow_popup').transition({
-            opacity: 0,
-            duration: animation_duration,
-            easing: animation_easing,
-        });
-        setTimeout(function () {
-            if (dialogueCloseStop) return;
-            $('#shadow_popup').css('display', 'none');
-            $('#dialogue_popup').removeClass('large_dialogue_popup');
-            $('#dialogue_popup').removeClass('wide_dialogue_popup');
-        }, animation_duration);
-
-        if (dialogueResolve) {
-            if (popup_type == 'input') {
-                dialogueResolve($('#dialogue_popup_input').val());
-                $('#dialogue_popup_input').val('');
-            } else {
-                dialogueResolve(true);
-            }
-
-            dialogueResolve = null;
-        }
-    });
-
-    $('#dialogue_popup_cancel').on('click', function (e) {
-        dialogueCloseStop = false;
-        $('#shadow_popup').transition({
-            opacity: 0,
-            duration: animation_duration,
-            easing: animation_easing,
-        });
-        setTimeout(function () {
-            if (dialogueCloseStop) return;
-            $('#shadow_popup').css('display', 'none');
-            $('#dialogue_popup').removeClass('large_dialogue_popup');
-        }, animation_duration);
-
-        popup_type = '';
-
-        if (dialogueResolve) {
-            dialogueResolve(false);
-            dialogueResolve = null;
-        }
-    });
-
-    $('#add_avatar_button').on('change', function () {
-        const inputElement = /** @type {HTMLInputElement} */ (this);
-        read_avatar_load(inputElement);
-    });
-
-    $('#form_create').on('submit', (e) => createOrEditCharacter(e.originalEvent));
-
-    $('#delete_button').on('click', async function () {
-        if (this_chid === undefined || !characters[this_chid]) {
-            toastr.warning('No character selected.');
-            return;
-        }
-
-        let deleteChats = false;
-
-        const confirm = await Popup.show.confirm(t`Delete the character?`, await renderTemplateAsync('deleteConfirm'), {
-            onClose: () => { deleteChats = !!$('#del_char_checkbox').prop('checked'); },
-        });
-        if (!confirm) {
-            return;
-        }
-
-        await deleteCharacter(characters[this_chid].avatar, { deleteChats: deleteChats });
-    });
-
-    //////// OPTIMIZED ALL CHAR CREATION/EDITING TEXTAREA LISTENERS ///////////////
-
-    $('#character_name_pole').on('input', function () {
-        if (menu_type == 'create') {
-            create_save.name = String($('#character_name_pole').val());
-        }
-    });
-
-    const elementsToUpdate = {
-        '#description_textarea': function () { create_save.description = String($('#description_textarea').val()); },
-        '#creator_notes_textarea': function () { create_save.creator_notes = String($('#creator_notes_textarea').val()); },
-        '#character_version_textarea': function () { create_save.character_version = String($('#character_version_textarea').val()); },
-        '#system_prompt_textarea': function () { create_save.system_prompt = String($('#system_prompt_textarea').val()); },
-        '#post_history_instructions_textarea': function () { create_save.post_history_instructions = String($('#post_history_instructions_textarea').val()); },
-        '#creator_textarea': function () { create_save.creator = String($('#creator_textarea').val()); },
-        '#tags_textarea': function () { create_save.tags = String($('#tags_textarea').val()); },
-        '#personality_textarea': function () { create_save.personality = String($('#personality_textarea').val()); },
-        '#scenario_pole': function () { create_save.scenario = String($('#scenario_pole').val()); },
-        '#mes_example_textarea': function () { create_save.mes_example = String($('#mes_example_textarea').val()); },
-        '#firstmessage_textarea': function () { create_save.first_message = String($('#firstmessage_textarea').val()); },
-        '#talkativeness_slider': function () { create_save.talkativeness = Number($('#talkativeness_slider').val()); },
-        '#depth_prompt_prompt': function () { create_save.depth_prompt_prompt = String($('#depth_prompt_prompt').val()); },
-        '#depth_prompt_depth': function () { create_save.depth_prompt_depth = Number($('#depth_prompt_depth').val()); },
-        '#depth_prompt_role': function () { create_save.depth_prompt_role = String($('#depth_prompt_role').val()); },
-    };
-
-    Object.keys(elementsToUpdate).forEach(function (id) {
-        $(id).on('input', function () {
-            if (menu_type == 'create') {
-                elementsToUpdate[id]();
-            } else {
-                saveCharacterDebounced();
-            }
-        });
-    });
-
-    $('#creator_notes_textarea').on('input', function () {
-        const notes = String($('#creator_notes_textarea').val());
-        const avatar = menu_type === 'create' ? '' : characters[this_chid]?.avatar;
-        $('#creator_notes_spoiler').html(formatCreatorNotes(notes, avatar));
-    });
-
-    $('#favorite_button').on('click', function () {
-        updateFavButtonState(!fav_ch_checked);
-        if (menu_type != 'create') {
-            saveCharacterDebounced();
-        }
-    });
-
-    // CardApp settings save handlers
-    $('#card_app_enabled').on('change', function () {
-        if (menu_type === 'create') {
-            if (!create_save.extensions) create_save.extensions = {};
-            if (!create_save.extensions.card_app) create_save.extensions.card_app = {};
-            create_save.extensions.card_app.enabled = !!$(this).prop('checked');
-        } else if (this_chid !== undefined && characters[this_chid]) {
-            if (!characters[this_chid].data.extensions) characters[this_chid].data.extensions = {};
-            if (!characters[this_chid].data.extensions.card_app) characters[this_chid].data.extensions.card_app = {};
-            characters[this_chid].data.extensions.card_app.enabled = !!$(this).prop('checked');
-            saveCharacterDebounced();
-        }
-    });
-    $('#card_app_entry').on('input', function () {
-        const entry = String($(this).val() || 'index.js').trim();
-        if (menu_type === 'create') {
-            if (!create_save.extensions) create_save.extensions = {};
-            if (!create_save.extensions.card_app) create_save.extensions.card_app = {};
-            create_save.extensions.card_app.entry = entry;
-        } else if (this_chid !== undefined && characters[this_chid]) {
-            if (!characters[this_chid].data.extensions) characters[this_chid].data.extensions = {};
-            if (!characters[this_chid].data.extensions.card_app) characters[this_chid].data.extensions.card_app = {};
-            characters[this_chid].data.extensions.card_app.entry = entry;
-            saveCharacterDebounced();
-        }
-    });
-
-    /* $("#renameCharButton").on('click', renameCharacter); */
-
     currentChatTools.bindCurrentChatToolsHandlers();
     chatDomBindings.bindChatDomHandlers();
+    characterDomBindings.bindCharacterDomHandlers();
+    shellDomBindings.bindShellDomHandlers();
 
     // Reset the auto-continue-on-truncated attempt counter on user-initiated
     // boundaries so a fresh conversational turn always gets full credit.
     eventSource.on(event_types.CHAT_CHANGED, resetAutoContinueOnTruncatedCounter);
     eventSource.on(event_types.MESSAGE_SENT, resetAutoContinueOnTruncatedCounter);
 
-    $('#main_api').on('change', async function () {
-        cancelStatusCheck('Canceled because main api changed');
-        changeMainAPI();
-        saveSettingsDebounced();
-        await eventSource.emit(event_types.MAIN_API_CHANGED, { apiId: main_api });
-    });
-
-    ////////////////// OPTIMIZED RANGE SLIDER LISTENERS////////////////
-
-    var sliderLocked = true;
-    var sliderTimer;
-
-    $('input[type=\'range\']').on('touchstart', function () {
-        // Unlock the slider after 300ms
-        setTimeout(function () {
-            sliderLocked = false;
-            $(this).css('background-color', 'var(--SmartThemeQuoteColor)');
-        }.bind(this), 300);
-    });
-
-    $('input[type=\'range\']').on('touchend', function () {
-        clearTimeout(sliderTimer);
-        $(this).css('background-color', '');
-        sliderLocked = true;
-    });
-
-    $('input[type=\'range\']').on('touchmove', function (event) {
-        if (sliderLocked) {
-            event.preventDefault();
-        }
-    });
-
-    const sliders = [
-        {
-            sliderId: '#amount_gen',
-            counterId: '#amount_gen_counter',
-            format: (val) => `${val}`,
-            setValue: (val) => { amount_gen = Number(val); },
-        },
-        {
-            sliderId: '#max_context',
-            counterId: '#max_context_counter',
-            format: (val) => `${val}`,
-            setValue: (val) => { max_context = Number(val); },
-        },
-    ];
-
-    sliders.forEach(slider => {
-        $(document).on('input', slider.sliderId, function () {
-            const value = $(this).val();
-            const formattedValue = slider.format(value);
-            slider.setValue(value);
-            $(slider.counterId).val(formattedValue);
-            saveSettingsDebounced();
-        });
-    });
-
-    //////////////////////////////////////////////////////////////
-
-    //**************************CHARACTER IMPORT EXPORT*************************//
-    $('#character_import_button').on('click', function () {
-        $('#character_import_file').trigger('click');
-    });
-
-    $('#character_import_file').on('change', async function (e) {
-        $('#rm_info_avatar').html('');
-
-        if (!(e.target instanceof HTMLInputElement)) {
-            return;
-        }
-
-        if (!e.target.files.length) {
-            return;
-        }
-
-        const avatarFileNames = [];
-        for (const file of e.target.files) {
-            const avatarFileName = await importCharacter(file);
-            if (avatarFileName !== undefined) {
-                avatarFileNames.push(avatarFileName);
-            }
-        }
-
-        if (avatarFileNames.length > 0) {
-            await importCharactersTags(avatarFileNames);
-            selectImportedChar(avatarFileNames[avatarFileNames.length - 1]);
-            for (const avatarFileName of avatarFileNames) {
-                await eventSource.emit(event_types.CHARACTER_IMPORTED, { avatar: avatarFileName });
-            }
-        }
-
-        // Clear the file input value to allow re-uploading the same file
-        e.target.value = '';
-    });
-
-    $('#export_button').on('click', function () {
-        isExportPopupOpen = !isExportPopupOpen;
-        $('#export_format_popup').toggle(isExportPopupOpen);
-        exportPopper.update();
-    });
-
-    $(document).on('click', '.export_format', async function () {
-        const format = $(this).data('format');
-
-        if (!format) {
-            return;
-        }
-
-        $('#export_format_popup').hide();
-        isExportPopupOpen = false;
-        exportPopper.update();
-
-        // Save before exporting. If save throws, createOrEditCharacter has
-        // already toasted the cause — bail so we don't ship a stale snapshot.
-        try {
-            await createOrEditCharacter();
-        } catch {
-            return;
-        }
-        const body = { format, avatar_url: characters[this_chid].avatar };
-        try {
-            if (await confirmCharacterSkillsExport({ context: getContext(), characterFile: body.avatar_url, t: translate })) {
-                body.includeSkills = true;
-            }
-        } catch (err) {
-            console.error('Failed to check character skills for export:', err);
-            toastr.error(t`Failed to bundle this character's skills. The card was exported without them.`);
-        }
-
-        const response = await fetch('/api/characters/export', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify(body),
-        });
-
-        if (response.ok) {
-            const rawExportWarningHeader = response.headers.get('X-Luker-Export-Warning');
-            try {
-                const warnings = describeCharacterExportWarnings(rawExportWarningHeader, t);
-                for (const message of warnings) {
-                    toastr.warning(message, t`Export warning`, { timeOut: 8000, extendedTimeOut: 12000 });
-                }
-            } catch (err) {
-                console.error('Failed to parse character export warning header:', err, rawExportWarningHeader);
-                toastr.warning(
-                    String(err?.message || err),
-                    t`Export warning`,
-                    { timeOut: 8000, extendedTimeOut: 12000 },
-                );
-            }
-            const filename = characters[this_chid].avatar.replace('.png', `.${format}`);
-            const blob = await response.blob();
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(blob);
-            a.setAttribute('download', filename);
-            document.body.appendChild(a);
-            a.click();
-            URL.revokeObjectURL(a.href);
-            document.body.removeChild(a);
-        }
-    });
-    $('#rm_button_group_chats').on('click', function () {
-        selected_button = 'group_chats';
-        select_group_chats(null, false);
-    });
-
-    $('#rm_button_back_from_group').on('click', function () {
-        selected_button = 'characters';
-        select_rm_characters();
-    });
-
-    $('#dupe_button').on('click', async function () {
-        await duplicateCharacter();
-    });
-
-    $(document).on('click', '.drawer-opener', doDrawerOpenClick);
-
-    $('.drawer-toggle').on('click', doNavbarIconClick);
-
-    $('html').on('touchstart mousedown', async function (e) {
-        const clickTarget = $(e.target);
-
-        if (isExportPopupOpen
-            && clickTarget.closest('#export_button').length == 0
-            && clickTarget.closest('#export_format_popup').length == 0) {
-            $('#export_format_popup').hide();
-            isExportPopupOpen = false;
-            exportPopper.update();
-        }
-
-        const forbiddenTargets = [
-            '#character_cross',
-            '#avatar-and-name-block',
-            '#shadow_popup',
-            '.popup',
-            '#world_popup',
-            '.ui-widget',
-            '.text_pole',
-            '#toast-container',
-            '.select2-dropdown',
-            '.luker-gpselect-panel',
-        ];
-
-        for (const id of forbiddenTargets) {
-            if (clickTarget.closest(id).length > 0) {
-                return;
-            }
-        }
-
-        // This autocloses open drawers that are not pinned if a click happens inside the app which does not target them.
-        const targetParentHasOpenDrawer = clickTarget.parents('.openDrawer').length;
-        if (!clickTarget.hasClass('drawer-icon') && !clickTarget.hasClass('openDrawer')) {
-            const $openDrawers = $('.openDrawer').not('.pinnedOpen');
-            if ($openDrawers.length && targetParentHasOpenDrawer === 0) {
-                // Toggle icon and drawer classes
-                $('.openIcon').not('.drawerPinnedOpen').toggleClass('closedIcon openIcon');
-                $openDrawers.toggleClass('closedDrawer openDrawer');
-            }
-        }
-    });
-
-    $(document).on('click', '.inline-drawer-toggle', async function (e) {
-        if ($(e.target).hasClass('text_pole')) {
-            return;
-        }
-        const drawer = $(this).closest('.inline-drawer');
-        const icon = drawer.find('>.inline-drawer-header .inline-drawer-icon');
-        const drawerContent = drawer.find('>.inline-drawer-content');
-        icon.toggleClass('down up');
-        icon.toggleClass('fa-circle-chevron-down fa-circle-chevron-up');
-        drawer.trigger('inline-drawer-toggle');
-        drawerContent.stop().slideToggle({
-            complete: function () {
-                $(this).css('height', '');
-            },
-        });
-
-        // Set the height of "autoSetHeight" textareas within the inline-drawer to their scroll height
-        if (!CSS.supports('field-sizing', 'content')) {
-            const textareas = drawerContent.find('textarea.autoSetHeight');
-            resetScrollHeights(textareas);
-        }
-    });
-
-    $(document).on('click', '.inline-drawer-maximize', function () {
-        const icon = $(this).find('.inline-drawer-icon, .floating_panel_maximize');
-        icon.toggleClass('fa-window-maximize fa-window-restore');
-        const drawerContent = $(this).closest('.drawer-content');
-        drawerContent.toggleClass('maximized');
-        const drawerId = drawerContent.attr('id');
-        resetMovableStyles(drawerId);
-    });
-
-    document.addEventListener('click', function (e) {
-        if (!(e.target instanceof HTMLElement)) return;
-        if (e.target.matches('#OpenAllWIEntries')) {
-            flushPendingWorldEntries();
-            document.querySelectorAll('#world_popup_entries_list .inline-drawer').forEach((/** @type {HTMLElement} */ drawer) => {
-                delay(0).then(() => toggleDrawer(drawer, true));
-            });
-        } else if (e.target.matches('#CloseAllWIEntries')) {
-            document.querySelectorAll('#world_popup_entries_list .inline-drawer').forEach((/** @type {HTMLElement} */ drawer) => {
-                toggleDrawer(drawer, false);
-            });
-        }
-    });
-
-    $(document).on('click', '.open_alternate_greetings', openAlternateGreetings);
-    /* $('#set_character_world').on('click', openCharacterWorldPopup); */
-
-    $('#char-management-dropdown').on('change', async (e) => {
-        const targetElement = /** @type {HTMLSelectElement} */ (e.target);
-        const target = $(targetElement.selectedOptions).attr('id');
-        switch (target) {
-            case 'set_character_world':
-                await openCharacterWorldPopup();
-                break;
-            case 'set_chat_character_settings':
-                await setCharacterSettingsOverrides();
-                break;
-            case 'renameCharButton':
-                await renameCharacter();
-                break;
-            case 'import_character_info':
-                try {
-                    await importEmbeddedWorldInfo();
-                } catch (error) {
-                    console.error('Failed to import embedded World/Lorebook', error);
-                    toastr.error(String(error?.message || error), t`Failed to import World Info`);
-                }
-                break;
-            case 'character_source': {
-                const source = getCharacterSource(this_chid);
-                if (source && isValidUrl(source)) {
-                    const url = new URL(source);
-                    const confirm = await Popup.show.confirm('Open Source', `<span>Do you want to open the link to ${url.hostname} in a new tab?</span><var>${url}</var>`);
-                    if (confirm) {
-                        window.open(source, '_blank');
-                    }
-                } else {
-                    toastr.info('This character doesn\'t seem to have a source.');
-                }
-            } break;
-            case 'replace_update': {
-                let onlineUrl = getCharacterSource(this_chid);
-                const cloneCharacterSnapshot = (character) => (character && typeof character === 'object')
-                    ? (typeof structuredClone === 'function'
-                        ? structuredClone(character)
-                        : JSON.parse(JSON.stringify(character)))
-                    : null;
-
-                async function captureReplaceContext(character) {
-                    const snapshot = cloneCharacterSnapshot(character);
-                    const avatar = String(snapshot?.avatar || character?.avatar || '').trim();
-                    const bookName = String(snapshot?.data?.extensions?.world || '').trim();
-                    let lorebookSnapshot = null;
-                    if (bookName) {
-                        try {
-                            const response = await fetch('/api/worldinfo/get', {
-                                method: 'POST',
-                                headers: getRequestHeaders(),
-                                body: JSON.stringify({ name: bookName }),
-                                cache: 'no-cache',
-                            });
-                            if (response.ok) {
-                                const payload = await response.json();
-                                const entries = payload && typeof payload === 'object' && payload.entries && typeof payload.entries === 'object'
-                                    ? payload.entries
-                                    : {};
-                                lorebookSnapshot = {
-                                    avatar,
-                                    characterName: String(getCharacterName(snapshot) || ''),
-                                    bookName,
-                                    entries,
-                                    capturedAt: Date.now(),
-                                };
-                            }
-                        } catch (error) {
-                            console.warn('Failed to capture previous lorebook snapshot before replace', error);
-                        }
-                    }
-                    return {
-                        previousCharacter: snapshot,
-                        previousAvatar: avatar,
-                        previousDisplayName: getCharacterName(snapshot),
-                        previousBookName: bookName,
-                        previousLorebookSnapshot: lorebookSnapshot,
-                        currentChatFile: String(character?.chat || ''),
-                    };
-                }
-
-                const initialReplaceContext = await captureReplaceContext(characters[this_chid]);
-
-                async function finishCharacterReplacement(importedAvatar, replaceContext) {
-                    const targetAvatar = String(importedAvatar || '').trim();
-                    if (!targetAvatar) {
-                        return;
-                    }
-                    const {
-                        previousCharacter,
-                        previousDisplayName,
-                        previousLorebookSnapshot,
-                        currentChatFile,
-                    } = replaceContext;
-
-                    // Suppress ST's legacy embedded-world alert upfront before
-                    // any character refresh or selection runs; core's post-replace
-                    // world book action registry owns this decision for replacements.
-                    accountStorage.setItem(`AlertWI_${targetAvatar}`, 'true');
-
-                    // Refresh the replaced card without invoking selectCharacterById
-                    // or jumping the right drawer to the character list.
-                    const refreshed = await getOneCharacter(targetAvatar, { preserveChat: true });
-                    if (!refreshed) {
-                        await getCharacters({ selectActiveCharacter: false });
-                    }
-
-                    const importedIndex = characters.findIndex(character => String(character?.avatar || '') === targetAvatar);
-                    if (importedIndex >= 0) {
-                        setCharacterId(importedIndex);
-                        if (currentChatFile && !characters[importedIndex].chat) {
-                            characters[importedIndex].chat = currentChatFile;
-                        }
-                    }
-
-                    // The import keeps the old avatar filename so chats survive.
-                    // When the incoming card carries a different display name,
-                    // move the whole identity to that name before binding
-                    // reconciliation and the single chat reload run.
-                    let finalAvatar = targetAvatar;
-                    const importedCharacter = characters[this_chid]
-                        || characters.find(character => String(character?.avatar || '') === targetAvatar);
-                    if (importedCharacter) {
-                        const incomingDisplayName = getCharacterName(importedCharacter);
-                        if (incomingDisplayName && incomingDisplayName !== previousDisplayName) {
-                            const renamedAvatar = await renameReplacedCharacter(targetAvatar, incomingDisplayName, previousDisplayName);
-                            finalAvatar = renamedAvatar || importedCharacter.avatar;
-                        } else if (refreshed) {
-                            await printCharacters(false);
-                        }
-                    }
-
-                    accountStorage.setItem(`AlertWI_${finalAvatar}`, 'true');
-
-                    let replacedIndex = finalAvatar
-                        ? characters.findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
-                        : this_chid;
-                    if (replacedIndex >= 0) {
-                        setCharacterId(replacedIndex);
-                    }
-
-                    // Fetch complete card fields before binding preservation so
-                    // shallow entries under lazyLoadCharacters carry full
-                    // extensions & character_book, while surviving a dropped
-                    // /api/characters/get response.
-                    let replacedCharacter = null;
-                    if (finalAvatar) {
-                        try {
-                            const response = await fetch('/api/characters/get', {
-                                method: 'POST',
-                                headers: getRequestHeaders(),
-                                body: JSON.stringify({ avatar_url: finalAvatar }),
-                                cache: 'no-cache',
-                            });
-                            if (response.ok) {
-                                replacedCharacter = await response.json();
-                                replacedCharacter.name = DOMPurify.sanitize(getCharacterName(replacedCharacter));
-                                if (replacedIndex >= 0 && characters[replacedIndex]) {
-                                    const liveChat = String(characters[replacedIndex]?.chat || currentChatFile || '');
-                                    replacedCharacter.chat = liveChat || String(replacedCharacter.chat ?? '');
-                                    characters[replacedIndex] = replacedCharacter;
-                                }
-                            }
-                        } catch (error) {
-                            console.warn(`Failed to refresh character ${finalAvatar} for the replaced event; falling back to current data`, error);
-                        }
-                    }
-                    if (!replacedCharacter) {
-                        if (finalAvatar) {
-                            await getOneCharacter(finalAvatar, { preserveChat: true });
-                        }
-                        replacedIndex = finalAvatar
-                            ? characters.findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
-                            : this_chid;
-                        replacedCharacter = replacedIndex >= 0
-                            ? characters[replacedIndex]
-                            : characters[this_chid];
-                    }
-
-                    const replacedIndexFinal = replacedIndex >= 0 ? replacedIndex : this_chid;
-                    const reconciledCharacter = (replacedIndexFinal >= 0 ? characters[replacedIndexFinal] : null) || replacedCharacter;
-
-                    if (power_user.tag_import_setting !== tag_import_setting.NONE && reconciledCharacter) {
-                        await importTags(reconciledCharacter);
-                    }
-
-                    if (reconciledCharacter && replacedIndexFinal >= 0) {
-                        await handlePostReplaceBindings({
-                            characterId: replacedIndexFinal,
-                            previousCharacter,
-                            newCharacter: reconciledCharacter,
-                        });
-                    }
-
-                    const chatFile = String(characters[this_chid]?.chat || currentChatFile || '');
-                    await openCharacterChat(chatFile, { skipSwitchGuard: true });
-
-                    if (!reconciledCharacter) {
-                        return;
-                    }
-
-                    try {
-                        const finalIndex = finalAvatar
-                            ? characters.findIndex(item => String(item?.avatar || '').trim() === finalAvatar)
-                            : replacedIndexFinal;
-                        const targetIndex = finalIndex >= 0 ? finalIndex : replacedIndexFinal;
-                        const liveCharacter = (targetIndex >= 0 ? characters[targetIndex] : null) || reconciledCharacter;
-                        await handlePostReplaceWorldBook({
-                            characterId: targetIndex,
-                            previousCharacter,
-                            newCharacter: liveCharacter,
-                            previousLorebookSnapshot,
-                        });
-                        await eventSource.emit(event_types.CHARACTER_REPLACED, {
-                            detail: {
-                                id: targetIndex,
-                                character: (targetIndex >= 0 ? characters[targetIndex] : null) || liveCharacter,
-                                previousCharacter,
-                                previousLorebookSnapshot,
-                                source: 'replace_update',
-                            },
-                        });
-                    } catch (error) {
-                        console.warn('Failed to emit character replaced event', error);
-                    }
-                }
-
-                const POPUP_RESULT_URL = POPUP_RESULT.CUSTOM1, POPUP_RESULT_FILE = POPUP_RESULT.CUSTOM2;
-                const result = await Popup.show.confirm(t`Replace Character`,
-                    `<p>${t`Choose a new character card to replace this character with.`}</p>` +
-                    `<p>${t`You can also replace this character with the one from the online source.`}${onlineUrl ? `<br />This character was downloaded from: <var>${onlineUrl}</var>` : ''}</p>` +
-                    `<p>${t`All chats, assets and group memberships will be preserved. Local bindings on this card (presets, personas, orchestration, memory graph, CardApp) are kept. If the new card brings conflicting bindings, you will be asked.`}<br />${t`Proceed?`}</p>`,
-                    {
-                        okButton: false,
-                        customButtons: [{
-                            text: t`Replace with URL`,
-                            result: POPUP_RESULT_URL,
-                            classes: ['popup-button-ok'],
-                        }, {
-                            text: t`Replace with File`,
-                            result: POPUP_RESULT_FILE,
-                            classes: ['popup-button-ok'],
-                        }],
-                        defaultResult: onlineUrl ? POPUP_RESULT_URL : POPUP_RESULT_FILE,
-                    });
-
-                switch (result) {
-                    case POPUP_RESULT_FILE: {
-                        async function uploadReplacementCard(e) {
-                            const file = e.target.files[0];
-                            // Clear the input up front: a kept value makes re-selecting
-                            // the same card fire no change event, so the retry dies silently.
-                            e.target.value = '';
-                            if (!file) {
-                                return;
-                            }
-
-                            try {
-                                const liveCharacter = characters[this_chid];
-                                const replaceContext = (liveCharacter && String(liveCharacter.avatar || '').trim() === initialReplaceContext.previousAvatar)
-                                    ? initialReplaceContext
-                                    : await captureReplaceContext(liveCharacter);
-                                const data = new Map();
-                                data.set(file, replaceContext.previousAvatar);
-                                const importedAvatars = await processDroppedFiles([file], data, {
-                                    preserveChat: replaceContext.currentChatFile,
-                                    replaceMode: true,
-                                });
-                                await finishCharacterReplacement(importedAvatars?.[0] || '', replaceContext);
-                            } catch (error) {
-                                console.error('Failed to replace the character card', error);
-                                toastr.error('Failed to replace the character card.', 'Something went wrong');
-                            }
-                        }
-                        $('#character_replace_file').off('change').on('change', uploadReplacementCard).trigger('click');
-                        break;
-                    }
-                    case POPUP_RESULT_URL: {
-                        const inputUrl = await Popup.show.input(t`Replace Character from URL`,
-                            `<p>${t`Enter the URL of the character card to replace this character with.`}</p>` +
-                            (onlineUrl ? `<p>${t`This character was downloaded from: <var>${onlineUrl}</var>`}</p>` : ''),
-                            onlineUrl);
-                        if (!inputUrl) {
-                            break;
-                        }
-                        onlineUrl = inputUrl;
-                        const importedAvatar = await importFromExternalUrl(onlineUrl, {
-                            preserveFileName: initialReplaceContext.previousAvatar,
-                            preserveChat: initialReplaceContext.currentChatFile,
-                            replaceMode: true,
-                        });
-                        await finishCharacterReplacement(importedAvatar || '', initialReplaceContext);
-                        break;
-                    }
-                }
-            } break;
-            case 'import_tags': {
-                await importTags(characters[this_chid], { importSetting: tag_import_setting.ASK });
-            } break;
-            case 'bind_character_chat_completion_preset': {
-                await bindCurrentChatCompletionPresetToCharacter(this_chid);
-            } break;
-            case 'manage_character_bound_presets': {
-                // Grab the character through the context accessor so its proxy-wrapping
-                // matches what `context.characters.indexOf(character)` will compare against
-                // inside Layer 1's persist path (see comment in openai.js on
-                // syncCharacterBoundPresetFromSettings). A raw `characters[this_chid]`
-                // reference misses that indexOf and Layer 1 throws.
-                const ctx = getContext();
-                await openManageBoundPresetsDialog(ctx.characters?.[this_chid]);
-            } break;
-            case 'clear_character_chat_completion_preset': {
-                await clearCharacterBoundChatCompletionPreset(this_chid);
-            } break;
-            /*case 'delete_button':
-                popup_type = "del_ch";
-                callPopup(`
-                        <h3>Delete the character?</h3>
-                        <b>THIS IS PERMANENT!<br><br>
-                        THIS WILL ALSO DELETE ALL<br>
-                        OF THE CHARACTER'S CHAT FILES.<br><br></b>`
-                );
-                break;*/
-            default:
-                await eventSource.emit(event_types.CHARACTER_MANAGEMENT_DROPDOWN, target);
-        }
-        $('#char-management-dropdown').prop('selectedIndex', 0);
-    });
-
     window.addEventListener('beforeunload', handleBeforeUnload);
-
-
-    var isManualInput = false;
-    var valueBeforeManualInput;
-
-    $(document).on('input', '.range-block-counter input, .neo-range-input', function () {
-        valueBeforeManualInput = $(this).val();
-        console.log(valueBeforeManualInput);
-    });
-
-    $(document).on('change', '.range-block-counter input, .neo-range-input', function (e) {
-        if (!(e.target instanceof HTMLElement)) {
-            return;
-        }
-        e.target.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
-    });
-
-    $(document).on('keydown', '.range-block-counter input, .neo-range-input', function (e) {
-        const masterSelector = '#' + $(this).data('for');
-        const masterElement = $(masterSelector);
-        if (e.key === 'Enter') {
-            let manualInput = Number($(this).val());
-            if (isManualInput) {
-                //disallow manual inputs outside acceptable range
-                if (manualInput >= Number($(this).attr('min')) && manualInput <= Number($(this).attr('max'))) {
-                    //if value is ok, assign to slider and update handle text and position
-                    //newSlider.val(manualInput)
-                    //handleSlideEvent.call(newSlider, null, { value: parseFloat(manualInput) }, 'manual');
-                    valueBeforeManualInput = manualInput;
-                    $(masterElement).val($(this).val()).trigger('input', { forced: true });
-                } else {
-                    //if value not ok, warn and reset to last known valid value
-                    toastr.warning(`Invalid value. Must be between ${$(this).attr('min')} and ${$(this).attr('max')}`);
-                    //newSlider.val(valueBeforeManualInput)
-                    $(this).val(valueBeforeManualInput);
-                }
-            }
-        }
-    });
-
-    $(document).on('keyup', '.range-block-counter input, .neo-range-input', function () {
-        valueBeforeManualInput = $(this).val();
-        isManualInput = true;
-    });
-
-    //trigger slider changes when user clicks away
-    $(document).on('mouseup blur', '.range-block-counter input, .neo-range-input', function () {
-        const masterSelector = '#' + $(this).data('for');
-        const masterElement = $(masterSelector);
-        let manualInput = Number($(this).val());
-        if (isManualInput) {
-            //if value is between correct range for the slider
-            if (manualInput >= Number($(this).attr('min')) && manualInput <= Number($(this).attr('max'))) {
-                valueBeforeManualInput = manualInput;
-                //set the slider value to input value
-                $(masterElement).val($(this).val()).trigger('input', { forced: true });
-            } else {
-                //if value not ok, warn and reset to last known valid value
-                toastr.warning(`Invalid value. Must be between ${$(this).attr('min')} and ${$(this).attr('max')}`);
-                $(this).val(valueBeforeManualInput);
-            }
-        }
-        isManualInput = false;
-    });
-
-    $('.user_stats_button').on('click', function () {
-        userStatsHandler();
-    });
-
-    $(document).on('click', '.external_import_button, #external_import_button', async () => {
-        const html = await renderTemplateAsync('importCharacters');
-        const input = await callGenericPopup(html, POPUP_TYPE.INPUT, '', { allowVerticalScrolling: true, wider: true, okButton: $('#popup_template').attr('popup-button-import'), rows: 4 });
-
-        if (!input) {
-            console.debug('Custom content import cancelled');
-            return;
-        }
-
-        // break input into one input per line
-        const inputs = String(input).split('\n').map(x => x.trim()).filter(x => x.length > 0);
-
-        for (const url of inputs) {
-            await importFromExternalUrl(url);
-        }
-    });
-
-    charDragDropHandler = new DragAndDropHandler('body', async (files, event) => {
-        if (!files.length) {
-            await importFromURL(event.originalEvent.dataTransfer.items, files);
-        }
-        await processDroppedFiles(files);
-    }, { noAnimation: true });
-
-    $('#charListGridToggle').on('click', async () => {
-        doCharListDisplaySwitch();
-    });
-
-    $('#hideCharPanelAvatarButton').on('click', () => {
-        $('#avatar-and-name-block').slideToggle();
-    });
-
-    $(document).on('click', '.open_characters_library', async function () {
-        await getCharacters();
-        await eventSource.emit(event_types.OPEN_CHARACTER_LIBRARY);
-    });
 
     $('#luker_update_ring').on('change', async function () {
         const nextRing = String($(this).val() || '').trim();
