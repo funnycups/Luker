@@ -1,9 +1,9 @@
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
-import { createBus } from '/scripts/iteration-library/proposal-bus/bus.js';
-import { clearRegistry, hasTarget, resolveTarget } from '/scripts/iteration-library/storage/target-registry.js';
+import { createBus as rawCreateBus } from '/scripts/iteration-library/proposal-bus/bus.js';
+import { createTargetRegistry } from '/scripts/iteration-library/storage/target-registry.js';
 import {
     LOREBOOK_ENTRY_TARGET_TYPE,
-    ensureLorebookEntryTarget,
+    ensureLorebookEntryTarget as rawEnsureLorebookEntryTarget,
 } from '/scripts/iteration-library/proposal-bus/targets/lorebook-entry.js';
 import { lorebookWrite } from '/scripts/iteration-library/proposal-bus/kinds/lorebook-write.js';
 import { runLorebookWriteTool } from '/scripts/iteration-library/tools/lorebook-writes.js';
@@ -38,8 +38,13 @@ function makeContext() {
     };
 }
 
+let targetRegistry;
+const hasTarget = (...args) => targetRegistry.hasTarget(...args);
+const resolveTarget = (...args) => targetRegistry.resolveTarget(...args);
+const ensureLorebookEntryTarget = (ctx) => rawEnsureLorebookEntryTarget(ctx, targetRegistry);
+
 function makeBus() {
-    const bus = createBus();
+    const bus = rawCreateBus({ targetRegistry });
     bus.registerKind('lorebook-write', lorebookWrite);
     return bus;
 }
@@ -60,7 +65,9 @@ async function proposeTool(bus, ctx, id, name, args) {
     });
 }
 
-beforeEach(() => clearRegistry());
+beforeEach(() => {
+    targetRegistry = createTargetRegistry();
+});
 
 describe('lorebook entry target — registration', () => {
     test('type string stays the persisted orch-lorebook value', () => {

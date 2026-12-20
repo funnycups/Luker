@@ -23,7 +23,6 @@ import './api.js';
 // isn't loaded — memory-graph stays independently functional.
 import { registerMemoryGraphOrchestrationTools } from './orchestrator-tools.js';
 import { i18n, i18nFormat } from './i18n.js';
-import { resolveMgPresetRef } from './preset-ref.js';
 import {
     DEFAULT_PER_TYPE_INSTRUCTIONS,
     computeActiveExtractionTypes,
@@ -235,37 +234,19 @@ let generationVisibleHistoryRegexProvider = null;
 // regenerate races the cache/lorebook refresh and stale persistent
 // entries (event summaries) leak into the prompt.
 let pendingMutationInvalidation = Promise.resolve();
-
-// Test-only injection points. Production keeps these null; the dedicated
-// test suite (tests/memory-graph/wi-scan-listeners.test.js) installs
-// stubs via the `_set*HookForTest` exports below to assert side effects
-// without exercising the real LLM / lorebook stack.
-let __testSafeInjectMemoryPromptsHook = null;
-let __testPersistentDrainHook = null;
 // 统一解析记忆图辅助任务模型（提取/压缩/召回/改写）：优先单槽覆写，其次继承全局后台辅助模型与官方内置 plugin-only 预设
 function resolveAuxTaskAi(context, ownConnection = '', ownPreset = '') {
     const conn = String(ownConnection || '').trim();
     const preset = String(ownPreset || '').trim();
     const resolver = context?.resolveTaskAi || getContext()?.resolveTaskAi;
-    if (typeof resolver === 'function') {
-        const resolved = resolver({
-            role: 'auxiliary',
-            ownConnection: conn,
-            ownPreset: preset,
-        });
-        if (resolved && typeof resolved === 'object') {
-            return {
-                apiPresetName: String(resolved.apiPresetName || '').trim(),
-                llmPresetName: String(resolved.llmPresetName || '').trim(),
-            };
-        }
-    }
-    const cmApi = context?.getExtensionApi?.('connection-manager') || getContext()?.getExtensionApi?.('connection-manager');
-    const cm = cmApi?.getState?.() || {};
-    const rawPreset = preset || String(cm?.auxiliaryPreset || '').trim();
+    const resolved = resolver({
+        role: 'auxiliary',
+        ownConnection: conn,
+        ownPreset: preset,
+    });
     return {
-        apiPresetName: conn || String(cm?.auxiliaryProfile || '').trim(),
-        llmPresetName: resolveMgPresetRef(context, rawPreset),
+        apiPresetName: String(resolved?.apiPresetName || '').trim(),
+        llmPresetName: String(resolved?.llmPresetName || '').trim(),
     };
 }
 
@@ -2215,9 +2196,6 @@ export function createNode(store, node) {
 
     return store.nodes[id];
 }
-
-export { createNode as _createNodeForTest };
-export { createRollupWithChildren as _createRollupWithChildrenForTest };
 
 function listNodesByLevel(store, level) {
     return Object.values(store.nodes)
@@ -5394,7 +5372,11 @@ async function buildExtractionCrawlGraph(context, store, settings, schema, messa
                     if (asOfNeighbors.length === 0) {
                         error = `not_found: node_id "${id}" has no matching neighbors.`;
                     } else {
-                        result = asOfNeighbors.slice(0, Math.max(1, Math.floor(Number(args.limit) || 10))).map(item => ({
+                        const hasExplicitLimit = args.limit !== undefined && args.limit !== null && String(args.limit).trim() !== '';
+                        const neighborSlice = hasExplicitLimit
+                            ? asOfNeighbors.slice(0, Math.max(1, Math.floor(Number(args.limit) || 1)))
+                            : asOfNeighbors;
+                        result = neighborSlice.map(item => ({
                             id: item?.node?.id, type: item?.node?.type, title: item?.node?.title,
                             edge_type: item?.edge_type, direction: item?.direction,
                         }));
@@ -5408,7 +5390,11 @@ async function buildExtractionCrawlGraph(context, store, settings, schema, messa
                 } else if (readKeys.has(`search:${query.toLowerCase()}`)) {
                     error = 'already_read: this exact query was searched earlier; refer to crawl_observations.';
                 } else {
-                    const hits = readApi.keywordSearch({ query, types: args.types, k: Math.max(1, Math.floor(Number(args.limit) || 10)) });
+                    const hasExplicitLimit = args.limit !== undefined && args.limit !== null && String(args.limit).trim() !== '';
+                    const k = hasExplicitLimit
+                        ? Math.max(1, Math.floor(Number(args.limit) || 1))
+                        : Number.MAX_SAFE_INTEGER;
+                    const hits = readApi.keywordSearch({ query, types: args.types, k });
                     const asOfHits = Array.from(hits || []).filter(isAsOfNode);
                     if (asOfHits.length === 0) {
                         error = 'not_found: no nodes match this query. Try different keywords or proceed without it.';
@@ -10809,10 +10795,6 @@ function isRecallEligiblePayload(payload) {
  */
 async function drainAndSyncPersistentForCurrentChat() {
     await pendingMutationInvalidation.catch(() => {});
-    if (__testPersistentDrainHook) {
-        await __testPersistentDrainHook();
-        return;
-    }
     const ctx = getContext();
     const settings = getEffectiveSettings(ctx, getSettings());
     if (!settings.enabled) {
@@ -10864,8 +10846,7 @@ async function _handleWiBeforeScan(payload) {
 async function _handleWiAfterScan(payload) {
     if (!isRecallEligiblePayload(payload)) return;
     await pendingMutationInvalidation.catch(() => {});
-    const inject = __testSafeInjectMemoryPromptsHook || safeInjectMemoryPrompts;
-    await inject(getContext(), payload, 'after_world_info_scan');
+    await safeInjectMemoryPrompts(getContext(), payload, 'after_world_info_scan');
     if (payload?.signal?.aborted) {
         if (payload && typeof payload === 'object') {
             payload.__lukerRpgMemoryNeedRescan = false;
@@ -10878,41 +10859,6 @@ async function _handleWiAfterScan(payload) {
     }
 }
 
-// ---- Test-only exports --------------------------------------------------
-// Mirror the `_*ForTest` convention used elsewhere in this module
-// (`_createNodeForTest`, etc.). Production code never touches these.
-export { _handleWiBeforeScan as _handleWiBeforeScanForTest };
-export { _handleWiAfterScan as _handleWiAfterScanForTest };
-export function _getRecallRuntimeStateForTest() {
-    return {
-        activeRecallRunToken,
-        activeRecallAbortController,
-        pendingMutationInvalidation,
-    };
-}
-export function _getLatestRecallSnapshotForTest() {
-    return latestRecallSnapshot
-        ? structuredClone(latestRecallSnapshot)
-        : null;
-}
-export function _resetRecallRuntimeStateForTest(seed = {}) {
-    activeRecallRunToken = Number.isFinite(Number(seed.activeRecallRunToken))
-        ? Number(seed.activeRecallRunToken)
-        : 0;
-    activeRecallAbortController = Object.prototype.hasOwnProperty.call(seed, 'activeRecallAbortController')
-        ? seed.activeRecallAbortController
-        : null;
-    pendingMutationInvalidation = seed.pendingMutationInvalidation instanceof Promise
-        ? seed.pendingMutationInvalidation
-        : Promise.resolve();
-}
-export function _setSafeInjectMemoryPromptsHookForTest(hook) {
-    __testSafeInjectMemoryPromptsHook = (typeof hook === 'function') ? hook : null;
-}
-export function _setPersistentDrainHookForTest(hook) {
-    __testPersistentDrainHook = (typeof hook === 'function') ? hook : null;
-}
-export { buildRoleSplitChatMessages as _buildRoleSplitChatMessagesForTest };
 export {
     runScheduledExtractionPass,
     isRollupNode,

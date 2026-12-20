@@ -71,12 +71,11 @@ const {
     commitApprovedSkillProposal,
 } = await import('../../public/scripts/iteration-library/tools/skill-iter-studio.js');
 
+const skillPromptMod = await import('../../public/scripts/extensions/orchestrator/skill-iter-studio-prompt.js');
 const {
     augmentIterStudioPromptWithSkills,
-    detectLongSystemPromptAgents,
     formatSkillsAugmentation,
-    LONG_PROMPT_HEURISTIC_CHARS,
-} = await import('../../public/scripts/extensions/orchestrator/skill-iter-studio-prompt.js');
+} = skillPromptMod;
 
 beforeEach(() => {
     for (const fn of Object.values(mockSkillsApi)) fn.mockReset();
@@ -822,100 +821,75 @@ describe('applyFrontmatterPatch', () => {
 
 // ── System prompt augmentation ──────────────────────────────────────────
 
-describe('detectLongSystemPromptAgents', () => {
-    test('finds main + sub-agents above the threshold', () => {
-        const long = 'x'.repeat(LONG_PROMPT_HEURISTIC_CHARS + 1);
+describe('listAgentSystemPrompts', () => {
+    test('lists all non-empty agent systemPrompts across modes without character-count threshold', () => {
+        expect(skillPromptMod.LONG_PROMPT_HEURISTIC_CHARS).toBeUndefined();
+        expect(typeof skillPromptMod.listAgentSystemPrompts).toBe('function');
+
         const profile = {
-            mainAgent: { systemPrompt: long },
+            mainAgent: { systemPrompt: 'short main prompt' },
             subAgents: [
-                { id: 'long_one', systemPrompt: long },
-                { id: 'short_one', systemPrompt: 'tiny' },
+                { id: 'sub_one', systemPrompt: 'tiny' },
+                { id: 'empty_sub', systemPrompt: '   ' },
             ],
+            agents: { worker: { systemPrompt: 'worker prompt' } },
+            presets: { specPreset: { systemPrompt: 'spec prompt' } },
+            system_prompt: 'loop prompt',
         };
-        const out = detectLongSystemPromptAgents(profile);
-        expect(out.map(x => x.agentId).sort()).toEqual(['long_one', 'main']);
-    });
-
-    test('agenda + spec presets included', () => {
-        const long = 'x'.repeat(LONG_PROMPT_HEURISTIC_CHARS + 1);
-        const profile = {
-            agents: { worker: { systemPrompt: long } },
-            presets: { specPreset: { systemPrompt: long } },
-        };
-        const out = detectLongSystemPromptAgents(profile);
-        expect(out.map(x => x.agentId).sort()).toEqual(['specPreset', 'worker']);
-    });
-
-    test('loop flat system_prompt picked up', () => {
-        const long = 'x'.repeat(LONG_PROMPT_HEURISTIC_CHARS + 1);
-        const profile = { system_prompt: long };
-        const out = detectLongSystemPromptAgents(profile);
-        expect(out).toHaveLength(1);
-        expect(out[0].agentId).toBe('loop');
+        const out = skillPromptMod.listAgentSystemPrompts(profile);
+        expect(out.map(x => x.agentId).sort()).toEqual(['loop', 'main', 'specPreset', 'sub_one', 'worker']);
     });
 });
 
 describe('formatSkillsAugmentation', () => {
-    test('returns a non-empty augmentation block when skills or long prompts are supplied', () => {
+    test('includes agentId and character length for any non-empty agent prompt', () => {
         const text = formatSkillsAugmentation(
             [{ name: 'alpha', description: 'a' }],
-            [{ agentId: 'main', length: 2000 }],
+            [{ agentId: 'main', length: 120 }],
         );
-        expect(typeof text).toBe('string');
-        expect(text.trim().length).toBeGreaterThan(0);
         expect(text).toContain('alpha');
         expect(text).toContain('main');
+        expect(text).toContain('120');
     });
 
-    test('lists visible skills as `name: description`', () => {
+    test('includes visible skill names and descriptions in the augmentation block', () => {
         const text = formatSkillsAugmentation(
             [{ name: 'alpha', description: 'desc-A' }, { name: 'beta', description: 'desc-B' }],
             [],
         );
-        expect(text).toMatch(/- alpha: desc-A/);
-        expect(text).toMatch(/- beta: desc-B/);
-    });
-
-    test('returns a non-empty block when catalog is empty and long prompts exist', () => {
-        const text = formatSkillsAugmentation([], [{ agentId: 'main', length: 2000 }]);
-        expect(typeof text).toBe('string');
-        expect(text.trim().length).toBeGreaterThan(0);
-        expect(text).toContain('main');
-    });
-
-    test('mentions agentId + length when long systemPrompts detected', () => {
-        const text = formatSkillsAugmentation([], [{ agentId: 'main', length: 2500 }]);
-        expect(text).toMatch(/main \(2500 chars\)/);
+        expect(text).toContain('alpha');
+        expect(text).toContain('desc-A');
+        expect(text).toContain('beta');
+        expect(text).toContain('desc-B');
     });
 });
 
 describe('augmentIterStudioPromptWithSkills', () => {
-    test('passes through base prompt when nothing to extract and no skills', async () => {
+    test('passes through base prompt only when profile has no non-empty agent systemPrompts and no visible skills', async () => {
         mockResolve.mockResolvedValue([]);
         const base = 'BASE PROMPT';
-        const out = await augmentIterStudioPromptWithSkills(base, { mainAgent: { systemPrompt: 'short' } }, {});
+        const out = await augmentIterStudioPromptWithSkills(base, { mainAgent: { systemPrompt: '' } }, {});
         expect(out).toBe(base);
     });
 
-    test('appends augmentation when long systemPrompt present', async () => {
+    test('appends augmentation for any non-empty agent systemPrompt regardless of length', async () => {
         mockResolve.mockResolvedValue([]);
-        const long = 'x'.repeat(LONG_PROMPT_HEURISTIC_CHARS + 1);
-        const out = await augmentIterStudioPromptWithSkills('BASE', { mainAgent: { systemPrompt: long } }, {});
+        const out = await augmentIterStudioPromptWithSkills('BASE', { mainAgent: { systemPrompt: 'short rule block' } }, {});
         expect(out.startsWith('BASE')).toBe(true);
         expect(out.length).toBeGreaterThan('BASE'.length);
         expect(out).toContain('main');
+        expect(out).toContain('16');
     });
 
-    test('appends augmentation when visible skills present (even if no long prompts)', async () => {
+    test('appends augmentation when visible skills present even if agent prompts are empty', async () => {
         mockResolve.mockResolvedValue([{ name: 'foo', description: 'd' }]);
-        const out = await augmentIterStudioPromptWithSkills('BASE', { mainAgent: { systemPrompt: 'short' } }, {});
-        expect(out).toMatch(/- foo: d/);
+        const out = await augmentIterStudioPromptWithSkills('BASE', { mainAgent: { systemPrompt: '' } }, {});
+        expect(out).toContain('foo');
     });
 
     test('resolver failure falls back to empty catalog (does not throw)', async () => {
         mockResolve.mockRejectedValue(new Error('inventory down'));
-        const long = 'x'.repeat(LONG_PROMPT_HEURISTIC_CHARS + 1);
-        const out = await augmentIterStudioPromptWithSkills('BASE', { mainAgent: { systemPrompt: long } }, {});
+        const out = await augmentIterStudioPromptWithSkills('BASE', { mainAgent: { systemPrompt: 'non-empty' } }, {});
         expect(out.startsWith('BASE')).toBe(true);
         expect(out.length).toBeGreaterThan('BASE'.length);
         expect(out).toContain('main');
@@ -942,7 +916,7 @@ describe('augmentIterStudioPromptWithSkills', () => {
             { resolveVisibleSkills: customResolve },
         );
         expect(customResolve).toHaveBeenCalled();
-        expect(out).toMatch(/- custom: d/);
+        expect(out).toContain('custom');
     });
 });
 

@@ -1,7 +1,16 @@
 // tests/orchestrator/custom-tool-runtime-loop.test.js
 import { describe, test, expect, beforeEach } from '@jest/globals';
 import { runLoopOrchestration } from '../../public/scripts/extensions/orchestrator/loop-runtime.js';
-import { __getExtensionRegistryForTest } from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
+import {
+    listExtensionTools,
+    unregisterOrchestrationTool,
+} from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
+
+function clearExtensionTools() {
+    for (const tool of listExtensionTools()) {
+        unregisterOrchestrationTool(tool.name);
+    }
+}
 
 function makeProfile(customTools) {
     return {
@@ -18,7 +27,7 @@ function makeProfile(customTools) {
 }
 
 describe('loop runtime Layer-3 dispatch', () => {
-    beforeEach(() => { __getExtensionRegistryForTest().clear(); });
+    beforeEach(() => { clearExtensionTools(); });
 
     test('Layer-3 profile tool surfaces in the LLM tool list', async () => {
         const sentTools = [];

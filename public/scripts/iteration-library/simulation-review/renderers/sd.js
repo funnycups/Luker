@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { registerSimulationRenderer } from '../registry.js';
 import { appendShared, jsonOrText } from './shared.js';
 
 const DATA_IMAGE_RE = /^data:image\/[^;,]+;base64,/i;
@@ -443,3 +444,10 @@ export function renderSdExploration(payload, i18n = (_k, fb) => fb || _k) {
 
     return root;
 }
+
+registerSimulationRenderer('sd-illustration', renderSdIllustration, {
+    title: (i18n) => i18n('sim.title.sd_illustration', 'Simulation Review — AI Illustration'),
+});
+registerSimulationRenderer('sd-exploration', renderSdExploration, {
+    title: (i18n) => i18n('sim.title.sd_exploration', 'Simulation Review — Character Profile Agent'),
+});

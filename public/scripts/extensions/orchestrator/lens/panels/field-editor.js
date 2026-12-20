@@ -77,12 +77,14 @@ export function textField({ app, title, value, original, editable, onChange, ful
             const note = el.querySelector('.ol-insp-note');
             if (note) note.textContent = i18nFormat('${0} characters', area.value.length);
             area.style.height = 'auto';
-            area.style.height = `${Math.min(Math.max(area.scrollHeight + 2, 140), 560)}px`; // viewport inspector textarea height
+            // downstream-limit(ui-layout): cap auto-growing textarea at 560px so inspector action footer stays visible while textarea scrolls internally
+            area.style.height = `${Math.min(Math.max(area.scrollHeight + 2, 140), 560)}px`;
         });
         area.focus({ preventScroll: true });
         area.setSelectionRange(area.value.length, area.value.length);
         requestAnimationFrame(() => {
-            area.style.height = `${Math.min(Math.max(area.scrollHeight + 2, 140), 560)}px`; // viewport inspector textarea height
+            // downstream-limit(ui-layout): cap auto-growing textarea at 560px so inspector action footer stays visible while textarea scrolls internally
+            area.style.height = `${Math.min(Math.max(area.scrollHeight + 2, 140), 560)}px`;
         });
     }
 

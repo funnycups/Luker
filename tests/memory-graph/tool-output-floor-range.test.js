@@ -1,38 +1,58 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // A5: orchestrator-tools translates a node's internal assistant-seq
-// `floor_range` to chat[] indices for LLM-facing output so agents can
-// pass it directly to `chat_read_range`.
-//
-// We import orchestrator-tools.js directly because it has no static
-// imports — the session lookup is gated behind a lazy `await import`
-// that none of these unit cases exercise. The shared mock stack is
-// still loaded for defence-in-depth in case future helpers grow
-// transitive imports.
+// `floor_range` to chat[] indices for LLM-facing output across registered
+// memory_* read tools (`memory_list_candidates`, `memory_keyword_search`,
+// `memory_expand_seeds`, `memory_node_brief`) so agents can pass it
+// directly to `chat_read_range`.
 
-import { describe, test, expect } from '@jest/globals';
-import './_mocks/main-module-stack.js';
+import { describe, test, expect, beforeAll, afterAll, beforeEach } from '@jest/globals';
+import {
+    createExtensionRegistry,
+    installBrowserModuleContext,
+    loadOrchestratorToolRegistryApi,
+} from '../util/browser-module-context.js';
+import {
+    registerMemoryGraphOrchestrationTools,
+    unregisterMemoryGraphOrchestrationTools,
+} from '../../public/scripts/extensions/memory-graph/orchestrator-tools.js';
+import { executeLoopTool } from '../../public/scripts/extensions/orchestrator/loop-tools.js';
+import {
+    listExtensionTools,
+    unregisterOrchestrationTool,
+} from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
 
-const {
-    _trimCandidatePreviewForTest: trimCandidatePreview,
-    _trimRankedPreviewForTest: trimRankedPreview,
-    _trimExpandPreviewForTest: trimExpandPreview,
-    _assistantSeqRangeToChatRangeForTest: assistantSeqRangeToChatRange,
-} = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-
-function makeContext(messages) {
-    return { chat: messages };
+function makeContext(messages, session) {
+    return {
+        chat: messages,
+        getExtensionApi: (name) => (name === 'memory-graph'
+            ? { openSession: async () => session }
+            : null),
+    };
 }
 
-describe('assistantSeqRangeToChatRange', () => {
-    test('translates {start:1, end:2} to chat[] indices for u-a-u-a-u-a chat', () => {
-        // assistant ordinals count non-user, non-empty messages.
-        // chat[0]=u, chat[1]=a (ord 1), chat[2]=u, chat[3]=a (ord 2),
-        // chat[4]=u, chat[5]=a (ord 3).
-        // Range {start:1, end:2} means assistant ords 1..2.
-        // end-side: chat[3] is the assistant at ord 2.
-        // start-side: walk back from chat[1] (the assistant at ord 1)
-        // until is_user; that is chat[0].
+let browserEnv;
+
+beforeAll(async () => {
+    const orchestrator = await loadOrchestratorToolRegistryApi();
+    const registry = createExtensionRegistry({ orchestrator });
+    browserEnv = installBrowserModuleContext({ getExtensionApi: registry.getExtensionApi });
+});
+
+afterAll(async () => {
+    await unregisterMemoryGraphOrchestrationTools();
+    browserEnv?.restore();
+});
+
+beforeEach(async () => {
+    for (const tool of listExtensionTools()) {
+        unregisterOrchestrationTool(tool.name);
+    }
+    await registerMemoryGraphOrchestrationTools();
+});
+
+describe('memory_* orchestration tools floor_range translation', () => {
+    test('translates {start:1, end:2} to chat[] indices for u-a-u-a-u-a chat', async () => {
         const ctx = makeContext([
             { is_user: true, mes: 'u0' },
             { is_user: false, mes: 'a0' },
@@ -40,224 +60,177 @@ describe('assistantSeqRangeToChatRange', () => {
             { is_user: false, mes: 'a1' },
             { is_user: true, mes: 'u2' },
             { is_user: false, mes: 'a2' },
-        ]);
-        expect(assistantSeqRangeToChatRange({ start: 1, end: 2 }, ctx)).toEqual({ start: 0, end: 3 });
+        ], {
+            listVisibleCandidates: () => [{
+                id: 'n1', type: 'event', level: 'semantic', title: 'T',
+                seq_to: 2, semantic_depth: 0, floor_range: { start: 1, end: 2 },
+            }],
+        });
+        const out = await executeLoopTool('memory_list_candidates', {}, ctx);
+        expect(out.candidates[0].floor_range).toEqual({ start: 0, end: 3 });
+        expect(out.candidates[0].seq_to).toBeUndefined();
     });
 
-    test('returns null when end ordinal exceeds available assistants', () => {
+    test('returns floor_range:null when end ordinal exceeds available assistants', async () => {
         const ctx = makeContext([
             { is_user: true, mes: 'u' },
             { is_user: false, mes: 'a' },
-        ]);
-        expect(assistantSeqRangeToChatRange({ start: 1, end: 5 }, ctx)).toBeNull();
+        ], {
+            listVisibleCandidates: () => [{
+                id: 'n3', type: 'event', level: 'semantic', title: 'T',
+                seq_to: 99, semantic_depth: 0, floor_range: { start: 1, end: 5 },
+            }],
+        });
+        const out = await executeLoopTool('memory_list_candidates', {}, ctx);
+        expect(out.candidates[0].floor_range).toBeNull();
+        expect(out.candidates[0].seq_to).toBeUndefined();
     });
 
-    test('falls back to assistant index when no preceding user (opening greeting)', () => {
+    test('falls back to assistant index when no preceding user (opening greeting)', async () => {
         const ctx = makeContext([
-            { is_user: false, mes: 'greeting' }, // ordinal 1, no prior user
+            { is_user: false, mes: 'greeting' },
             { is_user: true, mes: 'u' },
             { is_user: false, mes: 'a' },
-        ]);
-        expect(assistantSeqRangeToChatRange({ start: 1, end: 1 }, ctx)).toEqual({ start: 0, end: 0 });
+        ], {
+            listVisibleCandidates: () => [{
+                id: 'n1', type: 'event', level: 'semantic', title: 'Greeting',
+                seq_to: 1, semantic_depth: 0, floor_range: { start: 1, end: 1 },
+            }],
+        });
+        const out = await executeLoopTool('memory_list_candidates', {}, ctx);
+        expect(out.candidates[0].floor_range).toEqual({ start: 0, end: 0 });
     });
 
-    test('skips empty-mes messages when counting assistant ordinals', () => {
-        // Mirrors isExtractableAssistantMessage: empty `mes` (after trim)
-        // is not counted as an assistant for seq purposes.
+    test('skips empty and whitespace-only mes messages when counting assistant ordinals', async () => {
         const ctx = makeContext([
             { is_user: true, mes: 'u0' },
-            { is_user: false, mes: 'a0' },   // ord 1 → chat[1]
-            { is_user: false, mes: '' },     // SKIPPED (empty)
+            { is_user: false, mes: 'a0' },
+            { is_user: false, mes: '' },
+            { is_user: false, mes: '   \n\t' },
             { is_user: true, mes: 'u1' },
-            { is_user: false, mes: 'a1' },   // ord 2 → chat[4]; user anchor chat[3]
-        ]);
-        expect(assistantSeqRangeToChatRange({ start: 2, end: 2 }, ctx)).toEqual({ start: 3, end: 4 });
+            { is_user: false, mes: 'a1' },
+        ], {
+            listVisibleCandidates: () => [{
+                id: 'n2', type: 'event', level: 'semantic', title: 'T2',
+                seq_to: 2, semantic_depth: 0, floor_range: { start: 2, end: 2 },
+            }],
+        });
+        const out = await executeLoopTool('memory_list_candidates', {}, ctx);
+        expect(out.candidates[0].floor_range).toEqual({ start: 4, end: 5 });
     });
 
-    test('skips whitespace-only mes when counting assistant ordinals', () => {
-        // isExtractableAssistantMessage trims before length check.
+    test('counts is_system assistant messages (hidden via /hide) per extraction predicate', async () => {
         const ctx = makeContext([
             { is_user: true, mes: 'u0' },
-            { is_user: false, mes: '   \n\t' }, // SKIPPED (whitespace-only)
-            { is_user: false, mes: 'a' },       // ord 1 → chat[2]; user anchor chat[0]
-        ]);
-        expect(assistantSeqRangeToChatRange({ start: 1, end: 1 }, ctx)).toEqual({ start: 0, end: 2 });
-    });
-
-    test('counts is_system assistant messages (hidden via /hide) per extraction predicate', () => {
-        // isExtractableAssistantMessage deliberately ignores is_system so
-        // hide/unhide doesn't drift seq coords. Our translator must
-        // mirror that — a hidden assistant still gets a seq ordinal.
-        const ctx = makeContext([
-            { is_user: true, mes: 'u0' },
-            { is_user: false, is_system: true, mes: 'hidden' }, // ord 1 → chat[1]
+            { is_user: false, is_system: true, mes: 'hidden' },
             { is_user: true, mes: 'u1' },
-            { is_user: false, mes: 'a1' },                       // ord 2 → chat[3]
-        ]);
-        expect(assistantSeqRangeToChatRange({ start: 1, end: 2 }, ctx)).toEqual({ start: 0, end: 3 });
+            { is_user: false, mes: 'a1' },
+        ], {
+            listVisibleCandidates: () => [{
+                id: 'n1', type: 'event', level: 'semantic', title: 'T',
+                seq_to: 2, semantic_depth: 0, floor_range: { start: 1, end: 2 },
+            }],
+        });
+        const out = await executeLoopTool('memory_list_candidates', {}, ctx);
+        expect(out.candidates[0].floor_range).toEqual({ start: 0, end: 3 });
     });
 
-    test('returns null for non-numeric or malformed range', () => {
-        const ctx = makeContext([{ is_user: false, mes: 'a' }]);
-        expect(assistantSeqRangeToChatRange(null, ctx)).toBeNull();
-        expect(assistantSeqRangeToChatRange({ start: 'x', end: 1 }, ctx)).toBeNull();
-        expect(assistantSeqRangeToChatRange({}, ctx)).toBeNull();
+    test('falls back to seq_to when floor_range is absent or partial/malformed', async () => {
+        const chat = [
+            { is_user: true, mes: 'u0' },
+            { is_user: false, mes: 'a0' },
+        ];
+        const ctx = makeContext(chat, {
+            listVisibleCandidates: () => [
+                {
+                    id: 'n-none', type: 'character_sheet', level: 'semantic',
+                    title: 'Alice', seq_to: 5, semantic_depth: 0,
+                },
+                {
+                    id: 'n-partial', type: 'event', level: 'semantic',
+                    title: 'Partial', seq_to: 2, semantic_depth: 0, floor_range: { start: 1 },
+                },
+                {
+                    id: 'n-bad-type', type: 'event', level: 'semantic',
+                    title: 'Bad', seq_to: 3, semantic_depth: 0, floor_range: { start: 'x', end: 1 },
+                },
+            ],
+        });
+        const out = await executeLoopTool('memory_list_candidates', {}, ctx);
+        expect(out.candidates[0].seq_to).toBe(5);
+        expect(out.candidates[0].floor_range).toBeUndefined();
+        expect(out.candidates[1].seq_to).toBe(2);
+        expect(out.candidates[1].floor_range).toBeUndefined();
+        expect(out.candidates[2].seq_to).toBe(3);
+        expect(out.candidates[2].floor_range).toBeUndefined();
     });
 
-    test('returns null when context has no chat array', () => {
-        expect(assistantSeqRangeToChatRange({ start: 1, end: 1 }, {})).toBeNull();
-        expect(assistantSeqRangeToChatRange({ start: 1, end: 1 }, null)).toBeNull();
-    });
-});
-
-describe('trimmers: floor_range replaces seq_to when present', () => {
-    const ctx = makeContext([
-        { is_user: true, mes: 'u0' },
-        { is_user: false, mes: 'a0' }, // ord 1
-        { is_user: true, mes: 'u1' },
-        { is_user: false, mes: 'a1' }, // ord 2
-    ]);
-
-    test('trimCandidatePreview: floor_range present → output has chat[] floor_range, no seq_to', () => {
-        const node = {
-            id: 'n1',
-            type: 'event',
-            level: 'semantic',
-            title: 'T',
-            seq_to: 2,
-            semantic_depth: 0,
-            floor_range: { start: 1, end: 2 },
-        };
-        const out = trimCandidatePreview(node, ctx);
-        expect(out.floor_range).toEqual({ start: 0, end: 3 });
-        expect(out.seq_to).toBeUndefined();
+    test('returns floor_range:null when context has no chat array', async () => {
+        const ctx = makeContext(undefined, {
+            listVisibleCandidates: () => [{
+                id: 'n1', type: 'event', level: 'semantic', title: 'T',
+                seq_to: 2, semantic_depth: 0, floor_range: { start: 1, end: 1 },
+            }],
+        });
+        const out = await executeLoopTool('memory_list_candidates', {}, ctx);
+        expect(out.candidates[0].floor_range).toBeNull();
+        expect(out.candidates[0].seq_to).toBeUndefined();
     });
 
-    test('trimCandidatePreview: floor_range absent → output has seq_to, no floor_range', () => {
-        const node = {
-            id: 'n2',
-            type: 'character_sheet',
-            level: 'semantic',
-            title: 'Alice',
-            seq_to: 5,
-            semantic_depth: 0,
-        };
-        const out = trimCandidatePreview(node, ctx);
-        expect(out.seq_to).toBe(5);
-        expect(out.floor_range).toBeUndefined();
-    });
+    test('memory_keyword_search, memory_expand_seeds, and memory_node_brief translate floor_range and filter null entries', async () => {
+        const chat = [
+            { is_user: true, mes: 'u0' },
+            { is_user: false, mes: 'a0' },
+            { is_user: true, mes: 'u1' },
+            { is_user: false, mes: 'a1' },
+        ];
+        const ctx = makeContext(chat, {
+            keywordSearch: () => [
+                null,
+                {
+                    id: 'n1', type: 'event', title: 'T', seq_to: 2,
+                    score: 0.7, score_mode: 'keyword', floor_range: { start: 1, end: 2 },
+                },
+                {
+                    id: 'n2', type: 'character_sheet', title: 'Alice', seq_to: 5,
+                    score: 0.4, score_mode: 'vector',
+                },
+            ],
+            expandFromSeeds: () => [
+                null,
+                {
+                    id: 'e1', type: 'event', level: 'semantic', title: 'Expanded',
+                    seq_to: 2, floor_range: { start: 1, end: 2 },
+                },
+                {
+                    id: 'e2', type: 'character_sheet', level: 'semantic', title: 'Sheet',
+                    seq_to: 5,
+                },
+            ],
+            getNodeBrief: () => Object.freeze({
+                id: 'b1', type: 'event', level: 'semantic', title: 'Brief',
+                to_seq: 2, floor_range: { start: 1, end: 2 },
+            }),
+        });
 
-    test('trimCandidatePreview: floor_range refs deleted chat → output has floor_range:null, no seq_to', () => {
-        const node = {
-            id: 'n3',
-            type: 'event',
-            level: 'semantic',
-            title: 'T',
-            seq_to: 99,
-            semantic_depth: 0,
-            floor_range: { start: 1, end: 99 },
-        };
-        const out = trimCandidatePreview(node, ctx);
-        expect(out.floor_range).toBeNull();
-        expect(out.seq_to).toBeUndefined();
-    });
+        const kw = await executeLoopTool('memory_keyword_search', { query: 'T' }, ctx);
+        expect(kw.results).toHaveLength(2);
+        expect(kw.results[0]).toMatchObject({
+            id: 'n1', score: 0.7, score_mode: 'keyword', floor_range: { start: 0, end: 3 },
+        });
+        expect(kw.results[0].seq_to).toBeUndefined();
+        expect(kw.results[1]).toMatchObject({ id: 'n2', seq_to: 5 });
+        expect(kw.results[1].floor_range).toBeUndefined();
 
-    test('trimRankedPreview: floor_range present → translates, drops seq_to, keeps score/score_mode', () => {
-        const entry = {
-            id: 'n1',
-            type: 'event',
-            title: 'T',
-            seq_to: 2,
-            score: 0.7,
-            score_mode: 'keyword',
-            floor_range: { start: 1, end: 2 },
-        };
-        const out = trimRankedPreview(entry, ctx);
-        expect(out.floor_range).toEqual({ start: 0, end: 3 });
-        expect(out.seq_to).toBeUndefined();
-        expect(out.score).toBe(0.7);
-        expect(out.score_mode).toBe('keyword');
-    });
+        const exp = await executeLoopTool('memory_expand_seeds', { seed_ids: ['e1'] }, ctx);
+        expect(exp.nodes).toHaveLength(2);
+        expect(exp.nodes[0].floor_range).toEqual({ start: 0, end: 3 });
+        expect(exp.nodes[0].seq_to).toBeUndefined();
+        expect(exp.nodes[1].seq_to).toBe(5);
+        expect(exp.nodes[1].floor_range).toBeUndefined();
 
-    test('trimRankedPreview: floor_range absent → keeps seq_to', () => {
-        const entry = {
-            id: 'n1',
-            type: 'character_sheet',
-            title: 'Alice',
-            seq_to: 5,
-            score: 0.4,
-            score_mode: 'vector',
-        };
-        const out = trimRankedPreview(entry, ctx);
-        expect(out.seq_to).toBe(5);
-        expect(out.floor_range).toBeUndefined();
-    });
-
-    test('trimExpandPreview: floor_range present → translates, drops seq_to', () => {
-        const node = {
-            id: 'n1',
-            type: 'event',
-            level: 'semantic',
-            title: 'T',
-            seq_to: 2,
-            floor_range: { start: 1, end: 2 },
-        };
-        const out = trimExpandPreview(node, ctx);
-        expect(out.floor_range).toEqual({ start: 0, end: 3 });
-        expect(out.seq_to).toBeUndefined();
-    });
-
-    test('trimExpandPreview: floor_range absent → keeps seq_to', () => {
-        const node = {
-            id: 'n2',
-            type: 'character_sheet',
-            level: 'semantic',
-            title: 'Alice',
-            seq_to: 5,
-        };
-        const out = trimExpandPreview(node, ctx);
-        expect(out.seq_to).toBe(5);
-        expect(out.floor_range).toBeUndefined();
-    });
-
-    test('trimmers all return null for non-object input (unchanged contract)', () => {
-        expect(trimCandidatePreview(null, ctx)).toBeNull();
-        expect(trimExpandPreview(null, ctx)).toBeNull();
-        expect(trimRankedPreview(null, ctx)).toBeNull();
-    });
-
-    test('trimmers: missing context still works (legacy callers omit it)', () => {
-        // When context is omitted but floor_range is present, translation
-        // can't succeed (no chat), so floor_range comes through as null.
-        const node = {
-            id: 'n1',
-            type: 'event',
-            level: 'semantic',
-            title: 'T',
-            seq_to: 2,
-            semantic_depth: 0,
-            floor_range: { start: 1, end: 2 },
-        };
-        const out = trimCandidatePreview(node);
-        expect(out.floor_range).toBeNull();
-        expect(out.seq_to).toBeUndefined();
-    });
-
-    test('trimmers: partial-range (only start) treated as malformed → null', () => {
-        // The schema requires both start and end as numbers; partial
-        // ranges should be rejected by hasValidFloorRange and fall
-        // through to the seq_to branch.
-        const node = {
-            id: 'n1',
-            type: 'event',
-            level: 'semantic',
-            title: 'T',
-            seq_to: 2,
-            semantic_depth: 0,
-            floor_range: { start: 1 },
-        };
-        const out = trimCandidatePreview(node, ctx);
-        expect(out.seq_to).toBe(2);
-        expect(out.floor_range).toBeUndefined();
+        const briefOut = await executeLoopTool('memory_node_brief', { node_id: 'b1' }, ctx);
+        expect(briefOut.brief.floor_range).toEqual({ start: 0, end: 3 });
+        expect(briefOut.brief.to_seq).toBeUndefined();
     });
 });

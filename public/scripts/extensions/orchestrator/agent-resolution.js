@@ -51,7 +51,7 @@ import {
 } from '../../lens-shared/preset-selectors.js';
 import { throwIfAborted } from './abort-utils.js';
 import { i18n } from './i18n.js';
-import { resolveCardFirstPresetName, resolveModeAwarePromptPreset, resolveOrchestratorTaskAi } from './agent-preset-resolver.js';
+import { resolveCardFirstPresetName, resolveOrchestratorPromptPreset, resolveOrchestratorTaskAi } from './agent-preset-resolver.js';
 import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../../lib/builtin-presets.js';
 import {
     hasEffectiveRuntimeWorldInfo,
@@ -292,13 +292,11 @@ export function resolveOrchestrationAgentPromptPresetName(
     const character = getActiveCharacter(characterOverride);
     const resolveByName = ctx?.character?.presets?.resolveByName;
     const effectiveMode = String(mode || settings?.executionMode || '').trim();
-    const auxPreset = role === 'main'
-        ? ''
-        : sanitizePromptPresetName(ctx?.getExtensionApi?.('connection-manager')?.getState?.()?.auxiliaryPreset || '');
-    return resolveModeAwarePromptPreset({
-        explicitName: getPresetPromptPresetName(preset),
-        fallbackName: sanitizePromptPresetName(settings?.llmNodePresetName || '') || auxPreset,
+    return resolveOrchestratorPromptPreset(ctx, {
+        role,
         mode: effectiveMode,
+        explicitName: getPresetPromptPresetName(preset),
+        pluginPreset: sanitizePromptPresetName(settings?.llmNodePresetName || ''),
         character,
         resolveByName,
     });

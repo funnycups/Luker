@@ -25,7 +25,7 @@ import {
     projectNodeTypeForRead,
 } from '../../public/scripts/extensions/memory-graph/config-iteration/tools.js';
 import { CONFIG_FIELDS, resolveSettingsForView } from '../../public/scripts/extensions/memory-graph/config-iteration/fields.js';
-import { validateParsedToolCalls } from '../../public/scripts/extensions/function-call-runtime.js';
+import { validateParsedToolCalls } from '../../public/scripts/lib/function-call-runtime.js';
 
 const normalizeNodeTypeSchema = (schema) => (Array.isArray(schema) ? schema : []);
 

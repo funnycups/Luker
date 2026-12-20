@@ -12,9 +12,13 @@
 // for the black-box behavior under real DOM + rAF + LLM.
 //
 
-import { jest } from '@jest/globals';
-import { createBus } from '/scripts/iteration-library/proposal-bus/bus.js';
-import { registerTarget, clearRegistry } from '/scripts/iteration-library/storage/target-registry.js';
+import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { createBus as rawCreateBus } from '/scripts/iteration-library/proposal-bus/bus.js';
+import { createTargetRegistry } from '/scripts/iteration-library/storage/target-registry.js';
+
+let targetRegistry;
+const registerTarget = (...args) => targetRegistry.registerTarget(...args);
+const createBus = (opts = {}) => rawCreateBus({ targetRegistry, ...opts });
 
 function makeHandler(initial = {}) {
     let state = JSON.parse(JSON.stringify(initial));
@@ -35,7 +39,7 @@ async function proposePending(bus, sourceCallId, patch) {
     });
 }
 
-beforeEach(() => clearRegistry());
+beforeEach(() => { targetRegistry = createTargetRegistry(); });
 
 describe('bus.listPending — exposes {id, sourceCallId} for pending entries only', () => {
     test('empty bus returns []', () => {

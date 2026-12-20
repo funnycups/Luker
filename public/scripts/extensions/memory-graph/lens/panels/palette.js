@@ -58,7 +58,7 @@ export function createPalette(app) {
     function compute() {
         const query = input.value;
         const model = app.model();
-        const hits = model ? searchNodes(model, query, { limit: 40 }) : [];
+        const hits = model ? searchNodes(model, query) : [];
         const q = query.trim().toLowerCase();
         const cmds = commands().filter(cmd => !q || cmd.label.toLowerCase().includes(q));
         if (!q && model) {

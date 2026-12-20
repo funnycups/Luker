@@ -21,6 +21,9 @@
  */
 
 import { describe, test, expect, jest } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
+
+globalThis.Luker = { getContext: () => ({ resolveTaskAi: createTestResolveTaskAi() }) };
 
 import {
     runLoopOrchestration,
@@ -58,6 +61,7 @@ function makePayload(overrides = {}) {
 function makeContext(overrides = {}) {
     return {
         chat: [],
+        resolveTaskAi: createTestResolveTaskAi(),
         ...overrides,
     };
 }

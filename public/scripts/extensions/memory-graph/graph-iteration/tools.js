@@ -472,16 +472,23 @@ async function execSearchNodes(args, env) {
     for (const node of Object.values(env.working?.nodes || {})) {
         if (node.archived) continue;
         if (types && !types.includes(String(node.type || '').toLowerCase())) continue;
-        const title = String(node.title || '').toLowerCase();
-        const fieldText = JSON.stringify(node.fields || {}).toLowerCase();
-        let score = 0;
-        for (const token of tokens) {
-            if (title.includes(token)) score += 2;
-            if (fieldText.includes(token)) score += 1;
+        const idLower = String(node.id || '').toLowerCase();
+        const titleLower = String(node.title || '').toLowerCase();
+        const fields = node.fields && typeof node.fields === 'object' ? node.fields : {};
+        const matchedFields = [];
+        if (tokens.some(token => idLower.includes(token))) matchedFields.push('id');
+        if (tokens.some(token => titleLower.includes(token))) matchedFields.push('title');
+        for (const [fieldKey, fieldVal] of Object.entries(fields)) {
+            const text = (typeof fieldVal === 'string' ? fieldVal : JSON.stringify(fieldVal ?? '')).toLowerCase();
+            if (text && tokens.some(token => text.includes(token)) && !matchedFields.includes(fieldKey)) {
+                matchedFields.push(fieldKey);
+            }
         }
-        if (score > 0) rows.push({ ...nodeRow(node), score });
+        if (matchedFields.length > 0) {
+            rows.push({ ...nodeRow(node), matchedFields });
+        }
     }
-    rows.sort((a, b) => (b.score - a.score) || a.id.localeCompare(b.id));
+    rows.sort((a, b) => (a.seqTo - b.seqTo) || a.id.localeCompare(b.id));
     return { mode: 'keyword', matches: rows };
 }
 

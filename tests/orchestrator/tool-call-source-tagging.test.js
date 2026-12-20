@@ -5,13 +5,21 @@
 // st-bridge / unknown). The simulation-review popup reads this off the
 // trace and renders a layer chip; we lock in the runtime side here.
 
-import { describe, test, expect, beforeEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { runLoopOrchestration } from '../../public/scripts/extensions/orchestrator/loop-runtime.js';
 import {
     registerOrchestrationTool,
-    __getExtensionRegistryForTest,
+    unregisterOrchestrationTool,
+    listExtensionTools,
+    bridgeSillyTavernTool,
 } from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
 import { exportLoopPayload } from '../../public/scripts/extensions/orchestrator/simulation-payload-adapter.js';
+
+function clearExtensionTools() {
+    for (const tool of listExtensionTools()) {
+        unregisterOrchestrationTool(tool.name);
+    }
+}
 
 function makeProfile(customTools = [], overrides = {}) {
     return {
@@ -35,7 +43,15 @@ function makeProfile(customTools = [], overrides = {}) {
 }
 
 describe('loop-runtime tags tool_call trace entries with source', () => {
-    beforeEach(() => { __getExtensionRegistryForTest().clear(); });
+    let origLuker;
+    beforeEach(() => {
+        origLuker = globalThis.Luker;
+        clearExtensionTools();
+    });
+    afterEach(() => {
+        clearExtensionTools();
+        globalThis.Luker = origLuker;
+    });
 
     test('builtin tool produces source=builtin on the tool_call event AND on the messages tool_calls entry', async () => {
         const sendLlm = async (opts) => {
@@ -122,16 +138,15 @@ describe('loop-runtime tags tool_call trace entries with source', () => {
     });
 
     test('Layer-2 ST-bridged tool produces source=st-bridge', async () => {
-        // Inject a synthetic bridged entry directly (bypassing the lazy
-        // ToolManager import in bridgeSillyTavernTool).
-        __getExtensionRegistryForTest().set('st_demo_st_tool', {
-            exec: async () => ({ ok: true }),
-            simulate: null,
-            mode: 'read',
-            source: 'st-bridge',
-            displayName: 'Demo ST',
-            schema: { type: 'function', function: { name: 'st_demo_st_tool', description: 'd', parameters: {} } },
-        });
+        globalThis.Luker = {
+            getContext: () => ({
+                ToolManager: {
+                    tools: [{ name: 'demo_st_tool', description: 'Demo ST', parameters: {} }],
+                    invokeFunctionTool: async () => JSON.stringify({ ok: true }),
+                },
+            }),
+        };
+        await bridgeSillyTavernTool('demo_st_tool', { mode: 'read' });
         const sendLlm = async (opts) => {
             if (opts.round === 1) {
                 return {
@@ -152,7 +167,7 @@ describe('loop-runtime tags tool_call trace entries with source', () => {
 });
 
 describe('simulation-payload-adapter forwards source to renderers', () => {
-    beforeEach(() => { __getExtensionRegistryForTest().clear(); });
+    beforeEach(() => { clearExtensionTools(); });
 
     test('exportLoopPayload preserves source on each tool call', async () => {
         const sendLlm = async (opts) => {

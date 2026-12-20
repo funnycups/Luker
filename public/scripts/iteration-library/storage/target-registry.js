@@ -6,43 +6,53 @@ export class UnknownTargetError extends Error {
         this.name = 'UnknownTargetError';
         this.target = target;
         this.reason = STATE_ERROR_REASONS.VALIDATION_ARGS;
-        this.hint = `unknown target type: ${String(target?.type || 'no-type').slice(0, 80)}`;
+        this.hint = `unknown target type: ${String(target?.type || 'no-type')}`;
     }
 }
 
-const handlers = new Map();
+export function createTargetRegistry() {
+    const handlers = new Map();
 
-export function registerTarget(typeKey, handler) {
-    if (typeof typeKey !== 'string' || !typeKey.trim()) {
-        throw new Error('registerTarget: typeKey must be a non-empty string');
-    }
-    if (!handler || typeof handler !== 'object') {
-        throw new Error('registerTarget: handler must be an object');
-    }
-    for (const required of ['read', 'write', 'describe']) {
-        if (typeof handler[required] !== 'function') {
-            throw new Error(`registerTarget: handler missing required method: ${required}`);
+    function registerTarget(typeKey, handler) {
+        if (typeof typeKey !== 'string' || !typeKey.trim()) {
+            throw new Error('registerTarget: typeKey must be a non-empty string');
         }
+        if (!handler || typeof handler !== 'object') {
+            throw new Error('registerTarget: handler must be an object');
+        }
+        for (const required of ['read', 'write', 'describe']) {
+            if (typeof handler[required] !== 'function') {
+                throw new Error(`registerTarget: handler missing required method: ${required}`);
+            }
+        }
+        if (handlers.has(typeKey)) {
+            console.warn(`target-registry: handler for type '${typeKey}' is being overwritten`);
+        }
+        handlers.set(typeKey, handler);
     }
-    if (handlers.has(typeKey)) {
-        console.warn(`target-registry: handler for type '${typeKey}' is being overwritten`);
+
+    function hasTarget(typeKey) {
+        return typeof typeKey === 'string' && handlers.has(typeKey);
     }
-    handlers.set(typeKey, handler);
+
+    function resolveTarget(target) {
+        if (!target || typeof target !== 'object' || typeof target.type !== 'string' || !target.type) {
+            throw new UnknownTargetError(target);
+        }
+        const handler = handlers.get(target.type);
+        if (!handler) throw new UnknownTargetError(target);
+        return handler;
+    }
+
+    return Object.freeze({
+        registerTarget,
+        hasTarget,
+        resolveTarget,
+    });
 }
 
-export function hasTarget(typeKey) {
-    return typeof typeKey === 'string' && handlers.has(typeKey);
-}
+const defaultRegistry = createTargetRegistry();
 
-export function resolveTarget(target) {
-    if (!target || typeof target !== 'object' || typeof target.type !== 'string' || !target.type) {
-        throw new UnknownTargetError(target);
-    }
-    const handler = handlers.get(target.type);
-    if (!handler) throw new UnknownTargetError(target);
-    return handler;
-}
-
-export function clearRegistry() {
-    handlers.clear();
-}
+export const registerTarget = defaultRegistry.registerTarget;
+export const hasTarget = defaultRegistry.hasTarget;
+export const resolveTarget = defaultRegistry.resolveTarget;

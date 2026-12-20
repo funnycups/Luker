@@ -233,3 +233,64 @@ test('openFilterDialog renders profile and sample selectors with luker-select, s
         dom.window.close();
     }
 });
+
+test('startTagFilter preserves cached scripts and reports errors when a later sync throws', async () => {
+    const { FILTER_CHANGED_EVENT } = await import('../../../public/scripts/extensions/memory-graph/lens/filter/filter-runtime.js');
+    let providerFn = null;
+    let shouldThrow = false;
+    const prevToastr = globalThis.toastr;
+    const prevErr = console.error;
+    const prevAdd = globalThis.addEventListener;
+    const prevRemove = globalThis.removeEventListener;
+    const prevDispatch = globalThis.dispatchEvent;
+    const bus = new EventTarget();
+    globalThis.addEventListener = bus.addEventListener.bind(bus);
+    globalThis.removeEventListener = bus.removeEventListener.bind(bus);
+    globalThis.dispatchEvent = bus.dispatchEvent.bind(bus);
+    const toastErrors = [];
+    const consoleErrors = [];
+    globalThis.toastr = { error: (msg) => toastErrors.push(msg) };
+    console.error = (...args) => consoleErrors.push(args);
+
+    const stop = startTagFilter(() => {
+        if (shouldThrow) throw new Error('settings read failed');
+        return {
+            extensionSettings: {
+                memory_lens: {
+                    tagFilter: {
+                        enabled: true,
+                        active: 'default',
+                        presets: [{ id: 'default', black: 'think', white: '' }],
+                        mirrorPrompt: false,
+                    },
+                },
+            },
+            regex: {
+                registerRegexProvider: (_owner, fn) => {
+                    providerFn = fn;
+                    return { refresh: () => {}, unregister: () => {} };
+                },
+            },
+        };
+    });
+
+    try {
+        const initialScripts = providerFn();
+        expect(initialScripts.length).toBeGreaterThan(0);
+
+        shouldThrow = true;
+        globalThis.dispatchEvent(new Event(FILTER_CHANGED_EVENT));
+        expect(consoleErrors.length).toBe(1);
+        expect(toastErrors).toEqual(['settings read failed']);
+
+        shouldThrow = false;
+        expect(providerFn().length).toBe(initialScripts.length);
+    } finally {
+        stop();
+        globalThis.toastr = prevToastr;
+        console.error = prevErr;
+        globalThis.addEventListener = prevAdd;
+        globalThis.removeEventListener = prevRemove;
+        globalThis.dispatchEvent = prevDispatch;
+    }
+});

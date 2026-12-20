@@ -1,8 +1,11 @@
-import { jest } from '@jest/globals';
-import { createBus } from '/scripts/iteration-library/proposal-bus/bus.js';
-import { registerTarget, clearRegistry } from '/scripts/iteration-library/storage/target-registry.js';
+import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { createBus as rawCreateBus } from '/scripts/iteration-library/proposal-bus/bus.js';
+import { createTargetRegistry } from '/scripts/iteration-library/storage/target-registry.js';
 
-beforeEach(() => clearRegistry());
+let targetRegistry;
+const registerTarget = (...args) => targetRegistry.registerTarget(...args);
+const createBus = (opts = {}) => rawCreateBus({ targetRegistry, ...opts });
+beforeEach(() => { targetRegistry = createTargetRegistry(); });
 
 function liveHandler(initial) {
     let s = JSON.parse(JSON.stringify(initial));

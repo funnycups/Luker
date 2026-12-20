@@ -55,9 +55,12 @@ async function renderEntryDiffCard(entry, opts) {
     const translator = typeof opts?.translate === 'function'
         ? opts.translate
         : (typeof opts?.i18n === 'function' ? opts.i18n : (s) => String(s ?? ''));
+    const resolveTargetFn = typeof opts?.targetRegistry?.resolveTarget === 'function'
+        ? opts.targetRegistry.resolveTarget
+        : resolveTarget;
     let handler;
     try {
-        handler = resolveTarget(entry.target);
+        handler = resolveTargetFn(entry.target);
     } catch (err) {
         // UnknownTargetError or anything else: fall back to raw record. We
         // collapse both arms because the rendered output is identical;

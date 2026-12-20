@@ -17,7 +17,7 @@ import {
     runLorebookWriteTool,
 } from '../../public/scripts/iteration-library/tools/lorebook-writes.js';
 import { createBus } from '../../public/scripts/iteration-library/proposal-bus/bus.js';
-import { clearRegistry } from '../../public/scripts/iteration-library/storage/target-registry.js';
+import { createTargetRegistry } from '../../public/scripts/iteration-library/storage/target-registry.js';
 import {
     LOREBOOK_ENTRY_TARGET_TYPE,
     ensureLorebookEntryTarget,
@@ -207,9 +207,9 @@ describe('runLorebookWriteTool — cases ported from the CEA approval-flow suite
 
 describe('approval chains through the shared entry target — ported from the CEA approval-flow suite', () => {
     function busFor(ctx) {
-        clearRegistry();
-        ensureLorebookEntryTarget(ctx);
-        const bus = createBus();
+        const targetRegistry = createTargetRegistry();
+        ensureLorebookEntryTarget(ctx, targetRegistry);
+        const bus = createBus({ targetRegistry });
         bus.registerKind('lorebook-write', lorebookWrite);
         return bus;
     }

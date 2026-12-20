@@ -13,8 +13,8 @@
  *     luker_orch_get_custom_tool       — read one entry verbatim
  *     luker_orch_dry_run_custom_tool   — compile + run a body in a sandbox
  *                                        with caller-supplied args; full
- *                                        exception relayed back; 3s wall-
- *                                        clock cap; console.log captured
+ *                                        exception relayed back; console.log
+ *                                        captured
  *     luker_ctx_list_keys              — top-level ctx keys (lifted)
  *     luker_ctx_describe               — describe one ctx path (lifted)
  *     luker_docs_list                  — list docs/*.md
@@ -33,6 +33,7 @@
 
 import { compileCustomToolBody, isValidCustomToolName, sanitizeCustomTools } from './custom-tools-sanitize.js';
 import { applyStringPatch } from '../../iteration-library/system-prompt-patch.js';
+import { diagnoseAnchorMiss } from '../../iteration-library/anchor-diagnostic.js';
 import { isBuiltinToolName } from './loop-tools.js';
 import {
     listCtxKeys,
@@ -59,7 +60,6 @@ export class CustomToolCommitError extends Error {
 }
 
 const AsyncFunction = (async () => {}).constructor;
-const DRY_RUN_TIMEOUT_MS = 3000;
 
 // ────────────────────────────────────────────────────────────────────────────
 // Tool name constants — exported for the studio.js dispatch shim and for
@@ -193,7 +193,7 @@ export const CUSTOM_TOOL_ITER_STUDIO_TOOL_DEFS = Object.freeze([
         type: 'function',
         function: {
             name: CUSTOM_TOOL_ITER_STUDIO_TOOL_NAMES.DRY_RUN,
-            description: 'Compile + execute a custom tool body in a sandbox with caller-supplied args. NO profile mutation. Either `name` (run the live profile entry) or `body` (compile + run inline) is required. Returns {ok, result?, error?, logs, durationMs}. Console.log/warn/error calls inside the body are captured into `logs`. Wall-clock cap is 3 seconds. ALWAYS run this with realistic args before staging a write proposal so the user does not have to approve a body you have not validated against the live ctx.',
+            description: 'Compile + execute a custom tool body in a sandbox with caller-supplied args. NO profile mutation. Either `name` (run the live profile entry) or `body` (compile + run inline) is required. Returns {ok, result?, error?, logs, durationMs}. Console.log/warn/error calls inside the body are captured into `logs`. ALWAYS run this with realistic args before staging a write proposal so the user does not have to approve a body you have not validated against the live ctx.',
             parameters: {
                 type: 'object',
                 properties: {
@@ -313,19 +313,13 @@ function serializeError(err) {
 // Dry-run sandbox
 // ────────────────────────────────────────────────────────────────────────────
 
-async function dryRunBody({ body, args, ctxFactory }) {
+async function dryRunBody({ body, args, ctxFactory, abortSignal = null }) {
     const compile = validateBodyCompiles(body);
     if (!compile.ok) {
         return { ok: false, error: compile.error, logs: [], durationMs: 0 };
     }
     let fn;
     try {
-        // Construct with a third synthetic `console` parameter — shadows
-        // the global so `console.log(...)` inside the body resolves to
-        // our sandbox shim. The runtime production body sees only
-        // (args, ctx); the dry-run path adds this extra arg solely to
-        // capture printf-style debug output without polluting the page
-        // console.
         fn = new AsyncFunction('args', 'ctx', 'console', String(body || ''));
     } catch (err) {
         return { ok: false, error: `compile: ${err?.message || err}`, logs: [], durationMs: 0 };
@@ -338,15 +332,30 @@ async function dryRunBody({ body, args, ctxFactory }) {
         info: (...a) => { logs.push({ level: 'info', message: a.map(stringifyArg).join(' ') }); },
         debug: (...a) => { logs.push({ level: 'debug', message: a.map(stringifyArg).join(' ') }); },
     };
-    const ctxSnapshot = ctxFactory({ console: sandboxConsole });
+    const ctxSnapshot = ctxFactory({ console: sandboxConsole, signal: abortSignal });
     const startedAt = performance && typeof performance.now === 'function' ? performance.now() : Date.now();
-    let timer;
-    const timeout = new Promise((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`dry-run timeout (${DRY_RUN_TIMEOUT_MS}ms)`)), DRY_RUN_TIMEOUT_MS);
-    });
+    const makeAbortRejection = () => {
+        const reason = abortSignal?.reason;
+        if (reason instanceof Error) return reason;
+        const err = new Error(reason ? String(reason) : 'dry-run aborted');
+        err.name = 'AbortError';
+        return err;
+    };
+    let onAbort = null;
     try {
-        const result = await Promise.race([fn(args, ctxSnapshot, sandboxConsole), timeout]);
-        clearTimeout(timer);
+        if (abortSignal?.aborted) {
+            throw makeAbortRejection();
+        }
+        const executionPromise = fn(args, ctxSnapshot, sandboxConsole);
+        const result = abortSignal && typeof abortSignal.addEventListener === 'function'
+            ? await Promise.race([
+                executionPromise,
+                new Promise((_resolve, reject) => {
+                    onAbort = () => reject(makeAbortRejection());
+                    abortSignal.addEventListener('abort', onAbort, { once: true });
+                }),
+            ])
+            : await executionPromise;
         const endedAt = performance && typeof performance.now === 'function' ? performance.now() : Date.now();
         return {
             ok: true,
@@ -355,7 +364,6 @@ async function dryRunBody({ body, args, ctxFactory }) {
             durationMs: Math.round(endedAt - startedAt),
         };
     } catch (err) {
-        clearTimeout(timer);
         const endedAt = performance && typeof performance.now === 'function' ? performance.now() : Date.now();
         return {
             ok: false,
@@ -363,6 +371,10 @@ async function dryRunBody({ body, args, ctxFactory }) {
             logs,
             durationMs: Math.round(endedAt - startedAt),
         };
+    } finally {
+        if (onAbort && abortSignal && typeof abortSignal.removeEventListener === 'function') {
+            abortSignal.removeEventListener('abort', onAbort);
+        }
     }
 }
 
@@ -380,15 +392,12 @@ function cloneForReply(value) {
     }
 }
 
-function defaultCtxFactory({ console: cons }) {
-    // Real ctx the runtime would pass — getContext() returns the same
-    // surface CardApp / orchestrator runtime use. Augment with the
-    // sandbox console so dry-run logs surface without polluting the
-    // page console.
+function defaultCtxFactory({ console: cons, signal = null }) {
     const ctx = Luker.getContext();
     return new Proxy(ctx, {
         get(target, prop) {
             if (prop === 'console') return cons;
+            if (prop === 'signal' && signal !== null) return signal;
             return target[prop];
         },
     });
@@ -418,7 +427,7 @@ function defaultCtxFactory({ console: cons }) {
  * @param {Function} [opts.ctxFactory] Test seam — defaults to a real-ctx Proxy.
  * @returns {Promise<object>}
  */
-export async function executeCustomToolIterStudioCall(call, { profile, ctxFactory = defaultCtxFactory } = {}) {
+export async function executeCustomToolIterStudioCall(call, { profile, ctxFactory = defaultCtxFactory, abortSignal = null } = {}) {
     const name = String(call?.name || '');
     const args = (call?.args && typeof call.args === 'object') ? call.args : {};
     if (!isCustomToolIterStudioTool(name)) {
@@ -478,7 +487,7 @@ export async function executeCustomToolIterStudioCall(call, { profile, ctxFactor
             return handleRemove(profile, args);
         }
         case CUSTOM_TOOL_ITER_STUDIO_TOOL_NAMES.DRY_RUN: {
-            return handleDryRun(profile, args, ctxFactory);
+            return handleDryRun(profile, args, ctxFactory, abortSignal);
         }
         case CUSTOM_TOOL_ITER_STUDIO_TOOL_NAMES.CTX_LIST_KEYS: {
             const result = await listCtxKeys({ filter: String(args?.filter || '') });
@@ -593,10 +602,17 @@ function handlePatchBody(profile, args) {
         replaceAll: !!args.replaceAll,
     });
     if (!patch.ok) {
-        const patchReason = patch.error === 'not_found'
-            ? STATE_ERROR_REASONS.VALIDATION_TARGET
-            : STATE_ERROR_REASONS.VALIDATION_ARGS;
-        return makeStateError(patchReason, `patch ${patch.error}: ${patch.detail || ''}`);
+        if (patch.error === 'not_found') {
+            const diagnosis = diagnoseAnchorMiss(currentText, args.oldString);
+            return {
+                ...makeStateError(STATE_ERROR_REASONS.VALIDATION_TARGET, `patch not_found: ${patch.detail || ''}`),
+                error: 'not_found',
+                currentLength: currentText.length,
+                match_diagnosis: diagnosis,
+                next_step: `Call luker_orch_get_custom_tool({ name: "${name}" }) to inspect the current ${target}, then re-issue the patch.`,
+            };
+        }
+        return makeStateError(STATE_ERROR_REASONS.VALIDATION_ARGS, `patch ${patch.error}: ${patch.detail || ''}`);
     }
     const nextText = patch.nextText;
     const bodyCheck = validateBodyCompiles(nextText);
@@ -668,7 +684,7 @@ function handleRemove(profile, args) {
     };
 }
 
-async function handleDryRun(profile, args, ctxFactory) {
+async function handleDryRun(profile, args, ctxFactory, abortSignal = null) {
     const sourceName = typeof args.name === 'string' ? args.name : '';
     const inlineBody = typeof args.body === 'string' ? args.body : '';
     if (!sourceName && !inlineBody) {
@@ -695,7 +711,7 @@ async function handleDryRun(profile, args, ctxFactory) {
         resolvedName = '(inline)';
     }
     const runArgs = (args.args && typeof args.args === 'object' && !Array.isArray(args.args)) ? args.args : {};
-    const outcome = await dryRunBody({ body, args: runArgs, ctxFactory });
+    const outcome = await dryRunBody({ body, args: runArgs, ctxFactory, abortSignal });
     return {
         ok: true,
         result: {

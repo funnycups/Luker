@@ -155,11 +155,7 @@ export async function rehydrateBridgedSillyTavernTools(settings) {
     }
 }
 
-/** Returns the live Layer-2 registry. Used both at runtime (Layer-2 dispatch
- *  and schema merge) and by tests for setup/teardown. */
+/** Returns the live Layer-2 registry for runtime dispatch and schema merge. */
 export function getExtensionRegistry() {
     return EXTENSION_REGISTRY;
 }
-
-/** @internal — alias retained for existing test files. */
-export const __getExtensionRegistryForTest = getExtensionRegistry;

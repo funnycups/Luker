@@ -8,18 +8,37 @@
  * sidecars.
  */
 
-import { describe, test, expect, beforeEach } from '@jest/globals';
+import { afterEach, describe, test, expect } from '@jest/globals';
 
 import {
-    createFloorStateWithDeps,
+    createFloorStateWithDeps as rawCreateFloorStateWithDeps,
+    settleBranchCreated,
+    settleChatChanged,
+    settleMessageDeleted,
+    settleMessageSwipeDeleted,
+    settleMessageSwiped,
 } from '../../public/scripts/floor-state.js';
+
+const liveFloorStates = new Set();
+
+function createFloorStateWithDeps(opts, deps) {
+    const inst = rawCreateFloorStateWithDeps(opts, deps);
+    liveFloorStates.add(inst);
+    return inst;
+}
+
+afterEach(async () => {
+    for (const inst of liveFloorStates) {
+        await inst.destroy();
+    }
+    liveFloorStates.clear();
+});
 import {
     commitAnchorSnapshot,
     constants as bindingConstants,
     loadAnchorMap,
     migrateLegacyAnchorsIfNeeded,
     pickLatestValidSnapshot,
-    resetFloorStateInstanceForTesting,
 } from '../../public/scripts/extensions/orchestrator/persistence.js';
 import {
     buildLastUserAnchor,
@@ -77,7 +96,6 @@ function makeStore() {
 
 function makeEventSource() {
     const listeners = new Map();
-    const boundInstances = new Set();
     return {
         on(name, fn) {
             if (!listeners.has(name)) listeners.set(name, new Set());
@@ -87,36 +105,28 @@ function makeEventSource() {
             listeners.get(name)?.delete(fn);
         },
         async emit(name, ...args) {
-            for (const inst of boundInstances) {
-                switch (name) {
-                    case event_types.MESSAGE_DELETED:
-                        await inst.__handleMessageDeleted(args[0]);
-                        break;
-                    case event_types.MESSAGE_SWIPED:
-                        await inst.__handleMessageSwiped();
-                        break;
-                    case event_types.MESSAGE_SWIPE_DELETED:
-                        await inst.__handleSwipeDeleted(args[0]);
-                        break;
-                    case event_types.CHAT_CHANGED:
-                        await inst.__handleChatChanged();
-                        break;
-                    case event_types.CHAT_BRANCH_CREATED:
-                        await inst.__handleBranchCreated(args[0]);
-                        break;
-                }
+            switch (name) {
+                case event_types.MESSAGE_DELETED:
+                    await settleMessageDeleted(args[0]);
+                    break;
+                case event_types.MESSAGE_SWIPED:
+                    await settleMessageSwiped();
+                    break;
+                case event_types.MESSAGE_SWIPE_DELETED:
+                    await settleMessageSwipeDeleted(args[0]);
+                    break;
+                case event_types.CHAT_CHANGED:
+                    await settleChatChanged();
+                    break;
+                case event_types.CHAT_BRANCH_CREATED:
+                    await settleBranchCreated(args[0]);
+                    break;
             }
             const set = listeners.get(name);
             if (!set) return;
             for (const fn of Array.from(set)) {
                 await fn(...args);
             }
-        },
-        _bindInstance(inst) {
-            boundInstances.add(inst);
-        },
-        _unbindInstance(inst) {
-            boundInstances.delete(inst);
         },
     };
 }
@@ -193,10 +203,6 @@ async function flush() {
     await new Promise((r) => setTimeout(r, 0));
     await new Promise((r) => setTimeout(r, 0));
 }
-
-beforeEach(() => {
-    resetFloorStateInstanceForTesting();
-});
 
 // --- commit semantics ---
 

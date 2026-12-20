@@ -25,6 +25,7 @@
 // module-level mocking of it here would break the live-import path there.
 
 import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
 // ─── Ambient ST globals ────────────────────────────────────────────────────
 // Same shim shape used by custom-tool-runtime-{spec,agenda,loop}.test.js so
@@ -49,6 +50,7 @@ globalThis.Luker = {
             yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
         },
         extensionSettings: __sillyTavernSettings,
+        resolveTaskAi: createTestResolveTaskAi(),
     }),
 };
 

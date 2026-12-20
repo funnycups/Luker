@@ -70,6 +70,15 @@ function stripLegacyIterationAiKeys(target) {
     }
     return target;
 }
+
+function writeWorkbenchTargetPreset(liveCtx, targetKey, presetValue) {
+    const ext = liveCtx?.extensionSettings;
+    if (!isPlainObject(ext)) return;
+    if (!isPlainObject(ext.workbench)) ext.workbench = {};
+    if (!isPlainObject(ext.workbench.ai)) ext.workbench.ai = {};
+    if (!isPlainObject(ext.workbench.ai[targetKey])) ext.workbench.ai[targetKey] = {};
+    ext.workbench.ai[targetKey].preset = sanitizeFeaturePresetRef(presetValue);
+}
 const TOP_LEVEL_NUMERIC_RULES = Object.freeze({
     recallInjectPosition: { min: 0 },
     recallInjectDepth: { min: 0 },
@@ -394,6 +403,9 @@ function validateMemoryPackPayload(raw, { path = 'payload', errors = [], warning
                     out.presetBindings[alias] = sanitizeFeaturePresetRef(safe.presetBindings[alias]);
                 }
             }
+            if (safe.presetBindings.request !== undefined) {
+                out.presetBindings.request = sanitizeFeaturePresetRef(safe.presetBindings.request);
+            }
         }
     }
 
@@ -505,6 +517,13 @@ async function applyMemoryPackPayload(_store, payload, { ctx: overrideCtx = null
                 mg[settingKey] = sanitizeFeaturePresetRef(payload.presetBindings[alias]);
             }
         }
+        if (payload.presetBindings.request !== undefined) {
+            const iterRef = sanitizeFeaturePresetRef(payload.presetBindings.request);
+            if (iterRef) {
+                writeWorkbenchTargetPreset(liveCtx, 'memory', iterRef);
+                writeWorkbenchTargetPreset(liveCtx, 'memory_graph', iterRef);
+            }
+        }
     }
     if (isPlainObject(payload.tagFilter)) {
         writeTagFilter(liveCtx, payload.tagFilter);
@@ -521,6 +540,7 @@ function collectMemoryPackPresetRefs(payload) {
         for (const alias of Object.keys(PRESET_BINDING_MAP)) {
             collector.add(payload.presetBindings[alias]);
         }
+        collector.add(payload.presetBindings.request);
     }
     return collector.list();
 }
@@ -533,6 +553,9 @@ function remapMemoryPackPresetRefs(payload, remap) {
             if (next.presetBindings[alias] !== undefined) {
                 next.presetBindings[alias] = remapPresetRef(next.presetBindings[alias], remap);
             }
+        }
+        if (next.presetBindings.request !== undefined) {
+            next.presetBindings.request = remapPresetRef(next.presetBindings.request, remap);
         }
     }
     return next;

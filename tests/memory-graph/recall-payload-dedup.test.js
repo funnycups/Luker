@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, jest, test } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 import {
     createExtensionRegistry,
     installBrowserModuleContext,
@@ -6,7 +7,7 @@ import {
     loadStateErrorsApi,
 } from '../util/browser-module-context.js';
 
-installDomReadyJQuery();
+const jqueryEnv = installDomReadyJQuery();
 globalThis.window = globalThis.window || globalThis;
 globalThis.document = globalThis.document || {
     addEventListener: () => {}, removeEventListener: () => {},
@@ -25,7 +26,36 @@ globalThis.toastr = {
 
 const stateErrors = await loadStateErrorsApi();
 const extensionRegistry = createExtensionRegistry();
+const eventListeners = new Map();
+const realEventSource = {
+    on(event, fn) {
+        if (!eventListeners.has(event)) eventListeners.set(event, new Set());
+        eventListeners.get(event).add(fn);
+    },
+    off(event, fn) {
+        eventListeners.get(event)?.delete(fn);
+    },
+    removeListener(event, fn) {
+        eventListeners.get(event)?.delete(fn);
+    },
+    async emit(event, ...args) {
+        for (const fn of [...(eventListeners.get(event) || [])]) {
+            await fn(...args);
+        }
+    },
+};
+const realEventTypes = {
+    CHAT_CHANGED: 'chat_id_changed',
+    GENERATION_BEFORE_WORLD_INFO_SCAN: 'generation_before_world_info_scan',
+    GENERATION_AFTER_WORLD_INFO_SCAN: 'generation_after_world_info_scan',
+    GENERATION_ENDED: 'generation_ended',
+    MESSAGE_DELETED: 'message_deleted',
+    MESSAGE_SWIPED: 'message_swiped',
+    MESSAGE_RECEIVED: 'message_received',
+};
 const baseLukerContext = {
+    eventSource: realEventSource,
+    eventTypes: realEventTypes,
     constants: {
         promptRoles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
         promptTypes: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
@@ -48,9 +78,15 @@ const baseLukerContext = {
         setGlobalSelection: () => {},
     },
     stateErrors,
-    regex: { getScripts: () => [], saveScripts: () => {} },
+    registerCardBindingSlot: () => {},
+    regex: {
+        getScripts: () => [],
+        saveScripts: () => {},
+        registerManagedRegexProvider: () => ({ setScripts: () => {}, clear: () => {} }),
+    },
     getExtensionApi: extensionRegistry.getExtensionApi,
     registerExtensionApi: extensionRegistry.registerExtensionApi,
+    resolveTaskAi: createTestResolveTaskAi(() => activeLukerContext),
     translate: (s) => String(s ?? ''),
     addLocaleData: () => {},
     getCurrentLocale: () => 'en-US',
@@ -124,13 +160,18 @@ jest.unstable_mockModule(
 jest.unstable_mockModule('../../public/scripts/embedding-service.js', () => ({
     EmbeddingService: class {},
 }));
+jest.unstable_mockModule('../../public/scripts/extensions/memory-graph/lens/index.js', () => ({
+    initMemoryLens: () => {},
+}));
+jest.unstable_mockModule('../../public/scripts/extensions/memory-graph/settings-def.js', () => ({
+    mountMemorySettings: () => {},
+}));
 
 let getMemoryGraphReadApi;
 let formatNodeBrief;
 let buildGraphNodeHints;
 let runRebuildGraph;
 let runRecallDebug;
-let handleWiAfterScan;
 let ensureMemoryStoreLoaded;
 let getDefaultNodeTypeSchema;
 let defaultSettings;
@@ -138,12 +179,16 @@ let normalizeNodeTypeSchema;
 let normalizeAdvancedSettings;
 let configureOverrides;
 let resetFloorStateInstance;
-let resetRecallRuntimeStateForTest;
+let invalidateLatestRecallSnapshot;
 
 beforeAll(async () => {
     const persistence = await import('../../public/scripts/extensions/memory-graph/persistence.js');
     resetFloorStateInstance = persistence.resetFloorStateInstance;
     const main = await import('../../public/scripts/extensions/memory-graph/main.js');
+    for (const cb of jqueryEnv.readyCallbacks) {
+        await cb();
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
     const readApiMod = await import('../../public/scripts/extensions/memory-graph/read-api.js');
     const overrides = await import('../../public/scripts/extensions/memory-graph/character-overrides.js');
     const adv = await import('../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js');
@@ -152,19 +197,18 @@ beforeAll(async () => {
     buildGraphNodeHints = main.buildGraphNodeHints;
     runRebuildGraph = main.runRebuildGraph;
     runRecallDebug = main.runRecallDebug;
-    handleWiAfterScan = main._handleWiAfterScanForTest;
     ensureMemoryStoreLoaded = main.ensureMemoryStoreLoaded;
     getDefaultNodeTypeSchema = main.getDefaultNodeTypeSchema;
     defaultSettings = main.defaultSettings;
     normalizeNodeTypeSchema = main.normalizeNodeTypeSchema;
     normalizeAdvancedSettings = adv.normalizeAdvancedSettings;
     configureOverrides = overrides.configure;
-    resetRecallRuntimeStateForTest = main._resetRecallRuntimeStateForTest;
+    invalidateLatestRecallSnapshot = main.invalidateLatestRecallSnapshot;
 });
 
 function configureSettings(overrides = {}) {
     resetFloorStateInstance();
-    resetRecallRuntimeStateForTest();
+    invalidateLatestRecallSnapshot?.();
     toastrErrors.length = 0;
     extensionSettingsMock.memory_graph = {
         ...structuredClone(defaultSettings),
@@ -475,7 +519,7 @@ describe('managed memory-graph world info stripping', () => {
             expect(coreEntry?.content).toBeTruthy();
 
             // Case 1: payload has both user lore and CORE_PACKET at depth 9999.
-            await handleWiAfterScan({
+            await realEventSource.emit(realEventTypes.GENERATION_AFTER_WORLD_INFO_SCAN, {
                 type: 'normal',
                 dryRun: false,
                 coreChat: context.chat,
@@ -498,7 +542,7 @@ describe('managed memory-graph world info stripping', () => {
 
             // Case 2: payload contains ONLY CORE_PACKET (user has no worldbooks).
             observedCalls.length = 0;
-            await handleWiAfterScan({
+            await realEventSource.emit(realEventTypes.GENERATION_AFTER_WORLD_INFO_SCAN, {
                 type: 'normal',
                 dryRun: false,
                 coreChat: context.chat,

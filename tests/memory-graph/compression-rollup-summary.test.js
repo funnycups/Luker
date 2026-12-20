@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 import {
     createExtensionRegistry,
     installBrowserModuleContext,
@@ -58,6 +59,7 @@ const customLukerCtx = {
         template: {},
         setGlobalSelection: async () => false,
     },
+    resolveTaskAi: createTestResolveTaskAi(() => customLukerCtx),
     stateErrors,
     regex: { getScripts: () => [], saveScripts: () => {} },
     getExtensionApi: extensionRegistry.getExtensionApi,
@@ -108,7 +110,7 @@ beforeAll(async () => {
     getDefaultNodeTypeSchema = main.getDefaultNodeTypeSchema;
     normalizeNodeTypeSchema = main.normalizeNodeTypeSchema;
     applyExtractionOpsImpl = main.applyExtractionOpsImpl;
-    createNode = main._createNodeForTest;
+    createNode = main.createNode;
     createRollupWithChildren = main.createRollupWithChildren;
     isRollupNode = main.isRollupNode;
     summarizeRollupWithLLM = main.summarizeRollupWithLLM;
@@ -1124,32 +1126,49 @@ describe('runManualCompression workingStore isolation & fail-loud commits', () =
 describe('orchestrator-tools memory_compact_nodes schema & exec', () => {
     test('memory_compact_nodes schema omits fields and exec forwards only type, childIds, summary', async () => {
         const mod = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
+        const { loadOrchestratorToolRegistryApi, createExtensionRegistry, installBrowserModuleContext } =
+            await import('../util/browser-module-context.js');
+        const { executeLoopTool } = await import('../../public/scripts/extensions/orchestrator/loop-tools.js');
         const schema = mod.SCHEMAS.find(s => s.name === 'memory_compact_nodes');
         expect(Object.keys(schema.parameters.properties)).toEqual(['type', 'child_ids', 'summary']);
         expect(schema.parameters.required).toEqual(['type', 'child_ids', 'summary']);
         expect(schema.parameters.additionalProperties).toBe(false);
 
         const compactCalls = [];
-        const ctx = {};
-        mod.__setSessionForTest(ctx, {
-            compactNodes: async (arg) => {
-                compactCalls.push(arg);
-                return { rollupNodeId: 'n_99' };
+        const orchestrator = await loadOrchestratorToolRegistryApi();
+        const registry = createExtensionRegistry({
+            orchestrator,
+            'memory-graph': {
+                openSession: async () => ({
+                    compactNodes: async (arg) => {
+                        compactCalls.push(arg);
+                        return { rollupNodeId: 'n_99' };
+                    },
+                }),
             },
         });
-        const out = await schema.exec({
-            type: 'moment',
-            child_ids: ['n_1', 'n_2'],
-            summary: 'Compacted summary.',
-            fields: { extra: 'ignored' },
-        }, ctx);
-        expect(out).toEqual({ ok: true, rollup_node_id: 'n_99' });
-        expect(compactCalls).toEqual([{
-            type: 'moment',
-            childIds: ['n_1', 'n_2'],
-            summary: 'Compacted summary.',
-        }]);
-        mod.__setSessionForTest(ctx, null);
+        const prevLuker = globalThis.Luker;
+        const env = installBrowserModuleContext({ getExtensionApi: registry.getExtensionApi });
+        try {
+            await mod.registerMemoryGraphOrchestrationTools();
+            const ctx = { getExtensionApi: registry.getExtensionApi };
+            const out = await executeLoopTool('memory_compact_nodes', {
+                type: 'moment',
+                child_ids: ['n_1', 'n_2'],
+                summary: 'Compacted summary.',
+                fields: { extra: 'ignored' },
+            }, ctx);
+            expect(out).toEqual({ ok: true, rollup_node_id: 'n_99' });
+            expect(compactCalls).toEqual([{
+                type: 'moment',
+                childIds: ['n_1', 'n_2'],
+                summary: 'Compacted summary.',
+            }]);
+            await mod.unregisterMemoryGraphOrchestrationTools();
+        } finally {
+            env.restore();
+            globalThis.Luker = prevLuker;
+        }
     });
 });
 

@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, jest } from '@jest/globals';
 
 // public/lib.js is redirected to tests/util/lib-stub.js via jest config's
 // moduleNameMapper — that supplies the real showdown + DOMPurify so this
@@ -6,22 +6,21 @@ import { describe, test, expect, beforeEach } from '@jest/globals';
 
 let renderMessageMarkdown;
 let ensureMarkdownDeps;
-let _resetMarkdownCacheForTests;
 
 beforeEach(async () => {
-    // Reset module-level cache between tests so we exercise both the
-    // cold-start fallback and the warmed path independently.
+    // Isolate a fresh module evaluation per test so we exercise both the
+    // cold-start fallback and the warmed path independently without test hooks.
+    jest.resetModules();
     const mod = await import('../../public/scripts/iteration-library/render.js');
     renderMessageMarkdown = mod.renderMessageMarkdown;
     ensureMarkdownDeps = mod.ensureMarkdownDeps;
-    _resetMarkdownCacheForTests = mod._resetMarkdownCacheForTests;
-    _resetMarkdownCacheForTests();
 });
 
 describe('iteration-library/render', () => {
-    test('cold-start: returns HTML-escaped plain text (kicks off warm-up)', () => {
+    test('cold-start: returns HTML-escaped plain text (kicks off warm-up)', async () => {
         const out = renderMessageMarkdown('<script>alert(1)</script>');
         expect(out).toBe('&lt;script&gt;alert(1)&lt;/script&gt;');
+        await ensureMarkdownDeps();
     });
 
     test('after warm-up: returns markdown HTML through showdown + DOMPurify', async () => {

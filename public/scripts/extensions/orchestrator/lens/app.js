@@ -551,7 +551,13 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
 
     async function ensureModelOptions() {
         if (!modelOptionsLoaded && source.edit?.options) {
-            try { modelOptions = await source.edit.options(); modelOptionsLoaded = true; } catch (err) { console.warn('[orchestrator/lens] ensureModelOptions failed:', err); }
+            try {
+                modelOptions = await source.edit.options();
+                modelOptionsLoaded = true;
+            } catch (err) {
+                console.error('[orchestrator/lens] ensureModelOptions failed:', err);
+                globalThis.toastr?.error?.(String(err?.message || err));
+            }
         }
         return modelOptions;
     }

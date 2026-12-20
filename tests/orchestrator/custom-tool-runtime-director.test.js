@@ -5,6 +5,9 @@
 // executeLoopTool ctx and the sub-agent dispatcher's per-call ctx.
 
 import { describe, test, expect, jest } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
+
+globalThis.Luker = { getContext: () => ({ resolveTaskAi: createTestResolveTaskAi() }) };
 import { runMainAgentLoop } from '../../public/scripts/extensions/orchestrator/director-runtime.js';
 import { createSubagentDispatcher } from '../../public/scripts/extensions/orchestrator/director-tools.js';
 import { createMessageEditorHandle } from '../../public/scripts/message-takeover.js';

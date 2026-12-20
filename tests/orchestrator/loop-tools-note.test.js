@@ -42,7 +42,8 @@ import {
 } from '../../public/scripts/extensions/orchestrator/loop-tools.js';
 import {
     ToolError,
-    __testBuildInitialMessages,
+    attachNotesFloorState,
+    runLoopOrchestration,
 } from '../../public/scripts/extensions/orchestrator/loop-runtime.js';
 
 function makeFakeFloorState() {
@@ -334,51 +335,69 @@ describe('note_close tool', () => {
     });
 });
 
-describe('buildInitialMessages keeps ## Open Notes OUT of the system prompt', () => {
-    // Cache-alignment refactor: Open Notes and the skills catalog are
-    // no longer concatenated onto the system prompt. They ride on a
-    // trailing `<runtime_state>` user message pushed by
-    // `runLoopOrchestration` around the LLM call, so the system prefix
-    // stays byte-identical when notes flip mid-run. `buildInitialMessages`
-    // now only carries the profile's `system_prompt` verbatim.
-    // Cross-mode e2e coverage of the injection itself lives in
-    // `open-notes-cross-mode-injection.test.js`.
-    test('leaves system_prompt as-is when notes are present (they ride on runtime_state)', () => {
+describe('runLoopOrchestration keeps system_prompt pure and delivers open notes via runtime_state', () => {
+    async function captureFirstRoundMessages(ctx, systemPrompt) {
+        let captured = [];
+        const profile = {
+            mode: 'loop',
+            apiPresetName: '',
+            promptPresetName: '',
+            system_prompt: systemPrompt,
+            tools: { finalize: true },
+            max_rounds: 2,
+            wall_clock_budget_ms: 60000,
+            capsule_inject: { position: 'atDepth', depth: 0, role: 'system', customInstruction: '' },
+        };
+        await runLoopOrchestration(ctx, {}, profile, {
+            sendLlm: async ({ messages }) => {
+                captured = messages.map(m => ({ ...m }));
+                return {
+                    toolCalls: [{ id: 'fin', name: 'finalize', args: { capsule_text: 'done' } }],
+                    assistantText: '',
+                };
+            },
+        });
+        return captured;
+    }
+
+    test('passes system_prompt verbatim and places open notes in trailing runtime_state message', async () => {
         const ctx = {
+            __floorStateForNotes: {
+                listAcrossFloors: async () => [
+                    { id: 'o_a3f2', text: 'planted key', status: 'open' },
+                    { id: 'o_b8c1', text: 'sanctum oath', status: 'open' },
+                ],
+            },
             __openNotes: [
                 { id: 'o_a3f2', text: 'planted key', status: 'open' },
                 { id: 'o_b8c1', text: 'sanctum oath', status: 'open' },
             ],
         };
-        const profile = { system_prompt: 'You are a writer.' };
-        const messages = __testBuildInitialMessages(ctx, null, profile);
+        const messages = await captureFirstRoundMessages(ctx, 'You are a writer.');
         const sys = messages.find(m => m.role === 'system')?.content || '';
         expect(sys).toBe('You are a writer.');
-        expect(sys).not.toContain('## Open Notes');
+        const runtimeMsg = messages.find(m => m.role === 'user' && String(m.content || '').includes('<runtime_state>'));
+        expect(runtimeMsg?.content).toContain('planted key');
+        expect(runtimeMsg?.content).toContain('sanctum oath');
     });
 
-    test('leaves system_prompt as-is when notes are empty', () => {
-        const ctx = { __openNotes: [] };
-        const profile = { system_prompt: 'You are a writer.' };
-        const messages = __testBuildInitialMessages(ctx, null, profile);
-        const sys = messages.find(m => m.role === 'system')?.content || '';
-        expect(sys).toBe('You are a writer.');
-        expect(sys).not.toContain('## Open Notes');
-    });
-
-    test('treats missing __openNotes as empty (no crash, no injection)', () => {
-        const ctx = {};
-        const profile = { system_prompt: 'You are a writer.' };
-        const messages = __testBuildInitialMessages(ctx, null, profile);
+    test('passes system_prompt verbatim when notes are empty', async () => {
+        const ctx = {
+            __floorStateForNotes: { listAcrossFloors: async () => [] },
+            __openNotes: [],
+        };
+        const messages = await captureFirstRoundMessages(ctx, 'You are a writer.');
         const sys = messages.find(m => m.role === 'system')?.content || '';
         expect(sys).toBe('You are a writer.');
     });
 
-    test('returns no messages when system prompt is empty', () => {
-        const ctx = { __openNotes: [] };
-        const profile = { system_prompt: '' };
-        const messages = __testBuildInitialMessages(ctx, null, profile);
-        expect(messages).toEqual([]);
+    test('omits system message when system_prompt is empty', async () => {
+        const ctx = {
+            __floorStateForNotes: { listAcrossFloors: async () => [] },
+            __openNotes: [],
+        };
+        const messages = await captureFirstRoundMessages(ctx, '');
+        expect(messages.filter(m => m.role === 'system')).toEqual([]);
     });
 });
 
@@ -396,9 +415,6 @@ describe('makeNotesAdapter surfaces write failures as envelopes', () => {
     // fs.update returns; `getResult` is what every fs.get returns. Both
     // default to the success envelope.
     async function mountAdapterWith({ updateResult, getResult } = {}) {
-        const { attachNotesFloorState, resetNotesFloorStateInstanceForTesting } =
-            await import('../../public/scripts/extensions/orchestrator/loop-runtime.js');
-        resetNotesFloorStateInstanceForTesting();
         const fakeFs = {
             ready: async () => undefined,
             get: async () => getResult ?? { ok: true, state: {} },
@@ -441,9 +457,6 @@ describe('makeNotesAdapter surfaces write failures as envelopes', () => {
     test('updateStatusById returns ok:false envelope on patch rejection of a real flip', async () => {
         // Seed an entry the reducer can find, then make fs.update return the
         // failure envelope for the next call by toggling through a stateful fake.
-        const { attachNotesFloorState, resetNotesFloorStateInstanceForTesting } =
-            await import('../../public/scripts/extensions/orchestrator/loop-runtime.js');
-        resetNotesFloorStateInstanceForTesting();
         let nextUpdateResult = { ok: true, updated: true };
         let stored = { entries: [{ id: 'x', text: 't', status: 'open' }] };
         const fakeFs = {
@@ -476,9 +489,6 @@ describe('makeNotesAdapter surfaces write failures as envelopes', () => {
 
     test('updateStatusById passes through already_<status> no-op outcomes', async () => {
         // Same domain-vs-failure split for the already-at-target branch.
-        const { attachNotesFloorState, resetNotesFloorStateInstanceForTesting } =
-            await import('../../public/scripts/extensions/orchestrator/loop-runtime.js');
-        resetNotesFloorStateInstanceForTesting();
         const stored = { entries: [{ id: 'x', text: 't', status: 'closed' }] };
         const fakeFs = {
             ready: async () => undefined,
@@ -499,9 +509,6 @@ describe('makeNotesAdapter surfaces write failures as envelopes', () => {
     });
 
     test('updateTextById returns ok:false envelope on patch rejection of a real edit', async () => {
-        const { attachNotesFloorState, resetNotesFloorStateInstanceForTesting } =
-            await import('../../public/scripts/extensions/orchestrator/loop-runtime.js');
-        resetNotesFloorStateInstanceForTesting();
         let nextUpdateResult = { ok: true, updated: true };
         let stored = { entries: [{ id: 'y', text: 'original', status: 'open' }] };
         const fakeFs = {
@@ -523,9 +530,6 @@ describe('makeNotesAdapter surfaces write failures as envelopes', () => {
     });
 
     test('deleteByIds returns ok:false envelope only when an actual delete is rejected', async () => {
-        const { attachNotesFloorState, resetNotesFloorStateInstanceForTesting } =
-            await import('../../public/scripts/extensions/orchestrator/loop-runtime.js');
-        resetNotesFloorStateInstanceForTesting();
         let nextUpdateResult = { ok: true, updated: true };
         let stored = { entries: [{ id: 'a', text: 't', status: 'open' }] };
         const fakeFs = {

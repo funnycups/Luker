@@ -92,17 +92,6 @@ function isNarrowViewport() {
     return narrowViewportCached;
 }
 
-/**
- * Re-read the narrow-viewport state from the underlying matchMedia.
- * Exported for test wiring only — production callers should never need
- * this because the matchMedia change listener keeps the cache in sync.
- * The renderer is the hot path; the helper exists so cache invariants
- * can be verified without invoking the renderer.
- */
-export function _testOnly_refreshNarrowViewport() {
-    refreshNarrowViewportCache();
-}
-
 export const STYLESHEET_ID = 'luker_lib_diff_stylesheet';
 export const STYLESHEET_HREF = '/scripts/iteration-library/text-diff.css';
 

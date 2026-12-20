@@ -7,7 +7,6 @@ import './_mocks/luker-zh.js';
 import { existsSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import { clearRegistry } from '../../../public/scripts/iteration-library/storage/target-registry.js';
 import {
     runIterateTurn,
     createIterateBus,
@@ -281,12 +280,10 @@ beforeEach(() => {
         globalThis.structuredClone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
     }
     document.body.innerHTML = '';
-    clearRegistry();
     globalThis.Luker = mockZhLuker;
 });
 
 afterEach(() => {
-    clearRegistry();
     jest.restoreAllMocks();
 });
 

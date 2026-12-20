@@ -1,6 +1,6 @@
-import { describe, test, expect, beforeEach, jest } from '@jest/globals';
-import { createBus } from '/scripts/iteration-library/proposal-bus/bus.js';
-import { registerTarget, clearRegistry } from '/scripts/iteration-library/storage/target-registry.js';
+import { afterEach, describe, test, expect, beforeEach, jest } from '@jest/globals';
+import { createBus as rawCreateBus } from '/scripts/iteration-library/proposal-bus/bus.js';
+import { createTargetRegistry } from '/scripts/iteration-library/storage/target-registry.js';
 import { skillAuthor } from '/scripts/iteration-library/proposal-bus/kinds/skill-author.js';
 import { customToolAuthor } from '/scripts/iteration-library/proposal-bus/kinds/custom-tool-author.js';
 import fs from 'node:fs';
@@ -8,8 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 let root;
+let targetRegistry;
+const registerTarget = (...args) => targetRegistry.registerTarget(...args);
+const createBus = (opts = {}) => rawCreateBus({ targetRegistry, ...opts });
 beforeEach(() => {
-    clearRegistry();
+    targetRegistry = createTargetRegistry();
     root = fs.mkdtempSync(join(tmpdir(), 'bus-irreversible-'));
 });
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));

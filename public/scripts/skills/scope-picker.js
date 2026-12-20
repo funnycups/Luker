@@ -144,12 +144,38 @@ export function listCharacters(context) {
     return out;
 }
 
+const skillScopeProviders = new Map();
+
 /**
- * Enumerate every orchestrator-preset scope currently defined across all
- * 4 orchestrator modes (spec / agenda / loop / director). Reads directly
- * from `context.extensionSettings.orchestrator.presetLibraries[mode]`,
- * which is populated by the orchestrator plugin at init time; null-safe
- * so the picker still works when orchestrator isn't loaded (empty array).
+ * Registers a pluggable scope enumeration provider (e.g. `'orch-preset'`) so
+ * the platform skill scope picker never inspects private plugin settings.
+ *
+ * @param {string} kind
+ * @param {(context: object) => Array<{mode:string, name:string}>} providerFn
+ * @returns {() => void}
+ */
+export function registerSkillScopeProvider(kind, providerFn) {
+    const key = String(kind || '').trim();
+    if (!key || typeof providerFn !== 'function') return () => {};
+    skillScopeProviders.set(key, providerFn);
+    return () => {
+        if (skillScopeProviders.get(key) === providerFn) {
+            skillScopeProviders.delete(key);
+        }
+    };
+}
+
+export function unregisterSkillScopeProvider(kind) {
+    const key = String(kind || '').trim();
+    if (!key) return;
+    skillScopeProviders.delete(key);
+}
+
+/**
+ * Enumerate every orchestrator-preset scope currently defined across
+ * orchestrator modes through the published `'orchestrator'` extension API or
+ * a registered `'orch-preset'` scope provider. Never reads private
+ * `extensionSettings.orchestrator` fields directly.
  *
  * Returned tuples are sorted by (mode, name) so the picker dropdown
  * shows a stable order.
@@ -158,19 +184,32 @@ export function listCharacters(context) {
  * @returns {Array<{mode:string, name:string}>}
  */
 export function listAllOrchPresetScopes(context) {
-    const libs = context?.extensionSettings?.orchestrator?.presetLibraries;
-    if (!libs || typeof libs !== 'object') return [];
-    const MODES = ['spec', 'agenda', 'loop', 'director'];
-    const out = [];
-    for (const mode of MODES) {
-        const table = libs[mode];
-        if (!table || typeof table !== 'object') continue;
-        for (const id of Object.keys(table)) {
-            const entry = table[id];
-            const name = typeof entry?.name === 'string' ? entry.name.trim() : '';
-            if (!name) continue;
-            out.push({ mode, name });
+    const orchApi = typeof context?.getExtensionApi === 'function'
+        ? context.getExtensionApi('orchestrator')
+        : null;
+    let rawList = null;
+    if (typeof orchApi?.listPresetScopes === 'function') {
+        rawList = orchApi.listPresetScopes(context);
+    } else if (typeof orchApi?.getPresetScopes === 'function') {
+        rawList = orchApi.getPresetScopes(context);
+    } else {
+        const provider = skillScopeProviders.get('orch-preset');
+        if (typeof provider === 'function') {
+            rawList = provider(context);
         }
+    }
+    if (!Array.isArray(rawList) || rawList.length === 0) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+        if (!item || typeof item !== 'object') continue;
+        const mode = typeof item.mode === 'string' ? item.mode.trim() : '';
+        const name = typeof item.name === 'string' ? item.name.trim() : '';
+        if (!mode || !name) continue;
+        const key = `${mode}\0${name}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ mode, name });
     }
     out.sort((a, b) => a.mode.localeCompare(b.mode) || a.name.localeCompare(b.name));
     return out;
@@ -351,17 +390,15 @@ export async function pickTargetScope(context, t = (s) => s, title = '', suggest
             }
             if (kind === 'orch-preset') {
                 const raw = String(dlg.querySelector('[data-skill-scope-orch-preset]')?.value || '').trim();
-                // Value shape is `orch-preset/<mode>/<name>` — matches the
-                // canonical encoding in src/skills/scope.js so we can just
-                // split on the first two '/' and reject anything malformed.
-                const parts = raw.split('/');
-                if (parts.length !== 3 || parts[0] !== 'orch-preset' || !parts[1] || !parts[2]) {
+                // Value shape is `orch-preset/<mode>/<name>` where `<name>` may contain `/`.
+                const match = /^orch-preset\/([^/]+)\/([\s\S]+)$/.exec(raw);
+                if (!match) {
                     if (typeof toastr !== 'undefined') {
                         toastr.error(String(t('Orchestrator preset scope requires picking a preset.')));
                     }
                     return false;
                 }
-                chosen = { kind: 'orch-preset', mode: parts[1], name: parts[2] };
+                chosen = { kind: 'orch-preset', mode: match[1], name: match[2] };
                 return true;
             }
             if (kind === 'character') {

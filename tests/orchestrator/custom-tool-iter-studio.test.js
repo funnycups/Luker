@@ -298,6 +298,17 @@ describe('patch_body (luker_orch_patch_custom_tool_body)', () => {
         expect(out.pendingCustomToolEdit.after.simulateBody).toBe('return "simulated";');
         expect(out.pendingCustomToolEdit.after.body).toBe('x'); // production body untouched
     });
+
+    test('attaches diagnoseAnchorMiss match_diagnosis on not_found', async () => {
+        const profile = { customTools: [TOOL({ name: 't', body: '    const alpha = 1;\n    return alpha;' })] };
+        const out = await mod.executeCustomToolIterStudioCall(
+            { name: 'luker_orch_patch_custom_tool_body', args: { name: 't', oldString: 'const alpha = 1;\nreturn alpha;', newString: 'return 2;' } },
+            { profile });
+        expect(out.ok).toBe(false);
+        expect(out.reason).toBe(STATE_ERROR_REASONS.VALIDATION_TARGET);
+        expect(out.error).toBe('not_found');
+        expect(out.match_diagnosis).toMatchObject({ kind: 'whitespace_drift' });
+    });
 });
 
 describe('patch_schema (luker_orch_patch_custom_tool_schema)', () => {
@@ -373,18 +384,15 @@ describe('dry_run (luker_orch_dry_run_custom_tool)', () => {
         expect(out.result.dryRun.error).toMatch(/kaboom/);
     });
 
-    test('timeout: a body that never returns within 3s reports timeout', async () => {
-        // Use a shorter promise via a busy await — but we don't actually
-        // want to wait 3s in tests; check that the timeout-control wiring
-        // exists by setting a body that resolves after a delay short
-        // enough to not slow the suite but past a hard fast-window. Use
-        // a 50ms setTimeout; ensure the timeout works for a longer one
-        // via a one-off opt-in slow test below.
+    test('honors caller AbortSignal without arbitrary wall-clock timeout', async () => {
+        const ac = new AbortController();
+        setTimeout(() => ac.abort(new Error('user cancelled dry-run')), 25);
         const out = await mod.executeCustomToolIterStudioCall(
-            { name: 'luker_orch_dry_run_custom_tool', args: { body: 'await new Promise(r => setTimeout(r, 50)); return "fast";', args: {} } },
-            { profile: { customTools: [] } });
-        expect(out.result.dryRun.ok).toBe(true);
-        expect(out.result.dryRun.result).toBe('fast');
+            { name: 'luker_orch_dry_run_custom_tool', args: { body: 'await new Promise(() => {});', args: {} } },
+            { profile: { customTools: [] }, abortSignal: ac.signal });
+        expect(out.ok).toBe(true);
+        expect(out.result.dryRun.ok).toBe(false);
+        expect(out.result.dryRun.error).toMatch(/abort|cancel/i);
     });
 
     test('compile error returns ok:false with syntax message and no run', async () => {

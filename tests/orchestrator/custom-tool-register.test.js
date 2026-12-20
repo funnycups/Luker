@@ -4,17 +4,21 @@ import {
     registerOrchestrationTool,
     unregisterOrchestrationTool,
     listExtensionTools,
-    __getExtensionRegistryForTest,
 } from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
-import { executeLoopTool, beginSimulation, endSimulation } from '../../public/scripts/extensions/orchestrator/loop-tools.js';
-import { getEnabledToolSchemas } from '../../public/scripts/extensions/orchestrator/loop-tools.js';
+import { executeLoopTool, beginSimulation, endSimulation, getEnabledToolSchemas } from '../../public/scripts/extensions/orchestrator/loop-tools.js';
+
+function clearExtensionTools() {
+    for (const tool of listExtensionTools()) {
+        unregisterOrchestrationTool(tool.name);
+    }
+}
 
 describe('registerOrchestrationTool basic registry', () => {
     beforeEach(() => {
-        __getExtensionRegistryForTest().clear();
+        clearExtensionTools();
     });
 
-    test('registers a read tool with full spec', () => {
+    test('registers a read tool with full spec', async () => {
         const exec = async () => ({ ok: true });
         registerOrchestrationTool({
             name: 'demo_read',
@@ -23,14 +27,19 @@ describe('registerOrchestrationTool basic registry', () => {
             exec,
             mode: 'read',
         });
-        const entry = __getExtensionRegistryForTest().get('demo_read');
-        expect(entry).toBeTruthy();
-        expect(entry.mode).toBe('read');
-        expect(entry.exec).toBe(exec);
-        expect(entry.simulate).toBeNull();
-        expect(entry.source).toBe('extension');
-        expect(entry.schema.function.name).toBe('demo_read');
-        expect(entry.schema.function.description).toBe('demo');
+        const entry = listExtensionTools().find(t => t.name === 'demo_read');
+        expect(entry).toMatchObject({
+            name: 'demo_read',
+            mode: 'read',
+            hasSimulate: false,
+            source: 'extension',
+            description: 'demo',
+        });
+        const schema = getEnabledToolSchemas({ tools: { custom: {} } }, null)
+            .find(s => s.function?.name === 'demo_read');
+        expect(schema?.function?.name).toBe('demo_read');
+        expect(schema?.function?.description).toBe('demo');
+        expect(await executeLoopTool('demo_read', {}, {})).toEqual({ ok: true });
     });
 
     test('registers a write tool with simulate', () => {
@@ -43,9 +52,12 @@ describe('registerOrchestrationTool basic registry', () => {
             mode: 'write',
             simulate,
         });
-        const entry = __getExtensionRegistryForTest().get('demo_write');
-        expect(entry.mode).toBe('write');
-        expect(entry.simulate).toBe(simulate);
+        const entry = listExtensionTools().find(t => t.name === 'demo_write');
+        expect(entry).toMatchObject({
+            name: 'demo_write',
+            mode: 'write',
+            hasSimulate: true,
+        });
     });
 
     test('unregister removes the entry', () => {
@@ -53,7 +65,7 @@ describe('registerOrchestrationTool basic registry', () => {
             name: 'demo_x', description: 'd', parameters: {}, exec: async () => ({}), mode: 'read',
         });
         unregisterOrchestrationTool('demo_x');
-        expect(__getExtensionRegistryForTest().get('demo_x')).toBeUndefined();
+        expect(listExtensionTools().find(t => t.name === 'demo_x')).toBeUndefined();
     });
 
     test('listExtensionTools returns shallow copies', () => {
@@ -76,7 +88,7 @@ describe('registerOrchestrationTool basic registry', () => {
 });
 
 describe('executeLoopTool Layer-2 dispatch', () => {
-    beforeEach(() => { __getExtensionRegistryForTest().clear(); });
+    beforeEach(() => { clearExtensionTools(); });
     afterEach(() => { endSimulation(); });
 
     test('dispatches an extension read tool', async () => {
@@ -114,7 +126,7 @@ describe('executeLoopTool Layer-2 dispatch', () => {
 });
 
 describe('getEnabledToolSchemas Layer-2 merge', () => {
-    beforeEach(() => { __getExtensionRegistryForTest().clear(); });
+    beforeEach(() => { clearExtensionTools(); });
 
     test('includes extension tools when flag is missing (default-on)', () => {
         registerOrchestrationTool({

@@ -27,7 +27,7 @@ beforeAll(async () => {
     createEmptyStore = persistence.createEmptyStore;
     const main = await import('../../public/scripts/extensions/memory-graph/main.js');
     applyExtractionOpsImpl = main.applyExtractionOpsImpl;
-    createRollupWithChildren = main._createRollupWithChildrenForTest;
+    createRollupWithChildren = main.createRollupWithChildren;
     getDefaultNodeTypeSchema = main.getDefaultNodeTypeSchema;
 });
 

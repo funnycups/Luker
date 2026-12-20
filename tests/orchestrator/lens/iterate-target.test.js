@@ -4,8 +4,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import './_mocks/luker-zh.js';
-import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
-import { clearRegistry } from '../../../public/scripts/iteration-library/storage/target-registry.js';
+import { describe, test, expect, jest } from '@jest/globals';
 import {
     runIterateTurn,
     createIterateBus,
@@ -266,14 +265,6 @@ function makeHarness({
     const target = createOrchIterateTarget(() => ctx, deps);
     return { ctx, deps, target, orchSettings, characters, books, skillsDb, saveSettingsMock, writeExtMock, saveWorldInfoMock };
 }
-
-beforeEach(() => {
-    clearRegistry();
-});
-
-afterEach(() => {
-    clearRegistry();
-});
 
 describe('orchestrator/lens/iterate-target.js', () => {
     test('registers id=orch, supports global & character scopes, and exposes promptInfo', async () => {

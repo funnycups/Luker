@@ -425,15 +425,18 @@ describe('renderDiffCard', () => {
 });
 
 describe('renderDiffCard — bus entry shape', () => {
-    let registerTarget;
-    let clearRegistry;
+    let createTargetRegistry;
+    let targetRegistry;
+    const registerTarget = (...args) => targetRegistry.registerTarget(...args);
     beforeAll(async () => {
-        ({ registerTarget, clearRegistry } = await import(
+        ({ createTargetRegistry } = await import(
             '../../public/scripts/iteration-library/storage/target-registry.js'
         ));
     });
 
-    beforeEach(() => clearRegistry());
+    beforeEach(() => {
+        targetRegistry = createTargetRegistry();
+    });
 
     it('derives before/after from inverse + live and renders a diff card', async () => {
         registerTarget('preset', {
@@ -445,7 +448,7 @@ describe('renderDiffCard — bus entry shape', () => {
             target: { type: 'preset' },
             inverse: [{ op: 'replace', path: '/temperature', value: 0.5 }],
         };
-        const html = await renderDiffCard(entry, { i18n: ident });
+        const html = await renderDiffCard(entry, { i18n: ident, targetRegistry });
         // The recovered before is { temperature: 0.5, max_tokens: 200 };
         // after is the registry's live ({ temperature: 1.0, ... }). The
         // leaf walker emits one card for the changed leaf, no card for
@@ -468,7 +471,7 @@ describe('renderDiffCard — bus entry shape', () => {
             target: { type: 'preset' },
             inverse: [{ op: 'replace', path: '/temperature', value: 0.5 }],
         };
-        const html = await renderDiffCard(entry, { i18n: ident });
+        const html = await renderDiffCard(entry, { i18n: ident, targetRegistry });
         expect(html).toContain('data-action="view-raw-record"');
     });
 
@@ -478,7 +481,7 @@ describe('renderDiffCard — bus entry shape', () => {
             target: { type: 'unknown-target-type' },
             inverse: [{ op: 'replace', path: '/x', value: 0 }],
         };
-        const html = await renderDiffCard(entry, { i18n: ident });
+        const html = await renderDiffCard(entry, { i18n: ident, targetRegistry });
         expect(html).toContain('data-action="view-raw-record"');
     });
 

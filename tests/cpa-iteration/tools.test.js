@@ -176,9 +176,61 @@ describe('CPA — tools', () => {
     test('preset_str_replace → str_replace edit (unique-or-fail default, expected_count: 1)', async () => {
         const edits = await normalizeToolCallToEdit(
             call('preset_str_replace', { path: 'main', oldString: 'old', newString: 'new' }),
-            { live: {} },
+            { live: { main: 'keep old text' } },
         );
         expect(edits).toEqual([{ op: 'str_replace', path: 'main', find: 'old', replace: 'new', expected_count: 1 }]);
+    });
+
+    test('preset_str_replace and preset_str_replace_in_prompt attach diagnoseAnchorMiss envelope on not_found and reject multiple_matches', async () => {
+        let caught = null;
+        try {
+            await normalizeToolCallToEdit(
+                call('preset_str_replace', { path: 'main', oldString: 'line one\nline two', newString: 'updated' }),
+                { live: { main: '    line one\n    line two\n    line three' } },
+            );
+        } catch (err) {
+            caught = err;
+        }
+        expect(caught).toBeTruthy();
+        expect(caught.envelope).toMatchObject({
+            ok: false,
+            error: 'not_found',
+            path: 'main',
+            match_diagnosis: expect.objectContaining({
+                kind: 'whitespace_drift',
+            }),
+        });
+
+        let caughtPrompt = null;
+        try {
+            await normalizeToolCallToEdit(
+                call('preset_str_replace_in_prompt', { identifier: 'p1', oldString: 'alpha   beta', newString: 'gamma' }),
+                { live: { prompts: [{ identifier: 'p1', content: 'alpha beta delta' }] } },
+            );
+        } catch (err) {
+            caughtPrompt = err;
+        }
+        expect(caughtPrompt).toBeTruthy();
+        expect(caughtPrompt.envelope).toMatchObject({
+            ok: false,
+            error: 'not_found',
+            match_diagnosis: expect.objectContaining({
+                kind: 'similar_snippet',
+            }),
+        });
+
+        await expect(normalizeToolCallToEdit(
+            call('preset_str_replace', { path: 'main', oldString: 'dup', newString: 'one' }),
+            { live: { main: 'dup and dup' } },
+        )).rejects.toThrow(/multiple_matches/);
+    });
+
+    test('assertStrOpUniqueness preserves full needle without 40-char truncation', async () => {
+        const longNeedle = 'ANCHOR_PREFIX_1234567890_MIDDLE_1234567890_TAIL_MARKER_END';
+        await expect(normalizeToolCallToEdit(
+            call('preset_str_delete', { path: 'main', find: longNeedle }),
+            { live: { main: 'no anchor here' } },
+        )).rejects.toThrow(longNeedle);
     });
 
     test('preset_str_replace with replaceAll → expected_count matches live occurrence count', async () => {
@@ -453,5 +505,25 @@ describe('CPA — runCpaSkillTool (proposal-mode passthrough)', () => {
         expect(out.ok).toBe(false);
         expect(out.error).toBe('bad args');
         expect(__mockCommitSkill).not.toHaveBeenCalled();
+    });
+
+    test('preset_read_live_fields and preset_read_reference_fields return readFieldsByPaths values map and missing_paths', async () => {
+        const liveRead = await runCpaReadTool(
+            { name: 'preset_read_live_fields', args: { paths: ['temperature', 'prompts[0].name', 'nonexistent'] } },
+            { presetName: 'LiveA', live: { temperature: 0.75, prompts: [{ identifier: 'm', name: 'Main' }] } },
+        );
+        expect(liveRead).toEqual({
+            ok: true,
+            result: {
+                presetName: 'LiveA',
+                source: 'live',
+                values: {
+                    temperature: 0.75,
+                    'prompts[0].name': 'Main',
+                    nonexistent: null,
+                },
+                missing_paths: ['nonexistent'],
+            },
+        });
     });
 });

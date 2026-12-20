@@ -39,7 +39,7 @@ const ENTRIES = Array.from({ length: 12 }, (_, uid) => ({
 }));
 
 function listContext() {
-    return { __getSortedEntriesFn: async () => ENTRIES };
+    return { worldInfoEntry: { getSorted: async () => ENTRIES } };
 }
 
 function expectedOutput(range) {

@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeAll, beforeEach } from '@jest/globals';
 import yaml from 'yaml';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
 const __extensionSettings = {
     orchestrator: {
@@ -23,6 +24,7 @@ globalThis.Luker = {
         connectionProfiles: { list: () => [] },
         skills: { list: async () => [] },
         stopGeneration: () => {},
+        resolveTaskAi: createTestResolveTaskAi(),
     }),
 };
 

@@ -8,11 +8,10 @@ import {
     isAnyBuiltinPresetRefSyntax,
     isBuiltinPresetRef,
     isCurrentPresetSentinel,
-    resolvePluginPresetRef,
 } from '../../lib/builtin-presets.js';
 
 /**
- * 统一封装 `context.resolveTaskAi`（同时兼容未注入 helper 的纯单测环境）：
+ * 统一封装 `context.resolveTaskAi`：
  *   - `role === 'main'`：仅采用节点显式配置（或可选插件级覆写），留空沿用主聊天高智商模型与主预设；
  *   - `role === 'auxiliary'`：按「节点显式 → 编排插件默认 → 额外回退 → 全局后台打杂模型/预设 → 内置干净虚拟预设」
  *     逐层回退，避免非主笔任务留空时吞入主 RP 破限预设。
@@ -35,50 +34,18 @@ export function resolveOrchestratorTaskAi(ctx, {
     const defaultBuiltinId = normalizedMode === 'director'
         ? BUILTIN_PRESET_IDS.agentDirector
         : BUILTIN_PRESET_IDS.pluginOnly;
-    if (typeof ctx?.resolveTaskAi === 'function') {
-        return ctx.resolveTaskAi({
-            role,
-            ownConnection,
-            ownPreset,
-            pluginConnection,
-            pluginPreset,
-            fallbackConnection,
-            fallbackPreset,
-            defaultBuiltin: role === 'main'
-                ? (normalizedMode === 'director' ? BUILTIN_PRESET_IDS.agentDirector : undefined)
-                : defaultBuiltinId,
-        });
-    }
-    const ownConn = String(ownConnection || '').trim();
-    const ownPre = String(ownPreset || '').trim();
-    const plugConn = String(pluginConnection || '').trim();
-    const plugPre = String(pluginPreset || '').trim();
-    const fbConn = String(fallbackConnection || '').trim();
-    const fbPre = String(fallbackPreset || '').trim();
-    const normalizePre = (raw) => (isCurrentPresetSentinel(raw)
-        ? ''
-        : resolvePluginPresetRef(raw, { defaultBuiltin: defaultBuiltinId }));
-    if (role === 'main') {
-        const chosenPre = ownPre || plugPre;
-        return {
-            apiPresetName: ownConn || plugConn || '',
-            llmPresetName: chosenPre
-                ? normalizePre(chosenPre)
-                : (normalizedMode === 'director' ? BUILTIN_PRESET_REFS.agentDirector : ''),
-            connectionSource: ownConn ? 'own' : (plugConn ? 'plugin' : 'current'),
-            presetSource: ownPre ? 'own' : (plugPre ? 'plugin' : (normalizedMode === 'director' ? 'builtin' : 'current')),
-        };
-    }
-    const cm = ctx?.getExtensionApi?.('connection-manager')?.getState?.();
-    const auxConn = String(cm?.auxiliaryProfile || '').trim();
-    const auxPre = String(cm?.auxiliaryPreset || '').trim();
-    const chosenAuxPre = ownPre || plugPre || fbPre || auxPre;
-    return {
-        apiPresetName: ownConn || plugConn || fbConn || auxConn || '',
-        llmPresetName: chosenAuxPre ? normalizePre(chosenAuxPre) : getOrchestratorDefaultBuiltinRef(normalizedMode),
-        connectionSource: ownConn ? 'own' : (plugConn ? 'plugin' : (fbConn ? 'fallback' : (auxConn ? 'auxiliary' : 'current'))),
-        presetSource: ownPre ? 'own' : (plugPre ? 'plugin' : (fbPre ? 'fallback' : (auxPre ? 'auxiliary' : 'builtin'))),
-    };
+    return ctx.resolveTaskAi({
+        role,
+        ownConnection,
+        ownPreset,
+        pluginConnection,
+        pluginPreset,
+        fallbackConnection,
+        fallbackPreset,
+        defaultBuiltin: role === 'main'
+            ? (normalizedMode === 'director' ? BUILTIN_PRESET_IDS.agentDirector : undefined)
+            : defaultBuiltinId,
+    });
 }
 
 /**
@@ -205,4 +172,72 @@ export function resolveModeAwarePromptPreset({
         };
     }
     return resolved;
+}
+
+/**
+ * Resolve an orchestration agent's prompt preset via `resolveOrchestratorTaskAi`
+ * when available (falling back to `ctx.extensionSettings.connectionManager.auxiliaryPreset`
+ * or the `connection-manager` extension API), then apply card-first and mode-aware
+ * origin resolution so connection and preset routing never diverge.
+ *
+ * @param {object|null|undefined} ctx
+ * @param {{
+ *   role?: 'auxiliary'|'main',
+ *   mode?: string,
+ *   explicitName?: string|null,
+ *   pluginPreset?: string|null,
+ *   character?: object|null,
+ *   resolveByName?: Function|null,
+ * }} [params]
+ * @returns {{name: string, preset: object|null, origin: 'card'|'global'|'builtin'|'current'|null}}
+ */
+export function resolveOrchestratorPromptPreset(ctx, {
+    role = 'auxiliary',
+    mode = '',
+    explicitName = '',
+    pluginPreset = '',
+    character = null,
+    resolveByName = null,
+} = {}) {
+    const own = String(explicitName || '').trim();
+    const plugin = String(pluginPreset || '').trim();
+    const effectiveMode = String(mode || '').trim();
+
+    if (typeof ctx?.resolveTaskAi === 'function') {
+        const routed = resolveOrchestratorTaskAi(ctx, {
+            role,
+            mode: effectiveMode,
+            ownPreset: own,
+            pluginPreset: plugin,
+        });
+        const routedPreset = String(routed?.llmPresetName || '').trim();
+        const isCurrentSelected = (
+            (routed?.presetSource === 'own' && isCurrentPresetSentinel(own))
+            || (routed?.presetSource === 'plugin' && isCurrentPresetSentinel(plugin))
+            || (routed?.presetSource === 'global' && !routedPreset)
+            || (routed?.presetSource === 'own' && !routedPreset)
+        );
+        return resolveModeAwarePromptPreset({
+            explicitName: isCurrentSelected ? CURRENT_PRESET_SENTINEL : routedPreset,
+            fallbackName: '',
+            mode: effectiveMode,
+            character,
+            resolveByName,
+        });
+    }
+
+    const auxPreset = role === 'main'
+        ? ''
+        : String(
+            ctx?.extensionSettings?.connectionManager?.auxiliaryPreset
+            || ctx?.getExtensionApi?.('connection-manager')?.getState?.()?.auxiliaryPreset
+            || '',
+        ).trim();
+    return resolveModeAwarePromptPreset({
+        explicitName: own,
+        fallbackName: plugin || auxPreset,
+        mode: effectiveMode,
+        character,
+        resolveByName,
+    });
 }

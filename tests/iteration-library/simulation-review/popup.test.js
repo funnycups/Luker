@@ -25,7 +25,11 @@ jest.unstable_mockModule('../../../public/scripts/iteration-library/simulation-r
     }),
 }));
 
-const { openSimulationReview } = await import('../../../public/scripts/iteration-library/simulation-review/index.js');
+const {
+    openSimulationReview,
+    registerSimulationRenderer,
+    unregisterSimulationRenderer,
+} = await import('../../../public/scripts/iteration-library/simulation-review/index.js');
 
 test('openSimulationReview opens popup, submits with no annotations, returns ok+chainText', async () => {
     const result = await openSimulationReview({
@@ -328,4 +332,41 @@ test('openSimulationReview injects the simulation-review stylesheet exactly once
     });
     const links = document.querySelectorAll('#luker_simulation_review_stylesheet');
     expect(links.length).toBe(1);
+});
+
+test('registerSimulationRenderer allows plugins to register and unregister custom simulation kinds without hardcoding', async () => {
+    let seenTitle = '';
+    fakePopupHost.open.mockImplementationOnce(async ({ title, contentRoot, onSubmit }) => {
+        seenTitle = title;
+        document.body.appendChild(contentRoot);
+        return onSubmit();
+    });
+
+    const unregister = registerSimulationRenderer('custom-plugin-sim', (payload) => {
+        const root = document.createElement('div');
+        const sec = document.createElement('div');
+        sec.dataset.simSegment = 'custom_output';
+        sec.textContent = String(payload?.text || '');
+        root.appendChild(sec);
+        return root;
+    }, { title: () => 'Simulation Review — Custom Plugin' });
+
+    const res = await openSimulationReview({
+        kind: 'custom-plugin-sim',
+        payload: { text: 'Custom plugin simulation text' },
+        i18n: (k, fb) => fb || k,
+    });
+    expect(res.ok).toBe(true);
+    expect(seenTitle).toBe('Simulation Review — Custom Plugin');
+    expect(res.chainText).toContain('Custom plugin simulation text');
+
+    unregister();
+    const afterUnregister = await openSimulationReview({
+        kind: 'custom-plugin-sim',
+        payload: { text: 'Gone' },
+        i18n: (k, fb) => fb || k,
+    });
+    expect(afterUnregister.ok).toBe(false);
+    expect(afterUnregister.toolResultText).toContain('unknown_kind');
+    expect(typeof unregisterSimulationRenderer).toBe('function');
 });

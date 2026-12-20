@@ -273,13 +273,36 @@ test('buildChapters nests rollups and collects loose leaves', () => {
     expect(ids.sort()).toEqual(['e10', 'e15']);
 });
 
-test('searchNodes ranks title matches first', () => {
+test('searchNodes returns all matching nodes in deterministic graph order with matchedFields and no 30-item truncation', () => {
     const model = buildModel(createMockSnapshot());
     const hits = searchNodes(model, '灯塔');
-    expect(hits[0].node.title.includes('灯塔')).toBe(true);
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]).not.toHaveProperty('score');
+    expect(Array.isArray(hits[0].matchedFields)).toBe(true);
+    expect(hits[0].matchedFields.length).toBeGreaterThan(0);
     expect(searchNodes(model, '').length).toBe(0);
-    expect(searchNodes(model, 'c_wen')[0].node.id).toBe('c_wen');
+
+    const idHits = searchNodes(model, 'c_wen');
+    expect(idHits[0].node.id).toBe('c_wen');
+    expect(idHits[0].matchedFields).toContain('id');
+    const nameHits = searchNodes(model, '温澜');
+    expect(nameHits[0].node.id).toBe('c_wen');
     expect(searchNodes(model, '林栖 罗盘').every(h => h.node.searchText.includes('罗盘'))).toBeTruthy();
+
+    const manyNodes = buildModel({
+        nodes: Array.from({ length: 45 }, (_, idx) => ({
+            id: `n_${String(idx).padStart(2, '0')}`,
+            type: 'event',
+            level: 'semantic',
+            title: `Harbor beacon ${idx}`,
+            fields: { summary: `Harbor beacon log ${idx}` },
+            seq_to: idx + 1,
+            archived: false,
+        })),
+        edges: [],
+    });
+    const allBeaconHits = searchNodes(manyNodes, 'beacon');
+    expect(allBeaconHits).toHaveLength(45);
 });
 
 test('layouts are deterministic and finite', () => {

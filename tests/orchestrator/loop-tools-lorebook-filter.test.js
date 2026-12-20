@@ -40,7 +40,7 @@ const ENTRIES = [
     { world: 'public',        uid: 4, key: ['k4'], comment: 'secret_x', content: 'SECRET_X', position: 0 },
 ];
 
-const SCOPES = { private_notes: 'global', public: 'global' };
+const GLOBAL_SELECTION = ['private_notes', 'public'];
 
 function makeBook(bookName) {
     const byUid = {};
@@ -50,8 +50,8 @@ function makeBook(bookName) {
 
 function makeContext(filter, opts = {}) {
     return {
-        __getSortedEntriesFn: async () => ENTRIES,
-        __getWorldScopesFn: async () => SCOPES,
+        worldInfoEntry: { getSorted: async () => ENTRIES },
+        chatWorldInfo: { globalSelection: GLOBAL_SELECTION },
         __loadWorldInfoFn: async (name) => makeBook(name),
         __lukerRun: {
             lorebookFilter: filter,
@@ -173,14 +173,20 @@ describe('execLorebookForceActivate — filter at source', () => {
 
 describe('filter absent from context → all exec functions behave as if unfiltered', () => {
     test('missing __lukerRun → world_book_list returns everything', async () => {
-        const ctx = { __getSortedEntriesFn: async () => ENTRIES, __getWorldScopesFn: async () => SCOPES };
+        const ctx = {
+            worldInfoEntry: { getSorted: async () => ENTRIES },
+            chatWorldInfo: { globalSelection: GLOBAL_SELECTION },
+        };
         const result = await execWorldBookList({}, ctx);
         expect(result.output).toContain('private_notes');
         expect(result.output).toContain('public');
     });
 
     test('missing lorebookFilter → lorebook_get resolves normally', async () => {
-        const ctx = { __getSortedEntriesFn: async () => ENTRIES, __lukerRun: { activatedEntryKeys: new Set() } };
+        const ctx = {
+            worldInfoEntry: { getSorted: async () => ENTRIES },
+            __lukerRun: { activatedEntryKeys: new Set() },
+        };
         const result = await execLorebookGet({ uid: 1 }, ctx);
         expect(result.book).toBe('private_notes');
     });

@@ -20,13 +20,11 @@
  *   - a throwing listener does not break sibling listeners or the write path
  */
 
-import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import { describe, test, expect, afterEach, jest } from '@jest/globals';
 
 import {
     attachNotesFloorState,
     onNotesChanged,
-    resetNotesFloorStateInstanceForTesting,
-    __resetNotesChangeListenersForTesting,
 } from '../../public/scripts/extensions/orchestrator/loop-runtime.js';
 
 /**
@@ -55,24 +53,31 @@ function makeFakeCreateFloorState() {
     };
 }
 
+const activeUnsubscribers = [];
+
+function subscribeNotes(listener) {
+    const off = onNotesChanged(listener);
+    activeUnsubscribers.push(off);
+    return off;
+}
+
 async function freshContext() {
-    resetNotesFloorStateInstanceForTesting();
-    __resetNotesChangeListenersForTesting();
     const ctx = { createFloorState: makeFakeCreateFloorState() };
     await attachNotesFloorState(ctx);
     return ctx;
 }
 
 describe('onNotesChanged + adapter emit hooks', () => {
-    beforeEach(() => {
-        resetNotesFloorStateInstanceForTesting();
-        __resetNotesChangeListenersForTesting();
+    afterEach(() => {
+        while (activeUnsubscribers.length > 0) {
+            activeUnsubscribers.pop()();
+        }
     });
 
     test('appendForFloor emits once per successful append', async () => {
         const ctx = await freshContext();
         const listener = jest.fn();
-        onNotesChanged(listener);
+        subscribeNotes(listener);
 
         await ctx.__floorStateForNotes.appendForFloor(0, 'first note');
         await ctx.__floorStateForNotes.appendForFloor(0, 'second note');
@@ -86,7 +91,7 @@ describe('onNotesChanged + adapter emit hooks', () => {
         const { id } = await fs.appendForFloor(0, 'note A');
 
         const listener = jest.fn();
-        onNotesChanged(listener);
+        subscribeNotes(listener);
 
         // Real flip open -> closed: should emit
         const flip = await fs.updateStatusById(id, 'closed', 'deployed');
@@ -110,7 +115,7 @@ describe('onNotesChanged + adapter emit hooks', () => {
         const { id } = await fs.appendForFloor(0, 'original');
 
         const listener = jest.fn();
-        onNotesChanged(listener);
+        subscribeNotes(listener);
 
         const edit = await fs.updateTextById(id, 'edited');
         expect(edit).toEqual({ ok: true });
@@ -127,7 +132,7 @@ describe('onNotesChanged + adapter emit hooks', () => {
         const { id } = await fs.appendForFloor(0, 'doomed');
 
         const listener = jest.fn();
-        onNotesChanged(listener);
+        subscribeNotes(listener);
 
         // No ids at all -> no write, no emit
         const empty = await fs.deleteByIds([]);
@@ -151,7 +156,7 @@ describe('onNotesChanged + adapter emit hooks', () => {
         const fs = ctx.__floorStateForNotes;
 
         const listener = jest.fn();
-        const off = onNotesChanged(listener);
+        const off = subscribeNotes(listener);
 
         await fs.appendForFloor(0, 'first');
         expect(listener).toHaveBeenCalledTimes(1);
@@ -168,8 +173,8 @@ describe('onNotesChanged + adapter emit hooks', () => {
 
         const boom = jest.fn(() => { throw new Error('listener bug'); });
         const sibling = jest.fn();
-        onNotesChanged(boom);
-        onNotesChanged(sibling);
+        subscribeNotes(boom);
+        subscribeNotes(sibling);
 
         const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
         try {

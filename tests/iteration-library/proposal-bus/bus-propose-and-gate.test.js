@@ -1,6 +1,10 @@
-import { jest } from '@jest/globals';
-import { createBus } from '/scripts/iteration-library/proposal-bus/bus.js';
-import { registerTarget, clearRegistry } from '/scripts/iteration-library/storage/target-registry.js';
+import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { createBus as rawCreateBus } from '/scripts/iteration-library/proposal-bus/bus.js';
+import { createTargetRegistry } from '/scripts/iteration-library/storage/target-registry.js';
+
+let targetRegistry;
+const registerTarget = (...args) => targetRegistry.registerTarget(...args);
+const createBus = (opts = {}) => rawCreateBus({ targetRegistry, ...opts });
 
 function makeHandler(initialState) {
     let state = JSON.parse(JSON.stringify(initialState));
@@ -12,7 +16,7 @@ function makeHandler(initialState) {
     };
 }
 
-beforeEach(() => clearRegistry());
+beforeEach(() => { targetRegistry = createTargetRegistry(); });
 
 describe('bus.propose (patch-based)', () => {
     test('registerKind rejects duplicate kind', () => {

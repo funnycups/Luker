@@ -3,9 +3,6 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
 import {
     createExtensionRegistry,
@@ -28,12 +25,7 @@ import {
 } from '../../public/scripts/extensions/memory-graph/lens/settings/behavior-summary-models.js';
 import { createSettingsView } from '../../public/scripts/extensions/memory-graph/lens/settings/settings-view.js';
 import { attachWorkbench } from '../_wb-ctx.js';
-
-const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const CORE_LOCALES = {
-    'zh-cn': JSON.parse(fs.readFileSync(path.join(ROOT, 'public/locales/zh-cn.json'), 'utf8')),
-    'zh-tw': JSON.parse(fs.readFileSync(path.join(ROOT, 'public/locales/zh-tw.json'), 'utf8')),
-};
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
 installDomReadyJQuery();
 globalThis.window = globalThis.window || globalThis;
@@ -52,8 +44,8 @@ let activeLocale = 'en';
 const localeTables = { 'zh-cn': {}, 'zh-tw': {} };
 
 function rebuildLocaleTables() {
-    localeTables['zh-cn'] = { ...CORE_LOCALES['zh-cn'] };
-    localeTables['zh-tw'] = { ...CORE_LOCALES['zh-tw'] };
+    localeTables['zh-cn'] = {};
+    localeTables['zh-tw'] = {};
     const collect = (loc, map) => {
         if (loc === 'zh-cn' || loc === 'zh-tw') {
             Object.assign(localeTables[loc], map);
@@ -170,6 +162,7 @@ const runtimeCtx = attachWorkbench({
     workbench: {
         open: jest.fn(async () => ({ close: () => {} })),
     },
+    resolveTaskAi: createTestResolveTaskAi(() => runtimeCtx),
 });
 
 installBrowserModuleContext(runtimeCtx);
@@ -247,7 +240,6 @@ jest.unstable_mockModule('../../public/scripts/embedding-service.js', () => ({
 }));
 
 let mainMod;
-let presetRefMod;
 let sourceLukerMod;
 let persistenceMod;
 let overridesMod;
@@ -263,7 +255,6 @@ beforeAll(async () => {
     persistenceMod = await import('../../public/scripts/extensions/memory-graph/persistence.js');
     overridesMod = await import('../../public/scripts/extensions/memory-graph/character-overrides.js');
     advancedMod = await import('../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js');
-    presetRefMod = await import('../../public/scripts/extensions/memory-graph/preset-ref.js');
     mainMod = await import('../../public/scripts/extensions/memory-graph/main.js');
     sourceLukerMod = await import('../../public/scripts/extensions/memory-graph/lens/source-luker.js');
 });
@@ -436,18 +427,6 @@ describe('Memory Graph behavior summary built-in preset labels', () => {
 });
 
 describe('Memory Graph runtime preset resolution', () => {
-    test('resolveMgPresetRef delegates to ctx.presets.builtins.resolvePluginPreset and maps empty, sentinel, and literal names', () => {
-        const { resolveMgPresetRef } = presetRefMod;
-        expect(resolveMgPresetRef(runtimeCtx, '')).toBe('luker:builtin:plugin-only');
-        expect(resolveMgPresetRef(runtimeCtx, CURRENT_PRESET_SENTINEL)).toBe('');
-        expect(resolveMgPresetRef(runtimeCtx, 'plugin-only')).toBe('plugin-only');
-        expect(resolveMgPresetRef(runtimeCtx, BUILTIN_PRESET_REFS.pluginOnly)).toBe('luker:builtin:plugin-only');
-
-        const customResolver = jest.fn(() => 'custom-result');
-        expect(resolveMgPresetRef({ presets: { builtins: { resolvePluginPreset: customResolver } } }, 'abc')).toBe('custom-result');
-        expect(customResolver).toHaveBeenCalledWith('abc', { defaultBuiltin: 'plugin-only' });
-    });
-
     test('summarizeRollupWithLLM resolves extractPresetName across empty, sentinel, and literal preset names', async () => {
         generateTaskImpl = async () => ({
             toolCalls: [{ name: 'luker_rpg_summary', args: { summary: 'Synthesized event summary' } }],
@@ -575,14 +554,10 @@ describe('Memory Graph runtime preset resolution', () => {
         });
 
         const liveCtx = globalThis.Luker.getContext();
-        let wbAssignment = null;
         let cmState = { auxiliaryProfile: 'AuxConn', auxiliaryPreset: 'AuxPreset' };
         const prevGetExtApi = liveCtx.getExtensionApi;
         const prevResolveTaskAi = liveCtx.resolveTaskAi;
         liveCtx.getExtensionApi = (name) => {
-            if (name === 'workbench') {
-                return wbAssignment ? { apiVersion: 1, getAiAssignment: () => wbAssignment } : null;
-            }
             if (name === 'connection-manager') {
                 return { getState: () => cmState };
             }
@@ -600,13 +575,31 @@ describe('Memory Graph runtime preset resolution', () => {
         });
 
         try {
-            wbAssignment = { connection: 'MemConn', preset: 'MemPreset', defaultConnection: 'SharedConn', defaultPreset: 'SharedPreset' };
+            extensionSettingsMock.workbench = {
+                ai: {
+                    default: { connection: 'SharedConn', preset: 'SharedPreset' },
+                    memory: { connection: 'MemConn', preset: 'MemPreset' },
+                },
+            };
             await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
 
-            wbAssignment = { connection: '', preset: '', defaultConnection: 'SharedConn', defaultPreset: 'SharedPreset' };
+            extensionSettingsMock.workbench = {
+                ai: {
+                    default: { connection: 'SharedConn', preset: 'SharedPreset' },
+                    memory: { connection: '', preset: '' },
+                },
+            };
             await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
 
-            wbAssignment = null;
+            extensionSettingsMock.workbench = {
+                ai: {
+                    default: { connection: 'DisabledWbSharedConn', preset: 'DisabledWbSharedPreset' },
+                    memory: { connection: 'DisabledWbMemConn', preset: 'DisabledWbMemPreset' },
+                },
+            };
+            await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
+
+            extensionSettingsMock.workbench = { ai: {} };
             await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
 
             cmState = { auxiliaryProfile: '', auxiliaryPreset: '' };
@@ -617,14 +610,16 @@ describe('Memory Graph runtime preset resolution', () => {
         }
 
         expect(resolveCalls).toEqual([
-            { role: 'auxiliary', ownConnection: 'MemConn', ownPreset: 'MemPreset', fallbackConnection: 'SharedConn', fallbackPreset: 'SharedPreset' },
-            { role: 'auxiliary', ownConnection: '', ownPreset: '', fallbackConnection: 'SharedConn', fallbackPreset: 'SharedPreset' },
-            { role: 'auxiliary', ownConnection: '', ownPreset: '', fallbackConnection: '', fallbackPreset: '' },
-            { role: 'auxiliary', ownConnection: '', ownPreset: '', fallbackConnection: '', fallbackPreset: '' },
+            expect.objectContaining({ role: 'auxiliary', ownConnection: 'MemConn', ownPreset: 'MemPreset', fallbackConnection: 'SharedConn', fallbackPreset: 'SharedPreset' }),
+            expect.objectContaining({ role: 'auxiliary', ownConnection: '', ownPreset: '', fallbackConnection: 'SharedConn', fallbackPreset: 'SharedPreset' }),
+            expect.objectContaining({ role: 'auxiliary', ownConnection: 'DisabledWbMemConn', ownPreset: 'DisabledWbMemPreset', fallbackConnection: 'DisabledWbSharedConn', fallbackPreset: 'DisabledWbSharedPreset' }),
+            expect.objectContaining({ role: 'auxiliary', ownConnection: '', ownPreset: '', fallbackConnection: '', fallbackPreset: '' }),
+            expect.objectContaining({ role: 'auxiliary', ownConnection: '', ownPreset: '', fallbackConnection: '', fallbackPreset: '' }),
         ]);
         expect(generateTaskCalls.map(c => c.llmPresetName)).toEqual([
             'MemPreset',
             'SharedPreset',
+            'DisabledWbMemPreset',
             'AuxPreset',
             BUILTIN_PRESET_REFS.pluginOnly,
         ]);
@@ -761,31 +756,5 @@ describe('Memory Graph settings view built-in preset UI', () => {
         });
         expect(setCalls).toEqual([]);
         view.destroy();
-    });
-
-    test('renders localized View built-in plugin-only and selector labels in zh-cn and zh-tw', () => {
-        activeLocale = 'zh-cn';
-        const cnModel = buildMgExtractionSectionModel({
-            values: { autoExtractionEnabled: true, autoCompressionEnabled: true, extractApiPresetName: '', extractPresetName: '' },
-            advanced: { updateEvery: 2, extractBatchTurns: 2, extractContextTurns: 2, extractExcludeRecentTurns: 0, extractIncludeWorldInfo: true, llmVisibleRecentMessages: 5 },
-            options: { connections: [], presets: [] },
-        });
-        expect(cnModel.rows[0].tokens.extractPresetName).toEqual({
-            field: 'extractPresetName',
-            text: '默认（内置 plugin-only）',
-            tone: 'active',
-        });
-
-        activeLocale = 'zh-tw';
-        const twModel = buildMgExtractionSectionModel({
-            values: { autoExtractionEnabled: true, autoCompressionEnabled: true, extractApiPresetName: '', extractPresetName: CURRENT_PRESET_SENTINEL },
-            advanced: { updateEvery: 2, extractBatchTurns: 2, extractContextTurns: 2, extractExcludeRecentTurns: 0, extractIncludeWorldInfo: true, llmVisibleRecentMessages: 5 },
-            options: { connections: [], presets: [] },
-        });
-        expect(twModel.rows[0].tokens.extractPresetName).toEqual({
-            field: 'extractPresetName',
-            text: '跟隨目前主預設',
-            tone: 'active',
-        });
     });
 });

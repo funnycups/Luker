@@ -34,7 +34,6 @@ let runExtractionForStore;
 let ensureMemoryStoreLoaded;
 let runRecallDebug;
 let applyPluginLaneRegex;
-let resetRegexApiCacheForTests;
 let preparePlainTextToolRequest;
 let postProcessPrompt;
 
@@ -59,7 +58,6 @@ beforeAll(async () => {
 
     const pluginRegex = await import('../../public/scripts/lib/plugin-prompt-regex.js');
     applyPluginLaneRegex = pluginRegex.applyPluginLaneRegex;
-    resetRegexApiCacheForTests = pluginRegex.__resetRegexApiCacheForTests;
 
     const plainTextTools = await import('../../src/luker-dispatch/plain-text-tool-calling.js');
     preparePlainTextToolRequest = plainTextTools.preparePlainTextToolRequest;
@@ -224,7 +222,6 @@ beforeEach(() => {
     // Ensure plugin-lane regex has a real placement enum to exercise the
     // opt-out check on role=user messages, and expose connectionProfiles on
     // Luker.getContext() for runRagRecall's embedding profile lookup.
-    resetRegexApiCacheForTests();
     const activeCtx = globalThis.Luker?.getContext?.();
     if (activeCtx) {
         activeCtx.regex = {

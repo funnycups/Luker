@@ -306,16 +306,8 @@ function buildInitialMessages(context, _payload, profile) {
         : [];
 }
 
-/**
- * @internal — exposed for tests. `buildInitialMessages` would otherwise
- * be private to this module; tests use this alias to assert the system
- * prompt body against `context.__openNotes` shapes without booting the
- * full `runLoopOrchestration` loop.
- */
-export const __testBuildInitialMessages = buildInitialMessages;
-
 const NOTES_NAMESPACE = 'luker_orch_loop_notes';
-let notesFloorStatePromise = null;
+const notesFloorStateByFactory = new WeakMap();
 
 /**
  * Module-level change broadcaster for notes writes. The adapter built by
@@ -364,36 +356,27 @@ export function onNotesChanged(listener) {
 }
 
 /**
- * @internal — exposed for tests. Drop every registered listener so
- * cross-test bleed (listener from test A still firing during test B)
- * cannot mask real bugs.
- */
-export function __resetNotesChangeListenersForTesting() {
-    notesChangeListeners.clear();
-}
-
-/**
- * Singleton lookup for the `luker_orch_loop_notes` floor-state instance.
- * Mirrors `memory-graph/persistence.js::getFloorStateInstance` — once
- * created, the instance lives for the page session; structural events
- * (chat-changed, swipe, branch) are replayed automatically.
+ * Singleton lookup for the `luker_orch_loop_notes` floor-state instance,
+ * keyed by the `context.createFloorState` provider so a page session reuses
+ * one instance while isolated context providers obtain their own.
  */
 async function getNotesFloorStateInstance(context) {
-    if (!notesFloorStatePromise) {
-        if (typeof context?.createFloorState !== 'function') {
-            throw new Error('[orchestrator/loop] createFloorState API is unavailable in extension context.');
-        }
-        notesFloorStatePromise = context.createFloorState({ namespace: NOTES_NAMESPACE });
+    const factory = context?.createFloorState;
+    if (typeof factory !== 'function') {
+        throw new Error('[orchestrator/loop] createFloorState API is unavailable in extension context.');
     }
-    return notesFloorStatePromise;
-}
-
-/**
- * @internal — exposed for tests. Drop the cached singleton so subsequent
- * `getNotesFloorStateInstance` calls create a fresh instance.
- */
-export function resetNotesFloorStateInstanceForTesting() {
-    notesFloorStatePromise = null;
+    let promise = notesFloorStateByFactory.get(factory);
+    if (!promise) {
+        promise = Promise.resolve(factory.call(context, { namespace: NOTES_NAMESPACE }))
+            .catch((err) => {
+                if (notesFloorStateByFactory.get(factory) === promise) {
+                    notesFloorStateByFactory.delete(factory);
+                }
+                throw err;
+            });
+        notesFloorStateByFactory.set(factory, promise);
+    }
+    return promise;
 }
 
 /**

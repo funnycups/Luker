@@ -21,7 +21,7 @@ export async function ensureMarkdownDeps() {
     if (!_mdInitPromise) {
         _mdInitPromise = (async () => {
             try {
-                const lib = await import('../../lib.js');
+                const lib = await import('/lib.js');
                 _mdConverter = new lib.showdown.Converter({
                     simpleLineBreaks: true,
                     openLinksInNewWindow: true,
@@ -49,11 +49,4 @@ export function renderMessageMarkdown(text) {
     }
     ensureMarkdownDeps();
     return escapeHtml(text);
-}
-
-// Test-only: reset the cached singletons between tests.
-export function _resetMarkdownCacheForTests() {
-    _mdConverter = null;
-    _mdSanitizer = null;
-    _mdInitPromise = null;
 }

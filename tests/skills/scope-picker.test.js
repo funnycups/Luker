@@ -1,28 +1,39 @@
 import { describe, test, expect } from '@jest/globals';
 
 describe('scope-picker: listAllOrchPresetScopes', () => {
-    test('returns empty array when orchestrator plugin is not loaded', async () => {
-        const { listAllOrchPresetScopes } = await import('../../public/scripts/skills/scope-picker.js');
-        const context = { extensionSettings: {} };
-        expect(listAllOrchPresetScopes(context)).toEqual([]);
-    });
-
-    test('enumerates presets across all 4 modes', async () => {
-        const { listAllOrchPresetScopes } = await import('../../public/scripts/skills/scope-picker.js');
+    test('returns empty array when orchestrator extension API and scope provider are absent and ignores private extensionSettings', async () => {
+        const { listAllOrchPresetScopes, unregisterSkillScopeProvider } = await import('../../public/scripts/skills/scope-picker.js');
+        unregisterSkillScopeProvider('orch-preset');
         const context = {
             extensionSettings: {
                 orchestrator: {
                     presetLibraries: {
-                        spec: { s1: { name: 'Spec Default' } },
-                        agenda: { a1: { name: 'Agenda A' }, a2: { name: 'Agenda B' } },
-                        loop: {},
-                        director: { d1: { name: 'Director X' } },
+                        spec: { s1: { name: 'PrivateLeak' } },
                     },
                 },
             },
+            getExtensionApi: () => null,
+        };
+        expect(listAllOrchPresetScopes(context)).toEqual([]);
+    });
+
+    test('enumerates presets via context.getExtensionApi("orchestrator").listPresetScopes sorted by mode and name', async () => {
+        const { listAllOrchPresetScopes, unregisterSkillScopeProvider } = await import('../../public/scripts/skills/scope-picker.js');
+        unregisterSkillScopeProvider('orch-preset');
+        const context = {
+            getExtensionApi: (name) => (name === 'orchestrator'
+                ? {
+                    listPresetScopes: () => [
+                        { mode: 'spec', name: 'Spec Default' },
+                        { mode: 'agenda', name: 'Agenda B' },
+                        { mode: 'agenda', name: 'Agenda A' },
+                        { mode: 'director', name: 'Director X' },
+                        { mode: 'spec', name: '   ' },
+                    ],
+                }
+                : null),
         };
         const result = listAllOrchPresetScopes(context);
-        // Sorted by mode alphabetically, then by name alphabetically within mode.
         expect(result).toEqual([
             { mode: 'agenda', name: 'Agenda A' },
             { mode: 'agenda', name: 'Agenda B' },
@@ -31,23 +42,23 @@ describe('scope-picker: listAllOrchPresetScopes', () => {
         ]);
     });
 
-    test('skips entries without a name field', async () => {
-        const { listAllOrchPresetScopes } = await import('../../public/scripts/skills/scope-picker.js');
-        const context = {
-            extensionSettings: {
-                orchestrator: {
-                    presetLibraries: {
-                        spec: { s1: { name: 'Good' }, s2: {}, s3: { name: '' } },
-                        agenda: {},
-                        loop: {},
-                        director: {},
-                    },
-                },
-            },
-        };
-        expect(listAllOrchPresetScopes(context)).toEqual([
+    test('supports generic registerSkillScopeProvider("orch-preset") hook and skips entries without a name', async () => {
+        const {
+            listAllOrchPresetScopes,
+            registerSkillScopeProvider,
+        } = await import('../../public/scripts/skills/scope-picker.js');
+        const off = registerSkillScopeProvider('orch-preset', () => [
             { mode: 'spec', name: 'Good' },
+            { mode: 'spec', name: '' },
+            { mode: 'agenda' },
         ]);
+        try {
+            expect(listAllOrchPresetScopes({})).toEqual([
+                { mode: 'spec', name: 'Good' },
+            ]);
+        } finally {
+            off();
+        }
     });
 });
 

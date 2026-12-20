@@ -127,6 +127,24 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
         }));
     });
 
+    test('initOrchestraLens omits dock onDiagnose and falls back to workspace popup onInspect when Workbench is disabled', () => {
+        const harness = makeContext();
+        harness.ctx.getExtensionApi = () => null;
+        globalThis.Luker.getContext = () => harness.ctx;
+
+        initOrchestraLens();
+
+        expect(harness.attachDockMock).toHaveBeenCalledTimes(1);
+        const dockOpts = harness.attachDockMock.mock.calls[0][1];
+        expect(dockOpts.onDiagnose).toBeNull();
+        expect(dockOpts.canDiagnose()).toBe(false);
+
+        dockOpts.onInspect('orchestrator:run_1');
+        const popupEl = document.querySelector('.lw-ws-popup[data-workspace="orch"]');
+        expect(popupEl).not.toBeNull();
+        popupEl?.querySelector('.lw-ws-popup-close')?.click();
+    });
+
     test('source-luker load() invokes getRuntimePresetScope for lazy character card migration', async () => {
         const harness = makeContext({
             characters: [{ avatar: 'alice.png', name: 'Alice', data: { extensions: { orchestrator: {} } } }],
@@ -233,6 +251,28 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
             expect(harness.ctx.extensionSettings.orchestrator.singleAgentModeEnabled).toBe(true);
             orchDef.store.set('executionMode', 'director');
             expect(harness.ctx.extensionSettings.orchestrator.singleAgentModeEnabled).toBe(false);
+        } finally {
+            globalThis.Luker = prevLuker;
+        }
+    });
+
+    test('createLukerSource.searchRunStore resolves hyphenated search-tools extension API getRunStore', () => {
+        const fakeRunStore = { subscribe: () => () => {}, getCurrentRun: () => null };
+        const requestedNames = [];
+        const harness = makeContext();
+        const origGetExtensionApi = harness.ctx.getExtensionApi;
+        harness.ctx.getExtensionApi = (name) => {
+            requestedNames.push(name);
+            if (name === 'search-tools') return { getRunStore: () => fakeRunStore };
+            return origGetExtensionApi(name);
+        };
+        const prevLuker = globalThis.Luker;
+        globalThis.Luker = { getContext: () => harness.ctx };
+        try {
+            const source = createLukerSource();
+            expect(source.searchRunStore()).toBe(fakeRunStore);
+            expect(requestedNames).toContain('search-tools');
+            expect(requestedNames).not.toContain('search_tools');
         } finally {
             globalThis.Luker = prevLuker;
         }

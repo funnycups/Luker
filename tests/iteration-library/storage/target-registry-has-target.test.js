@@ -1,18 +1,22 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
-import { registerTarget, hasTarget, clearRegistry } from '/scripts/iteration-library/storage/target-registry.js';
+import { createTargetRegistry } from '/scripts/iteration-library/storage/target-registry.js';
 
 const HANDLER = { read: async () => ({}), write: async () => {}, describe: () => 'x' };
 
-beforeEach(() => clearRegistry());
+let registerTarget;
+let hasTarget;
+
+beforeEach(() => {
+    ({ registerTarget, hasTarget } = createTargetRegistry());
+});
 
 describe('hasTarget', () => {
-    test('reflects registration and clearRegistry', () => {
+    test('reflects registration on its registry instance without leaking to fresh instances', () => {
         expect(hasTarget('skill-registry')).toBe(false);
         registerTarget('skill-registry', HANDLER);
         expect(hasTarget('skill-registry')).toBe(true);
         expect(hasTarget('preset')).toBe(false);
-        clearRegistry();
-        expect(hasTarget('skill-registry')).toBe(false);
+        expect(createTargetRegistry().hasTarget('skill-registry')).toBe(false);
     });
 
     test('returns false for non-string input', () => {

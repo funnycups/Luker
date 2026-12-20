@@ -18,11 +18,9 @@
  *     agent may want to quote an injected entry verbatim for
  *     terminology consistency.
  *
- * Production loads entries via `getSortedEntries` from `world-info.js`,
- * which is unsafe to import in the Node test runner because its
- * sibling `lib.js` is a build-only bundle. Tests inject the fixture
- * through `context.__getSortedEntriesFn`; the loader prefers the
- * injected hook and falls back to dynamic import in production.
+ * Entries and world book scope bindings are resolved from the passed
+ * context or `Luker.getContext()` via `worldInfoEntry.getSorted` and
+ * `lorebookHelpers.collectWorldBookSources`.
  */
 
 import { ToolError } from '../loop-runtime.js';
@@ -55,9 +53,8 @@ function entryMatchesFilter(entry, compiled) {
 }
 
 /**
- * Production: read `getSorted` from ctx.worldInfoEntry. Tests: prefer
- * the injected `context.__getSortedEntriesFn` hook to bypass the
- * build-only `lib.js` chain.
+ * Read `worldInfoEntry.getSorted` from the passed context or
+ * `Luker.getContext()`.
  *
  * `getSortedEntries` returns every entry from every enabled book,
  * INCLUDING entries the user has toggled off in the WI panel
@@ -68,16 +65,14 @@ function entryMatchesFilter(entry, compiled) {
  * `lorebook_get` even though the user explicitly turned it off.
  */
 async function loadAllEnabledEntries(context) {
-    let entries;
-    if (typeof context?.__getSortedEntriesFn === 'function') {
-        const result = await context.__getSortedEntriesFn();
-        entries = Array.isArray(result) ? result : [];
-    } else {
-        const getSorted = Luker.getContext().worldInfoEntry?.getSorted;
-        if (typeof getSorted !== 'function') return [];
-        const raw = await getSorted();
-        entries = Array.isArray(raw) ? raw : [];
-    }
+    const getSorted = typeof context?.worldInfoEntry?.getSorted === 'function'
+        ? context.worldInfoEntry.getSorted
+        : (typeof Luker !== 'undefined' && typeof Luker.getContext === 'function'
+            ? Luker.getContext()?.worldInfoEntry?.getSorted
+            : null);
+    if (typeof getSorted !== 'function') return [];
+    const raw = await getSorted();
+    const entries = Array.isArray(raw) ? raw : [];
     return entries.filter(e => !e?.disable);
 }
 
@@ -201,22 +196,14 @@ export async function execLorebookGet(args, context) {
  * resolve in priority order — character primary, character_aux, chat,
  * global — and the first writer wins so a book bound at multiple scopes
  * is tagged by its strongest binding.
- *
- * Production reads everything off `Luker.getContext()`. Tests inject
- * `context.__getWorldScopesFn` to bypass the global, matching the
- * `__getSortedEntriesFn` seam used by `loadAllEnabledEntries`. When
- * Luker is unavailable (or fields throw), the map is returned as-is
- * and per-book lookups gracefully fall back to `unknown`.
  */
 async function loadWorldBookScopes(context) {
-    if (typeof context?.__getWorldScopesFn === 'function') {
-        const injected = await context.__getWorldScopesFn();
-        if (injected instanceof Map) return injected;
-        if (injected && typeof injected === 'object') return new Map(Object.entries(injected));
-        return new Map();
-    }
-    if (typeof Luker === 'undefined' || typeof Luker.getContext !== 'function') return new Map();
-    const ctx = Luker.getContext();
+    const hasLocalScopes = Boolean(
+        context && (Array.isArray(context.characters) || context.chatWorldInfo || typeof context.getCharaAuxWorlds === 'function'),
+    );
+    const ctx = hasLocalScopes
+        ? context
+        : (typeof Luker !== 'undefined' && typeof Luker.getContext === 'function' ? Luker.getContext() : null);
     if (!ctx) return new Map();
     const characters = Array.isArray(ctx.characters) ? ctx.characters : [];
     const character = characters[ctx.characterId] || null;

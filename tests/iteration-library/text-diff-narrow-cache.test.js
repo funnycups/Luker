@@ -22,7 +22,6 @@
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 
 let renderInlineTextDiffHtml;
-let _testOnly_refreshNarrowViewport;
 
 let restoreWindow;
 let innerWidthGetterCalls;
@@ -80,7 +79,6 @@ beforeEach(async () => {
     jest.resetModules();
     const mod = await import('../../public/scripts/iteration-library/text-diff.js');
     renderInlineTextDiffHtml = mod.renderInlineTextDiffHtml;
-    _testOnly_refreshNarrowViewport = mod._testOnly_refreshNarrowViewport;
     // Module init may have read innerWidth once as a bootstrap — that's
     // permitted. Reset the counter before each test asserts on the hot
     // path so we measure what `renderInlineTextDiffHtml` itself reads.
@@ -146,19 +144,19 @@ describe('text-diff — narrow-viewport cache (no per-call innerWidth reads)', (
         const html = renderInlineTextDiffHtml('a', 'b', { forceOpen: true });
         expect(html).toMatch(/<details class="luker_lib_diff" open>/);
     });
-});
 
-describe('text-diff — narrow-viewport refresh helper (exported for popup teardown)', () => {
-    test('exports a _testOnly_refreshNarrowViewport for invalidating the cache', () => {
-        // The helper isn't part of the public API; it exists so tests
-        // can force a re-read without triggering a real layout. The
-        // production cache is driven by matchMedia, but the helper proves
-        // the cache CAN be re-evaluated if a popup ever needs to nudge it
-        // (e.g. mobile keyboard show/hide that doesn't fire matchMedia).
-        expect(typeof _testOnly_refreshNarrowViewport).toBe('function');
-        // Calling it must NOT read innerWidth either: the refresh path
-        // uses matchMedia.matches, not the legacy property read.
-        _testOnly_refreshNarrowViewport();
+    test('cache flips back to wide when matchMedia notifies a viewport-change back above breakpoint', () => {
+        mqListeners.forEach(({ mql, fn }) => {
+            mql.matches = true;
+            fn({ matches: true, media: mql.media });
+        });
+        expect(renderInlineTextDiffHtml('a', 'b')).toMatch(/<details class="luker_lib_diff">/);
+
+        mqListeners.forEach(({ mql, fn }) => {
+            mql.matches = false;
+            fn({ matches: false, media: mql.media });
+        });
+        expect(renderInlineTextDiffHtml('a', 'b')).toMatch(/<details class="luker_lib_diff" open>/);
         expect(innerWidthGetterCalls).toBe(0);
     });
 });

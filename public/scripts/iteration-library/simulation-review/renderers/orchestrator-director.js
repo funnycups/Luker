@@ -1,3 +1,4 @@
+import { registerSimulationRenderer } from '../registry.js';
 import { appendShared, appendToolStatusChip, appendToolSourceChip, jsonOrText } from './shared.js';
 
 export function render(payload, i18n) {
@@ -50,3 +51,7 @@ export function render(payload, i18n) {
 
     return root;
 }
+
+registerSimulationRenderer('orch-director', render, {
+    title: (i18n) => i18n('sim.title.orch_director', 'Simulation Review — Orchestrator (Director)'),
+});

@@ -10,6 +10,7 @@
 // dispatch onto a sidecar.
 
 import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
 // agenda-runtime.js + defaults.js consume core symbols via
 // `Luker.getContext()` after upstream commit 571c529c2. Provide a
@@ -36,6 +37,7 @@ globalThis.Luker = {
             yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
         },
         extensionSettings: __sillyTavernSettings,
+        resolveTaskAi: createTestResolveTaskAi(),
     }),
 };
 

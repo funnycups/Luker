@@ -618,35 +618,31 @@ export function sanitizeLoopProfile(input) {
     return out;
 }
 
-let floorStatePromise = null;
+const floorStateByFactory = new WeakMap();
 
 /**
- * Lazy singleton holding the floor-state instance for orchestrator anchors.
- * The instance lives for the page session; its data namespace is kept in
- * sync with chat structure by core driving `settleXxx` from `floor-state.js`
- * on every structural transition — callers do not need to recreate it.
+ * Lazy singleton holding the floor-state instance for orchestrator anchors,
+ * keyed by `context.createFloorState`. The instance lives for the page
+ * session; its data namespace is kept in sync with chat structure by core
+ * driving `settleXxx` from `floor-state.js` on every structural transition.
  */
 async function getFloorStateInstance(context) {
-    if (!floorStatePromise) {
-        if (typeof context?.createFloorState !== 'function') {
-            throw new Error('[orchestrator] createFloorState API is unavailable in extension context.');
-        }
-        floorStatePromise = context.createFloorState({ namespace: STATE_NAMESPACE })
+    const factory = context?.createFloorState;
+    if (typeof factory !== 'function') {
+        throw new Error('[orchestrator] createFloorState API is unavailable in extension context.');
+    }
+    let promise = floorStateByFactory.get(factory);
+    if (!promise) {
+        promise = Promise.resolve(factory.call(context, { namespace: STATE_NAMESPACE }))
             .catch((err) => {
-                floorStatePromise = null;  // do not cache rejection
+                if (floorStateByFactory.get(factory) === promise) {
+                    floorStateByFactory.delete(factory);
+                }
                 throw err;
             });
+        floorStateByFactory.set(factory, promise);
     }
-    return floorStatePromise;
-}
-
-/**
- * Test escape hatch: drop the cached singleton so subsequent
- * `getFloorStateInstance` calls create a fresh instance. Production code
- * never needs this — the instance lives for the page session.
- */
-export function resetFloorStateInstanceForTesting() {
-    floorStatePromise = null;
+    return promise;
 }
 
 // Legacy v0 sidecars (`luker_orchestrator_anchor_<playableFloor>`) were keyed

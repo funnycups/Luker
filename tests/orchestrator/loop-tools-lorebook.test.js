@@ -17,10 +17,8 @@
  *     quote an injected entry verbatim for terminology consistency.
  *   - Both tools surface structured `ToolError`s for empty inputs and
  *     missing entries so the agent reads the failure and self-corrects.
- *   - Production loads entries via `getSortedEntries` from the world-info
- *     bundle (which pulls a build-only `lib.js`); tests inject the
- *     fixture through `context.__getSortedEntriesFn`. The implementation
- *     prefers the injected hook over the dynamic import when available.
+ *   - Entries and world book scope bindings are resolved via
+ *     `context.worldInfoEntry.getSorted` and `collectWorldBookSources`.
  */
 
 import { describe, test, expect } from '@jest/globals';
@@ -39,7 +37,7 @@ import { ToolError } from '../../public/scripts/extensions/orchestrator/loop-run
 
 function makeFixture(entries, opts = {}) {
     return {
-        __getSortedEntriesFn: async () => entries,
+        worldInfoEntry: { getSorted: async () => entries },
         __lukerRun: opts.activated
             ? { activatedEntryKeys: new Set(opts.activated) }
             : undefined,
@@ -59,7 +57,7 @@ describe('execLorebookSearch (regex)', () => {
             { world: 'main', uid: 1, key: ['张明远'], content: '张明远站在窗边\n手里端着茶杯' },
             { world: 'side', uid: 2, key: ['李府'], content: '李府的庭院冷清' },
         ];
-        const ctx = { __getSortedEntriesFn: async () => entries, __lukerRun: { activatedEntryKeys: new Set() } };
+        const ctx = { worldInfoEntry: { getSorted: async () => entries }, __lukerRun: { activatedEntryKeys: new Set() } };
         const result = await execLorebookSearch({ pattern: '茶杯|庭院' }, ctx);
         expect(result.output).toContain('[main] 张明远:2: 手里端着茶杯');
         expect(result.output).toContain('[side] 李府:1: 李府的庭院冷清');
@@ -70,7 +68,7 @@ describe('execLorebookSearch (regex)', () => {
             { world: 'main', uid: 1, key: ['张'], content: '张三' },
             { world: 'side', uid: 2, key: ['李'], content: '李四' },
         ];
-        const ctx = { __getSortedEntriesFn: async () => entries, __lukerRun: { activatedEntryKeys: new Set() } };
+        const ctx = { worldInfoEntry: { getSorted: async () => entries }, __lukerRun: { activatedEntryKeys: new Set() } };
         const result = await execLorebookSearch({ pattern: '.', book: 'side' }, ctx);
         expect(result.output).toContain('[side]');
         expect(result.output).not.toContain('[main]');
@@ -81,21 +79,21 @@ describe('execLorebookSearch (regex)', () => {
             { world: 'main', uid: 1, key: ['张'], content: '张三' },
             { world: 'main', uid: 2, key: ['李'], content: '李四' },
         ];
-        const ctx = { __getSortedEntriesFn: async () => entries, __lukerRun: { activatedEntryKeys: new Set(['main.1']) } };
+        const ctx = { worldInfoEntry: { getSorted: async () => entries }, __lukerRun: { activatedEntryKeys: new Set(['main.1']) } };
         const result = await execLorebookSearch({ pattern: '.' }, ctx);
         expect(result.output).not.toContain('张');
         expect(result.output).toContain('李');
     });
 
     test('invalid regex returns ok=false with escape hint', async () => {
-        const ctx = { __getSortedEntriesFn: async () => [] };
+        const ctx = { worldInfoEntry: { getSorted: async () => [] } };
         const result = await execLorebookSearch({ pattern: '[bad' }, ctx);
         expect(result.ok).toBe(false);
         expect(result.error).toMatch(/escape regex metacharacters/);
     });
 
     test('missing pattern argument throws ToolError', async () => {
-        const ctx = { __getSortedEntriesFn: async () => [] };
+        const ctx = { worldInfoEntry: { getSorted: async () => [] } };
         await expect(execLorebookSearch({}, ctx)).rejects.toThrow(/pattern/i);
     });
 
@@ -122,7 +120,7 @@ describe('execLorebookSearch (regex)', () => {
         const entries = [
             { world: 'main', uid: 1, key: ['张', '李'], content: 'twokeys' },
         ];
-        const ctx = { __getSortedEntriesFn: async () => entries, __lukerRun: { activatedEntryKeys: new Set() } };
+        const ctx = { worldInfoEntry: { getSorted: async () => entries }, __lukerRun: { activatedEntryKeys: new Set() } };
         const result = await execLorebookSearch({ pattern: 'twokeys' }, ctx);
         expect(result.output).toContain('[main] 张|李:1: twokeys');
     });
@@ -131,7 +129,7 @@ describe('execLorebookSearch (regex)', () => {
         const entries = [
             { world: 'main', uid: 7, key: [], content: 'no-keys-here' },
         ];
-        const ctx = { __getSortedEntriesFn: async () => entries, __lukerRun: { activatedEntryKeys: new Set() } };
+        const ctx = { worldInfoEntry: { getSorted: async () => entries }, __lukerRun: { activatedEntryKeys: new Set() } };
         const result = await execLorebookSearch({ pattern: 'no-keys-here' }, ctx);
         expect(result.output).toContain('[main] uid:7:1: no-keys-here');
     });
@@ -188,7 +186,7 @@ describe('execLorebookGet uid addressing + richer output', () => {
     ];
 
     test('fetches by uid and returns {book, uid, name, key, content}', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const result = await execLorebookGet({ uid: 1 }, ctx);
         expect(result).toEqual({
             book: 'global', uid: 1, name: 'Autumn', key: ['autumn'], content: 'fall lore',
@@ -196,7 +194,7 @@ describe('execLorebookGet uid addressing + richer output', () => {
     });
 
     test('fetches by entry_key and still returns uid + name', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const result = await execLorebookGet({ entry_key: 'scribe' }, ctx);
         expect(result.uid).toBe(2);
         expect(result.name).toBe('Scribe');
@@ -204,13 +202,13 @@ describe('execLorebookGet uid addressing + richer output', () => {
     });
 
     test('throws ToolError when both uid and entry_key are provided', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         await expect(execLorebookGet({ uid: 1, entry_key: 'autumn' }, ctx))
             .rejects.toThrow(/exactly one of/i);
     });
 
     test('throws ToolError when neither uid nor entry_key is provided', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         await expect(execLorebookGet({}, ctx)).rejects.toThrow(/exactly one of/i);
     });
 
@@ -219,14 +217,14 @@ describe('execLorebookGet uid addressing + richer output', () => {
             { world: 'a', uid: 1, comment: 'A', key: ['x'], content: 'in-a' },
             { world: 'b', uid: 1, comment: 'B', key: ['x'], content: 'in-b' },
         ];
-        const ctx = { __getSortedEntriesFn: async () => entries };
+        const ctx = { worldInfoEntry: { getSorted: async () => entries } };
         const result = await execLorebookGet({ uid: 1, book: 'b' }, ctx);
         expect(result.book).toBe('b');
         expect(result.content).toBe('in-b');
     });
 
     test('throws ToolError when uid not found', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         await expect(execLorebookGet({ uid: 999 }, ctx)).rejects.toThrow(/not found/i);
     });
 });
@@ -273,7 +271,7 @@ describe('central dispatcher includes lorebook tools (Task 9)', () => {
             { world: 'global', uid: 1, key: ['a'], content: 'x' },
             { world: 'global', uid: 2, key: ['b'], content: 'y' },
         ];
-        const ctx = { __getSortedEntriesFn: async () => entries };
+        const ctx = { worldInfoEntry: { getSorted: async () => entries } };
         const result = await executeLoopTool('world_book_list', {}, ctx);
         expect(result.ok).toBe(true);
         expect(result.output).toContain('[unknown] global (2 entries)');
@@ -283,7 +281,7 @@ describe('central dispatcher includes lorebook tools (Task 9)', () => {
         const entries = [
             { world: 'global', uid: 1, comment: 'A', key: ['a'], content: 'x' },
         ];
-        const ctx = { __getSortedEntriesFn: async () => entries };
+        const ctx = { worldInfoEntry: { getSorted: async () => entries } };
         const result = await executeLoopTool('lorebook_list', { book_name: 'global' }, ctx);
         expect(result.ok).toBe(true);
         expect(result.output).toContain('uid=1 name=A key=a');
@@ -327,8 +325,10 @@ describe('execWorldBookList', () => {
             { world: 'character', uid: 3, key: ['c'], content: 'z' },
         ];
         const ctx = {
-            __getSortedEntriesFn: async () => entries,
-            __getWorldScopesFn: async () => ({ global: 'global', character: 'character' }),
+            worldInfoEntry: { getSorted: async () => entries },
+            characters: [{ avatar: 'a.png', data: { extensions: { world: 'character' } } }],
+            characterId: 0,
+            chatWorldInfo: { globalSelection: ['global'] },
         };
         const { execWorldBookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
@@ -341,8 +341,8 @@ describe('execWorldBookList', () => {
 
     test('returns ok=true with empty output when no books visible', async () => {
         const ctx = {
-            __getSortedEntriesFn: async () => [],
-            __getWorldScopesFn: async () => ({}),
+            worldInfoEntry: { getSorted: async () => [] },
+            chatWorldInfo: { globalSelection: [] },
         };
         const { execWorldBookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
@@ -357,8 +357,8 @@ describe('execWorldBookList', () => {
             { world: 'real', uid: 2, key: ['b'], content: 'y' },
         ];
         const ctx = {
-            __getSortedEntriesFn: async () => entries,
-            __getWorldScopesFn: async () => ({ real: 'chat' }),
+            worldInfoEntry: { getSorted: async () => entries },
+            chatWorldInfo: { getNames: () => ['real'], globalSelection: [] },
         };
         const { execWorldBookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
@@ -375,9 +375,9 @@ describe('execWorldBookList', () => {
             { world: 'global', uid: 3, key: ['c'], content: 'z' },
         ];
         const ctx = {
-            __getSortedEntriesFn: async () => entries,
+            worldInfoEntry: { getSorted: async () => entries },
             // scope map only knows about 'global'; 'orphan' should fall back.
-            __getWorldScopesFn: async () => ({ global: 'global' }),
+            chatWorldInfo: { globalSelection: ['global'] },
         };
         const { execWorldBookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
@@ -397,7 +397,7 @@ describe('execLorebookList', () => {
     ];
 
     test('emits grep-style index line per entry in the named book', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const { execLorebookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
         );
@@ -411,7 +411,7 @@ describe('execLorebookList', () => {
 
     test('activated entries are excluded silently', async () => {
         const ctx = {
-            __getSortedEntriesFn: async () => FIXTURE,
+            worldInfoEntry: { getSorted: async () => FIXTURE },
             __lukerRun: { activatedEntryKeys: new Set(['global.2']) },
         };
         const { execLorebookList } = await import(
@@ -424,7 +424,7 @@ describe('execLorebookList', () => {
     });
 
     test('range "0~5" narrows to inclusive uid window', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const { execLorebookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
         );
@@ -435,7 +435,7 @@ describe('execLorebookList', () => {
     });
 
     test('range "5~" includes entries with uid >= 5', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const { execLorebookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
         );
@@ -445,7 +445,7 @@ describe('execLorebookList', () => {
     });
 
     test('range "~2" includes entries with uid <= 2', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const { execLorebookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
         );
@@ -456,7 +456,7 @@ describe('execLorebookList', () => {
     });
 
     test('single-uid range "7" narrows to one entry', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const { execLorebookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
         );
@@ -467,7 +467,7 @@ describe('execLorebookList', () => {
     });
 
     test('throws ToolError when book_name missing', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const { execLorebookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
         );
@@ -478,7 +478,7 @@ describe('execLorebookList', () => {
     });
 
     test('returns ok=true with empty output when book has no entries', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const { execLorebookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
         );
@@ -488,7 +488,7 @@ describe('execLorebookList', () => {
 
     test('entry with no comment falls back to empty name field', async () => {
         const entries = [{ world: 'global', uid: 1, comment: '', key: ['k'], content: 'c' }];
-        const ctx = { __getSortedEntriesFn: async () => entries };
+        const ctx = { worldInfoEntry: { getSorted: async () => entries } };
         const { execLorebookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
         );
@@ -497,7 +497,7 @@ describe('execLorebookList', () => {
     });
 
     test('throws ToolError on malformed range "abc~5"', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const { execLorebookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
         );
@@ -509,7 +509,7 @@ describe('execLorebookList', () => {
     });
 
     test('throws ToolError on reversed range "5~3"', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const { execLorebookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
         );
@@ -521,7 +521,7 @@ describe('execLorebookList', () => {
     });
 
     test('throws ToolError on fractional range "2.5~7"', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const { execLorebookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
         );
@@ -533,7 +533,7 @@ describe('execLorebookList', () => {
     });
 
     test('accepts alternative separators "-" and ".."', async () => {
-        const ctx = { __getSortedEntriesFn: async () => FIXTURE };
+        const ctx = { worldInfoEntry: { getSorted: async () => FIXTURE } };
         const { execLorebookList } = await import(
             '../../public/scripts/extensions/orchestrator/loop-tools/lorebook.js'
         );
@@ -596,7 +596,7 @@ describe('runLoopOrchestration propagates payload.__lukerRun into tool context (
         const fakeEntries = SAMPLE_ENTRIES;
         const context = {
             chat: [],
-            __getSortedEntriesFn: async () => fakeEntries,
+            worldInfoEntry: { getSorted: async () => fakeEntries },
         };
         const payload = {
             signal: new AbortController().signal,
@@ -766,7 +766,7 @@ describe('disabled entries (entry.disable === true) are invisible to all four di
 
     function ctx(extra = {}) {
         return {
-            __getSortedEntriesFn: async () => ENTRIES,
+            worldInfoEntry: { getSorted: async () => ENTRIES },
             __lukerRun: { activatedEntryKeys: new Set() },
             ...extra,
         };
@@ -801,7 +801,7 @@ describe('disabled entries (entry.disable === true) are invisible to all four di
             { world: 'HiddenBook', uid: 10, key: ['x'], content: 'X', comment: 'x', disable: true },
             { world: 'HiddenBook', uid: 11, key: ['y'], content: 'Y', comment: 'y', disable: true },
         ];
-        const result = await execWorldBookList({}, ctx({ __getSortedEntriesFn: async () => [...ENTRIES, ...allDisabled] }));
+        const result = await execWorldBookList({}, ctx({ worldInfoEntry: { getSorted: async () => [...ENTRIES, ...allDisabled] } }));
         // BookA and BookB have 1 enabled entry each; HiddenBook has 0 and must not appear.
         expect(result.output).toContain('BookA (1 ');
         expect(result.output).toContain('BookB (1 ');

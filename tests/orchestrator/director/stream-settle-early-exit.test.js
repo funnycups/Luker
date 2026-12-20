@@ -1,4 +1,7 @@
 import { describe, expect, test, jest } from '@jest/globals';
+import { createTestResolveTaskAi } from '../../_mock-task-ai.js';
+
+globalThis.Luker = { getContext: () => ({ resolveTaskAi: createTestResolveTaskAi() }) };
 import { createSubagentDispatcher } from '../../../public/scripts/extensions/orchestrator/director-tools.js';
 import { createMessageEditorHandle } from '../../../public/scripts/message-takeover.js';
 

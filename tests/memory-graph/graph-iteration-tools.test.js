@@ -76,10 +76,13 @@ describe('reads', () => {
         expect(events.nodes.map((n) => n.id)).toEqual(['n_3', 'n_4']);
     });
 
-    test('search_nodes keyword mode scores title over fields', async () => {
+    test('search_nodes keyword mode returns deterministic graph order with matchedFields and no heuristic score', async () => {
         const e = env();
-        const res = await tools.executeGraphReadTool({ name: 'mg_graph_search_nodes', args: { query: 'bryn' } }, e);
-        expect(res.matches[0].id).toBe('n_2');
+        const res = await tools.executeGraphReadTool({ name: 'mg_graph_search_nodes', args: { query: 'lit' } }, e);
+        expect(res.matches.map(m => m.id)).toEqual(['n_3', 'n_2']);
+        expect(res.matches[0]).not.toHaveProperty('score');
+        expect(res.matches[0].matchedFields).toContain('summary');
+        expect(res.matches[1].matchedFields).toContain('state');
     });
 
     test('node_detail returns edges with degree and relations', async () => {

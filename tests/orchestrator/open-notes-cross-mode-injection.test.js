@@ -23,6 +23,7 @@
 // registry / handlers run real).
 
 import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
 // ─── Ambient ST globals (same shape as skill-resolution-runtime-plumbing.test.js) ──
 const __sillyTavernSettings = {
@@ -44,6 +45,7 @@ globalThis.Luker = {
             yaml: { dump: (v) => JSON.stringify(v), load: (s) => JSON.parse(s) },
         },
         extensionSettings: __sillyTavernSettings,
+        resolveTaskAi: createTestResolveTaskAi(),
     }),
 };
 

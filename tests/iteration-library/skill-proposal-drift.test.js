@@ -19,7 +19,7 @@ import { createSkillsRouter } from '../../src/endpoints/skills.js';
 import { createSkillRepository } from '../../src/skills/repository.js';
 import { createSkillsApi } from '../../public/scripts/skills/api-client.js';
 import { createBus } from '/scripts/iteration-library/proposal-bus/bus.js';
-import { clearRegistry } from '/scripts/iteration-library/storage/target-registry.js';
+import { createTargetRegistry } from '/scripts/iteration-library/storage/target-registry.js';
 import { skillAuthor } from '/scripts/iteration-library/proposal-bus/kinds/skill-author.js';
 import { runSkillIterStudioTool, ensureSkillRegistryTarget } from '/scripts/iteration-library/tools/skill-iter-studio.js';
 
@@ -40,6 +40,7 @@ let realFetch;
 let previousLuker;
 let tmpRoot;
 let repo;
+let targetRegistry;
 
 beforeAll(async () => {
     const app = express();
@@ -62,7 +63,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-    clearRegistry();
+    targetRegistry = createTargetRegistry();
     tmpRoot = await fs.mkdtemp(join(tmpdir(), 'skill-drift-'));
     repo = createSkillRepository(tmpRoot);
     await repo.install({
@@ -97,8 +98,8 @@ async function stage(bus, call) {
 }
 
 function newBus() {
-    ensureSkillRegistryTarget();
-    const bus = createBus();
+    ensureSkillRegistryTarget(targetRegistry);
+    const bus = createBus({ targetRegistry });
     bus.registerKind('skill-author', skillAuthor);
     return bus;
 }

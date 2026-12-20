@@ -1,4 +1,5 @@
 import { describe, expect, test, jest, beforeAll } from '@jest/globals';
+import { createTestResolveTaskAi } from '../../_mock-task-ai.js';
 import {
     handleDirectorDispatch,
     runMainAgentLoop,
@@ -8,7 +9,7 @@ import { createMessageEditorHandle } from '../../../public/scripts/message-takeo
 
 beforeAll(() => {
     const stub = {
-        getContext: () => ({ createMessageEditorHandle }),
+        getContext: () => ({ createMessageEditorHandle, resolveTaskAi: createTestResolveTaskAi() }),
     };
     globalThis.Luker = stub;
     globalThis.st = stub;

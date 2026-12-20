@@ -1,8 +1,8 @@
-import { describe, test, expect, jest } from '@jest/globals';
+import { describe, test, expect, beforeEach, jest } from '@jest/globals';
 import { renderProposalCard } from '/scripts/iteration-library/proposal-bus/render-card.js';
-import { createBus } from '/scripts/iteration-library/proposal-bus/bus.js';
+import { createBus as rawCreateBus } from '/scripts/iteration-library/proposal-bus/bus.js';
 import { presetClone } from '/scripts/iteration-library/proposal-bus/kinds/preset-clone.js';
-import { registerTarget, clearRegistry } from '/scripts/iteration-library/storage/target-registry.js';
+import { createTargetRegistry } from '/scripts/iteration-library/storage/target-registry.js';
 
 const HANDLER = {
     renderDiffCard: () => '<div class="diff">DIFF</div>',
@@ -190,7 +190,12 @@ describe('renderProposalCard', () => {
 });
 
 describe('preset-clone descriptor suppresses the Rollback button even with non-empty inverse', () => {
-    beforeEach(() => clearRegistry());
+    let targetRegistry;
+    const registerTarget = (...args) => targetRegistry.registerTarget(...args);
+    const createBus = (opts = {}) => rawCreateBus({ targetRegistry, ...opts });
+    beforeEach(() => {
+        targetRegistry = createTargetRegistry();
+    });
 
     function presetLiveHandler(initial) {
         let s = JSON.parse(JSON.stringify(initial));

@@ -1,3 +1,4 @@
+import { registerSimulationRenderer } from '../registry.js';
 import { appendShared, appendToolStatusChip, appendToolSourceChip, jsonOrText } from './shared.js';
 
 export function render(payload, i18n) {
@@ -55,3 +56,7 @@ function renderTurns(parent, turns, basePath, i18n) {
         });
     });
 }
+
+registerSimulationRenderer('orch-spec', render, {
+    title: (i18n) => i18n('sim.title.orch_spec', 'Simulation Review — Orchestrator (Spec)'),
+});

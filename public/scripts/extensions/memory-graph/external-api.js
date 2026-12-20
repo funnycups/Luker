@@ -147,25 +147,3 @@ export function addInjectionChangedListener(cb) {
     _changeListeners.add(cb);
     return () => { _changeListeners.delete(cb); };
 }
-
-/** @internal test helper: set a snapshot directly */
-export function __setInjectedForTest(payload) {
-    __recordInjectedNodeIds(payload);
-}
-
-/** @internal test helper: clear the snapshot back to empty sets */
-export function __resetInjectedForTest() {
-    injectedState = {
-        alwaysInjectIds: new Set(),
-        recallSelectedIds: new Set(),
-    };
-}
-
-/**
- * @internal test helper: drop every registered injection-changed listener
- * and reset the cached visibleIds snapshot to an empty Set.
- */
-export function __resetListenersForTest() {
-    _changeListeners.clear();
-    _lastVisibleIds = new Set();
-}

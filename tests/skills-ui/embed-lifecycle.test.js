@@ -84,15 +84,6 @@ async function createRealSkillsAdapter({ deleteOverride } = {}) {
     return { dir, repo, api, seed };
 }
 
-async function waitUntil(predicate, timeoutMs = 5000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-        if (await predicate()) return;
-        await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    throw new Error('Timed out waiting for async lifecycle condition');
-}
-
 function makeContext({
     skills,
     extensionSettings = {},
@@ -320,6 +311,36 @@ describe('embed-lifecycle — character handlers', () => {
         expect(api.previewExtractEmbed).not.toHaveBeenCalled();
     });
 
+    test('checkCharEmbeddedSkills: failure does not suppress future prompts and surfaces error via toastr', async () => {
+        const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
+        const { repo, api } = await createRealSkillsAdapter();
+        api.previewExtractEmbed.mockRejectedValueOnce(new Error('network boom'));
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const payload = makePayload(['s1']);
+        const ctx = makeContext({
+            skills: api,
+            characters: [{
+                avatar: 'Retry.png',
+                data: { extensions: { luker: { embedded_skills_source: payload } } },
+            }],
+            characterId: 0,
+        });
+        try {
+            await mod.checkCharEmbeddedSkills({ context: ctx });
+            expect(ctx.accountStorage.getItem('AlertSkills_Retry.png')).toBeNull();
+            expect(global.toastr.error).toHaveBeenCalledWith(expect.stringContaining('network boom'));
+            expect(errSpy).toHaveBeenCalled();
+
+            // Retry succeeds and marks prompt key only after flow completes
+            await mod.checkCharEmbeddedSkills({ context: ctx });
+            expect(ctx.accountStorage.getItem('AlertSkills_Retry.png')).toBe('true');
+            const installed = await repo.list({ scope: { kind: 'character', characterFile: 'Retry.png' } });
+            expect(installed.map(s => s.name)).toEqual(['s1']);
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
+
     test('onCharacterDeletedCascade: clears prompt flag synchronously without invoking skills network cascade', async () => {
         const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
         const { repo, api, seed } = await createRealSkillsAdapter();
@@ -413,6 +434,26 @@ describe('embed-lifecycle — preset handlers', () => {
             presetName: 'rp4',
         }, { context: ctx });
         expect(api.previewExtractEmbed).not.toHaveBeenCalled();
+    });
+
+    test('checkPresetEmbeddedSkills: failure does not suppress future prompts and surfaces error via toastr', async () => {
+        const mod = await import('../../public/scripts/skills/embed-lifecycle.js');
+        const { api } = await createRealSkillsAdapter();
+        api.previewExtractEmbed.mockRejectedValueOnce(new Error('preset preview failed'));
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const payload = makePayload(['s1']);
+        const ctx = makeContext({ skills: api });
+        try {
+            await mod.checkPresetEmbeddedSkills({
+                data: { extensions: { luker: { embedded_skills_source: payload } } },
+                presetName: 'rp-retry',
+            }, { context: ctx });
+            expect(ctx.accountStorage.getItem('AlertSkills_preset_rp-retry')).toBeNull();
+            expect(global.toastr.error).toHaveBeenCalledWith(expect.stringContaining('preset preview failed'));
+            expect(errSpy).toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
+        }
     });
 
     test('onPresetDeletedCascade: clears prompt flag synchronously without invoking skills network cascade', async () => {

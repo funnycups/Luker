@@ -46,11 +46,10 @@ const LOG_SUFFIX = '__floor_log';
 
 /**
  * Compose a `LOG_WRITE_FAILED` hint that names the offending log namespace
- * and folds in the underlying writer's hint (if any) within the 120-char
- * cap that `makeStateError` enforces on every envelope hint.
+ * and folds in the underlying writer's hint (if any).
  */
 function logWriteFailedHint(namespace, underlyingHint) {
-    return `private log ${namespace}__floor_log: ${underlyingHint || 'write rejected'}`.slice(0, 120);
+    return `private log ${namespace}__floor_log: ${underlyingHint || 'write rejected'}`;
 }
 
 /**
@@ -702,7 +701,7 @@ export function createFloorStateWithDeps(options, deps) {
             } catch (reducerError) {
                 return makeStateError(
                     STATE_ERROR_REASONS.VALIDATION_ARGS,
-                    `reducer threw: ${String(reducerError?.message || reducerError).slice(0, 80)}`,
+                    `reducer threw: ${String(reducerError?.message || reducerError)}`,
                 );
             }
             if (!next || typeof next !== 'object' || Array.isArray(next)) {
@@ -1068,15 +1067,6 @@ export function createFloorStateWithDeps(options, deps) {
     });
 
     allInstances.add(instance);
-
-    // Test-only convenience: if the test mock event source exposes
-    // `_bindInstance`, auto-register so existing tests that drive structural
-    // events via `eventSource.emit(...)` continue to work without touching
-    // every test setup. Production deps don't include an eventSource, so
-    // this branch is silently inert in the real app.
-    if (typeof deps?.eventSource?._bindInstance === 'function') {
-        deps.eventSource._bindInstance(instance);
-    }
 
     return instance;
 }

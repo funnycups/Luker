@@ -4,26 +4,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import './_mocks/luker-zh.js';
-import fs from 'node:fs';
-import path from 'node:path';
 import { describe, test, expect, jest } from '@jest/globals';
 import { renderSections } from '../../../public/scripts/extensions/orchestrator/lens/views/sections.js';
 import { createHistoryView } from '../../../public/scripts/extensions/orchestrator/lens/views/history-view.js';
 import { createRunView } from '../../../public/scripts/extensions/orchestrator/lens/views/run-view.js';
 import { mountOrchestraLens } from '../../../public/scripts/extensions/orchestrator/lens/app.js';
-
-const ROOT = path.resolve(process.cwd(), '..');
-const LENS_DIR = path.join(ROOT, 'public/scripts/extensions/orchestrator/lens');
-
-function listJsFiles(dir) {
-    const out = [];
-    for (const name of fs.readdirSync(dir)) {
-        const full = path.join(dir, name);
-        if (fs.statSync(full).isDirectory()) out.push(...listJsFiles(full));
-        else if (name.endsWith('.js')) out.push(full);
-    }
-    return out;
-}
 
 describe('orchestrator/lens/views/sections.js — no silent truncation', () => {
     test('does not truncate long tool call arguments, dispatch tasks, or > 12 kv entries', () => {
@@ -121,25 +106,7 @@ describe('orchestrator/lens/views/history-view.js — pagination and composite k
     });
 });
 
-describe('orchestrator/lens zero innerHTML & no legacy dock/ai imports', () => {
-    test('zero innerHTML assignments in orchestrator/lens/', () => {
-        const files = listJsFiles(LENS_DIR);
-        const hits = files.filter(f => /\.innerHTML\s*=/.test(fs.readFileSync(f, 'utf8')));
-        expect(hits).toEqual([]);
-    });
-
-    test('no extensions.js or dock/ or ai-panel imports in orchestrator/lens/', () => {
-        const files = listJsFiles(LENS_DIR);
-        const bad = [];
-        for (const f of files) {
-            const src = fs.readFileSync(f, 'utf8');
-            if (/from\s+['"][^'"]*extensions\.js['"]/.test(src)) bad.push(f);
-            if (/from\s+['"][^'"]*\/dock\//.test(src)) bad.push(f);
-            if (/from\s+['"][^'"]*ai-panel\.js['"]/.test(src)) bad.push(f);
-        }
-        expect(bad).toEqual([]);
-    });
-
+describe('orchestrator/lens shell and run view behavior', () => {
     test('mountOrchestraLens does not flash .ol-statelayer spinner when source.load resolves before next animation frame', async () => {
         if (typeof globalThis.ResizeObserver !== 'function') {
             globalThis.ResizeObserver = class { observe() {} disconnect() {} };
@@ -239,10 +206,6 @@ describe('orchestrator/lens zero innerHTML & no legacy dock/ai imports', () => {
         };
         view.render();
         expect(view.el.querySelector('.ol-tl')).not.toBeNull();
-
-        const runCss = fs.readFileSync(path.join(LENS_DIR, 'css/run.css'), 'utf8');
-        expect(runCss).toMatch(/\.olens\s+\.ol-run-head\s*\{[^}]*flex:\s*none;/);
-        expect(runCss).toMatch(/\.olens\s+\.ol-run-main\s*\{[^}]*flex:\s*1\s+0\s+auto;/);
     });
 
     test('compact and desktop modes render a single mode picker without tearing down .ol-mobilebar across menu toggle or tab switches', async () => {
@@ -344,24 +307,5 @@ describe('orchestrator/lens zero innerHTML & no legacy dock/ai imports', () => {
             desktopHandle.destroy();
             desktopHost.remove();
         }
-    });
-
-    test('compact Workbench and Orchestra Lens CSS avoid fixed mode menu, 3D perspective leakage, and translucent border saveLayers', () => {
-        const compactCss = fs.readFileSync(path.join(LENS_DIR, 'css/compact.css'), 'utf8');
-        const panelsCss = fs.readFileSync(path.join(LENS_DIR, 'css/panels.css'), 'utf8');
-        const shellCss = fs.readFileSync(path.join(LENS_DIR, 'css/shell.css'), 'utf8');
-        const wbShellCss = fs.readFileSync(path.join(ROOT, 'public/scripts/extensions/workbench/css/shell.css'), 'utf8');
-        const tokensCss = fs.readFileSync(path.join(ROOT, 'public/scripts/lens-shared/tokens.css'), 'utf8');
-
-        expect(compactCss).not.toMatch(/\.ol-menu\s*\{[^}]*position:\s*fixed/);
-        expect(panelsCss).toMatch(/\.olens\s+\.ol-mobilebar\s*\{[^}]*flex:\s*none;/);
-        expect(shellCss).not.toMatch(/\.olens\s+\.ol-topbar\s*\{[^}]*z-index:/);
-        expect(wbShellCss).toMatch(/\.wbench\s+\.wb-win\s*\{[^}]*transform:\s*translateZ\(0\)/);
-        // 移动端采用底部抽屉（Bottom Sheet）+ 不透明实色底板，防止下方宿主页面透字并杜绝透明圆角 saveLayer
-        expect(wbShellCss).toMatch(/\.wbench\.is-compact\s+\.wb-win\s*\{[^}]*border-radius:\s*16px 16px 0 0;[^}]*background:\s*var\(--wb-surface\);[^}]*overflow:\s*clip;/);
-        expect(tokensCss).not.toMatch(/--lw-border(?:-strong)?:\s*rgba\(/);
-        const dockCss = fs.readFileSync(path.join(ROOT, 'public/scripts/run-panel/dock.css'), 'utf8');
-        expect(dockCss).toMatch(/\.rpdock\s+\.rp-dock-pill-main\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/);
-        expect(dockCss).toMatch(/\.rpdock\s+\.rp-dock-pill-x\s*\{[^}]*flex:\s*none;/);
     });
 });

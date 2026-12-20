@@ -35,9 +35,17 @@ import {
 import {
     registerMemoryGraphOrchestrationTools,
     unregisterMemoryGraphOrchestrationTools,
-    __setSessionForTest,
 } from '../../public/scripts/extensions/memory-graph/orchestrator-tools.js';
-import { __getExtensionRegistryForTest } from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
+import {
+    listExtensionTools,
+    unregisterOrchestrationTool,
+} from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
+
+function clearExtensionTools() {
+    for (const tool of listExtensionTools()) {
+        unregisterOrchestrationTool(tool.name);
+    }
+}
 
 function makeProfile(overrides = {}) {
     return {
@@ -125,16 +133,12 @@ function makeChatContext({ chat = [], notesAdapter = null, sortedEntries = null,
         ctx.__openNotes = [];
     }
     if (sortedEntries !== null) {
-        ctx.__getSortedEntriesFn = async () => sortedEntries;
+        ctx.worldInfoEntry = { getSorted: async () => sortedEntries };
     }
     if (memorySession !== null) {
-        // memory-graph's Layer-2 tools open the session lazily and cache
-        // it on a per-ctx WeakMap. Pre-populate via the test helper so
-        // the wrappers see this stub on first call without hitting the
-        // real Layer-1 store. The orchestrator runtime builds toolContext
-        // via Object.create(context), so cache on both the source ctx
-        // and any descendant (when present) via the same helper.
-        __setSessionForTest(ctx, memorySession);
+        ctx.getExtensionApi = (name) => (name === 'memory-graph'
+            ? { openSession: async () => memorySession }
+            : null);
     }
     if (activatedEntryKeys !== null) {
         ctx.__lukerRun = { activatedEntryKeys };
@@ -173,12 +177,12 @@ describe('loop mode end-to-end: complete 6-round happy path (Task 15a)', () => {
         // memory_list_candidates / memory_node_brief; the wrapper exec
         // looks up the session through the WeakMap pre-populated by
         // __setSessionForTest in makeChatContext.
-        __getExtensionRegistryForTest().clear();
+        clearExtensionTools();
         await registerMemoryGraphOrchestrationTools();
     });
     afterEach(async () => {
         await unregisterMemoryGraphOrchestrationTools();
-        __getExtensionRegistryForTest().clear();
+        clearExtensionTools();
     });
 
     test('model -> note_open -> lorebook_search -> lorebook_get -> memory_list_candidates -> memory_node_brief -> finalize', async () => {

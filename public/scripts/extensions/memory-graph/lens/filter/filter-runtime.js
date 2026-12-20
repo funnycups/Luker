@@ -86,7 +86,10 @@ export function startTagFilter(getCtx) {
             const plan = activePlan(readFilterSettings(getCtx()));
             scripts = buildScripts(plan);
             mirror = plan.mirrorPrompt;
-        } catch (err) { scripts = []; console.warn('[memory-graph/lens] tag filter sync failed', err); }
+        } catch (err) {
+            console.error('[memory-graph/lens] tag filter sync failed:', err);
+            globalThis.toastr?.error?.(String(err?.message || err));
+        }
         registration.refresh?.();
     };
     sync();

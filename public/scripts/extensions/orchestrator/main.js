@@ -256,11 +256,14 @@ registerExtensionApi(MODULE_NAME, {
     getCharacterIndexByAvatar,
     getCharacterExtensionDataByAvatar,
     getCharacterSavedExecutionModeByAvatar,
-    applyCharacterExecutionModeForAvatar,
+    getSettings,
+    applyCharacterExecutionModeForAvatar: (context, settings, avatar, opts) => (
+        applyCharacterExecutionModeForAvatar(context, settings ?? getSettings(), avatar, opts)
+    ),
     // Card preset switch for the saved execution mode: validates the id
     // against the card library, persists the card, realigns the mode.
-    setCharacterActivePresetForSavedMode: async (...args) => {
-        const result = await setCharacterActivePresetForSavedMode(...args);
+    setCharacterActivePresetForSavedMode: async (context, settings, avatar, presetId) => {
+        const result = await setCharacterActivePresetForSavedMode(context, settings ?? getSettings(), avatar, presetId);
         if (result.ok) ensureUi();
         return result;
     },

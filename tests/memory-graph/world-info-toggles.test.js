@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 import {
     createExtensionRegistry,
     installBrowserModuleContext,
@@ -54,6 +55,7 @@ const customLukerCtx = {
     regex: { getScripts: () => [], saveScripts: () => {} },
     getExtensionApi: extensionRegistry.getExtensionApi,
     registerExtensionApi: extensionRegistry.registerExtensionApi,
+    resolveTaskAi: createTestResolveTaskAi(() => customLukerCtx),
     translate: (s) => String(s ?? ''),
     addLocaleData: () => {},
     getCurrentLocale: () => 'en-US',

@@ -12,13 +12,11 @@ import { describe, test, expect, beforeEach } from '@jest/globals';
 import {
     getCurrentlyInjectedNodeIds,
     __recordInjectedNodeIds,
-    __setInjectedForTest,
-    __resetInjectedForTest,
 } from '../../public/scripts/extensions/memory-graph/external-api.js';
 
 describe('getCurrentlyInjectedNodeIds', () => {
     beforeEach(() => {
-        __resetInjectedForTest();
+        __recordInjectedNodeIds({});
     });
 
     test('returns empty sets when no injection has happened', () => {
@@ -30,7 +28,7 @@ describe('getCurrentlyInjectedNodeIds', () => {
     });
 
     test('returns the recorded alwaysInject and recall sets', () => {
-        __setInjectedForTest({
+        __recordInjectedNodeIds({
             alwaysInjectIds: new Set(['a1', 'a2']),
             recallSelectedIds: new Set(['r1']),
         });
@@ -40,7 +38,7 @@ describe('getCurrentlyInjectedNodeIds', () => {
     });
 
     test('returned sets are defensive copies (mutating result does not change state)', () => {
-        __setInjectedForTest({
+        __recordInjectedNodeIds({
             alwaysInjectIds: new Set(['a1']),
             recallSelectedIds: new Set(['r1']),
         });

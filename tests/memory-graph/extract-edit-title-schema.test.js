@@ -2,7 +2,7 @@
 
 import { describe, test, expect, beforeAll } from '@jest/globals';
 import './_mocks/main-module-stack.js';
-import { validateParsedToolCalls } from '../../public/scripts/extensions/function-call-runtime.js';
+import { validateParsedToolCalls } from '../../public/scripts/lib/function-call-runtime.js';
 
 let buildDynamicExtractTools;
 

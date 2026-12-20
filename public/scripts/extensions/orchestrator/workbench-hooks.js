@@ -19,6 +19,7 @@ import {
     remapPresetRef,
     sanitizeFeaturePresetRef,
 } from '../../lens-shared/model/preset-refs.js';
+import { registerSkillScopeProvider } from '../../skills/scope-picker.js';
 import { ORCH_EXECUTION_MODES, defaultSettings } from './defaults.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { modeInfo } from './lens/i18n.js';
@@ -46,6 +47,15 @@ function stripLegacyIterationAiKeys(target) {
         if (Object.hasOwn(target, key)) delete target[key];
     }
     return target;
+}
+
+function writeWorkbenchTargetPreset(liveCtx, targetKey, presetValue) {
+    const ext = liveCtx?.extensionSettings;
+    if (!isPlainObject(ext)) return;
+    if (!isPlainObject(ext.workbench)) ext.workbench = {};
+    if (!isPlainObject(ext.workbench.ai)) ext.workbench.ai = {};
+    if (!isPlainObject(ext.workbench.ai[targetKey])) ext.workbench.ai[targetKey] = {};
+    ext.workbench.ai[targetKey].preset = sanitizeFeaturePresetRef(presetValue);
 }
 const RUNTIME_INT_RULES = Object.freeze({
     maxRecentMessages: { min: 1 },
@@ -206,6 +216,9 @@ function validateOrchestratorPackPayload(raw, { path = 'payload', errors = [], w
             if (safe.presetBindings.llmNode !== undefined) {
                 out.presetBindings.llmNode = sanitizeFeaturePresetRef(safe.presetBindings.llmNode);
             }
+            if (safe.presetBindings.request !== undefined) {
+                out.presetBindings.request = sanitizeFeaturePresetRef(safe.presetBindings.request);
+            }
         }
     }
 
@@ -285,6 +298,12 @@ async function applyOrchestratorPackPayload(_store, payload, { ctx: overrideCtx 
         if (payload.presetBindings.llmNode !== undefined) {
             orch.llmNodePresetName = sanitizeFeaturePresetRef(payload.presetBindings.llmNode);
         }
+        if (payload.presetBindings.request !== undefined) {
+            const iterRef = sanitizeFeaturePresetRef(payload.presetBindings.request);
+            if (iterRef) {
+                writeWorkbenchTargetPreset(liveCtx, 'orch', iterRef);
+            }
+        }
     }
 
     if (PRESET_MODES_SET.has(mode) && isPlainObject(payload.presetEntry)) {
@@ -335,6 +354,7 @@ function collectOrchestratorPackPresetRefs(payload) {
     const collector = createPresetRefCollector();
     if (isPlainObject(payload?.presetBindings)) {
         collector.add(payload.presetBindings.llmNode);
+        collector.add(payload.presetBindings.request);
     }
     if (isPlainObject(payload?.presetEntry)) {
         collectEntryPresetRefs(payload.presetEntry, (ref) => collector.add(ref));
@@ -348,6 +368,9 @@ function remapOrchestratorPackPresetRefs(payload, remap) {
     if (isPlainObject(next.presetBindings)) {
         if (next.presetBindings.llmNode !== undefined) {
             next.presetBindings.llmNode = remapPresetRef(next.presetBindings.llmNode, remap);
+        }
+        if (next.presetBindings.request !== undefined) {
+            next.presetBindings.request = remapPresetRef(next.presetBindings.request, remap);
         }
     }
     if (isPlainObject(next.presetEntry)) {
@@ -465,4 +488,22 @@ export const ORCHESTRATOR_PRESET_PACK_HOOK = Object.freeze({
         store.set('enabled', Boolean(enabled));
         await syncOrchestratorMemoryHandoff(ctx());
     },
+});
+
+registerSkillScopeProvider('orch-preset', (liveContext) => {
+    const targetCtx = liveContext || ctx();
+    const libs = targetCtx?.extensionSettings?.[MODULE_NAME]?.presetLibraries;
+    if (!isPlainObject(libs)) return [];
+    const out = [];
+    for (const mode of ORCH_PRESET_MODES) {
+        const table = libs[mode];
+        if (!isPlainObject(table)) continue;
+        for (const id of Object.keys(table)) {
+            const entry = table[id];
+            const name = typeof entry?.name === 'string' ? entry.name.trim() : '';
+            if (!name) continue;
+            out.push({ mode, name });
+        }
+    }
+    return out;
 });

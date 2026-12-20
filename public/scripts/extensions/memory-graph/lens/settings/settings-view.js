@@ -621,7 +621,8 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         const assistantFloors = Array.isArray(range.assistantFloors) ? range.assistantFloors : [];
 
         let mode = 'recent';
-        let recentValue = String(Math.min(20, latest)); // initial default input value clamped to available chat turns; max is latest
+        // downstream-limit(ui-layout): pre-filled input default cannot exceed existing assistant turn count (latest) or form validation rejects it
+        let recentValue = String(Math.min(20, latest));
         let floorValue = String(maxFloor);
 
         const modeOptions = [

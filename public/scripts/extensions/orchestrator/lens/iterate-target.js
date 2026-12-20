@@ -1194,7 +1194,7 @@ export function createOrchIterateTarget(getCtx = defaultGetContext, deps = {}) {
             }
             if (CUSTOM_TOOL_READ_TOOLS.has(name)) {
                 const toolProfile = meta.mode === 'spec' ? (live?.spec || {}) : live;
-                const out = await executeCustomToolIterStudioCall({ name, args }, { profile: toolProfile });
+                const out = await executeCustomToolIterStudioCall({ name, args }, { profile: toolProfile, abortSignal: helpers?.signal || null });
                 if (!out?.ok) {
                     const err = new SourceError('read', String(out?.hint || out?.error || i18n('Read failed')));
                     err.envelope = out;
@@ -1336,7 +1336,7 @@ export function createOrchIterateTarget(getCtx = defaultGetContext, deps = {}) {
 
             if (isCustomToolIterStudioTool(name)) {
                 const toolProfile = meta.mode === 'spec' ? (live?.spec || {}) : live;
-                const out = await executeCustomToolIterStudioCall({ name, args }, { profile: toolProfile });
+                const out = await executeCustomToolIterStudioCall({ name, args }, { profile: toolProfile, abortSignal: helpers?.signal || null });
                 if (!out?.ok) {
                     const err = new SourceError('custom-tool', String(out?.hint || out?.error || 'Custom tool failed'));
                     err.envelope = out;

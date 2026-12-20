@@ -25,12 +25,19 @@ import {
 } from '../../public/scripts/extensions/orchestrator/loop-tools.js';
 import {
     registerOrchestrationTool,
-    __getExtensionRegistryForTest,
+    unregisterOrchestrationTool,
+    listExtensionTools,
 } from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
 import {
     isStructuredToolError,
     runLoopOrchestration,
 } from '../../public/scripts/extensions/orchestrator/loop-runtime.js';
+
+function clearExtensionTools() {
+    for (const tool of listExtensionTools()) {
+        unregisterOrchestrationTool(tool.name);
+    }
+}
 
 describe('sim state (Task 2)', () => {
     afterEach(() => {
@@ -70,11 +77,11 @@ describe('sim state (Task 2)', () => {
 
 describe('sim-mode write interception (Task 2)', () => {
     beforeEach(() => {
-        __getExtensionRegistryForTest().clear();
+        clearExtensionTools();
     });
     afterEach(() => {
         endSimulation();
-        __getExtensionRegistryForTest().clear();
+        clearExtensionTools();
     });
 
     test('write tool without simulate returns the generic noop payload and skips exec', async () => {

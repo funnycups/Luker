@@ -17,6 +17,9 @@
 //   - sub-1 → floored to 1.
 
 import { describe, expect, test, jest } from '@jest/globals';
+import { createTestResolveTaskAi } from '../../_mock-task-ai.js';
+
+globalThis.Luker = { getContext: () => ({ resolveTaskAi: createTestResolveTaskAi() }) };
 import {
     createDefaultDirectorProfile,
     sanitizeDirectorProfile,

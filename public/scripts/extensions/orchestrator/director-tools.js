@@ -35,7 +35,7 @@
 
 import { FINALIZE_TOOL_SCHEMA, getEnabledToolSchemas, resolveToolSource } from './loop-tools.js';
 import { resolveAgentToolFlags } from './persistence.js';
-import { resolveCardFirstPresetName, resolveModeAwarePromptPreset, resolveOrchestratorTaskAi } from './agent-preset-resolver.js';
+import { resolveCardFirstPresetName, resolveOrchestratorPromptPreset, resolveOrchestratorTaskAi } from './agent-preset-resolver.js';
 import {
     appendText,
     applyPatch,
@@ -96,13 +96,11 @@ function resolveAgentPromptPresetName(settings, agentConfig) {
     const ctx = (typeof Luker !== 'undefined') ? Luker.getContext() : null;
     const character = ctx?.characters?.[ctx?.characterId] ?? null;
     const resolveByName = ctx?.character?.presets?.resolveByName;
-    const cm = ctx?.getExtensionApi?.('connection-manager')?.getState?.();
-    const auxPreset = String(cm?.auxiliaryPreset || '').trim();
-    const fallbackName = String(settings?.llmNodePresetName || '').trim() || auxPreset;
-    const resolved = resolveModeAwarePromptPreset({
-        explicitName: agentConfig?.promptPresetName,
-        fallbackName,
+    const resolved = resolveOrchestratorPromptPreset(ctx, {
+        role: 'auxiliary',
         mode: 'director',
+        explicitName: agentConfig?.promptPresetName,
+        pluginPreset: settings?.llmNodePresetName,
         character,
         resolveByName,
     });

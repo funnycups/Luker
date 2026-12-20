@@ -30,7 +30,7 @@ beforeAll(async () => {
     const persistence = await import('../../public/scripts/extensions/memory-graph/persistence.js');
     createEmptyStore = persistence.createEmptyStore;
     const main = await import('../../public/scripts/extensions/memory-graph/main.js');
-    createNode = main._createNodeForTest;
+    createNode = main.createNode;
 });
 
 describe('createNode: floorRange', () => {

@@ -67,7 +67,6 @@ describe('lorebookHelpers.collectWorldBookSources', () => {
     test('normalizeQueryLimit is unbounded by default and preserves explicit positive limits', () => {
         expect(lorebookHelpers.normalizeQueryLimit(undefined)).toBeNull();
         expect(lorebookHelpers.normalizeQueryLimit(50)).toBe(50);
-        expect(Number.isInteger(lorebookHelpers.MATCH_EXCERPT_RADIUS)).toBe(true);
     });
 });
 
@@ -94,7 +93,7 @@ describe('world book listing consumers', () => {
             { world: 'ChatBook', uid: 4, key: ['lantern'], content: 'The lantern post.' },
             { world: 'Global', uid: 5, key: ['tide'], content: 'Slack water rules.' },
         ];
-        const result = await execWorldBookList({}, { __getSortedEntriesFn: async () => entries });
+        const result = await execWorldBookList({}, { worldInfoEntry: { getSorted: async () => entries } });
         expect(result.ok).toBe(true);
         expect(result.output.split('\n')).toEqual([
             '[character] Primary (1 entry)',

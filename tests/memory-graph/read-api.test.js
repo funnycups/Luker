@@ -94,10 +94,7 @@ jest.unstable_mockModule(
 // Lazy SUT imports (mocks have to be registered before the real module loads)
 // ---------------------------------------------------------------------------
 let getMemoryGraphReadApi;
-let __setInjectedForTest;
-let __resetInjectedForTest;
 let __recordInjectedNodeIds;
-let __resetListenersForTest;
 let getMemoryGraphInjectionStateReexport;
 
 beforeEach(async () => {
@@ -106,14 +103,10 @@ beforeEach(async () => {
         getMemoryGraphReadApi = readApi.getMemoryGraphReadApi;
         getMemoryGraphInjectionStateReexport = readApi.getMemoryGraphInjectionState;
         const extApi = await import('../../public/scripts/extensions/memory-graph/external-api.js');
-        __setInjectedForTest = extApi.__setInjectedForTest;
-        __resetInjectedForTest = extApi.__resetInjectedForTest;
         __recordInjectedNodeIds = extApi.__recordInjectedNodeIds;
-        __resetListenersForTest = extApi.__resetListenersForTest;
     }
-    // Wipe injection state between tests so visibleIds / listeners don't leak.
-    __resetInjectedForTest();
-    __resetListenersForTest();
+    // Wipe injection state between tests so visibleIds do not leak.
+    __recordInjectedNodeIds({});
     testHolder.vectorProfile = null;
     testHolder.vectorHits = [];
 });
@@ -374,7 +367,7 @@ describe('read-api type freeze (spec §8.1)', () => {
     });
 
     test('InjectionState from getInjectionState is frozen', () => {
-        __setInjectedForTest({ alwaysInjectIds: ['a1'], recallSelectedIds: ['r1'] });
+        __recordInjectedNodeIds({ alwaysInjectIds: ['a1'], recallSelectedIds: ['r1'] });
         const state = api.getInjectionState();
         expect(Object.isFrozen(state)).toBe(true);
         // The three id Sets are frozen wrappers (their contents are by-contract immutable).
@@ -545,7 +538,7 @@ describe('Layer B: topology navigation (spec §4.3)', () => {
     });
 
     test('getNeighbors({projectTo:"visible"}) uses current visibleIds via getNearestVisibleAncestorId', () => {
-        __setInjectedForTest({ alwaysInjectIds: [], recallSelectedIds: [],
+        __recordInjectedNodeIds({ alwaysInjectIds: [], recallSelectedIds: [],
             visibleIds: ['char_root', 'evt_rollup1'] });
         // char_alice -> [parents: char_root]; via projectTo:'visible', neighbors should project to char_root level
         // Note: char_alice itself is not in visibleSet, so neighbor edges to non-visible nodes drop.
@@ -754,7 +747,7 @@ describe('Layer C: recall primitives (spec §4.4)', () => {
     });
 
     test('getEdgeSummary default nodeSet uses current visibleIds', () => {
-        __setInjectedForTest({ alwaysInjectIds: [], recallSelectedIds: [],
+        __recordInjectedNodeIds({ alwaysInjectIds: [], recallSelectedIds: [],
             visibleIds: ['char_alice', 'loc_castle'] });
         const summary = api.getEdgeSummary('char_alice');
         // Only mentions->loc_castle should remain visible (others' opposite endpoints fall outside visibleSet).
@@ -764,7 +757,7 @@ describe('Layer C: recall primitives (spec §4.4)', () => {
     });
 
     test('getNodeBrief: full active node has all NodeBriefView fields', () => {
-        __setInjectedForTest({
+        __recordInjectedNodeIds({
             alwaysInjectIds: [], recallSelectedIds: [],
             visibleIds: ['char_alice', 'loc_castle', 'evt_leaf_a', 'evt_leaf_c', 'char_root'],
         });
@@ -794,7 +787,7 @@ describe('Layer C: recall primitives (spec §4.4)', () => {
     });
 
     test('getNodeBrief: always-inject node reflects always_inject:true', () => {
-        __setInjectedForTest({
+        __recordInjectedNodeIds({
             alwaysInjectIds: ['char_alice'],
             recallSelectedIds: [],
             visibleIds: ['char_alice'],
@@ -1030,7 +1023,7 @@ describe('Layer D: injection observation (spec §4.5)', () => {
     });
 
     test('getInjectionState() returns frozen InjectionState with three Sets', () => {
-        __setInjectedForTest({ alwaysInjectIds: ['a'], recallSelectedIds: ['b'], visibleIds: ['c'] });
+        __recordInjectedNodeIds({ alwaysInjectIds: ['a'], recallSelectedIds: ['b'], visibleIds: ['c'] });
         const state = api.getInjectionState();
         expect(Object.isFrozen(state)).toBe(true);
         expect(state.always_inject_ids).toBeInstanceOf(Set);
@@ -1079,7 +1072,7 @@ describe('Layer D: injection observation (spec §4.5)', () => {
     });
 
     test('spec §6 alias: re-exported getMemoryGraphInjectionState returns equivalent shape', () => {
-        __setInjectedForTest({ alwaysInjectIds: ['x'], recallSelectedIds: [], visibleIds: [] });
+        __recordInjectedNodeIds({ alwaysInjectIds: ['x'], recallSelectedIds: [], visibleIds: [] });
         const reexport = getMemoryGraphInjectionStateReexport({});
         expect(reexport.alwaysInjectIds).toBeInstanceOf(Set);
         expect(reexport.alwaysInjectIds.has('x')).toBe(true);

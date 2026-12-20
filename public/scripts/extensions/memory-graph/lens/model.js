@@ -609,33 +609,33 @@ function snippetAround(text, needle, radius = 26) {
     return `${start > 0 ? '…' : ''}${value.slice(start, end)}${end < value.length ? '…' : ''}`;
 }
 
-export function searchNodes(model, query, { limit = 30 } = {}) {
+export function searchNodes(model, query, { limit } = {}) {
     const q = str(query).trim().toLowerCase();
     if (!q) return [];
     const tokens = q.split(/\s+/).filter(Boolean);
     const hits = [];
     for (const node of model.nodes.values()) {
-        const title = node.title.toLowerCase();
-        let score = 0;
-        let ok = true;
-        for (const token of tokens) {
-            if (!node.searchText.includes(token)) { ok = false; break; }
-            if (node.id.toLowerCase() === token) score += 50;
-            if (title === token) score += 30;
-            else if (title.startsWith(token)) score += 16;
-            else if (title.includes(token)) score += 9;
-            else score += 2;
+        if (!tokens.every(token => node.searchText.includes(token))) continue;
+        const matchedFields = [];
+        const idLower = node.id.toLowerCase();
+        const titleLower = node.title.toLowerCase();
+        if (tokens.some(token => idLower.includes(token))) matchedFields.push('id');
+        if (tokens.some(token => titleLower.includes(token))) matchedFields.push('title');
+        for (const [fieldKey, fieldVal] of Object.entries(node.fields || {})) {
+            const valLower = fieldText(fieldVal).toLowerCase();
+            if (valLower && tokens.some(token => valLower.includes(token)) && !matchedFields.includes(fieldKey)) {
+                matchedFields.push(fieldKey);
+            }
         }
-        if (!ok) continue;
-        if (node.archived) score -= 4;
-        // degree tiebreak bonus bounded below substring title match weight of 9
-        score += Math.min(4, node.degree * 0.25);
-        if (isInContext(model, node.id)) score += 1;
         const bodySource = node.type === 'event' ? (node.parsed?.prose.join(' ') || node.summaryText) : Object.values(node.fields).map(fieldText).join(' · ');
-        hits.push({ node, score, snippet: snippetAround(bodySource, tokens[0]) });
+        hits.push({ node, matchedFields, snippet: snippetAround(bodySource, tokens[0]) });
     }
-    hits.sort((a, b) => b.score - a.score || b.node.seqTo - a.node.seqTo);
-    return hits.slice(0, limit);
+    hits.sort((a, b) => (Number(a.node.archived) - Number(b.node.archived)) || compareTimeline(a.node, b.node));
+    if (limit !== undefined && limit !== null) {
+        const n = Math.floor(Number(limit));
+        if (Number.isFinite(n) && n > 0) return hits.slice(0, n);
+    }
+    return hits;
 }
 
 export function formatFloor(node) {

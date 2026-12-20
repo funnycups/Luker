@@ -11,7 +11,7 @@ export class PatchConflictError extends Error {
         this.opIndex = opIndex;
         this.jsonPath = jsonPath;
         this.reason = reasonCode;
-        this.hint = String(computedHint).slice(0, 120);
+        this.hint = String(computedHint);
         this.legacyReason = legacyReason;
     }
 }

@@ -56,13 +56,6 @@ const MEMORY_DISABLED_HINT = 'Memory-graph is disabled or not loaded. Enable it 
 // In production loop-runtime creates `toolContext = Object.create(context)`
 // once per run, so the WeakMap entry stays valid for every tool call in
 // that loop and gets GC'd when the loop completes.
-//
-// Tests pre-populate via `__setSessionForTest` on the source ctx; the
-// orchestrator runtime then creates a derived `toolContext` via
-// `Object.create(ctx)`. The proto-chain walk in `findCachedSession`
-// follows the chain so the same stub is visible to the derived
-// toolContext without forcing tests to know about the runtime's
-// derivation step.
 // ---------------------------------------------------------------------------
 
 const SESSION_CACHE = new WeakMap();
@@ -81,14 +74,21 @@ async function getOrCreateOrchestrationSession(context) {
     if (!context || typeof context !== 'object') return null;
     const cached = findCachedSession(context);
     if (cached !== undefined) return cached;
-    // Lazy import keeps this module loadable even when the memory-graph
-    // store isn't fully bootstrapped at extension init time (the
-    // jQuery-ready handler runs before some downstream stores exist).
     let session = null;
     try {
-        const mg = await import('./api.js');
-        if (typeof mg.openSession === 'function') {
-            session = await mg.openSession(context);
+        const getExtApi = typeof context?.getExtensionApi === 'function'
+            ? context.getExtensionApi.bind(context)
+            : (typeof globalThis.Luker?.getContext === 'function'
+                ? globalThis.Luker.getContext()?.getExtensionApi
+                : null);
+        const extApi = typeof getExtApi === 'function' ? getExtApi('memory-graph') : null;
+        if (extApi && typeof extApi.openSession === 'function') {
+            session = await extApi.openSession(context);
+        } else {
+            const mg = await import('./api.js');
+            if (typeof mg.openSession === 'function') {
+                session = await mg.openSession(context);
+            }
         }
     } catch (err) {
         console.warn('[memory-graph] failed to open orchestration session:', err);
@@ -113,16 +113,6 @@ function requireSession(toolName, context) {
         );
     }
     return session;
-}
-
-/**
- * @internal — exposed for tests. Tests can pre-populate the session
- * cache so a tool exec runs against a stub without hitting the real
- * memory-graph Layer-1 API.
- */
-export function __setSessionForTest(context, session) {
-    if (!context || typeof context !== 'object') return;
-    SESSION_CACHE.set(context, session);
 }
 
 // ---------------------------------------------------------------------------
@@ -1059,19 +1049,6 @@ export function unregisterMemoryGraphOrchestrationTools() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Test-only exports
-//
-// Trimmers and the seq→chat translator are module-private helpers, but the
-// floor-range translation behavior is the core of A5 and deserves direct
-// unit coverage without spinning up a memory-graph session. Names are
-// prefixed `_*ForTest` per the project convention.
-// ---------------------------------------------------------------------------
-
 export {
-    trimCandidatePreview as _trimCandidatePreviewForTest,
-    trimRankedPreview as _trimRankedPreviewForTest,
-    trimExpandPreview as _trimExpandPreviewForTest,
-    assistantSeqRangeToChatRange as _assistantSeqRangeToChatRangeForTest,
     SCHEMAS,
 };

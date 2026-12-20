@@ -82,16 +82,16 @@ import { hasTarget, registerTarget } from '../storage/target-registry.js';
 /**
  * Structured error thrown by skill iter-studio handlers and the
  * apply-time commit helper. Carries a `reason` from `STATE_ERROR_REASONS`
- * plus a short `hint` (capped at 120 chars) so callers can route the
- * failure to the right UI affordance (arg fixer vs target-missing vs
- * malformed commit) without parsing the message.
+ * plus a diagnostic `hint` so callers can route the failure to the right
+ * UI affordance (arg fixer vs target-missing vs malformed commit) without
+ * parsing the message.
  */
 export class SkillProposalError extends Error {
     constructor({ reason, hint }) {
         super(`[skill] ${reason}: ${hint}`);
         this.name = 'SkillProposalError';
         this.reason = reason;
-        this.hint = String(hint || '').slice(0, 120);
+        this.hint = String(hint || '');
     }
 }
 
@@ -428,9 +428,12 @@ export async function commitApprovedSkillProposal(op) {
  * through `commitApprovedSkillProposal`. The skill-author kind opts out of
  * rollback, so the bus never calls `write` for an undo.
  */
-export function ensureSkillRegistryTarget() {
-    if (hasTarget('skill-registry')) return;
-    registerTarget('skill-registry', {
+export function ensureSkillRegistryTarget(targetRegistry = null) {
+    const reg = targetRegistry && typeof targetRegistry.hasTarget === 'function' && typeof targetRegistry.registerTarget === 'function'
+        ? targetRegistry
+        : { hasTarget, registerTarget };
+    if (reg.hasTarget('skill-registry')) return;
+    reg.registerTarget('skill-registry', {
         read: async (target) => ({ skill: target?.name || '', path: target?.path || '' }),
         write: async (target, _next) => {
             if (target?._op) {

@@ -3,32 +3,6 @@
    Shared popup styles are in /css/luker-studio.css
    ═══════════════════════════════════════════════════════════════════════════ */
 
-/* Settings panel */
-#completion_preset_assistant_settings .cpa_row {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    flex-wrap: wrap;
-    margin: 6px 0;
-}
-
-#completion_preset_assistant_settings .menu_button,
-#completion_preset_assistant_settings .menu_button_small {
-    display: inline-flex;
-    flex: 0 0 auto;
-    width: auto;
-    max-width: none;
-    min-height: 2.2em;
-    min-width: max-content;
-    white-space: nowrap;
-    word-break: keep-all;
-    writing-mode: horizontal-tb;
-    text-orientation: mixed;
-    align-items: center;
-    justify-content: center;
-    line-height: 1.2;
-}
-
 /* Toolbar open button */
 .completion-preset-assistant-open {
     display: inline-flex;

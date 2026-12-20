@@ -140,4 +140,29 @@ describe('orch-preset embedded skill lifecycle', () => {
 
         expect(context.skills.previewExtractEmbed).not.toHaveBeenCalled();
     });
+
+    test('checkOrchPresetEmbeddedSkills does not set prompt key when import fails and surfaces toastr error', async () => {
+        const { context } = await createRealContext();
+        context.skills.previewExtractEmbed.mockRejectedValueOnce(new Error('orch preview failed'));
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const embeddedPayload = {
+            version: 1,
+            items: [{
+                bundleFormat: 'inline-files-v1',
+                name: 'skill-a',
+                files: [{ path: 'SKILL.md', encoding: 'utf8', content: skillMd('skill-a') }],
+            }],
+        };
+        try {
+            await checkOrchPresetEmbeddedSkills(
+                { data: { name: 'RP6', extensions: { luker: { embedded_skills_source: embeddedPayload } } }, mode: 'director', name: 'RP6' },
+                { context, t: (s) => s },
+            );
+            expect(context.accountStorage.getItem('AlertSkills_orch_preset_director_RP6')).toBeNull();
+            expect(global.toastr.error).toHaveBeenCalledWith(expect.stringContaining('orch preview failed'));
+            expect(errSpy).toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
 });

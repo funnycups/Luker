@@ -8,38 +8,86 @@
 
 import { describe, test, expect, beforeAll } from '@jest/globals';
 import './_mocks/main-module-stack.js';
+import { extensionSettingsMock } from './_mocks/main-module-stack.js';
 
-let buildRoleSplitChatMessages;
+let createEmptyStore;
+let defaultSettings;
+let getDefaultNodeTypeSchema;
+let normalizeNodeTypeSchema;
+let normalizeAdvancedSettings;
+let configureOverrides;
+let runExtractionForStore;
 
 beforeAll(async () => {
+    const persistence = await import('../../public/scripts/extensions/memory-graph/persistence.js');
+    createEmptyStore = persistence.createEmptyStore;
+    const overrides = await import('../../public/scripts/extensions/memory-graph/character-overrides.js');
+    configureOverrides = overrides.configure;
+    const adv = await import('../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js');
+    normalizeAdvancedSettings = adv.normalizeAdvancedSettings;
     const main = await import('../../public/scripts/extensions/memory-graph/main.js');
-    buildRoleSplitChatMessages = main._buildRoleSplitChatMessagesForTest;
+    defaultSettings = main.defaultSettings;
+    getDefaultNodeTypeSchema = main.getDefaultNodeTypeSchema;
+    normalizeNodeTypeSchema = main.normalizeNodeTypeSchema;
+    runExtractionForStore = main.runExtractionForStore;
 });
 
 describe('role-split chat message floor provenance', () => {
-    test('each message carries numeric sourceFloorIndex equal to source_index', () => {
-        const context = { chat: [{ mes: 'a', is_user: true }, { mes: 'b', is_user: false }] };
-        const items = [
-            { seq: 1, is_user: true, mes: 'hello', source_index: 0 },
-            { seq: 2, is_user: false, mes: 'hi there', source_index: 1 },
-        ];
-        const messages = buildRoleSplitChatMessages(items, context, { wrapWithSeq: true });
-        expect(messages).toHaveLength(2);
-        expect(Number.isFinite(messages[0].sourceFloorIndex)).toBe(true);
-        expect(messages[0].sourceFloorIndex).toBe(0);
-        expect(Number.isFinite(messages[1].sourceFloorIndex)).toBe(true);
-        expect(messages[1].sourceFloorIndex).toBe(1);
-        expect(messages[0].role).toBe('user');
-        expect(messages[1].role).toBe('assistant');
-    });
+    test('extraction dialogue turns carry numeric sourceFloorIndex equal to chat[] index while envelope turns leave it unset', async () => {
+        const settings = {
+            ...structuredClone(defaultSettings),
+            enabled: true,
+            extractIncludeWorldInfo: false,
+            autoCompressionEnabled: false,
+            extractBatchTurns: 1,
+            extractContextTurns: 1,
+            extractExcludeRecentTurns: 0,
+            nodeTypeSchema: getDefaultNodeTypeSchema(),
+        };
+        extensionSettingsMock.memory_graph = settings;
+        configureOverrides({
+            MODULE_NAME: 'memory_graph',
+            defaultSettings,
+            normalizeNodeTypeSchema,
+            normalizeAdvancedSettings,
+            getSettings: () => extensionSettingsMock.memory_graph,
+        });
 
-    test('missing source_index leaves a non-finite marker so the dispatcher still cooks it', () => {
-        const context = { chat: [{ mes: 'a', is_user: true }] };
-        const messages = buildRoleSplitChatMessages(
-            [{ seq: 1, is_user: true, mes: 'orphan turn' }],
-            context,
-        );
-        expect(messages).toHaveLength(1);
-        expect(Number.isFinite(messages[0].sourceFloorIndex)).toBe(false);
+        let capturedTaskMessages = [];
+        const context = {
+            chat: [
+                { mes: 'hello', is_user: true, name: 'User' },
+                { mes: 'hi there', is_user: false, name: 'Guide' },
+            ],
+            characters: [],
+            characterId: null,
+            worldNames: [],
+            generateTask: async (opts) => {
+                capturedTaskMessages = opts.taskMessages;
+                return {
+                    toolCalls: [
+                        {
+                            name: 'luker_rpg_extract_event_create',
+                            args: { summary: 'Greeted the guide.', links: [], no_link_reason: 'No entities mentioned' },
+                        },
+                        { name: 'luker_rpg_extract_done', args: {} },
+                    ],
+                };
+            },
+        };
+
+        await runExtractionForStore(context, createEmptyStore(), { force: true });
+
+        const floorTagged = capturedTaskMessages.filter(m => Number.isFinite(m.sourceFloorIndex));
+        expect(floorTagged).toHaveLength(2);
+        expect(floorTagged[0].role).toBe('user');
+        expect(floorTagged[0].sourceFloorIndex).toBe(0);
+        expect(floorTagged[0].content).toContain('hello');
+        expect(floorTagged[1].role).toBe('assistant');
+        expect(floorTagged[1].sourceFloorIndex).toBe(1);
+        expect(floorTagged[1].content).toContain('hi there');
+
+        const envelopeMsgs = capturedTaskMessages.filter(m => !Number.isFinite(m.sourceFloorIndex));
+        expect(envelopeMsgs.length).toBeGreaterThan(0);
     });
 });

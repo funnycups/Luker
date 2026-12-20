@@ -2,7 +2,12 @@
 // feedback-builder.js so callers get a single function that turns a
 // per-mode payload into a tagged-text tool result.
 
-import { openSimulationReview as openPopup } from './popup.js';
+import {
+    hasSimulationRenderer,
+    openSimulationReview as openPopup,
+    registerSimulationRenderer,
+    unregisterSimulationRenderer,
+} from './popup.js';
 import { buildSimulationToolResult } from './feedback-builder.js';
 import { ensureSimulationReviewStylesheetInjected } from './styles.js';
 
@@ -69,4 +74,9 @@ export async function openSimulationReview(args) {
     }
 }
 
-export { buildSimulationToolResult };
+export {
+    buildSimulationToolResult,
+    hasSimulationRenderer,
+    registerSimulationRenderer,
+    unregisterSimulationRenderer,
+};

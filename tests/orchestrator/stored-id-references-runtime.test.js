@@ -5,6 +5,7 @@
 // end to end.
 
 import { describe, test, expect, beforeAll, beforeEach } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
 const __sillyTavernSettings = {
     orchestrator: {
@@ -27,6 +28,7 @@ globalThis.Luker = {
         extensionSettings: __sillyTavernSettings,
         connectionProfiles: { list: () => [] },
         skills: { list: async () => [] },
+        resolveTaskAi: createTestResolveTaskAi(),
     }),
 };
 

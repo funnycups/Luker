@@ -38,8 +38,6 @@
 
 import { resolveAgentVisibleSkills } from './skill-resolution.js';
 
-export const LONG_PROMPT_HEURISTIC_CHARS = 1000;
-
 function* walkAgentSystemPrompts(profile) {
     if (!profile || typeof profile !== 'object') return;
     if (profile.mainAgent && typeof profile.mainAgent === 'object') {
@@ -71,53 +69,43 @@ function* walkAgentSystemPrompts(profile) {
 }
 
 /**
- * Detect whether the working profile has any agent whose systemPrompt
- * exceeds the long-prompt heuristic threshold. Used to decide whether to
- * append the extraction discipline block.
- *
- * Exported for unit tests.
+ * List all agents on the working profile that carry a non-empty systemPrompt.
  *
  * @param {object} profile
- * @param {{minChars?: number}} [opts]
  * @returns {Array<{agentId: string, length: number}>}
  */
-export function detectLongSystemPromptAgents(profile, opts = {}) {
-    const min = Number.isFinite(opts.minChars) ? opts.minChars : LONG_PROMPT_HEURISTIC_CHARS;
+export function listAgentSystemPrompts(profile) {
     const out = [];
     for (const { agentId, systemPrompt } of walkAgentSystemPrompts(profile)) {
-        if (systemPrompt.length >= min) out.push({ agentId, length: systemPrompt.length });
+        if (systemPrompt.trim().length > 0) {
+            out.push({ agentId, length: systemPrompt.length });
+        }
     }
     return out;
 }
 
 /**
- * Format the discipline + catalog block as plain text. Pure — no I/O. The
- * `visibleSkills` argument is the resolver's output (SkillIndexEntry[]).
- *
- * Exported for unit tests; the live call site in studio.js wires it through
- * augmentIterStudioPromptWithSkills below.
+ * Format the discipline + catalog block as plain text. Pure — no I/O.
  *
  * @param {Array<{name: string, description: string}>} visibleSkills
- * @param {Array<{agentId: string, length: number}>} longAgents
+ * @param {Array<{agentId: string, length: number}>} [agentPrompts]
  * @param {{defaultScope?: {kind:string, mode?:string, name?:string}|null}} [opts]
  * @returns {string}
  */
-export function formatSkillsAugmentation(visibleSkills, longAgents, opts = {}) {
+export function formatSkillsAugmentation(visibleSkills, agentPrompts = [], opts = {}) {
     const defaultScope = opts && opts.defaultScope && typeof opts.defaultScope === 'object'
         ? opts.defaultScope
         : null;
     const lines = [];
     lines.push('## Skill management (iter-studio extension)');
     lines.push('');
-    if (longAgents.length > 0) {
-        const labels = longAgents
+    if (Array.isArray(agentPrompts) && agentPrompts.length > 0) {
+        const labels = agentPrompts
             .map(a => `${a.agentId} (${a.length} chars)`)
             .join(', ');
-        lines.push(`Agent systemPrompts above ${LONG_PROMPT_HEURISTIC_CHARS} chars in this working profile: ${labels}. Length is a signal, not a verdict — whether any of these actually warrant extraction is your judgment (see step 3 below).`);
-    } else {
-        lines.push(`No agent systemPrompt in this working profile exceeds ${LONG_PROMPT_HEURISTIC_CHARS} chars. Extraction is unlikely to be needed this turn.`);
+        lines.push(`Agent systemPrompts in this working profile: ${labels}. Whether any rule block warrants extraction into a reusable skill is your judgment (see step 3 below).`);
+        lines.push('');
     }
-    lines.push('');
     lines.push('Discipline for skill manipulation:');
     lines.push('1. Adding reusable rules → prefer creating a skill via `skill_create`. Do not bloat systemPrompt.');
     lines.push('2. Modifying rules → prefer modifying the skill (`skill_update_content` / `skill_edit_content`), not the systemPrompt.');
@@ -181,7 +169,7 @@ export async function augmentIterStudioPromptWithSkills(
     runtimeContext = {},
     opts = {},
 ) {
-    const longAgents = detectLongSystemPromptAgents(workingProfile, opts);
+    const agentPrompts = listAgentSystemPrompts(workingProfile);
     const resolver = typeof opts.resolveVisibleSkills === 'function'
         ? opts.resolveVisibleSkills
         : resolveAgentVisibleSkills;
@@ -200,9 +188,9 @@ export async function augmentIterStudioPromptWithSkills(
         console.warn('[skill-iter-studio-prompt] failed to resolve visible skills:', e?.message || e);
         visibleSkills = [];
     }
-    if (longAgents.length === 0 && (!Array.isArray(visibleSkills) || visibleSkills.length === 0)) {
+    if (agentPrompts.length === 0 && (!Array.isArray(visibleSkills) || visibleSkills.length === 0)) {
         return basePrompt;
     }
-    const block = formatSkillsAugmentation(visibleSkills, longAgents, { defaultScope: opts.defaultScope || null });
+    const block = formatSkillsAugmentation(visibleSkills, agentPrompts, { defaultScope: opts.defaultScope || null });
     return `${basePrompt}\n\n${block}`;
 }

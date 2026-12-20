@@ -45,7 +45,7 @@ test.describe('iteration-library exposure', () => {
         });
 
         expect(exposed.error).toBeUndefined();
-        expect(exposed.keys).toEqual(['BUILT_IN_OPS', 'applyEdits', 'bindIterWorkspaceResizer', 'inverseEdit', 'proposalBus', 'registerOp', 'render', 'runner', 'showConflictResolution', 'textDiff', 'tools', 'ui', 'zoomOverlay']);
+        expect(exposed.keys).toEqual(['BUILT_IN_OPS', 'applyEdits', 'inverseEdit', 'proposalBus', 'registerOp', 'render', 'runner', 'showConflictResolution', 'textDiff', 'tools', 'ui', 'zoomOverlay']);
         expect(exposed.applyEditsIsFunction).toBe(true);
         expect(exposed.renderIsNamespace).toBe(true);
         expect(exposed.runnerIsNamespace).toBe(true);

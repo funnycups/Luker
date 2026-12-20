@@ -134,9 +134,6 @@ function makeStContext() {
 
 describe('buildSimulateSourceMessages — floor migration', () => {
     test('text mode carries cooked floors with numeric sourceFloorIndex before the appended turn', async () => {
-        const { __resetPluginFloorsCacheForTests } = await import('../../public/scripts/lib/plugin-floors.js');
-        __resetPluginFloorsCacheForTests();
-
         const stContext = makeStContext();
         const out = buildSimulateSourceMessages(stContext, { text: 'next user turn', messages: null });
 

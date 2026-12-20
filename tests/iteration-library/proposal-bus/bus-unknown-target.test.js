@@ -1,7 +1,10 @@
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
-import { createBus } from '/scripts/iteration-library/proposal-bus/bus.js';
-import { clearRegistry } from '/scripts/iteration-library/storage/target-registry.js';
+import { createBus as rawCreateBus } from '/scripts/iteration-library/proposal-bus/bus.js';
+import { createTargetRegistry } from '/scripts/iteration-library/storage/target-registry.js';
 import { STATE_ERROR_REASONS } from '/scripts/lib/state-errors.js';
+
+let targetRegistry;
+const createBus = (opts = {}) => rawCreateBus({ targetRegistry, ...opts });
 
 const ENTRY_ID = 'lorebook-write_1_abcdef';
 
@@ -29,7 +32,7 @@ function hydratedBus(status) {
     return bus;
 }
 
-beforeEach(() => clearRegistry());
+beforeEach(() => { targetRegistry = createTargetRegistry(); });
 
 describe('bus with a hydrated entry whose target type has no handler', () => {
     test('approve parks the entry as a conflict instead of throwing', async () => {

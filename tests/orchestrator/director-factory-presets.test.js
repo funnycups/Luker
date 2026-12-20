@@ -15,11 +15,6 @@ describe('director factory: Full preset', () => {
         expect(Object.keys(a.tools).sort()).toEqual(Object.keys(b.tools).sort());
     });
 
-    test('chat_scout removed', () => {
-        const ids = createFullDirectorProfile().subAgents.map(a => a.id);
-        expect(ids).not.toContain('chat_scout');
-    });
-
     test('memory_scout gets chat.read_range and chat.search tools added', () => {
         const ms = createFullDirectorProfile().subAgents.find(a => a.id === 'memory_scout');
         expect(ms).toBeDefined();
@@ -60,18 +55,19 @@ describe('director factory: Full preset', () => {
 });
 
 describe('director factory: Minimal preset', () => {
-    test('memory_scout, memory_curator, canon_scout are removed', () => {
-        const ids = createMinimalDirectorProfile().subAgents.map(a => a.id);
-        expect(ids).not.toContain('memory_scout');
-        expect(ids).not.toContain('memory_curator');
-        expect(ids).not.toContain('canon_scout');
-    });
-
-    test('chat_scout, intent_scout, lorebook_scout, notes_pickup_scout, plot_brainstormer, voice_critic, notes_curator preserved', () => {
-        const ids = createMinimalDirectorProfile().subAgents.map(a => a.id);
-        for (const id of ['chat_scout', 'intent_scout', 'lorebook_scout', 'notes_pickup_scout', 'plot_brainstormer', 'voice_critic', 'notes_curator']) {
-            expect(ids).toContain(id);
-        }
+    test('ships the standalone non-plugin sub-agent roster', () => {
+        const ids = createMinimalDirectorProfile().subAgents.map(a => a.id).sort();
+        expect(ids).toEqual([
+            'chat_scout',
+            'continuity_critic',
+            'epistemic_scout',
+            'intent_scout',
+            'lorebook_scout',
+            'notes_curator',
+            'notes_pickup_scout',
+            'plot_brainstormer',
+            'voice_critic',
+        ]);
     });
 
     test('epistemic_scout has memory.* stripped but keeps chat + lorebook', () => {

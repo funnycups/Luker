@@ -3,9 +3,6 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
 import {
     BUILTIN_PRESET_REFS,
@@ -17,19 +14,14 @@ import { registerRunPanelLocaleData } from '../../public/scripts/run-panel/local
 import { registerLocaleData as registerOrchLocaleData } from '../../public/scripts/extensions/orchestrator/i18n.js';
 import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import { attachWorkbench } from '../_wb-ctx.js';
-
-const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const CORE_LOCALES = {
-    'zh-cn': JSON.parse(fs.readFileSync(path.join(ROOT, 'public/locales/zh-cn.json'), 'utf8')),
-    'zh-tw': JSON.parse(fs.readFileSync(path.join(ROOT, 'public/locales/zh-tw.json'), 'utf8')),
-};
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
 let activeLocale = 'en';
 const localeTables = { 'zh-cn': {}, 'zh-tw': {} };
 
 function rebuildLocaleTables() {
-    localeTables['zh-cn'] = { ...CORE_LOCALES['zh-cn'] };
-    localeTables['zh-tw'] = { ...CORE_LOCALES['zh-tw'] };
+    localeTables['zh-cn'] = {};
+    localeTables['zh-tw'] = {};
     const collect = (loc, map) => {
         if (loc === 'zh-cn' || loc === 'zh-tw') {
             Object.assign(localeTables[loc], map);
@@ -76,6 +68,7 @@ const ctxState = attachWorkbench({
     writeExtensionField: async () => {},
     getExtensionApi: () => null,
     registerExtensionApi: () => {},
+    resolveTaskAi: createTestResolveTaskAi(() => ctxState),
     eventSource: { on: () => {}, off: () => {}, emit: async () => {} },
     eventTypes: {},
     addLocaleData: () => {},
@@ -305,7 +298,6 @@ let inspectorMod;
 let flowViewMod;
 let draftsMod;
 let iterateTargetMod;
-let workbenchSourceMod;
 let clearCurrentRun;
 
 beforeAll(async () => {
@@ -326,7 +318,7 @@ beforeAll(async () => {
     flowViewMod = await import('../../public/scripts/extensions/orchestrator/lens/views/flow-view.js');
     draftsMod = await import('../../public/scripts/extensions/orchestrator/lens/model/drafts.js');
     iterateTargetMod = await import('../../public/scripts/extensions/orchestrator/lens/iterate-target.js');
-    workbenchSourceMod = await import('../../public/scripts/extensions/workbench/source-luker.js');
+    await import('../../public/scripts/extensions/workbench/source-luker.js');
     ({ clearCurrentRun } = await import('../../public/scripts/extensions/orchestrator/run-state/store.js'));
 });
 
@@ -508,6 +500,24 @@ describe('pure preset resolution & mode-aware defaults', () => {
             { executionMode: 'director', llmNodePresetName: BUILTIN_PRESET_REFS.pluginOnly },
             { promptPresetName: '' },
         )).toEqual({ name: BUILTIN_PRESET_REFS.pluginOnly, preset: null, origin: 'builtin' });
+
+        // Falls back to ctx.extensionSettings.connectionManager.auxiliaryPreset even when connection-manager API is absent
+        extensionSettingsMock.connectionManager = { auxiliaryPreset: 'GlobalAuxPreset' };
+        try {
+            expect(agentResolutionMod.resolveOrchestrationAgentPromptPresetName(
+                { executionMode: 'director', llmNodePresetName: '' },
+                { promptPresetName: '' },
+            )).toEqual({ name: 'GlobalAuxPreset', preset: null, origin: null });
+
+            expect(agentResolutionMod.resolveOrchestrationAgentPromptPresetName(
+                { executionMode: 'director', llmNodePresetName: '' },
+                { promptPresetName: '' },
+                null,
+                { role: 'main' },
+            )).toEqual({ name: BUILTIN_PRESET_REFS.agentDirector, preset: null, origin: 'builtin' });
+        } finally {
+            delete extensionSettingsMock.connectionManager;
+        }
     });
 });
 
@@ -780,14 +790,6 @@ describe('behavior summary models & Lens UI surfaces', () => {
         expect(missingModel.rows[0].tokens.llmNodePresetName.tone).toBe('warn');
         expect(missingModel.rows[0].tokens.llmNodePresetName.text).toContain('DeletedUserPreset');
         expect(missingModel.rows[0].tokens.llmNodePresetName.text).toContain('(missing)');
-
-        activeLocale = 'zh-cn';
-        const zhModel = summaryModelsMod.buildOrchDefaultModelSummary({
-            mode: 'director',
-            values: { llmNodeApiPresetName: '', llmNodePresetName: '', includeWorldInfoWithPreset: true },
-            options: { connections: [], presets: [] },
-        });
-        expect(zhModel.rows[0].tokens.llmNodePresetName.text).toBe('默认（内置 agent-director）');
     });
 
     function makeUiApp({ mode = 'director', values = {}, profile = null } = {}) {

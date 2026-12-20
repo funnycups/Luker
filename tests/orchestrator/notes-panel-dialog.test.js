@@ -10,10 +10,6 @@ import {
     promptDialog,
 } from '../../public/scripts/lens-shared/ui.js';
 import { mountNotesPanel } from '../../public/scripts/extensions/orchestrator/notes-panel.js';
-import {
-    resetNotesFloorStateInstanceForTesting,
-    __resetNotesChangeListenersForTesting,
-} from '../../public/scripts/extensions/orchestrator/loop-runtime.js';
 
 function makeFakeCreateFloorState() {
     let updateCalls = 0;
@@ -177,8 +173,6 @@ describe('orchestrator notes-panel cancel-safe close & confirm delete', () => {
     let origConfirm;
 
     beforeEach(() => {
-        resetNotesFloorStateInstanceForTesting();
-        __resetNotesChangeListenersForTesting();
         document.body.innerHTML = '';
         origPrompt = window.prompt;
         origConfirm = window.confirm;

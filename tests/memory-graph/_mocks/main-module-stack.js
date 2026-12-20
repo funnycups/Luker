@@ -20,6 +20,7 @@
 
 import { jest } from '@jest/globals';
 import { installBrowserModuleContext, installDomReadyJQuery } from '../../util/browser-module-context.js';
+import { createTestResolveTaskAi } from '../../_mock-task-ai.js';
 
 // ---- Browser / jQuery shims ----
 // Explicit non-Proxy jQuery adapter for module-load DOM-ready registration and
@@ -58,6 +59,7 @@ const mockLukerContext = {
     getCurrentLocale: () => 'en-US',
     registerExtensionApi: () => {},
     getExtensionApi: () => null,
+    resolveTaskAi: createTestResolveTaskAi(() => mockLukerContext),
     eventSource: { on: () => {}, off: () => {}, emit: () => {} },
     eventTypes: {},
     lib: {

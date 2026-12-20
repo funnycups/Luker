@@ -10,8 +10,8 @@ import {
     requestToolCallsWithRetry,
     collectIterToolCallIds,
 } from '../../public/scripts/lib/iter-tool-calling.js';
-import { createBus } from '../../public/scripts/iteration-library/proposal-bus/bus.js';
-import { registerTarget, clearRegistry } from '../../public/scripts/iteration-library/storage/target-registry.js';
+import { createBus as rawCreateBus } from '../../public/scripts/iteration-library/proposal-bus/bus.js';
+import { createTargetRegistry } from '../../public/scripts/iteration-library/storage/target-registry.js';
 
 const tools = [{
     type: 'function',
@@ -154,7 +154,10 @@ describe('requestToolCallsWithRetry — reservedToolCallIds', () => {
 });
 
 describe('a provider repeating one tool-call id across turns', () => {
-    beforeEach(() => clearRegistry());
+    let targetRegistry;
+    const registerTarget = (...args) => targetRegistry.registerTarget(...args);
+    const createBus = (opts = {}) => rawCreateBus({ targetRegistry, ...opts });
+    beforeEach(() => { targetRegistry = createTargetRegistry(); });
 
     test('rolling back one turn leaves the other turn committed', async () => {
         let live = { value: 0 };

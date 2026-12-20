@@ -16,7 +16,6 @@ import {
     loadAnchorMap,
     migrateLegacyAnchorsIfNeeded,
     pickLatestValidSnapshot,
-    resetFloorStateInstanceForTesting,
 } from '../../public/scripts/extensions/orchestrator/persistence.js';
 import {
     buildLastUserAnchorFromMessages,
@@ -99,7 +98,6 @@ function asstMsg(text, { is_system = false, swipe_id = 0 } = {}) {
 }
 
 beforeEach(() => {
-    resetFloorStateInstanceForTesting();
     clearCacheForChatChange();
 });
 

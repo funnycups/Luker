@@ -1,12 +1,15 @@
-import { jest } from '@jest/globals';
+import { beforeEach, describe, expect, jest, test } from '@jest/globals';
 import {
-    registerTarget,
-    resolveTarget,
-    clearRegistry,
+    createTargetRegistry,
     UnknownTargetError,
 } from '/scripts/iteration-library/storage/target-registry.js';
 
-beforeEach(() => clearRegistry());
+let registerTarget;
+let resolveTarget;
+
+beforeEach(() => {
+    ({ registerTarget, resolveTarget } = createTargetRegistry());
+});
 
 describe('target-registry', () => {
     test('register + resolve returns the handler', async () => {
@@ -36,13 +39,15 @@ describe('target-registry', () => {
         warn.mockRestore();
     });
 
-    test('isolation: registering one type does not affect another', () => {
+    test('isolation: registering one type or another registry instance does not leak across registries', () => {
+        const other = createTargetRegistry();
         const presetH = { read: () => {}, write: () => {}, describe: () => 'p' };
         const lorebookH = { read: () => {}, write: () => {}, describe: () => 'l' };
         registerTarget('preset', presetH);
         registerTarget('lorebook', lorebookH);
         expect(resolveTarget({ type: 'preset' })).toBe(presetH);
         expect(resolveTarget({ type: 'lorebook', name: 'My Book' })).toBe(lorebookH);
+        expect(() => other.resolveTarget({ type: 'preset' })).toThrow(UnknownTargetError);
     });
 
     test('register rejects invalid handler shape', () => {

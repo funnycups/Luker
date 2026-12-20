@@ -5,7 +5,7 @@ import { ensureSimulationReviewLocaleData } from '../../iteration-library/simula
 import { escapeHtml } from '../../lib/html-escape.js';
 import { openSkillManagerPanel } from '../../skills/skill-manager-panel.js';
 import { initializePromptDefaults } from '../../lib/prompt-values.js';
-import { cloneJsonValue, isPlainObject } from '../json-state-journal.js';
+import { cloneJsonValue, isPlainObject } from '../../lib/json-state-journal.js';
 import {
     MODULE_NAME,
     PROMPT_DEFAULTS,
@@ -19,6 +19,7 @@ import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.
 import { getOpenAIPresetNames as getSharedOpenAIPresetNames } from '../../lens-shared/preset-selectors.js';
 import { buildCpaSummaryModel } from './behavior-summary-model.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
+import { migrateLegacyPluginIterationAi } from '../../lens-shared/model/workbench-ai-migration.js';
 
 const __ctx = Luker.getContext();
 const saveSettingsDebounced = __ctx.saveSettingsDebounced;
@@ -39,7 +40,8 @@ function ensureSettings() {
         extension_settings[MODULE_NAME] = clone(defaultSettings);
     }
     const settings = extension_settings[MODULE_NAME];
-    let mutated = false;
+    const migratedIterationAi = migrateLegacyPluginIterationAi(extension_settings);
+    let mutated = migratedIterationAi.mutated;
     for (const legacyKey of [
         'requestApiProfileName',
         'requestApiPresetName',
@@ -68,11 +70,6 @@ function getCurrentTargetRef(context = getContext()) {
     return ref && typeof ref === 'object' ? clone(ref, null) : null;
 }
 
-function getCurrentLiveSnapshot(context = getContext()) {
-    const snapshot = context?.presets?.getLive?.('openai');
-    return snapshot && typeof snapshot === 'object' ? clone(snapshot, null) : null;
-}
-
 function getStoredDefaultSnapshot(context = getContext()) {
     const snapshot = context?.presets?.getStored?.({ collection: 'openai', name: 'Default' });
     return snapshot && typeof snapshot === 'object' ? clone(snapshot, null) : null;
@@ -85,24 +82,27 @@ function findCanonicalPresetName(names = [], requestedName = '') {
 }
 
 async function buildNewPresetBaseline(context = getContext()) {
-    try {
-        const manager = typeof context?.getPresetManager === 'function'
-            ? context.getPresetManager('openai')
-            : null;
-        if (typeof manager?.getDefaultPreset === 'function') {
+    const manager = typeof context?.getPresetManager === 'function'
+        ? context.getPresetManager('openai')
+        : null;
+    if (typeof manager?.getDefaultPreset === 'function') {
+        try {
             const restored = await manager.getDefaultPreset('Default');
             if (restored?.isDefault && isPlainObject(restored?.preset)) {
                 return clone(restored.preset, {});
             }
+        } catch (error) {
+            console.error(`[${MODULE_NAME}] Failed to load packaged Default preset baseline`, error);
+            toastr.error(i18nFormat('Create preset failed: ${0}', error?.message || error));
+            throw error;
         }
-    } catch (error) {
-        console.warn(`[${MODULE_NAME}] Failed to load packaged Default preset baseline`, error);
     }
     const defaultSnapshot = getStoredDefaultSnapshot(context);
     if (isPlainObject(defaultSnapshot?.body)) return clone(defaultSnapshot.body, {});
-    const liveSnapshot = getCurrentLiveSnapshot(context);
-    if (isPlainObject(liveSnapshot?.body)) return clone(liveSnapshot.body, {});
-    return {};
+    const error = new Error(i18n('Create preset failed.'));
+    console.error(`[${MODULE_NAME}] Packaged Default preset baseline is unavailable`, error);
+    toastr.error(error.message);
+    throw error;
 }
 
 async function handleCreateNewPreset() {
@@ -120,10 +120,17 @@ async function handleCreateNewPreset() {
         return;
     }
 
+    let baseline;
+    try {
+        baseline = await buildNewPresetBaseline(context);
+    } catch {
+        return;
+    }
+
     try {
         const result = await context.presets.save(
             { collection: 'openai', name: requestedName },
-            await buildNewPresetBaseline(context),
+            baseline,
             { select: true },
         );
         if (!result?.ok || !result?.ref) {
@@ -132,7 +139,7 @@ async function handleCreateNewPreset() {
         toastr.success(i18nFormat('Preset created: ${0}', result.ref.name || requestedName));
         if (getWorkbenchApi(context)) await openCpaIteration();
     } catch (error) {
-        toastr.error(i18nFormat('AI request failed: ${0}', error?.message || error));
+        toastr.error(i18nFormat('Create preset failed: ${0}', error?.message || error));
         console.error(`[${MODULE_NAME}] Failed to create preset`, error);
     }
 }
@@ -151,7 +158,7 @@ async function openBundleSkillsForCurrentPreset() {
     try {
         await openSkillManagerPanel({ context, t: i18n, initialScope });
     } catch (e) {
-        toastr.error(i18nFormat('AI request failed: ${0}', e?.message || e));
+        toastr.error(i18nFormat('Failed to open Skill Manager: ${0}', e?.message || e));
         console.error(`[${MODULE_NAME}] Failed to open Skill Manager`, e);
     }
 }

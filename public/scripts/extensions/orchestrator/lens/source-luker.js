@@ -193,7 +193,7 @@ export function createLukerSource(opts = {}) {
         openSkillManager: () => api()?.openSkillManager?.(),
         editLastResult: () => api()?.editLastResult?.(),
         lastRunSummary: () => api()?.getLastRunSummary?.() || '',
-        searchRunStore: () => getContext().getExtensionApi('search_tools')?.getRunStore?.() || null,
+        searchRunStore: () => getContext().getExtensionApi('search-tools')?.getRunStore?.() || null,
 
         /** One notes panel per page: its listeners live as long as the page. */
         async mountNotes(parent) {

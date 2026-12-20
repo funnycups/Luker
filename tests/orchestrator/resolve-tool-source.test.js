@@ -6,16 +6,32 @@
 // dispatch. Runtimes use it to tag tool_call trace entries; the
 // simulation-review popup then renders a layer chip.
 
-import { describe, test, expect, beforeEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { resolveToolSource } from '../../public/scripts/extensions/orchestrator/loop-tools.js';
 import {
     registerOrchestrationTool,
-    __getExtensionRegistryForTest,
+    unregisterOrchestrationTool,
+    listExtensionTools,
+    bridgeSillyTavernTool,
+    getExtensionRegistry,
 } from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
 
+function clearExtensionTools() {
+    for (const tool of listExtensionTools()) {
+        unregisterOrchestrationTool(tool.name);
+    }
+    getExtensionRegistry().clear();
+}
+
 describe('resolveToolSource', () => {
+    let origLuker;
     beforeEach(() => {
-        __getExtensionRegistryForTest().clear();
+        origLuker = globalThis.Luker;
+        clearExtensionTools();
+    });
+    afterEach(() => {
+        clearExtensionTools();
+        globalThis.Luker = origLuker;
     });
 
     test('returns \'builtin\' for a Layer-1 builtin name (no ctx)', () => {
@@ -44,18 +60,16 @@ describe('resolveToolSource', () => {
         expect(resolveToolSource('demo_ext', {})).toBe('extension');
     });
 
-    test('returns \'st-bridge\' for a Layer-2 entry with source=\'st-bridge\'', () => {
-        // Inject a synthetic bridged entry without going through bridgeSillyTavernTool
-        // (which would lazy-import ToolManager). The registry shape is the
-        // contract; source resolution checks `entry.source === 'st-bridge'`.
-        __getExtensionRegistryForTest().set('st_read_world_info', {
-            exec: async () => ({}),
-            simulate: null,
-            mode: 'read',
-            source: 'st-bridge',
-            displayName: 'Read World Info',
-            schema: { type: 'function', function: { name: 'st_read_world_info' } },
-        });
+    test('returns \'st-bridge\' for a Layer-2 entry bridged through bridgeSillyTavernTool', async () => {
+        globalThis.Luker = {
+            getContext: () => ({
+                ToolManager: {
+                    tools: [{ name: 'read_world_info', description: 'Read World Info', parameters: {} }],
+                    invokeFunctionTool: async () => '{}',
+                },
+            }),
+        };
+        await bridgeSillyTavernTool('read_world_info', { mode: 'read' });
         expect(resolveToolSource('st_read_world_info', {})).toBe('st-bridge');
     });
 
@@ -79,7 +93,7 @@ describe('resolveToolSource', () => {
         // Forcefully insert a colliding extension entry under a builtin
         // name to assert the lookup order (registerOrchestrationTool would
         // reject this at runtime — we're directly probing precedence).
-        __getExtensionRegistryForTest().set('chat_read_range', {
+        getExtensionRegistry().set('chat_read_range', {
             exec: async () => ({}),
             simulate: null,
             mode: 'read',

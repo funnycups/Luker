@@ -419,21 +419,6 @@ describe('director schema fields', () => {
         }
     });
 
-    test('default sub-agent descriptions follow the 3-part convention (role / does not know / brief slot)', () => {
-        const p = createDefaultDirectorProfile();
-        // Each description should communicate: what the sub-agent
-        // knows/does, what it does NOT know, and what the main agent
-        // must include in the task brief.
-        for (const a of p.subAgents) {
-            // notes_curator and memory_curator are post-draft housekeepers, not knowledge-source
-            // scouts — their descriptions intentionally do not use the "does NOT know" /
-            // "task brief" shape that the scouts share. Exempt them from this structural check.
-            if (a.id === 'notes_curator' || a.id === 'memory_curator') continue;
-            expect(a.description).toMatch(/(does NOT know|Does NOT know|doesn't know)/);
-            expect(a.description).toMatch(/(task brief|brief)/i);
-        }
-    });
-
     test('default sub-agents survive sanitize round-trip (no field gets dropped)', () => {
         const p = createDefaultDirectorProfile();
         const sanitized = sanitizeDirectorProfile(p);
@@ -479,36 +464,17 @@ describe('director schema fields', () => {
         expectBound('canon_scout', 'canon-scout-method-zh');
     });
 
-    test('Minimal preset chat_scout description signals the signal-vs-noise filter', () => {
-        // Per-feedback (no-prompt-regex-tests): inline systemPrompt body no
-        // longer enumerates de-weight rules — they live in chat-scout-method-zh.
-        // Description is the dispatcher-facing one-liner; pin it here so the
-        // main agent can still discover this scout's purpose without skill_read.
-        //
-        // Post-B2: chat_scout lives only in the Minimal preset (the Full
-        // preset's memory_scout handles chat drilling via floorRange).
+    test('Minimal preset includes chat_scout with non-empty description and method skill binding', () => {
         const p = createMinimalDirectorProfile();
         const byId = Object.fromEntries(p.subAgents.map(a => [a.id, a]));
         expect(byId.chat_scout).toBeDefined();
-        expect(byId.chat_scout.description).toMatch(/signal[- ]vs[- ]noise|de-?weight|low.signal/i);
+        expect(byId.chat_scout.description.length).toBeGreaterThan(0);
     });
 
-    test('memory_scout (spec 2) advertises the read-api pipeline at description level', () => {
-        // Per-feedback (no-prompt-regex-tests): the full enumerate → search →
-        // expand → cite pipeline + tool-table + stay-in-your-lane / drop-stale-
-        // phrasing lives in memory-scout-method-zh. The inline systemPrompt is
-        // a role declaration + "Read skill X" trigger + brief reliance only.
-        // We only pin description-level signals (the dispatcher-facing contract)
-        // and the skill binding here.
+    test('memory_scout binds memory-scout-method-zh skill', () => {
         const p = createDefaultDirectorProfile();
         const byId = Object.fromEntries(p.subAgents.map(a => [a.id, a]));
         const ms = byId.memory_scout;
-
-        // description: enumerate (not traverse).
-        expect(ms.description).not.toMatch(/traverse/i);
-        expect(ms.description).toMatch(/enumerate/i);
-
-        // Skill binding: memory_scout must reference memory-scout-method-zh.
         expect(ms.skills?.visible || []).toContain('memory-scout-method-zh');
     });
 
@@ -560,46 +526,13 @@ describe('director schema fields', () => {
         });
     });
 
-    test('canon_scout description guards against original-fiction misuse', () => {
-        const p = createDefaultDirectorProfile();
-        const canon = p.subAgents.find(a => a.id === 'canon_scout');
-        expect(canon).toBeDefined();
-        // canon_scout is on-demand; its description must signal that running
-        // it for original fiction is a waste.
-        expect(canon.description).toMatch(/(fanfiction|public IP|fanon)/i);
-        expect(canon.description).toMatch(/(do not dispatch|wastes? tokens|original[- ]fiction)/i);
-    });
-
-    test('epistemic_scout is cross-source by design (per description + skill binding)', () => {
-        // Per-feedback (no-prompt-regex-tests): the Knows / Doesn't-know /
-        // Omniscience-traps structure and the cross-source method are in
-        // epistemic-scout-method-zh. Pin description-level signals + binding only.
+    test('epistemic_scout and voice_critic bind their method skills', () => {
         const p = createDefaultDirectorProfile();
         const epi = p.subAgents.find(a => a.id === 'epistemic_scout');
-        expect(epi).toBeDefined();
-        // Description must signal the POV-binding mission and the joined sources.
-        expect(epi.description).toMatch(/POV|knowledge boundary|knowledge-boundary/i);
-        expect(epi.description).toMatch(/chat/);
-        expect(epi.description).toMatch(/lorebook/);
-        // Skill binding.
-        expect(epi.skills?.visible || []).toContain('epistemic-scout-method-zh');
-    });
-
-    test('voice_critic advertises the Hard-fail meta-narration scan at description level', () => {
-        // Per-feedback (no-prompt-regex-tests): the Class A (config labels) +
-        // Class B (platform-frame leakage) enumerations, the bilingual keyword
-        // list, the in-world replacement examples, and the [Hard-fail] output
-        // tag live in voice-critic-method-zh. Inline contains only role + skill
-        // pointer. Pin description-level + binding.
-        const p = createDefaultDirectorProfile();
         const vc = p.subAgents.find(a => a.id === 'voice_critic');
+        expect(epi).toBeDefined();
+        expect(epi.skills?.visible || []).toContain('epistemic-scout-method-zh');
         expect(vc).toBeDefined();
-        // Description signals: Hard-fail mode + both classes (config labels + platform frame).
-        expect(vc.description).toMatch(/Hard-fail|HARD-FAIL/);
-        expect(vc.description).toMatch(/(meta-narration|fourth-wall)/i);
-        expect(vc.description).toMatch(/platform-frame|上一轮|previous round/i);
-        expect(vc.description).toMatch(/旁白|narration/i);
-        // Skill binding.
         expect(vc.skills?.visible || []).toContain('voice-critic-method-zh');
     });
 

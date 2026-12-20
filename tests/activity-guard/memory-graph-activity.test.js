@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { describe, test, expect, jest, beforeAll, beforeEach } from '@jest/globals';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 import { createActivityGuardRegistry } from '../../public/scripts/activity-guard.js';
 import {
     createExtensionRegistry,
@@ -140,6 +141,7 @@ const customLukerCtx = {
     },
     getExtensionApi: extensionRegistry.getExtensionApi,
     registerExtensionApi: extensionRegistry.registerExtensionApi,
+    resolveTaskAi: createTestResolveTaskAi(() => activeRuntimeContext || customLukerCtx),
     registerCardBindingSlot: () => {},
     connectionProfiles: {
         list: () => [],

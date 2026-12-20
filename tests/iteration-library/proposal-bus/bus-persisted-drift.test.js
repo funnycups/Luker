@@ -2,14 +2,17 @@ import { beforeEach, afterEach, test, expect } from '@jest/globals';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createBus } from '/scripts/iteration-library/proposal-bus/bus.js';
-import { registerTarget, clearRegistry } from '/scripts/iteration-library/storage/target-registry.js';
+import { createBus as rawCreateBus } from '/scripts/iteration-library/proposal-bus/bus.js';
+import { createTargetRegistry } from '/scripts/iteration-library/storage/target-registry.js';
 import { rollbackFailKeyForTargetType, STR } from '/scripts/iteration-library/ui/strings.js';
 
 // A synthetic JSON-file target exercises the real bus, registry and codec.
 // It does not replace any application's persistence implementation.
 let root;
 let file;
+let targetRegistry;
+const registerTarget = (...args) => targetRegistry.registerTarget(...args);
+const createBus = (opts = {}) => rawCreateBus({ targetRegistry, ...opts });
 const target = { type: 'json-fixture', name: 'document' };
 const read = async () => JSON.parse(await fs.readFile(file, 'utf8'));
 const write = async (doc) => fs.writeFile(file, JSON.stringify(doc));
@@ -22,11 +25,10 @@ function busFor(data) {
 beforeEach(async () => {
     root = await fs.mkdtemp(join(tmpdir(), 'proposal-drift-'));
     file = join(root, 'document.json');
-    clearRegistry();
+    targetRegistry = createTargetRegistry();
     registerTarget(target.type, { read, write: async (_target, doc) => write(doc), describe: () => 'fixture' });
 });
 afterEach(async () => {
-    clearRegistry();
     await fs.rm(root, { recursive: true, force: true });
 });
 

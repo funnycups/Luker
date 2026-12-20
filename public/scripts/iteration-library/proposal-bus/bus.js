@@ -75,6 +75,9 @@ export function createBus(opts = {}) {
     const i18n = typeof opts.i18n === 'function' ? opts.i18n : (s) => String(s ?? '');
     const onChange = typeof opts.onChange === 'function' ? opts.onChange : () => {};
     const onCommitted = typeof opts.onCommitted === 'function' ? opts.onCommitted : null;
+    const resolveTargetFn = typeof opts?.targetRegistry?.resolveTarget === 'function'
+        ? opts.targetRegistry.resolveTarget
+        : resolveTarget;
 
     const kinds = new Map();           // kindId -> handler
     const entries = [];                // ordered, append-only within a session
@@ -106,7 +109,7 @@ export function createBus(opts = {}) {
     }
 
     function resolveTargetSafe(target) {
-        return resolveTarget(target);
+        return resolveTargetFn(target);
     }
 
     function checkExpectations(expectations, current, ctx) {
@@ -298,21 +301,21 @@ export function createBus(opts = {}) {
     function inferReasonFromError(err) {
         if (err && typeof err === 'object') {
             if (typeof err.reason === 'string' && err.reason in STATE_ERROR_REASONS) {
-                return { reason: err.reason, hint: String(err.hint || err.message || '').slice(0, 120) };
+                return { reason: err.reason, hint: String(err.hint || err.message || '') };
             }
             if (err instanceof PatchConflictError) {
-                return { reason: STATE_ERROR_REASONS.CONFLICT, hint: String(err.hint || err.message || 'patch conflict').slice(0, 120) };
+                return { reason: STATE_ERROR_REASONS.CONFLICT, hint: String(err.hint || err.message || 'patch conflict') };
             }
             if (err.name === 'AbortError') {
-                return { reason: STATE_ERROR_REASONS.TRANSPORT_ERROR, hint: `fetch aborted: ${String(err.message || 'aborted').slice(0, 100)}` };
+                return { reason: STATE_ERROR_REASONS.TRANSPORT_ERROR, hint: `fetch aborted: ${String(err.message || 'aborted')}` };
             }
             if (typeof err.status === 'number' && err.status >= 400) {
-                return { reason: STATE_ERROR_REASONS.HTTP_ERROR, hint: `HTTP ${err.status}: ${String(err.statusText || err.message || '').slice(0, 80)}` };
+                return { reason: STATE_ERROR_REASONS.HTTP_ERROR, hint: `HTTP ${err.status}: ${String(err.statusText || err.message || '')}` };
             }
         }
         return {
             reason: STATE_ERROR_REASONS.CONFLICT,
-            hint: String(err?.message || err || 'unknown failure').slice(0, 120),
+            hint: String(err?.message || err || 'unknown failure'),
         };
     }
 

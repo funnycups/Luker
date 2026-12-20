@@ -1,7 +1,11 @@
 /* Settings page and relationship list */
 .mlens .ml-settings { height: 100%; overflow: hidden auto; background: var(--ml-bg); }
 .mlens .ml-settings-inner { display: flex; flex-direction: column; gap: 14px; width: min(860px, 100%); margin: 0 auto; padding: 16px; }
-.mlens .ml-settings-inner .lw-seg { align-self: flex-start; }
+.mlens .ml-settings-inner .lw-seg,
+.mlens.is-compact .lw-seg { align-self: flex-start; max-width: 100%; flex-wrap: wrap; }
+@media (max-width: 720px) {
+    .mlens .lw-seg { max-width: 100%; flex-wrap: wrap; }
+}
 .mlens .ml-settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .mlens .ml-settings-sticky {
     position: sticky; bottom: 0; padding: 10px 12px; margin: 0 -12px;
@@ -10,7 +14,7 @@
     transition: background var(--lw-dur, 160ms) var(--lw-ease, ease), border-color var(--lw-dur, 160ms) var(--lw-ease, ease);
 }
 .mlens .ml-settings-sticky.is-dirty {
-    background: color-mix(in srgb, var(--lw-amber, #f4b740) 12%, var(--ml-surface, var(--ml-bg)));
+    background: var(--lw-amber-soft, rgba(244, 183, 64, 0.14));
     border-top: 2px solid var(--lw-amber, #f4b740);
 }
 .mlens .ml-settings-sticky-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-right: auto; }
@@ -19,7 +23,7 @@
     display: inline-flex; align-items: center; gap: 6px;
     padding: 2px 8px; border-radius: 999px;
     background: var(--lw-amber-soft, rgba(244, 183, 64, 0.14));
-    border: 1px solid color-mix(in srgb, var(--lw-amber, #f4b740) 45%, transparent);
+    border: 1px solid var(--lw-amber, #f4b740);
     color: var(--lw-amber, #f4b740); font-size: 12px; font-weight: 600;
 }
 .mlens .ml-settings-dirty-dot {
@@ -30,7 +34,7 @@
 .mlens .ml-settings-error {
     padding: 8px 12px;
     border-radius: var(--ml-radius-sm);
-    border: 1px solid color-mix(in srgb, var(--ml-danger) 45%, transparent);
+    border: 1px solid var(--ml-danger);
     background: var(--ml-danger-soft);
     color: var(--ml-danger);
     font-size: 12.5px;
@@ -81,7 +85,7 @@
     border: 1px solid var(--ml-border); background: var(--ml-surface-2);
 }
 .mlens .ml-cadence-demo.has-gap {
-    border-color: color-mix(in srgb, var(--lw-amber, #f4b740) 55%, transparent);
+    border-color: var(--lw-amber, #f4b740);
 }
 .mlens .ml-cadence-demo-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .mlens .ml-cadence-demo-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-right: auto; }
@@ -90,7 +94,7 @@
     border: 1px solid var(--ml-border); background: var(--ml-bg); color: var(--ml-text-muted);
 }
 .mlens .ml-cadence-badge.is-graph {
-    border-color: color-mix(in srgb, var(--lw-accent, #3fd0b4) 40%, transparent);
+    border-color: var(--lw-accent, #3fd0b4);
     color: var(--ml-text);
 }
 .mlens .ml-cadence-demo-controls { display: flex; align-items: center; gap: 8px; }
@@ -113,8 +117,8 @@
 .mlens .ml-cadence-zone { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .mlens .ml-cadence-zone.is-visible-zone {
     padding: 3px 6px; border-radius: var(--ml-radius-sm);
-    border: 1px solid color-mix(in srgb, var(--lw-accent, #3fd0b4) 45%, transparent);
-    background: color-mix(in srgb, var(--lw-accent, #3fd0b4) 6%, transparent);
+    border: 1px solid var(--lw-accent, #3fd0b4);
+    background: var(--lw-accent-soft, rgba(63, 208, 180, 0.14));
 }
 .mlens .ml-cadence-divider { width: 1px; height: 18px; background: var(--ml-border-strong, var(--ml-border)); flex: none; }
 .mlens .ml-cadence-pill {

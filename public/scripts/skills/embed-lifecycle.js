@@ -122,18 +122,24 @@ export async function checkCharEmbeddedSkills({ context, t = (s) => s } = {}) {
     if (accountStorage && accountStorage.getItem && accountStorage.getItem(promptKey)) {
         return;
     }
-    if (accountStorage && accountStorage.setItem) {
-        accountStorage.setItem(promptKey, 'true');
-    }
 
     const merged = mergePayloads(payloads);
     if (!merged) return;
     const targetScope = { kind: 'character', characterFile: avatar };
     try {
-        await runEmbedImportFlow({ context, payload: merged, targetScope, t });
+        const result = await runEmbedImportFlow({ context, payload: merged, targetScope, t });
+        if (result?.error) {
+            // eslint-disable-next-line no-console
+            console.error('[skill-embed-lifecycle] character embed import failed:', result.error);
+            return;
+        }
+        if (accountStorage && accountStorage.setItem) {
+            accountStorage.setItem(promptKey, 'true');
+        }
     } catch (e) {
         // eslint-disable-next-line no-console
-        console.warn('[skill-embed-lifecycle] character embed import failed:', e?.message || e);
+        console.error('[skill-embed-lifecycle] character embed import failed:', e);
+        globalThis.toastr?.error?.(String(e?.message || e));
     }
 }
 
@@ -161,16 +167,22 @@ export async function checkPresetEmbeddedSkills(event, { context, t = (s) => s }
     if (accountStorage && accountStorage.getItem && accountStorage.getItem(promptKey)) {
         return;
     }
-    if (accountStorage && accountStorage.setItem) {
-        accountStorage.setItem(promptKey, 'true');
-    }
 
     const targetScope = { kind: 'preset', name: presetName };
     try {
-        await runEmbedImportFlow({ context, payload, targetScope, t });
+        const result = await runEmbedImportFlow({ context, payload, targetScope, t });
+        if (result?.error) {
+            // eslint-disable-next-line no-console
+            console.error('[skill-embed-lifecycle] preset embed import failed:', result.error);
+            return;
+        }
+        if (accountStorage && accountStorage.setItem) {
+            accountStorage.setItem(promptKey, 'true');
+        }
     } catch (e) {
         // eslint-disable-next-line no-console
-        console.warn('[skill-embed-lifecycle] preset embed import failed:', e?.message || e);
+        console.error('[skill-embed-lifecycle] preset embed import failed:', e);
+        globalThis.toastr?.error?.(String(e?.message || e));
     }
 }
 
@@ -285,16 +297,22 @@ export async function checkOrchPresetEmbeddedSkills(event, { context, t = (s) =>
     if (accountStorage && accountStorage.getItem && accountStorage.getItem(promptKey)) {
         return;
     }
-    if (accountStorage && accountStorage.setItem) {
-        accountStorage.setItem(promptKey, 'true');
-    }
 
     const targetScope = { kind: 'orch-preset', mode, name };
     try {
-        await runEmbedImportFlow({ context, payload, targetScope, t });
+        const result = await runEmbedImportFlow({ context, payload, targetScope, t });
+        if (result?.error) {
+            // eslint-disable-next-line no-console
+            console.error('[skill-embed-lifecycle] orch-preset embed import failed:', result.error);
+            return;
+        }
+        if (accountStorage && accountStorage.setItem) {
+            accountStorage.setItem(promptKey, 'true');
+        }
     } catch (e) {
         // eslint-disable-next-line no-console
-        console.warn('[skill-embed-lifecycle] orch-preset embed import failed:', e?.message || e);
+        console.error('[skill-embed-lifecycle] orch-preset embed import failed:', e);
+        globalThis.toastr?.error?.(String(e?.message || e));
     }
 }
 

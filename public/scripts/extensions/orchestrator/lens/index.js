@@ -47,6 +47,7 @@ import { buildRunView } from './model/run.js';
 import { createOrchAskProvider, createOrchSuggestRuleProvider } from './providers.js';
 import { createLukerSource } from './source-luker.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
+import { openWorkspaceInPopup } from '../../../lens-shared/workspace-popup.js';
 
 const getContext = () => Luker.getContext();
 
@@ -213,15 +214,24 @@ export function initOrchestraLens() {
             getFlow: () => cachedFlow,
             onInspect: (runKey) => {
                 const wb = getWorkbenchApi(getContext());
-                if (typeof wb?.open !== 'function') return;
-                void wb.open({
-                    ws: 'orch',
-                    subview: 'run',
-                    runKey,
-                    ...(wb.getUiMode?.() === 'simple' ? { chrome: 'focused' } : {}),
+                if (typeof wb?.open === 'function') {
+                    void wb.open({
+                        ws: 'orch',
+                        subview: 'run',
+                        runKey,
+                        ...(wb.getUiMode?.() === 'simple' ? { chrome: 'focused' } : {}),
+                    });
+                    return;
+                }
+                openWorkspaceInPopup(createOrchWorkspace(), {
+                    opts: { subview: 'run', runKey },
+                    title: i18n('Orchestration'),
                 });
             },
-            onDiagnose: (runKey) => openDiagnose(runKey),
+            canDiagnose: () => Boolean(getWorkbenchApi(getContext())?.open),
+            onDiagnose: getWorkbenchApi(getContext())?.open
+                ? (runKey) => openDiagnose(runKey)
+                : null,
         });
     }
 }

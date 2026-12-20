@@ -127,7 +127,7 @@ jest.unstable_mockModule(
     }),
 );
 jest.unstable_mockModule(
-    '../../public/scripts/extensions/function-call-runtime.js',
+    '../../public/scripts/lib/function-call-runtime.js',
     () => ({ TOOL_PROTOCOL_STYLE: {}, validateParsedToolCalls: () => true }),
 );
 jest.unstable_mockModule('../../public/scripts/embedding-service.js', () => ({

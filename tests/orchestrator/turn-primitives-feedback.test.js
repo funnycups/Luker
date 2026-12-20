@@ -3,6 +3,7 @@
 import { beforeAll, afterAll, describe, expect, jest, test } from '@jest/globals';
 import yaml from 'yaml';
 import { installBrowserModuleContext } from '../util/browser-module-context.js';
+import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
 jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/profile-resolver.js', () => ({
     getChatCompletionConnectionProfiles: () => [],
@@ -36,6 +37,7 @@ beforeAll(async () => {
             },
         },
         lib: { yaml },
+        resolveTaskAi: createTestResolveTaskAi(),
     });
     ({ runAgendaOrchestration } = await import('../../public/scripts/extensions/orchestrator/agenda-runtime.js'));
     ({ runSpecOrchestration } = await import('../../public/scripts/extensions/orchestrator/spec-runtime.js'));

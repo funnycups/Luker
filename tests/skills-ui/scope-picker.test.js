@@ -349,6 +349,40 @@ describe('pickTargetScope — interactive', () => {
         await expect(p).resolves.toEqual({ kind: 'character', characterFile: 'bob.png' });
     });
 
+    test('returns orch-preset scope when preset name contains slashes', async () => {
+        const { pickTargetScope } = await import('../../public/scripts/skills/scope-picker.js');
+        const ctx = {
+            ...makeStubContext({}),
+            getExtensionApi: (name) => (name === 'orchestrator'
+                ? {
+                    listPresetScopes: () => [
+                        { mode: 'director', name: 'Story/Arc 1/Draft' },
+                    ],
+                }
+                : null),
+        };
+        const original = ctx.Popup;
+        let popupInstance;
+        ctx.Popup = class extends original {
+            constructor(...a) { super(...a); popupInstance = this; }
+        };
+        const p = pickTargetScope(ctx, (s) => s, 'Move x', {
+            kind: 'orch-preset',
+            mode: 'director',
+            name: 'Story/Arc 1/Draft',
+        });
+        const orchRadio = popupInstance.dlg.querySelector('input[value="orch-preset"]');
+        orchRadio.checked = true;
+        const ok = popupInstance.opts.onClosing({ result: ctx.POPUP_RESULT.AFFIRMATIVE, dlg: popupInstance.dlg });
+        expect(ok).toBe(true);
+        popupInstance._resolve(ctx.POPUP_RESULT.AFFIRMATIVE);
+        await expect(p).resolves.toEqual({
+            kind: 'orch-preset',
+            mode: 'director',
+            name: 'Story/Arc 1/Draft',
+        });
+    });
+
     test('enhances all three scope selects with luker-select in real DOM and destroys them on close', async () => {
         const { JSDOM } = await import('jsdom');
         const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>');

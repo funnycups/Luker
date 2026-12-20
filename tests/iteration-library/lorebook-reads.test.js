@@ -165,7 +165,78 @@ describe('lorebook_list', () => {
 });
 
 describe('lorebook_query', () => {
-    test('ranks comment + key + content hits above content-only hits', async () => {
+    test('orders matching entries deterministically by world-book order descending then uid ascending rather than heuristic field weights', async () => {
+        const books = {
+            'structural-book': {
+                entries: {
+                    2: {
+                        uid: 2,
+                        comment: 'tide-ledger',
+                        key: ['tide'],
+                        keysecondary: ['tide-mark'],
+                        content: 'Tide table summary.',
+                        order: 50,
+                        disable: false,
+                    },
+                    5: {
+                        uid: 5,
+                        comment: 'harbour-bell',
+                        key: ['bell'],
+                        keysecondary: [],
+                        content: 'Sounded twice at slack tide when fog settles over the outer channel.',
+                        order: 300,
+                        disable: false,
+                    },
+                    1: {
+                        uid: 1,
+                        comment: 'watch-log',
+                        key: ['watch'],
+                        keysecondary: [],
+                        content: 'Night watch checks the tide gauge every bell.',
+                        order: 300,
+                        disable: false,
+                    },
+                },
+            },
+        };
+        const out = await runLorebookReadTool(
+            { name: 'lorebook_query', args: { book_name: 'structural-book', text: 'tide' } },
+            { context: makeContext({ books }) },
+        );
+        expect(out.ok).toBe(true);
+        expect(out.result.entries.map(e => ({ uid: e.uid, match_fields: e.match_fields }))).toEqual([
+            { uid: 1, match_fields: ['content'] },
+            { uid: 5, match_fields: ['content'] },
+            { uid: 2, match_fields: ['comment', 'key', 'keysecondary', 'content'] },
+        ]);
+    });
+
+    test('returns complete matching lines without 140-char excerpt clipping or ellipsis', async () => {
+        const longLine = `Prefix detail ${'harbour-chronicle-segment '.repeat(14)}reef marker ${'coastal-navigation-note '.repeat(14)}end.`;
+        const books = {
+            'unclipped-book': {
+                entries: {
+                    0: {
+                        uid: 0,
+                        comment: 'coastal-notes',
+                        key: ['coast'],
+                        content: `Introductory header line.\n${longLine}\nUnrelated closing note.`,
+                        order: 100,
+                        disable: false,
+                    },
+                },
+            },
+        };
+        const out = await runLorebookReadTool(
+            { name: 'lorebook_query', args: { book_name: 'unclipped-book', text: 'reef marker' } },
+            { context: makeContext({ books }) },
+        );
+        expect(out.ok).toBe(true);
+        expect(out.result.entries[0].matched_excerpt).toBe(longLine);
+        expect(out.result.entries[0].matched_excerpt.includes('…')).toBe(false);
+    });
+
+    test('returns matching entries from BRYN_BOOK with match_fields and full body content', async () => {
         const out = await runLorebookReadTool({ name: 'lorebook_query', args: { book_name: 'bryn-headland', text: 'reef' } }, { context: makeContext() });
         expect(out).toEqual({
             ok: true,
@@ -298,11 +369,24 @@ describe('failure envelope', () => {
         expect(out.error.length).toBeGreaterThan(0);
     });
 
-    test('a throwing loadWorldInfo becomes TRANSPORT_ERROR', async () => {
-        const context = makeContext({ loadWorldInfo: async () => { throw new Error('disk unavailable'); } });
+    test('a throwing loadWorldInfo becomes TRANSPORT_ERROR and preserves long diagnostic hints untruncated', async () => {
+        const longErr = `disk unavailable: ${'/very/deep/nested/worldbook/storage/path'.repeat(5)}`;
+        const context = makeContext({ loadWorldInfo: async () => { throw new Error(longErr); } });
         const out = await runLorebookReadTool({ name: 'lorebook_list', args: { book_name: 'bryn-headland' } }, { context });
         expect(out.ok).toBe(false);
         expect(out.reason).toBe(STATE_ERROR_REASONS.TRANSPORT_ERROR);
+        expect(out.hint).toBe(longErr);
+
+        const { LorebookError } = await import('../../public/scripts/iteration-library/tools/_lorebook-helpers.js');
+        const { SkillProposalError } = await import('../../public/scripts/iteration-library/tools/skill-iter-studio.js');
+        const { UnknownTargetError } = await import('../../public/scripts/iteration-library/storage/target-registry.js');
+        const { PatchConflictError } = await import('../../public/scripts/iteration-library/storage/patch-codec.js');
+
+        expect(new LorebookError({ reason: STATE_ERROR_REASONS.VALIDATION_ARGS, hint: longErr }).hint).toBe(longErr);
+        expect(new SkillProposalError({ reason: STATE_ERROR_REASONS.VALIDATION_ARGS, hint: longErr }).hint).toBe(longErr);
+        const longType = 'custom_target_'.repeat(12);
+        expect(new UnknownTargetError({ type: longType }).hint).toBe(`unknown target type: ${longType}`);
+        expect(new PatchConflictError({ targetType: 'x', opIndex: 0, jsonPath: '/a', hint: longErr }).hint).toBe(longErr);
     });
 
     test('loadWorldInfo returning null fails with VALIDATION_TARGET instead of returning an empty book', async () => {

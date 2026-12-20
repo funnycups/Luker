@@ -83,9 +83,12 @@ const lorebookEntryTarget = {
     },
 };
 
-export function ensureLorebookEntryTarget(context) {
+export function ensureLorebookEntryTarget(context, targetRegistry = null) {
     boundContext = context;
-    if (!hasTarget(LOREBOOK_ENTRY_TARGET_TYPE)) {
-        registerTarget(LOREBOOK_ENTRY_TARGET_TYPE, lorebookEntryTarget);
+    const reg = targetRegistry && typeof targetRegistry.hasTarget === 'function' && typeof targetRegistry.registerTarget === 'function'
+        ? targetRegistry
+        : { hasTarget, registerTarget };
+    if (!reg.hasTarget(LOREBOOK_ENTRY_TARGET_TYPE)) {
+        reg.registerTarget(LOREBOOK_ENTRY_TARGET_TYPE, lorebookEntryTarget);
     }
 }

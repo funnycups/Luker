@@ -1,3 +1,4 @@
+import { registerSimulationRenderer } from '../registry.js';
 import { appendShared } from './shared.js';
 
 export function render(payload, i18n) {
@@ -32,3 +33,10 @@ export function render(payload, i18n) {
     }
     return root;
 }
+
+registerSimulationRenderer('cea', render, {
+    title: (i18n) => i18n('sim.title.cea', 'Simulation Review — Character Card'),
+});
+registerSimulationRenderer('cpa', render, {
+    title: (i18n) => i18n('sim.title.cpa', 'Simulation Review — Preset'),
+});

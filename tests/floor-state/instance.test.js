@@ -6,11 +6,31 @@
  * chat array, then assert how the instance reacts to chat events.
  */
 
-import { describe, test, expect, jest } from '@jest/globals';
+import { afterEach, describe, test, expect, jest } from '@jest/globals';
 
 import {
-    createFloorStateWithDeps,
+    createFloorStateWithDeps as rawCreateFloorStateWithDeps,
+    settleBranchCreated,
+    settleChatChanged,
+    settleMessageDeleted,
+    settleMessageSwipeDeleted,
+    settleMessageSwiped,
 } from '../../public/scripts/floor-state.js';
+
+const liveFloorStates = new Set();
+
+function createFloorStateWithDeps(opts, deps) {
+    const inst = rawCreateFloorStateWithDeps(opts, deps);
+    liveFloorStates.add(inst);
+    return inst;
+}
+
+afterEach(async () => {
+    for (const inst of liveFloorStates) {
+        await inst.destroy();
+    }
+    liveFloorStates.clear();
+});
 
 // --- minimal in-memory mocks ---
 
@@ -74,12 +94,6 @@ function makeStore() {
 
 function makeEventSource() {
     const listeners = new Map();
-    // Floor-state no longer self-subscribes — production driver is core
-    // calling `settleXxx(...)` from `floor-state.js`. The test mock mirrors
-    // that contract: each test binds its instance via `_bindInstance(fs)`,
-    // and emit drives the bound instances on the relevant structural events
-    // BEFORE running the listeners registered with `.on()`.
-    const boundInstances = new Set();
     return {
         on(name, fn) {
             if (!listeners.has(name)) listeners.set(name, new Set());
@@ -89,36 +103,28 @@ function makeEventSource() {
             listeners.get(name)?.delete(fn);
         },
         async emit(name, ...args) {
-            for (const inst of boundInstances) {
-                switch (name) {
-                    case event_types.MESSAGE_DELETED:
-                        await inst.__handleMessageDeleted(args[0]);
-                        break;
-                    case event_types.MESSAGE_SWIPED:
-                        await inst.__handleMessageSwiped();
-                        break;
-                    case event_types.MESSAGE_SWIPE_DELETED:
-                        await inst.__handleSwipeDeleted(args[0]);
-                        break;
-                    case event_types.CHAT_CHANGED:
-                        await inst.__handleChatChanged();
-                        break;
-                    case event_types.CHAT_BRANCH_CREATED:
-                        await inst.__handleBranchCreated(args[0]);
-                        break;
-                }
+            switch (name) {
+                case event_types.MESSAGE_DELETED:
+                    await settleMessageDeleted(args[0]);
+                    break;
+                case event_types.MESSAGE_SWIPED:
+                    await settleMessageSwiped();
+                    break;
+                case event_types.MESSAGE_SWIPE_DELETED:
+                    await settleMessageSwipeDeleted(args[0]);
+                    break;
+                case event_types.CHAT_CHANGED:
+                    await settleChatChanged();
+                    break;
+                case event_types.CHAT_BRANCH_CREATED:
+                    await settleBranchCreated(args[0]);
+                    break;
             }
             const set = listeners.get(name);
             if (!set) return;
             for (const fn of Array.from(set)) {
                 await fn(...args);
             }
-        },
-        _bindInstance(inst) {
-            boundInstances.add(inst);
-        },
-        _unbindInstance(inst) {
-            boundInstances.delete(inst);
         },
     };
 }
@@ -600,8 +606,7 @@ describe('destroy', () => {
 
         await fs.patch([{ op: 'add', path: '/x', value: 1 }]);
 
-        fs.destroy();
-        eventSource._unbindInstance(fs);
+        await fs.destroy();
         // After destroy, emitting events must not mutate the log.
         const beforeLog = store._raw.get('foo__floor_log');
 
@@ -1757,7 +1762,6 @@ describe('concurrency: all write ops must serialize', () => {
         const { stallingUpdate, releaseAppend } = stallFirstLogWrite(base);
         const deps = { ...base.deps, updateChatState: stallingUpdate };
         const fs = createFloorStateWithDeps({ namespace: 'foo' }, deps);
-        base.eventSource._bindInstance(fs);
         await fs.ready();
 
         // Update targets floor 2 (test /counter === 5 → replace 6).
@@ -1838,7 +1842,6 @@ describe('concurrency: all write ops must serialize', () => {
         const { stallingUpdate, releaseAppend } = stallFirstLogWrite(base);
         const deps = { ...base.deps, updateChatState: stallingUpdate };
         const fs = createFloorStateWithDeps({ namespace: 'foo' }, deps);
-        base.eventSource._bindInstance(fs);
         await fs.ready();
 
         // Reset: overwrite log with a fresh baseline — will stall.
@@ -1875,7 +1878,6 @@ describe('inactive tail pruning and active-timeline monotonicity', () => {
         const chatRef = { value: [msg(0), msg(0), msg(0), msg(0), msg(0)] };
         const { store, eventSource, deps } = makeDeps(chatRef);
         const fs = createFloorStateWithDeps({ namespace: 'foo' }, deps);
-        eventSource._bindInstance(fs);
 
         await fs.update(() => ({ seq: 1, items: ['f0'] }), { floor: 0 });
         await fs.update((s) => ({ seq: 2, items: [...s.items, 'f2'] }), { floor: 2 });
@@ -1915,7 +1917,6 @@ describe('inactive tail pruning and active-timeline monotonicity', () => {
         const chatRef = { value: [msg(0), msg(0), msg(0)] };
         const { store, eventSource, deps } = makeDeps(chatRef);
         const fs = createFloorStateWithDeps({ namespace: 'foo' }, deps);
-        eventSource._bindInstance(fs);
 
         await fs.update(() => ({ v: 'f0' }), { floor: 0 });
         await fs.update(() => ({ v: 'f2-s0' }), { floor: 2 });

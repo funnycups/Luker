@@ -12,7 +12,7 @@ import { Generate, eventSource } from '../../../script.js';
  * extension hooks that mutate the prompt) without invoking the model
  * or persisting to chat. Captures the named event's payload via a
  * one-shot listener registered last so it fires after extension
- * mutations. Returns the captured payload (or null on failure).
+ * mutations. Returns the captured payload, or rethrows if dry-run generation fails.
  *
  * @param {object} context - getContext() result; falls back to global eventSource/Generate
  * @param {string} eventName - one of event_types.CHAT_COMPLETION_PROMPT_READY or event_types.GENERATION_WORLD_INFO_FINALIZED
@@ -49,7 +49,8 @@ export async function captureDryRunPayload(context, eventName, opts = {}) {
             ...(llmPresetOverride && typeof llmPresetOverride === 'object' ? { llmPresetOverride } : {}),
         }, true);
     } catch (err) {
-        console.warn('[simulation-review/dry-run-capture] dryRun failed', err);
+        console.error('[simulation-review/dry-run-capture] dryRun failed', err);
+        throw err;
     } finally {
         try { src.removeListener(eventName, listener); } catch (_) { /* best-effort */ }
     }

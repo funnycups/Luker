@@ -163,11 +163,9 @@ async function queryEntries(context, args) {
             enabled: normalizedEntry.enabled,
             match_fields: match.matchFields,
             matched_excerpt: match.matchedExcerpt,
-            _score: match.score,
         });
     }
     hits.sort((a, b) => {
-        if (queryText && b._score !== a._score) return b._score - a._score;
         const aEntry = H.getEntryByUid(entries, a.uid);
         const bEntry = H.getEntryByUid(entries, b.uid);
         const aOrder = H.asFiniteInteger(aEntry?.order, 0) ?? 0;
@@ -178,7 +176,7 @@ async function queryEntries(context, args) {
     return {
         book_name: state.bookName,
         total_hits: hits.length,
-        entries: (limit === null ? hits : hits.slice(0, limit)).map(({ _score, ...entry }) => entry),
+        entries: limit === null ? hits : hits.slice(0, limit),
     };
 }
 
@@ -243,6 +241,6 @@ export async function runLorebookReadTool(call, { context, avatar = '' } = {}) {
         if (err instanceof LorebookError) {
             return { ok: false, reason: err.reason, hint: err.hint, error: err.message };
         }
-        return { ok: false, reason: STATE_ERROR_REASONS.TRANSPORT_ERROR, hint: String(err?.message || err).slice(0, 120), error: String(err?.message || err || 'unknown error') };
+        return { ok: false, reason: STATE_ERROR_REASONS.TRANSPORT_ERROR, hint: String(err?.message || err), error: String(err?.message || err || 'unknown error') };
     }
 }

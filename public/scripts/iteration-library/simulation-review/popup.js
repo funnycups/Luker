@@ -2,46 +2,26 @@
 // kind, wires the annotation engine to the rendered DOM, plumbs the
 // submit/cancel actions back through a Promise that the caller awaits.
 
-import { render as renderCeaCpa } from './renderers/cea-cpa.js';
-import { render as renderSpec } from './renderers/orchestrator-spec.js';
-import { render as renderAgenda } from './renderers/orchestrator-agenda.js';
-import { render as renderLoop } from './renderers/orchestrator-loop.js';
-import { render as renderDirector } from './renderers/orchestrator-director.js';
-import { renderSdExploration, renderSdIllustration } from './renderers/sd.js';
+import './renderers/cea-cpa.js';
+import './renderers/orchestrator-spec.js';
+import './renderers/orchestrator-agenda.js';
+import './renderers/orchestrator-loop.js';
+import './renderers/orchestrator-director.js';
+import './renderers/sd.js';
+import {
+    getSimulationRenderer,
+    hasSimulationRenderer,
+    registerSimulationRenderer,
+    unregisterSimulationRenderer,
+} from './registry.js';
 import { createAnnotationEngine } from './annotation-engine.js';
 import { openHostPopup } from './popup-host.js';
 
-const RENDERERS = {
-    'cea': renderCeaCpa,
-    'cpa': renderCeaCpa,
-    'orch-spec': renderSpec,
-    'orch-agenda': renderAgenda,
-    'orch-loop': renderLoop,
-    'orch-director': renderDirector,
-    'sd-illustration': renderSdIllustration,
-    'sd-exploration': renderSdExploration,
-};
-
-const TITLES = {
-    'cea': 'sim.title.cea',
-    'cpa': 'sim.title.cpa',
-    'orch-spec': 'sim.title.orch_spec',
-    'orch-agenda': 'sim.title.orch_agenda',
-    'orch-loop': 'sim.title.orch_loop',
-    'orch-director': 'sim.title.orch_director',
-    'sd-illustration': 'sim.title.sd_illustration',
-    'sd-exploration': 'sim.title.sd_exploration',
-};
-
-const TITLE_FALLBACK = {
-    'cea': 'Simulation Review — Character Card',
-    'cpa': 'Simulation Review — Preset',
-    'orch-spec': 'Simulation Review — Orchestrator (Spec)',
-    'orch-agenda': 'Simulation Review — Orchestrator (Agenda)',
-    'orch-loop': 'Simulation Review — Orchestrator (Loop)',
-    'orch-director': 'Simulation Review — Orchestrator (Director)',
-    'sd-illustration': 'Simulation Review — AI Illustration',
-    'sd-exploration': 'Simulation Review — Character Profile Agent',
+export {
+    getSimulationRenderer,
+    hasSimulationRenderer,
+    registerSimulationRenderer,
+    unregisterSimulationRenderer,
 };
 
 let isOpen = false;
@@ -62,12 +42,16 @@ export async function openSimulationReview({ kind, payload, i18n, abortSignal, o
         err.code = 'simulate_in_progress';
         throw err;
     }
-    const renderer = RENDERERS[kind];
-    if (!renderer) {
+    const entry = getSimulationRenderer(kind);
+    if (!entry) {
         const err = new Error(`Unknown simulation kind: ${kind}`);
         err.code = 'unknown_kind';
         throw err;
     }
+    const renderer = entry.render;
+    const popupTitle = typeof entry.title === 'function'
+        ? entry.title(i18n)
+        : (typeof entry.title === 'string' && entry.title ? entry.title : String(kind));
     isOpen = true;
 
     const contentRoot = document.createElement('div');
@@ -134,7 +118,7 @@ export async function openSimulationReview({ kind, payload, i18n, abortSignal, o
 
     try {
         const result = await openHostPopup({
-            title: i18n(TITLES[kind], TITLE_FALLBACK[kind]),
+            title: popupTitle,
             contentRoot,
             onSubmit: () => buildSubmitResult(engine),
             onCancel: () => buildCancelResult(engine),

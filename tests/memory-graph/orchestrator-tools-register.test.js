@@ -9,7 +9,15 @@ import {
     unregisterMemoryGraphOrchestrationTools,
     MEMORY_TOOL_NAMES,
 } from '../../public/scripts/extensions/memory-graph/orchestrator-tools.js';
-import { __getExtensionRegistryForTest } from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
+import { getExtensionRegistry } from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
+
+function makeSessionCtx(session) {
+    return {
+        getExtensionApi: (name) => (name === 'memory-graph'
+            ? { openSession: async () => session }
+            : null),
+    };
+}
 
 describe('memory-graph orchestrator tools', () => {
     let browserEnv;
@@ -25,7 +33,7 @@ describe('memory-graph orchestrator tools', () => {
     });
 
     beforeEach(async () => {
-        __getExtensionRegistryForTest().clear();
+        getExtensionRegistry().clear();
         // The register implementation is async (it dynamically imports
         // the orchestrator API). Tests await register/unregister.
         await unregisterMemoryGraphOrchestrationTools();
@@ -54,7 +62,7 @@ describe('memory-graph orchestrator tools', () => {
 
     test('register populates the orchestrator extension registry', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         for (const name of MEMORY_TOOL_NAMES) {
             expect(reg.has(name)).toBe(true);
         }
@@ -62,7 +70,7 @@ describe('memory-graph orchestrator tools', () => {
 
     test('each registered entry has correct mode', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const readTools = [
             'memory_list_candidates', 'memory_edge_summary', 'memory_node_brief',
             'memory_expand_seeds', 'memory_schema', 'memory_keyword_search',
@@ -78,7 +86,7 @@ describe('memory-graph orchestrator tools', () => {
 
     test('write tools carry a simulate hook', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const writeTools = [
             'memory_node_create', 'memory_node_edit', 'memory_node_delete',
             'memory_link_upsert', 'memory_link_delete', 'memory_compact_nodes',
@@ -91,7 +99,7 @@ describe('memory-graph orchestrator tools', () => {
     test('unregister removes all 15', async () => {
         await registerMemoryGraphOrchestrationTools();
         await unregisterMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         for (const name of MEMORY_TOOL_NAMES) {
             expect(reg.has(name)).toBe(false);
         }
@@ -99,13 +107,10 @@ describe('memory-graph orchestrator tools', () => {
 
     test('read exec runs without throwing when session is attached', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_list_candidates');
         expect(typeof entry?.exec).toBe('function');
-        // Stub the session pre-cache via the WeakMap helper exported for tests.
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             listVisibleCandidates: () => [
                 { id: 'n1', type: 'event', level: 'episodic', title: 'hi', seqTo: 1, semanticDepth: 0 },
             ],
@@ -116,11 +121,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert reports a duplicate link as a success noop', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 0 }),
             getNodeBrief: (id) => ({ id, level: 'semantic' }),
         });
@@ -133,11 +136,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert rejects an empty links array', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 0 }),
             getNodeBrief: (id) => ({ id, level: 'semantic' }),
         });
@@ -153,11 +154,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert rejects a self-link', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 0 }),
             getNodeBrief: (id) => ({ id, level: 'semantic' }),
         });
@@ -173,11 +172,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert rejects a link without a relation', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 0 }),
             getNodeBrief: (id) => ({ id, level: 'semantic' }),
         });
@@ -193,11 +190,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert rejects an applied-0 result when the target cannot resolve', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 0 }),
             getNodeBrief: (id) => (id === 'n1' ? { id, level: 'semantic' } : null),
         });
@@ -213,11 +208,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert refuses a non-semantic target endpoint', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 0 }),
             getNodeBrief: (id) => ({ id, level: id === 'n2' ? 'episodic' : 'semantic' }),
         });
@@ -233,11 +226,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert refuses a non-semantic source endpoint', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 0 }),
             getNodeBrief: (id) => ({ id, level: id === 'n1' ? 'episodic' : 'semantic' }),
         });
@@ -253,11 +244,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert rejects an applied-0 result when only source_ref is given', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 0 }),
             getNodeBrief: (id) => ({ id, level: 'semantic' }),
         });
@@ -273,11 +262,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert rejects an applied-0 result when only target_ref is given', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 0 }),
             getNodeBrief: (id) => ({ id, level: 'semantic' }),
         });
@@ -293,12 +280,10 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert surfaces a rejected edge as failure', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
         const error = { code: 'X', message: 'Y' };
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 0, error }),
             getNodeBrief: (id) => ({ id, level: 'semantic' }),
         });
@@ -311,7 +296,7 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert schema advertises only node-id endpoints', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const params = reg.get('memory_link_upsert')?.schema?.function?.parameters;
         expect(params).toBeTruthy();
         expect(params.properties.source_node_id).toBeDefined();
@@ -325,11 +310,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert simulate rejects a source_ref-only payload like exec', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 1 }),
             getNodeBrief: (id) => ({ id, level: 'semantic' }),
         });
@@ -345,11 +328,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert simulate rejects a target_ref-only payload like exec', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 1 }),
             getNodeBrief: (id) => ({ id, level: 'semantic' }),
         });
@@ -365,11 +346,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert simulate rejects a self-link like exec', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 1 }),
             getNodeBrief: (id) => ({ id, level: 'semantic' }),
         });
@@ -385,11 +364,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert simulate reports the link count for resolvable endpoints', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 1 }),
             getNodeBrief: (id) => ({ id, level: 'semantic' }),
         });
@@ -402,11 +379,9 @@ describe('memory-graph orchestrator tools', () => {
 
     test('memory_link_upsert reports the applied edge count', async () => {
         await registerMemoryGraphOrchestrationTools();
-        const reg = __getExtensionRegistryForTest();
+        const reg = getExtensionRegistry();
         const entry = reg.get('memory_link_upsert');
-        const ctx = {};
-        const { __setSessionForTest } = await import('../../public/scripts/extensions/memory-graph/orchestrator-tools.js');
-        __setSessionForTest(ctx, {
+        const ctx = makeSessionCtx({
             upsertLinks: async () => ({ applied: 2 }),
             getNodeBrief: (id) => ({ id, level: 'semantic' }),
         });

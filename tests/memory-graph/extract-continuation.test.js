@@ -34,7 +34,7 @@ beforeAll(async () => {
     const main = await import('../../public/scripts/extensions/memory-graph/main.js');
     defaultSettings = main.defaultSettings;
     getDefaultNodeTypeSchema = main.getDefaultNodeTypeSchema;
-    createNode = main._createNodeForTest;
+    createNode = main.createNode;
     normalizeNodeTypeSchema = main.normalizeNodeTypeSchema;
     runExtractionForStore = main.runExtractionForStore;
 });

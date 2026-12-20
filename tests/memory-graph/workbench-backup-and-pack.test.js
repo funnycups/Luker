@@ -252,7 +252,7 @@ describe('Memory Graph hooks.backup and hooks.presetPack', () => {
                 },
             };
 
-            expect(packHook.presetRefs(payload)).toEqual(['Pack Extract', 'Pack Recall', 'Pack Rewrite']);
+            expect(packHook.presetRefs(payload)).toEqual(['Pack Extract', 'Pack Recall', 'Pack Rewrite', 'Pack Request']);
             const remapped = packHook.remapPresetRefs(payload, {
                 'Pack Extract': 'Pack Extract (imported)',
             });
