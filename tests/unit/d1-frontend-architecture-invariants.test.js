@@ -19,6 +19,7 @@ import { createMessageMediaPipeline } from '../../public/scripts/messages/media-
 import { createMessageEditorController } from '../../public/scripts/messages/editor.js';
 import { createMessageRenderer } from '../../public/scripts/messages/renderer.js';
 import { createNativeMobileShellController } from '../../public/scripts/shell/native-mobile-shell.js';
+import { createChatDomBindings } from '../../public/scripts/ui/chat-dom-bindings.js';
 import { createCurrentChatToolsController } from '../../public/scripts/ui/current-chat-tools.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -50,6 +51,7 @@ const D2B_MODULES = [
     'public/scripts/character/catalog-controller.js',
     'public/scripts/character/editor-controller.js',
     'public/scripts/chats/session-controller.js',
+    'public/scripts/ui/chat-dom-bindings.js',
 ];
 
 const GUARDED_MODULES = [...D1_MODULES, ...D2A_MODULES, ...D2B_MODULES];
@@ -71,6 +73,7 @@ const GUARDED_FACTORY_NAMES = new Set([
     'createCharacterCatalogController',
     'createCharacterEditorController',
     'createChatSessionController',
+    'createChatDomBindings',
 ]);
 
 const D2A_FACTORIES = [
@@ -90,6 +93,7 @@ const D2B_FACTORIES = [
     ['createCharacterCatalogController', createCharacterCatalogController],
     ['createCharacterEditorController', createCharacterEditorController],
     ['createChatSessionController', createChatSessionController],
+    ['createChatDomBindings', createChatDomBindings],
 ];
 
 const TDZ_GUARDED_FACTORIES = [...D2A_FACTORIES, ...D2B_FACTORIES];

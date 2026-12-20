@@ -80,11 +80,6 @@ import {
 } from './scripts/world-info.js';
 
 import {
-    getLastMessageScrollTop,
-    resolveChatScrollLock,
-} from './scripts/chat-scroll.js';
-
-import {
     groups,
     selected_group,
     saveGroupChat,
@@ -442,6 +437,7 @@ import {
 } from './scripts/chats/swipe-controller.js';
 import { createMessageEditorController } from './scripts/messages/editor.js';
 import { createCurrentChatToolsController } from './scripts/ui/current-chat-tools.js';
+import { createChatDomBindings } from './scripts/ui/chat-dom-bindings.js';
 import { createCharacterCatalogController } from './scripts/character/catalog-controller.js';
 import { createCharacterEditorController } from './scripts/character/editor-controller.js';
 import { createChatSessionController } from './scripts/chats/session-controller.js';
@@ -651,9 +647,6 @@ export const comment_avatar = 'img/quill.png';
 export const default_user_avatar = 'img/user-default.png';
 export let CLIENT_VERSION = 'Luker:UNKNOWN:Cohee#1207'; // For Horde header
 export let EXTENSIONS_CLIENT_VERSION = 'Luker:1.19.1:Cohee#1207';
-let optionsPopper = Popper.createPopper(document.getElementById('options_button'), document.getElementById('options'), {
-    placement: 'top-start',
-});
 let exportPopper = Popper.createPopper(document.getElementById('export_button'), document.getElementById('export_format_popup'), {
     placement: 'left',
 });
@@ -929,9 +922,6 @@ let activeWorldInfoPromptSnapshot = {
     worldInfoAfterEntries: [],
 };
 
-let this_del_mes = -1;
-let deleteToolCallsInDeleteMode = true;
-
 /** @type {string} */
 let this_edit_mes_chname = '';
 /** @type {number|undefined} */
@@ -957,9 +947,6 @@ let abortController = new AbortController();
 // Quiet background prompts must not own the foreground generation's controller.
 // The stop button aborts both.
 let quietAbortController = null;
-
-//css
-var css_send_form_display = $('<div id=send_form></div>').css('display');
 
 var kobold_horde_model = '';
 
@@ -1597,7 +1584,6 @@ const characterCatalog = createCharacterCatalogController({
     setIsCharacterDeletionInProgress: (value) => { isCharacterDeletionInProgress = Boolean(value); },
     getIsGroupGenerating: () => is_group_generating,
     getIsSendPress: () => is_send_press,
-    setThisEditMesId: (value) => { this_edit_mes_id = value; },
     getPowerUser: () => power_user,
     getEntitiesFilter: () => entitiesFilter,
     getAccountStorage: () => accountStorage,
@@ -8512,30 +8498,6 @@ const messageEditor = createMessageEditorController({
     getChatMessageMutationMeta,
 });
 
-function openMessageDelete(fromSlashCommand, deleteToolCalls = true) {
-    closeMessageEditor();
-    hideSwipeButtons();
-    if (fromSlashCommand || (!is_send_press) || (selected_group && !is_group_generating)) {
-        $('#dialogue_del_mes').css('display', 'block');
-        $('#send_form').css('display', 'none');
-        chatElement.addClass('delete_mode');
-        $('.del_checkbox').each(function () {
-            $(this).css('display', 'grid');
-            $(this).parent().children('.for_checkbox').css('display', 'none');
-        });
-    } else {
-        console.debug(`
-            ERR -- could not enter del mode
-            this_chid: ${this_chid}
-            is_send_press: ${is_send_press}
-            selected_group: ${selected_group}
-            is_group_generating: ${is_group_generating}`);
-    }
-    this_del_mes = -1;
-    deleteToolCallsInDeleteMode = deleteToolCalls;
-    is_delete_mode = true;
-}
-
 /**
  * Create the message edit UI.
  * @param {number} editMessageId The ID of the message to edit
@@ -9334,7 +9296,96 @@ const currentChatTools = createCurrentChatToolsController({
     patchChatMessages,
     saveChatConditional,
     reloadCurrentChat: (...args) => reloadCurrentChat(...args),
-    openMessageDelete: (...args) => openMessageDelete(...args),
+    openMessageDelete: (...args) => chatDomBindings.openMessageDelete(...args),
+});
+
+const chatDomBindings = createChatDomBindings({
+    get Popper() { return Popper; },
+    get loader() { return loader; },
+    get Popup() { return Popup; },
+    get POPUP_TYPE() { return POPUP_TYPE; },
+    get POPUP_RESULT() { return POPUP_RESULT; },
+    get neutralCharacterName() { return neutralCharacterName; },
+    getChat: () => chat,
+    getCharacters: () => characters,
+    getThisChid: () => this_chid,
+    getSelectedGroup: () => selected_group,
+    getGroups: () => groups,
+    getChatMetadata: () => chat_metadata,
+    getChatElement: () => chatElement,
+    getName1: () => name1,
+    getName2: () => name2,
+    getIsDeleteMode: () => is_delete_mode,
+    setIsDeleteMode: (value) => { is_delete_mode = value; },
+    getIsSendPress: () => is_send_press,
+    setIsSendPress: (value) => { is_send_press = value; },
+    getIsGroupGenerating: () => is_group_generating,
+    setIsSendTextareaComposing: (value) => { isSendTextareaComposing = value; },
+    getThisEditMesId: () => this_edit_mes_id,
+    setThisEditMesId: (value) => { this_edit_mes_id = value; },
+    setSwipes: (value) => { swipes = value; },
+    getSwipeState: () => swipeState,
+    getScrollLock: () => scrollLock,
+    setScrollLock: (value) => { scrollLock = value; },
+    getLastAutoScrollTop: () => lastAutoScrollTop,
+    setLastAutoScrollTop: (value) => { lastAutoScrollTop = value; },
+    setChatDragDropHandler: (handler) => { chatDragDropHandler = handler; },
+    getAnimationDuration: () => animation_duration,
+    getAnimationEasing: () => animation_easing,
+    getPowerUser: () => power_user,
+    closeMessageEditor,
+    hideSwipeButtons,
+    showSwipeButtons,
+    saveSettingsDebounced: (...args) => saveSettingsDebounced(...args),
+    swipe,
+    sendTextareaMessage,
+    debounce,
+    getMessageDeletionStartId: (...args) => chatSessionController.getMessageDeletionStartId(...args),
+    confirmChatSwitchGuard,
+    deleteGroupChat,
+    delChat: (...args) => chatSessionController.delChat(...args),
+    callGenericPopup,
+    renderTemplateAsync,
+    renameChat,
+    delay,
+    saveChatConditional,
+    downloadFromServer,
+    getRequestHeaders,
+    showBookmarksButtons,
+    toggleImmersiveMode: (...args) => toggleImmersiveMode(...args),
+    setImmersiveMode,
+    onImmersiveFullscreenChanged: (...args) => onImmersiveFullscreenChanged(...args),
+    updateImmersiveModeUi: (...args) => updateImmersiveModeUi(...args),
+    openPermanentAssistantCard,
+    displayPastChats,
+    doNewChat,
+    newAssistantChat,
+    regenerateGroup,
+    Generate,
+    openImpersonateSettingsPopup,
+    getContext,
+    toggleCurrentChatToolsPanel: (...args) => currentChatTools.toggleCurrentChatToolsPanel(...args),
+    closeCurrentChat,
+    copyText,
+    messageEdit,
+    messageEditAuto: (...args) => messageEditor.messageEditAuto(...args),
+    messageEditCancel(...args) { return messageEditor.messageEditCancel.apply(this, args); },
+    messageEditDone: (...args) => messageEditor.messageEditDone(...args),
+    messageEditMove: (...args) => messageEditor.messageEditMove(...args),
+    updateMessageElement,
+    updateViewMessageIds,
+    deleteMessage,
+    wireChatMergeSplit,
+    importGroupChat,
+    importCharacterChat,
+    stopGeneration,
+    pauseScriptExecution,
+    stopScriptExecution,
+    isDataURL,
+    getUserAvatar,
+    loadMovingUIState,
+    dragElement,
+    showMoreMessages,
 });
 
 // MARK: DOM Handlers Start
@@ -9355,55 +9406,6 @@ jQuery(async function () {
 
     $(document).on('click', '.api_loading', () => cancelStatusCheck('Canceled because connecting was manually canceled'));
 
-    //////////INPUT BAR FOCUS-KEEPING LOGIC/////////////
-    let S_TAPreviouslyFocused = false;
-    $('#send_textarea').on('focusin focus click', () => {
-        S_TAPreviouslyFocused = true;
-    });
-    $('#send_textarea').on('compositionstart', () => {
-        isSendTextareaComposing = true;
-    });
-    $('#send_textarea').on('compositionend', () => {
-        isSendTextareaComposing = false;
-    });
-    $('#send_textarea').on('blur', () => {
-        isSendTextareaComposing = false;
-    });
-    $('#send_but, #option_regenerate, #option_continue, #mes_continue, #mes_impersonate').on('click', () => {
-        if (S_TAPreviouslyFocused) {
-            $('#send_textarea').trigger('focus');
-        }
-    });
-    $(document).on('click', event => {
-        if ($(':focus').attr('id') !== 'send_textarea') {
-            var validIDs = ['options_button', 'send_but', 'mes_impersonate', 'mes_continue', 'send_textarea', 'option_regenerate', 'option_continue'];
-            if (!validIDs.includes($(event.target).attr('id'))) {
-                S_TAPreviouslyFocused = false;
-            }
-        } else {
-            S_TAPreviouslyFocused = true;
-        }
-    });
-
-    /////////////////
-
-    $('#swipes-checkbox').on('change', function () {
-        swipes = !!$('#swipes-checkbox').prop('checked');
-        if (swipes) {
-            //console.log('toggle change calling showswipebtns');
-            showSwipeButtons();
-        } else {
-            hideSwipeButtons();
-        }
-        saveSettingsDebounced();
-    });
-
-    ///// SWIPE BUTTON CLICKS ///////
-
-    //limit swiping to only last message clicks
-    $(document).on('click', '.last_mes .swipe_right', async (e, data) => await swipe(e, SWIPE_DIRECTION.RIGHT, data));
-    $(document).on('click', '.last_mes .swipe_left', async (e, data) => await swipe(e, SWIPE_DIRECTION.LEFT, data));
-
     initCharacterSearch();
     eventSource.on(event_types.CHAT_CHANGED, () => {
         chatIntegrityStore.pruneInactiveSnapshots();
@@ -9420,19 +9422,6 @@ jQuery(async function () {
             return;
         }
         stopLukerGenerationRecovery();
-    });
-
-    $('#mes_impersonate').on('click', function () {
-        $('#option_impersonate').trigger('click');
-    });
-
-    $('#mes_continue').on('click', function () {
-        $('#option_continue').trigger('click');
-    });
-
-    const userInputGenerateMutex = new SimpleMutex(sendTextareaMessage);
-    $('#send_but').on('click', async function () {
-        await userInputGenerateMutex.update();
     });
 
     //menu buttons setup
@@ -9472,140 +9461,6 @@ jQuery(async function () {
         const tagId = $(this).attr('tagid');
         console.debug('Bogus folder clicked', tagId);
         chooseBogusFolder($(this), tagId);
-    });
-
-    const cssAutofit = CSS.supports('field-sizing', 'content');
-    if (!cssAutofit) {
-        /**
-         * Sets the scroll height of the edit textarea to fit the content.
-         * @param {HTMLTextAreaElement} e Textarea element to auto-fit
-         */
-        function autoFitEditTextArea(e) {
-            const scrollTop = chatElement.scrollTop();
-            e.style.height = '0px';
-            const newHeight = e.scrollHeight + 4;
-            e.style.height = `${newHeight}px`;
-            chatElement.scrollTop(scrollTop);
-        }
-        const autoFitEditTextAreaDebounced = debounce(autoFitEditTextArea, debounce_timeout.short);
-        document.addEventListener('input', e => {
-            if (e.target instanceof HTMLTextAreaElement && e.target.classList.contains('edit_textarea')) {
-                const scrollbarShown = e.target.clientWidth < e.target.offsetWidth && e.target.offsetHeight >= window.innerHeight * 0.75;
-                const immediately = (e.target.scrollHeight > e.target.offsetHeight && !scrollbarShown) || e.target.value === '';
-                immediately ? autoFitEditTextArea(e.target) : autoFitEditTextAreaDebounced(e.target);
-            }
-        });
-    }
-
-    const chatElementScroll = document.getElementById('chat');
-    const chatScrollHandler = function () {
-        const scrollToMessageTop = Boolean(power_user.auto_scroll_to_new_message_top);
-        const lastMessageTop = scrollToMessageTop ? getLastMessageScrollTop(chatElementScroll) : null;
-        const next = resolveChatScrollLock({
-            waifuMode: Boolean(power_user.waifuMode),
-            scrollToMessageTop,
-            currentScrollLock: scrollLock,
-            scrollTop: chatElementScroll.scrollTop,
-            scrollHeight: chatElementScroll.scrollHeight,
-            clientHeight: chatElementScroll.clientHeight,
-            lastMessageTop,
-            lastAutoScrollTop,
-        });
-        scrollLock = next.scrollLock;
-        if (next.clearLastAutoScrollTop) {
-            lastAutoScrollTop = null;
-        }
-    };
-    chatElementScroll.addEventListener('scroll', chatScrollHandler, { passive: true });
-
-    $(document).on('click', '.mes', function () {
-        //when a 'delete message' parent div is clicked
-        // and we are in delete mode and del_checkbox is visible
-        if (!is_delete_mode || !$(this).children('.del_checkbox').is(':visible')) {
-            return;
-        }
-        $('.mes').children('.del_checkbox').each(function () {
-            $(this).prop('checked', false);
-            $(this).parent().removeClass('selected');
-        });
-        $(this).addClass('selected'); //sets the bg of the mes selected for deletion
-        var i = Number($(this).attr('mesid')); //checks the message ID in the chat
-        i = chatSessionController.getMessageDeletionStartId(i, deleteToolCallsInDeleteMode);
-        this_del_mes = i;
-        //as long as the current message ID is less than the total chat length
-        while (i < chat.length) {
-            //sets the bg of the all msgs BELOW the selected .mes
-            $(`.mes[mesid="${i}"]`).addClass('selected');
-            $(`.mes[mesid="${i}"]`).children('.del_checkbox').prop('checked', true);
-            i++;
-        }
-    });
-
-    /**
-     * Handles the deletion of a chat file, including group chats.
-     *
-     * @param {string} chatFile - The name of the chat file to delete.
-     * @param {object} group - The group object if the chat is part of a group.
-     * @param {boolean} [fromSlashCommand=false] - Whether the deletion was triggered from a slash command.
-     * @returns {Promise<void>}
-     */
-    async function handleDeleteChat(chatFile, group, fromSlashCommand = false) {
-        const normalizedTarget = String(chatFile || '').replace(/\.jsonl$/i, '');
-        const isDeletingCurrentChat = group
-            ? (selected_group === group && String(groups.find(x => x.id === group)?.chat_id || '').replace(/\.jsonl$/i, '') === normalizedTarget)
-            : (!selected_group && this_chid !== undefined && String(characters[this_chid]?.chat || '').replace(/\.jsonl$/i, '') === normalizedTarget);
-        if (isDeletingCurrentChat && !await confirmChatSwitchGuard()) {
-            return;
-        }
-
-        // Close past chat popup.
-        $('#select_chat_cross').trigger('click');
-
-        const loaderHandle = loader.show({
-            slug: 'chat-delete',
-            title: t`Delete Chat`,
-            message: t`Deleting chat…`,
-            toastMode: loader.ToastMode.STATIC,
-        });
-
-        try {
-            if (group) {
-                await deleteGroupChat(group, chatFile, { skipSwitchGuard: true });
-            } else {
-                await chatSessionController.delChat(`${normalizedTarget}.jsonl`, { skipSwitchGuard: true });
-            }
-        } catch (error) {
-            loaderHandle.hide();
-            throw error;
-        }
-
-        if (fromSlashCommand) {  // When called from `/delchat` command, don't re-open the history view.
-            $('#options').hide();  // Hide option popup menu.
-            await loaderHandle.hide();
-        } else {  // Open the history view again after 2 seconds (delay to avoid edge cases for deleting last chat).
-            setTimeout(async function () {
-                $('#option_select_chat').trigger('click');
-                $('#options').hide();  // Hide option popup menu.
-                await loaderHandle.hide();
-            }, 2000);
-        }
-    }
-
-    $(document).on('click', '.PastChat_cross', async function (e, { fromSlashCommand = false } = {}) {
-        e.stopPropagation();
-        const deleteFileName = $(this).attr('file_name');
-        console.debug('detected cross click for' + deleteFileName);
-
-        // Skip confirmation if called from a slash command.
-        if (fromSlashCommand) {
-            await handleDeleteChat(deleteFileName, selected_group, true);
-            return;
-        }
-
-        const result = await callGenericPopup('<h3>' + t`Delete the Chat File?` + '</h3>', POPUP_TYPE.CONFIRM);
-        if (result === POPUP_RESULT.AFFIRMATIVE) {
-            await handleDeleteChat(deleteFileName, selected_group, false);
-        }
     });
 
     $('#advanced_div').on('click', function () {
@@ -9788,295 +9643,13 @@ jQuery(async function () {
 
     /* $("#renameCharButton").on('click', renameCharacter); */
 
-    $(document).on('click', '.renameChatButton', async function (e) {
-        e.stopPropagation();
-        const oldFileName = $(this).closest('.select_chat_block_wrapper').find('.select_chat_block_filename').text().replace(/\.jsonl$/i, '');
-
-        const popupText = await renderTemplateAsync('chatRename');
-        const newName = await callGenericPopup(popupText, POPUP_TYPE.INPUT, oldFileName);
-
-        if (!newName || typeof newName !== 'string' || newName == oldFileName) {
-            console.log('no new name found, aborting');
-            return;
-        }
-
-        const result = await renameChat(oldFileName, newName);
-        if (!result?.ok) {
-            return;
-        }
-
-        await delay(250);
-        $('#option_select_chat').trigger('click');
-        $('#options').hide();
-    });
-
-    $(document).on('click', '.exportChatButton, .exportRawChatButton', async function (e) {
-        e.stopPropagation();
-        const format = $(this).data('format') || 'txt';
-        await saveChatConditional();
-        const filename = $(this).closest('.select_chat_block_wrapper').find('.select_chat_block_filename').text().replace(/\.jsonl$/i, '');
-        console.log(`exporting ${filename} in ${format} format`);
-
-        const exportfilename = `${filename}.${format}`;
-        const body = {
-            is_group: !!selected_group,
-            avatar_url: characters[this_chid]?.avatar,
-            file: `${filename}.jsonl`,
-            exportfilename,
-            format,
-        };
-        try {
-            await downloadFromServer({
-                url: '/api/chats/export',
-                fileName: exportfilename,
-                mimeType: format === 'txt' ? 'text/plain' : 'application/x-ndjson',
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify(body),
-            });
-        } catch (error) {
-            console.error(`Chat export failed: ${error?.message}`);
-            await delay(250);
-            toastr.error(`Error: ${error?.serverMessage || error?.message || 'Unknown error'}`);
-        }
-    });
-
-
     currentChatTools.bindCurrentChatToolsHandlers();
+    chatDomBindings.bindChatDomHandlers();
 
     // Reset the auto-continue-on-truncated attempt counter on user-initiated
     // boundaries so a fresh conversational turn always gets full credit.
     eventSource.on(event_types.CHAT_CHANGED, resetAutoContinueOnTruncatedCounter);
     eventSource.on(event_types.MESSAGE_SENT, resetAutoContinueOnTruncatedCounter);
-
-    const button = $('#options_button');
-    const menu = $('#options');
-    let isOptionsMenuVisible = false;
-
-    function showMenu() {
-        showBookmarksButtons();
-        menu.fadeIn(animation_duration);
-        optionsPopper.update();
-        isOptionsMenuVisible = true;
-    }
-
-    function hideMenu() {
-        menu.fadeOut(animation_duration);
-        optionsPopper.update();
-        isOptionsMenuVisible = false;
-    }
-
-    function isMouseOverButtonOrMenu() {
-        return menu.is(':hover, :focus-within') || button.is(':hover, :focus');
-    }
-
-    button.on('click', function () {
-        if (isOptionsMenuVisible) {
-            hideMenu();
-        } else {
-            showMenu();
-        }
-    });
-    $('#immersive_mode_toggle').on('click', async function () {
-        await toggleImmersiveMode();
-    });
-    $('#immersiveExitButton').on('click', async function () {
-        await setImmersiveMode(false);
-    });
-    $('#immersiveExitButton').on('keydown', async function (event) {
-        if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            await setImmersiveMode(false);
-        }
-    });
-    document.addEventListener('fullscreenchange', () => { void onImmersiveFullscreenChanged(); });
-    document.addEventListener('webkitfullscreenchange', () => { void onImmersiveFullscreenChanged(); });
-    updateImmersiveModeUi();
-    $(document).on('click', function () {
-        if (!isOptionsMenuVisible) return;
-        if (!isMouseOverButtonOrMenu()) { hideMenu(); }
-    });
-
-    /* $('#set_chat_character_settings').on('click', setScenarioOverride); */
-
-    ///////////// OPTIMIZED LISTENERS FOR LEFT SIDE OPTIONS POPUP MENU //////////////////////
-    $('#options [id]').on('click', async function (event, customData) {
-        const fromSlashCommand = customData?.fromSlashCommand || false;
-        const deleteToolCalls = customData?.deleteToolCalls ?? true;
-        var id = $(this).attr('id');
-
-        // Check whether a custom prompt was provided via custom data (for example through a slash command)
-        const additionalPrompt = customData?.additionalPrompt?.trim() || undefined;
-        const buildOrFillAdditionalArgs = (args = {}) => ({
-            ...args,
-            ...(additionalPrompt !== undefined && { quiet_prompt: additionalPrompt, quietToLoud: true }),
-        });
-
-        if (id == 'option_select_chat') {
-            if (this_chid === undefined && !is_send_press && !selected_group) {
-                await openPermanentAssistantCard();
-            }
-            if ((selected_group && !is_group_generating) || (this_chid !== undefined && !is_send_press) || fromSlashCommand) {
-                await displayPastChats();
-                //this is just to avoid the shadow for past chat view when using /delchat
-                //however, the dialog popup still gets one..
-                if (!fromSlashCommand) {
-                    console.log('displaying shadow');
-                    $('#shadow_select_chat_popup').css('display', 'block');
-                    $('#shadow_select_chat_popup').css('opacity', 0.0);
-                    $('#shadow_select_chat_popup').transition({
-                        opacity: 1.0,
-                        duration: animation_duration,
-                        easing: animation_easing,
-                    });
-                }
-            }
-        } else if (id == 'option_start_new_chat') {
-            if (selected_group || this_chid !== undefined) {
-                if (!await confirmChatSwitchGuard()) {
-                    return;
-                }
-                let deleteCurrentChat = false;
-                const result = await Popup.show.confirm(t`Start new chat?`, await renderTemplateAsync('newChatConfirm'), {
-                    onClose: () => { deleteCurrentChat = !!$('#del_chat_checkbox').prop('checked'); },
-                });
-                if (!result) {
-                    return;
-                }
-
-                await doNewChat({ deleteCurrentChat: deleteCurrentChat, skipSwitchGuard: true });
-            } else {
-                const alreadyInTempChat = this_chid === undefined && name2 === neutralCharacterName;
-                await newAssistantChat({ temporary: alreadyInTempChat });
-            }
-        } else if (id == 'option_regenerate') {
-            //Attempting to regenerate a user message will instead generate a new message.
-            if (chat.length && chat.length - 1 === this_edit_mes_id && chat[this_edit_mes_id]?.is_user == false) {
-                toastr.warning(t`Finish the edit before starting a generation.`, t`You cannot regenerate the message you are editing.`);
-                return;
-            }
-            if (is_send_press == false) {
-                if (selected_group) {
-                    regenerateGroup();
-                } else {
-                    is_send_press = true;
-                    Generate('regenerate', buildOrFillAdditionalArgs());
-                }
-            }
-        } else if (id == 'option_impersonate') {
-            if (is_send_press == false || fromSlashCommand) {
-                is_send_press = true;
-                Generate('impersonate', buildOrFillAdditionalArgs());
-            }
-        } else if (id == 'option_impersonate_settings') {
-            hideMenu();
-            await openImpersonateSettingsPopup({
-                context: getContext(),
-                powerUser: power_user,
-                saveSettingsDebounced,
-            });
-            return;
-        } else if (id == 'option_continue') {
-            if (swipeState == SWIPE_STATE.EDITING) {
-                toastr.warning(t`Confirm the edit to start a generation.`, t`You cannot send a message during a swipe-edit.`);
-                return;
-            }
-            if (chat.length && chat.length - 1 === this_edit_mes_id) {
-                toastr.warning(t`Finish the edit before starting a generation.`, t`You cannot continue the message you are editing.`);
-                return;
-            }
-
-            if (is_send_press == false || fromSlashCommand) {
-                is_send_press = true;
-                Generate('continue', buildOrFillAdditionalArgs());
-            }
-        } else if (id == 'option_delete_mes') {
-            setTimeout(() => openMessageDelete(fromSlashCommand, deleteToolCalls), animation_duration);
-        } else if (id == 'option_search_chat') {
-            await currentChatTools.toggleCurrentChatToolsPanel();
-        } else if (id == 'option_close_chat') {
-            await closeCurrentChat();
-        } else if (id === 'option_settings') {
-            await toggleImmersiveMode();
-        }
-        hideMenu();
-    });
-
-    $('#newChatFromManageScreenButton').on('click', async function () {
-        if (!await doNewChat({ deleteCurrentChat: false })) {
-            return;
-        }
-        $('#select_chat_cross').trigger('click');
-    });
-
-    //////////////////////////////////////////////////////////////////////////////////////////////
-
-    //functionality for the cancel delete messages button, reverts to normal display of input form
-    $('#dialogue_del_mes_cancel').on('click', function () {
-        $('#dialogue_del_mes').css('display', 'none');
-        $('#send_form').css('display', css_send_form_display);
-        chatElement.removeClass('delete_mode');
-        $('.del_checkbox').each(function () {
-            $(this).css('display', 'none');
-            $(this).parent().children('.for_checkbox').css('display', 'block');
-            $(this).parent().removeClass('selected');
-            $(this).prop('checked', false);
-        });
-        showSwipeButtons();
-        this_del_mes = -1;
-        is_delete_mode = false;
-    });
-
-    //confirms message deletion with the "ok" button
-    $('#dialogue_del_mes_ok').on('click', async function () {
-        $('#dialogue_del_mes').css('display', 'none');
-        $('#send_form').css('display', css_send_form_display);
-        chatElement.removeClass('delete_mode');
-        $('.del_checkbox').each(function () {
-            $(this).css('display', 'none');
-            $(this).parent().children('.for_checkbox').css('display', 'block');
-            $(this).parent().removeClass('selected');
-            $(this).prop('checked', false);
-        });
-
-        if (this_del_mes >= 0) {
-            const deletedPlayablePrefix = chat
-                .slice(0, this_del_mes)
-                .reduce((count, message) => count + (message && !message.is_system ? 1 : 0), 0);
-            const deletedPlayableCount = chat
-                .slice(this_del_mes)
-                .reduce((count, message) => count + (message && !message.is_system ? 1 : 0), 0);
-            const deletedAssistantPrefix = chat
-                .slice(0, this_del_mes)
-                .reduce((count, message) => count + (message && !message.is_system && !message.is_user ? 1 : 0), 0);
-            const deletedAssistantCount = chat
-                .slice(this_del_mes)
-                .reduce((count, message) => count + (message && !message.is_system && !message.is_user ? 1 : 0), 0);
-            chatElement.find(`.mes[mesid="${this_del_mes}"]`).nextAll('div').remove();
-            chatElement.find(`.mes[mesid="${this_del_mes}"]`).remove();
-            chat.length = this_del_mes;
-            chat_metadata.tainted = true;
-            await saveChatConditional();
-            chatElement.scrollTop(chatElement[0].scrollHeight);
-            await settleMessageDeleted(chat.length);
-            await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
-                kind: 'delete',
-                deletedFromIndex: chat.length,
-                deletedPlayableSeqFrom: deletedPlayableCount > 0 ? deletedPlayablePrefix + 1 : null,
-                deletedPlayableSeqTo: deletedPlayableCount > 0 ? deletedPlayablePrefix + deletedPlayableCount : null,
-                deletedAssistantSeqFrom: deletedAssistantCount > 0 ? deletedAssistantPrefix + 1 : null,
-                deletedAssistantSeqTo: deletedAssistantCount > 0 ? deletedAssistantPrefix + deletedAssistantCount : null,
-            });
-            chatElement.find('.mes').removeClass('last_mes');
-            chatElement.find('.mes').last().addClass('last_mes');
-        } else {
-            console.log('this_del_mes is not >= 0, not deleting');
-        }
-
-        showSwipeButtons();
-        this_del_mes = -1;
-        is_delete_mode = false;
-    });
 
     $('#main_api').on('change', async function () {
         cancelStatusCheck('Canceled because main api changed');
@@ -10136,202 +9709,6 @@ jQuery(async function () {
     });
 
     //////////////////////////////////////////////////////////////
-
-    $('#select_chat_cross').on('click', function () {
-        $('#shadow_select_chat_popup').transition({
-            opacity: 0,
-            duration: animation_duration,
-            easing: animation_easing,
-        });
-        setTimeout(function () { $('#shadow_select_chat_popup').css('display', 'none'); }, animation_duration);
-    });
-
-    $(document).on('pointerup', '.mes_copy', async function () {
-        if (this_chid !== undefined || selected_group || name2 === neutralCharacterName) {
-            try {
-                const messageId = $(this).closest('.mes').attr('mesid');
-                const text = chat[messageId].mes;
-                await copyText(text);
-                toastr.info('Copied!', '', { timeOut: 2000 });
-            } catch (err) {
-                console.error('Failed to copy: ', err);
-            }
-        }
-    });
-
-    //********************
-    //***Message Editor***
-    $(document).on('click', '.mes_edit', async function () {
-        if (is_delete_mode) {
-            return;
-        }
-        if (this_chid !== undefined || selected_group || name2 === neutralCharacterName) {
-            // Previously system messages we're allowed to be edited
-            /*const message = $(this).closest(".mes");
-
-            if (message.data("isSystem")) {
-                return;
-            }*/
-
-            if (this_edit_mes_id >= 0) {
-                let mes_edited = chatElement.find(`[mesid="${this_edit_mes_id}"]`).find('.mes_edit_done');
-                if (Number(edit_mes_id) == chat.length - 1) { //if the generating swipe (...)
-                    let run_edit = true;
-                    if (chat[edit_mes_id].swipe_id !== undefined) {
-                        if (chat[edit_mes_id].swipes.length === chat[edit_mes_id].swipe_id) {
-                            run_edit = false;
-                        }
-                    }
-                    if (run_edit) {
-                        hideSwipeButtons();
-                    }
-                }
-                await messageEditor.messageEditDone(mes_edited);
-            }
-            var edit_mes_id = Number($(this).closest('.mes').attr('mesid'));
-
-            await messageEdit(edit_mes_id);
-        }
-    });
-
-    $(document).on('input', '#curEditTextarea', function () {
-        if (power_user.auto_save_msg_edits === true) {
-            messageEditor.messageEditAuto($(this));
-        }
-    });
-
-    $(document).on('click', '.extraMesButtonsHint', function (e) {
-        const $hint = $(e.target);
-        const $buttons = $hint.siblings('.extraMesButtons');
-
-        $hint.transition({
-            opacity: 0,
-            duration: animation_duration,
-            easing: animation_easing,
-            complete: function () {
-                $hint.hide();
-                $buttons
-                    .addClass('visible')
-                    .css({
-                        opacity: 0,
-                        display: 'flex',
-                    })
-                    .transition({
-                        opacity: 1,
-                        duration: animation_duration,
-                        easing: animation_easing,
-                    });
-            },
-        });
-    });
-
-    $(document).on('click', function (e) {
-        // Expanded options don't need to be closed
-        if (power_user.expand_message_actions) {
-            return;
-        }
-
-        // Check if the click was outside the relevant elements
-        if (!$(e.target).closest('.extraMesButtons, .extraMesButtonsHint').length) {
-            const $visibleButtons = $('.extraMesButtons.visible');
-
-            if (!$visibleButtons.length) {
-                return;
-            }
-
-            const $hiddenHints = $('.extraMesButtonsHint:hidden');
-
-            // Transition out the .extraMesButtons first
-            $visibleButtons.transition({
-                opacity: 0,
-                duration: animation_duration,
-                easing: animation_easing,
-                complete: function () {
-                    // Hide the .extraMesButtons after the transition
-                    $(this)
-                        .hide()
-                        .removeClass('visible');
-
-                    // Transition the .extraMesButtonsHint back in
-                    $hiddenHints
-                        .show()
-                        .transition({
-                            opacity: 0.3,
-                            duration: animation_duration,
-                            easing: animation_easing,
-                            complete: function () {
-                                $(this).css('opacity', '');
-                            },
-                        });
-                },
-            });
-        }
-    });
-
-    $(document).on('click', '.mes_edit_cancel', async function () {
-        await messageEditor.messageEditCancel.call(this, this_edit_mes_id);
-    });
-
-    $(document).on('click', '.mes_edit_up', async function () {
-        if (this_edit_mes_id <= 0) {
-            return;
-        }
-        const targetId = Number(this_edit_mes_id) - 1;
-        await messageEditor.messageEditMove(this_edit_mes_id, targetId);
-    });
-
-    $(document).on('click', '.mes_edit_down', async function () {
-        if (this_edit_mes_id >= chat.length - 1) {
-            return;
-        }
-
-        const targetId = Number(this_edit_mes_id) + 1;
-        await messageEditor.messageEditMove(this_edit_mes_id, targetId);
-    });
-
-    $(document).on('click', '.mes_edit_copy', async function () {
-        const confirmation = await callGenericPopup(t`Create a copy of this message?`, POPUP_TYPE.CONFIRM);
-        if (!confirmation) {
-            return;
-        }
-
-        hideSwipeButtons();
-        const oldScroll = chatElement[0].scrollTop;
-        const clone = structuredClone(chat[this_edit_mes_id]);
-        clone.send_date = Date.now();
-        const this_edit_mes_element = $(this).closest('.mes');
-        clone.mes = this_edit_mes_element.find('.edit_textarea').val().toString();
-
-        if (power_user.trim_spaces) {
-            clone.mes = clone.mes.trim();
-        }
-
-        const insertAt = Number(this_edit_mes_id) + 1;
-        chat.splice(insertAt, 0, clone);
-        const newMessageElement = updateMessageElement(clone);
-        this_edit_mes_element.after(newMessageElement);
-
-        updateViewMessageIds();
-        await saveChatConditional();
-        await settleMessageDeleted(insertAt);
-        chatElement[0].scrollTop = oldScroll;
-        showSwipeButtons();
-    });
-
-    $(document).on('click', '.mes_edit_delete', async function (event, customData) {
-        const fromSlashCommand = customData?.fromSlashCommand || false;
-        const message = chat[this_edit_mes_id];
-        const selectedSwipe = message.swipe_id ?? undefined;
-        const swipesArray = Array.isArray(message.swipes) ? message.swipes : [];
-        const canDeleteSwipe = power_user.confirm_message_delete && !fromSlashCommand && !message.is_user && swipesArray.length > 1 && this_edit_mes_id === chat.length - 1 && selectedSwipe !== undefined;
-        await deleteMessage(Number(this_edit_mes_id), canDeleteSwipe ? selectedSwipe : undefined, power_user.confirm_message_delete && fromSlashCommand !== true);
-    });
-
-    $(document).on('click', '.mes_edit_done', async function () {
-        await messageEditor.messageEditDone($(this));
-    });
-
-    //Select chat
 
     //**************************CHARACTER IMPORT EXPORT*************************//
     $('#character_import_button').on('click', function () {
@@ -10435,55 +9812,6 @@ jQuery(async function () {
             document.body.removeChild(a);
         }
     });
-    //**************************CHAT IMPORT EXPORT*************************//
-    $('#chat_import_button').on('click', function () {
-        $('#chat_import_file').trigger('click');
-    });
-
-    wireChatMergeSplit();
-
-    $('#chat_import_file').on('change', async function (e) {
-        const targetElement = e.target;
-        const formElement = document.getElementById('form_import_chat');
-        if (!(targetElement instanceof HTMLInputElement) || !(formElement instanceof HTMLFormElement)) {
-            return;
-        }
-
-        const importedFileNames = [];
-
-        for (const file of targetElement.files) {
-            const ext = file.name.match(/\.(\w+)$/);
-            const format = ext?.[1]?.toLowerCase();
-
-            if (!['json', 'jsonl'].includes(format)) {
-                toastr.warning(t`Only JSON and JSONL files are supported for chat imports.`);
-                continue;
-            }
-
-            if (selected_group && format === 'json') {
-                toastr.warning(t`Only Luker's own format is supported for group chat imports. Sorry!`);
-                continue;
-            }
-
-            const formData = new FormData(formElement);
-            formData.set('file_type', format);
-            formData.set('avatar', file);
-            formData.set('user_name', name1);
-
-            const importFn = selected_group ? importGroupChat : importCharacterChat;
-            const result = await importFn(formData, { refresh: false });
-            importedFileNames.push(...result);
-        }
-
-        if (importedFileNames.length > 0) {
-            toastr.success(t`Successfully imported ${importedFileNames.length} chat(s).`);
-        }
-
-        await displayPastChats(importedFileNames);
-
-        targetElement.value = '';
-    });
-
     $('#rm_button_group_chats').on('click', function () {
         selected_button = 'group_chats';
         select_group_chats(null, false);
@@ -10496,22 +9824,6 @@ jQuery(async function () {
 
     $('#dupe_button').on('click', async function () {
         await duplicateCharacter();
-    });
-
-    $(document).on('click', '.mes_stop', function () {
-        stopGeneration();
-    });
-
-    $(document).on('click', '#form_sheld .stscript_continue', function () {
-        pauseScriptExecution();
-    });
-
-    $(document).on('click', '#form_sheld .stscript_pause', function () {
-        pauseScriptExecution();
-    });
-
-    $(document).on('click', '#form_sheld .stscript_stop', function () {
-        stopScriptExecution();
     });
 
     $(document).on('click', '.drawer-opener', doDrawerOpenClick);
@@ -10592,82 +9904,6 @@ jQuery(async function () {
         resetMovableStyles(drawerId);
     });
 
-    $(document).on('click', '.mes .avatar', function () {
-        const messageElement = $(this).closest('.mes');
-        const thumbURL = $(this).children('img').attr('src');
-        const charsPath = '/characters/';
-        const targetAvatarImg = thumbURL.substring(thumbURL.lastIndexOf('=') + 1);
-        const charname = targetAvatarImg.replace('.png', '');
-        const isValidCharacter = characters.some(x => x.avatar === decodeURIComponent(targetAvatarImg));
-
-        // Remove existing zoomed avatars for characters that are not the clicked character when moving UI is not enabled
-        if (!power_user.movingUI) {
-            $('.zoomed_avatar').each(function () {
-                const currentForChar = $(this).attr('forChar');
-                if (currentForChar !== charname && typeof currentForChar !== 'undefined') {
-                    console.debug(`Removing zoomed avatar for character: ${currentForChar}`);
-                    $(this).remove();
-                }
-            });
-        }
-
-        const avatarSrc = (isDataURL(thumbURL) || /^\/?img\/(?:.+)/.test(thumbURL)) ? thumbURL : charsPath + targetAvatarImg;
-        if ($(`.zoomed_avatar[forChar="${charname}"]`).length) {
-            console.debug('removing container as it already existed');
-            $(`.zoomed_avatar[forChar="${charname}"]`).fadeOut(animation_duration, () => {
-                $(`.zoomed_avatar[forChar="${charname}"]`).remove();
-            });
-        } else {
-            console.debug('making new container from template');
-            const template = $('#zoomed_avatar_template').html();
-            const newElement = $(template);
-            newElement.attr('forChar', charname);
-            newElement.attr('id', `zoomFor_${charname}`);
-            newElement.addClass('draggable');
-            newElement.find('.drag-grabber').attr('id', `zoomFor_${charname}header`);
-
-            $('body').append(newElement);
-            newElement.fadeIn(animation_duration);
-            const zoomedAvatarImgElement = $(`.zoomed_avatar[forChar="${charname}"] img`);
-            if (messageElement.attr('is_user') == 'true' || (messageElement.attr('is_system') == 'true' && !isValidCharacter)) {
-                //handle user and system avatars
-                const isValidPersona = decodeURIComponent(targetAvatarImg) in power_user.personas;
-                if (isValidPersona) {
-                    const personaSrc = getUserAvatar(targetAvatarImg);
-                    zoomedAvatarImgElement.attr('src', personaSrc);
-                    zoomedAvatarImgElement.attr('data-izoomify-url', personaSrc);
-                } else {
-                    zoomedAvatarImgElement.attr('src', thumbURL);
-                    zoomedAvatarImgElement.attr('data-izoomify-url', thumbURL);
-                }
-            } else if (messageElement.attr('is_user') == 'false') { //handle char avatars
-                zoomedAvatarImgElement.attr('src', avatarSrc);
-                zoomedAvatarImgElement.attr('data-izoomify-url', avatarSrc);
-            }
-            loadMovingUIState();
-            $(`.zoomed_avatar[forChar="${charname}"]`).css('display', 'flex');
-            dragElement(newElement);
-
-            if (power_user.zoomed_avatar_magnification) {
-                $('.zoomed_avatar_container').izoomify();
-            }
-
-            $('.zoomed_avatar, .zoomed_avatar .dragClose').on('click touchend', (e) => {
-                if (e.target.closest('.dragClose')) {
-                    $(`.zoomed_avatar[forChar="${charname}"]`).fadeOut(animation_duration, () => {
-                        $(`.zoomed_avatar[forChar="${charname}"]`).remove();
-                    });
-                }
-            });
-
-            zoomedAvatarImgElement.on('dragstart', (e) => {
-                console.log('saw drag on avatar!');
-                e.preventDefault();
-                return false;
-            });
-        }
-    });
-
     document.addEventListener('click', function (e) {
         if (!(e.target instanceof HTMLElement)) return;
         if (e.target.matches('#OpenAllWIEntries')) {
@@ -10684,40 +9920,6 @@ jQuery(async function () {
 
     $(document).on('click', '.open_alternate_greetings', openAlternateGreetings);
     /* $('#set_character_world').on('click', openCharacterWorldPopup); */
-
-    $(document).on('focus', 'input.auto-select, textarea.auto-select', function () {
-        if (!power_user.enable_auto_select_input) return;
-        const control = $(this)[0];
-        if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
-            control.select();
-            console.debug('Auto-selecting content of input control', control);
-        }
-    });
-
-    $(document).on('keydown', function (e) {
-        if (e.key === 'Escape' && !e.originalEvent.isComposing) {
-            const isEditVisible = $('#curEditTextarea').is(':visible') || $('.reasoning_edit_textarea').length > 0;
-            if (isEditVisible && power_user.auto_save_msg_edits === false) {
-                closeMessageEditor('all');
-                $('#send_textarea').trigger('focus');
-                return;
-            }
-            if (isEditVisible && power_user.auto_save_msg_edits === true) {
-                chatElement.find(`.mes[mesid="${this_edit_mes_id}"] .mes_edit_done`).trigger('click');
-                closeMessageEditor('reasoning');
-                $('#send_textarea').trigger('focus');
-                return;
-            }
-            if (this_edit_mes_id === undefined && $('#mes_stop').is(':visible')) {
-                $('#mes_stop').trigger('click');
-                if (chat.length === 0) return;
-                const lastMessage = chat[chat.length - 1];
-                if (Array.isArray(lastMessage.swipes) && lastMessage.swipe_id == lastMessage.swipes.length) {
-                    $('.last_mes .swipe_left').trigger('click');
-                }
-            }
-        }
-    });
 
     $('#char-management-dropdown').on('change', async (e) => {
         const targetElement = /** @type {HTMLSelectElement} */ (e.target);
@@ -11142,26 +10344,12 @@ jQuery(async function () {
         await processDroppedFiles(files);
     }, { noAnimation: true });
 
-    chatDragDropHandler = new DragAndDropHandler('#select_chat_popup', async (_, event) => {
-        const importFile = document.getElementById('chat_import_file');
-        if (importFile instanceof HTMLInputElement) {
-            importFile.files = event.originalEvent.dataTransfer.files;
-            $(importFile).trigger('change');
-        }
-    });
-
     $('#charListGridToggle').on('click', async () => {
         doCharListDisplaySwitch();
     });
 
     $('#hideCharPanelAvatarButton').on('click', () => {
         $('#avatar-and-name-block').slideToggle();
-    });
-
-    $(document).on('click', '#show_more_messages', async function (event) {
-        event.stopPropagation();
-        event.preventDefault();
-        await showMoreMessages();
     });
 
     $(document).on('click', '.open_characters_library', async function () {
