@@ -9,8 +9,16 @@ import { normalizeImageAttachments } from '../lib/multimodal-messages.js';
 import { resolvePublicAssetUrl } from '../lib/asset-url.js';
 
 const CSS_LINK_ID = 'luker-lens-shared-image-attachments-css';
+const OVERLAY_DISMISS_SYMBOL = Symbol.for('luker.overlay.dismiss');
 
 const i18n = (text) => globalThis.Luker?.getContext?.()?.translate?.(text) ?? String(text ?? '');
+
+function getTopmostOpenDialog(doc = globalThis.document) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+    const dialogs = Array.from(doc.querySelectorAll('dialog[open]:not([closing])'));
+    const top = dialogs.pop();
+    return top && typeof top.appendChild === 'function' ? /** @type {HTMLElement} */ (top) : null;
+}
 
 /**
  * Idempotently injects `lens-shared/image-attachments.css` into `document.head`
@@ -44,14 +52,25 @@ export function openImageLightbox(src, {
     if (!src || !doc?.body) return null;
     ensureImageAttachmentsStyles(doc);
 
+    let closed = false;
     const close = () => {
+        if (closed) return;
+        closed = true;
         doc.removeEventListener('keydown', onKeydown, true);
+        if (typeof overlay.hidePopover === 'function' && overlay.hasAttribute('popover')) {
+            try {
+                overlay.hidePopover();
+            } catch {
+                // Popover may already be hidden when an ancestor dialog closed.
+            }
+        }
         overlay.remove();
     };
     const onKeydown = (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Escape') {
             e.preventDefault();
-            e.stopPropagation();
+            e.stopImmediatePropagation();
             close();
         }
     };
@@ -70,6 +89,15 @@ export function openImageLightbox(src, {
         'aria-modal': 'true',
         'aria-label': i18n('Image preview'),
         dataset: { lwRole: 'att-lightbox' },
+        style: {
+            margin: '0',
+            border: '0',
+            width: '100%',
+            height: '100%',
+            maxWidth: 'none',
+            maxHeight: 'none',
+            boxSizing: 'border-box',
+        },
         onClick: (e) => {
             if (e.target === overlay) close();
         },
@@ -79,8 +107,19 @@ export function openImageLightbox(src, {
         h('img', { class: 'lw-att-lightbox-img', src, alt: alt || caption || i18n('Image preview') }),
         caption ? h('div', { class: 'lw-att-lightbox-caption', text: caption }) : null));
 
+    overlay[OVERLAY_DISMISS_SYMBOL] = close;
+
+    const mountTarget = getTopmostOpenDialog(doc) || doc.body;
     doc.addEventListener('keydown', onKeydown, true);
-    doc.body.appendChild(overlay);
+    mountTarget.appendChild(overlay);
+    if (typeof overlay.showPopover === 'function') {
+        overlay.setAttribute('popover', 'manual');
+        try {
+            overlay.showPopover();
+        } catch {
+            overlay.removeAttribute('popover');
+        }
+    }
     closeBtn.focus?.({ preventScroll: true });
     return { close, el: overlay };
 }

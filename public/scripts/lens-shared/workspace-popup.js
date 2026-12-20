@@ -10,12 +10,20 @@
 import { h } from './util.js';
 import { ensureDialogStyles } from './ui.js';
 import { loadPrefs } from './prefs.js';
+import {
+    cleanupPopupChildOverlays,
+    hasOpenPopupChildOverlay,
+    isAnyNativePopupOpen,
+} from '../lib/popup-dialog.js';
 
 const STYLE_ID = 'luker-lens-workspace-popup-css';
 const t = (text) => globalThis.Luker?.getContext?.()?.translate?.(text) ?? String(text ?? '');
 
 /** @type {Map<string, () => void>} */
 const activePopups = new Map();
+
+/** @type {Array<{ id: string, root: HTMLElement, close: () => void }>} */
+const openWorkspacePopups = [];
 
 function ensureStyles(doc) {
     ensureDialogStyles(doc);
@@ -40,10 +48,11 @@ function resolveTheme() {
 }
 
 export function closeAllWorkspacePopups() {
-    for (const close of [...activePopups.values()]) {
-        close();
+    for (const entry of [...openWorkspacePopups].reverse()) {
+        entry.close();
     }
     activePopups.clear();
+    openWorkspacePopups.length = 0;
 }
 
 /**
@@ -75,6 +84,10 @@ export function openWorkspaceInPopup(workspace, { opts = null, title = '' } = {}
     const close = () => {
         if (closed) return;
         closed = true;
+        const stackIdx = openWorkspacePopups.indexOf(stackEntry);
+        if (stackIdx !== -1) {
+            openWorkspacePopups.splice(stackIdx, 1);
+        }
         if (activePopups.get(wsId) === close) {
             activePopups.delete(wsId);
         }
@@ -86,6 +99,7 @@ export function openWorkspaceInPopup(workspace, { opts = null, title = '' } = {}
                 hostEventSource.removeListener(settingsUpdatedEvent, onSettingsUpdated);
             }
         }
+        cleanupPopupChildOverlays(root);
         try {
             instance?.destroy?.();
         } catch (err) {
@@ -93,10 +107,28 @@ export function openWorkspaceInPopup(workspace, { opts = null, title = '' } = {}
         }
         root.remove();
     };
+    const isTopmostWorkspace = () => (
+        openWorkspacePopups.length > 0
+        && openWorkspacePopups[openWorkspacePopups.length - 1] === stackEntry
+    );
+    const hasBlockingModalOverlay = () => Boolean(
+        isAnyNativePopupOpen()
+        || globalThis.Luker?.getContext?.()?.Popup?.util?.isPopupOpen?.()
+        || doc.querySelector('.lw-dialog-backdrop')
+        || doc.querySelector('dialog[open]:not([closing])'),
+    );
     const onKey = (event) => {
-        if (event.key !== 'Escape') return;
-        if (instance?.onEscape?.()) return;
-        event.stopPropagation();
+        if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+        if (!isTopmostWorkspace()) return;
+        if (hasBlockingModalOverlay()) return;
+        if (hasOpenPopupChildOverlay(root, doc)) return;
+        if (instance?.onEscape?.()) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+        }
+        event.preventDefault();
+        event.stopImmediatePropagation();
         close();
     };
     const root = h('div', {
@@ -110,6 +142,8 @@ export function openWorkspaceInPopup(workspace, { opts = null, title = '' } = {}
         h('span', { class: 'lw-ws-popup-title', text: title || workspace.title || wsId }),
         h('button', { type: 'button', class: 'lw-ws-popup-close', title: t('Close'), 'aria-label': t('Close'), onClick: close }, '×')),
     body);
+    const stackEntry = { id: wsId, root, close };
+    openWorkspacePopups.push(stackEntry);
     activePopups.set(wsId, close);
     doc.body.appendChild(root);
     doc.addEventListener('keydown', onKey, true);

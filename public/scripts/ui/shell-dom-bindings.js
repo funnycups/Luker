@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { event_types, eventSource } from '../events.js';
+import { cleanupPopupChildOverlays } from '../lib/popup-dialog.js';
+import {
+    main_api,
+    setAmountGen,
+    setMaxContext,
+} from '../state/generation-runtime-store.js';
+import {
+    animation_duration,
+    animation_easing,
+    dialogueCloseStop,
+    dialogueResolve,
+    popup_type,
+    setDialogueCloseStop,
+    setDialogueResolve,
+    setPopupType,
+} from '../state/ui-shell-store.js';
 
 /**
  * Creates the shared UI/shell DOM event bindings controller.
@@ -8,71 +24,57 @@ import { event_types, eventSource } from '../events.js';
  * @param {object} host Host dependency bridge
  */
 export function createShellDomBindings(host) {
-    const getJQuery = () => host.$ ?? globalThis.$;
-    const getDocument = () => host.document ?? globalThis.document;
-    const getCSS = () => host.CSS ?? globalThis.CSS;
-    const getHTMLElement = () => host.HTMLElement ?? globalThis.HTMLElement;
-    const getKeyboardEvent = () => host.KeyboardEvent ?? globalThis.KeyboardEvent;
-    const getToastr = () => host.toastr ?? globalThis.toastr;
-    const scheduleTimeout = (fn, ms) => (host.setTimeout ? host.setTimeout(fn, ms) : globalThis.setTimeout(fn, ms));
-    const clearScheduledTimeout = (id) => (host.clearTimeout ? host.clearTimeout(id) : globalThis.clearTimeout(id));
-
     /**
      * Binds all shared shell, dialogue popup, slider, drawer, and world-info
      * toggle DOM listeners.
      */
     function bindShellDomHandlers() {
-        const $ = getJQuery();
-        const doc = getDocument();
-
         $('#dialogue_popup_ok').on('click', async function (_e) {
-            host.setDialogueCloseStop(false);
-            const animationDuration = host.getAnimationDuration();
+            setDialogueCloseStop(false);
+            const animationDuration = animation_duration;
             $('#shadow_popup').transition({
                 opacity: 0,
                 duration: animationDuration,
-                easing: host.getAnimationEasing(),
+                easing: animation_easing,
             });
-            scheduleTimeout(function () {
-                if (host.getDialogueCloseStop()) return;
+            setTimeout(function () {
+                if (dialogueCloseStop) return;
                 $('#shadow_popup').css('display', 'none');
                 $('#dialogue_popup').removeClass('large_dialogue_popup');
                 $('#dialogue_popup').removeClass('wide_dialogue_popup');
             }, animationDuration);
 
-            const dialogueResolve = host.getDialogueResolve();
             if (dialogueResolve) {
-                if (host.getPopupType() == 'input') {
+                if (popup_type == 'input') {
                     dialogueResolve($('#dialogue_popup_input').val());
                     $('#dialogue_popup_input').val('');
                 } else {
                     dialogueResolve(true);
                 }
 
-                host.setDialogueResolve(null);
+                setDialogueResolve(null);
             }
         });
 
         $('#dialogue_popup_cancel').on('click', function (_e) {
-            host.setDialogueCloseStop(false);
-            const animationDuration = host.getAnimationDuration();
+            setDialogueCloseStop(false);
+            const animationDuration = animation_duration;
             $('#shadow_popup').transition({
                 opacity: 0,
                 duration: animationDuration,
-                easing: host.getAnimationEasing(),
+                easing: animation_easing,
             });
-            scheduleTimeout(function () {
-                if (host.getDialogueCloseStop()) return;
+            setTimeout(function () {
+                if (dialogueCloseStop) return;
                 $('#shadow_popup').css('display', 'none');
                 $('#dialogue_popup').removeClass('large_dialogue_popup');
             }, animationDuration);
 
-            host.setPopupType('');
+            setPopupType('');
 
-            const dialogueResolve = host.getDialogueResolve();
             if (dialogueResolve) {
                 dialogueResolve(false);
-                host.setDialogueResolve(null);
+                setDialogueResolve(null);
             }
         });
 
@@ -80,7 +82,7 @@ export function createShellDomBindings(host) {
             host.cancelStatusCheck('Canceled because main api changed');
             host.changeMainAPI();
             host.saveSettingsDebounced();
-            await eventSource.emit(event_types.MAIN_API_CHANGED, { apiId: host.getMainApi() });
+            await eventSource.emit(event_types.MAIN_API_CHANGED, { apiId: main_api });
         });
 
         ////////////////// OPTIMIZED RANGE SLIDER LISTENERS////////////////
@@ -90,14 +92,14 @@ export function createShellDomBindings(host) {
 
         $('input[type=\'range\']').on('touchstart', function () {
             // Unlock the slider after 300ms
-            scheduleTimeout(function () {
+            sliderTimer = setTimeout(function () {
                 sliderLocked = false;
                 $(this).css('background-color', 'var(--SmartThemeQuoteColor)');
             }.bind(this), 300);
         });
 
         $('input[type=\'range\']').on('touchend', function () {
-            clearScheduledTimeout(sliderTimer);
+            clearTimeout(sliderTimer);
             $(this).css('background-color', '');
             sliderLocked = true;
         });
@@ -113,18 +115,18 @@ export function createShellDomBindings(host) {
                 sliderId: '#amount_gen',
                 counterId: '#amount_gen_counter',
                 format: (val) => `${val}`,
-                setValue: (val) => { host.setAmountGen(Number(val)); },
+                setValue: (val) => { setAmountGen(Number(val)); },
             },
             {
                 sliderId: '#max_context',
                 counterId: '#max_context_counter',
                 format: (val) => `${val}`,
-                setValue: (val) => { host.setMaxContext(Number(val)); },
+                setValue: (val) => { setMaxContext(Number(val)); },
             },
         ];
 
         sliders.forEach(slider => {
-            $(doc).on('input', slider.sliderId, function () {
+            $(document).on('input', slider.sliderId, function () {
                 const value = $(this).val();
                 const formattedValue = slider.format(value);
                 slider.setValue(value);
@@ -135,7 +137,7 @@ export function createShellDomBindings(host) {
 
         //////////////////////////////////////////////////////////////
 
-        $(doc).on('click', '.drawer-opener', function (...args) {
+        $(document).on('click', '.drawer-opener', function (...args) {
             return host.doDrawerOpenClick.apply(this, args);
         });
 
@@ -163,6 +165,7 @@ export function createShellDomBindings(host) {
                 '.select2-dropdown',
                 '.luker-gpselect-panel',
                 '.luker-select-panel',
+                '.luker-select-ctx-menu',
                 '.luker-tag-suggestions',
             ];
 
@@ -177,6 +180,7 @@ export function createShellDomBindings(host) {
             if (!clickTarget.hasClass('drawer-icon') && !clickTarget.hasClass('openDrawer')) {
                 const $openDrawers = $('.openDrawer').not('.pinnedOpen');
                 if ($openDrawers.length && targetParentHasOpenDrawer === 0) {
+                    $openDrawers.each((_, drawerEl) => cleanupPopupChildOverlays(drawerEl));
                     // Toggle icon and drawer classes
                     $('.openIcon').not('.drawerPinnedOpen').toggleClass('closedIcon openIcon');
                     $openDrawers.toggleClass('closedDrawer openDrawer');
@@ -184,7 +188,7 @@ export function createShellDomBindings(host) {
             }
         });
 
-        $(doc).on('click', '.inline-drawer-toggle', async function (e) {
+        $(document).on('click', '.inline-drawer-toggle', async function (e) {
             if ($(e.target).hasClass('text_pole')) {
                 return;
             }
@@ -201,13 +205,13 @@ export function createShellDomBindings(host) {
             });
 
             // Set the height of "autoSetHeight" textareas within the inline-drawer to their scroll height
-            if (!getCSS().supports('field-sizing', 'content')) {
+            if (!globalThis.CSS?.supports?.('field-sizing', 'content')) {
                 const textareas = drawerContent.find('textarea.autoSetHeight');
                 host.resetScrollHeights(textareas);
             }
         });
 
-        $(doc).on('click', '.inline-drawer-maximize', function () {
+        $(document).on('click', '.inline-drawer-maximize', function () {
             const icon = $(this).find('.inline-drawer-icon, .floating_panel_maximize');
             icon.toggleClass('fa-window-maximize fa-window-restore');
             const drawerContent = $(this).closest('.drawer-content');
@@ -216,15 +220,15 @@ export function createShellDomBindings(host) {
             host.resetMovableStyles(drawerId);
         });
 
-        doc.addEventListener('click', function (e) {
-            if (!(e.target instanceof getHTMLElement())) return;
+        document.addEventListener('click', function (e) {
+            if (!(e.target instanceof HTMLElement)) return;
             if (e.target.matches('#OpenAllWIEntries')) {
                 host.flushPendingWorldEntries();
-                doc.querySelectorAll('#world_popup_entries_list .inline-drawer').forEach((/** @type {HTMLElement} */ drawer) => {
+                document.querySelectorAll('#world_popup_entries_list .inline-drawer').forEach((/** @type {HTMLElement} */ drawer) => {
                     host.delay(0).then(() => host.toggleDrawer(drawer, true));
                 });
             } else if (e.target.matches('#CloseAllWIEntries')) {
-                doc.querySelectorAll('#world_popup_entries_list .inline-drawer').forEach((/** @type {HTMLElement} */ drawer) => {
+                document.querySelectorAll('#world_popup_entries_list .inline-drawer').forEach((/** @type {HTMLElement} */ drawer) => {
                     host.toggleDrawer(drawer, false);
                 });
             }
@@ -233,19 +237,19 @@ export function createShellDomBindings(host) {
         let isManualInput = false;
         let valueBeforeManualInput;
 
-        $(doc).on('input', '.range-block-counter input, .neo-range-input', function () {
+        $(document).on('input', '.range-block-counter input, .neo-range-input', function () {
             valueBeforeManualInput = $(this).val();
             console.log(valueBeforeManualInput);
         });
 
-        $(doc).on('change', '.range-block-counter input, .neo-range-input', function (e) {
-            if (!(e.target instanceof getHTMLElement())) {
+        $(document).on('change', '.range-block-counter input, .neo-range-input', function (e) {
+            if (!(e.target instanceof HTMLElement)) {
                 return;
             }
-            e.target.dispatchEvent(new (getKeyboardEvent())('keyup', { bubbles: true }));
+            e.target.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
         });
 
-        $(doc).on('keydown', '.range-block-counter input, .neo-range-input', function (e) {
+        $(document).on('keydown', '.range-block-counter input, .neo-range-input', function (e) {
             const masterSelector = '#' + $(this).data('for');
             const masterElement = $(masterSelector);
             if (e.key === 'Enter') {
@@ -257,20 +261,20 @@ export function createShellDomBindings(host) {
                         $(masterElement).val($(this).val()).trigger('input', { forced: true });
                     } else {
                         //if value not ok, warn and reset to last known valid value
-                        getToastr().warning(`Invalid value. Must be between ${$(this).attr('min')} and ${$(this).attr('max')}`);
+                        globalThis.toastr.warning(`Invalid value. Must be between ${$(this).attr('min')} and ${$(this).attr('max')}`);
                         $(this).val(valueBeforeManualInput);
                     }
                 }
             }
         });
 
-        $(doc).on('keyup', '.range-block-counter input, .neo-range-input', function () {
+        $(document).on('keyup', '.range-block-counter input, .neo-range-input', function () {
             valueBeforeManualInput = $(this).val();
             isManualInput = true;
         });
 
         //trigger slider changes when user clicks away
-        $(doc).on('mouseup blur', '.range-block-counter input, .neo-range-input', function () {
+        $(document).on('mouseup blur', '.range-block-counter input, .neo-range-input', function () {
             const masterSelector = '#' + $(this).data('for');
             const masterElement = $(masterSelector);
             const manualInput = Number($(this).val());
@@ -282,7 +286,7 @@ export function createShellDomBindings(host) {
                     $(masterElement).val($(this).val()).trigger('input', { forced: true });
                 } else {
                     //if value not ok, warn and reset to last known valid value
-                    getToastr().warning(`Invalid value. Must be between ${$(this).attr('min')} and ${$(this).attr('max')}`);
+                    globalThis.toastr.warning(`Invalid value. Must be between ${$(this).attr('min')} and ${$(this).attr('max')}`);
                     $(this).val(valueBeforeManualInput);
                 }
             }

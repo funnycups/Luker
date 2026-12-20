@@ -1,7 +1,9 @@
 import dialogPolyfill from '../lib/dialog-polyfill.esm.js';
 import {
     attachBackdropClickDismiss,
+    cleanupPopupChildOverlays,
     getTopmostNativePopupDialog,
+    hasOpenPopupChildOverlay,
     installPopupTabTrap,
     isAnyNativePopupOpen,
     registerOpenPopupDialog,
@@ -600,6 +602,11 @@ export class Popup {
 
         // Bind dialog listeners manually, so we can be sure context is preserved
         const cancelListener = async (evt) => {
+            if (hasOpenPopupChildOverlay(this.dlg, document)) {
+                evt.preventDefault();
+                evt.stopPropagation();
+                return;
+            }
             if (!this.#allowEscapeClose) {
                 evt.preventDefault();
                 evt.stopPropagation();
@@ -630,7 +637,7 @@ export class Popup {
                         // If the the main popup closes while the force-close popup is still being displayed, we gracefully cancel that.
                         const originalOnClose = this.onClose;
                         this.onClose = async (x) => {
-                            if (originalOnClose) await originalOnClose;
+                            if (typeof originalOnClose === 'function') await originalOnClose(x);
                             await confirmPopup.completeCancelled();
                         };
 
@@ -667,6 +674,8 @@ export class Popup {
         this.dlg.addEventListener('close', closeListener.bind(this));
 
         const keyListener = async (evt) => {
+            if (evt.isComposing || evt.keyCode === 229)
+                return;
             switch (evt.key) {
                 case 'Enter': {
                     // CTRL+Enter counts as a closing action, but all other modifiers (ALT, SHIFT) should not trigger this
@@ -872,6 +881,7 @@ export class Popup {
     #hide() {
         // We close the dialog, first running the animation
         this.dlg.setAttribute('closing', '');
+        cleanupPopupChildOverlays(this.dlg);
         unregisterOpenPopupDialog(this.dlg);
         this.#detachTabTrap?.();
         this.#detachTabTrap = null;

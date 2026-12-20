@@ -95,6 +95,125 @@ describe('luker-window.js top-layer toast reparenting', () => {
         expect(document.body.contains($task[0])).toBe(true);
         expect($task.attr('data-toast-state')).toBe('minimized');
     });
+
+    test('does not hijack Escape from IME composition or upper modal overlays even when target is document.body', async () => {
+        const { openNativePopupDialog } = await import('../public/scripts/lib/popup-dialog.js');
+        const { confirmDialog } = await import('../public/scripts/lens-shared/ui.js');
+        const { createLukerSelect, isLukerSelectActive } = await import('../public/scripts/lens-shared/select.js');
+
+        let sel;
+        const handle = mountLukerWindow({
+            label: 'Account',
+            create: (root) => ({
+                root,
+                render: () => {
+                    sel = createLukerSelect({
+                        options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }],
+                        value: 'a',
+                    });
+                    root.appendChild(sel);
+                },
+                destroy: () => {},
+                busyJob: null,
+                confirm: async () => true,
+            }),
+        });
+
+        const dialog = document.querySelector('dialog.dw-layer[open]');
+        expect(dialog).not.toBeNull();
+
+        // IME composing Escape must not close window
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }));
+        expect(document.querySelector('dialog.dw-layer[open]')).not.toBeNull();
+
+        // Upper native popup dialog intercepts Escape even when dispatched on document.body
+        const upperDlg = openNativePopupDialog({ content: document.createElement('div') });
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(upperDlg.isClosed()).toBe(true);
+        expect(document.querySelector('dialog.dw-layer[open]')).not.toBeNull();
+
+        // Upper confirmDialog (.lw-dialog-backdrop) intercepts Escape even when dispatched on document.body
+        const confirmPromise = confirmDialog(document.body, { title: 'Confirm over window' });
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(await confirmPromise).toBe(false);
+        expect(document.querySelector('dialog.dw-layer[open]')).not.toBeNull();
+
+        // Closing luker-window cleans up open child overlays inside layer
+        sel.trigger.click();
+        expect(isLukerSelectActive()).toBe(true);
+        handle.close();
+        expect(isLukerSelectActive()).toBe(false);
+        expect(document.querySelector('dialog.dw-layer')).toBeNull();
+    });
+
+    test('closes mixed openNativePopupDialog and LukerWindow stacks strictly in LIFO order on Escape', async () => {
+        const { openNativePopupDialog, getTopmostNativePopupDialog } = await import('../public/scripts/lib/popup-dialog.js');
+        const closedOrder = [];
+
+        const makeWindow = (label, id) => mountLukerWindow({
+            label,
+            create: (root) => ({
+                root,
+                render: () => {},
+                destroy: () => closedOrder.push(id),
+                busyJob: null,
+                confirm: async () => true,
+            }),
+        });
+
+        // Case 1: openNativePopupDialog underneath, LukerWindow on top
+        const basePopup = openNativePopupDialog({
+            content: document.createElement('div'),
+            onClose: () => closedOrder.push('base-popup'),
+        });
+        const topWindow = makeWindow('Account', 'top-window');
+        expect(getTopmostNativePopupDialog()).toBe(document.querySelector('dialog.dw-layer[open]'));
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await topWindow.closed;
+        expect(closedOrder).toEqual(['top-window']);
+        expect(basePopup.isClosed()).toBe(false);
+        expect(getTopmostNativePopupDialog()).toBe(basePopup.dlg);
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(basePopup.isClosed()).toBe(true);
+        expect(closedOrder).toEqual(['top-window', 'base-popup']);
+
+        // Case 2: LukerWindow underneath, openNativePopupDialog on top
+        closedOrder.length = 0;
+        const baseWindow = makeWindow('Data', 'base-window');
+        const upperPopup = openNativePopupDialog({
+            content: document.createElement('div'),
+            onClose: () => closedOrder.push('upper-popup'),
+        });
+        expect(getTopmostNativePopupDialog()).toBe(upperPopup.dlg);
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(upperPopup.isClosed()).toBe(true);
+        expect(document.querySelectorAll('dialog.dw-layer[open]')).toHaveLength(1);
+        expect(closedOrder).toEqual(['upper-popup']);
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await baseWindow.closed;
+        expect(closedOrder).toEqual(['upper-popup', 'base-window']);
+        expect(document.querySelectorAll('dialog.dw-layer')).toHaveLength(0);
+
+        // Case 3: Two stacked LukerWindows close strictly LIFO, one per Escape
+        closedOrder.length = 0;
+        const win1 = makeWindow('First', 'win-1');
+        const win2 = makeWindow('Second', 'win-2');
+        expect(document.querySelectorAll('dialog.dw-layer[open]')).toHaveLength(2);
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await win2.closed;
+        expect(closedOrder).toEqual(['win-2']);
+        expect(document.querySelectorAll('dialog.dw-layer[open]')).toHaveLength(1);
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await win1.closed;
+        expect(closedOrder).toEqual(['win-2', 'win-1']);
+        expect(document.querySelectorAll('dialog.dw-layer')).toHaveLength(0);
+    });
 });
 
 describe('showUndoToast integration with modern toast engine', () => {

@@ -16,11 +16,104 @@ const FOCUSABLE_SELECTOR = [
     '[tabindex]:not([tabindex="-1"]):not([disabled]):not([hidden])',
 ].join(', ');
 
+const OVERLAY_DISMISS_SYMBOL = Symbol.for('luker.overlay.dismiss');
+
+const CHILD_OVERLAY_SELECTOR = [
+    '.luker-select-panel',
+    '.luker-select.is-open',
+    '.luker-select-ctx-menu',
+    '.luker-tag-suggestions',
+    '.luker-tag-input.is-open',
+    '.autoComplete-wrap',
+    '.autoComplete-detailsWrap',
+    '.lw-att-lightbox',
+    '.lw-dialog-backdrop',
+    '.select2-container--open',
+].join(', ');
+
+const DISMISSIBLE_CHILD_OVERLAY_SELECTOR = [
+    '.luker-select-ctx-menu',
+    '.luker-select.is-open',
+    '.luker-tag-input.is-open',
+    '.lw-att-lightbox',
+    '.lw-dialog-backdrop',
+].join(', ');
+
 /** @type {HTMLDialogElement[]} */
 const activeNativeDialogs = [];
 
 function isImeComposing(event) {
     return Boolean(event?.isComposing || event?.keyCode === 229);
+}
+
+function hasOpenPopoverIn(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return false;
+    try {
+        if (root.querySelector('[popover]:popover-open')) {
+            return true;
+        }
+    } catch {
+        // Non-browser CSS engines (e.g. jsdom) may not support :popover-open.
+    }
+    for (const el of root.querySelectorAll('[popover]')) {
+        try {
+            if (typeof el.matches === 'function' && el.matches(':popover-open')) {
+                return true;
+            }
+        } catch {
+            // Ignore unsupported pseudo-class in non-browser DOM engines.
+        }
+    }
+    return false;
+}
+
+/**
+ * Returns true when `dlg` currently hosts an open child overlay (such as an
+ * expanded `luker-select` panel, group context menu, `luker-tag-input`
+ * suggestion list, `AutoComplete` menu, image lightbox, or open `[popover]`)
+ * that must handle `Escape` before the parent `<dialog>`.
+ *
+ * @param {HTMLElement | null | undefined} dlg
+ * @param {Document} [doc]
+ * @returns {boolean}
+ */
+export function hasOpenPopupChildOverlay(dlg, doc = dlg?.ownerDocument || globalThis.document) {
+    if (dlg && typeof dlg.querySelector === 'function') {
+        if (dlg.querySelector(CHILD_OVERLAY_SELECTOR)) {
+            return true;
+        }
+        if (hasOpenPopoverIn(dlg)) {
+            return true;
+        }
+        if (Array.from(dlg.querySelectorAll('toolcool-color-picker')).some((el) => Boolean(el?.state?.isPopupVisible))) {
+            return true;
+        }
+    }
+    if (doc && typeof doc.querySelector === 'function' && doc.querySelector('.lw-att-lightbox')) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Dismisses any open child overlays inside `dlg` so their global `document`
+ * listeners are cleanly detached before the `<dialog>` closes and unmounts.
+ *
+ * @param {HTMLElement | null | undefined} dlg
+ */
+export function cleanupPopupChildOverlays(dlg) {
+    if (!dlg || typeof dlg.querySelectorAll !== 'function') return;
+    for (const overlayHost of Array.from(dlg.querySelectorAll(DISMISSIBLE_CHILD_OVERLAY_SELECTOR))) {
+        const dismiss = overlayHost?.[OVERLAY_DISMISS_SYMBOL];
+        if (typeof dismiss === 'function') {
+            dismiss();
+        }
+    }
+    for (const picker of Array.from(dlg.querySelectorAll('toolcool-color-picker'))) {
+        if (picker?.state?.isPopupVisible) {
+            picker.state.isPopupVisible = false;
+        }
+    }
 }
 
 function splitClasses(raw) {
@@ -260,14 +353,16 @@ export function openNativePopupDialog({
 
     const onDocumentKeydown = (event) => {
         if (event.key !== 'Escape' || isImeComposing(event) || !isTopmost()) return;
+        if (hasOpenPopupChildOverlay(dlg, doc)) return;
         event.preventDefault();
-        event.stopPropagation();
+        event.stopImmediatePropagation();
         requestDismiss();
     };
 
     const onDialogCancel = (event) => {
         event.preventDefault();
         event.stopPropagation();
+        if (hasOpenPopupChildOverlay(dlg, doc)) return;
         requestDismiss();
     };
 
@@ -293,6 +388,7 @@ export function openNativePopupDialog({
         dlg.removeEventListener('cancel', onDialogCancel);
         detachTabTrap();
         detachBackdrop();
+        cleanupPopupChildOverlays(dlg);
 
         dlg.setAttribute('closing', '');
         unregisterOpenPopupDialog(dlg);

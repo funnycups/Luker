@@ -4,6 +4,13 @@
 import { t } from './i18n.js';
 import { syncToastContainerForDialogs } from './luker-toast.js';
 import { shouldBlockEscapeClose } from './lib/code-editor-core.js';
+import {
+    cleanupPopupChildOverlays,
+    getTopmostNativePopupDialog,
+    hasOpenPopupChildOverlay,
+    registerOpenPopupDialog,
+    unregisterOpenPopupDialog,
+} from './lib/popup-dialog.js';
 
 export const ICONS = {
     sync: '<path d="M20 11a8 8 0 0 0-14.9-3.5M4 4v4h4M4 13a8 8 0 0 0 14.9 3.5M20 20v-4h-4"/>',
@@ -519,12 +526,22 @@ export function mountLukerWindow({ label, create, onClosed }) {
     const ui = create(root);
     layer.dataset.theme = ui.theme;
     ui.onTheme = theme => layer.dataset.theme = theme;
+    const hasBlockingModalOverlay = () => {
+        const topmost = getTopmostNativePopupDialog();
+        if (topmost && topmost !== layer) return true;
+        if (!topmost && Array.from(document.querySelectorAll('dialog[open]:not([closing])')).some(dlg => dlg !== layer)) {
+            return true;
+        }
+        return Boolean(document.querySelector('.lw-dialog-backdrop'));
+    };
     const onKey = e => {
-        if (e.key !== 'Escape') return;
-        // Luker popups opened from the window sit above it and handle their own Escape.
-        if (!layer.contains(e.target) && e.target !== document.body) return;
+        if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+        // Upper dialogs on the shared top-layer stack handle Escape before this window.
+        if (hasBlockingModalOverlay()) return;
+        if (hasOpenPopupChildOverlay(layer, document)) return;
         if (shouldBlockEscapeClose(e.target)) return;
-        e.stopPropagation();
+        e.preventDefault();
+        e.stopImmediatePropagation();
         if (ui.modal) return ui.modal.querySelector('[data-r="0"]')?.click();
         if (ui.hasPopover) return ui.closePopovers();
         requestClose();
@@ -549,9 +566,11 @@ export function mountLukerWindow({ label, create, onClosed }) {
     function close() {
         if (closedOnce) return;
         closedOnce = true;
+        cleanupPopupChildOverlays(layer);
         ui.destroy();
         document.removeEventListener('keydown', onKey, true);
         layer.setAttribute('closing', '');
+        unregisterOpenPopupDialog(layer);
         if (layer.hasAttribute('open')) {
             layer.close();
         }
@@ -568,10 +587,12 @@ export function mountLukerWindow({ label, create, onClosed }) {
         }
     }, true);
     layer.addEventListener('cancel', e => e.preventDefault());
+    layer.addEventListener('close', () => unregisterOpenPopupDialog(layer));
     document.addEventListener('keydown', onKey, true);
     makeDraggable(win, root);
     document.body.append(layer);
     layer.showModal();
+    registerOpenPopupDialog(layer);
     syncToastContainerForDialogs();
     ui.render();
     win.focus();

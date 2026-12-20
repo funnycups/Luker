@@ -179,4 +179,287 @@ describe('openNativePopupDialog', () => {
         sel.dispatchEvent(new Event('change'));
         expect(onChange).toHaveBeenCalledWith('a');
     });
+
+    test('routes Escape to open luker-select context menu and dropdown panel before closing parent dialog', async () => {
+        const { createLukerSelect } = await import('../public/scripts/lens-shared/select.js');
+        const selectControl = createLukerSelect({
+            options: [
+                { value: 'alpha', label: 'Alpha' },
+                { value: 'beta', label: 'Beta' },
+            ],
+            value: 'alpha',
+            actions: {
+                presetGroupCallbacks: {
+                    getGroups: () => [{ id: 'g1', name: 'Group 1', parentId: null }],
+                    getGroupForPreset: () => null,
+                    assignToGroup: async () => {},
+                    removeFromGroup: async () => {},
+                    createGroup: async () => ({ id: 'g2', name: 'Group 2' }),
+                    renameGroup: async () => {},
+                    deleteGroup: async () => {},
+                },
+            },
+        });
+
+        const handle = openNativePopupDialog({ content: selectControl });
+        selectControl.trigger.click();
+        expect(handle.dlg.querySelector('.luker-select-panel')).not.toBeNull();
+
+        const groupBtn = handle.dlg.querySelector('.luker-select-option__group');
+        expect(groupBtn).not.toBeNull();
+        groupBtn.click();
+        expect(handle.dlg.querySelector('.luker-select-ctx-menu')).not.toBeNull();
+
+        // 1st Escape: closes only context menu
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(handle.dlg.querySelector('.luker-select-ctx-menu')).toBeNull();
+        expect(handle.dlg.querySelector('.luker-select-panel')).not.toBeNull();
+        expect(handle.isClosed()).toBe(false);
+
+        // 2nd Escape: closes only luker-select panel
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(handle.dlg.querySelector('.luker-select-panel')).toBeNull();
+        expect(handle.isClosed()).toBe(false);
+
+        // 3rd Escape: closes parent dialog
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(handle.isClosed()).toBe(true);
+    });
+
+    test('routes Escape to open luker-tag-input suggestions, AutoComplete menu, and open popovers before closing parent dialog', async () => {
+        const { enhanceLukerTagInput } = await import('../public/scripts/lens-shared/tag-input.js');
+        const wrap = document.createElement('div');
+        const tagSelect = document.createElement('select');
+        tagSelect.multiple = true;
+        wrap.appendChild(tagSelect);
+        const tagHandle = enhanceLukerTagInput(tagSelect, {
+            getSuggestions: () => [{ text: 'dragon', count: 2 }],
+        });
+
+        const customPopover = document.createElement('div');
+        customPopover.setAttribute('popover', 'auto');
+        let popoverOpen = true;
+        const origMatches = customPopover.matches.bind(customPopover);
+        customPopover.matches = (sel) => (sel === ':popover-open' ? popoverOpen : origMatches(sel));
+        wrap.appendChild(customPopover);
+
+        const handle = openNativePopupDialog({ content: wrap });
+
+        // Open popover blocks parent dialog dismissal on Escape
+        const popEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        document.dispatchEvent(popEsc);
+        expect(handle.isClosed()).toBe(false);
+        popoverOpen = false;
+
+        // Focus tag input to open tag suggestions, and mount an AutoComplete overlay inside dialog
+        tagHandle.input.focus();
+        expect(handle.dlg.querySelector('.luker-tag-suggestions')).not.toBeNull();
+
+        const autoCompleteWrap = document.createElement('div');
+        autoCompleteWrap.className = 'autoComplete-wrap';
+        handle.dlg.appendChild(autoCompleteWrap);
+        const onInputKeydownForAutoComplete = (evt) => {
+            if (evt.key === 'Escape' && autoCompleteWrap.isConnected) {
+                evt.preventDefault();
+                evt.stopPropagation();
+                autoCompleteWrap.remove();
+            }
+        };
+        tagHandle.input.addEventListener('keydown', onInputKeydownForAutoComplete);
+
+        // Escape while AutoComplete is open closes only AutoComplete
+        tagHandle.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(autoCompleteWrap.isConnected).toBe(false);
+        expect(handle.dlg.querySelector('.luker-tag-suggestions')).not.toBeNull();
+        expect(handle.isClosed()).toBe(false);
+
+        // Next Escape closes luker-tag-input suggestions
+        tagHandle.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(handle.dlg.querySelector('.luker-tag-suggestions')).toBeNull();
+        expect(handle.isClosed()).toBe(false);
+
+        // Final Escape closes parent dialog
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(handle.isClosed()).toBe(true);
+    });
+
+    test('closing parent dialog cleans up open luker-select panels and detaches their global document listeners', async () => {
+        const { createLukerSelect, isLukerSelectActive } = await import('../public/scripts/lens-shared/select.js');
+        const selectControl = createLukerSelect({
+            options: [
+                { value: 'one', label: 'One' },
+                { value: 'two', label: 'Two' },
+            ],
+            value: 'one',
+        });
+
+        const handle = openNativePopupDialog({ content: selectControl });
+        selectControl.trigger.click();
+        expect(isLukerSelectActive(handle.dlg)).toBe(true);
+
+        // Close dialog directly without closing the dropdown first
+        handle.close();
+        expect(isLukerSelectActive()).toBe(false);
+
+        // Subsequent global ArrowDown / Escape events must not be hijacked by leaked listeners
+        const arrowEvent = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+        document.dispatchEvent(arrowEvent);
+        expect(arrowEvent.defaultPrevented).toBe(false);
+
+        const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        document.dispatchEvent(escEvent);
+        expect(escEvent.defaultPrevented).toBe(false);
+    });
+
+    test('blocks Escape for nested .lw-dialog-backdrop, .select2-container--open, and visible toolcool-color-picker and cleans them on close', async () => {
+        const { confirmDialog } = await import('../public/scripts/lens-shared/ui.js');
+        const content = document.createElement('div');
+        const picker = document.createElement('toolcool-color-picker');
+        picker.state = { isPopupVisible: true };
+        const s2 = document.createElement('span');
+        s2.className = 'select2-container select2-container--open';
+        content.append(picker, s2);
+
+        const handle = openNativePopupDialog({ content });
+
+        // Open toolcool-color-picker blocks parent dialog Escape
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(handle.isClosed()).toBe(false);
+
+        // Closing parent dialog resets visible color picker state
+        picker.state.isPopupVisible = false;
+        // .select2-container--open still blocks Escape
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(handle.isClosed()).toBe(false);
+        s2.classList.remove('select2-container--open');
+
+        // Nested confirmDialog (.lw-dialog-backdrop) inside dialog receives Escape first
+        const confirmPromise = confirmDialog(handle.dlg, { title: 'Confirm nested' });
+        expect(handle.dlg.querySelector('.lw-dialog-backdrop')).not.toBeNull();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(await confirmPromise).toBe(false);
+        expect(handle.dlg.querySelector('.lw-dialog-backdrop')).toBeNull();
+        expect(handle.isClosed()).toBe(false);
+
+        // Closing parent dialog forcefully dismisses nested .lw-dialog-backdrop and resets picker
+        picker.state.isPopupVisible = true;
+        const secondConfirm = confirmDialog(handle.dlg, { title: 'Auto dismissed' });
+        handle.close();
+        expect(await secondConfirm).toBe(false);
+        expect(picker.state.isPopupVisible).toBe(false);
+    });
+
+    test('confirmDialog routes Escape to child luker-select before dismissing itself', async () => {
+        const { confirmDialog } = await import('../public/scripts/lens-shared/ui.js');
+        const { createLukerSelect } = await import('../public/scripts/lens-shared/select.js');
+
+        const confirmPromise = confirmDialog(document.body, { title: 'With select' });
+        const backdrop = document.querySelector('.lw-dialog-backdrop');
+        expect(backdrop).not.toBeNull();
+
+        const sel = createLukerSelect({
+            options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }],
+            value: 'a',
+        });
+        backdrop.querySelector('.lw-dialog-body').appendChild(sel);
+        sel.trigger.click();
+        expect(backdrop.querySelector('.luker-select-panel')).not.toBeNull();
+
+        // 1st Escape closes luker-select, keeps confirmDialog open
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(backdrop.querySelector('.luker-select-panel')).toBeNull();
+        expect(backdrop.isConnected).toBe(true);
+
+        // 2nd Escape closes confirmDialog
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(await confirmPromise).toBe(false);
+        expect(backdrop.isConnected).toBe(false);
+    });
+
+    test('openWorkspaceInPopup yields Escape to IME, upper modals, and child overlays and cleans up on close', async () => {
+        const { openWorkspaceInPopup } = await import('../public/scripts/lens-shared/workspace-popup.js');
+        const { createLukerSelect, isLukerSelectActive } = await import('../public/scripts/lens-shared/select.js');
+        const { confirmDialog } = await import('../public/scripts/lens-shared/ui.js');
+
+        let sel;
+        const ws = openWorkspaceInPopup({
+            id: 'test-ws',
+            title: 'Test WS',
+            mount: (container) => {
+                sel = createLukerSelect({
+                    options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }],
+                    value: 'x',
+                });
+                container.appendChild(sel);
+                return { destroy: () => {} };
+            },
+        });
+        expect(document.querySelector('.lw-ws-popup')).not.toBeNull();
+
+        // IME composing Escape must not close workspace popup
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }));
+        expect(document.querySelector('.lw-ws-popup')).not.toBeNull();
+
+        // Upper native popup dialog intercepts Escape before workspace popup
+        const upperDlg = openNativePopupDialog({ content: document.createElement('div') });
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(upperDlg.isClosed()).toBe(true);
+        expect(document.querySelector('.lw-ws-popup')).not.toBeNull();
+
+        // Upper confirmDialog intercepts Escape before workspace popup
+        const confirmPromise = confirmDialog(document.body, { title: 'Above WS' });
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(await confirmPromise).toBe(false);
+        expect(document.querySelector('.lw-ws-popup')).not.toBeNull();
+
+        // Open child luker-select receives Escape before workspace popup
+        sel.trigger.click();
+        expect(isLukerSelectActive()).toBe(true);
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        expect(isLukerSelectActive()).toBe(false);
+        expect(document.querySelector('.lw-ws-popup')).not.toBeNull();
+
+        // Programmatic close cleans up any still-open child overlay
+        sel.trigger.click();
+        expect(isLukerSelectActive()).toBe(true);
+        ws.close();
+        expect(isLukerSelectActive()).toBe(false);
+        expect(document.querySelector('.lw-ws-popup')).toBeNull();
+    });
+
+    test('stacked openWorkspaceInPopup instances close strictly one per Escape in LIFO order', async () => {
+        const { openWorkspaceInPopup, closeAllWorkspacePopups } = await import('../public/scripts/lens-shared/workspace-popup.js');
+        const destroyed = [];
+        try {
+            openWorkspaceInPopup({
+                id: 'ws-first',
+                title: 'First WS',
+                mount: () => ({ destroy: () => destroyed.push('ws-first') }),
+            });
+            openWorkspaceInPopup({
+                id: 'ws-second',
+                title: 'Second WS',
+                mount: () => ({ destroy: () => destroyed.push('ws-second') }),
+            });
+
+            expect(document.querySelectorAll('.lw-ws-popup')).toHaveLength(2);
+
+            // 1st Escape closes only the topmost workspace popup
+            const firstEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+            document.dispatchEvent(firstEsc);
+            expect(firstEsc.defaultPrevented).toBe(true);
+            expect(destroyed).toEqual(['ws-second']);
+            expect(document.querySelectorAll('.lw-ws-popup')).toHaveLength(1);
+            expect(document.querySelector('.lw-ws-popup[data-workspace="ws-first"]')).not.toBeNull();
+
+            // 2nd Escape closes the remaining lower workspace popup
+            const secondEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+            document.dispatchEvent(secondEsc);
+            expect(secondEsc.defaultPrevented).toBe(true);
+            expect(destroyed).toEqual(['ws-second', 'ws-first']);
+            expect(document.querySelectorAll('.lw-ws-popup')).toHaveLength(0);
+        } finally {
+            closeAllWorkspacePopups();
+        }
+    });
 });

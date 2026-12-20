@@ -4,9 +4,12 @@
 // built with h() using textContent / createTextNode — never innerHTML.
 
 import { resolvePublicAssetUrl } from '../lib/asset-url.js';
+import { cleanupPopupChildOverlays, hasOpenPopupChildOverlay } from '../lib/popup-dialog.js';
 import { h } from './util.js';
 import { fitToViewport } from './viewport.js';
 import { createLukerSelect } from './select.js';
+
+const OVERLAY_DISMISS_SYMBOL = Symbol.for('luker.overlay.dismiss');
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const circle = (cx, cy, r) => `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
@@ -330,6 +333,11 @@ const bodyDialogBackdrops = new WeakMap();
 function syncBodyDialogOpenClass(docBody, backdrop, isOpen) {
     if (!docBody?.classList) return;
     let set = bodyDialogBackdrops.get(docBody);
+    if (set) {
+        for (const el of set) {
+            if (!el.isConnected && el !== backdrop) set.delete(el);
+        }
+    }
     if (isOpen) {
         if (!set) {
             set = new Set();
@@ -368,6 +376,7 @@ function attachModalLifecycle({
     focusInitial,
 }) {
     activeModalStack.push(backdrop);
+    backdrop[OVERLAY_DISMISS_SYMBOL] = onDismiss;
     const isTopmost = () => backdrop.isConnected && activeModalStack[activeModalStack.length - 1] === backdrop;
     const ownerDialog = host instanceof Element ? host.closest('dialog') : null;
 
@@ -377,6 +386,7 @@ function attachModalLifecycle({
     const onDocKeydownCapture = (event) => {
         if (!isTopmost() || isImeComposing(event)) return;
         if (event.key === 'Escape') {
+            if (hasOpenPopupChildOverlay(backdrop, doc)) return;
             event.preventDefault();
             event.stopPropagation();
             event.stopImmediatePropagation?.();
@@ -413,6 +423,7 @@ function attachModalLifecycle({
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation?.();
+        if (hasOpenPopupChildOverlay(backdrop, doc)) return;
         if (!isBusy()) {
             onDismiss();
         }
@@ -430,11 +441,11 @@ function attachModalLifecycle({
 
     const docBody = doc?.body || globalThis.document?.body;
     const isBodyHost = Boolean(docBody && host === docBody);
-    if (isBodyHost) {
+    const isViewportAnchoredHost = isBodyHost || host?.tagName === 'DIALOG';
+    if (isViewportAnchoredHost && docBody) {
         syncBodyDialogOpenClass(docBody, backdrop, true);
     }
 
-    const isViewportAnchoredHost = isBodyHost || host?.tagName === 'DIALOG';
     if (isViewportAnchoredHost) {
         backdrop.style.position = 'fixed';
         viewportFit = fitToViewport(backdrop, { resetAnimation: false });
@@ -455,6 +466,7 @@ function attachModalLifecycle({
             globalThis.cancelAnimationFrame(rafId);
             rafId = 0;
         }
+        delete backdrop[OVERLAY_DISMISS_SYMBOL];
         const stackIdx = activeModalStack.lastIndexOf(backdrop);
         if (stackIdx >= 0) activeModalStack.splice(stackIdx, 1);
         doc?.removeEventListener?.('keydown', onDocKeydownCapture, true);
@@ -462,7 +474,8 @@ function attachModalLifecycle({
             ownerDialog.removeEventListener('cancel', onOwnerDialogCancel, true);
             ownerDialog.removeEventListener('close', onOwnerDialogClose);
         }
-        if (isBodyHost) {
+        cleanupPopupChildOverlays(backdrop);
+        if (isViewportAnchoredHost && docBody) {
             syncBodyDialogOpenClass(docBody, backdrop, false);
         }
         viewportFit?.destroy();
@@ -588,7 +601,7 @@ export function confirmDialog(hostOrOptions, maybeOptions) {
             },
             onKeydown: (event) => {
                 event.stopPropagation();
-                if (!busy && event.key === 'Escape' && !isImeComposing(event)) {
+                if (!busy && event.key === 'Escape' && !isImeComposing(event) && !hasOpenPopupChildOverlay(backdrop, doc)) {
                     event.preventDefault();
                     close(false);
                 }
@@ -758,7 +771,7 @@ export function promptDialog(hostOrOptions, maybeOptions) {
             },
             onKeydown: (event) => {
                 event.stopPropagation();
-                if (event.key === 'Escape' && !isImeComposing(event)) {
+                if (event.key === 'Escape' && !isImeComposing(event) && !hasOpenPopupChildOverlay(backdrop, doc)) {
                     event.preventDefault();
                     close(null);
                 }

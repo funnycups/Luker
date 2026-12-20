@@ -215,6 +215,10 @@ export function createToastEngine() {
     let containerEl = null;
     /** @type {MutationObserver | null} */
     let containerObserver = null;
+    /** @type {HTMLElement | null} */
+    let watchedDialogHost = null;
+    /** @type {MutationObserver | null} */
+    let dialogHostObserver = null;
     /** @type {HTMLButtonElement | null} */
     let stackBadgeEl = null;
 
@@ -499,25 +503,78 @@ export function createToastEngine() {
         return String(value || '').trim().split(/\s+/).filter(Boolean);
     }
 
+    function onWatchedDialogClose() {
+        syncContainerForDialogs();
+    }
+
+    function watchDialogHost(dialogEl) {
+        if (watchedDialogHost === dialogEl) return;
+        if (dialogHostObserver) {
+            dialogHostObserver.disconnect();
+            dialogHostObserver = null;
+        }
+        if (watchedDialogHost) {
+            watchedDialogHost.removeEventListener('close', onWatchedDialogClose);
+            watchedDialogHost = null;
+        }
+        if (!dialogEl) return;
+
+        watchedDialogHost = dialogEl;
+        dialogEl.addEventListener('close', onWatchedDialogClose);
+        if (typeof MutationObserver === 'function') {
+            dialogHostObserver = new MutationObserver(() => {
+                if (!dialogEl.isConnected || !dialogEl.hasAttribute('open') || dialogEl.hasAttribute('closing')) {
+                    syncContainerForDialogs();
+                }
+            });
+            dialogHostObserver.observe(dialogEl, {
+                attributes: true,
+                attributeFilter: ['open', 'closing'],
+            });
+        }
+    }
+
+    function resolveFallbackTarget(options) {
+        if (typeof document === 'undefined') return null;
+        const targetCandidate = typeof options?.target === 'string'
+            ? document.querySelector(options.target)
+            : options?.target;
+        return (targetCandidate instanceof HTMLElement ? targetCandidate : null) || document.body;
+    }
+
     function ensureContainer(options, create) {
         const containerId = options.containerId || 'toast-container';
         let existing = typeof document !== 'undefined' ? document.getElementById(containerId) : null;
+        const topDialog = getTopmostOpenDialog();
+        const fallbackTarget = resolveFallbackTarget(options);
+        const mountTarget = topDialog || fallbackTarget;
 
-        if (!existing && create && typeof document !== 'undefined') {
+        if (!existing && create && typeof document !== 'undefined' && mountTarget) {
             existing = document.createElement('div');
             existing.id = containerId;
             const posTokens = splitClassTokens(options.positionClass);
             if (posTokens.length > 0) {
                 existing.classList.add(...posTokens);
             }
-            const topDialog = getTopmostOpenDialog();
-            const mountTarget = topDialog
-                || (typeof options.target === 'string' ? document.querySelector(options.target) : options.target)
-                || document.body;
             mountTarget.appendChild(existing);
         }
 
         if (existing) {
+            if (topDialog) {
+                if (!topDialog.contains(existing)) {
+                    suppressedContainerObserver = true;
+                    topDialog.appendChild(existing);
+                    suppressedContainerObserver = false;
+                }
+                watchDialogHost(topDialog);
+            } else {
+                watchDialogHost(null);
+                if (fallbackTarget && existing.parentElement !== fallbackTarget && !fallbackTarget.contains(existing)) {
+                    suppressedContainerObserver = true;
+                    fallbackTarget.appendChild(existing);
+                    suppressedContainerObserver = false;
+                }
+            }
             const posTokens = splitClassTokens(options.positionClass);
             if (posTokens.length > 0) {
                 const hasKnown = KNOWN_POSITION_CLASSES.some(cls => existing.classList.contains(cls));
@@ -967,15 +1024,22 @@ export function createToastEngine() {
      */
     function syncContainerForDialogs() {
         if (typeof document === 'undefined') return;
-        const containerId = getResolvedOptions().containerId || 'toast-container';
+        const resolved = getResolvedOptions();
+        const containerId = resolved.containerId || 'toast-container';
         const existing = document.getElementById(containerId);
-        if (!existing) return;
+        if (!existing) {
+            watchDialogHost(null);
+            return;
+        }
 
         const topDialog = getTopmostOpenDialog();
         if (topDialog) {
             if (!topDialog.contains(existing)) {
+                suppressedContainerObserver = true;
                 topDialog.appendChild(existing);
+                suppressedContainerObserver = false;
             }
+            watchDialogHost(topDialog);
             if (containerEl !== existing) {
                 containerEl = existing;
                 attachContainerObserver(existing);
@@ -983,6 +1047,8 @@ export function createToastEngine() {
             refreshLayout();
             return;
         }
+
+        watchDialogHost(null);
 
         if (!existing.childNodes.length && entries.size === 0) {
             if (containerObserver) {
@@ -996,8 +1062,11 @@ export function createToastEngine() {
             return;
         }
 
-        if (existing.parentElement !== document.body) {
-            document.body.appendChild(existing);
+        const fallbackTarget = resolveFallbackTarget(resolved);
+        if (fallbackTarget && existing.parentElement !== fallbackTarget) {
+            suppressedContainerObserver = true;
+            fallbackTarget.appendChild(existing);
+            suppressedContainerObserver = false;
         }
         const posTokens = splitClassTokens(userOptions.positionClass || getDefaultOptions().positionClass);
         if (posTokens.length > 0) {
@@ -1867,6 +1936,7 @@ export function createToastEngine() {
             containerObserver.disconnect();
             containerObserver = null;
         }
+        watchDialogHost(null);
         if (containerEl && containerEl.parentNode) {
             containerEl.remove();
         }
