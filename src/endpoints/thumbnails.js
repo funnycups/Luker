@@ -25,7 +25,8 @@ function isThumbnailsEnabled() {
 }
 
 function getThumbnailQuality() {
-    return Math.min(100, Math.max(1, parseInt(getConfigValue('thumbnails.quality', 95, 'number')))); // JPEG encoder quality scale is defined as 1..100
+    // downstream-limit(protocol): JPEG encoder quality specification defines valid range as integer 1..100
+    return Math.min(100, Math.max(1, parseInt(getConfigValue('thumbnails.quality', 95, 'number'))));
 }
 
 function isPngThumbnailFormat() {

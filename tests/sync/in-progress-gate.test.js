@@ -59,71 +59,44 @@ afterEach(() => {
     setDirtyListener(null);
 });
 
-describe('opt-in dirty notification trace', () => {
-    test('records actual streamed and ungated request notifications and background writes', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-dirty-trace-'));
-        const file = path.join(dir, 'dirty.jsonl');
-        const previous = process.env.LUKER_TEST_DIRTY_TRACE;
-        process.env.LUKER_TEST_DIRTY_TRACE = file;
+describe('dirty notifications across streamed, ungated, and background writes', () => {
+    test('notifies listener for streamed gated writes, ungated handlers calling runGatedWrite, and background writes', async () => {
         const listener = jest.fn();
         setDirtyListener(listener);
-        try {
-            const app = express();
-            app.use((req, res, next) => {
-                req.user = { directories: { root: ROOT }, profile: { handle: 'alice' } };
-                next();
-            });
-            app.use(syncWriteGateMiddleware());
-            app.post('/api/themes/save', (req, res) => {
-                res.write('started');
-                setImmediate(() => res.end('finished'));
-            });
-            app.post('/api/extensions/install', async (req, res) => {
-                await tick();
-                await runGatedWrite({ userRoot: ROOT, handle: 'alice' }, async () => {});
-                res.sendStatus(200);
-            });
-            app.post('/api/themes/delete', (req, res) => res.sendStatus(400));
-            app.post('/api/secrets/read', (req, res) => res.sendStatus(200));
-            await request(app).post('/api/themes/save?ignored=yes').expect(200);
-            await request(app).post('/api/extensions/install').expect(200);
-            await request(app).post('/api/themes/delete').expect(400);
-            await request(app).post('/api/secrets/read').expect(200);
-            await runGatedWrite({ userRoot: ROOT }, async () => {});
-            expect(fs.existsSync(file)).toBe(true);
-            const events = fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-            expect(events.map(({ method, path: route }) => ({ method, path: route }))).toEqual([
-                { method: 'POST', path: '/api/themes/save' },
-                { method: 'POST', path: '/api/extensions/install' },
-                { method: null, path: null },
-            ]);
-            expect(events.every(event => event.userRoot === ROOT && Number.isFinite(event.at))).toBe(true);
-            expect(listener).toHaveBeenCalledTimes(3);
-            expect(getGateState(ROOT)).toEqual(IDLE);
-        } finally {
-            if (previous === undefined) delete process.env.LUKER_TEST_DIRTY_TRACE;
-            else process.env.LUKER_TEST_DIRTY_TRACE = previous;
-            fs.rmSync(dir, { recursive: true, force: true });
-        }
+        const app = express();
+        app.use((req, _res, next) => {
+            req.user = { directories: { root: ROOT }, profile: { handle: 'alice' } };
+            next();
+        });
+        app.use(syncWriteGateMiddleware());
+        app.post('/api/themes/save', (_req, res) => {
+            res.write('started');
+            setImmediate(() => res.end('finished'));
+        });
+        app.post('/api/extensions/install', async (_req, res) => {
+            await tick();
+            await runGatedWrite({ userRoot: ROOT, handle: 'alice' }, async () => {});
+            res.sendStatus(200);
+        });
+        app.post('/api/themes/delete', (_req, res) => res.sendStatus(400));
+        app.post('/api/secrets/read', (_req, res) => res.sendStatus(200));
+        await request(app).post('/api/themes/save?ignored=yes').expect(200);
+        await request(app).post('/api/extensions/install').expect(200);
+        await request(app).post('/api/themes/delete').expect(400);
+        await request(app).post('/api/secrets/read').expect(200);
+        await runGatedWrite({ userRoot: ROOT }, async () => {});
+        expect(listener).toHaveBeenCalledTimes(3);
+        expect(listener).toHaveBeenNthCalledWith(1, { handle: 'alice', userRoot: path.resolve(ROOT) });
+        expect(listener).toHaveBeenNthCalledWith(2, { handle: 'alice', userRoot: path.resolve(ROOT) });
+        expect(listener).toHaveBeenNthCalledWith(3, { handle: null, userRoot: path.resolve(ROOT) });
+        expect(getGateState(ROOT)).toEqual(IDLE);
     });
 
-    test('does not trace successful read-only writes or disabled notifications', async () => {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-dirty-trace-'));
-        const file = path.join(dir, 'dirty.jsonl');
-        const previous = process.env.LUKER_TEST_DIRTY_TRACE;
-        try {
-            process.env.LUKER_TEST_DIRTY_TRACE = file;
-            await runGatedWrite({ userRoot: ROOT }, async () => {}, { dirty: false });
-            expect(fs.existsSync(file)).toBe(false);
-            delete process.env.LUKER_TEST_DIRTY_TRACE;
-            setDirtyListener(jest.fn());
-            await runGatedWrite({ userRoot: ROOT }, async () => {});
-            expect(fs.existsSync(file)).toBe(false);
-        } finally {
-            if (previous === undefined) delete process.env.LUKER_TEST_DIRTY_TRACE;
-            else process.env.LUKER_TEST_DIRTY_TRACE = previous;
-            fs.rmSync(dir, { recursive: true, force: true });
-        }
+    test('does not notify listener for read-only gated writes with dirty: false', async () => {
+        const listener = jest.fn();
+        setDirtyListener(listener);
+        await runGatedWrite({ userRoot: ROOT }, async () => {}, { dirty: false });
+        expect(listener).not.toHaveBeenCalled();
     });
 });
 
@@ -630,7 +603,8 @@ describe('gate coverage', () => {
         ['/api/image-metadata/folders/create', true], ['/api/image-metadata/cleanup', true],
         ['/api/image-metadata', false], ['/api/image-metadata/', false], ['/api/image-metadata/all', false], ['/api/image-metadata/folders/get', false],
         ['/api/backgrounds/all', false], ['/api/backgrounds/upload', true],
-        ['/api/vector/delete', true], ['/api/vector/purge', true], ['/api/vector/purge-all', true],
+        ['/api/vector/insert', true], ['/api/vector/delete', true], ['/api/vector/purge', true], ['/api/vector/purge-all', true],
+        ['/api/backups/chat/delete', false], ['/api/backups/chat/prune', false], ['/api/users/backups/prune', false],
         ['/api/secrets/write', true], ['/api/secrets/rotate', true], ['/api/secrets/read', false], ['/api/secrets/find', false],
         ['/api/extensions/branches', true], ['/api/extensions/switch', true], ['/api/extensions/move', true], ['/api/extensions/delete', true],
         ['/api/presets/restore', false], ['/api/presets/restore-default', true],
@@ -659,7 +633,7 @@ describe('gate coverage', () => {
 
     test.each([
         '/api/extensions/version', '/api/extensions/install', '/api/extensions/update',
-        '/api/vector/insert', '/api/vector/query', '/api/vector/query-by-vector', '/api/vector/query-multi', '/api/vector/list', '/api/vector/rerank',
+        '/api/vector/query', '/api/vector/query-by-vector', '/api/vector/query-multi', '/api/vector/list', '/api/vector/rerank',
         '/api/assets/download', '/api/content/importURL', '/api/content/importUUID', '/api/skills/import-from-url', '/api/skills/import-from-url/',
         '/api/stats/update', '/api/stats/get', '/api/images/list', '/api/images/folders', '/api/backgrounds/folders',
         '/api/sd/comfy/workflows', '/api/image-metadata-other',
@@ -680,7 +654,7 @@ describe('gate coverage', () => {
         const extensions = read('endpoints/extensions.js');
         expect(extensions.match(/swapDirectoryInto\(/g)).toHaveLength(2);
         expect(extensions).toMatch(/await git\.clone\(url, clonePath, cloneOptions\)/);
-        expect(read('endpoints/assets.js')).toMatch(/runGatedWrite\(syncOwner,\s*async \(\) => \{\s*fs\.copyFileSync\(tempPath, file_path\);/);
+        expect(read('endpoints/assets.js')).toMatch(/runGatedWrite\(syncOwner,\s*async \(\) => \{\s*fs\.renameSync\(tempPath, file_path\);/);
         expect(read('endpoints/skills.js')).toMatch(/runGatedWrite\(owner,\s*\(\) => repo\.install\(args\)\)/);
         expect(read('endpoints/users-private.js').match(/runWholesaleWrite\(/g)).toHaveLength(4);
         expect(read('endpoints/data-maid.js').match(/runWholesaleWrite\(/g)).toHaveLength(1);

@@ -5,9 +5,12 @@ import { randomUUID } from 'node:crypto';
 
 import express from 'express';
 import sanitize from 'sanitize-filename';
+import writeFileAtomic from 'write-file-atomic';
 
 import { clientRelativePath, removeFileExtension, getImages, isPathUnderParent } from '../util.js';
 import { MEDIA_EXTENSIONS, MEDIA_REQUEST_TYPE } from '../constants.js';
+import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
+import { StorageReadOnlyError } from '../storage/errors.js';
 import { appendMediaAttribution } from './media-attribution.js';
 import {
     assertTransientMediaMutation,
@@ -84,6 +87,7 @@ export const router = express.Router();
  */
 router.post('/upload', async (request, response) => {
     try {
+        assertWritable();
         if (!request.body) {
             return response.status(400).send({ error: 'No data provided' });
         }
@@ -123,7 +127,7 @@ router.post('/upload', async (request, response) => {
 
         ensureDirectoryExistence(pathToNewFile);
         const imageBuffer = Buffer.from(image, 'base64');
-        await fs.promises.writeFile(pathToNewFile, new Uint8Array(imageBuffer));
+        await writeFileAtomic(pathToNewFile, imageBuffer);
         const savedPath = clientRelativePath(request.user.directories.root, pathToNewFile);
         if (request.body.attribution) {
             try {
@@ -134,6 +138,9 @@ router.post('/upload', async (request, response) => {
         }
         response.send({ path: savedPath });
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return response.status(503).json({ error: 'storage_read_only', message: error.message });
+        }
         console.error(error);
         response.status(error.status || 500).send({ error: 'Failed to save the image', details: error.message });
     }
@@ -164,6 +171,9 @@ router.post('/list/:folder?', (request, response) => {
         const order = request.body.sortOrder || 'asc';
 
         if (!fs.existsSync(directoryPath)) {
+            if (isReadOnly()) {
+                return response.send([]);
+            }
             fs.mkdirSync(directoryPath, { recursive: true });
         }
 
@@ -182,6 +192,9 @@ router.post('/folders', (request, response) => {
     try {
         const directoryPath = request.user.directories.userImages;
         if (!fs.existsSync(directoryPath)) {
+            if (isReadOnly()) {
+                return response.send([]);
+            }
             fs.mkdirSync(directoryPath, { recursive: true });
         }
 
@@ -198,28 +211,57 @@ router.post('/folders', (request, response) => {
 
 router.post('/delete', async (request, response) => {
     try {
-        if (!request.body.path) {
+        assertWritable();
+        if (!request.body?.path || typeof request.body.path !== 'string') {
             return response.status(400).send('No path specified');
         }
 
-        const pathToDelete = path.join(request.user.directories.root, request.body.path);
-        if (!isPathUnderParent(request.user.directories.userImages, pathToDelete)) {
+        const relPath = normalizeClientRelativePath(request.body.path);
+        if (!relPath) {
+            return response.status(400).send('Invalid path');
+        }
+
+        const userRoot = path.resolve(request.user.directories.root);
+        const userImagesDir = path.resolve(request.user.directories.userImages);
+        const pathToDelete = path.resolve(userRoot, relPath);
+        if (!isPathUnderParent(userImagesDir, pathToDelete)) {
             return response.status(400).send('Invalid path');
         }
         const transientSession = assertTransientMediaMutation(request, pathToDelete);
 
-        if (!fs.existsSync(pathToDelete)) {
-            return response.status(404).send('File not found');
+        let lstat;
+        try {
+            lstat = await fs.promises.lstat(pathToDelete);
+        } catch (err) {
+            if (err?.code === 'ENOENT') {
+                return response.status(404).send('File not found');
+            }
+            throw err;
+        }
+        if (lstat.isSymbolicLink() || !lstat.isFile()) {
+            return response.status(400).send('Invalid path');
         }
 
-        if (transientSession) {
-            await deleteTransientImage(transientSession, pathToDelete);
+        const realUserImagesDir = await resolveRealDir(userImagesDir);
+        const realTarget = await fs.promises.realpath(pathToDelete);
+        if (!isPathUnderParent(realUserImagesDir, realTarget)) {
+            return response.status(400).send('Invalid path');
+        }
+        const resolvedInUserImages = path.resolve(userImagesDir, path.relative(realUserImagesDir, realTarget));
+        const resolvedTransientSession = assertTransientMediaMutation(request, resolvedInUserImages);
+        const activeTransientSession = transientSession || resolvedTransientSession;
+
+        if (activeTransientSession) {
+            await deleteTransientImage(activeTransientSession, resolvedInUserImages);
         } else {
-            fs.unlinkSync(pathToDelete);
+            await fs.promises.unlink(realTarget);
         }
         console.info(`Deleted image: ${request.body.path} from ${request.user.profile.handle}`);
         return response.sendStatus(200);
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return response.status(503).json({ error: 'storage_read_only', message: error.message });
+        }
         console.error(error);
         return response.status(error.status || 500).send({ error: error.message });
     }
@@ -227,6 +269,7 @@ router.post('/delete', async (request, response) => {
 
 router.post('/copy', async (request, response) => {
     try {
+        assertWritable();
         const rawPaths = request.body?.paths;
         if (!Array.isArray(rawPaths)) {
             return response.status(400).json({ error: 'paths must be an array.' });
@@ -304,6 +347,9 @@ router.post('/copy', async (request, response) => {
 
         return response.json({ copies, missing });
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return response.status(503).json({ error: 'storage_read_only', message: error.message });
+        }
         console.error('Image copy failed:', error);
         return response.status(error?.status || 500).json({ error: error?.message || 'Failed to copy images.' });
     }
@@ -311,6 +357,7 @@ router.post('/copy', async (request, response) => {
 
 router.post('/delete-batch', async (request, response) => {
     try {
+        assertWritable();
         const rawPaths = request.body?.paths;
         if (!Array.isArray(rawPaths)) {
             return response.status(400).json({ error: 'paths must be an array.' });
@@ -376,6 +423,9 @@ router.post('/delete-batch', async (request, response) => {
 
         return response.json({ deleted, missing, failed });
     } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return response.status(503).json({ error: 'storage_read_only', message: error.message });
+        }
         console.error('Batch image deletion failed:', error);
         return response.status(error?.status || 500).json({ error: error?.message || 'Failed to delete attachment images.' });
     }

@@ -7,6 +7,8 @@ import express from 'express';
 import sanitize from 'sanitize-filename';
 
 import { UNSAFE_EXTENSIONS } from '../constants.js';
+import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
+import { StorageReadOnlyError } from '../storage/errors.js';
 import { clientRelativePath, isValidUrl } from '../util.js';
 import {
     HostNotWhitelistedError,
@@ -121,7 +123,9 @@ router.post('/get', async (request, response) => {
 
     try {
         if (fs.existsSync(folderPath) && fs.statSync(folderPath).isDirectory()) {
-            ensureFoldersExist(request.user.directories);
+            if (!isReadOnly()) {
+                ensureFoldersExist(request.user.directories);
+            }
 
             const folders = fs.readdirSync(folderPath, { withFileTypes: true })
                 .filter(file => file.isDirectory());
@@ -212,6 +216,7 @@ router.post('/download', async (request, response) => {
         stagingDir = null;
     };
     try {
+        assertWritable();
         if (!isValidUrl(request.body.url)) {
             console.warn('Asset download failed: Must be a valid URL');
             return response.sendStatus(400);
@@ -282,12 +287,15 @@ router.post('/download', async (request, response) => {
         console.info('Download finished, moving file from', tempPath, 'to', file_path);
         const syncOwner = { handle: request.user.profile.handle, userRoot: request.user.directories.root };
         await runGatedWrite(syncOwner, async () => {
-            fs.copyFileSync(tempPath, file_path);
+            fs.renameSync(tempPath, file_path);
         });
         await removeStaging();
         response.sendStatus(200);
     } catch (error) {
         await removeStaging();
+        if (error instanceof StorageReadOnlyError) {
+            return response.status(503).json({ error: 'storage_read_only', message: error.message });
+        }
         if (error instanceof HostNotWhitelistedError) {
             const isAdmin = Boolean(request.user?.profile?.admin);
             console.error(`Received an import for "${error.host}", but site is not whitelisted. This domain must be added to the config key "whitelistImportDomains" to allow import from this source.`);
@@ -312,6 +320,15 @@ router.post('/download', async (request, response) => {
  * @returns {void}
  */
 router.post('/delete', async (request, response) => {
+    try {
+        assertWritable();
+    } catch (error) {
+        if (error instanceof StorageReadOnlyError) {
+            return response.status(503).json({ error: 'storage_read_only', message: error.message });
+        }
+        throw error;
+    }
+
     const inputCategory = request.body.category;
 
     // Check category

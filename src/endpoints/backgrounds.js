@@ -230,8 +230,7 @@ router.post('/rename', async function (request, response, next) {
             return response.sendStatus(400);
         }
 
-        fs.copyFileSync(oldFileName, newFileName);
-        fs.unlinkSync(oldFileName);
+        fs.renameSync(oldFileName, newFileName);
         invalidateThumbnail(request.user.directories, 'bg', request.body.old_bg);
 
         // Update metadata for renamed image
@@ -252,14 +251,16 @@ router.post('/rename', async function (request, response, next) {
 });
 
 router.post('/upload', async function (request, response, next) {
+    const img_path = request.file?.destination && request.file?.filename
+        ? path.join(request.file.destination, request.file.filename)
+        : '';
     try {
         assertWritable();
         if (!request.body || !request.file) return response.sendStatus(400);
 
-        const img_path = path.join(request.file.destination, request.file.filename);
         const filename = sanitize(request.file.originalname);
-        fs.copyFileSync(img_path, path.join(request.user.directories.backgrounds, filename));
-        fs.unlinkSync(img_path);
+        const destPath = path.join(request.user.directories.backgrounds, filename);
+        writeFileAtomicSync(destPath, fs.readFileSync(img_path));
         invalidateThumbnail(request.user.directories, 'bg', filename);
 
         // Generate metadata for the new image
@@ -271,13 +272,14 @@ router.post('/upload', async function (request, response, next) {
         response.send(filename);
     } catch (err) {
         if (err instanceof StorageReadOnlyError) {
-            if (request.file?.destination && request.file?.filename) {
-                fs.promises.unlink(path.join(request.file.destination, request.file.filename)).catch(() => {});
-            }
             return next(err);
         }
         console.error(err);
         response.sendStatus(500);
+    } finally {
+        if (img_path) {
+            fs.rmSync(img_path, { force: true });
+        }
     }
 });
 

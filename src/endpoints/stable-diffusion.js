@@ -13,6 +13,9 @@ import urlJoin from 'url-join';
 import { delay, getBasicAuthHeader, isValidUrl } from '../util.js';
 import { requireRequestSecret, SECRET_KEYS, SecretResolutionError } from './secrets.js';
 import { getFileNameValidationFunction } from '../middleware/validateFileName.js';
+import { assertWritable } from '../storage/read-only-mode.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
+import { ProbeError, abortableDelay, assertSavedSecretAllowedForUrl, isAbortError } from './backends/model-list-probe-utils.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
 import { dispatchSdWebui } from '../luker-dispatch/providers/sd/webui.js';
 import { dispatchSdComfy, uploadComfyReferences } from '../luker-dispatch/providers/sd/comfy.js';
@@ -51,6 +54,42 @@ function getComfyWorkflows(directories) {
 }
 
 export const router = express.Router();
+
+async function guardSdSavedSecretUrl(request, primaryKeys, { officialOrigin = '', includeAllChatKeys = false } = {}) {
+    if (String(request.body?.reverse_proxy || '').trim()) {
+        return;
+    }
+    const rawUrl = String(request.body?.api_url || request.body?.base_url || '').trim();
+    if (!rawUrl) {
+        return;
+    }
+    const key = resolveSdSecret(
+        { body: request.body, user: request.user },
+        primaryKeys,
+        { allowEmpty: true, includeAllChatKeys },
+    );
+    if (!key) {
+        return;
+    }
+    await assertSavedSecretAllowedForUrl(request, {
+        targetUrl: rawUrl,
+        officialOrigin,
+        mode: 'media',
+    });
+}
+
+async function runGuardedSdDispatch(req, res, { endpoint, select, primaryKeys, officialOrigin = '', includeAllChatKeys = false }) {
+    try {
+        await guardSdSavedSecretUrl(req, primaryKeys, { officialOrigin, includeAllChatKeys });
+    } catch (error) {
+        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+            return res.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
+        console.error(error);
+        return res.sendStatus(500);
+    }
+    return runLukerDispatch(req, res, { endpoint, select });
+}
 
 router.post('/ping', async (request, response) => {
     try {
@@ -568,9 +607,13 @@ comfy.post('/workflows', async (request, response) => {
 
 comfy.post('/workflow', async (request, response) => {
     try {
-        let filePath = path.join(request.user.directories.comfyWorkflows, sanitize(String(request.body.file_name)));
+        const fileName = sanitize(String(request.body.file_name || ''));
+        if (!fileName) {
+            return response.status(400).send('Workflow file name is required');
+        }
+        const filePath = path.join(request.user.directories.comfyWorkflows, fileName);
         if (!fs.existsSync(filePath)) {
-            filePath = path.join(request.user.directories.comfyWorkflows, 'Default_Comfy_Workflow.json');
+            return response.status(404).send('Workflow not found');
         }
         const data = fs.readFileSync(filePath, { encoding: 'utf-8' });
         return response.send(JSON.stringify(data));
@@ -580,33 +623,42 @@ comfy.post('/workflow', async (request, response) => {
     }
 });
 
-comfy.post('/save-workflow', async (request, response) => {
+comfy.post('/save-workflow', async (request, response, next) => {
     try {
+        assertWritable();
         const filePath = path.join(request.user.directories.comfyWorkflows, sanitize(String(request.body.file_name)));
         writeFileAtomicSync(filePath, request.body.workflow, 'utf8');
         const data = getComfyWorkflows(request.user.directories);
         return response.send(data);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error(error);
         return response.sendStatus(500);
     }
 });
 
-comfy.post('/delete-workflow', async (request, response) => {
+comfy.post('/delete-workflow', async (request, response, next) => {
     try {
+        assertWritable();
         const filePath = path.join(request.user.directories.comfyWorkflows, sanitize(String(request.body.file_name)));
         if (fs.existsSync(filePath)) {
             fs.unlinkSync(filePath);
         }
         return response.sendStatus(200);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error(error);
         return response.sendStatus(500);
     }
 });
 
-comfy.post('/rename-workflow', getFileNameValidationFunction('old_name'), getFileNameValidationFunction('new_name'), async (request, response) => {
+comfy.post('/rename-workflow', getFileNameValidationFunction('old_name'), getFileNameValidationFunction('new_name'), async (request, response, next) => {
     try {
+        assertWritable();
         const oldName = sanitize(String(request.body.old_name));
         const newName = sanitize(String(request.body.new_name));
 
@@ -628,6 +680,9 @@ comfy.post('/rename-workflow', getFileNameValidationFunction('old_name'), getFil
         fs.renameSync(oldPath, newPath);
         return response.sendStatus(204);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('ComfyUI workflow rename failed', error);
         return response.sendStatus(500);
     }
@@ -873,9 +928,11 @@ pollinations.post('/models', async (request, response) => {
     }
 });
 
-pollinations.post('/generate', (req, res) => runLukerDispatch(req, res, {
+pollinations.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
     endpoint: 'sd/pollinations',
     select: () => dispatchSdPollinations,
+    primaryKeys: [SECRET_KEYS.POLLINATIONS],
+    officialOrigin: 'https://gen.pollinations.ai',
 }));
 
 const stability = express.Router();
@@ -896,6 +953,7 @@ const electronhub = express.Router();
 
 electronhub.post('/models', async (request, response) => {
     try {
+        await guardSdSavedSecretUrl(request, [SECRET_KEYS.ELECTRONHUB], { officialOrigin: 'https://api.electronhub.ai' });
         const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.ELECTRONHUB]);
         const proxyFetch = createProxyBoundFetch(fetch, createRequestProxyAgent(request.body?.network_proxy));
         const modelsUrl = normalizeModelsUrl(request.body?.api_url || 'https://api.electronhub.ai/v1');
@@ -926,14 +984,19 @@ electronhub.post('/models', async (request, response) => {
             .map(x => ({ ...x, value: x.id, text: x.name }));
         return response.send(models);
     } catch (error) {
+        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
         console.error(error);
         return response.status(400).send(String(error?.message || error));
     }
 });
 
-electronhub.post('/generate', (req, res) => runLukerDispatch(req, res, {
+electronhub.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
     endpoint: 'sd/electronhub',
     select: () => dispatchSdElectronHub,
+    primaryKeys: [SECRET_KEYS.ELECTRONHUB],
+    officialOrigin: 'https://api.electronhub.ai',
 }));
 
 electronhub.post('/sizes', async (request, response) => {
@@ -1000,15 +1063,18 @@ chutes.post('/models', async (request, response) => {
     }
 });
 
-chutes.post('/generate', (req, res) => runLukerDispatch(req, res, {
+chutes.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
     endpoint: 'sd/chutes',
     select: () => dispatchSdChutes,
+    primaryKeys: [SECRET_KEYS.CHUTES],
+    officialOrigin: ['https://image.chutes.ai', 'https://api.chutes.ai'],
 }));
 
 const nanogpt = express.Router();
 
 nanogpt.post('/models', async (request, response) => {
     try {
+        await guardSdSavedSecretUrl(request, [SECRET_KEYS.NANOGPT], { officialOrigin: 'https://nano-gpt.com' });
         const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.NANOGPT]);
         const proxyFetch = createProxyBoundFetch(fetch, createRequestProxyAgent(request.body?.network_proxy));
         const rawBase = String(request.body?.api_url || '').trim().replace(/\/+$/, '').replace(/\/v1(?:\/chat\/completions)?$/i, '');
@@ -1039,21 +1105,28 @@ nanogpt.post('/models', async (request, response) => {
         const models = Object.values(imageModels).map(x => ({ value: x.model, text: x.name }));
         return response.send(models);
     } catch (error) {
+        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
         console.error(error);
         return response.status(400).send(String(error?.message || error));
     }
 });
 
-nanogpt.post('/generate', (req, res) => runLukerDispatch(req, res, {
+nanogpt.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
     endpoint: 'sd/nanogpt',
     select: () => dispatchSdNanoGpt,
+    primaryKeys: [SECRET_KEYS.NANOGPT],
+    officialOrigin: 'https://nano-gpt.com',
 }));
 
 const bfl = express.Router();
 
-bfl.post('/generate', (req, res) => runLukerDispatch(req, res, {
+bfl.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
     endpoint: 'sd/bfl',
     select: () => dispatchSdBfl,
+    primaryKeys: [SECRET_KEYS.BFL],
+    officialOrigin: ['https://api.bfl.ai', 'https://api.us1.bfl.ai', 'https://api.eu1.bfl.ai'],
 }));
 
 const falai = express.Router();
@@ -1106,22 +1179,27 @@ falai.post('/models', async (_request, response) => {
     }
 });
 
-falai.post('/generate', (req, res) => runLukerDispatch(req, res, {
+falai.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
     endpoint: 'sd/falai',
     select: () => dispatchSdFalai,
+    primaryKeys: [SECRET_KEYS.FALAI],
+    officialOrigin: ['https://queue.fal.run', 'https://fal.run'],
 }));
 
 const xai = express.Router();
 
-xai.post('/generate', (req, res) => runLukerDispatch(req, res, {
+xai.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
     endpoint: 'sd/xai',
     select: () => dispatchSdXai,
+    primaryKeys: [SECRET_KEYS.XAI],
+    officialOrigin: 'https://api.x.ai',
 }));
 
 const aimlapi = express.Router();
 
 aimlapi.post('/models', async (request, response) => {
     try {
+        await guardSdSavedSecretUrl(request, [SECRET_KEYS.AIMLAPI], { officialOrigin: 'https://api.aimlapi.com' });
         const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.AIMLAPI]);
         const proxyFetch = createProxyBoundFetch(fetch, createRequestProxyAgent(request.body?.network_proxy));
         const modelsUrl = normalizeModelsUrl(request.body?.api_url || 'https://api.aimlapi.com/v1');
@@ -1153,32 +1231,41 @@ aimlapi.post('/models', async (request, response) => {
 
         return response.send({ data: models });
     } catch (error) {
+        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
         console.error(error);
         return response.status(400).send(String(error?.message || error));
     }
 });
 
-aimlapi.post('/generate-image', (req, res) => runLukerDispatch(req, res, {
+aimlapi.post('/generate-image', (req, res) => runGuardedSdDispatch(req, res, {
     endpoint: 'sd/aimlapi',
     select: () => dispatchSdAimlapi,
+    primaryKeys: [SECRET_KEYS.AIMLAPI],
+    officialOrigin: 'https://api.aimlapi.com',
 }));
 
 const zai = express.Router();
 
-zai.post('/generate', (req, res) => runLukerDispatch(req, res, {
+zai.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
     endpoint: 'sd/zai',
     select: () => dispatchSdZai,
+    primaryKeys: [SECRET_KEYS.ZAI],
+    officialOrigin: ['https://api.z.ai', 'https://open.bigmodel.cn'],
 }));
 
 zai.post('/generate-video', async (request, response) => {
+    const controller = new AbortController();
+    const onResponseClose = () => {
+        if (!response.writableEnded) {
+            controller.abort();
+        }
+    };
+    response.on('close', onResponseClose);
+
     try {
         const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.ZAI]);
-
-        const controller = new AbortController();
-        request.socket.removeAllListeners('close');
-        request.socket.on('close', function () {
-            controller.abort();
-        });
 
         console.debug('Z.AI video request:', request.body);
 
@@ -1208,21 +1295,19 @@ zai.post('/generate-video', async (request, response) => {
         const data = await generateResponse.json();
         console.debug('Z.AI video response:', data);
 
-        // Poll for video generation completion
-        for (let attempt = 0; attempt < 30; attempt++) {
-            if (controller.signal.aborted) {
-                console.info('Z.AI video generation aborted by client');
-                return response.status(500).send('Video generation aborted by client');
-            }
-
-            await delay(5000 + attempt * 1000);
-            console.debug(`Polling Z.AI video job ${data.id}, attempt ${attempt + 1}`);
+        // Poll until upstream reaches a terminal state or the caller disconnects.
+        let attempt = 0;
+        while (true) {
+            await abortableDelay(5000, controller.signal);
+            attempt += 1;
+            console.debug(`Polling Z.AI video job ${data.id}, attempt ${attempt}`);
 
             const pollResponse = await fetch(`https://api.z.ai/api/paas/v4/async-result/${data.id}`, {
                 method: 'GET',
                 headers: {
                     'Authorization': `Bearer ${key}`,
                 },
+                signal: controller.signal,
             });
 
             if (!pollResponse.ok) {
@@ -1249,7 +1334,7 @@ zai.post('/generate-video', async (request, response) => {
                     return response.sendStatus(500);
                 }
 
-                const contentResponse = await fetch(url);
+                const contentResponse = await fetch(url, { signal: controller.signal });
                 if (!contentResponse.ok) {
                     const text = await contentResponse.text();
                     console.warn('Z.AI video content fetch failed', contentResponse.statusText, text);
@@ -1260,14 +1345,21 @@ zai.post('/generate-video', async (request, response) => {
                 return response.send({ format: 'mp4', video: Buffer.from(contentBuffer).toString('base64') });
             }
         }
-        console.warn('Z.AI video was not available after multiple attempts.');
-        return response.sendStatus(500);
     } catch (error) {
+        if (controller.signal.aborted || isAbortError(error)) {
+            console.info('Z.AI video generation aborted by client');
+            if (!response.writableEnded && !response.destroyed) {
+                response.status(499).end();
+            }
+            return;
+        }
         if (error instanceof SecretResolutionError) {
             return response.status(error.status).json({ error: error.message });
         }
         console.error(error);
         return response.sendStatus(500);
+    } finally {
+        response.off('close', onResponseClose);
     }
 });
 
@@ -1323,6 +1415,10 @@ const chatImage = express.Router();
 
 chatImage.post('/models', async (request, response) => {
     try {
+        await guardSdSavedSecretUrl(request, [SECRET_KEYS.CUSTOM], {
+            officialOrigin: 'https://api.openai.com',
+            includeAllChatKeys: true,
+        });
         const key = resolveSdSecret({ body: request.body, user: request.user }, [SECRET_KEYS.CUSTOM], {
             allowEmpty: true,
             includeAllChatKeys: true,
@@ -1345,14 +1441,20 @@ chatImage.post('/models', async (request, response) => {
             .map(id => ({ value: id, text: id }));
         return response.send(models);
     } catch (error) {
+        if (error instanceof ProbeError || error instanceof SecretResolutionError) {
+            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
         console.error('Chat image models fetch failed:', error);
         return response.status(400).send(String(error?.message || error));
     }
 });
 
-chatImage.post('/generate', (req, res) => runLukerDispatch(req, res, {
+chatImage.post('/generate', (req, res) => runGuardedSdDispatch(req, res, {
     endpoint: 'sd/chat_image',
     select: () => dispatchSdChatImage,
+    primaryKeys: [SECRET_KEYS.CUSTOM],
+    officialOrigin: 'https://api.openai.com',
+    includeAllChatKeys: true,
 }));
 
 router.use('/comfy', comfy);

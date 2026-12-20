@@ -28,6 +28,8 @@ import {
     shouldTryNextRemoteCandidate,
 } from '../git/http-client.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
+import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
 import { makeStagingPath, swapDirectoryInto, fingerprintDirectory, isStagingEntryName } from '../sync/staging.js';
 
 const getConfiguredGitBackend = () => getConfigValue('git.backend', 'auto');
@@ -752,9 +754,10 @@ router.use(extensionsEnabledFeatureGuard);
  *
  * @returns {void}
  */
-router.post('/install', async (request, response) => {
+router.post('/install', async (request, response, next) => {
     let stagedClonePath = null;
     try {
+        assertWritable();
         const { url, global, branch } = request.body;
 
         if (global && !request.user.profile.admin) {
@@ -872,6 +875,9 @@ router.post('/install', async (request, response) => {
             await fs.promises.rm(stagedClonePath, { recursive: true, force: true })
                 .catch(cleanupError => console.error('Failed to remove extension staging directory', stagedClonePath, cleanupError));
         }
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Importing extension failed', redactError(error));
         const formatted = formatExtensionErrorResponse(error);
         return response.status(formatted.status).send(formatted.message);
@@ -889,7 +895,7 @@ router.post('/install', async (request, response) => {
  *
  * @returns {void}
  */
-router.post('/update', async (request, response) => {
+router.post('/update', async (request, response, next) => {
     let stagedWorkPath = null;
     const cleanupStagedWorkPath = async () => {
         const pathToRemove = stagedWorkPath;
@@ -899,6 +905,7 @@ router.post('/update', async (request, response) => {
             .catch(cleanupError => console.error('Failed to remove extension staging directory', pathToRemove, cleanupError));
     };
     try {
+        assertWritable();
         if (typeof request.body.extensionName !== 'string') {
             return response.status(400).send('Bad Request: A valid extensionName is required in the request body.');
         }
@@ -1036,6 +1043,9 @@ router.post('/update', async (request, response) => {
         // A successful swap consumed the staged copy; on failure it is
         // removed before responding so the client never sees it.
         await cleanupStagedWorkPath();
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         if (error?.code === 'EXTENSION_CHANGED_DURING_UPDATE') {
             return response.status(409).send('The extension changed while it was updating. Retry the update.');
         }
@@ -1051,8 +1061,9 @@ router.post('/update', async (request, response) => {
     }
 });
 
-router.post('/branches', async (request, response) => {
+router.post('/branches', async (request, response, next) => {
     try {
+        assertWritable();
         if (typeof request.body.extensionName !== 'string') {
             return response.status(400).send('Bad Request: A valid extensionName is required in the request body.');
         }
@@ -1115,14 +1126,18 @@ router.post('/branches', async (request, response) => {
             return response.send(result);
         }
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Getting branches failed', redactError(error));
         const formatted = formatExtensionErrorResponse(error);
         return response.status(formatted.status).send(formatted.message);
     }
 });
 
-router.post('/switch', async (request, response) => {
+router.post('/switch', async (request, response, next) => {
     try {
+        assertWritable();
         if (typeof request.body.extensionName !== 'string') {
             return response.status(400).send('Bad Request: A valid extensionName is required in the request body.');
         }
@@ -1216,14 +1231,18 @@ router.post('/switch', async (request, response) => {
             return await runIsomorphicSwitch();
         }
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Switching branches failed', redactError(error));
         const formatted = formatExtensionErrorResponse(error);
         return response.status(formatted.status).send(formatted.message);
     }
 });
 
-router.post('/move', async (request, response) => {
+router.post('/move', async (request, response, next) => {
     try {
+        assertWritable();
         if (typeof request.body.extensionName !== 'string') {
             return response.status(400).send('Bad Request: A valid extensionName is required in the request body.');
         }
@@ -1270,6 +1289,9 @@ router.post('/move', async (request, response) => {
 
         return response.sendStatus(204);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Moving extension failed', error);
         return response.status(500).send('Internal Server Error. Check the server logs for more details.');
     }
@@ -1384,8 +1406,9 @@ router.post('/version', async (request, response) => {
  *
  * @returns {void}
  */
-router.post('/delete', async (request, response) => {
+router.post('/delete', async (request, response, next) => {
     try {
+        assertWritable();
         if (typeof request.body.extensionName !== 'string') {
             return response.status(400).send('Bad Request: A valid extensionName is required in the request body.');
         }
@@ -1416,6 +1439,9 @@ router.post('/delete', async (request, response) => {
 
         return response.send(`Extension has been deleted at ${extensionPath}`);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Deleting extension failed', error);
         return response.status(500).send('Internal Server Error. Check the server logs for more details.');
     }
@@ -1428,11 +1454,11 @@ router.post('/delete', async (request, response) => {
 router.get('/discover', function (request, response) {
     const includeManifests = request.query.includeManifests === 'true';
 
-    if (!fs.existsSync(path.join(request.user.directories.extensions))) {
+    if (!isReadOnly() && !fs.existsSync(path.join(request.user.directories.extensions))) {
         fs.mkdirSync(path.join(request.user.directories.extensions));
     }
 
-    if (!fs.existsSync(PUBLIC_DIRECTORIES.globalExtensions)) {
+    if (!isReadOnly() && !fs.existsSync(PUBLIC_DIRECTORIES.globalExtensions)) {
         fs.mkdirSync(PUBLIC_DIRECTORIES.globalExtensions, { recursive: true });
     }
 

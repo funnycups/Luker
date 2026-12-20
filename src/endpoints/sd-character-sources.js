@@ -15,7 +15,9 @@ import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import '../fetch-patch.js';
 import { Jimp, JimpMime } from '../jimp.js';
 import { loadManagedMediaInput } from '../media-input-loader.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
+import { assertWritable } from '../storage/read-only-mode.js';
 import { validateVisitUrl } from './search.js';
 import {
     assertTransientMediaRead,
@@ -31,23 +33,13 @@ import {
 export const router = express.Router();
 
 const MIN_REFERENCE_DIMENSION_PX = 64; // rejects <64px UI icons unusable as model reference inputs
-const MAX_REFERENCE_DOWNLOAD_BYTES = 25 * 1024 * 1024; // bounds untrusted remote image buffering in server RAM to 25 MiB
+// downstream-limit(transport): caps untrusted remote reference image HTTP body in Node.js Buffer memory at 25 MiB before Jimp decode
+const MAX_REFERENCE_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 const SHA256_FILENAME_PREFIX_LEN = 16; // 64-bit SHA-256 hex prefix keeps _references filenames under OS 255-byte path limits
 const DEFAULT_BOORU_POST_FETCH_COUNT = 20; // upstream Safebooru/Danbooru single-page API batch size for tag frequency aggregation
+const MEDIAWIKI_GENERATOR_SEARCH_BATCH_SIZE = 50; // MediaWiki Action API generator=search single-page gsrlimit ceiling for standard clients
 
 const SOURCE_USER_AGENT = 'Luker-Character-Reference/1.0';
-
-const BOORU_NOISE_TAGS = new Set([
-    '1girl', '2girls', '3girls', 'multiple_girls',
-    '1boy', '2boys', '3boys', 'multiple_boys',
-    'solo', 'solo_focus', 'highres', 'absurdres', 'incredibly_absurdres',
-    'lowres', 'commentary', 'commentary_request', 'translated', 'translation_request',
-    'symbol-only_commentary', 'english_commentary', 'japanese_commentary',
-    'simple_background', 'white_background', 'transparent_background', 'grey_background',
-    'gradient_background', 'looking_at_viewer', 'smile', 'open_mouth', 'closed_mouth',
-    'standing', 'sitting', 'upper_body', 'cowboy_shot', 'full_body', 'portrait',
-    'blush', 'official_art', 'character_name', 'watermark', 'signature', 'artist_name',
-]);
 
 class CharacterSourceError extends Error {
     constructor(status, code, message) {
@@ -123,7 +115,11 @@ export function formatCandidatesAsGrepLines(source, candidates = []) {
             fields.push(`aliases=${item.aliases.join(',')}`);
         }
         if (Array.isArray(item.tags) && item.tags.length > 0) {
-            fields.push(`tags=${item.tags.join(',')}`);
+            const counts = item.tagCounts && typeof item.tagCounts === 'object' ? item.tagCounts : null;
+            const formattedTags = counts
+                ? item.tags.map(t => (Object.hasOwn(counts, t) ? `${t}(${counts[t]})` : t))
+                : item.tags;
+            fields.push(`tags=${formattedTags.join(',')}`);
         }
         if (Array.isArray(item.imageUrls) && item.imageUrls.length > 0) {
             fields.push(`images=${item.imageUrls.join(',')}`);
@@ -202,7 +198,7 @@ async function searchMediaWikiCharacters({ query, work = '', wikiHost = 'en.wiki
     url.searchParams.set('action', 'query');
     url.searchParams.set('generator', 'search');
     url.searchParams.set('gsrsearch', work ? `${query} ${work}`.trim() : query);
-    url.searchParams.set('gsrlimit', '8');
+    url.searchParams.set('gsrlimit', String(MEDIAWIKI_GENERATOR_SEARCH_BATCH_SIZE));
     url.searchParams.set('prop', 'pageimages|extracts|info');
     url.searchParams.set('piprop', 'original|thumbnail');
     url.searchParams.set('pithumbsize', '1000');
@@ -295,18 +291,17 @@ async function searchBooruCharacters({ query, work = '', booruSite = 'safebooru'
 
         for (const tag of generalRaw.split(/\s+/).filter(Boolean)) {
             const lower = tag.toLowerCase();
-            if (lower === charTag || BOORU_NOISE_TAGS.has(lower)) {
+            if (lower === charTag) {
                 continue;
             }
             tagCounts.set(lower, (tagCounts.get(lower) || 0) + 1);
         }
     }
 
-    const minOccurrences = posts.length >= 2 ? 2 : 1;
-    const tags = [...tagCounts.entries()]
-        .filter(([, count]) => count >= minOccurrences)
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .map(([tag]) => tag);
+    const sortedTagEntries = [...tagCounts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const tags = sortedTagEntries.map(([tag]) => tag);
+    const rawTagFrequencies = Object.fromEntries(sortedTagEntries);
 
     const detectedWork = work || ([...copyrightCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '');
     const pageUrl = isDanbooru
@@ -319,6 +314,7 @@ async function searchBooruCharacters({ query, work = '', booruSite = 'safebooru'
         work: detectedWork,
         characterTag: charTag,
         tags,
+        tagCounts: rawTagFrequencies,
         imageUrls,
         pageUrl,
         summary: `Aggregated from ${posts.length} ${isDanbooru ? 'Danbooru' : 'Safebooru'} solo posts.`,
@@ -451,8 +447,9 @@ function runReferenceOperation(request, run) {
         : pending;
 }
 
-router.post('/fetch-image', async (req, res) => {
+router.post('/fetch-image', async (req, res, next) => {
     try {
+        assertWritable();
         return await runReferenceOperation(req, async (session, signal) => {
             const imageUrl = String(req.body?.imageUrl || '').trim();
             const refererUrl = String(req.body?.refererUrl || '').trim();
@@ -513,6 +510,9 @@ router.post('/fetch-image', async (req, res) => {
             return res.json(saved);
         });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         const status = Number(error?.status) || 500;
         return res.status(status).json({
             error: error?.message || 'Failed to fetch and store reference image.',
@@ -521,8 +521,9 @@ router.post('/fetch-image', async (req, res) => {
     }
 });
 
-router.post('/promote-local-image', async (req, res) => {
+router.post('/promote-local-image', async (req, res, next) => {
     try {
+        assertWritable();
         return await runReferenceOperation(req, async (session) => {
             const sourcePath = String(req.body?.sourcePath || '').trim();
             const profileId = String(req.body?.profileId || 'char').trim();
@@ -547,6 +548,9 @@ router.post('/promote-local-image', async (req, res) => {
             return res.json(saved);
         });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         const status = Number(error?.status) || 500;
         return res.status(status).json({
             error: error?.message || 'Failed to promote local reference image.',
@@ -560,14 +564,18 @@ for (const [route, execute] of [
     ['/rollback-staged-promotion', (session, body) => rollbackTransientPromotion(session, body.promotionId)],
     ['/complete-staged-promotion', (session, body) => completeTransientPromotion(session, body.promotionId)],
 ]) {
-    router.post(route, async (req, res) => {
+    router.post(route, async (req, res, next) => {
         try {
+            assertWritable();
             const session = getTransientSession(req);
             if (!session) {
                 throw new TransientSessionError(403, 'TRANSIENT_SESSION_REQUIRED', 'An owned temporary media session is required.');
             }
             return res.json(await execute(session, req.body));
         } catch (error) {
+            if (isForwardedStorageError(error)) {
+                return next(error);
+            }
             console.error('Temporary reference image promotion failed:', error);
             return res.status(error.status || 500).json({
                 error: error.message,

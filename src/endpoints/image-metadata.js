@@ -14,6 +14,8 @@ import express from 'express';
 import { Jimp } from '../jimp.js';
 import { HAS_WASM } from '../runtime-capabilities.js';
 import { getConfigValue, getImages, isPathUnderParent, uuidv4 } from '../util.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
+import { assertWritable, isReadOnly } from '../storage/read-only-mode.js';
 import { legacyCacheEntries, normalizeImageMetadataIndex, serializeImageMetadataIndex } from '../image-metadata-index.js';
 
 /** The synced index: folders, folder assignments and added times. */
@@ -353,8 +355,10 @@ export async function getOrGenerateMetadataBatch(userDataRoot, relativePaths, ty
         results[relativePath] = combine(cached, entry);
     }
 
-    await writeCache(userDataRoot, cache);
-    if (syncedChanged && mayRewrite(synced, userDataRoot)) await writeSyncedIndex(userDataRoot, synced);
+    if (!isReadOnly()) {
+        await writeCache(userDataRoot, cache);
+        if (syncedChanged && mayRewrite(synced, userDataRoot)) await writeSyncedIndex(userDataRoot, synced);
+    }
 
     return { results, generatedCount };
 }
@@ -687,8 +691,9 @@ router.post('/folders/get', async function (request, response) {
  * POST /api/image-metadata/folders/create
  * Create a new folder. Body: { name: string }
  */
-router.post('/folders/create', async function (request, response) {
+router.post('/folders/create', async function (request, response, next) {
     try {
+        assertWritable();
         const { name } = request.body;
         if (!name || typeof name !== 'string') {
             return response.status(400).json({ error: '"name" is required.' });
@@ -696,6 +701,9 @@ router.post('/folders/create', async function (request, response) {
         const folder = await createFolder(request.user.directories.root, name.trim());
         return response.json(folder);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('[ImageMetadata] Folder create error:', error);
         return sendMetadataError(response, error);
     }
@@ -705,8 +713,9 @@ router.post('/folders/create', async function (request, response) {
  * POST /api/image-metadata/folders/set-thumbnails
  * Batch-set thumbnail files for multiple folders in one write. Body: { updates: [{id, thumbnailFile}] }
  */
-router.post('/folders/set-thumbnails', async function (request, response) {
+router.post('/folders/set-thumbnails', async function (request, response, next) {
     try {
+        assertWritable();
         const { updates } = request.body;
         if (!Array.isArray(updates) || updates.some(u => !u.id || typeof u.thumbnailFile !== 'string')) {
             return response.status(400).json({ error: '"updates" must be an array of {id, thumbnailFile}.' });
@@ -714,6 +723,9 @@ router.post('/folders/set-thumbnails', async function (request, response) {
         await setFolderThumbnailsBatch(request.user.directories.root, updates);
         return response.json({ ok: true });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('[ImageMetadata] Folder set-thumbnails error:', error);
         return sendMetadataError(response, error);
     }
@@ -723,8 +735,9 @@ router.post('/folders/set-thumbnails', async function (request, response) {
  * POST /api/image-metadata/folders/update
  * Update a folder. Body: { id: string, name?: string, thumbnailFile?: string }
  */
-router.post('/folders/update', async function (request, response) {
+router.post('/folders/update', async function (request, response, next) {
     try {
+        assertWritable();
         const { id, ...updates } = request.body;
         if (!id || typeof id !== 'string') {
             return response.status(400).json({ error: '"id" is required.' });
@@ -732,6 +745,9 @@ router.post('/folders/update', async function (request, response) {
         const folder = await updateFolder(request.user.directories.root, id, updates);
         return response.json(folder);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         if (error.message.includes('not found')) {
             return response.status(404).json({ error: error.message });
         }
@@ -744,8 +760,9 @@ router.post('/folders/update', async function (request, response) {
  * POST /api/image-metadata/folders/delete
  * Delete a folder and unassign all images. Body: { id: string }
  */
-router.post('/folders/delete', async function (request, response) {
+router.post('/folders/delete', async function (request, response, next) {
     try {
+        assertWritable();
         const { id } = request.body;
         if (!id || typeof id !== 'string') {
             return response.status(400).json({ error: '"id" is required.' });
@@ -753,6 +770,9 @@ router.post('/folders/delete', async function (request, response) {
         await deleteFolder(request.user.directories.root, id);
         return response.json({ ok: true });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         if (error.message.includes('not found')) {
             return response.status(404).json({ error: error.message });
         }
@@ -765,8 +785,9 @@ router.post('/folders/delete', async function (request, response) {
  * POST /api/image-metadata/folders/assign
  * Assign images to a folder. Body: { id: string, paths: string[] }
  */
-router.post('/folders/assign', async function (request, response) {
+router.post('/folders/assign', async function (request, response, next) {
     try {
+        assertWritable();
         const { id, paths } = request.body;
         if (!id || typeof id !== 'string') {
             return response.status(400).json({ error: '"id" is required.' });
@@ -777,6 +798,9 @@ router.post('/folders/assign', async function (request, response) {
         await assignImagesToFolder(request.user.directories.root, id, paths);
         return response.json({ ok: true });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         if (error.message.includes('not found')) {
             return response.status(404).json({ error: error.message });
         }
@@ -789,8 +813,9 @@ router.post('/folders/assign', async function (request, response) {
  * POST /api/image-metadata/folders/unassign
  * Unassign images from a folder. Body: { id: string, paths: string[] }
  */
-router.post('/folders/unassign', async function (request, response) {
+router.post('/folders/unassign', async function (request, response, next) {
     try {
+        assertWritable();
         const { id, paths } = request.body;
         if (!id || typeof id !== 'string') {
             return response.status(400).json({ error: '"id" is required.' });
@@ -801,6 +826,9 @@ router.post('/folders/unassign', async function (request, response) {
         await unassignImagesFromFolder(request.user.directories.root, id, paths);
         return response.json({ ok: true });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('[ImageMetadata] Folder unassign error:', error);
         return sendMetadataError(response, error);
     }
@@ -920,12 +948,16 @@ router.post('/all', async function (request, response) {
  * POST /api/image-metadata/cleanup
  * Clean up orphaned metadata entries (files that no longer exist).
  */
-router.post('/cleanup', async function (request, response) {
+router.post('/cleanup', async function (request, response, next) {
     try {
+        assertWritable();
         const userDataRoot = request.user.directories.root;
         const removed = await cleanupOrphanedMetadata(userDataRoot);
         return response.json({ removed, count: removed.length });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('[ImageMetadata] Cleanup error:', error);
         if (error.code === 'IMAGE_METADATA_PRESERVED') return response.status(409).json({ code: error.code, error: error.message, preserved: true, removed: error.removed });
         return response.status(500).json({ error: 'Internal server error.' });

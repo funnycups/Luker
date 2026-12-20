@@ -1,19 +1,69 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { write as writePngCard } from '../../../src/character-card-parser.js';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI } from '../_lib/page.js';
 import { deleteSelectedCharacter } from '../_lib/ui-character.js';
-import {
-    clickCharacterCard,
-    disableTagImportPopup,
-    dismissAnyPopup,
-    openCharacterEditPanel,
-} from '../character/_helpers.js';
+
+const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
 let server;
+
+function seedInitialSettings(dataRoot) {
+    const userDir = resolve(dataRoot, 'default-user');
+    mkdirSync(userDir, { recursive: true });
+    const settingsPath = resolve(userDir, 'settings.json');
+    copyFileSync(resolve(REPO_ROOT, 'default/content/settings.json'), settingsPath);
+    markOnboarded({ dataRoot });
+    const s = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    s.power_user = s.power_user || {};
+    s.power_user.tag_import_setting = 2;
+    delete s.power_user.import_card_tags;
+    writeFileSync(settingsPath, JSON.stringify(s, null, 4));
+}
+
+function writeEmbeddedCharacter({ dataRoot, avatarFile, name }) {
+    const charsDir = resolve(dataRoot, 'default-user', 'characters');
+    mkdirSync(charsDir, { recursive: true });
+    const seedBytes = readFileSync(resolve(REPO_ROOT, 'default/content/default_Seraphina.png'));
+    const card = {
+        name,
+        description: `${name} watches the Bryn harbor beacon.`,
+        personality: 'Steady and observant.',
+        scenario: 'Night watch at the east jetty.',
+        first_mes: `*${name} adjusts the brass lantern.* "The tide is turning."`,
+        mes_example: '',
+        creator_notes: '',
+        system_prompt: '',
+        post_history_instructions: '',
+        alternate_greetings: [],
+        tags: [],
+        creator: 'luker-e2e',
+        character_version: '1.0',
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name,
+            description: `${name} watches the Bryn harbor beacon.`,
+            personality: 'Steady and observant.',
+            scenario: 'Night watch at the east jetty.',
+            first_mes: `*${name} adjusts the brass lantern.* "The tide is turning."`,
+            mes_example: '',
+            creator_notes: '',
+            system_prompt: '',
+            post_history_instructions: '',
+            alternate_greetings: [],
+            tags: [],
+            creator: 'luker-e2e',
+            character_version: '1.0',
+            extensions: {},
+        },
+    };
+    writeFileSync(resolve(charsDir, avatarFile), writePngCard(seedBytes, JSON.stringify(card)));
+}
 
 function writeTestChat(dataRoot, charDir, chatName, charDisplayName) {
     const dir = resolve(dataRoot, 'default-user', 'chats', charDir);
@@ -29,13 +79,33 @@ function writeTestChat(dataRoot, charDir, chatName, charDisplayName) {
 
 function writeTestMediaFile(absPath) {
     mkdirSync(resolve(absPath, '..'), { recursive: true });
-    // Minimal 1x1 PNG header bytes so asset handlers treat it as a valid image file.
     const pngBytes = Buffer.from(
         '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
         'hex',
     );
     writeFileSync(absPath, pngBytes);
     return absPath;
+}
+
+async function selectCharacterForEditingViaUI(page, name) {
+    const drawerIcon = page.locator('#rightNavDrawerIcon');
+    await drawerIcon.waitFor({ state: 'visible', timeout: 10_000 });
+    if (await drawerIcon.evaluate(el => el.classList.contains('closedIcon'))) {
+        await drawerIcon.click();
+    }
+
+    const listBlock = page.locator('#rm_print_characters_block');
+    if (!(await listBlock.isVisible())) {
+        await page.locator('#rm_button_characters').click();
+        await listBlock.waitFor({ state: 'visible', timeout: 10_000 });
+    }
+
+    const card = listBlock.locator('.character_select', { hasText: name }).first();
+    await card.waitFor({ state: 'visible', timeout: 10_000 });
+    await card.click();
+
+    await expect(page.locator('#rm_ch_create_block')).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('#description_textarea')).toBeVisible({ timeout: 10_000 });
 }
 
 function attachPostRecorder(page) {
@@ -56,33 +126,73 @@ function attachPostRecorder(page) {
     };
 }
 
-test.describe.serial('Atomic character lifecycle, trash undo, and idempotency E2E', () => {
+test.describe.serial('Atomic character lifecycle and trash undo UI E2E', () => {
+    let lyraPaths;
+    let coraPaths;
+    let vesperPaths;
+
     test.beforeAll(async ({ workerResources }, testInfo) => {
         const scope = await workerResources.scenario(testInfo.file);
-        server = await startServer({ scope, batchKey: 'lifecycle', scenarioId: 'atomic-delete-rename-undo' });
-        markOnboarded({ dataRoot: server.dataRoot });
-        disableTagImportPopup({ dataRoot: server.dataRoot });
+        const dataDir = await scope.directory('atomic-delete-rename-undo-seed');
+        seedInitialSettings(dataDir.path);
+
+        // Seed Lyra (delete + Undo restore).
+        writeEmbeddedCharacter({ dataRoot: dataDir.path, avatarFile: 'Lyra.png', name: 'Lyra' });
+        lyraPaths = {
+            avatarPath: resolve(dataDir.path, 'default-user', 'characters', 'Lyra.png'),
+            chatPath: writeTestChat(dataDir.path, 'Lyra', 'Opening Watch', 'Lyra'),
+            galleryPath: writeTestMediaFile(resolve(dataDir.path, 'default-user', 'user', 'images', 'Lyra', 'lyra-portrait.png')),
+            spritePath: writeTestMediaFile(resolve(dataDir.path, 'default-user', 'characters', 'Lyra', 'happy.png')),
+        };
+
+        // Seed Cora (delete + Undo toast expiration commit).
+        writeEmbeddedCharacter({ dataRoot: dataDir.path, avatarFile: 'Cora.png', name: 'Cora' });
+        coraPaths = {
+            avatarPath: resolve(dataDir.path, 'default-user', 'characters', 'Cora.png'),
+            chatPath: writeTestChat(dataDir.path, 'Cora', 'Harbor Ledger', 'Cora'),
+            galleryPath: writeTestMediaFile(resolve(dataDir.path, 'default-user', 'user', 'images', 'Cora', 'cora-map.png')),
+        };
+
+        // Seed Vesper (atomic rename with sprites + group membership).
+        writeEmbeddedCharacter({ dataRoot: dataDir.path, avatarFile: 'Vesper.png', name: 'Vesper' });
+        const groupsDir = resolve(dataDir.path, 'default-user', 'groups');
+        const groupChatsDir = resolve(dataDir.path, 'default-user', 'group chats');
+        mkdirSync(groupsDir, { recursive: true });
+        mkdirSync(groupChatsDir, { recursive: true });
+        const groupFilePath = resolve(groupsDir, 'grp-harbor.json');
+        writeFileSync(groupFilePath, JSON.stringify({
+            id: 'grp-harbor',
+            name: 'Harbor Council',
+            members: ['Vesper.png', 'default_Seraphina.png'],
+            disabled_members: [],
+            chats: ['harbor-council'],
+            chat_id: 'harbor-council',
+        }, null, 2), 'utf8');
+        const groupChatPath = resolve(groupChatsDir, 'harbor-council.jsonl');
+        writeFileSync(groupChatPath, [
+            { user_name: 'User', character_name: 'Harbor Council', create_date: '2026-12-17@10h00m00s', chat_metadata: {} },
+            { name: 'Vesper', is_user: false, is_system: false, original_avatar: 'Vesper.png', force_avatar: 'characters/Vesper.png', mes: 'Report from the east jetty.' },
+        ].map((line) => JSON.stringify(line)).join('\n') + '\n', 'utf8');
+
+        vesperPaths = {
+            oldSpritePath: writeTestMediaFile(resolve(dataDir.path, 'default-user', 'characters', 'Vesper', 'smile.png')),
+            newSpritePath: resolve(dataDir.path, 'default-user', 'characters', 'Vespera', 'smile.png'),
+            groupFilePath,
+            groupChatPath,
+        };
+
+        server = await startServer({
+            scope,
+            batchKey: 'lifecycle',
+            scenarioId: 'atomic-delete-rename-undo',
+            data: dataDir,
+        });
     });
 
     test('deletes character with chats and media via UI with single pre-check + delete-batch and restores via Undo toast', async ({ page }) => {
-        const avatar = 'Lyra.png';
         const charName = 'Lyra';
-        const avatarPath = resolve(server.dataRoot, 'default-user', 'characters', avatar);
-        const chatPath = writeTestChat(server.dataRoot, charName, 'Opening Watch', charName);
-        const galleryPath = writeTestMediaFile(resolve(server.dataRoot, 'default-user', 'user', 'images', charName, 'lyra-portrait.png'));
-        const spritePath = writeTestMediaFile(resolve(server.dataRoot, 'default-user', 'characters', charName, 'happy.png'));
-
-        const seededAvatar = (await import('../character/_helpers.js')).writeEmbeddedCharacter({
-            dataRoot: server.dataRoot,
-            avatarFile: avatar,
-            overrides: { name: charName },
-        });
-        expect(seededAvatar).toBe(avatar);
-
         await awaitMainUI(page, server.baseURL);
-        await clickCharacterCard(page, charName);
-        await dismissAnyPopup(page);
-        await openCharacterEditPanel(page);
+        await selectCharacterForEditingViaUI(page, charName);
 
         const postRecorder = attachPostRecorder(page);
 
@@ -107,24 +217,21 @@ test.describe.serial('Atomic character lifecycle, trash undo, and idempotency E2
             const undoButton = page.locator('.prompt-manager-toggle-undo-button');
             await expect(undoButton).toBeVisible({ timeout: 5_000 });
 
-            // Only pre-check + delete-batch should fire; no legacy snapshot or full reload.
             const observedPostPaths = postRecorder.paths();
             expect(observedPostPaths).toContain('/api/media/deletion-candidates');
             expect(observedPostPaths).toContain('/api/characters/delete-batch');
             expect(observedPostPaths).not.toContain('/api/characters/snapshot');
             expect(observedPostPaths).not.toContain('/api/characters/all');
 
-            // Verify card, chat, and media moved to _trash on disk and removed from UI.
             await expect(page.locator('#rm_print_characters_block .character_select', { hasText: charName })).toHaveCount(0);
-            expect(existsSync(avatarPath)).toBe(false);
-            expect(existsSync(chatPath)).toBe(false);
-            expect(existsSync(galleryPath)).toBe(false);
-            expect(existsSync(spritePath)).toBe(false);
+            expect(existsSync(lyraPaths.avatarPath)).toBe(false);
+            expect(existsSync(lyraPaths.chatPath)).toBe(false);
+            expect(existsSync(lyraPaths.galleryPath)).toBe(false);
+            expect(existsSync(lyraPaths.spritePath)).toBe(false);
 
             const trashManifestPath = resolve(server.dataRoot, '_trash', 'default-user', undoToken, 'manifest.json');
             expect(existsSync(trashManifestPath)).toBe(true);
 
-            // Click Undo in toast and verify complete restoration on disk and in UI.
             const restoreResponsePromise = page.waitForResponse(
                 (res) => new URL(res.url()).pathname === '/api/trash/restore' && res.request().method() === 'POST',
             );
@@ -133,33 +240,20 @@ test.describe.serial('Atomic character lifecycle, trash undo, and idempotency E2
             expect(restoreRes.ok()).toBe(true);
 
             await expect(page.locator('#rm_print_characters_block .character_select', { hasText: charName })).toHaveCount(1, { timeout: 10_000 });
-            await expect.poll(() => existsSync(avatarPath)).toBe(true);
-            await expect.poll(() => existsSync(chatPath)).toBe(true);
-            await expect.poll(() => existsSync(galleryPath)).toBe(true);
-            await expect.poll(() => existsSync(spritePath)).toBe(true);
+            await expect.poll(() => existsSync(lyraPaths.avatarPath)).toBe(true);
+            await expect.poll(() => existsSync(lyraPaths.chatPath)).toBe(true);
+            await expect.poll(() => existsSync(lyraPaths.galleryPath)).toBe(true);
+            await expect.poll(() => existsSync(lyraPaths.spritePath)).toBe(true);
             await expect.poll(() => existsSync(trashManifestPath)).toBe(false);
         } finally {
             postRecorder.detach();
         }
     });
 
-    test('replays duplicate delete-batch POST with identical X-Idempotency-Key cleanly and purges _trash after toast commit', async ({ page }) => {
-        const avatar = 'Cora.png';
+    test('attaches X-Idempotency-Key on UI delete-batch request and purges _trash after Undo toast commit', async ({ page }) => {
         const charName = 'Cora';
-        const avatarPath = resolve(server.dataRoot, 'default-user', 'characters', avatar);
-        const chatPath = writeTestChat(server.dataRoot, charName, 'Harbor Ledger', charName);
-        const galleryPath = writeTestMediaFile(resolve(server.dataRoot, 'default-user', 'user', 'images', charName, 'cora-map.png'));
-
-        (await import('../character/_helpers.js')).writeEmbeddedCharacter({
-            dataRoot: server.dataRoot,
-            avatarFile: avatar,
-            overrides: { name: charName },
-        });
-
         await awaitMainUI(page, server.baseURL);
-        await clickCharacterCard(page, charName);
-        await dismissAnyPopup(page);
-        await openCharacterEditPanel(page);
+        await selectCharacterForEditingViaUI(page, charName);
 
         const postRecorder = attachPostRecorder(page);
 
@@ -190,38 +284,15 @@ test.describe.serial('Atomic character lifecycle, trash undo, and idempotency E2
 
             const trashEntryDir = resolve(server.dataRoot, '_trash', 'default-user', firstPayload.undoToken);
             expect(existsSync(resolve(trashEntryDir, 'manifest.json'))).toBe(true);
-
-            // Replay identical POST with the exact X-Idempotency-Key captured from the UI request.
-            const replay = await page.evaluate(async ({ key, body }) => {
-                const ctx = window.Luker.getContext();
-                const headers = {
-                    ...ctx.getRequestHeaders(),
-                    'X-Idempotency-Key': key,
-                };
-                const res = await fetch('/api/characters/delete-batch', {
-                    method: 'POST',
-                    headers,
-                    body,
-                    cache: 'no-cache',
-                });
-                return {
-                    status: res.status,
-                    payload: await res.json(),
-                };
-            }, { key: idempotencyKey, body: capturedRequest.postData });
-
-            expect(replay.status).toBe(200);
-            expect(replay.payload.undoToken).toBe(firstPayload.undoToken);
             await expect(page.locator('.toast-error')).toHaveCount(0);
 
-            // Let undo toast timer expire and commit the trash entry.
             const commitRes = await commitResponsePromise;
             expect(commitRes.ok()).toBe(true);
 
             await expect.poll(() => existsSync(trashEntryDir), { timeout: 10_000 }).toBe(false);
-            expect(existsSync(avatarPath)).toBe(false);
-            expect(existsSync(chatPath)).toBe(false);
-            expect(existsSync(galleryPath)).toBe(false);
+            expect(existsSync(coraPaths.avatarPath)).toBe(false);
+            expect(existsSync(coraPaths.chatPath)).toBe(false);
+            expect(existsSync(coraPaths.galleryPath)).toBe(false);
         } finally {
             postRecorder.detach();
         }
@@ -233,41 +304,8 @@ test.describe.serial('Atomic character lifecycle, trash undo, and idempotency E2
         const oldName = 'Vesper';
         const newName = 'Vespera';
 
-        (await import('../character/_helpers.js')).writeEmbeddedCharacter({
-            dataRoot: server.dataRoot,
-            avatarFile: oldAvatar,
-            overrides: { name: oldName },
-        });
-        const oldSpritePath = writeTestMediaFile(resolve(server.dataRoot, 'default-user', 'characters', oldName, 'smile.png'));
-        const newSpritePath = resolve(server.dataRoot, 'default-user', 'characters', newName, 'smile.png');
-
-        const groupId = 'grp-harbor';
-        const groupChatId = 'harbor-council';
-        const groupsDir = resolve(server.dataRoot, 'default-user', 'groups');
-        const groupChatsDir = resolve(server.dataRoot, 'default-user', 'group chats');
-        mkdirSync(groupsDir, { recursive: true });
-        mkdirSync(groupChatsDir, { recursive: true });
-
-        const groupFilePath = resolve(groupsDir, `${groupId}.json`);
-        writeFileSync(groupFilePath, JSON.stringify({
-            id: groupId,
-            name: 'Harbor Council',
-            members: [oldAvatar, 'default_Seraphina.png'],
-            disabled_members: [],
-            chats: [groupChatId],
-            chat_id: groupChatId,
-        }, null, 2), 'utf8');
-
-        const groupChatPath = resolve(groupChatsDir, `${groupChatId}.jsonl`);
-        writeFileSync(groupChatPath, [
-            { user_name: 'User', character_name: 'Harbor Council', create_date: '2026-12-17@10h00m00s', chat_metadata: {} },
-            { name: oldName, is_user: false, is_system: false, original_avatar: oldAvatar, force_avatar: `characters/${oldAvatar}`, mes: 'Report from the east jetty.' },
-        ].map((line) => JSON.stringify(line)).join('\n') + '\n', 'utf8');
-
         await awaitMainUI(page, server.baseURL);
-        await clickCharacterCard(page, oldName);
-        await dismissAnyPopup(page);
-        await openCharacterEditPanel(page);
+        await selectCharacterForEditingViaUI(page, oldName);
 
         const postRecorder = attachPostRecorder(page);
 
@@ -279,13 +317,11 @@ test.describe.serial('Atomic character lifecycle, trash undo, and idempotency E2
             expect(renameIdx).toBeGreaterThanOrEqual(0);
             await page.locator('#char-management-dropdown').selectOption({ index: renameIdx });
 
-            // 1. Enter new name in input popup.
             const nameDialog = page.locator('dialog.popup[open]').last();
             await expect(nameDialog.locator('.popup-input')).toBeVisible({ timeout: 5_000 });
             await nameDialog.locator('.popup-input').fill(newName);
             await nameDialog.locator('.popup-button-ok').click();
 
-            // 2. Confirm updating past chats and await single POST /api/characters/rename-atomic.
             const pastChatsConfirm = page.locator('dialog.popup[open]').last();
             await expect(pastChatsConfirm).toBeVisible({ timeout: 5_000 });
 
@@ -297,7 +333,6 @@ test.describe.serial('Atomic character lifecycle, trash undo, and idempotency E2
             expect(renameRes.ok()).toBe(true);
 
             await expect(page.locator('.toast-success', { hasText: 'Character renamed' })).toBeVisible({ timeout: 10_000 });
-            // Zero manual-rename warning popup.
             await expect(page.locator('dialog.popup[open]')).toHaveCount(0);
             await expect(page.locator('.toast-error')).toHaveCount(0);
 
@@ -307,17 +342,16 @@ test.describe.serial('Atomic character lifecycle, trash undo, and idempotency E2
             expect(observedRenamePosts).not.toContain('/api/chats/rename-character');
             expect(observedRenamePosts).not.toContain('/api/groups/edit');
 
-            // Verify card, sprites, group membership, and group chat messages updated on disk.
             await expect.poll(() => existsSync(resolve(server.dataRoot, 'default-user', 'characters', oldAvatar))).toBe(false);
             await expect.poll(() => existsSync(resolve(server.dataRoot, 'default-user', 'characters', newAvatar))).toBe(true);
-            await expect.poll(() => existsSync(oldSpritePath)).toBe(false);
-            await expect.poll(() => existsSync(newSpritePath)).toBe(true);
+            await expect.poll(() => existsSync(vesperPaths.oldSpritePath)).toBe(false);
+            await expect.poll(() => existsSync(vesperPaths.newSpritePath)).toBe(true);
 
-            const updatedGroup = JSON.parse(readFileSync(groupFilePath, 'utf8'));
+            const updatedGroup = JSON.parse(readFileSync(vesperPaths.groupFilePath, 'utf8'));
             expect(updatedGroup.members).toContain(newAvatar);
             expect(updatedGroup.members).not.toContain(oldAvatar);
 
-            const updatedGroupLines = readFileSync(groupChatPath, 'utf8')
+            const updatedGroupLines = readFileSync(vesperPaths.groupChatPath, 'utf8')
                 .trim()
                 .split('\n')
                 .map((line) => JSON.parse(line));

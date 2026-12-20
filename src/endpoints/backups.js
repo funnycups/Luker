@@ -5,6 +5,8 @@ import sanitize from 'sanitize-filename';
 import { pruneChatBackupsDirectory } from '../backup-prune.js';
 import { CHAT_BACKUPS_PREFIX } from '../chats/backups.js';
 import { getChatInfo } from '../chats/transforms.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
+import { assertWritable } from '../storage/read-only-mode.js';
 
 export const router = express.Router();
 
@@ -45,8 +47,9 @@ router.post('/chat/get', async (request, response) => {
     }
 });
 
-router.post('/chat/delete', async (request, response) => {
+router.post('/chat/delete', async (request, response, next) => {
     try {
+        assertWritable();
         const name = request.body?.name;
         if (typeof name !== 'string' || !name.trim()) {
             return response.sendStatus(400);
@@ -65,6 +68,9 @@ router.post('/chat/delete', async (request, response) => {
         await fsPromises.unlink(filePath);
         return response.sendStatus(200);
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error(error);
         return response.sendStatus(500);
     }
@@ -94,8 +100,9 @@ router.post('/chat/download', async (request, response) => {
     }
 });
 
-router.post('/chat/prune', async (request, response) => {
+router.post('/chat/prune', async (request, response, next) => {
     try {
+        assertWritable();
         const rawDryRun = request.body?.dryRun;
         if (rawDryRun !== undefined && typeof rawDryRun !== 'boolean') {
             return response.status(400).json({ error: 'Field "dryRun" must be a boolean.' });
@@ -110,6 +117,9 @@ router.post('/chat/prune', async (request, response) => {
             ...result,
         });
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Failed to prune chat backups:', error);
         return response.status(500).json({ error: error?.message || 'Failed to prune chat backups' });
     }

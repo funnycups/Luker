@@ -5,6 +5,8 @@ import express from 'express';
 import sanitize from 'sanitize-filename';
 
 import { getChatRepo, getWorldInfoRepo } from '../storage/index.js';
+import { assertWritable } from '../storage/read-only-mode.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
 import { TRANSIENT_MEDIA_DIRNAME, resolveConfinedMediaPath } from '../storage/media-path-guard.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
 import { clientRelativePath, isPathUnderParent } from '../util.js';
@@ -569,8 +571,9 @@ async function deleteGuardedMediaFiles(request, userRoot, allowedRoots, paths) {
     return outcome;
 }
 
-router.post('/delete', async (request, response) => {
+router.post('/delete', async (request, response, next) => {
     try {
+        assertWritable();
         const paths = Array.isArray(request.body?.paths) ? request.body.paths : null;
         if (!paths) {
             return response.status(400).send({ error: 'paths array is required' });
@@ -579,6 +582,9 @@ router.post('/delete', async (request, response) => {
         const allowedRoots = [request.user.directories.userImages, request.user.directories.characters];
         return response.send(await deleteGuardedMediaFiles(request, userRoot, allowedRoots, paths));
     } catch (error) {
+        if (isForwardedStorageError(error)) {
+            return next(error);
+        }
         console.error('Error deleting media files:', error);
         return response.status(error.status || 500).send({ error: error.message });
     }

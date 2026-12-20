@@ -1,8 +1,14 @@
-import { afterAll, describe, expect, test } from '@jest/globals';
+import { afterAll, afterEach, describe, expect, test } from '@jest/globals';
 import express from 'express';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import request from 'supertest';
 
 import { diskCache } from '../src/characters/cache.js';
-import { setupPrivateEndpoints } from '../src/server-startup.js';
+import { storageErrorHandler } from '../src/middleware/storage-errors.js';
+import { setupPrivateEndpoints } from '../src/server/private-endpoints.js';
+import { setReadOnly } from '../src/storage/read-only-mode.js';
 import { isGatedPath } from '../src/sync/in-progress-gate.js';
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -141,7 +147,6 @@ const INTERNAL_RUN_GATED_WRITE_ROUTES = new Set([
     'POST /api/extensions/update',
     'POST /api/skills/import-from-url',
     'POST /api/stats/update',
-    'POST /api/vector/insert',
 ]);
 
 // Endpoints that invoke runWholesaleWrite(...) internally around the resolved
@@ -157,8 +162,6 @@ const INTERNAL_WHOLESALE_WRITE_ROUTES = new Set([
 
 // Transient, ephemeral, or explicitly unsynced local-only state (outside synced categories).
 const TRANSIENT_OR_UNSYNCED_ROUTES = new Set([
-    'POST /api/backups/chat/delete',
-    'POST /api/backups/chat/prune',
     'POST /api/data-maid/finalize',
     'POST /api/generation/:request_id/abort',
     'POST /api/request-inspector/:id/abort',
@@ -180,7 +183,6 @@ const ACCOUNT_AND_ADMIN_GLOBAL_ROUTES = new Set([
     'POST /api/users/announcements/me/mark-read',
     'POST /api/users/announcements/update',
     'POST /api/users/backups/config/save',
-    'POST /api/users/backups/prune',
     'POST /api/users/change-avatar',
     'POST /api/users/change-name',
     'POST /api/users/change-password',
@@ -348,5 +350,85 @@ describe('Express mutating route sync-write-gate audit', () => {
             ...SD_PROXY_ROUTES,
         ].filter(key => !seenKeys.has(key));
         expect(staleExemptions).toEqual([]);
+    });
+});
+
+describe('Storage read-only mode write-route 503 guard audit', () => {
+    afterEach(() => {
+        setReadOnly(false);
+    });
+
+    test.each([
+        ['POST', '/api/media/delete'],
+        ['POST', '/api/sprites/delete'],
+        ['POST', '/api/sprites/upload-zip'],
+        ['POST', '/api/sprites/upload'],
+        ['POST', '/api/skills/extract-embed/execute'],
+        ['POST', '/api/skills/import-bundled'],
+        ['POST', '/api/skills/import-from-url'],
+        ['POST', '/api/skills/rename-scope'],
+        ['POST', '/api/skills/copy-scope'],
+        ['POST', '/api/skills/global'],
+        ['DELETE', '/api/skills/global/demo'],
+        ['DELETE', '/api/skills/global/demo/file'],
+        ['POST', '/api/skills/global/demo/file/rename'],
+        ['POST', '/api/skills/global/demo/rename'],
+        ['POST', '/api/skills/global/demo/move-scope'],
+        ['POST', '/api/skills/global/demo/file/write'],
+        ['POST', '/api/skills/global/demo/file/edit'],
+        ['POST', '/api/image-metadata/folders/create'],
+        ['POST', '/api/image-metadata/folders/set-thumbnails'],
+        ['POST', '/api/image-metadata/folders/update'],
+        ['POST', '/api/image-metadata/folders/delete'],
+        ['POST', '/api/image-metadata/folders/assign'],
+        ['POST', '/api/image-metadata/folders/unassign'],
+        ['POST', '/api/image-metadata/cleanup'],
+        ['POST', '/api/sd/character-sources/fetch-image'],
+        ['POST', '/api/sd/character-sources/promote-local-image'],
+        ['POST', '/api/sd/character-sources/promote-staged'],
+        ['POST', '/api/sd/character-sources/rollback-staged-promotion'],
+        ['POST', '/api/sd/character-sources/complete-staged-promotion'],
+        ['POST', '/api/extensions/install'],
+        ['POST', '/api/extensions/update'],
+        ['POST', '/api/extensions/branches'],
+        ['POST', '/api/extensions/switch'],
+        ['POST', '/api/extensions/move'],
+        ['POST', '/api/extensions/delete'],
+        ['POST', '/api/backups/chat/delete'],
+        ['POST', '/api/backups/chat/prune'],
+        ['POST', '/api/users/backups/prune'],
+        ['POST', '/api/users/restore-backup'],
+        ['POST', '/api/users/lan-migration/import'],
+        ['POST', '/api/users/import/data-zip'],
+        ['POST', '/api/users/reset-step2'],
+    ])('%s %s returns 503 storage_read_only when storage is read-only', async (method, routePath) => {
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-ro-audit-'));
+        try {
+            const app = express();
+            app.use(express.json());
+            app.use((req, _res, next) => {
+                req.user = {
+                    profile: { handle: 'admin-ro', admin: true },
+                    directories: {
+                        root: tmpRoot,
+                        backups: path.join(tmpRoot, 'backups'),
+                        characters: path.join(tmpRoot, 'characters'),
+                        userImages: path.join(tmpRoot, 'user/images'),
+                        extensions: path.join(tmpRoot, 'extensions'),
+                    },
+                };
+                next();
+            });
+            setupPrivateEndpoints(app);
+            app.use(storageErrorHandler);
+
+            setReadOnly(true, 'storage migration in progress');
+            const res = await request(app)[method.toLowerCase()](routePath).send({});
+            expect(res.status).toBe(503);
+            expect(res.body).toMatchObject({ error: 'storage_read_only' });
+        } finally {
+            setReadOnly(false);
+            fs.rmSync(tmpRoot, { recursive: true, force: true });
+        }
     });
 });

@@ -9,6 +9,8 @@ import {
 import { importBundledSkills, buildBundledManifest } from '../skills/bundled.js';
 import { importFromUrl } from '../skills/url-import.js';
 import { SKILL_REFUSAL_CODES } from '../skills/repository.js';
+import { isForwardedStorageError } from '../middleware/storage-errors.js';
+import { assertWritable } from '../storage/read-only-mode.js';
 import { runGatedWrite } from '../sync/in-progress-gate.js';
 
 const REFUSAL_CODES = new Set(Object.values(SKILL_REFUSAL_CODES));
@@ -107,7 +109,13 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
         return 500;
     }
 
-    function handleError(err, res) {
+    function handleError(err, res, next) {
+        if (isForwardedStorageError(err)) {
+            if (typeof next === 'function') {
+                return next(err);
+            }
+            return res.status(503).json({ error: 'storage_read_only', message: err.message });
+        }
         const status = httpStatusForError(err);
         const code = REFUSAL_CODES.has(err?.code) ? { code: err.code } : {};
         res.status(status).json({ error: err.message, ...code });
@@ -167,8 +175,9 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
         } catch (e) { handleError(e, res); }
     });
 
-    router.post('/extract-embed/execute', async (req, res) => {
+    router.post('/extract-embed/execute', async (req, res, next) => {
         try {
+            assertWritable();
             const repo = getRepository(req);
             const { payload, targetScope, conflictStrategies } = req.body || {};
             const result = await materializeFromEmbed({
@@ -176,18 +185,19 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             });
             await invalidateIndex(req);
             res.json(result);
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
-    router.post('/import-bundled', async (req, res) => {
+    router.post('/import-bundled', async (req, res, next) => {
         try {
+            assertWritable();
             const repo = getRepository(req);
             const defaultRoot = req.app.get('lukerDefaultRoot');
             if (!defaultRoot) throw new Error('lukerDefaultRoot not configured');
             const result = await importBundledSkills({ defaultRoot, repository: repo });
             await invalidateIndex(req);
             res.json(result);
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
     // Manifest of what's available in default/skills/global/, including the
@@ -203,8 +213,9 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
         } catch (e) { handleError(e, res); }
     });
 
-    router.post('/import-from-url', async (req, res) => {
+    router.post('/import-from-url', async (req, res, next) => {
         try {
+            assertWritable();
             const repo = getRepository(req);
             const { url, targetScope } = req.body || {};
             // The download holds no write-gate slot; only the install writes synced data.
@@ -216,11 +227,12 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             const result = await importFromUrl({ url, targetScope, repository });
             await invalidateIndex(req);
             res.json(result);
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
-    router.post('/rename-scope', async (req, res) => {
+    router.post('/rename-scope', async (req, res, next) => {
         try {
+            assertWritable();
             const { scope, newName } = req.body || {};
             if (!scope || typeof scope !== 'object') {
                 return res.status(400).json({ error: 'scope required in body' });
@@ -236,11 +248,12 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             await repo.renameScope(scope, newName);
             await invalidateIndex(req);
             res.status(204).end();
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
-    router.post('/copy-scope', async (req, res) => {
+    router.post('/copy-scope', async (req, res, next) => {
         try {
+            assertWritable();
             const { fromScope, toScope } = req.body || {};
             if (!fromScope || typeof fromScope !== 'object') {
                 return res.status(400).json({ error: 'fromScope required in body' });
@@ -257,7 +270,7 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             await repo.copyScope(fromScope, toScope);
             await invalidateIndex(req);
             res.status(204).end();
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
     // ────────────────────────────── list ──────────────────────────────
@@ -318,19 +331,21 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
     // Per-file delete used by the inline skill editor. SKILL.md cannot be
     // deleted (the repository enforces this); deleting the whole skill
     // goes through the existing DELETE /:scope/:name route.
-    router.delete('/:scope/:name/file', async (req, res) => {
+    router.delete('/:scope/:name/file', async (req, res, next) => {
         try {
+            assertWritable();
             const repo = getRepository(req);
             const scope = parseScope(req.params.scope);
             const filePath = String(req.query.path || '');
             await repo.deleteFile({ scope, name: req.params.name, path: filePath });
             await invalidateIndex(req);
             res.status(204).end();
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
-    router.post('/:scope/:name/file/rename', async (req, res) => {
+    router.post('/:scope/:name/file/rename', async (req, res, next) => {
         try {
+            assertWritable();
             const repo = getRepository(req);
             const scope = parseScope(req.params.scope);
             const { fromPath, toPath } = req.body || {};
@@ -342,7 +357,7 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             });
             await invalidateIndex(req);
             res.json(result);
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
     router.get('/:scope/:name/search', async (req, res) => {
@@ -361,8 +376,9 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
         } catch (e) { handleError(e, res); }
     });
 
-    router.post('/:scope/:name/rename', async (req, res) => {
+    router.post('/:scope/:name/rename', async (req, res, next) => {
         try {
+            assertWritable();
             const repo = getRepository(req);
             const scope = parseScope(req.params.scope);
             await repo.rename({
@@ -372,11 +388,12 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             });
             await invalidateIndex(req);
             res.json({ ok: true });
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
-    router.post('/:scope/:name/move-scope', async (req, res) => {
+    router.post('/:scope/:name/move-scope', async (req, res, next) => {
         try {
+            assertWritable();
             const repo = getRepository(req);
             const fromScope = parseScope(req.params.scope);
             await repo.moveScope({
@@ -386,11 +403,12 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             });
             await invalidateIndex(req);
             res.json({ ok: true });
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
-    router.post('/:scope/:name/file/write', async (req, res) => {
+    router.post('/:scope/:name/file/write', async (req, res, next) => {
         try {
+            assertWritable();
             const repo = getRepository(req);
             const scope = parseScope(req.params.scope);
             const { path, content, expectedSha256, expectAbsent } = req.body || {};
@@ -404,11 +422,12 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             });
             await invalidateIndex(req);
             res.json(result);
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
-    router.post('/:scope/:name/file/edit', async (req, res) => {
+    router.post('/:scope/:name/file/edit', async (req, res, next) => {
         try {
+            assertWritable();
             const repo = getRepository(req);
             const scope = parseScope(req.params.scope);
             const { path, oldString, newString, replaceAll } = req.body || {};
@@ -422,22 +441,24 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             });
             await invalidateIndex(req);
             res.json(result);
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
-    router.post('/:scope', async (req, res) => {
+    router.post('/:scope', async (req, res, next) => {
         try {
+            assertWritable();
             const repo = getRepository(req);
             const scope = parseScope(req.params.scope);
             const { payload, conflictStrategy } = req.body || {};
             const result = await repo.install({ scope, payload, conflictStrategy });
             await invalidateIndex(req);
             res.json(result);
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
-    router.delete('/:scope/:name', async (req, res) => {
+    router.delete('/:scope/:name', async (req, res, next) => {
         try {
+            assertWritable();
             const repo = getRepository(req);
             const scope = parseScope(req.params.scope);
             const { expectedInstalledHash } = req.query;
@@ -446,11 +467,12 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             });
             await invalidateIndex(req);
             res.status(204).end();
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
-    router.delete('/:scope', async (req, res) => {
+    router.delete('/:scope', async (req, res, next) => {
         try {
+            assertWritable();
             const scope = parseScope(req.params.scope);
             if (scope.kind === 'global') {
                 return res.status(400).json({ error: 'cannot delete global scope' });
@@ -459,7 +481,7 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             await repo.deleteScope(scope);
             await invalidateIndex(req);
             res.status(204).end();
-        } catch (e) { handleError(e, res); }
+        } catch (e) { handleError(e, res, next); }
     });
 
     return router;
