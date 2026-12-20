@@ -31,7 +31,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded, writeWorldBook } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName, sendMessageAndAwaitReply, openOptionsAndClick } from '../_lib/page.js';
+import { awaitMainUI, selectCharacterByName, sendMessageAndAwaitReply, openOptionsAndClick, selectLukerOption } from '../_lib/page.js';
 import { writeCharacterWithBinding } from './_helpers.js';
 
 test.describe.configure({ mode: 'serial' });
@@ -147,26 +147,12 @@ async function bindChatLorebook(page, bookName) {
     const btn = page.locator('.form_create_bottom_buttons_block .chat_lorebook_button').first();
     await btn.waitFor({ state: 'visible', timeout: 5000 });
     await btn.click();
-    // The chatLorebook template renders inside a Popup. The select is
-    // multi-select; .chat_world_info_selector is the canonical class.
-    const popup = page.locator('.popup:visible').last();
-    await popup.waitFor({ state: 'visible', timeout: 5000 });
-    const select = popup.locator('select.chat_world_info_selector').first();
-    await select.waitFor({ state: 'attached', timeout: 5000 });
-    // Pick the book via jQuery + trigger change (matches the user's
-    // select2 click → change dispatch path).
-    await page.evaluate((wantedBook) => {
-        const jq = window.jQuery || window.$;
-        const sel = jq('select.chat_world_info_selector').last();
-        // The option text is the world name; pick by value (which is
-        // the same string).
-        sel.val([wantedBook]).trigger('change');
-    }, bookName);
-    // Confirm the popup.
-    await popup.locator('.popup-button-ok').first().click();
-    await popup.waitFor({ state: 'detached', timeout: 10_000 }).catch(() => {});
-    // Wait for chat_metadata.world_info to be set (saveMetadata is debounced
-    // but `setChatWorldInfoSelection` mutates the in-memory object first).
+    const popup = page.locator('dialog[open]:not([opening])', { has: page.locator('.chat_world_info_selector') }).last();
+    await expect(popup).toBeVisible({ timeout: 5000 });
+    await selectLukerOption(page, popup.locator('.chat_world_info_selector'), { label: bookName });
+    await expect(popup.locator(`.luker-chat-lorebook-row[data-world-name="${bookName}"]`)).toBeVisible({ timeout: 5000 });
+    await popup.locator('.popup-button-close').first().click();
+    await expect(popup).toHaveCount(0, { timeout: 10_000 });
     await page.waitForFunction((wanted) => {
         const ctx = window.Luker?.getContext?.();
         const wi = ctx?.chatMetadata?.world_info;

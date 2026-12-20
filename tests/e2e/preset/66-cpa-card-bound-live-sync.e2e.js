@@ -5,6 +5,7 @@
 // looked like it did nothing until the tab was refreshed.
 
 import { test, expect } from '../../harness/playwright.js';
+import { selectLukerOption } from '../_lib/page.js';
 import { selectGroupedPresetOption } from '../_lib/ui-grouped-preset-select.js';
 import { startServer } from '../../harness/server.js';
 import { readFileSync } from 'node:fs';
@@ -44,15 +45,7 @@ async function selectPreset(page, name) {
     if (await drawer.evaluate(el => el.classList.contains('closedIcon'))) {
         await drawer.click();
     }
-    await page.locator('#settings_preset_openai + .select2 .select2-selection').click();
-    const search = page.locator('.select2-container--open .select2-search__field');
-    if (await search.isVisible()) {
-        await search.fill(name);
-    }
-    await page.locator('.select2-results__option .luker-action-select2-option__label')
-        .filter({ hasText: name })
-        .last()
-        .click();
+    await selectLukerOption(page, page.locator('#settings_preset_openai'), { label: name });
 }
 
 async function readLiveState(page) {
@@ -147,7 +140,7 @@ test.describe('#66 — CPA Apply on a card-bound preset updates live state immed
             has: page.locator('td:first-child span', { hasText: /^(Edit preset|修改预设|修改預設)$/i }),
         }).first();
         await expect(presetRow).toBeVisible({ timeout: 10_000 });
-        await presetRow.locator('select.lw-select').nth(0).selectOption({ label: PROFILE_NAME });
+        await selectLukerOption(page, presetRow.locator('select.lw-select').nth(0), { label: PROFILE_NAME });
         await selectGroupedPresetOption(page, presetRow.locator('select.lw-select').nth(1), { label: 'Default' });
         await closeWorkbench(page);
 

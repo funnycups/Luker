@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { appendConnectionProfile, bootstrapCustomBackend, markOnboarded, writeWorldBook } from '../_lib/fixtures.js';
-import { awaitMainUI, closeAnyOpenTopSettingsDrawer, selectCharacterByName } from '../_lib/page.js';
+import { awaitMainUI, closeAnyOpenTopSettingsDrawer, lukerSelectTrigger, selectCharacterByName, selectLukerOption } from '../_lib/page.js';
 import { closeWorkbench } from '../_lib/ui-workbench.js';
 import { writeEmbeddedCharacter } from './_helpers.js';
 import { read as readPngCard, write as writePngCard } from '../../../src/character-card-parser.js';
@@ -176,28 +176,29 @@ async function openWorldDialogForCharacter(other, charName) {
     // which fires only after the opening animation removes [opening] and initializes select2.
     const dialog = other.locator('dialog[open]:not([opening])', { has: other.locator('.character_world_info_selector') });
     await expect(dialog).toBeVisible();
-    await expect(dialog.locator('.character_extra_world_info_selector + .select2')).toBeVisible();
+    await expect(lukerSelectTrigger(dialog.locator('.character_world_info_selector'))).toBeVisible();
+    await expect(lukerSelectTrigger(dialog.locator('.character_extra_world_info_selector'))).toBeVisible();
     return dialog;
 }
 
 async function adoptPrimaryInUI(other, charName, worldName = IMPORTED) {
     const dialog = await openWorldDialogForCharacter(other, charName);
     const saved = other.waitForResponse(response => response.url().endsWith('/api/characters/merge-attributes') && response.request().postDataJSON()?.data?.extensions?.world === worldName);
-    await dialog.locator('.character_world_info_selector').selectOption({ label: worldName });
+    await selectLukerOption(other, dialog.locator('.character_world_info_selector'), { label: worldName });
     expect((await saved).ok()).toBe(true);
-    await dialog.locator('.popup-button-ok').click();
+    await dialog.locator('.popup-button-close').click();
     await expect(dialog).toHaveCount(0);
 }
 
 async function rebindSameNameInUI(other) {
     const dialog = await openWorldDialogForCharacter(other, NAME);
     const cleared = other.waitForResponse(response => response.url().endsWith('/api/characters/merge-attributes') && response.request().postDataJSON()?.data?.extensions?.world === '');
-    await dialog.locator('.character_world_info_selector').selectOption('');
+    await selectLukerOption(other, dialog.locator('.character_world_info_selector'), '');
     expect((await cleared).ok()).toBe(true);
     const rebound = other.waitForResponse(response => response.url().endsWith('/api/characters/merge-attributes') && response.request().postDataJSON()?.data?.extensions?.world === IMPORTED);
-    await dialog.locator('.character_world_info_selector').selectOption({ label: IMPORTED });
+    await selectLukerOption(other, dialog.locator('.character_world_info_selector'), { label: IMPORTED });
     expect((await rebound).ok()).toBe(true);
-    await dialog.locator('.popup-button-ok').click();
+    await dialog.locator('.popup-button-close').click();
     await expect(dialog).toHaveCount(0);
 }
 
@@ -304,8 +305,7 @@ async function openAuxiliary(page) {
 }
 
 async function chooseAuxiliary(page, dialog) {
-    await dialog.locator('.character_extra_world_info_selector + .select2 .select2-selection').click();
-    await page.locator('.select2-results__option', { hasText: IMPORTED }).click();
+    await selectLukerOption(page, dialog.locator('.character_extra_world_info_selector'), { label: IMPORTED });
 }
 
 async function adoptAuxiliary(page) {
@@ -313,8 +313,8 @@ async function adoptAuxiliary(page) {
     const saved = page.waitForResponse(response => /\/api\/settings\/(save|patch)$/.test(response.url()) && JSON.stringify(response.request().postDataJSON()).includes(IMPORTED));
     await chooseAuxiliary(page, dialog);
     expect((await saved).ok()).toBe(true);
-    await dialog.locator('.character_name').click();
-    await dialog.locator('.popup-button-ok').click(); await expect(dialog).toHaveCount(0);
+    await expect(dialog.locator(`.luker-lorebook-extra-row[data-world-name="${IMPORTED}"]`)).toBeVisible();
+    await dialog.locator('.popup-button-close').click(); await expect(dialog).toHaveCount(0);
 }
 
 test('conversation cancellation remains acknowledged before replacement completion after folding', async ({ page, context }) => {
@@ -627,7 +627,7 @@ for (const mode of ['mysql', 'postgres']) {
                         ? response.url().endsWith('/api/characters/merge-attributes') && response.request().postDataJSON().avatar === OTHER && response.request().postDataJSON().data?.extensions?.world === IMPORTED
                         : /\/api\/settings\/(save|patch)$/.test(response.url()) && JSON.stringify(response.request().postDataJSON()).includes(IMPORTED));
                     if (reference === 'primary') {
-                        await worldDialog.locator('.character_world_info_selector').selectOption({ label: IMPORTED });
+                        await selectLukerOption(external, worldDialog.locator('.character_world_info_selector'), { label: IMPORTED });
                     } else {
                         await chooseAuxiliary(external, worldDialog);
                     }
@@ -654,7 +654,7 @@ for (const mode of ['mysql', 'postgres']) {
                             draft: (await import('/scripts/world-info.js')).world_info,
                             acknowledged: (await import('/script.js')).settings.world_info_settings.world_info,
                             acknowledgedAdoptions: window.worldSettingsAckEvents.filter(settings => settings.charLore?.some(entry => entry.extraBooks.includes('replace-ledger-imported'))),
-                            selected: [...document.querySelector('dialog[open] .character_extra_world_info_selector').selectedOptions].map(option => option.textContent),
+                            selected: [...document.querySelectorAll('dialog[open] .luker-lorebook-extra-row')].map(row => row.dataset.worldName),
                         }));
                         expect(settingsState).toEqual({
                             draft: { ...settings, charLore: [{ name: 'replace-world-other', extraBooks: [IMPORTED] }] },

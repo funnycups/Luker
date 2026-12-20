@@ -242,7 +242,6 @@ export function bootstrapCustomBackend({ dataRoot, handle = 'default-user', base
         const m = (ext[slot] = ext[slot] || {});
         for (const key of [
             'llmNodeApiPresetName', 'llmNodePresetName',
-            'requestApiPresetName', 'requestLlmPresetName',
             'schemaIterationApiPresetName', 'schemaIterationLlmPresetName',
             'iterationApiPresetName', 'iterationLlmPresetName',
             'recallApiPresetName', 'recallLlmPresetName',
@@ -250,6 +249,11 @@ export function bootstrapCustomBackend({ dataRoot, handle = 'default-user', base
         ]) {
             m[key] = '';
         }
+        delete m.requestApiPresetName;
+        delete m.requestLlmPresetName;
+    }
+    if (ext.workbench && typeof ext.workbench === 'object') {
+        ext.workbench.ai = {};
     }
     if (Array.isArray(ext.sd?.illustration?.presets)) {
         for (const preset of ext.sd.illustration.presets) {
@@ -263,6 +267,8 @@ export function bootstrapCustomBackend({ dataRoot, handle = 'default-user', base
     // / "Gemini" profile blob.
     ext.connectionManager = ext.connectionManager || { profiles: [], selectedProfile: null };
     ext.connectionManager.selectedProfile = null;
+    ext.connectionManager.auxiliaryProfile = '';
+    ext.connectionManager.auxiliaryPreset = '';
     writeFileSync(settingsPath, JSON.stringify(s, null, 4));
 
     // Leave the active chat-completion preset as a user who saved it after
@@ -340,7 +346,6 @@ export function bootstrapResponsesBackend({ dataRoot, handle = 'default-user', b
         const m = (ext[slot] = ext[slot] || {});
         for (const key of [
             'llmNodeApiPresetName', 'llmNodePresetName',
-            'requestApiPresetName', 'requestLlmPresetName',
             'schemaIterationApiPresetName', 'schemaIterationLlmPresetName',
             'iterationApiPresetName', 'iterationLlmPresetName',
             'recallApiPresetName', 'recallLlmPresetName',
@@ -348,6 +353,11 @@ export function bootstrapResponsesBackend({ dataRoot, handle = 'default-user', b
         ]) {
             m[key] = '';
         }
+        delete m.requestApiPresetName;
+        delete m.requestLlmPresetName;
+    }
+    if (ext.workbench && typeof ext.workbench === 'object') {
+        ext.workbench.ai = {};
     }
     if (Array.isArray(ext.sd?.illustration?.presets)) {
         for (const preset of ext.sd.illustration.presets) {
@@ -361,6 +371,8 @@ export function bootstrapResponsesBackend({ dataRoot, handle = 'default-user', b
     // / "Gemini" profile blob.
     ext.connectionManager = ext.connectionManager || { profiles: [], selectedProfile: null };
     ext.connectionManager.selectedProfile = null;
+    ext.connectionManager.auxiliaryProfile = '';
+    ext.connectionManager.auxiliaryPreset = '';
     writeFileSync(settingsPath, JSON.stringify(s, null, 4));
 
     // Seed the provider secret on disk in Luker's multi-secret array shape
@@ -440,7 +452,6 @@ function bootstrapMockChatBackend({ dataRoot, handle = 'default-user', baseURL, 
         const m = (ext[slot] = ext[slot] || {});
         for (const key of [
             'llmNodeApiPresetName', 'llmNodePresetName',
-            'requestApiPresetName', 'requestLlmPresetName',
             'schemaIterationApiPresetName', 'schemaIterationLlmPresetName',
             'iterationApiPresetName', 'iterationLlmPresetName',
             'recallApiPresetName', 'recallLlmPresetName',
@@ -448,6 +459,11 @@ function bootstrapMockChatBackend({ dataRoot, handle = 'default-user', baseURL, 
         ]) {
             m[key] = '';
         }
+        delete m.requestApiPresetName;
+        delete m.requestLlmPresetName;
+    }
+    if (ext.workbench && typeof ext.workbench === 'object') {
+        ext.workbench.ai = {};
     }
     if (Array.isArray(ext.sd?.illustration?.presets)) {
         for (const preset of ext.sd.illustration.presets) {
@@ -458,6 +474,8 @@ function bootstrapMockChatBackend({ dataRoot, handle = 'default-user', baseURL, 
     }
     ext.connectionManager = ext.connectionManager || { profiles: [], selectedProfile: null };
     ext.connectionManager.selectedProfile = null;
+    ext.connectionManager.auxiliaryProfile = '';
+    ext.connectionManager.auxiliaryPreset = '';
     writeFileSync(settingsPath, JSON.stringify(s, null, 4));
 
     const secretsPath = resolve(userRoot(dataRoot, handle), 'secrets.json');

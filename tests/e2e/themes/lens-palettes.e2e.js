@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, openUserSettingsDisclosure, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
+import { awaitMainUI, lukerSelectTrigger, openUserSettingsDisclosure, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
 import { expectCodeEditorReadOnly, readCodeEditorText, replaceCodeEditorText } from '../_lib/code-editor.js';
 
 let server;
@@ -36,7 +36,7 @@ async function openUserSettingsDrawer(page) {
     if (await closedIcon.count()) {
         await page.locator('#user-settings-button .drawer-toggle').click();
     }
-    await expect(page.locator('#themes + .select2-container')).toBeVisible();
+    await expect(lukerSelectTrigger(page.locator('#themes'))).toBeVisible();
 }
 
 async function closeUserSettingsDrawerIfOpen(page) {

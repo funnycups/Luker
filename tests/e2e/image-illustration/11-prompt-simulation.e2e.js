@@ -15,6 +15,7 @@ import {
     openExtensionsDrawer,
     openInlineDrawer,
     selectCharacterByName,
+    selectLukerOption,
 } from '../_lib/page.js';
 import {
     annotateSimulationReviewText,
@@ -99,17 +100,7 @@ async function selectMainOpenAiPreset(page, presetName) {
     if (!isOpen) {
         await drawerIcon.click();
     }
-    const nativeSelect = page.locator('#settings_preset_openai');
-    if (await nativeSelect.isVisible().catch(() => false)) {
-        await nativeSelect.selectOption({ label: presetName });
-    } else {
-        const s2Trigger = page.locator('#settings_preset_openai + .select2 .select2-selection').first();
-        await expect(s2Trigger).toBeVisible({ timeout: 10_000 });
-        await s2Trigger.click();
-        const option = page.locator('.select2-results__option').filter({ hasText: new RegExp(`^${presetName}$`) }).first();
-        await expect(option).toBeVisible({ timeout: 10_000 });
-        await option.click();
-    }
+    await selectLukerOption(page, page.locator('#settings_preset_openai'), { label: presetName });
     await expect.poll(
         () => page.evaluate(() => window.Luker.getContext().chatCompletionSettings?.preset_settings_openai),
         { timeout: 10_000 },
@@ -182,7 +173,7 @@ async function configureConnectionAndComfy(page) {
     const wbWin = await switchWorkbenchTab(page, 'settings');
     const sharedBlock = wbWin.locator('.wb-ai-shared');
     await expect(sharedBlock.locator('select')).toHaveCount(2, { timeout: 15_000 });
-    await sharedBlock.locator('select').nth(0).selectOption(profileName);
+    await selectLukerOption(page, sharedBlock.locator('select').nth(0), { label: profileName });
     await selectGroupedPresetOption(page, sharedBlock.locator('select').nth(1), completionPreset);
     await closeWorkbench(page);
     return { profileName, completionPreset };

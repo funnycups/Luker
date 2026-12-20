@@ -123,13 +123,13 @@ export async function addWorldEntry(page, fields = {}) {
     await contentArea.waitFor({ state: 'visible', timeout: 5000 });
     if (fields.key) {
         const keys = Array.isArray(fields.key) ? fields.key.map(String) : [String(fields.key)];
-        // The keyword box is a select2 tag widget on desktop and a comma
+        // The keyword box is a luker-tag-input widget on desktop and a comma
         // separated textarea on mobile. A comma turns typed text into a tag.
-        const tagInput = entryRow.locator('.keyprimary .select2-search__field').first();
+        const tagInput = entryRow.locator('.keyprimary .luker-tag-input__field').first();
         if (await tagInput.isVisible()) {
             await tagInput.click();
             await tagInput.pressSequentially(`${keys.join(',')},`);
-            await expect(entryRow.locator('.keyprimary .select2-selection__choice')).toHaveCount(keys.length);
+            await expect(entryRow.locator('.keyprimary .luker-tag-chip')).toHaveCount(keys.length);
         } else {
             const keyText = entryRow.locator('.keyprimary textarea[name="key"]').first();
             await keyText.fill(keys.join(','));

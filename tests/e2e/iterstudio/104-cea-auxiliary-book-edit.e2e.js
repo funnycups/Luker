@@ -16,7 +16,7 @@ import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded, writeWorldBook } from '../_lib/fixtures.js';
-import { awaitMainUI, closeRightNavDrawer, selectCharacterByName } from '../_lib/page.js';
+import { awaitMainUI, closeRightNavDrawer, selectCharacterByName, selectLukerOption } from '../_lib/page.js';
 import { openIterStudio, sendIterPrompt, applyIterBatch, rollbackIterBatch, closeIterStudio } from '../_lib/ui-iter-studio.js';
 import { normalizeIterStudioSettings } from '../preset/_helpers.js';
 
@@ -51,14 +51,11 @@ async function bindAdditionalLorebook(page, bookName) {
     await page.locator('#rightNavDrawerIcon').click();
     await expect(page.locator('#world_button')).toBeVisible({ timeout: 10_000 });
     await page.locator('#world_button').click({ modifiers: ['Shift'] });
-    const popup = page.locator('.popup:visible', { has: page.locator('.character_extra_world_info_selector') }).last();
+    const popup = page.locator('dialog[open]:not([opening])', { has: page.locator('.character_extra_world_info_selector') }).last();
     await expect(popup).toBeVisible({ timeout: 10_000 });
-    await popup.locator('.select2-selection').click();
-    await page.locator('.select2-results__option', { hasText: bookName }).click();
-    await expect(popup.locator('.select2-selection__choice', { hasText: bookName })).toHaveCount(1);
-    await popup.locator('h3').first().click();
-    await expect(page.locator('.select2-container--open')).toHaveCount(0);
-    await popup.locator('.popup-button-ok').click();
+    await selectLukerOption(page, popup.locator('.character_extra_world_info_selector'), { label: bookName });
+    await expect(popup.locator(`.luker-lorebook-extra-row[data-world-name="${bookName}"]`)).toHaveCount(1);
+    await popup.locator('.popup-button-close').click();
     await expect(popup).toBeHidden({ timeout: 10_000 });
     await closeRightNavDrawer(page);
 }

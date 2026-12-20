@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName, closeAnyOpenTopSettingsDrawer } from '../_lib/page.js';
+import { awaitMainUI, selectCharacterByName, closeAnyOpenTopSettingsDrawer, selectLukerOption } from '../_lib/page.js';
 import {
     clickOrchSetupBarButton,
     enableOrchestratorMode,
@@ -89,12 +89,7 @@ async function openApiPanel(page) {
 
 async function selectConnectionProfileThroughDropdown(page, profileName) {
     await openApiPanel(page);
-    const selection = page.locator('#connection_profiles + .select2-container .select2-selection').first();
-    await selection.waitFor({ state: 'visible', timeout: 10_000 });
-    await selection.click();
-    const option = page.locator('.select2-container--open .select2-results__option').filter({ hasText: profileName }).first();
-    await option.waitFor({ state: 'visible', timeout: 10_000 });
-    await option.click();
+    await selectLukerOption(page, page.locator('#connection_profiles'), { label: profileName });
 }
 
 async function editCardDescription(page, addition) {

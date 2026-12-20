@@ -4,7 +4,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded, writeWorldBook } from '../_lib/fixtures.js';
-import { awaitMainUI, selectCharacterByName, closeAnyOpenTopSettingsDrawer } from '../_lib/page.js';
+import { awaitMainUI, selectCharacterByName, closeAnyOpenTopSettingsDrawer, lukerSelectTrigger, selectLukerOption } from '../_lib/page.js';
 import { writeEmbeddedCharacter } from './_helpers.js';
 import { read as readPngCard, write as writePngCard } from '../../../src/character-card-parser.js';
 
@@ -82,11 +82,14 @@ async function menu(page, id) {
 }
 async function popup(page) {
     await menu(page, 'set_character_world');
-    const select = page.locator('dialog[open] .character_world_info_selector'); await expect(select).toBeVisible();
-    await expect.poll(() => select.evaluate(el => window.jQuery._data(el, 'events')?.change?.length || 0)).toBe(1);
+    const select = page.locator('dialog[open] .character_world_info_selector');
+    await expect(select).toBeAttached();
+    await expect(lukerSelectTrigger(select)).toBeVisible();
     return select;
 }
-async function choose(select, book) { await select.selectOption(book ? { label: book } : ''); }
+async function choose(page, select, book) {
+    await selectLukerOption(page, select, book ? { label: book } : '');
+}
 async function openCreation(page, name) {
     await page.locator('#rm_button_characters').click();
     await page.locator('#rm_button_create').click();
@@ -118,7 +121,7 @@ for (const failure of ['http', 'network']) {
             const original = readFileSync(cardPath()); const held = cardPath() + '.held';
             if (failure === 'http') renameSync(cardPath(), held); else await context.setOffline(true);
             try {
-                await choose(select, wanted);
+                await choose(page, select, wanted);
                 await expect.poll(() => observations.filter(e => e.url?.endsWith('/api/characters/merge-attributes') && e.type === (failure === 'http' ? 'response' : 'requestfailed')).length).toBe(1);
                 if (failure === 'http') expect(observations.find(e => e.type === 'response' && e.url.endsWith('/api/characters/merge-attributes')).status).toBe(500);
                 await expect(select.locator('option:checked')).toHaveText(OLD);
@@ -128,7 +131,7 @@ for (const failure of ['http', 'network']) {
                 await expect(page.locator('#toast-container .toast-error, #toast-container .toast-warning').first()).toBeVisible();
                 await expect(page.locator('#toast-container .toast-success')).toHaveCount(0);
             } finally { if (failure === 'http') renameSync(held, cardPath()); else await context.setOffline(false); }
-            await choose(select, wanted);
+            await choose(page, select, wanted);
             await expect.poll(async () => (await mirrors(page)).control).toBe(wanted);
             await assertState(page, wanted, { events: [{ type: 'control', value: wanted }] });
         });
@@ -154,7 +157,7 @@ test('embedded import retains the created book but never publishes a refused bin
         await expect(page.locator('#toast-container .toast-success')).toHaveCount(0);
     } finally { renameSync(held, cardPath()); page.off('request', observe); }
     await closeAnyOpenTopSettingsDrawer(page);
-    const select = await popup(page); await choose(select, EMBEDDED);
+    const select = await popup(page); await choose(page, select, EMBEDDED);
     await expect.poll(async () => (await mirrors(page)).control).toBe(EMBEDDED);
     await assertState(page, EMBEDDED, { events: [{ type: 'book', name: EMBEDDED }, { type: 'control', value: EMBEDDED }] });
 });
@@ -238,7 +241,7 @@ async function holdResponses(page, scope, suffix, testInfo, stored = () => {
 test('pending manual binding cannot publish into a newly selected character', async ({ page, resources }, testInfo) => {
     const gate = await holdResponses(page, resources, '/api/characters/merge-attributes', testInfo);
     try {
-        const select = await popup(page); await choose(select, ''); const pending = await gate.next();
+        const select = await popup(page); await choose(page, select, ''); const pending = await gate.next();
         expect(pending.status).toBe(200); expect(pending.body).toEqual({ avatar: AVATAR, data: { extensions: { world: '' } }, replacePaths: ['data.extensions.world'] });
         expect(pending.before.extensions).toEqual(INITIAL_EXT); expect(pending.stored.extensions).toEqual({ ...INITIAL_EXT, world: '' });
         await page.keyboard.press('Escape'); await expect(select).toHaveCount(0);
@@ -251,13 +254,16 @@ test('pending manual binding cannot publish into a newly selected character', as
     } finally { await gate.close(); }
 });
 
-test('failed first binding cannot restore the control over an identical pending retry', async ({ page, resources }, testInfo) => {
+test('failed first binding cannot restore the control over a later pending retry', async ({ page, resources }, testInfo) => {
     const select = await popup(page); const held = cardPath() + '.held'; renameSync(cardPath(), held); let restored = false;
     const gate = await holdResponses(page, resources, '/api/characters/merge-attributes', testInfo, () => JSON.parse(readPngCard(readFileSync(restored ? cardPath() : held))).data);
     try {
-        await choose(select, NEXT); const first = await gate.next(); expect(first.status).toBe(500);
+        await choose(page, select, NEXT); const first = await gate.next(); expect(first.status).toBe(500);
         renameSync(held, cardPath()); restored = true;
-        await choose(select, NEXT);
+        // Selecting '' supersedes the failed write; picking NEXT cancels the
+        // queued unbind before it sends and queues the pending retry.
+        await choose(page, select, '');
+        await choose(page, select, NEXT);
         await gate.release(first);
         const retry = await gate.next(); expect(retry.status).toBe(200);
         await expect(select.locator('option:checked')).toHaveText(NEXT);
@@ -273,7 +279,7 @@ test('a later unbind owns the source while embedded book creation is pending', a
     try {
         await menu(page, 'import_character_info'); await page.locator('dialog[open] .popup-button-ok').click();
         const created = await gate.next(); expect(created.status).toBe(200);
-        const select = await popup(page); await choose(select, '');
+        const select = await popup(page); await choose(page, select, '');
         await expect(select).toHaveValue('');
         await page.keyboard.press('Escape');
         await gate.release(created);
@@ -301,8 +307,8 @@ test('embedded import retains its original target across a pending character swi
 test('acknowledged bindings mirror the form without replacing a later popup intent', async ({ page, resources }, testInfo) => {
     const gate = await holdResponses(page, resources, '/api/characters/merge-attributes', testInfo);
     try {
-        const select = await popup(page); await choose(select, NEXT); const first = await gate.next(); expect(first.status).toBe(200);
-        await choose(select, ''); await gate.release(first);
+        const select = await popup(page); await choose(page, select, NEXT); const first = await gate.next(); expect(first.status).toBe(200);
+        await choose(page, select, ''); await gate.release(first);
         const last = await gate.next(); expect(last.status).toBe(200);
         const pending = await mirrors(page); expect(pending.control).toBe(NEXT); expect(pending.events).toEqual([{ type: 'control', value: NEXT }]);
         await expect(select).toHaveValue(''); await gate.release(last);
@@ -326,7 +332,7 @@ test('a lost real binding response retains the imported book without claiming ac
         expect(disk().extensions).toEqual({ ...INITIAL_EXT, world: EMBEDDED }); expect(disk(OTHER).extensions).toEqual(OTHER_EXT);
         expect(JSON.parse(readFileSync(resolve(server.dataRoot, 'default-user', 'worlds', EMBEDDED + '.json'), 'utf8'))).toEqual(IMPORTED_BOOK);
         await closeAnyOpenTopSettingsDrawer(page);
-        const select = await popup(page); await choose(select, EMBEDDED); const retry = await gate.next(); expect(retry.status).toBe(200); await gate.release(retry);
+        const select = await popup(page); await choose(page, select, EMBEDDED); const retry = await gate.next(); expect(retry.status).toBe(200); await gate.release(retry);
         await expect.poll(async () => (await mirrors(page)).control).toBe(EMBEDDED);
         await assertState(page, EMBEDDED, { events: [{ type: 'book', name: EMBEDDED }, { type: 'control', value: EMBEDDED }] });
     } finally { await gate.close(); }
@@ -336,11 +342,10 @@ test('creation buffers its world book until the actual card is created', async (
     await openCreation(page, 'Keeper of the New World');
     const writes = []; const observe = r => { if (r.url().endsWith('/api/characters/merge-attributes')) writes.push(r); }; page.on('request', observe);
     try {
-        const select = await popup(page); await choose(select, NEXT);
+        const select = await popup(page); await choose(page, select, NEXT);
         await expect(page.locator('#character_world')).toHaveValue(NEXT);
-        await page.locator('dialog[open] .select2-selection--multiple').click();
-        await page.locator('.select2-results__option', { hasText: new RegExp('^' + OLD + '$') }).click();
-        await page.locator('dialog[open] .character_name').click();
+        await selectLukerOption(page, page.locator('dialog[open] .character_extra_world_info_selector'), { label: OLD });
+        await expect(page.locator(`dialog[open] .luker-lorebook-extra-row[data-world-name="${OLD}"]`)).toBeVisible();
         expect(await page.evaluate(async () => (await import('/script.js')).create_save.extra_books)).toEqual([OLD]);
         expect(writes).toEqual([]); expect(disk().extensions).toEqual(INITIAL_EXT); expect(disk(OTHER).extensions).toEqual(OTHER_EXT);
         expect(await page.evaluate(async () => (await import('/script.js')).create_save.world)).toBe(NEXT);
@@ -357,10 +362,10 @@ test('a refused later intent retains the earlier acknowledged binding in every m
     const held = cardPath() + '.held'; let holding = false;
     const gate = await holdResponses(page, resources, '/api/characters/merge-attributes', testInfo, () => JSON.parse(readPngCard(readFileSync(holding ? held : cardPath()))).data);
     try {
-        const select = await popup(page); await choose(select, NEXT); const accepted = await gate.next();
+        const select = await popup(page); await choose(page, select, NEXT); const accepted = await gate.next();
         expect(accepted.status).toBe(200); expect(accepted.stored.extensions).toEqual({ ...INITIAL_EXT, world: NEXT });
         renameSync(cardPath(), held); holding = true;
-        await choose(select, ''); await gate.release(accepted);
+        await choose(page, select, ''); await gate.release(accepted);
         const refused = await gate.next(); expect(refused.status).toBe(500); expect(refused.before.extensions).toEqual({ ...INITIAL_EXT, world: NEXT });
         renameSync(held, cardPath()); holding = false;
         await gate.release(refused);
@@ -373,10 +378,10 @@ test('a refused later intent retains the earlier acknowledged binding in every m
 test('a pending card binding cannot populate the character creation JSON buffer', async ({ page, resources }, testInfo) => {
     const gate = await holdResponses(page, resources, '/api/characters/merge-attributes', testInfo);
     try {
-        const selected = await popup(page); await choose(selected, NEXT); const pending = await gate.next(); expect(pending.status).toBe(200);
+        const selected = await popup(page); await choose(page, selected, NEXT); const pending = await gate.next(); expect(pending.status).toBe(200);
         await page.keyboard.press('Escape');
         await openCreation(page, 'Keeper of the Independent New Ledger');
-        const creation = await popup(page); await choose(creation, OLD); await expect(page.locator('#character_world')).toHaveValue(OLD);
+        const creation = await popup(page); await choose(page, creation, OLD); await expect(page.locator('#character_world')).toHaveValue(OLD);
         await page.keyboard.press('Escape'); await expect(page.locator('#character_json_data')).toHaveValue('');
         await gate.release(pending);
         await expect.poll(() => page.evaluate(avatar => window.Luker.getContext().characters.find(c => c.avatar === avatar).data.extensions.world, AVATAR)).toBe(NEXT);

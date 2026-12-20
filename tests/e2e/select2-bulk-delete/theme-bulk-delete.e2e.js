@@ -1,5 +1,5 @@
 // Real-browser end-to-end verification for:
-// 1. Actionable Select2 #themes picker: search, built-in read-only isolation,
+// 1. Actionable luker-select #themes picker: search, built-in read-only isolation,
 //    inline single delete of an unused theme without switching active theme,
 //    multi-select bulk delete (both inactive-only and including active theme),
 //    undo restoration, and bulk ZIP export.
@@ -13,10 +13,8 @@ import AdmZip from 'adm-zip';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, openUserSettingsDisclosure, selectThemeOption } from '../_lib/page.js';
+import { awaitMainUI, lukerSelectTrigger, openLukerSelect, openUserSettingsDisclosure, selectThemeOption } from '../_lib/page.js';
 import { readCodeEditorText, replaceCodeEditorText } from '../_lib/code-editor.js';
-
-const RESULTS_ID = '#select2-themes-results';
 
 let server;
 
@@ -57,25 +55,20 @@ async function openUserSettingsDrawer(page) {
     if (await closedIcon.count()) {
         await page.locator('#user-settings-button .drawer-toggle').click();
     }
-    await expect(page.locator('#themes + .select2-container')).toBeVisible({ timeout: 10_000 });
+    await expect(lukerSelectTrigger(page.locator('#themes'))).toBeVisible({ timeout: 10_000 });
 }
 
-function themeDropdown(page) {
-    return page.locator('.select2-dropdown').filter({ has: page.locator(RESULTS_ID) });
-}
-
-function themeRow(page, label) {
+function themeRow(page, panel, label) {
     const escaped = String(label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return themeDropdown(page)
-        .locator('.select2-results__option')
-        .filter({ has: page.locator('.luker-action-select2-option__label', { hasText: new RegExp(`^${escaped}$`) }) })
+    return panel
+        .locator('.luker-select-option')
+        .filter({ has: page.locator('.luker-select-option__label', { hasText: new RegExp(`^${escaped}$`) }) })
         .first();
 }
 
 async function openThemeDropdown(page) {
     await openUserSettingsDrawer(page);
-    await page.locator('#themes + .select2-container .select2-selection').click();
-    await expect(themeDropdown(page)).toBeVisible({ timeout: 5_000 });
+    return openLukerSelect(page, page.locator('#themes'));
 }
 
 async function listThemeOptionValues(page) {
@@ -88,22 +81,22 @@ test('built-in themes have no delete/checkbox controls, while inline delete remo
     await selectThemeOption(page, 'Lens');
     await expect(page.locator('#themes')).toHaveValue('Lens');
 
-    await openThemeDropdown(page);
+    const panel = await openThemeDropdown(page);
 
     // Built-in themes must never render row checkboxes or inline delete buttons.
-    const lensRow = themeRow(page, 'Lens');
+    const lensRow = themeRow(page, panel, 'Lens');
     await expect(lensRow).toBeVisible();
-    await expect(lensRow.locator('.luker-action-select2-option__checkbox')).toHaveCount(0);
-    await expect(lensRow.locator('.luker-action-select2-option__delete')).toHaveCount(0);
+    await expect(lensRow.locator('.luker-select-option__checkbox')).toHaveCount(0);
+    await expect(lensRow.locator('.luker-select-option__delete')).toHaveCount(0);
 
     // User themes expose both checkbox and inline delete button.
-    const harborRow = themeRow(page, 'Harbor Dusk');
-    await expect(harborRow.locator('.luker-action-select2-option__checkbox')).toHaveCount(1);
-    await expect(harborRow.locator('.luker-action-select2-option__delete')).toHaveCount(1);
+    const harborRow = themeRow(page, panel, 'Harbor Dusk');
+    await expect(harborRow.locator('.luker-select-option__checkbox')).toHaveCount(1);
+    await expect(harborRow.locator('.luker-select-option__delete')).toHaveCount(1);
 
     // Click inline delete on unused user theme Harbor Dusk.
     await harborRow.hover();
-    await harborRow.locator('.luker-action-select2-option__delete').click();
+    await harborRow.locator('.luker-select-option__delete').click();
 
     const confirmPopup = page.locator('.popup:visible').last();
     await expect(confirmPopup).toContainText('Harbor Dusk');
@@ -132,17 +125,17 @@ test('multi-select bulk export downloads selected user themes as a ZIP and bulk 
     await openUserSettingsDrawer(page);
     await selectThemeOption(page, 'Lens');
 
-    await openThemeDropdown(page);
-    await themeRow(page, 'Harbor Dusk').locator('.luker-action-select2-option__checkbox').click();
-    await themeRow(page, 'Paper Fog').locator('.luker-action-select2-option__checkbox').click();
+    const panel = await openThemeDropdown(page);
+    await themeRow(page, panel, 'Harbor Dusk').locator('.luker-select-option__checkbox').click();
+    await themeRow(page, panel, 'Paper Fog').locator('.luker-select-option__checkbox').click();
 
-    const toolbar = page.locator('.luker-bulk-delete-toolbar');
+    const toolbar = panel.locator('.luker-select-bulk-toolbar');
     await expect(toolbar).toBeVisible();
-    await expect(toolbar.locator('.luker-bulk-delete-toolbar__count')).toContainText('2');
+    await expect(toolbar.locator('.luker-select-bulk-toolbar__count')).toContainText('2');
 
     // Bulk export ZIP.
     const downloadPromise = page.waitForEvent('download');
-    await toolbar.locator('.luker-bulk-delete-toolbar__export').click();
+    await toolbar.locator('.luker-select-bulk-toolbar__export').click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toBe('themes.zip');
     const zipPath = await download.path();
@@ -151,10 +144,10 @@ test('multi-select bulk export downloads selected user themes as a ZIP and bulk 
     expect(entryNames).toEqual(['Harbor Dusk.json', 'Paper Fog.json']);
 
     // Bulk delete two unused user themes with one confirmation.
-    await openThemeDropdown(page);
-    await themeRow(page, 'Harbor Dusk').locator('.luker-action-select2-option__checkbox').click();
-    await themeRow(page, 'Paper Fog').locator('.luker-action-select2-option__checkbox').click();
-    await page.locator('.luker-bulk-delete-toolbar__delete').click();
+    const deletePanel = await openThemeDropdown(page);
+    await themeRow(page, deletePanel, 'Harbor Dusk').locator('.luker-select-option__checkbox').click();
+    await themeRow(page, deletePanel, 'Paper Fog').locator('.luker-select-option__checkbox').click();
+    await deletePanel.locator('.luker-select-bulk-toolbar__delete').click();
 
     const confirmPopup = page.locator('.popup:visible').last();
     await expect(confirmPopup).toContainText('Harbor Dusk');
@@ -186,10 +179,10 @@ test('bulk deleting a selection that includes the active user theme falls back c
     await selectThemeOption(page, 'Amber Glass');
     await expect(page.locator('#themes')).toHaveValue('Amber Glass');
 
-    await openThemeDropdown(page);
-    await themeRow(page, 'Amber Glass').locator('.luker-action-select2-option__checkbox').click();
-    await themeRow(page, 'Paper Fog').locator('.luker-action-select2-option__checkbox').click();
-    await page.locator('.luker-bulk-delete-toolbar__delete').click();
+    const panel = await openThemeDropdown(page);
+    await themeRow(page, panel, 'Amber Glass').locator('.luker-select-option__checkbox').click();
+    await themeRow(page, panel, 'Paper Fog').locator('.luker-select-option__checkbox').click();
+    await panel.locator('.luker-select-bulk-toolbar__delete').click();
 
     await page.locator('.popup:visible .popup-button-ok').last().click();
 

@@ -821,8 +821,6 @@ export async function installMinimalDirectorProfile(page, {
         // pointed at the mock by `bootstrapCustomBackend`.
         settings.llmNodeApiPresetName = '';
         settings.llmNodePresetName = '';
-        settings.requestApiPresetName = '';
-        settings.requestLlmPresetName = '';
 
         const presetLib = await import('/scripts/extensions/orchestrator/preset-library.js');
         const dirDefaults = await import('/scripts/extensions/orchestrator/director-defaults.js');
@@ -911,26 +909,82 @@ export async function createUserViaAdminUI(page, { handle, name, password = '' }
 }
 
 /**
- * Selects a theme through the rendered Select2 actionable single-select dropdown
- * attached to `#themes` (the real visible widget, not the hidden `<select>`).
+ * Resolve the `.luker-select` wrapper element from either the backing `<select>`
+ * or the wrapper itself.
+ */
+export function lukerSelectWrapper(selectOrWrapperLocator) {
+    return selectOrWrapperLocator.locator(
+        'xpath=ancestor-or-self::div[contains(concat(" ", normalize-space(@class), " "), " luker-select ")][1]',
+    );
+}
+
+/**
+ * Resolve the visible `.luker-select-trigger` control from either the backing
+ * `<select>` or its `.luker-select` wrapper.
+ */
+export function lukerSelectTrigger(selectOrWrapperLocator) {
+    return lukerSelectWrapper(selectOrWrapperLocator).locator(':scope > .luker-select-trigger');
+}
+
+/**
+ * Open a `luker-select` dropdown through its visible trigger and return the
+ * exact floating panel referenced by `aria-controls`.
+ */
+export async function openLukerSelect(page, selectOrWrapperLocator, { timeoutMs = 10_000 } = {}) {
+    const trigger = lukerSelectTrigger(selectOrWrapperLocator);
+    await expect(trigger).toBeVisible({ timeout: timeoutMs });
+    if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
+        await trigger.click();
+    }
+    const panelId = await trigger.getAttribute('aria-controls');
+    if (!panelId) {
+        throw new Error('luker-select trigger is missing aria-controls');
+    }
+    const panel = page.locator(`#${panelId}`);
+    await expect(panel).toBeVisible({ timeout: timeoutMs });
+    return panel;
+}
+
+/**
+ * Select an option in a `luker-select` dropdown through real visible UI clicks.
+ * Accepts a string value, `{ value }`, or `{ label }`.
+ */
+export async function selectLukerOption(page, selectOrWrapperLocator, target, { timeoutMs = 10_000 } = {}) {
+    const panel = await openLukerSelect(page, selectOrWrapperLocator, { timeoutMs });
+    const byLabel = Boolean(target && typeof target === 'object' && target.label !== undefined);
+    const wantedLabel = byLabel ? String(target.label) : '';
+    const wantedValue = byLabel ? '' : String((target && typeof target === 'object') ? (target.value ?? '') : (target ?? ''));
+    const escapedLabel = wantedLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedValue = wantedValue.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+
+    const findOption = () => (byLabel
+        ? panel.locator('.luker-select-option').filter({
+            has: page.locator('.luker-select-option__label', { hasText: new RegExp(`^${escapedLabel}$`) }),
+        }).first()
+        : panel.locator(`.luker-select-option[data-value="${escapedValue}"]`).first());
+
+    let opt = findOption();
+    if ((await opt.count()) === 0) {
+        const searchTerm = byLabel ? wantedLabel : wantedValue;
+        const search = panel.locator('.luker-select-search__input');
+        if (searchTerm && await search.isVisible().catch(() => false)) {
+            await search.fill(searchTerm);
+            opt = findOption();
+        }
+    }
+
+    await expect(opt).toBeVisible({ timeout: timeoutMs });
+    await opt.click();
+    await expect(panel).toBeHidden({ timeout: timeoutMs });
+}
+
+/**
+ * Selects a theme through the rendered `luker-select` dropdown attached to
+ * `#themes` (the real visible widget, not the hidden `<select>`).
  *
  * @param {import('@playwright/test').Page} page
  * @param {string} themeLabel Exact option text or theme name to select.
  */
 export async function selectThemeOption(page, themeLabel) {
-    const escaped = String(themeLabel).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const selection = page.locator('#themes + .select2-container .select2-selection');
-    await expect(selection).toBeVisible({ timeout: 10_000 });
-    await selection.click();
-
-    const dropdown = page.locator('.select2-dropdown').filter({ has: page.locator('#select2-themes-results') });
-    await expect(dropdown).toBeVisible({ timeout: 5_000 });
-
-    const optionLabel = dropdown
-        .locator('.select2-results__option .luker-action-select2-option__label')
-        .filter({ hasText: new RegExp(`^${escaped}$`) })
-        .first();
-    await expect(optionLabel).toBeVisible({ timeout: 5_000 });
-    await optionLabel.click();
-    await expect(dropdown).toBeHidden({ timeout: 5_000 });
+    await selectLukerOption(page, page.locator('#themes'), { label: themeLabel });
 }

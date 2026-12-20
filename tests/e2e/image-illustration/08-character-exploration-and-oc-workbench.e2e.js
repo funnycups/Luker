@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
-import { awaitMainUI, closeAnyOpenTopSettingsDrawer, fillTopmostPopupAndAccept, openExtensionsDrawer, openInlineDrawer } from '../_lib/page.js';
+import { awaitMainUI, closeAnyOpenTopSettingsDrawer, fillTopmostPopupAndAccept, openExtensionsDrawer, openInlineDrawer, selectLukerOption } from '../_lib/page.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import {
     closeWorkbench,
@@ -125,13 +125,6 @@ function backgroundExplorationRequests() {
         && request.body.tools?.some(tool => tool.function?.name === 'save_character_profile'));
 }
 
-async function selectMultiOption(page, select, label) {
-    await select.locator('xpath=following-sibling::span[contains(@class, "select2")][1]')
-        .locator('.select2-selection').click();
-    await page.locator('.select2-results__option').filter({ hasText: label }).click();
-    await expect(select.locator('option:checked')).toContainText([label]);
-}
-
 async function importSourceCard(page, name, primaryBook) {
     await openCharacterList(page);
     const chooser = page.waitForEvent('filechooser');
@@ -159,10 +152,12 @@ async function importSourceCard(page, name, primaryBook) {
 
 async function setCurrentAuxBook(page, name) {
     await page.locator('#world_button').click({ modifiers: ['Shift'] });
-    const popup = page.locator('.popup:visible').last();
-    await selectMultiOption(page, popup.locator('.character_extra_world_info_selector'), name);
-    await popup.locator('h3').click();
-    await popup.locator('.popup-button-ok').click();
+    const popup = page.locator('dialog.popup[open]').filter({ has: page.locator('.luker-character-lorebook-dialog') }).last();
+    await expect(popup).toBeVisible({ timeout: 5_000 });
+    await selectLukerOption(page, popup.locator('.character_extra_world_info_selector'), { label: name });
+    await expect(popup.locator('.luker-lorebook-extra-row', { hasText: name })).toBeVisible({ timeout: 5_000 });
+    await popup.locator('.popup-button-close').click();
+    await expect(popup).toBeHidden({ timeout: 5_000 });
 }
 
 function toolResults(body, name) {

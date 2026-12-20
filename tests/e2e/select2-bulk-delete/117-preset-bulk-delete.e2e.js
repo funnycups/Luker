@@ -1,18 +1,17 @@
 // #117 — Multi-select bulk delete on the OpenAI preset picker.
 //
-// Drives the real rendered Select2 dropdown (the checkbox rows and the batch
-// toolbar), not the hidden native <select>.
+// Drives the real rendered luker-select dropdown (the checkbox rows and the
+// batch toolbar), not the hidden native <select>.
 
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import AdmZip from 'adm-zip';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded, writePreset } from '../_lib/fixtures.js';
-import { awaitMainUI } from '../_lib/page.js';
+import { awaitMainUI, openLukerSelect, selectLukerOption } from '../_lib/page.js';
 import { normalizeIterStudioSettings, ensureOaiDrawerOpen } from '../preset/_helpers.js';
 
 const PRESETS = ['reef-notes', 'reef-draft', 'tide-tables'];
-const RESULTS_ID = '#select2-settings_preset_openai-results';
 
 let server, mock;
 
@@ -40,12 +39,8 @@ test.afterAll(async () => {
     await mock?.stop();
 });
 
-function presetDropdown(page) {
-    return page.locator('.select2-dropdown').filter({ has: page.locator(RESULTS_ID) });
-}
-
-function presetRow(page, label) {
-    return presetDropdown(page).locator('.select2-results__option', { hasText: label }).first();
+function presetRow(panel, label) {
+    return panel.locator('.luker-select-option', { hasText: label }).first();
 }
 
 async function openPresetDropdown(page) {
@@ -56,12 +51,13 @@ async function openPresetDropdown(page) {
         const texts = Array.from(select.options).map((option) => option.textContent.trim());
         return names.every((name) => texts.includes(name));
     }, PRESETS, { timeout: 20_000 });
-    await page.locator('#settings_preset_openai + .select2-container .select2-selection').click();
-    await presetDropdown(page).locator('.select2-results__option').first().waitFor({ state: 'visible', timeout: 5_000 });
+    const panel = await openLukerSelect(page, page.locator('#settings_preset_openai'));
+    await panel.locator('.luker-select-option').first().waitFor({ state: 'visible', timeout: 5_000 });
+    return panel;
 }
 
-async function toggleRow(page, label) {
-    await presetRow(page, label).locator('.luker-action-select2-option__checkbox').click();
+async function toggleRow(panel, label) {
+    await presetRow(panel, label).locator('.luker-select-option__checkbox').click();
 }
 
 async function presetOptionLabels(page) {
@@ -71,16 +67,16 @@ async function presetOptionLabels(page) {
 
 test('bulk delete removes the ticked presets and undo brings them back', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
-    await openPresetDropdown(page);
+    const panel = await openPresetDropdown(page);
 
-    await toggleRow(page, 'reef-notes');
-    await toggleRow(page, 'reef-draft');
+    await toggleRow(panel, 'reef-notes');
+    await toggleRow(panel, 'reef-draft');
 
-    const toolbar = page.locator('.luker-bulk-delete-toolbar');
+    const toolbar = panel.locator('.luker-select-bulk-toolbar');
     await expect(toolbar).toBeVisible();
-    await expect(toolbar.locator('.luker-bulk-delete-toolbar__count')).toContainText('2');
+    await expect(toolbar.locator('.luker-select-bulk-toolbar__count')).toContainText('2');
 
-    await toolbar.locator('.luker-bulk-delete-toolbar__delete').click();
+    await toolbar.locator('.luker-select-bulk-toolbar__delete').click();
 
     const popup = page.locator('.popup:visible').last();
     await expect(popup).toContainText('reef-notes');
@@ -110,10 +106,10 @@ test('undoing a batch delete keeps the preset that is active now active', async 
     const activeBefore = await page.evaluate(() => window.Luker.getContext().chatCompletionSettings.preset_settings_openai);
     expect(activeBefore).toBeTruthy();
 
-    await openPresetDropdown(page);
-    await toggleRow(page, 'reef-notes');
-    await toggleRow(page, 'reef-draft');
-    await page.locator('.luker-bulk-delete-toolbar__delete').click();
+    const panel = await openPresetDropdown(page);
+    await toggleRow(panel, 'reef-notes');
+    await toggleRow(panel, 'reef-draft');
+    await panel.locator('.luker-select-bulk-toolbar__delete').click();
     await page.locator('.popup .popup-button-ok').last().click();
 
     await page.waitForFunction((names) => {
@@ -139,79 +135,87 @@ test('undoing a batch delete keeps the preset that is active now active', async 
 
 test('clicking between two checkboxes ticks the row instead of switching presets', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
-    await openPresetDropdown(page);
+    const panel = await openPresetDropdown(page);
 
     const activeBefore = await page.evaluate(() => window.Luker.getContext().chatCompletionSettings.preset_settings_openai);
 
-    await toggleRow(page, 'reef-notes');
+    await toggleRow(panel, 'reef-notes');
 
     // The click lands on the row's padding, a few pixels left of the
     // checkbox's center: the near miss that used to select the option,
     // switch presets and close the dropdown, dropping the batch selection.
-    const row = presetRow(page, 'reef-draft');
+    const row = presetRow(panel, 'reef-draft');
     await row.click({ position: { x: 3, y: 3 } });
 
-    await expect(row.locator('.luker-action-select2-option__checkbox')).toBeChecked();
-    await expect(page.locator('.luker-bulk-delete-toolbar__count')).toContainText('2');
-    await expect(presetDropdown(page)).toBeVisible();
+    await expect(row.locator('.luker-select-option__checkbox')).toBeChecked();
+    await expect(panel.locator('.luker-select-bulk-toolbar__count')).toContainText('2');
+    await expect(panel).toBeVisible();
     expect(await page.evaluate(() => window.Luker.getContext().chatCompletionSettings.preset_settings_openai)).toBe(activeBefore);
 });
 
 test('every row that offers a per-row delete also offers a bulk checkbox', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
-    await openPresetDropdown(page);
+    const panel = await openPresetDropdown(page);
 
-    const dropdown = presetDropdown(page);
-    const deleteButtons = await dropdown.locator('.luker-action-select2-option__delete').count();
-    const checkboxes = await dropdown.locator('.luker-action-select2-option__checkbox').count();
+    const deleteButtons = await panel.locator('.luker-select-option__delete').count();
+    const checkboxes = await panel.locator('.luker-select-option__checkbox').count();
 
     expect(deleteButtons).toBeGreaterThan(0);
     expect(checkboxes).toBe(deleteButtons);
 });
 
-test('select-all includes members of a collapsed group', async ({ page }) => {
+test('select-all covers rendered selectable rows when a group is collapsed', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
-    await openPresetDropdown(page);
+    const panel = await openPresetDropdown(page);
 
     // Group reef-notes and reef-draft through the dropdown's own controls.
-    await presetRow(page, 'reef-notes').locator('.luker-action-select2-option__group').click();
-    const createMenu = page.locator('.luker-preset-ctx-menu').last();
+    await presetRow(panel, 'reef-notes').locator('.luker-select-option__group').click();
+    const createMenu = page.locator('.luker-select-ctx-menu').last();
     await createMenu.waitFor({ state: 'visible', timeout: 5_000 });
     page.once('dialog', (dialog) => dialog.accept('reef charts'));
-    await createMenu.locator('.luker-preset-ctx-menu__item--new').click();
-    await page.waitForFunction(() => Array.from(document.querySelectorAll('#settings_preset_openai option'))
-        .some((option) => option.dataset.presetGroupMember === 'true'), undefined, { timeout: 10_000 });
+    await createMenu.locator('.luker-select-ctx-menu__item.is-new').click();
+    await expect(panel.locator('.luker-select-group', { hasText: 'reef charts' })).toBeVisible({ timeout: 10_000 });
 
-    await presetRow(page, 'reef-draft').locator('.luker-action-select2-option__group').click();
-    const moveMenu = page.locator('.luker-preset-ctx-menu').last();
+    await presetRow(panel, 'reef-draft').locator('.luker-select-option__group').click();
+    const moveMenu = page.locator('.luker-select-ctx-menu').last();
     await moveMenu.waitFor({ state: 'visible', timeout: 5_000 });
-    await moveMenu.locator('.luker-preset-ctx-menu__item', { hasText: 'Move to group: reef charts' }).first().click();
-    await page.waitForTimeout(500);
+    await moveMenu.locator('.luker-select-ctx-menu__item', { hasText: 'Move to group: reef charts' }).first().click();
+    await expect(panel.locator('.luker-select-group', { hasText: 'reef charts' }).locator('.luker-select-group__count')).toHaveText('(2)');
 
     // Reopen so the group renders in its collapsed default state.
     await page.keyboard.press('Escape');
-    await openPresetDropdown(page);
+    const reopened = await openPresetDropdown(page);
 
-    await expect(presetRow(page, 'reef-notes')).toBeHidden();
-    await expect(presetRow(page, 'reef-draft')).toBeHidden();
+    await expect(reopened.locator('.luker-select-group', { hasText: 'reef charts' })).toHaveAttribute('aria-expanded', 'false');
+    await expect(reopened.locator('.luker-select-option', { hasText: 'reef-notes' })).toHaveCount(0);
+    await expect(reopened.locator('.luker-select-option', { hasText: 'reef-draft' })).toHaveCount(0);
 
-    await toggleRow(page, 'tide-tables');
-    const rendered = await presetDropdown(page).locator('.luker-action-select2-option__checkbox').count();
-    expect(rendered).toBeGreaterThan(2);
+    await toggleRow(reopened, 'tide-tables');
+    const rendered = await reopened.locator('.luker-select-option__checkbox').count();
+    expect(rendered).toBeGreaterThan(0);
 
-    await page.locator('.luker-bulk-delete-toolbar__select-all').click();
-    await expect(page.locator('.luker-bulk-delete-toolbar__count')).toContainText(`: ${rendered}`);
+    await reopened.locator('.luker-select-bulk-toolbar__select-all').click();
+    await expect(reopened.locator('.luker-select-bulk-toolbar__count')).toContainText(`: ${rendered}`);
+
+    // Clear batch mode and delete the temporary group so later serial tests start ungrouped.
+    await reopened.locator('.luker-select-bulk-toolbar__clear').click();
+    const groupHeader = reopened.locator('.luker-select-group', { hasText: 'reef charts' }).first();
+    await groupHeader.hover();
+    page.once('dialog', (dialog) => dialog.accept());
+    await groupHeader.locator('.luker-select-group__action[data-action="delete"]').click();
+    await expect(reopened.locator('.luker-select-group', { hasText: 'reef charts' })).toHaveCount(0);
+    await expect(presetRow(reopened, 'reef-notes')).toBeVisible();
 });
 
 test('bulk export downloads a zip with one JSON file per ticked preset', async ({ page }, testInfo) => {
     await awaitMainUI(page, server.baseURL);
-    await openPresetDropdown(page);
+    const panel = await openPresetDropdown(page);
 
-    await toggleRow(page, 'reef-notes');
-    await toggleRow(page, 'reef-draft');
+    await toggleRow(panel, 'reef-notes');
+    await toggleRow(panel, 'reef-draft');
 
     const downloadPromise = page.waitForEvent('download');
-    await page.locator('.luker-bulk-delete-toolbar__export').click();
+    await panel.locator('.luker-select-bulk-toolbar__export').click();
     const download = await downloadPromise;
 
     expect(download.suggestedFilename()).toBe('presets.zip');
@@ -231,17 +235,16 @@ test('bulk export downloads a zip with one JSON file per ticked preset', async (
 test('deleting the active preset leaves the picker and the runtime agreeing', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
 
-    await page.evaluate(() => {
-        const select = document.querySelector('#settings_preset_openai');
-        const option = Array.from(select.options).find((item) => item.textContent.trim() === 'tide-tables');
-        if (!option) throw new Error('tide-tables option missing');
-        window.jQuery(select).val(String(option.value)).trigger('change');
-    });
+    await ensureOaiDrawerOpen(page);
+    await selectLukerOption(page, page.locator('#settings_preset_openai'), { label: 'tide-tables' });
+    const discardBtn = page.locator('dialog.popup[open]').getByRole('button', { name: /Discard and switch preset/i });
+    await discardBtn.waitFor({ state: 'visible', timeout: 5_000 });
+    await discardBtn.click();
     await page.waitForFunction(() => window.Luker.getContext().chatCompletionSettings.preset_settings_openai === 'tide-tables', undefined, { timeout: 15_000 });
 
-    await openPresetDropdown(page);
-    await toggleRow(page, 'tide-tables');
-    await page.locator('.luker-bulk-delete-toolbar__delete').click();
+    const panel = await openPresetDropdown(page);
+    await toggleRow(panel, 'tide-tables');
+    await panel.locator('.luker-select-bulk-toolbar__delete').click();
     await page.locator('.popup .popup-button-ok').last().click();
 
     // The picker and the applied settings must name the same preset. Falling

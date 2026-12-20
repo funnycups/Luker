@@ -13,7 +13,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { markOnboarded, writeWorldBook } from '../_lib/fixtures.js';
 import { writeEmbeddedCharacter } from '../character/_helpers.js';
-import { awaitMainUI } from '../_lib/page.js';
+import { awaitMainUI, lukerSelectWrapper, selectLukerOption } from '../_lib/page.js';
 
 let server;
 const BOOK_NAME = 'Bryn Headland Charts';
@@ -100,16 +100,15 @@ test('World Info entries and character world button work while an extension hang
         await page.locator('#WI-SP-button .drawer-toggle').click();
         await expect(page.locator('#WorldInfo')).toBeVisible();
 
-        // Pick BOOK_NAME through the real Select2 control rendered on #world_editor_select.
-        await page.locator('#world_editor_select + .select2-container').click();
-        await page.locator('.select2-results__option', { hasText: BOOK_NAME }).click();
+        // Pick BOOK_NAME through the real luker-select control rendered on #world_editor_select.
+        await selectLukerOption(page, page.locator('#world_editor_select'), { label: BOOK_NAME });
 
         await expect(page.locator('#world_popup_entries_list .world_entry')).toHaveCount(1, { timeout: 10_000 });
         await expect(page.locator('#world_popup_entries_list .world_entry textarea[name="comment"]')).toHaveValue(ENTRY_COMMENT);
 
         // Clear the editor selection and close the World Info drawer so #world_button
         // must re-open World Info and load Ash's bound lorebook from scratch.
-        await page.locator('#world_editor_select + .select2-container .select2-selection__clear').click();
+        await lukerSelectWrapper(page.locator('#world_editor_select')).locator('.luker-select-clear').click();
         await expect(page.locator('#world_popup_entries_list .world_entry')).toHaveCount(0);
         await page.locator('#WI-SP-button .drawer-toggle').click();
         await expect(page.locator('#WorldInfo')).toBeHidden();

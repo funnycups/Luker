@@ -16,7 +16,7 @@ import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { expectCodeEditorReadOnly, replaceCodeEditorText } from '../_lib/code-editor.js';
 import { markOnboarded } from '../_lib/fixtures.js';
-import { awaitMainUI, openUserSettingsDisclosure, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
+import { awaitMainUI, lukerSelectTrigger, openUserSettingsDisclosure, selectCharacterByName, selectThemeOption } from '../_lib/page.js';
 import { accountWindow, openAccountWindow } from '../_lib/account-window.js';
 
 async function sendSlashCommand(page, commandText) {
@@ -43,7 +43,7 @@ async function openUserSettingsDrawer(page) {
     if (await closedIcon.count()) {
         await page.locator('#user-settings-button .drawer-toggle').click();
     }
-    await expect(page.locator('#themes + .select2-container')).toBeVisible();
+    await expect(lukerSelectTrigger(page.locator('#themes'))).toBeVisible();
 }
 
 async function closeUserSettingsDrawerIfOpen(page) {

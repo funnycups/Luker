@@ -17,7 +17,7 @@ import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI, selectCharacterByName } from '../_lib/page.js';
 import { openIterStudio, closeIterStudio } from '../_lib/ui-iter-studio.js';
-import { getExtensionSettingField, openExtensionSettingsCard } from '../_lib/ui-workbench.js';
+import { getExtensionSettingField, openExtensionSettingsCard, switchWorkbenchTab } from '../_lib/ui-workbench.js';
 import { normalizeIterStudioSettings } from '../preset/_helpers.js';
 import { takeDocScreenshot } from '../_lib/doc-screenshots.js';
 
@@ -130,20 +130,24 @@ test.describe('#101 — CEA editor read tools via the shared lorebook executor',
         await closeIterStudio(page);
     });
 
-    test('settings panel persists edits and cleans up legacy maxJournalEntries on save', async ({ page }) => {
+    test('settings panel persists edits, cleans up legacy maxJournalEntries, and defers AI routing to Workbench Settings', async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
         const panel = await openExtensionSettingsCard(page, 'character-editor-assistant');
 
-        await expect((await getExtensionSettingField(panel, 'requestLlmPresetName')).locator('select').first()).toBeVisible();
-
         // A real settings change persists the CEA block and drops legacy maxJournalEntries.
         const retries = (await getExtensionSettingField(panel, 'toolCallRetryMax')).locator('input').first();
+        await expect(retries).toBeVisible();
         await retries.fill('4');
         await retries.press('Tab');
         await expect.poll(() => readCeaSettings(server.dataRoot).toolCallRetryMax, { timeout: 15_000 }).toBe(4);
         expect(Object.hasOwn(readCeaSettings(server.dataRoot), 'maxJournalEntries')).toBe(false);
 
         await takeDocScreenshot(panel, resolve(REPO_ROOT, 'docs/public/images/card-editor-popup/cea-extensions-panel.png'));
+
+        const settingsWin = await switchWorkbenchTab(page, 'settings');
+        await expect(settingsWin.locator('.wb-ai-shared select')).toHaveCount(2, { timeout: 15_000 });
+        await settingsWin.locator('.wb-ai-targets-summary').click();
+        await expect(settingsWin.locator('.wb-ai-targets tbody tr')).not.toHaveCount(0);
     });
 
     test('a settings save while the retries field is being edited keeps the typed value', async ({ page }) => {
@@ -151,22 +155,22 @@ test.describe('#101 — CEA editor read tools via the shared lorebook executor',
         const panel = await openExtensionSettingsCard(page, 'character-editor-assistant');
 
         const retries = (await getExtensionSettingField(panel, 'toolCallRetryMax')).locator('input').first();
-        const llmPreset = (await getExtensionSettingField(panel, 'requestLlmPresetName')).locator('select').first();
-        await expect(llmPreset).toBeVisible();
-        const presetValues = await llmPreset.locator('option').evaluateAll(options => options.map(o => o.value));
-        const presetName = presetValues.find(Boolean);
-        expect(presetName).toBeTruthy();
+        const promptField = await getExtensionSettingField(panel, 'editorIterationSystemPrompt', { groupId: 'prompts' });
+        const promptArea = promptField.locator('textarea').first();
+        await expect(promptArea).toBeVisible();
+        const updatedPrompt = `${await promptArea.inputValue()}\n# E2E save marker`;
 
-        // Trigger a debounced settings save via real UI change on the preset
-        // selector, then immediately focus and type into retries before
-        // the save returns and emits SETTINGS_UPDATED.
+        // Trigger a debounced settings save via real UI change on the prompt
+        // textarea, then immediately focus and type into retries before the
+        // save returns and emits SETTINGS_UPDATED.
         const saved = page.waitForResponse(r => /\/api\/settings\/(save|patch)$/.test(new URL(r.url()).pathname) && r.ok());
-        await llmPreset.selectOption(presetName);
+        await promptArea.fill(updatedPrompt);
+        await promptArea.press('Tab');
         await retries.click();
         await retries.fill('7');
         await expect(retries).toBeFocused();
         await saved;
-        await expect.poll(() => readCeaSettings(server.dataRoot).requestLlmPresetName, { timeout: 15_000 }).toBe(presetName);
+        await expect.poll(() => readCeaSettings(server.dataRoot).editorIterationSystemPrompt, { timeout: 15_000 }).toBe(updatedPrompt);
         await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
         await expect(retries).toBeFocused();
         await expect(retries).toHaveValue('7');

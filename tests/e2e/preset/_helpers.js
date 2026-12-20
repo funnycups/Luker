@@ -14,9 +14,10 @@
 //     doesn't update oai_settings.<key>).
 //   - openAiResponseConfigDrawer: open the AI Response Configuration
 //     drawer when it is closed.
-//   - normalizeIterStudioSettings: rewrite settings.json to clear the
-//     dev-only requestApiPresetName / requestLlmPresetName so iter-studio
-//     LLM requests don't get rerouted via a missing connection profile.
+//   - normalizeIterStudioSettings: rewrite settings.json to clear any
+//     legacy plugin iteration AI keys, Workbench AI overrides, and
+//     global auxiliary AI bindings so iter-studio LLM requests stay on
+//     the mock backend.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -29,9 +30,16 @@ export function normalizeIterStudioSettings(dataRoot) {
     s.oai_settings.stream_openai = false;
     for (const key of ['completion_preset_assistant', 'orchestrator', 'memory_graph', 'character_editor_assistant']) {
         if (s.extension_settings?.[key]) {
-            s.extension_settings[key].requestLlmPresetName = '';
-            s.extension_settings[key].requestApiPresetName = '';
+            delete s.extension_settings[key].requestLlmPresetName;
+            delete s.extension_settings[key].requestApiPresetName;
         }
+    }
+    if (s.extension_settings?.workbench && typeof s.extension_settings.workbench === 'object') {
+        s.extension_settings.workbench.ai = {};
+    }
+    if (s.extension_settings?.connectionManager && typeof s.extension_settings.connectionManager === 'object') {
+        s.extension_settings.connectionManager.auxiliaryProfile = '';
+        s.extension_settings.connectionManager.auxiliaryPreset = '';
     }
     writeFileSync(sp, JSON.stringify(s, null, 4));
 }

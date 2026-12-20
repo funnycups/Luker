@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
-import { awaitMainUI, reloadAndAwait } from '../_lib/page.js';
+import { awaitMainUI, lukerSelectTrigger, reloadAndAwait, selectLukerOption } from '../_lib/page.js';
 import { ensureOaiDrawerOpen } from '../preset/_helpers.js';
 
 test.describe.configure({ mode: 'serial' });
@@ -107,14 +107,8 @@ test('hydrates non-selected OpenAI preset on demand via UI selection without spe
     await expect(page.locator('#main_api')).toBeVisible();
     await page.locator('#main_api').selectOption('openai');
     await ensureOaiDrawerOpen(page);
-    const select2Container = page.locator('#settings_preset_openai + .select2-container');
-    await expect(select2Container.locator('.select2-selection')).toBeVisible({ timeout: 5000 });
-    await select2Container.locator('.select2-selection').click();
-    const searchField = page.locator('.select2-container--open .select2-search__field');
-    if (await searchField.isVisible().catch(() => false)) {
-        await searchField.fill('Secondary_A');
-    }
-    await page.locator('.select2-results__option', { hasText: 'Secondary_A' }).first().click();
+    await expect(lukerSelectTrigger(page.locator('#settings_preset_openai'))).toBeVisible({ timeout: 5000 });
+    await selectLukerOption(page, page.locator('#settings_preset_openai'), { label: 'Secondary_A' });
 
     await expect.poll(async () => Number(await page.locator('#temp_counter_openai').inputValue()), { timeout: 10_000 })
         .toBeCloseTo(1.23, 5);
@@ -176,16 +170,11 @@ test('lazy-loads non-selected formatting templates and movingUI at bootstrap and
     }
 
     const selectVisibleTemplate = async (selectId, optionText) => {
-        const container = page.locator(`#${selectId} + .select2-container`);
-        if (await container.count()) {
-            await container.locator('.select2-selection').click();
-            const searchField = page.locator('.select2-container--open .select2-search__field');
-            if (await searchField.isVisible().catch(() => false)) {
-                await searchField.fill(optionText);
-            }
-            await page.locator('.select2-results__option', { hasText: optionText }).first().click();
+        const selectEl = page.locator(`#${selectId}`);
+        if (await lukerSelectTrigger(selectEl).count()) {
+            await selectLukerOption(page, selectEl, { label: optionText });
         } else {
-            await page.locator(`#${selectId}`).selectOption(optionText);
+            await selectEl.selectOption(optionText);
         }
     };
 
