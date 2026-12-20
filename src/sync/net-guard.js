@@ -18,7 +18,7 @@ export function guardedLanFetch(owner, network) {
 /**
  * Constructor-only network fixtures may replace DNS and certificate trust, not
  * policy, the selected dial address, or TLS identity verification.
- * @typedef {{ resolveAll?: (hostname: string) => Promise<Array<{address: string, family: 4|6}>>, ca?: string|Buffer, onValidatedDial?: (observation: {hostname: string, address: string, family: 4|6, port: number}) => void }} NetworkFixtureOptions
+ * @typedef {{ resolveAll?: (hostname: string) => Promise<Array<{address: string, family: 4|6}>>, resolveProxy?: (url: string) => string | Promise<string>, ca?: string|Buffer, onValidatedDial?: (observation: {hostname: string, address: string, family: 4|6, port: number}) => void }} NetworkFixtureOptions
  * @typedef {{ owner: import('./pipeline/sync-hooks.js').SyncOwner, enableAccounts: boolean, allowPrivateAddressesForUsers?: boolean, network?: NetworkFixtureOptions }} SyncNetworkOptions
  */
 
@@ -77,6 +77,7 @@ export function createSyncAgents({ owner, enableAccounts, allowPrivateAddressesF
     return createGuardedHttpAgents({
         allowPrivate: permitsPrivate,
         resolveAll: network.resolveAll,
+        resolveProxy: network.resolveProxy,
         ca: network.ca,
         onValidatedDial: network.onValidatedDial,
         createError: createSyncTransportError,

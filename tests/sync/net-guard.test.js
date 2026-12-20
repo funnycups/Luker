@@ -7,6 +7,7 @@ import https from 'node:https';
 import storage from 'node-persist';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { pathToFileURL } from 'node:url';
 import { createSyncAgents, createSyncFetch, isPrivateSyncPermitted, isProhibitedSyncAddress } from '../../src/sync/net-guard.js';
 import { ownerFromUser } from '../../src/sync/sync-service.js';
 import { startDnsFixture, startHttpFixture, startTlsFixture } from './_lib/network-fixtures.js';
@@ -58,25 +59,85 @@ describe('connection-bound sync policy', () => {
         return server.url.replace('127.0.0.1', name);
     }
 
-    test('the default Node resolver accepts ENODATA but rejects mixed answers and family failures', async () => {
-        // Deliberately omit resolveAll: these packets exercise the imported
-        // node:dns/promises functions in the production default path.
+    test('the default Node resolver uses OS lookup even when c-ares servers are unreachable', async () => {
+        const netGuardUrl = pathToFileURL(path.resolve('../src/sync/net-guard.js')).href;
+        const script = [
+            'import dns from \'node:dns/promises\';',
+            'import { syncBuiltinESMExports } from \'node:module\';',
+            'dns.setServers([\'127.0.0.1:1\']);',
+            'syncBuiltinESMExports();',
+            `const { createSyncFetch } = await import(${JSON.stringify(netGuardUrl)});`,
+            'const fetch = createSyncFetch({ enableAccounts: true, owner: { getCurrentProfile: async () => ({ enabled: true, admin: process.argv[2] === \'admin\' }) } });',
+            'try {',
+            '    const response = await fetch(process.argv[1]);',
+            '    console.log(JSON.stringify({ status: response.status, body: await response.text() }));',
+            '} catch (error) {',
+            '    console.log(JSON.stringify({ code: error.code }));',
+            '}',
+        ].join('\n');
         const request = async (url, profile = '') => {
             const { stdout } = await promisify(execFile)(process.execPath, [...process.execArgv.filter(value => value === '--jitless'),
-                path.resolve('sync/_lib/default-dns-child.mjs'), dns.serverAddress, url, profile]);
+                '--input-type=module', '-e', script, url, profile]);
             return JSON.parse(stdout);
         };
-        dns.setAnswers('peer.sync.test', { a: ['127.0.0.1'], aaaa: [] });
-        expect(await request(nameUrl(), 'admin')).toEqual({ status: 200, body: 'ok' });
+        const localhostUrl = server.url.replace('127.0.0.1', 'localhost');
+        expect(await request(localhostUrl, 'admin')).toEqual({ status: 200, body: 'ok' });
         expect(server.hits).toHaveLength(1);
-        dns.setAnswers('peer.sync.test', { a: ['8.8.8.8'], aaaa: ['::1'] });
-        expect(await request(nameUrl())).toEqual({ code: 'SYNC_PRIVATE_ADDRESS' });
-        dns.setAnswers('peer.sync.test', { a: ['8.8.8.8'], aaaa: [], servfailType: 28 });
-        expect(await request(nameUrl())).toEqual({ code: 'ESERVFAIL' });
-        expect(await request(nameUrl('missing.sync.test'))).toEqual({ code: 'ENOTFOUND' });
+        expect(await request(localhostUrl)).toEqual({ code: 'SYNC_PRIVATE_ADDRESS' });
         expect(server.hits).toHaveLength(1);
-        expect(dns.queries.filter(query => query.hostname === 'peer.sync.test').map(query => query.type).sort()).toEqual([1, 1, 1, 28, 28, 28]);
-        expect(dns.queries.filter(query => query.hostname === 'missing.sync.test').map(query => query.type).sort()).toEqual([1, 28]);
+    });
+
+    test('createSyncFetch routes through an active proxy and still blocks non-admin private targets and mid-flight revocation', async () => {
+        const proxyHits = [];
+        const proxyServer = http.createServer((req, res) => {
+            proxyHits.push({ url: req.url, host: req.headers.host });
+            res.end('via-proxy');
+        });
+        await new Promise(resolve => proxyServer.listen(0, '127.0.0.1', resolve));
+        cleanup.push(() => new Promise((resolve, reject) => {
+            proxyServer.close(error => (error ? reject(error) : resolve()));
+            proxyServer.closeAllConnections();
+        }));
+        const proxyUrl = `http://127.0.0.1:${proxyServer.address().port}`;
+
+        // Single-user / admin request routes through proxy without requiring local DNS.
+        await store.setItem('alice', { handle: 'alice', enabled: true, admin: true });
+        const adminFetch = fetchFor({
+            network: {
+                resolveAll: async () => { throw new Error('local DNS must not be required when proxied as admin'); },
+                resolveProxy: async () => proxyUrl,
+            },
+        });
+        const adminRes = await adminFetch('http://proxy-only.sync.invalid/ping');
+        expect(await adminRes.text()).toBe('via-proxy');
+        expect(proxyHits).toHaveLength(1);
+
+        // Non-admin with private DNS target is blocked before contacting proxy.
+        await store.setItem('alice', { handle: 'alice', enabled: true, admin: false });
+        dns.setAnswers('private.sync.test', { a: ['127.0.0.1'], aaaa: [] });
+        const userFetch = fetchFor({ network: { resolveAll: dns.resolveAll, resolveProxy: async () => proxyUrl } });
+        await expect(userFetch('http://private.sync.test/secret')).rejects.toMatchObject({ code: 'SYNC_PRIVATE_ADDRESS' });
+        expect(proxyHits).toHaveLength(1);
+
+        // Non-admin with public DNS target routes through proxy after SSRF check.
+        dns.setAnswers('public.sync.test', { a: ['93.184.216.34'], aaaa: [] });
+        const publicRes = await userFetch('http://public.sync.test/ok');
+        expect(await publicRes.text()).toBe('via-proxy');
+        expect(proxyHits).toHaveLength(2);
+
+        // Admin revoked mid-flight while proxy resolves falls back to SSRF validation and blocks private target.
+        await store.setItem('alice', { handle: 'alice', enabled: true, admin: true });
+        const revokedFetch = fetchFor({
+            network: {
+                resolveAll: dns.resolveAll,
+                resolveProxy: async () => {
+                    await store.setItem('alice', { handle: 'alice', enabled: true, admin: false });
+                    return proxyUrl;
+                },
+            },
+        });
+        await expect(revokedFetch('http://private.sync.test/revoked')).rejects.toMatchObject({ code: 'SYNC_PRIVATE_ADDRESS' });
+        expect(proxyHits).toHaveLength(2);
     });
 
     test.each(['fetch-abort', 'native-signal', 'native-destroy', 'agents-destroy', 'http-agent-destroy'])('no late dial after held DNS cancellation: %s', async mode => {

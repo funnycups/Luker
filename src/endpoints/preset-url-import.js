@@ -511,6 +511,7 @@ export async function fetchRemotePresetJson(rawUrl, {
                 agents = createGuardedHttpAgents({
                     allowPrivate: false,
                     resolveAll,
+                    resolveProxy: () => '',
                     ca,
                 });
                 agent = current.parsed.protocol === 'https:' ? agents.httpsAgent : agents.httpAgent;

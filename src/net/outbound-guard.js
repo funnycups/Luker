@@ -1,8 +1,11 @@
-import { resolve4, resolve6 } from 'node:dns/promises';
+import { lookup } from 'node:dns/promises';
 import net from 'node:net';
 import tls from 'node:tls';
 import { Agent } from 'agent-base';
+import { proxies } from 'proxy-agent';
 import ipaddr from 'ipaddr.js';
+import { resolveProxyForUrl } from '../request-proxy.js';
+import { sanitizeUrl } from '../util/redact.js';
 
 const PROHIBITED_CIDRS = [
     '0.0.0.0/8',
@@ -70,21 +73,9 @@ export function isProhibitedAddress(address) {
     return PROHIBITED_CIDRS.some(([range, bits]) => range.kind() === parsed.kind() && parsed.match(range, bits));
 }
 
-async function resolveFamily(hostname, resolve, family) {
-    try {
-        return (await resolve(hostname)).map(address => ({ address, family }));
-    } catch (error) {
-        // NXDOMAIN, SERVFAIL and timeouts must not be hidden by another family.
-        if (error.code === 'ENODATA') return [];
-        throw error;
-    }
-}
-
 async function defaultResolveAll(hostname) {
-    return (await Promise.all([
-        resolveFamily(hostname, resolve4, 4),
-        resolveFamily(hostname, resolve6, 6),
-    ])).flat();
+    return (await lookup(hostname, { all: true }))
+        .map(({ address, family }) => ({ address, family }));
 }
 
 async function resolveHostAnswers(rawHostname, { resolveAll, allowPrivate, checkActive, createError }) {
@@ -136,7 +127,7 @@ export async function resolveAndValidatePublicHost(hostname, {
 }
 
 class GuardedHttpAgent extends Agent {
-    constructor(secure, { allowPrivate, resolveAll, ca, onValidatedDial, createError }) {
+    constructor(secure, { allowPrivate, resolveAll, resolveProxy, ca, onValidatedDial, createError }) {
         super({ keepAlive: false });
         this.secure = secure;
         this.protocol = secure ? 'https:' : 'http:';
@@ -146,6 +137,7 @@ class GuardedHttpAgent extends Agent {
         this.ownedSockets = new Set();
         this.allowPrivate = allowPrivate;
         this.resolveAll = resolveAll;
+        this.resolveProxy = resolveProxy;
         this.ca = ca;
         this.onValidatedDial = onValidatedDial;
         this.createError = createError;
@@ -179,11 +171,13 @@ class GuardedHttpAgent extends Agent {
         this.pendingConnections.add(cancel);
         req.once('abort', cancel);
         req.once('close', cancel);
+        const activeConnection = this.connectActive(req, options, checkActive, socket => {
+            producedSocket = socket;
+        });
+        activeConnection.catch(() => {});
         try {
             return await Promise.race([
-                this.connectActive(options, checkActive, socket => {
-                    producedSocket = socket;
-                }),
+                activeConnection,
                 cancellation,
             ]);
         } finally {
@@ -193,12 +187,128 @@ class GuardedHttpAgent extends Agent {
         }
     }
 
-    async connectActive(options, checkActive, onSocket) {
+    async resolveProxyUrl(targetUrl) {
+        if (typeof this.resolveProxy !== 'function') {
+            return '';
+        }
+        return String((await this.resolveProxy(targetUrl)) || '').trim();
+    }
+
+    async connectViaProxy(req, proxyUrl, { hostname, literalFamily, port, checkActive, onSocket }) {
+        const sanitizedProxy = sanitizeUrl(proxyUrl);
+        let parsedProxy;
+        try {
+            parsedProxy = new URL(proxyUrl);
+        } catch {
+            const error = this.createError('PROXY_ERROR', `Invalid proxy URL: ${sanitizedProxy}`);
+            error.proxyUrl = sanitizedProxy;
+            throw error;
+        }
+        const proxyProto = parsedProxy.protocol.replace(/:$/, '');
+        if (!Object.hasOwn(proxies, proxyProto)) {
+            const error = this.createError('PROXY_ERROR', `Unsupported proxy protocol: ${parsedProxy.protocol}`);
+            error.proxyUrl = sanitizedProxy;
+            throw error;
+        }
+
+        const ProxyAgentCtor = await proxies[proxyProto][this.secure ? 1 : 0]();
+        checkActive();
+
+        const proxyAgent = new ProxyAgentCtor(proxyUrl, { keepAlive: false });
+        const connectOpts = {
+            host: hostname,
+            port,
+            secureEndpoint: this.secure,
+            ...(this.secure ? {
+                ca: this.ca,
+                rejectUnauthorized: true,
+                servername: literalFamily ? undefined : hostname,
+                checkServerIdentity: (_hostname, cert) => tls.checkServerIdentity(hostname, cert),
+            } : {}),
+        };
+
+        let socket;
+        try {
+            socket = await proxyAgent.connect(req, connectOpts);
+        } catch (error) {
+            proxyAgent.destroy();
+            if (error instanceof Error) {
+                error.proxyUrl = sanitizedProxy;
+                throw error;
+            }
+            const wrapped = new Error(typeof error?.message === 'string' ? error.message : String(error));
+            if (typeof error?.code === 'string') wrapped.code = error.code;
+            if (typeof error?.syscall === 'string') wrapped.syscall = error.syscall;
+            if (typeof error?.errno === 'number') wrapped.errno = error.errno;
+            if (typeof error?.address === 'string') wrapped.address = error.address;
+            if (error?.port !== undefined) wrapped.port = error.port;
+            if (typeof error?.hostname === 'string') wrapped.hostname = error.hostname;
+            wrapped.proxyUrl = sanitizedProxy;
+            throw wrapped;
+        }
+
+        this.ownedSockets.add(socket);
+        onSocket(socket);
+        socket.once('close', () => {
+            this.ownedSockets.delete(socket);
+            proxyAgent.destroy();
+        });
+        try {
+            checkActive();
+        } catch (error) {
+            socket.destroy();
+            proxyAgent.destroy();
+            throw error;
+        }
+        return socket;
+    }
+
+    async connectActive(req, options, checkActive, onSocket) {
         const isDynamicPolicy = typeof this.allowPrivate === 'function';
         const initialPermission = isDynamicPolicy ? await this.allowPrivate() : Boolean(this.allowPrivate);
         checkActive();
 
-        const { hostname, literalFamily, answers } = await resolveHostAnswers(options.host ?? options.hostname, {
+        const rawHost = options.host ?? options.hostname;
+        const hostname = normalizeHostname(rawHost);
+        if (!hostname || /\s/.test(hostname)) {
+            throw this.createError('DNS_ERROR', 'Hostname has no valid address');
+        }
+        const literalFamily = net.isIP(hostname);
+        const port = Number(options.port ?? this.defaultPort);
+        if (!initialPermission && (isProhibitedHostname(hostname) || (literalFamily && isProhibitedAddress(hostname)))) {
+            throw this.createError('PRIVATE_ADDRESS', 'Outbound connection to a prohibited address is not permitted');
+        }
+
+        const formattedHost = literalFamily === 6 ? `[${hostname}]` : hostname;
+        const portSuffix = Number.isFinite(port) && port !== this.defaultPort ? `:${port}` : '';
+        const reqPath = typeof req.path === 'string' && req.path.startsWith('/') ? req.path : '/';
+        const targetUrl = `${this.protocol}//${formattedHost}${portSuffix}${reqPath}`;
+
+        // When private targets are permitted (single-user or admin), honor an
+        // active proxy without requiring local DNS so proxy-only networks work.
+        if (initialPermission) {
+            const proxyUrl = await this.resolveProxyUrl(targetUrl);
+            checkActive();
+            if (proxyUrl) {
+                const permitted = isDynamicPolicy ? await this.allowPrivate() : initialPermission;
+                checkActive();
+                if (permitted) {
+                    return this.connectViaProxy(req, proxyUrl, { hostname, literalFamily, port, checkActive, onSocket });
+                }
+                const validated = await resolveHostAnswers(hostname, {
+                    resolveAll: this.resolveAll,
+                    allowPrivate: false,
+                    checkActive,
+                    createError: this.createError,
+                });
+                if (isProhibitedHostname(validated.hostname) || validated.answers.some(answer => isProhibitedAddress(answer.address))) {
+                    throw this.createError('PRIVATE_ADDRESS', 'Outbound connection to a prohibited address is not permitted');
+                }
+                return this.connectViaProxy(req, proxyUrl, { hostname: validated.hostname, literalFamily: validated.literalFamily, port, checkActive, onSocket });
+            }
+        }
+
+        const { answers } = await resolveHostAnswers(hostname, {
             resolveAll: this.resolveAll,
             allowPrivate: initialPermission,
             checkActive,
@@ -212,13 +322,43 @@ class GuardedHttpAgent extends Agent {
             throw this.createError('PRIVATE_ADDRESS', 'Outbound connection to a prohibited address is not permitted');
         }
 
+        if (!initialPermission) {
+            const proxyUrl = await this.resolveProxyUrl(targetUrl);
+            checkActive();
+            if (proxyUrl) {
+                if (isDynamicPolicy) {
+                    const stillPermitted = await this.allowPrivate();
+                    checkActive();
+                    if (containsPrivate && !stillPermitted) {
+                        throw this.createError('PRIVATE_ADDRESS', 'Outbound connection to a prohibited address is not permitted');
+                    }
+                }
+                return this.connectViaProxy(req, proxyUrl, { hostname, literalFamily, port, checkActive, onSocket });
+            }
+        }
+
         const { address, family } = answers[0];
-        const port = Number(options.port ?? this.defaultPort);
         // A separate immutable observation cannot change the selected target.
         this.onValidatedDial?.(Object.freeze({ hostname, address, family, port }));
         checkActive();
 
-        const target = { host: address, port, family };
+        const pinnedAnswers = answers.map(entry => ({ address: entry.address, family: entry.family }));
+        const target = pinnedAnswers.length > 1 ? {
+            host: hostname,
+            port,
+            autoSelectFamily: true,
+            lookup: (_host, opts, callback) => {
+                if (typeof opts === 'function') {
+                    opts(null, pinnedAnswers[0].address, pinnedAnswers[0].family);
+                    return;
+                }
+                if (opts?.all) {
+                    callback(null, pinnedAnswers.map(entry => ({ ...entry })));
+                    return;
+                }
+                callback(null, pinnedAnswers[0].address, pinnedAnswers[0].family);
+            },
+        } : { host: address, port, family };
         const socket = this.secure ? tls.connect({
             ...target,
             ca: this.ca,
@@ -243,12 +383,13 @@ class GuardedHttpAgent extends Agent {
 }
 
 /**
- * Build non-pooled HTTP and HTTPS agents that validate DNS answers and pin the
- * selected IP at every connection boundary.
+ * Build non-pooled HTTP and HTTPS agents that validate DNS answers, honor
+ * configured outbound proxies, and pin the selected IP on direct connections.
  *
  * @param {object} [options]
  * @param {boolean | (() => Promise<boolean>)} [options.allowPrivate]
  * @param {(hostname: string) => Promise<Array<{ address: string, family: 4 | 6 }>>} [options.resolveAll]
+ * @param {(url: string) => string | Promise<string>} [options.resolveProxy]
  * @param {string | Buffer} [options.ca]
  * @param {(observation: { hostname: string, address: string, family: 4 | 6, port: number }) => void} [options.onValidatedDial]
  * @param {(code: string, message: string) => Error} [options.createError]
@@ -257,11 +398,12 @@ class GuardedHttpAgent extends Agent {
 export function createGuardedHttpAgents({
     allowPrivate = false,
     resolveAll = defaultResolveAll,
+    resolveProxy = resolveProxyForUrl,
     ca,
     onValidatedDial,
     createError = defaultCreateError,
 } = {}) {
-    const config = { allowPrivate, resolveAll, ca, onValidatedDial, createError };
+    const config = { allowPrivate, resolveAll, resolveProxy, ca, onValidatedDial, createError };
     const httpAgent = new GuardedHttpAgent(false, config);
     const httpsAgent = new GuardedHttpAgent(true, config);
     return {

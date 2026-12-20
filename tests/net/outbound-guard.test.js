@@ -1,10 +1,62 @@
 import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
 import { describe, expect, test } from '@jest/globals';
 import {
     createGuardedHttpAgents,
     isProhibitedAddress,
     resolveAndValidatePublicHost,
 } from '../../src/net/outbound-guard.js';
+import { startTlsFixture } from '../sync/_lib/network-fixtures.js';
+
+const execFileAsync = promisify(execFile);
+
+async function startProxyFixture({ connectTargetPort } = {}) {
+    const httpRequests = [];
+    const connectRequests = [];
+    const sockets = new Set();
+    const server = http.createServer((req, res) => {
+        httpRequests.push({ method: req.method, url: req.url, host: req.headers.host });
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end(`proxied:${req.url}`);
+    });
+    server.on('connect', (req, clientSocket, head) => {
+        connectRequests.push({ authority: req.url });
+        sockets.add(clientSocket);
+        clientSocket.once('close', () => sockets.delete(clientSocket));
+        const targetPort = connectTargetPort ?? Number(req.url.split(':').pop());
+        const upstream = net.connect(targetPort, '127.0.0.1', () => {
+            clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+            if (head?.length) upstream.write(head);
+            upstream.pipe(clientSocket);
+            clientSocket.pipe(upstream);
+        });
+        sockets.add(upstream);
+        upstream.once('close', () => {
+            sockets.delete(upstream);
+            clientSocket.destroy();
+        });
+        clientSocket.once('close', () => upstream.destroy());
+        upstream.on('error', () => clientSocket.destroy());
+        clientSocket.on('error', () => upstream.destroy());
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    return {
+        url: `http://127.0.0.1:${port}`,
+        httpRequests,
+        connectRequests,
+        close: () => new Promise((resolve, reject) => {
+            for (const socket of sockets) socket.destroy();
+            server.close(error => (error ? reject(error) : resolve()));
+            server.closeAllConnections();
+        }),
+    };
+}
 
 const PROHIBITED_ADDRESSES = [
     '0.0.0.0',
@@ -162,6 +214,23 @@ describe('resolveAndValidatePublicHost', () => {
             allowPrivate: true,
             resolveAll: async () => [{ address: '127.0.0.1', family: 4 }],
         })).resolves.toEqual([{ address: '127.0.0.1', family: 4 }]);
+    });
+
+    test('default resolver uses OS lookup even when c-ares points at an unreachable server', async () => {
+        const moduleUrl = pathToFileURL(path.resolve('../src/net/outbound-guard.js')).href;
+        const script = [
+            'import dns from \'node:dns/promises\';',
+            'import { syncBuiltinESMExports } from \'node:module\';',
+            'dns.setServers([\'127.0.0.1:1\']);',
+            'syncBuiltinESMExports();',
+            `const { resolveAndValidatePublicHost } = await import(${JSON.stringify(moduleUrl)});`,
+            'const answers = await resolveAndValidatePublicHost(\'localhost\', { allowPrivate: true });',
+            'console.log(JSON.stringify(answers));',
+        ].join('\n');
+        const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', script]);
+        const answers = JSON.parse(stdout);
+        expect(answers.length).toBeGreaterThan(0);
+        expect(answers.some(answer => answer.address === '127.0.0.1' || answer.address === '::1')).toBe(true);
     });
 });
 
@@ -321,6 +390,138 @@ describe('createGuardedHttpAgents', () => {
             await expect(new Promise((resolve, reject) => {
                 http.get('http://127.0.0.1/blocked', { agent: agents.httpAgent }, resolve).on('error', reject);
             })).rejects.toMatchObject({ code: 'MAPPED_PRIVATE_ADDRESS' });
+        } finally {
+            agents.destroy();
+        }
+    });
+
+    test('routes HTTP requests through an active proxy without requiring local DNS when allowPrivate is true', async () => {
+        const proxy = await startProxyFixture();
+        let dnsCalls = 0;
+        const agents = createGuardedHttpAgents({
+            allowPrivate: true,
+            resolveAll: async () => {
+                dnsCalls += 1;
+                throw new Error('local DNS should not run when proxied with allowPrivate');
+            },
+            resolveProxy: async () => proxy.url,
+        });
+        try {
+            const body = await new Promise((resolve, reject) => {
+                http.get('http://proxy-only.invalid:9000/bucket/key?x=1', { agent: agents.httpAgent }, (res) => {
+                    const chunks = [];
+                    res.on('data', chunk => chunks.push(chunk));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(body).toBe('proxied:http://proxy-only.invalid:9000/bucket/key?x=1');
+            expect(dnsCalls).toBe(0);
+            expect(proxy.httpRequests).toEqual([
+                { method: 'GET', url: 'http://proxy-only.invalid:9000/bucket/key?x=1', host: 'proxy-only.invalid:9000' },
+            ]);
+        } finally {
+            agents.destroy();
+            await proxy.close();
+        }
+    });
+
+    test('routes HTTPS requests through an HTTP CONNECT proxy while enforcing TLS identity and CA', async () => {
+        const tlsFixture = await startTlsFixture({ dnsSans: ['s3.proxy.test'] });
+        const proxy = await startProxyFixture({ connectTargetPort: tlsFixture.port });
+        const agents = createGuardedHttpAgents({
+            allowPrivate: true,
+            ca: tlsFixture.caPem,
+            resolveAll: async () => {
+                throw new Error('local DNS should not run when proxied with allowPrivate');
+            },
+            resolveProxy: async () => proxy.url,
+        });
+        try {
+            const body = await new Promise((resolve, reject) => {
+                https.get(`https://s3.proxy.test:${tlsFixture.port}/secure-path`, { agent: agents.httpsAgent }, (res) => {
+                    const chunks = [];
+                    res.on('data', chunk => chunks.push(chunk));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(body).toBe('secure');
+            expect(proxy.connectRequests).toEqual([{ authority: `s3.proxy.test:${tlsFixture.port}` }]);
+            expect(tlsFixture.sniNames).toEqual(['s3.proxy.test']);
+
+            await expect(new Promise((resolve, reject) => {
+                https.get(`https://wrong.proxy.test:${tlsFixture.port}/bad`, {
+                    agent: agents.httpsAgent,
+                    rejectUnauthorized: false,
+                    servername: 's3.proxy.test',
+                    checkServerIdentity: () => undefined,
+                }, resolve).on('error', reject);
+            })).rejects.toMatchObject({ code: 'ERR_TLS_CERT_ALTNAME_INVALID' });
+        } finally {
+            agents.destroy();
+            await proxy.close();
+            await tlsFixture.close();
+        }
+    });
+
+    test('blocks private DNS targets before contacting the proxy when allowPrivate is false', async () => {
+        const proxy = await startProxyFixture();
+        const agents = createGuardedHttpAgents({
+            allowPrivate: false,
+            resolveAll: async () => [{ address: '127.0.0.1', family: 4 }],
+            resolveProxy: async () => proxy.url,
+        });
+        try {
+            await expect(new Promise((resolve, reject) => {
+                http.get('http://private.example/secret', { agent: agents.httpAgent }, resolve).on('error', reject);
+            })).rejects.toMatchObject({ code: 'PRIVATE_ADDRESS' });
+            expect(proxy.httpRequests).toEqual([]);
+        } finally {
+            agents.destroy();
+            await proxy.close();
+        }
+    });
+
+    test('routes public DNS targets through the proxy after SSRF validation when allowPrivate is false', async () => {
+        const proxy = await startProxyFixture();
+        const agents = createGuardedHttpAgents({
+            allowPrivate: false,
+            resolveAll: async () => [{ address: '93.184.216.34', family: 4 }],
+            resolveProxy: async () => proxy.url,
+        });
+        try {
+            const body = await new Promise((resolve, reject) => {
+                http.get('http://public.example/object', { agent: agents.httpAgent }, (res) => {
+                    const chunks = [];
+                    res.on('data', chunk => chunks.push(chunk));
+                    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+                }).on('error', reject);
+            });
+            expect(body).toBe('proxied:http://public.example/object');
+            expect(proxy.httpRequests).toHaveLength(1);
+        } finally {
+            agents.destroy();
+            await proxy.close();
+        }
+    });
+
+    test('attaches sanitized proxyUrl without credentials when proxy connection fails', async () => {
+        const closed = net.createServer();
+        await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve));
+        const { port } = closed.address();
+        await new Promise(resolve => closed.close(resolve));
+
+        const agents = createGuardedHttpAgents({
+            allowPrivate: true,
+            resolveProxy: async () => `http://alice:super-secret@127.0.0.1:${port}`,
+        });
+        try {
+            const error = await new Promise((resolve, reject) => {
+                http.get('http://s3.example/test', { agent: agents.httpAgent }, () => reject(new Error('expected failure')))
+                    .on('error', resolve);
+            });
+            expect(error.code).toBe('ECONNREFUSED');
+            expect(error.proxyUrl).toBe(`http://***:***@127.0.0.1:${port}/`);
+            expect(JSON.stringify(error)).not.toContain('super-secret');
         } finally {
             agents.destroy();
         }
