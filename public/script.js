@@ -173,17 +173,7 @@ import {
 import { openManageBoundPresetsDialog } from './scripts/character/manage-bound-presets-dialog.js';
 import { handlePostReplaceBindings } from './scripts/character/card-binding-preservation.js';
 import { handlePostReplaceWorldBook } from './scripts/character/post-replace-actions.js';
-import {
-    CharacterWriteError,
-    mergeCharacterAttributes,
-} from './scripts/character/api-client.js';
-import { invalidateCharacterResource } from './scripts/character/resource-read.js';
-import { buildBoundLorebooksPromptHtml } from './scripts/character/delete-character-flow.js';
-import { executeDeleteCharacterChatFlow, executeRenameChatFlow } from './scripts/chats/lifecycle-flows.js';
-import {
-    createChatIntegrityStore,
-    isPlainObject,
-} from './scripts/lib/chat-integrity-recovery.js';
+import { createChatIntegrityStore } from './scripts/lib/chat-integrity-recovery.js';
 import {
     shouldSkipIntermediaryFinalizeForToolPreview,
 } from './scripts/lib/streaming-tool-reply.js';
@@ -316,10 +306,7 @@ import { getCurrentLocale, initLocales, t, translate } from './scripts/i18n.js';
 import { setToastTranslator } from './scripts/luker-toast.js';
 import { hasUnloadGuard } from './scripts/activity-guard.js';
 import { createBeforeUnloadCoordinator } from './scripts/lib/before-unload-coordinator.js';
-import {
-    createChatTransitionCoordinator,
-    loadSoloCharacterAndChat,
-} from './scripts/lib/chat-transition-coordinator.js';
+import { createChatTransitionCoordinator } from './scripts/lib/chat-transition-coordinator.js';
 import { normalizeGenerateRawArgs } from './scripts/lib/request-activity-lease.js';
 import { getFriendlyTokenizerName, getTokenCount, getTokenCountAsync, getTokenCountsAsync, initTokenizers, saveTokenCacheDebounced, flushTokenCacheSave } from './scripts/tokenizers.js';
 import { consumeLastUsage } from './scripts/last-usage.js';
@@ -408,10 +395,7 @@ import {
 } from './scripts/luker-keep-alive.js';
 import { formatLukerDisplayVersion } from './scripts/util/version-display.js';
 import { event_types, eventSource } from './scripts/events.js';
-import {
-    settleChatChanged,
-    settleMessageDeleted,
-} from './scripts/floor-state.js';
+import { settleMessageDeleted } from './scripts/floor-state.js';
 import { initAccessibility } from './scripts/a11y.js';
 import { applyStreamFadeIn } from './scripts/util/stream-fadein.js';
 import { initDomHandlers } from './scripts/dom-handlers.js';
@@ -423,7 +407,6 @@ import { MessageFormatter } from './scripts/message-formatter.js';
 import { MacroEngine } from './scripts/macros/engine/MacroEngine.js';
 import { addChatBackupsBrowser } from './scripts/chat-backups.js';
 import { onboardingExperimentalMacroEngine } from './scripts/macros/engine/MacroDiagnostics.js';
-import { showUndoToast } from './scripts/undo-toast.js';
 import { compressRequest, setRequestCompressionConfig } from './scripts/request-compression.js';
 import { canJumpToSwipeForMessage, canOpenSwipePickerForMessage, initSwipePicker } from './scripts/swipe-picker.js';
 import { bootSelfProfilerFromStorage } from './scripts/self-profiler.js';
@@ -461,6 +444,7 @@ import { createMessageEditorController } from './scripts/messages/editor.js';
 import { createCurrentChatToolsController } from './scripts/ui/current-chat-tools.js';
 import { createCharacterCatalogController } from './scripts/character/catalog-controller.js';
 import { createCharacterEditorController } from './scripts/character/editor-controller.js';
+import { createChatSessionController } from './scripts/chats/session-controller.js';
 import { createFlushableDebouncedSave } from './scripts/lib/settings-save-coordinator.js';
 import { activePresetApiId, loadSettingsEnvelope } from './scripts/settings-resource-read.js';
 import { PRESET_API_IDS, listPresetDocuments, loadPresetResources, readPresetDocument } from './scripts/named-resource-read.js';
@@ -1785,84 +1769,115 @@ export async function deleteCharacter(characterKey, options = {}) {
     return characterCatalog.deleteCharacter(characterKey, options);
 }
 
-async function refreshVisibleDeletedChatViews(fileName = '') {
-    if ($('#select_chat_popup').is(':visible')) {
-        await displayPastChats(fileName ? [fileName] : []);
-    }
-
-    if (document.querySelector('#chat .welcomePanel')) {
-        await openWelcomeScreen({ force: true });
-    }
-}
-
-async function deleteCharacterChatInternal(characterId, fileName, { mediaPrompt = true, skipSwitchGuard = false } = {}) {
-    return await executeDeleteCharacterChatFlow({
-        unshallowCharacter,
-        characters,
-        getSelectedGroup: () => selected_group,
-        getThisChid: () => this_chid,
-        confirmChatSwitchGuard,
-        fetchMediaDeletionCandidates,
-        promptMediaDeletion,
-        promptBoundLorebooksDeletion: async (entries) => {
-            const promptHtml = buildBoundLorebooksPromptHtml(entries, {
-                escapeHtml: (value) => DOMPurify.sanitize(String(value ?? '')),
-                t,
-            });
-            const decision = await callGenericPopup(promptHtml, POPUP_TYPE.CONFIRM);
-            return decision === POPUP_RESULT.AFFIRMATIVE;
-        },
-        flushPendingSettingsSave,
-        getRequestHeaders,
-        fetch: (...args) => fetch(...args),
-        reconcileServerSettingsDelta,
-        syncAfterLorebooksMutated: syncAfterBatchLorebooksMutated,
-        buildDefaultChatName: (charObj) => `${sanitizeDefaultChatPrefix(getCharacterName(charObj))} - ${humanizedDateTime()}`,
-        transitionToReplacementChat: async (_cid, replacementChatName) => {
-            beginChatTransition();
-            chat_metadata = {};
-            const expectedChid = this_chid;
-            const replaceEpoch = await clearChat({ clearData: true });
-            let enteredGetChat = false;
-            try {
-                if (
-                    replaceEpoch !== null
-                    && getChatTransitionEpoch() === replaceEpoch
-                    && this_chid === expectedChid
-                    && characters[this_chid]
-                ) {
-                    characters[this_chid].chat = replacementChatName;
-                    $('#selected_chat_pole').val(replacementChatName);
-                    enteredGetChat = true;
-                    await getChat();
-                }
-            } finally {
-                if (!enteredGetChat && replaceEpoch !== null) {
-                    endChatTransition(replaceEpoch);
-                }
-            }
-        },
-        reopenRestoredChat: async (_cid, restoredFileBase) => {
-            $('#selected_chat_pole').val(restoredFileBase);
-            await openCharacterChat(restoredFileBase, { skipSwitchGuard: true });
-        },
-        refreshVisibleDeletedChatViews,
-        showUndoToast,
-        emitEvent: (type, payload) => eventSource.emit(type, payload),
-        eventTypes: event_types,
-        toastr,
-        t,
-    }, characterId, fileName, { mediaPrompt, skipSwitchGuard });
-}
-
-async function delChat(chatfile, options = {}) {
-    const fileName = String(chatfile || '').replace(/\.jsonl$/i, '');
-    if (!fileName) {
-        return false;
-    }
-
-    return await deleteCharacterChatInternal(String(this_chid), fileName, options);
-}
+const chatSessionController = createChatSessionController({
+    get DOMPurify() { return DOMPurify; },
+    get POPUP_TYPE() { return POPUP_TYPE; },
+    get POPUP_RESULT() { return POPUP_RESULT; },
+    get toastr() { return toastr; },
+    get loader() { return loader; },
+    get regex_placement() { return regex_placement; },
+    get system_message_types() { return system_message_types; },
+    getChat: () => chat,
+    getCharacters: () => characters,
+    getGroups: () => groups,
+    getThisChid: () => this_chid,
+    getSelectedGroup: () => selected_group,
+    getMenuType: () => menu_type,
+    getName2: () => name2,
+    setName2: (value) => { name2 = value; },
+    getNeutralCharacterName: () => neutralCharacterName,
+    getChatMetadata: () => chat_metadata,
+    setChatMetadata: (value) => { chat_metadata = value; },
+    setExtensionPrompts: (value) => { extension_prompts = value; },
+    getIsDeleteMode: () => is_delete_mode,
+    getThisEditMesId: () => this_edit_mes_id,
+    setThisEditMesId: (value) => { this_edit_mes_id = value; },
+    setSelectedButton: (value) => { selected_button = value; },
+    getChatElement: () => chatElement,
+    getItemizedPrompts: () => itemizedPrompts,
+    getSaveCharacterDebounced: () => saveCharacterDebounced,
+    getChatTransitionCoordinator: () => chatTransitionCoordinator,
+    beginChatTransition: (...args) => beginChatTransition(...args),
+    ensureChatTransition: (...args) => ensureChatTransition(...args),
+    endChatTransition: (...args) => endChatTransition(...args),
+    getChatTransitionEpoch: (...args) => getChatTransitionEpoch(...args),
+    confirmChatSwitchGuard: (...args) => confirmChatSwitchGuard(...args),
+    waitForChatSwitchAvailability: (...args) => waitForChatSwitchAvailability(...args),
+    getRequestHeaders,
+    getCurrentChatId: (...args) => getCurrentChatId(...args),
+    getCharacterName: (...args) => getCharacterName(...args),
+    getCharacterFirstMessage: (...args) => getCharacterFirstMessage(...args),
+    getCharacterAlternateGreetings: (...args) => getCharacterAlternateGreetings(...args),
+    getMessageTimeStamp,
+    getRegexedString: (...args) => getRegexedString(...args),
+    getThumbnailUrl: (...args) => getThumbnailUrl(...args),
+    getContext,
+    unshallowCharacter: (...args) => unshallowCharacter(...args),
+    fetchMediaDeletionCandidates,
+    promptMediaDeletion,
+    callGenericPopup,
+    flushPendingSettingsSave: (...args) => flushPendingSettingsSave(...args),
+    reconcileServerSettingsDelta: (...args) => reconcileServerSettingsDelta(...args),
+    syncAfterBatchLorebooksMutated: (...args) => syncAfterBatchLorebooksMutated(...args),
+    sanitizeDefaultChatPrefix: (...args) => sanitizeDefaultChatPrefix(...args),
+    humanizedDateTime,
+    openWelcomeScreen,
+    sortMoments,
+    timestampToMoment,
+    saveItemizedPrompts,
+    loadItemizedPrompts,
+    deleteItemizedPromptForMessage,
+    stopLukerGenerationRecovery: (...args) => stopLukerGenerationRecovery(...args),
+    cancelDebouncedChatSave: (...args) => cancelDebouncedChatSave(...args),
+    cancelDebouncedMetadataSave,
+    closeMessageEditor: (...args) => closeMessageEditor(...args),
+    getFirstDisplayedMessageId: (...args) => getFirstDisplayedMessageId(...args),
+    deleteSwipe: (...args) => deleteSwipe(...args),
+    updateViewMessageIds: (...args) => updateViewMessageIds(...args),
+    patchChatMessages: (...args) => patchChatMessages(...args),
+    saveChatConditional: (...args) => saveChatConditional(...args),
+    refreshSwipeButtons: (...args) => refreshSwipeButtons(...args),
+    preserveNeutralChat,
+    restoreNeutralChat,
+    getGroupChat,
+    resetChatState: (...args) => resetChatState(...args),
+    loadCharacters: (...args) => getCharacters(...args),
+    maybeApplyCharacterBoundPreset,
+    autoSelectPreset,
+    printMessages: (...args) => printMessages(...args),
+    select_selected_character: (...args) => select_selected_character(...args),
+    extractMessageById,
+    ensureMessageMediaIsArray: (...args) => ensureMessageMediaIsArray(...args),
+    uuidv4,
+    consumePendingForceOverwrite: (...args) => consumePendingForceOverwrite(...args),
+    resolveChatStateTarget: (...args) => resolveChatStateTarget(...args),
+    rememberChatMetadataSnapshot: (...args) => rememberChatMetadataSnapshot(...args),
+    rememberChatMessageSnapshot: (...args) => rememberChatMessageSnapshot(...args),
+    delay,
+    debounce,
+    flashHighlight,
+    addChatBackupsBrowser,
+    createNewGroupChat,
+    editGroup,
+    deleteGroupChat,
+    renameGroupChat,
+    buildActiveChatSaveContext: (...args) => buildActiveChatSaveContext(...args),
+    saveGroupChat,
+    saveChatInternal: (...args) => saveChatInternal(...args),
+    finishActiveChatSaveContext: (...args) => finishActiveChatSaveContext(...args),
+    equalsIgnoreCaseAndAccents,
+    reloadCurrentChat: (...args) => reloadCurrentChat(...args),
+    escapeHtml,
+    cancelDebounce,
+    resetSelectedGroup,
+    setCharacterId: (...args) => setCharacterId(...args),
+    setCharacterName: (...args) => setCharacterName(...args),
+    setActiveCharacter: (...args) => setActiveCharacter(...args),
+    setActiveGroup: (...args) => setActiveGroup(...args),
+    select_rm_characters: (...args) => select_rm_characters(...args),
+    openPermanentAssistantChat,
+    sendSystemMessage,
+});
 
 /**
  * Deletes a character chat by its name.
@@ -1873,61 +1888,11 @@ async function delChat(chatfile, options = {}) {
  * @returns {Promise<void>} A promise that resolves when the chat is deleted.
  */
 export async function deleteCharacterChatByName(characterId, fileName, options = {}) {
-    return await deleteCharacterChatInternal(String(characterId), fileName, options);
+    return chatSessionController.deleteCharacterChatByName(characterId, fileName, options);
 }
 
 export async function replaceCurrentChat() {
-    const expectedChid = this_chid;
-    const replaceEpoch = await clearChat({ clearData: true });
-    let enteredGetChat = false;
-
-    try {
-        if (replaceEpoch === null || getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid || !characters[this_chid]) {
-            return;
-        }
-        const chatsResponse = await fetch('/api/characters/chats', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({ avatar_url: characters[this_chid].avatar }),
-        });
-
-        if (getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
-            return;
-        }
-        if (chatsResponse.ok) {
-            const chats = Object.values(await chatsResponse.json());
-            if (getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
-                return;
-            }
-            chats.sort((a, b) => sortMoments(timestampToMoment(a.last_mes), timestampToMoment(b.last_mes)));
-
-            if (chats.length && typeof chats[0] === 'object') {
-                // pick existing chat
-                characters[this_chid].chat = chats[0].file_name.replace(/\.jsonl$/i, '');
-                $('#selected_chat_pole').val(characters[this_chid].chat);
-                await updateRemoteChatName(this_chid, characters[this_chid].chat);
-                if (getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
-                    return;
-                }
-                enteredGetChat = true;
-                await getChat();
-            } else {
-                // start new chat
-                characters[this_chid].chat = `${name2} - ${humanizedDateTime()}`;
-                $('#selected_chat_pole').val(characters[this_chid].chat);
-                await updateRemoteChatName(this_chid, characters[this_chid].chat);
-                if (getChatTransitionEpoch() !== replaceEpoch || this_chid !== expectedChid) {
-                    return;
-                }
-                enteredGetChat = true;
-                await getChat();
-            }
-        }
-    } finally {
-        if (!enteredGetChat && replaceEpoch !== null) {
-            endChatTransition(replaceEpoch);
-        }
-    }
+    return chatSessionController.replaceCurrentChat();
 }
 
 export async function showMoreMessages(messagesToLoad = null) {
@@ -1971,64 +1936,11 @@ export function cancelDebouncedChatSave() {
  * @param {function(): boolean} [options.isCurrent] Whether the originating chat entry still owns the clear.
  */
 export async function clearChat({ clearData = false, isCurrent = undefined } = {}) {
-    if (isCurrent) {
-        await saveItemizedPrompts(getCurrentChatId());
-        if (!isCurrent()) return null;
-    }
-
-    let clearEpoch = null;
-    if (clearData) {
-        beginChatTransition();
-        clearEpoch = getChatTransitionEpoch();
-    }
-
-    stopLukerGenerationRecovery();
-    cancelDebouncedChatSave();
-    cancelDebouncedMetadataSave();
-    closeMessageEditor();
-    extension_prompts = {};
-    if (is_delete_mode) {
-        $('#dialogue_del_mes_cancel').trigger('click');
-    }
-    //This will also remove non '.mes' elements, e.g. '<div id="show_more_messages">Show more messages</div>'.
-    chatElement.children().remove();
-    if ($('.zoomed_avatar[forChar]').length) {
-        console.debug('saw avatars to remove');
-        $('.zoomed_avatar[forChar]').remove();
-    } else { console.debug('saw no avatars'); }
-
-    if (!isCurrent) await saveItemizedPrompts(getCurrentChatId());
-    itemizedPrompts.length = 0;
-
-    if (clearData && (!isCurrent || isCurrent()) && getChatTransitionEpoch() === clearEpoch) {
-        chat.length = 0;
-        // Revoke write authority in the same synchronous turn as clearing chat[]
-        // so concurrent saves during reload/switch never see an empty chat with
-        // a valid integrity token.
-        chat_metadata = {};
-    }
-    return clearEpoch;
+    return chatSessionController.clearChat({ clearData, isCurrent });
 }
 
 export async function deleteLastMessage() {
-    const deletedMessage = chat[chat.length - 1];
-    const deletedPlayableSeq = deletedMessage && !deletedMessage.is_system
-        ? chat.reduce((count, message) => count + (message && !message.is_system ? 1 : 0), 0)
-        : null;
-    const deletedAssistantSeq = deletedMessage && !deletedMessage.is_system && !deletedMessage.is_user
-        ? chat.reduce((count, message) => count + (message && !message.is_system && !message.is_user ? 1 : 0), 0)
-        : null;
-    chat.length = chat.length - 1;
-    chatElement.children('.mes').last().remove();
-    await settleMessageDeleted(chat.length);
-    await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
-        kind: 'delete',
-        deletedFromIndex: chat.length,
-        deletedPlayableSeqFrom: deletedPlayableSeq,
-        deletedPlayableSeqTo: deletedPlayableSeq,
-        deletedAssistantSeqFrom: deletedAssistantSeq,
-        deletedAssistantSeqTo: deletedAssistantSeq,
-    });
+    return chatSessionController.deleteLastMessage();
 }
 
 function hasWorldInfoFile(lorebookName) {
@@ -2173,24 +2085,6 @@ function resolveToolInvocationOwners(rawChat, coreChat) {
     return summaryOwners;
 }
 
-function getMessageDeletionStartId(id, deleteToolCalls = true) {
-    const message = chat[id];
-    if (!deleteToolCalls || message?.is_user || message?.is_system) {
-        return id;
-    }
-
-    let startId = id;
-    while (startId > 0) {
-        const previousMessage = chat[startId - 1];
-        if (!previousMessage?.is_system || !Array.isArray(previousMessage.extra?.tool_invocations)) {
-            break;
-        }
-        startId--;
-    }
-
-    return startId;
-}
-
 /**
  * Deletes a message from the chat by its ID, optionally asking for confirmation.
  * @param {number} id The ID of the message to delete.
@@ -2199,95 +2093,7 @@ function getMessageDeletionStartId(id, deleteToolCalls = true) {
  * @param {boolean} [deleteToolCalls=true] Whether to delete preceding tool-call messages.
  */
 export async function deleteMessage(id, swipeDeletionIndex = undefined, askConfirmation = false, deleteToolCalls = true) {
-    const canDeleteSwipe = swipeDeletionIndex !== undefined && swipeDeletionIndex !== null;
-    if (canDeleteSwipe) {
-        if (swipeDeletionIndex < 0) {
-            throw new Error('Swipe index cannot be negative');
-        }
-        if (!Array.isArray(chat[id].swipes)) {
-            throw new Error('Message has no swipes to delete');
-        }
-        if (chat[id].swipes.length <= swipeDeletionIndex) {
-            throw new Error('Swipe index out of bounds');
-        }
-    }
-
-    const minId = getFirstDisplayedMessageId();
-    const messageElement = chatElement.find(`.mes[mesid="${id}"]`);
-    if (messageElement.length === 0) {
-        return;
-    }
-
-    let deleteOnlySwipe = canDeleteSwipe;
-    if (askConfirmation) {
-        const result = await callGenericPopup(t`Are you sure you want to delete this message?`, POPUP_TYPE.CONFIRM, null, {
-            okButton: canDeleteSwipe ? t`Delete Swipe` : t`Delete Message`,
-            cancelButton: 'Cancel',
-            customButtons: canDeleteSwipe ? [t`Delete Message`] : null,
-        });
-        if (!result) {
-            return;
-        }
-        deleteOnlySwipe = canDeleteSwipe && result === POPUP_RESULT.AFFIRMATIVE; // Default button, not the custom one
-    }
-
-    if (deleteOnlySwipe) {
-        await deleteSwipe(swipeDeletionIndex, id);
-        return;
-    }
-
-    const firstMessageId = getMessageDeletionStartId(id, deleteToolCalls);
-    const messageIds = Array.from({ length: id - firstMessageId + 1 }, (_, index) => id - index);
-
-    const deletedPlayablePrefix = chat
-        .slice(0, firstMessageId)
-        .reduce((count, message) => count + (message && !message.is_system ? 1 : 0), 0);
-    const deletedPlayableCount = chat
-        .slice(firstMessageId, id + 1)
-        .reduce((count, message) => count + (message && !message.is_system ? 1 : 0), 0);
-    const deletedAssistantPrefix = chat
-        .slice(0, firstMessageId)
-        .reduce((count, message) => count + (message && !message.is_system && !message.is_user ? 1 : 0), 0);
-    const deletedAssistantCount = chat
-        .slice(firstMessageId, id + 1)
-        .reduce((count, message) => count + (message && !message.is_system && !message.is_user ? 1 : 0), 0);
-
-    // Delete from the end so earlier indices remain stable.
-    for (const messageId of messageIds) {
-        chat.splice(messageId, 1);
-        chatElement.find(`.mes[mesid="${messageId}"]`).remove();
-        deleteItemizedPromptForMessage(messageId);
-    }
-
-    chat_metadata.tainted = true;
-
-    const startIndex = firstMessageId <= minId ? firstMessageId : null;
-    updateViewMessageIds(startIndex);
-    const patched = await patchChatMessages(messageIds.map(messageId => ({ op: 'remove', path: `/${messageId}` })));
-    if (!patched) {
-        // Delete already mutated chat[] synchronously above; if the patch fetch
-        // failed, the snapshot was invalidated and chat[] now disagrees with BE.
-        // Awaiting saveChatConditional here forces an immediate full-save resync;
-        // a 1-second debounce would leave a window where a subsequent send
-        // appends into a stale BE state and produces the "ghost /1" symptom.
-        await saveChatConditional();
-    }
-
-    if (this_edit_mes_id === id) {
-        this_edit_mes_id = undefined;
-    }
-
-    refreshSwipeButtons();
-
-    await settleMessageDeleted(firstMessageId);
-    await eventSource.emit(event_types.MESSAGE_DELETED, chat.length, {
-        kind: 'delete',
-        deletedFromIndex: firstMessageId,
-        deletedPlayableSeqFrom: deletedPlayableCount > 0 ? deletedPlayablePrefix + 1 : null,
-        deletedPlayableSeqTo: deletedPlayableCount > 0 ? deletedPlayablePrefix + deletedPlayableCount : null,
-        deletedAssistantSeqFrom: deletedAssistantCount > 0 ? deletedAssistantPrefix + 1 : null,
-        deletedAssistantSeqTo: deletedAssistantCount > 0 ? deletedAssistantPrefix + deletedAssistantCount : null,
-    });
+    return chatSessionController.deleteMessage(id, swipeDeletionIndex, askConfirmation, deleteToolCalls);
 }
 
 export const reloadChatMutex = new SimpleMutex(reloadCurrentChatUnsafe);
@@ -2299,26 +2105,7 @@ export const reloadCurrentChat = reloadChatMutex.update.bind(reloadChatMutex);
  * @returns {Promise<void>} A promise that resolves when the chat is reloaded.
  */
 export async function reloadCurrentChatUnsafe() {
-    preserveNeutralChat();
-    await clearChat({ clearData: true });
-
-    if (selected_group) {
-        await getGroupChat(selected_group, true);
-    } else if (this_chid !== undefined) {
-        await getChat();
-    } else {
-        resetChatState();
-        restoreNeutralChat();
-        await getCharacters();
-        // Restore the previous preset before the display lane resolves
-        // preset-scoped regex rules.
-        await maybeApplyCharacterBoundPreset();
-        await printMessages();
-        await settleChatChanged();
-        await eventSource.emit(event_types.CHAT_CHANGED, getCurrentChatId());
-    }
-
-    refreshSwipeButtons();
+    return chatSessionController.reloadCurrentChatUnsafe();
 }
 
 async function getSettledSendTextareaState(maxWaitMs = 700) {
@@ -8230,290 +8017,15 @@ export function isChatTransitionInProgress() {
 }
 
 export async function getChat() {
-    const expectedChid = this_chid;
-    const initialCharacter = expectedChid !== undefined ? characters[expectedChid] : null;
-    if (!initialCharacter) {
-        endChatTransition();
-        return;
-    }
-    ensureChatTransition();
-    // Revoke write authority until the reloaded chat payload is validated.
-    chat_metadata = {};
-    const expectedAvatar = String(initialCharacter.avatar || '');
-    const initialChat = String(initialCharacter.chat || '');
-    let expectedChat = null;
-    const loadGuard = chatTransitionCoordinator.beginSoloChatLoad(() => {
-        if (selected_group || String(this_chid) !== String(expectedChid)) {
-            return false;
-        }
-        const current = characters[this_chid];
-        if (!current || String(current.avatar || '') !== expectedAvatar) {
-            return false;
-        }
-        if (expectedChat !== null && String(current.chat || '') !== expectedChat) {
-            return false;
-        }
-        return true;
-    });
-
-    try {
-        const loadResult = await loadSoloCharacterAndChat({
-            initialChat,
-            unshallowCharacter: () => unshallowCharacter(expectedChid),
-            resolveChatName: () => String(characters[expectedChid].chat || ''),
-            onExpectedChatResolved: (chatName) => {
-                expectedChat = chatName;
-            },
-            fetchChatData: async (chatName) => {
-                const targetCharacter = characters[expectedChid];
-                const response = await fetch('/api/chats/get', {
-                    method: 'POST',
-                    headers: getRequestHeaders(),
-                    cache: 'no-cache',
-                    body: JSON.stringify({
-                        ch_name: getCharacterName(targetCharacter),
-                        file_name: chatName,
-                        avatar_url: expectedAvatar,
-                    }),
-                });
-                if (!loadGuard.isCurrent()) {
-                    return null;
-                }
-
-                if (!response.ok) {
-                    throw new Error('Chat could not be loaded');
-                }
-
-                const payload = await response.json();
-                if (!loadGuard.isCurrent()) {
-                    return null;
-                }
-                return payload;
-            },
-            isCurrent: () => loadGuard.isCurrent(),
-        });
-        if (loadResult.stale) {
-            return;
-        }
-        const data = loadResult.data;
-
-        // Corrupted chat file — do NOT overwrite server data
-        if (data?.corrupted) {
-            loadGuard.endTransition();
-            toastr.error(t`Chat data is corrupted. Reload the page to retry.`, t`Chat load failed`);
-            return;
-        }
-
-        if (Array.isArray(data) && data.length > 0) {
-            if (!isPlainObject(data[0])) {
-                throw new Error('Unexpected chat payload');
-            }
-            /** @type {ChatHeader} */
-            const chatHeader = data.shift();
-            chat_metadata = isPlainObject(chatHeader?.chat_metadata) ? chatHeader.chat_metadata : {};
-            chat.splice(0, chat.length, ...data);
-        } else if (data?.new_chat === true || (Array.isArray(data) && data.length === 0)) {
-            // New chat (data.new_chat === true) or legacy empty response
-            chat.splice(0, chat.length);
-            chat_metadata = {};
-        } else {
-            // Do not treat an unexpected 200 payload as an empty chat and overwrite server data.
-            throw new Error('Unexpected chat payload');
-        }
-        chat.forEach(ensureMessageMediaIsArray);
-
-        if (!chat_metadata.integrity) {
-            chat_metadata.integrity = uuidv4();
-        }
-        loadGuard.endTransition();
-        consumePendingForceOverwrite(resolveChatStateTarget());
-        rememberChatMetadataSnapshot();
-        rememberChatMessageSnapshot();
-        await getChatResult(loadGuard.isCurrent);
-        if (!loadGuard.isCurrent()) {
-            return;
-        }
-        eventSource.emit(event_types.CHAT_LOADED, { detail: { id: this_chid, character: characters[this_chid] } });
-
-        // Focus on the textarea if not already focused on a visible text input
-        delay(debounce_timeout.short).then(() => {
-            if (!loadGuard.isCurrent()) {
-                return;
-            }
-            if ($(document.activeElement).is('input:visible, textarea:visible')) {
-                return;
-            }
-            $('#send_textarea').trigger('click').trigger('focus');
-        });
-    } catch (error) {
-        if (!loadGuard.isCurrent()) {
-            return;
-        }
-        loadGuard.endTransition();
-        toastr.error(t`Chat could not be loaded. Reload the page to retry.`, t`Chat load failed`);
-        console.log(error);
-    }
-}
-
-async function getChatResult(isCurrent = () => true) {
-    if (!isCurrent()) return;
-    name2 = getCharacterName(characters[this_chid]);
-    // Both first-message regex processing and the display lane resolve
-    // preset-scoped regex rules, so character-bound and name-matched presets
-    // must finish applying before getFirstMessage and printMessages run.
-    // The CHAT_CHANGED handlers run after printMessages.
-    await maybeApplyCharacterBoundPreset({ preserveSelectionForSameContext: true });
-    if (!isCurrent()) return;
-    await autoSelectPreset();
-    if (!isCurrent()) return;
-    let freshChat = false;
-    if (chat.length === 0) {
-        const message = getFirstMessage();
-        if (message.mes) {
-            chat.push(message);
-            freshChat = true;
-        }
-        // Make sure the chat appears on the server
-        await saveChatConditional();
-        if (!isCurrent()) return;
-    }
-
-    // Op-log scan first_mes BEFORE printMessages renders it. messageFormatting
-    // mutates chat[0].mes for messageId === 0 (substituteParams in-place strips
-    // its setvar macros), so extracting after rendering would see a cleaned
-    // mes and produce no var_ops — leaving chat[0].extra.var_ops empty and
-    // making subsequent rebuildVariables calls (e.g. on swipe) lose the
-    // first_mes bootstrap entirely.
-    if (chat.length === 1 && typeof chat[0]?.mes === 'string') {
-        extractMessageById(0);
-    }
-
-    await loadItemizedPrompts(getCurrentChatId());
-    if (!isCurrent()) return;
-    await printMessages();
-    if (!isCurrent()) return;
-    select_selected_character(this_chid);
-
-    await settleChatChanged();
-    if (!isCurrent()) return;
-    await eventSource.emit(event_types.CHAT_CHANGED, (getCurrentChatId()));
-    if (!isCurrent()) return;
-    if (freshChat) {
-        await eventSource.emit(event_types.CHAT_CREATED);
-        if (!isCurrent()) return;
-    }
-
-    if (chat.length === 1) {
-        const chat_id = (chat.length - 1);
-        await eventSource.emit(event_types.MESSAGE_RECEIVED, chat_id, 'first_message');
-        if (!isCurrent()) return;
-        await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, chat_id, 'first_message');
-    }
-}
-
-function getFirstMessage() {
-    const character = characters[this_chid];
-    const firstMes = getCharacterFirstMessage(character);
-    const alternateGreetings = getCharacterAlternateGreetings(character);
-
-    const message = {
-        name: name2,
-        is_user: false,
-        is_system: false,
-        send_date: getMessageTimeStamp(),
-        mes: getRegexedString(firstMes, regex_placement.AI_OUTPUT),
-        extra: {},
-    };
-
-    if (Array.isArray(alternateGreetings) && alternateGreetings.length > 0) {
-        const swipes = [message.mes, ...(alternateGreetings.map(greeting => getRegexedString(greeting, regex_placement.AI_OUTPUT)))];
-
-        if (!message.mes) {
-            swipes.shift();
-            message.mes = swipes[0];
-        }
-
-        message.swipe_id = 0;
-        message.swipes = swipes;
-        message.swipe_info = swipes.map(_ => ({
-            send_date: message.send_date,
-            extra: {},
-        }));
-    }
-
-    return message;
-}
-
-async function regenerateFirstCharacterMessageIfNeeded({ isNewChat = false } = {}) {
-    const message = getFirstMessage();
-    const shouldRegenerateMessage =
-        !isNewChat &&
-        message.mes &&
-        !selected_group &&
-        !chat_metadata.tainted &&
-        (chat.length === 0 || (chat.length === 1 && !chat[0].is_user && !chat[0].is_system));
-
-    if (!shouldRegenerateMessage) {
-        return false;
-    }
-
-    chat.splice(0, chat.length, message);
-    const messageId = chat.length - 1;
-    extractMessageById(messageId);
-    await eventSource.emit(event_types.MESSAGE_RECEIVED, messageId, 'first_message');
-    await clearChat();
-    await printMessages();
-    await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, messageId, 'first_message');
-    await saveChatConditional();
-    return true;
+    return chatSessionController.getChat();
 }
 
 export async function refreshFirstMessageOnEmptyCharacterChat() {
-    return await regenerateFirstCharacterMessageIfNeeded();
+    return chatSessionController.refreshFirstMessageOnEmptyCharacterChat();
 }
 
 export async function openCharacterChat(file_name, { skipSwitchGuard = false } = {}) {
-    // API list endpoints return `file_name` with the `.jsonl` extension baked
-    // in (see src/endpoints/chats.js:3999 etc). Historical callers passed that
-    // raw string straight into here from DOM attributes on chat list rows and
-    // let it land in `characters[].chat` verbatim, contaminating the field
-    // with a trailing `.jsonl`. Subsequent branch/checkpoint operations then
-    // hit regexes anchored on `\d+$` and failed to strip the previous suffix,
-    // causing each cycle to accumulate a full `.jsonl` segment until the name
-    // blew past the 128-byte repo limit. Normalize once at the entry point so
-    // every caller (sidebar clicks, checkpoint links, branch snapshots,
-    // Timelines ext, merge/split) writes a clean base name.
-    file_name = String(file_name ?? '').replace(/\.jsonl$/i, '');
-    if (this_chid === undefined || !characters[this_chid]) {
-        return false;
-    }
-    if (!await confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
-        return false;
-    }
-    if (!await waitForChatSwitchAvailability()) {
-        return false;
-    }
-    const chidSnapshot = this_chid;
-    if (chidSnapshot === undefined || !characters[chidSnapshot]) {
-        return false;
-    }
-    const clearPromise = clearChat({ clearData: true });
-    const clearEpoch = getChatTransitionEpoch();
-    await clearPromise;
-    if (getChatTransitionEpoch() !== clearEpoch || this_chid !== chidSnapshot || !characters[chidSnapshot]) {
-        return false;
-    }
-    characters[chidSnapshot].chat = file_name;
-    beginChatTransition();
-    const loadEpoch = getChatTransitionEpoch();
-    chat_metadata = {};
-    await getChat();
-    if (getChatTransitionEpoch() !== loadEpoch) {
-        return false;
-    }
-    $('#selected_chat_pole').val(file_name);
-    await updateRemoteChatName(chidSnapshot, file_name);
-    return true;
+    return chatSessionController.openCharacterChat(file_name, { skipSwitchGuard });
 }
 
 ////////// OPTIMZED MAIN API CHANGE FUNCTION ////////////
@@ -9043,51 +8555,7 @@ export async function messageEdit(editMessageId) {
  * corresponding chat content fetched from the server.
  */
 export async function getChatsFromFiles(data, isGroupChat) {
-    const context = getContext();
-    let chat_dict = {};
-    let chat_list = Object.values(data).sort((a, b) => a.file_name.localeCompare(b.file_name)).reverse();
-
-    let chat_promise = chat_list.map(({ file_name }) => {
-        return new Promise(async (res, rej) => {
-            try {
-                const endpoint = isGroupChat ? '/api/chats/group/get' : '/api/chats/get';
-                const requestBody = isGroupChat
-                    ? JSON.stringify({ id: file_name })
-                    : JSON.stringify({
-                        ch_name: getCharacterName(characters[context.characterId]),
-                        file_name: file_name.replace(/\.jsonl$/i, ''),
-                        avatar_url: characters[context.characterId].avatar,
-                    });
-
-                const chatResponse = await fetch(endpoint, {
-                    method: 'POST',
-                    headers: getRequestHeaders(),
-                    body: requestBody,
-                    cache: 'no-cache',
-                });
-
-                if (!chatResponse.ok) {
-                    return res();
-                    // continue;
-                }
-
-                const currentChat = await chatResponse.json();
-                if (!isGroupChat) {
-                    // remove the first message, which is metadata, only for individual chats
-                    currentChat.shift();
-                }
-                chat_dict[file_name] = currentChat;
-            } catch (error) {
-                console.error(error);
-            }
-
-            return res();
-        });
-    });
-
-    await Promise.all(chat_promise);
-
-    return chat_dict;
+    return chatSessionController.getChatsFromFiles(data, isGroupChat);
 }
 
 /**
@@ -9102,131 +8570,14 @@ export async function getChatsFromFiles(data, isGroupChat) {
  * response is an object with an `error` property set to `true`.
  */
 export async function getPastCharacterChats(characterId = null) {
-    characterId = characterId ?? parseInt(this_chid);
-    if (!characters[characterId]) return [];
-
-    const response = await fetch('/api/characters/chats', {
-        method: 'POST',
-        body: JSON.stringify({ avatar_url: characters[characterId].avatar }),
-        headers: getRequestHeaders(),
-    });
-
-    if (!response.ok) {
-        return [];
-    }
-
-    const data = await response.json();
-    if (typeof data === 'object' && data.error === true) {
-        return [];
-    }
-
-    const chats = Object.values(data);
-    return chats.sort((a, b) => a.file_name.localeCompare(b.file_name)).reverse();
+    return chatSessionController.getPastCharacterChats(characterId);
 }
 
 /**
  * Helper for `displayPastChats`, to make the same info consistently available for other functions
  */
 export function getCurrentChatDetails() {
-    if (!characters[this_chid] && !selected_group) {
-        return { sessionName: '', group: null, characterName: '', avatarImgURL: '' };
-    }
-
-    const group = selected_group ? groups.find(x => x.id === selected_group) : null;
-    const currentChat = selected_group ? group?.chat_id : characters[this_chid].chat;
-    const displayName = selected_group ? group?.name : getCharacterName(characters[this_chid]);
-    const avatarImg = selected_group ? group?.avatar_url : getThumbnailUrl('avatar', characters[this_chid].avatar);
-    return { sessionName: currentChat, group: group, characterName: displayName, avatarImgURL: avatarImg };
-}
-
-function buildCurrentChatFileActionContext() {
-    if (selected_group) {
-        const groupId = String(selected_group || '').trim();
-        const group = groups.find(x => String(x?.id || '') === groupId);
-        const chatFile = String(group?.chat_id || '').trim();
-        if (!groupId || !group || !chatFile) {
-            return null;
-        }
-
-        return {
-            kind: 'group',
-            groupId,
-            chatFile,
-        };
-    }
-
-    const characterId = String(this_chid ?? '').trim();
-    const character = characters[this_chid];
-    const chatFile = String(character?.chat || '').trim();
-    const avatarUrl = String(character?.avatar || '').trim();
-    const characterName = String(getCharacterName(character) || name2 || '').trim();
-    if (!characterId || !character || !chatFile || !avatarUrl) {
-        return null;
-    }
-
-    return {
-        kind: 'character',
-        characterId,
-        chatFile,
-        avatarUrl,
-        characterName,
-    };
-}
-
-function isCurrentChatFileActionContextActive(context) {
-    if (!context || typeof context !== 'object') {
-        return false;
-    }
-
-    if (context.kind === 'group') {
-        return String(selected_group || '').trim() === String(context.groupId || '').trim();
-    }
-
-    return !selected_group && String(this_chid ?? '').trim() === String(context.characterId || '').trim();
-}
-
-async function createNewCharacterChatForContext(context) {
-    const characterId = String(context?.characterId || '').trim();
-    const character = characters[characterId];
-    if (!character) {
-        return '';
-    }
-
-    const prefix = sanitizeDefaultChatPrefix(context?.characterName || getCharacterName(character) || name2);
-    const newChatName = `${prefix} - ${humanizedDateTime()}`;
-
-    if (isCurrentChatFileActionContextActive(context)) {
-        await clearChat({ clearData: true });
-        beginChatTransition();
-        chat_metadata = {};
-        character.chat = newChatName;
-        $('#selected_chat_pole').val(character.chat);
-        await getChat();
-        await updateRemoteChatName(characterId, newChatName);
-        return character.chat;
-    }
-
-    await updateRemoteChatName(characterId, newChatName);
-    return newChatName;
-}
-
-async function createNewGroupChatForContext(context) {
-    const groupId = String(context?.groupId || '').trim();
-    const group = groups.find(x => String(x?.id || '') === groupId);
-    if (!group) {
-        return '';
-    }
-
-    if (isCurrentChatFileActionContextActive(context)) {
-        await createNewGroupChat(groupId);
-        return String(group.chat_id || '').trim();
-    }
-
-    const newChatName = humanizedDateTime();
-    group.chats.push(newChatName);
-    group.chat_id = newChatName;
-    await editGroup(group.id, true, false);
-    return newChatName;
+    return chatSessionController.getCurrentChatDetails();
 }
 
 /**
@@ -9237,93 +8588,7 @@ async function createNewGroupChatForContext(context) {
  * @param {string[]} hightlightNames - An array of chat names to highlight
  */
 export async function displayPastChats(hightlightNames = []) {
-    $('#select_chat_div').empty();
-    $('#select_chat_search').val('').off('input');
-
-    const chatDetails = getCurrentChatDetails();
-    const currentChat = chatDetails.sessionName;
-    const displayName = chatDetails.characterName;
-    const avatarImg = chatDetails.avatarImgURL;
-
-    await displayChats('', currentChat, displayName, avatarImg, selected_group, hightlightNames);
-
-    const debouncedDisplay = debounce((searchQuery) => {
-        displayChats(searchQuery, currentChat, displayName, avatarImg, selected_group, []);
-    });
-
-    // Define the search input listener
-    $('#select_chat_search').off('input').on('input', function () {
-        const searchQuery = $(this).val();
-        debouncedDisplay(searchQuery);
-    });
-
-    // UX convenience: Focus the search field when the Manage Chat Files view opens.
-    setTimeout(function () {
-        const textSearchElement = $('#select_chat_search');
-        textSearchElement.trigger('click').trigger('focus').trigger('select');
-    }, 200);
-
-    addChatBackupsBrowser();
-}
-
-async function displayChats(searchQuery, currentChat, displayName, avatarImg, selected_group, highlightNames) {
-    try {
-        const response = await fetch('/api/chats/search', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({
-                query: searchQuery,
-                avatar_url: selected_group ? null : characters[this_chid].avatar,
-                group_id: selected_group || null,
-            }),
-        });
-
-        if (!response.ok) {
-            throw new Error('Search failed');
-        }
-
-        const filteredData = await response.json();
-        $('#select_chat_div').empty();
-
-        filteredData.sort((a, b) => sortMoments(timestampToMoment(a.last_mes), timestampToMoment(b.last_mes)));
-
-        // The search endpoint returns `file_name` with the `.jsonl`
-        // extension (same shape as the other chat list endpoints), while the
-        // open chat pointer (`characters[].chat` / `group.chat_id`) is an
-        // extensionless id. Normalize at the render boundary so highlight,
-        // open and delete rows all speak the id form.
-        const trimExtension = (fileName) => String(fileName ?? '').replace(/\.jsonl$/i, '');
-        const normalizedCurrentChat = trimExtension(currentChat);
-
-        for (const chat of filteredData) {
-            const chatId = trimExtension(chat.file_name);
-            const isSelected = normalizedCurrentChat === chatId;
-            const template = $('#past_chat_template .select_chat_block_wrapper').clone();
-            template.find('.select_chat_block').attr('file_name', chatId);
-            template.find('.avatar img').attr('src', avatarImg);
-            template.find('.select_chat_block_filename').text(chat.file_name);
-            template.find('.chat_file_size').text(`(${chat.file_size},`);
-            template.find('.chat_messages_num').text(`${chat.message_count} 💬)`);
-            template.find('.select_chat_block_mes').text(chat.preview_message);
-            template.find('.PastChat_cross').attr('file_name', chatId);
-            template.find('.chat_messages_date').text(timestampToMoment(chat.last_mes).format('lll'));
-
-            if (isSelected) {
-                template.find('.select_chat_block').attr('highlight', String(true));
-            }
-
-            $('#select_chat_div').append(template);
-
-            if (Array.isArray(highlightNames) && highlightNames.some(name => trimExtension(name) === chatId)) {
-                const templateOffset = template.offset().top - template.parent().offset().top;
-                $('#select_chat_div').scrollTop(templateOffset);
-                flashHighlight(template, debounce_timeout.extended);
-            }
-        }
-    } catch (error) {
-        console.error('Error loading chats:', error);
-        toastr.error('Could not load chat data. Try reloading the page.');
-    }
+    return chatSessionController.displayPastChats(hightlightNames);
 }
 
 export function selectRightMenuWithAnimation(selectedMenuId) {
@@ -9660,7 +8925,7 @@ const characterEditor = createCharacterEditorController({
     getCharactersList: (...args) => getCharacters(...args),
     getOneCharacter: (...args) => getOneCharacter(...args),
     select_rm_info: (...args) => select_rm_info(...args),
-    regenerateFirstCharacterMessageIfNeeded: (...args) => regenerateFirstCharacterMessageIfNeeded(...args),
+    regenerateFirstCharacterMessageIfNeeded: (...args) => chatSessionController.regenerateFirstCharacterMessageIfNeeded(...args),
 });
 
 const {
@@ -9787,86 +9052,7 @@ export async function swipe_right(event = null, options = {}) {
 }
 
 export async function doNewChat({ deleteCurrentChat = false, skipSwitchGuard = false } = {}) {
-    //Make a new chat for selected character
-    if ((!selected_group && this_chid == undefined) || menu_type == 'create') {
-        return false;
-    }
-
-    if (!await confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
-        return false;
-    }
-
-    const actionContext = buildCurrentChatFileActionContext();
-    if (!actionContext) {
-        return false;
-    }
-    const deleteSaveContext = deleteCurrentChat ? buildActiveChatSaveContext() : null;
-
-    const canChangeChat = deleteCurrentChat
-        ? await waitForChatSwitchAvailability({ requireCompletedSave: true })
-        : await waitForChatSwitchAvailability();
-    if (!canChangeChat) {
-        return false;
-    }
-
-    // Make it easier to find in backups
-    if (deleteCurrentChat) {
-        if (deleteSaveContext?.kind === 'group') {
-            await saveGroupChat(deleteSaveContext.groupId, true, false, 0, { ...deleteSaveContext, skipSerialization: true });
-            finishActiveChatSaveContext(deleteSaveContext);
-        } else if (deleteSaveContext?.kind === 'character') {
-            await saveChatInternal({ _context: deleteSaveContext });
-            finishActiveChatSaveContext(deleteSaveContext);
-        } else {
-            await saveChatConditional();
-        }
-    }
-
-    if (actionContext.kind === 'group') {
-        await createNewGroupChatForContext(actionContext);
-        if (deleteCurrentChat) {
-            await deleteGroupChat(actionContext.groupId, actionContext.chatFile, { jumpToNewChat: false, skipSwitchGuard: true });
-        }
-    } else {
-        await createNewCharacterChatForContext(actionContext);
-        if (deleteCurrentChat) {
-            await deleteCharacterChatByName(actionContext.characterId, actionContext.chatFile, { skipSwitchGuard: true });
-        }
-    }
-
-    return true;
-}
-
-/**
- * Server reasons for a refused chat rename. Every one of them has to reach the
- * user in readable form: the popup is the only feedback they get.
- * @type {Record<string, () => string>}
- */
-const CHAT_RENAME_FAILURE_REASONS = {
-    target_name_exists: () => t`A chat with this name already exists.`,
-    chat_not_found: () => t`This chat no longer exists. Reload the chat list and try again.`,
-    invalid_name: () => t`The new name is empty.`,
-    invalid_request: () => t`The server rejected the rename request.`,
-    source_changed: () => t`The chat changed while it was being renamed. Try again.`,
-    storage_read_only: () => t`Storage is read-only right now.`,
-};
-
-/**
- * Readable explanation for a failed chat rename.
- * @param {number} status HTTP status; 0 when the request never reached the server
- * @param {{error?: string, detail?: string, message?: string}|null} payload Parsed response body
- * @returns {string}
- */
-function describeChatRenameFailure(status, payload) {
-    const code = payload && typeof payload.error === 'string' ? payload.error : '';
-    const describe = CHAT_RENAME_FAILURE_REASONS[code];
-    if (describe) {
-        return describe();
-    }
-    if (!status) {
-        return t`Could not reach the server.`;
-    }
-    return t`The server refused the rename.`;
+    return chatSessionController.doNewChat({ deleteCurrentChat, skipSwitchGuard });
 }
 
 /**
@@ -9880,33 +9066,7 @@ function describeChatRenameFailure(status, payload) {
  * @returns {Promise<{ok: boolean, error?: string}>} Outcome; `error` carries the server reason code or `unchanged`.
  */
 export async function renameGroupOrCharacterChat({ characterId, groupId, oldFileName, newFileName, loader: showLoader }) {
-    return await executeRenameChatFlow({
-        getCurrentChatId,
-        equalsIgnoreCaseAndAccents,
-        loader,
-        characters,
-        getThisChid: () => this_chid,
-        getRequestHeaders,
-        fetch: (...args) => fetch(...args),
-        applyRenamedGroupChat: (gid, oldBase, finalName, updatedGroup) => renameGroupChat(gid, oldBase, finalName, updatedGroup),
-        updateSelectedChatPole: (val) => {
-            $('#selected_chat_pole').val(val);
-        },
-        reloadCurrentChat,
-        emitEvent: (type, payload) => eventSource.emit(type, payload),
-        eventTypes: event_types,
-        delay,
-        showRenameFailurePopup: async (status, payload, detail) => {
-            await callGenericPopup(
-                `<p>${t`Chat was not renamed.`}</p>`
-                + `<p>${escapeHtml(describeChatRenameFailure(status, payload))}</p>`
-                + (detail ? `<pre style="white-space:pre-wrap;text-align:left;font-size:0.85em;opacity:0.85;max-height:40vh;overflow:auto">${escapeHtml(detail)}</pre>` : ''),
-                POPUP_TYPE.TEXT,
-            );
-        },
-        toastr,
-        t,
-    }, { characterId, groupId, oldFileName, newFileName, loader: showLoader });
+    return chatSessionController.renameGroupOrCharacterChat({ characterId, groupId, oldFileName, newFileName, loader: showLoader });
 }
 
 /**
@@ -9916,13 +9076,7 @@ export async function renameGroupOrCharacterChat({ characterId, groupId, oldFile
  * @returns {Promise<{ok: boolean, error?: string}>} Outcome reported by {@link renameGroupOrCharacterChat}.
  */
 export async function renameChat(oldFileName, newName) {
-    return await renameGroupOrCharacterChat({
-        characterId: this_chid,
-        groupId: selected_group,
-        oldFileName: oldFileName,
-        newFileName: newName,
-        loader: true,
-    });
+    return chatSessionController.renameChat(oldFileName, newName);
 }
 
 /**
@@ -9933,29 +9087,7 @@ export async function renameChat(oldFileName, newName) {
  * @returns {Promise<boolean>} True if the chat was successfully closed, false otherwise.
  */
 export async function closeCurrentChat({ skipSwitchGuard = false } = {}) {
-    if (!await confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
-        return false;
-    }
-    if (!await waitForChatSwitchAvailability()) {
-        return false;
-    }
-    cancelDebounce(saveCharacterDebounced);
-    $('#avatar_url_pole').val('');
-    await clearChat({ clearData: true });
-    resetSelectedGroup();
-    setCharacterId(undefined);
-    setCharacterName('');
-    setActiveCharacter(null);
-    setActiveGroup(null);
-    this_edit_mes_id = undefined;
-    beginChatTransition();
-    chat_metadata = {};
-    selected_button = 'characters';
-    $('#rm_button_selected_ch').children('h2').text('');
-    select_rm_characters();
-    await settleChatChanged();
-    await eventSource.emit(event_types.CHAT_CHANGED, getCurrentChatId());
-    return true;
+    return chatSessionController.closeCurrentChat({ skipSwitchGuard });
 }
 
 /**
@@ -9965,72 +9097,18 @@ export async function closeCurrentChat({ skipSwitchGuard = false } = {}) {
  * @returns {Promise<void>}
  */
 export async function updateRemoteChatName(characterId, newName) {
-    const character = characters[characterId];
-    if (!character) {
-        console.warn(`Character not found for ID: ${characterId}`);
-        return;
-    }
-    const previousChat = character.chat;
-    character.chat = newName;
-    try {
-        await mergeCharacterAttributes({
-            avatar: character.avatar,
-            attributes: { chat: newName },
-            getHeaders: getRequestHeaders,
-        });
-    } catch (err) {
-        character.chat = previousChat;
-        if (err instanceof CharacterWriteError) {
-            console.error(`Failed to update remote chat name for "${character.avatar}" (HTTP ${err.status}): ${err.message}`);
-            if (err.isReadOnly) {
-                toastr.error(t`Storage is currently read-only.`);
-            }
-            return;
-        }
-        throw err;
-    }
-
-    try {
-        await invalidateCharacterResource(character.avatar);
-    } catch (err) {
-        console.error(`Failed to invalidate character resource cache for "${character.avatar}":`, err);
-    }
+    return chatSessionController.updateRemoteChatName(characterId, newName);
 }
-
 
 /**
  * Creates a new assistant chat.
  * @param {object} params - Parameters for the new assistant chat
- * @param {boolean} [params.temporary=false] I need a temporary secretary
+ * @param {boolean} [params.temporary=false] Create a temporary assistant chat
  * @param {boolean} [params.skipSwitchGuard=false] Skip modal confirmation while cancelling/fencing active work
  * @returns {Promise<boolean>} - True when the assistant chat was opened, false if cancelled
  */
 export async function newAssistantChat({ temporary = false, skipSwitchGuard = false } = {}) {
-    const inTempChat = !selected_group && this_chid === undefined && name2 === neutralCharacterName;
-    if (this_chid !== undefined || selected_group || inTempChat) {
-        if (!await confirmChatSwitchGuard({ skipConfirmation: skipSwitchGuard })) {
-            return false;
-        }
-    }
-
-    if (!temporary) {
-        const opened = await openPermanentAssistantChat({ skipSwitchGuard: true });
-        return opened !== false;
-    }
-
-    await clearChat();
-    if (this_chid !== undefined || selected_group) {
-        resetSelectedGroup();
-        setCharacterId(undefined);
-        setActiveCharacter(null);
-        setActiveGroup(null);
-    }
-    chat.splice(0, chat.length);
-    beginChatTransition();
-    chat_metadata = {};
-    setCharacterName(neutralCharacterName);
-    sendSystemMessage(system_message_types.ASSISTANT_NOTE);
-    return true;
+    return chatSessionController.newAssistantChat({ temporary, skipSwitchGuard });
 }
 
 /**
@@ -10452,7 +9530,7 @@ jQuery(async function () {
         });
         $(this).addClass('selected'); //sets the bg of the mes selected for deletion
         var i = Number($(this).attr('mesid')); //checks the message ID in the chat
-        i = getMessageDeletionStartId(i, deleteToolCallsInDeleteMode);
+        i = chatSessionController.getMessageDeletionStartId(i, deleteToolCallsInDeleteMode);
         this_del_mes = i;
         //as long as the current message ID is less than the total chat length
         while (i < chat.length) {
@@ -10494,7 +9572,7 @@ jQuery(async function () {
             if (group) {
                 await deleteGroupChat(group, chatFile, { skipSwitchGuard: true });
             } else {
-                await delChat(`${normalizedTarget}.jsonl`, { skipSwitchGuard: true });
+                await chatSessionController.delChat(`${normalizedTarget}.jsonl`, { skipSwitchGuard: true });
             }
         } catch (error) {
             loaderHandle.hide();

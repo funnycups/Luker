@@ -7,6 +7,7 @@ import { parse } from 'acorn';
 
 import { createCharacterCatalogController } from '../../public/scripts/character/catalog-controller.js';
 import { createCharacterEditorController } from '../../public/scripts/character/editor-controller.js';
+import { createChatSessionController } from '../../public/scripts/chats/session-controller.js';
 import { createSwipeController } from '../../public/scripts/chats/swipe-controller.js';
 import { createGenerationRecoveryController } from '../../public/scripts/generation/recovery-client.js';
 import { createResponseExtractor } from '../../public/scripts/generation/response-extractor.js';
@@ -48,6 +49,7 @@ const D2B_MODULES = [
     'public/scripts/messages/editor.js',
     'public/scripts/character/catalog-controller.js',
     'public/scripts/character/editor-controller.js',
+    'public/scripts/chats/session-controller.js',
 ];
 
 const GUARDED_MODULES = [...D1_MODULES, ...D2A_MODULES, ...D2B_MODULES];
@@ -68,6 +70,7 @@ const GUARDED_FACTORY_NAMES = new Set([
     'createMessageEditorController',
     'createCharacterCatalogController',
     'createCharacterEditorController',
+    'createChatSessionController',
 ]);
 
 const D2A_FACTORIES = [
@@ -86,6 +89,7 @@ const D2B_FACTORIES = [
     ['createMessageEditorController', createMessageEditorController],
     ['createCharacterCatalogController', createCharacterCatalogController],
     ['createCharacterEditorController', createCharacterEditorController],
+    ['createChatSessionController', createChatSessionController],
 ];
 
 const TDZ_GUARDED_FACTORIES = [...D2A_FACTORIES, ...D2B_FACTORIES];
