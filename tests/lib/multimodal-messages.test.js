@@ -9,6 +9,7 @@ import {
     collectAttachmentPathsFromRecords,
     loadManagedImageDataUrl,
     hydrateMessagesForLlm,
+    mergeMultimodalContent,
 } from '../../public/scripts/lib/multimodal-messages.js';
 import { applyMacroSubstitution } from '../../public/scripts/generate-task.js';
 
@@ -133,5 +134,31 @@ describe('lib/multimodal-messages', () => {
             { type: 'text', text: 'Hello Alice' },
             { type: 'image_url', image_url: { url: 'data:image/png;base64,{{user}}' } },
         ]);
+    });
+
+    test('mergeMultimodalContent merges strings and multimodal arrays without producing [object Object]', () => {
+        const img1 = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } };
+        const img2 = { type: 'image_url', image_url: { url: 'data:image/png;base64,BBB' } };
+
+        expect(mergeMultimodalContent('Rule 1', 'Rule 2', '\n')).toBe('Rule 1\nRule 2');
+
+        expect(mergeMultimodalContent('Rule 1', [{ type: 'text', text: 'Rule 2' }, img1], '\n')).toEqual([
+            { type: 'text', text: 'Rule 1\nRule 2' },
+            img1,
+        ]);
+
+        expect(mergeMultimodalContent([{ type: 'text', text: 'Intro' }, img1], 'Outro', '\n')).toEqual([
+            { type: 'text', text: 'Intro' },
+            img1,
+            { type: 'text', text: 'Outro' },
+        ]);
+
+        const combined = mergeMultimodalContent([img1, { type: 'text', text: 'A' }], [{ type: 'text', text: 'B' }, img2], '\n');
+        expect(combined).toEqual([
+            img1,
+            { type: 'text', text: 'A\nB' },
+            img2,
+        ]);
+        expect(JSON.stringify(combined)).not.toContain('[object Object]');
     });
 });

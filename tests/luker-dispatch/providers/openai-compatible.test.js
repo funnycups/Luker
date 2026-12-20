@@ -1139,6 +1139,24 @@ describe('dispatchOpenAICompatible', () => {
                 expect(wireBody2.messages).toHaveLength(2);
                 expect(wireBody2.messages.some(m => m.role === 'assistant')).toBe(false);
             });
+
+            test('does not attach partial:true via addAssistantPrefix when tools are enabled', async () => {
+                const ctx = fakeCtx({
+                    body: {
+                        chat_completion_source: CHAT_COMPLETION_SOURCES.MOONSHOT,
+                        model: 'kimi-k2.5',
+                        tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
+                        messages: [
+                            { role: 'user', content: 'hi' },
+                            { role: 'assistant', content: 'prefill' },
+                        ],
+                    },
+                    secretMap: { api_key_moonshot: 'mk' },
+                });
+                await dispatchOpenAICompatible(ctx);
+                const wireBody = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+                expect(wireBody.messages[1].partial).toBeUndefined();
+            });
         });
 
         describe('moonshot reasoning params by model', () => {

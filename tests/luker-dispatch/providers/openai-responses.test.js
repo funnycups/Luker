@@ -317,6 +317,85 @@ describe('buildResponsesRequestBody', () => {
         });
         expect(unsupported.text).toBeUndefined();
     });
+
+    test('assistant multimodal content emits output_text and never forbidden input_text or input_image', () => {
+        const req = buildResponsesRequestBody({
+            model: 'gpt-5.5',
+            messages: [
+                { role: 'user', content: 'Show me' },
+                {
+                    role: 'assistant',
+                    content: [
+                        { type: 'text', text: 'Here is a description.' },
+                        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+                    ],
+                },
+            ],
+        });
+
+        expect(req.input[1]).toEqual({
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'Here is a description.' }],
+        });
+    });
+
+    test('keeps deep system/developer messages and image-bearing system messages in-place in input with name prefix preserved', () => {
+        const req = buildResponsesRequestBody({
+            model: 'gpt-5.5',
+            char_name: 'Alice',
+            user_name: 'User',
+            messages: [
+                { role: 'system', content: 'Main system prompt' },
+                { role: 'user', content: 'Turn 1' },
+                { role: 'system', name: 'Narrator', content: 'Depth world info' },
+                { role: 'assistant', content: 'Reply 1' },
+                {
+                    role: 'system',
+                    content: [
+                        { type: 'text', text: 'Post-history visual guide' },
+                        { type: 'image_url', image_url: { url: 'data:image/png;base64,EEEE' } },
+                    ],
+                },
+            ],
+        });
+
+        expect(req.instructions).toBe('Main system prompt');
+        expect(req.input).toEqual([
+            { role: 'user', content: 'Turn 1' },
+            { role: 'developer', content: 'Narrator: Depth world info' },
+            { role: 'assistant', content: 'Reply 1' },
+            {
+                role: 'developer',
+                content: [
+                    { type: 'input_text', text: 'Post-history visual guide' },
+                    { type: 'input_image', image_url: 'data:image/png;base64,EEEE' },
+                ],
+            },
+        ]);
+
+        // Leading system message with image stays in input (not hoisted to text-only instructions)
+        const leadingImgReq = buildResponsesRequestBody({
+            model: 'gpt-5.5',
+            messages: [
+                {
+                    role: 'system',
+                    content: [
+                        { type: 'text', text: 'Reference sheet' },
+                        { type: 'image_url', image_url: { url: 'data:image/png;base64,FFFF' } },
+                    ],
+                },
+                { role: 'user', content: 'Hi' },
+            ],
+        });
+        expect(leadingImgReq.instructions).toBeUndefined();
+        expect(leadingImgReq.input[0]).toEqual({
+            role: 'developer',
+            content: [
+                { type: 'input_text', text: 'Reference sheet' },
+                { type: 'input_image', image_url: 'data:image/png;base64,FFFF' },
+            ],
+        });
+    });
 });
 
 describe('dispatchOpenAIResponses', () => {

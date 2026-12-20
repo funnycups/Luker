@@ -307,3 +307,55 @@ export async function hydrateMessagesForLlm(messages, {
 
     return out;
 }
+
+/**
+ * Merges two message content values (plain strings or multimodal content-part
+ * arrays) without coercing arrays to `"[object Object]"`.
+ *
+ * When both sides are strings, concatenates them with `separator`. When either
+ * side is an array, normalizes both sides to content-part arrays and merges
+ * adjacent text parts with `separator` while preserving non-text media parts.
+ *
+ * @param {string|any[]} baseContent
+ * @param {string|any[]} nextContent
+ * @param {string} [separator='\n']
+ * @returns {string|any[]}
+ */
+export function mergeMultimodalContent(baseContent, nextContent, separator = '\n') {
+    if (typeof baseContent === 'string' && typeof nextContent === 'string') {
+        return `${baseContent}${separator}${nextContent}`;
+    }
+
+    const toParts = (value) => {
+        if (Array.isArray(value)) {
+            const parts = [];
+            for (const part of value) {
+                if (typeof part === 'string') {
+                    if (part.length > 0) parts.push({ type: 'text', text: part });
+                } else if (part && typeof part === 'object') {
+                    parts.push(structuredClone(part));
+                }
+            }
+            return parts;
+        }
+        if (typeof value === 'string' && value.length > 0) {
+            return [{ type: 'text', text: value }];
+        }
+        return [];
+    };
+
+    const merged = toParts(baseContent);
+    for (const part of toParts(nextContent)) {
+        if (part.type === 'text' && typeof part.text === 'string'
+            && merged.length > 0 && merged[merged.length - 1]?.type === 'text' && typeof merged[merged.length - 1].text === 'string') {
+            merged[merged.length - 1] = {
+                ...merged[merged.length - 1],
+                text: `${merged[merged.length - 1].text}${separator}${part.text}`,
+            };
+        } else {
+            merged.push(part);
+        }
+    }
+
+    return merged;
+}

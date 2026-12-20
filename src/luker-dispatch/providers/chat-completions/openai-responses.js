@@ -14,6 +14,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { excludeKeysByYaml } from '../../../util.js';
 import { normalizeProviderBaseUrl } from '../../../util/base-url.js';
+import { getPromptNames } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
@@ -45,22 +46,68 @@ function stringifyMessageContent(content) {
         .join('');
 }
 
+function hasNonTextContentParts(content) {
+    return Array.isArray(content)
+        && content.some((part) => part && typeof part === 'object' && part.type !== 'text' && part.type !== 'input_text' && part.type !== 'output_text');
+}
+
+function applySpeakerPrefix(content, prefix) {
+    if (!prefix) return content;
+    const formattedPrefix = `${prefix}: `;
+    if (typeof content === 'string') {
+        return content.startsWith(formattedPrefix) ? content : `${formattedPrefix}${content}`;
+    }
+    if (Array.isArray(content)) {
+        const cloned = content.map(part => (part && typeof part === 'object' ? { ...part } : part));
+        const firstText = cloned.find(part => part && typeof part === 'object' && (part.type === 'text' || part.type === 'input_text') && typeof part.text === 'string');
+        if (firstText) {
+            if (!firstText.text.startsWith(formattedPrefix)) {
+                firstText.text = `${formattedPrefix}${firstText.text}`;
+            }
+        } else {
+            cloned.unshift({ type: 'text', text: `${prefix}:` });
+        }
+        return cloned;
+    }
+    return content;
+}
+
+function resolveSystemMessagePrefix(message, names) {
+    const rawName = typeof message?.name === 'string' ? message.name.trim() : '';
+    if (!rawName) return '';
+    if (rawName === 'example_user') return names.userName || '';
+    if (rawName === 'example_assistant') return names.charName || '';
+    return rawName;
+}
+
 /**
  * Map one ST message content value onto a Responses input content value.
- * Strings pass through; content-part arrays map text/image_url parts onto
- * input_text / input_image parts (image_url.url may itself be a string in
- * some shapes, so accept both).
+ * Strings pass through; content-part arrays map per role:
+ * - `user` / `developer`: `input_text` / `input_image`
+ * - `assistant`: `output_text` / `refusal` (Responses API rejects `input_text` and `input_image` on assistant items)
  * @param {any} content
+ * @param {string} [role='user']
  * @returns {string|object[]}
  */
-function convertMessageContent(content) {
+function convertMessageContent(content, role = 'user') {
     if (!Array.isArray(content)) {
         return stringifyMessageContent(content);
     }
     /** @type {object[]} */
     const parts = [];
+    if (role === 'assistant') {
+        for (const part of content) {
+            if ((part?.type === 'text' || part?.type === 'output_text') && typeof part.text === 'string') {
+                parts.push({ type: 'output_text', text: part.text });
+            } else if (part?.type === 'refusal' && typeof part.refusal === 'string') {
+                parts.push({ type: 'refusal', refusal: part.refusal });
+            }
+            // Assistant input items forbid input_text and input_image.
+        }
+        return parts.length > 0 ? parts : '';
+    }
     for (const part of content) {
-        if (part?.type === 'text' && typeof part.text === 'string') {
+        if ((part?.type === 'text' || part?.type === 'input_text') && typeof part.text === 'string') {
             parts.push({ type: 'input_text', text: part.text });
         } else if (part?.type === 'image_url') {
             const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
@@ -172,17 +219,34 @@ function canReplayResponsesOutputItems(message) {
  */
 export function buildResponsesRequestBody(body, { applyEncryptedInclude = true } = {}) {
     const messages = Array.isArray(body.messages) ? body.messages : [];
+    const names = getPromptNames({ body });
     /** @type {string[]} */
     const instructionsParts = [];
     /** @type {object[]} */
     const input = [];
+    let inLeadingSystem = true;
     for (const message of messages) {
         const role = String(message?.role || '');
         if (role === 'system' || role === 'developer') {
-            const text = stringifyMessageContent(message.content);
-            if (text) instructionsParts.push(text);
+            const prefix = resolveSystemMessagePrefix(message, names);
+            const prefixedContent = applySpeakerPrefix(message.content, prefix);
+            const canFoldToInstructions = inLeadingSystem && !hasNonTextContentParts(prefixedContent);
+            if (canFoldToInstructions) {
+                const text = stringifyMessageContent(prefixedContent);
+                if (text) instructionsParts.push(text);
+                continue;
+            }
+            inLeadingSystem = false;
+            const converted = convertMessageContent(prefixedContent, 'developer');
+            if (converted !== '') {
+                input.push({
+                    role: 'developer',
+                    content: converted,
+                });
+            }
             continue;
         }
+        inLeadingSystem = false;
         if (role === 'tool') {
             input.push({
                 type: 'function_call_output',
@@ -215,9 +279,10 @@ export function buildResponsesRequestBody(body, { applyEncryptedInclude = true }
             }
             continue;
         }
+        const targetRole = role === 'assistant' ? 'assistant' : 'user';
         input.push({
-            role: role === 'assistant' ? 'assistant' : 'user',
-            content: convertMessageContent(message.content),
+            role: targetRole,
+            content: convertMessageContent(message.content, targetRole),
         });
     }
 

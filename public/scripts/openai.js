@@ -197,6 +197,7 @@ import {
     isReasoningSignatureSupportedForSettings,
     resolveToolCallMessageReasoning,
 } from './lib/tool-turn-replay.js';
+import { mergeMultimodalContent } from './lib/multimodal-messages.js';
 import {
     applyConnectionFieldsToSettingsSnapshot,
     applyPresetFieldsToSettingsSnapshot,
@@ -5882,8 +5883,9 @@ export class ChatCompletion {
         let squashedMessages = [];
 
         for (let message of this.messages.collection) {
+            const isEmptyContent = !message.content || (Array.isArray(message.content) && message.content.length === 0);
             // Force exclude empty messages
-            if (message.role === 'system' && !message.content) {
+            if (message.role === 'system' && isEmptyContent) {
                 continue;
             }
 
@@ -5893,7 +5895,7 @@ export class ChatCompletion {
 
             if (shouldSquash(message)) {
                 if (lastMessage && shouldSquash(lastMessage)) {
-                    lastMessage.content += '\n' + message.content;
+                    lastMessage.content = mergeMultimodalContent(lastMessage.content, message.content, '\n');
                     lastMessage.tokens = await tokenHandler.countAsync({ role: lastMessage.role, content: lastMessage.content });
                 } else {
                     squashedMessages.push(message);

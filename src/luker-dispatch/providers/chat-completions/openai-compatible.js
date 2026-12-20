@@ -600,7 +600,7 @@ async function resolveMoonshot(ctx) {
     } else if (body.kimi_partial === true) {
         applyKimiPartial(body.messages, body.kimi_partial_content, body.kimi_partial_name);
     } else {
-        addAssistantPrefix(body.messages, [], 'partial');
+        addAssistantPrefix(body.messages, body.tools, 'partial');
     }
     return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }

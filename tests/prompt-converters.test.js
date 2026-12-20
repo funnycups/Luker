@@ -2489,4 +2489,142 @@ describe('multimodal content preservation in prompt converters', () => {
         expect(result[0].name).toBeUndefined();
         expect(result[1].name).toBeUndefined();
     });
+
+    test('mergeMessages preserves tool_calls and reasoning on consecutive assistant turns instead of dropping them', () => {
+        const names = makeNames('Char', 'User');
+        const withTools = mod.mergeMessages([
+            { role: 'user', content: 'hi' },
+            { role: 'assistant', content: 'Let me check.' },
+            { role: 'assistant', content: 'Running lookup', tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
+            { role: 'tool', tool_call_id: 'tc1', content: 'result' },
+        ], names, { tools: true });
+
+        expect(withTools.some(m => Array.isArray(m.tool_calls) && m.tool_calls[0].id === 'tc1')).toBe(true);
+        expect(withTools.filter(m => m.role === 'assistant')).toHaveLength(2);
+
+        const withReasoning = mod.mergeMessages([
+            { role: 'user', content: 'hi' },
+            { role: 'assistant', content: 'Part 1', reasoning: 'thought 1' },
+            { role: 'assistant', content: 'Part 2', reasoning: 'thought 2' },
+        ], names, { tools: true });
+
+        expect(withReasoning).toHaveLength(3);
+        expect(withReasoning[1].reasoning).toBe('thought 1');
+        expect(withReasoning[2].reasoning).toBe('thought 2');
+    });
+
+    test('mergeMessages invalidates stale native_* envelopes when non-single mode prepends speaker name prefix', () => {
+        const names = makeNames('Alice', 'User');
+        const result = mod.mergeMessages([
+            { role: 'user', content: 'hi' },
+            {
+                role: 'assistant',
+                name: 'Alice',
+                content: 'Hello there',
+                reasoning_blocks: [{ type: 'thinking', thinking: 'plan', signature: 'sig-1' }],
+                native_content_blocks: [{ type: 'thinking', thinking: 'plan', signature: 'sig-1' }, { type: 'text', text: 'Hello there' }],
+                native_parts: [{ text: 'Hello there', thoughtSignature: 'g-sig' }],
+                responses_output_items: [{ type: 'message', id: 'm1', role: 'assistant', content: [{ type: 'output_text', text: 'Hello there' }] }],
+            },
+        ], names, { tools: true });
+
+        expect(result[1].content).toBe('Alice: Hello there');
+        expect(result[1].name).toBeUndefined();
+        expect(result[1].native_content_blocks).toBeUndefined();
+        expect(result[1].native_parts).toBeUndefined();
+        expect(result[1].responses_output_items).toBeUndefined();
+        expect(result[1].reasoning_blocks).toEqual([{ type: 'thinking', thinking: 'plan', signature: 'sig-1' }]);
+    });
+
+    test('convertClaudeMessages handles multimodal leading and mid-chat example system messages without throwing', () => {
+        const names = makeNames('Alice', 'User');
+        const imgUrl = 'data:image/png;base64,AAAA';
+        const result = mod.convertClaudeMessages([
+            {
+                role: 'system',
+                name: 'example_user',
+                content: [{ type: 'text', text: 'Look at this' }, { type: 'image_url', image_url: { url: imgUrl } }],
+            },
+            { role: 'assistant', content: 'Got it.' },
+            {
+                role: 'system',
+                name: 'example_assistant',
+                content: [{ type: 'text', text: 'Nice picture' }, { type: 'image_url', image_url: { url: imgUrl } }],
+            },
+        ], '', true, false, names);
+
+        expect(result.systemPrompt).toEqual([]);
+        expect(result.messages[0].role).toBe('user');
+        expect(result.messages[0].content).toEqual([
+            { type: 'text', text: 'User: Look at this' },
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+        ]);
+        expect(result.messages[1].role).toBe('assistant');
+        const midSys = result.messages[2];
+        expect(midSys.role).toBe('user');
+        expect(midSys.content[0]).toEqual({ type: 'text', text: 'Alice: Nice picture' });
+        expect(midSys.content[1].type).toBe('image');
+    });
+
+    test('convertGooglePrompt handles multimodal leading system messages without throwing or stringifying parts', () => {
+        const names = makeNames('Alice', 'User');
+        const imgUrl = 'data:image/png;base64,BBBB';
+        const result = mod.convertGooglePrompt([
+            { role: 'system', content: 'System rules' },
+            {
+                role: 'system',
+                name: 'example_user',
+                content: [{ type: 'text', text: 'Inspect this' }, { type: 'image_url', image_url: { url: imgUrl } }],
+            },
+            { role: 'user', content: 'Go' },
+        ], 'gemini-2.5-pro', true, names);
+
+        expect(result.system_instruction.parts).toEqual([{ text: 'System rules' }]);
+        expect(result.contents[0].role).toBe('user');
+        expect(result.contents[0].parts).toEqual(expect.arrayContaining([
+            { text: 'User: Inspect this' },
+            { inlineData: { mimeType: 'image/png', data: 'BBBB' } },
+        ]));
+    });
+
+    test('convertCohereMessages preserves non-empty tool_calls content and does not skip subsequent messages when absorbing primer', () => {
+        const names = makeNames('Bot', 'User');
+        const absorbed = mod.convertCohereMessages([
+            { role: 'assistant', content: 'Checking now...' },
+            { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'search', arguments: '{}' } }] },
+            { role: 'assistant', name: 'NPC', content: 'Following message must not be skipped' },
+        ], names);
+
+        expect(absorbed.chatHistory).toHaveLength(2);
+        expect(absorbed.chatHistory[0].content).toBe('Checking now...');
+        expect(absorbed.chatHistory[1].content).toBe('NPC: Following message must not be skipped');
+        expect(absorbed.chatHistory[1].name).toBeUndefined();
+
+        const withOwnContent = mod.convertCohereMessages([
+            { role: 'user', content: 'Find it' },
+            { role: 'assistant', content: 'Let me run search.', tool_calls: [{ id: 'tc2', type: 'function', function: { name: 'search', arguments: '{}' } }] },
+        ], names);
+        expect(withOwnContent.chatHistory[1].content).toBe('Let me run search.');
+    });
+
+    test('convertAI21Messages handles multimodal system, named, and merged messages without throwing or producing [object Object]', () => {
+        const names = makeNames('Bot', 'User');
+        const img = { type: 'image_url', image_url: { url: 'data:image/png;base64,DDDD' } };
+        const result = mod.convertAI21Messages([
+            { role: 'system', name: 'example_user', content: [{ type: 'text', text: 'Example' }] },
+            { role: 'user', name: 'Player', content: [{ type: 'text', text: 'First' }, img] },
+            { role: 'user', content: 'Second' },
+        ], names);
+
+        expect(result[0]).toEqual({ role: 'system', content: 'User: Example' });
+        expect(result[1].role).toBe('user');
+        expect(result[1].name).toBeUndefined();
+        expect(Array.isArray(result[1].content)).toBe(true);
+        expect(JSON.stringify(result[1].content)).not.toContain('[object Object]');
+        expect(result[1].content).toEqual([
+            { type: 'text', text: 'Player: First' },
+            img,
+            { type: 'text', text: 'Second' },
+        ]);
+    });
 });

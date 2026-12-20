@@ -216,24 +216,27 @@ export function convertClaudePrompt(messages, addAssistantPostfix, addAssistantP
 export function convertClaudeMessages(messages, prefillString, useSysPrompt, useTools, names) {
     let systemPrompt = [];
     if (useSysPrompt) {
-        // Collect all the system messages up until the first instance of a non-system message, and then remove them from the messages array.
+        // Collect leading text-only system messages up until the first non-system
+        // or media-bearing system message, then remove them from messages.
         let i;
         for (i = 0; i < messages.length; i++) {
-            if (messages[i].role !== 'system') {
+            if (messages[i].role !== 'system' || hasNonTextMediaPart(messages[i].content)) {
                 break;
             }
             // Append example names if not already done by the frontend (e.g. for group chats).
             if (names.userName && messages[i].name === 'example_user') {
-                if (!messages[i].content.startsWith(`${names.userName}: `)) {
-                    messages[i].content = `${names.userName}: ${messages[i].content}`;
-                }
+                prependNamePrefixToMessage(messages[i], names.userName);
             }
             if (names.charName && messages[i].name === 'example_assistant') {
-                if (!messages[i].content.startsWith(`${names.charName}: `) && !names.startsWithGroupName(messages[i].content)) {
-                    messages[i].content = `${names.charName}: ${messages[i].content}`;
-                }
+                prependNamePrefixToMessage(messages[i], names.charName, text => names.startsWithGroupName(text));
             }
-            systemPrompt.push({ type: 'text', text: messages[i].content });
+            if (Array.isArray(messages[i].content)) {
+                for (const text of extractTextPartsFromContent(messages[i].content)) {
+                    systemPrompt.push({ type: 'text', text });
+                }
+            } else {
+                systemPrompt.push({ type: 'text', text: messages[i].content });
+            }
         }
 
         messages.splice(0, i);
@@ -372,14 +375,10 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
 
         if (message.role === 'system') {
             if (names.userName && message.name === 'example_user') {
-                if (!message.content.startsWith(`${names.userName}: `)) {
-                    message.content = `${names.userName}: ${message.content}`;
-                }
+                prependNamePrefixToMessage(message, names.userName);
             }
             if (names.charName && message.name === 'example_assistant') {
-                if (!message.content.startsWith(`${names.charName}: `) && !names.startsWithGroupName(message.content)) {
-                    message.content = `${names.charName}: ${message.content}`;
-                }
+                prependNamePrefixToMessage(message, names.charName, text => names.startsWithGroupName(text));
             }
             message.role = 'user';
 
@@ -725,6 +724,31 @@ export function serializeOutboundMessagesForSource(messages, source) {
     });
 }
 
+function hasNonTextMediaPart(content) {
+    if (!Array.isArray(content)) {
+        return false;
+    }
+    return content.some(part => part && typeof part === 'object' && part.type !== 'text');
+}
+
+function extractTextPartsFromContent(content) {
+    if (typeof content === 'string') {
+        return [content];
+    }
+    if (!Array.isArray(content)) {
+        return [];
+    }
+    const texts = [];
+    for (const part of content) {
+        if (typeof part === 'string') {
+            texts.push(part);
+        } else if (part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string') {
+            texts.push(part.text);
+        }
+    }
+    return texts;
+}
+
 /**
  * Prepends a speaker name prefix to a message's content whether it is a plain
  * string or an array of multimodal content parts.
@@ -811,16 +835,15 @@ export function convertCohereMessages(messages, names) {
         });
     }
 
-    messages.forEach((msg, index) => {
-        // Tool calls require an assistent primer
-        if (Array.isArray(msg.tool_calls)) {
-            if (index > 0 && messages[index - 1].role === 'assistant') {
-                msg.content = messages[index - 1].content;
-                messages.splice(index - 1, 1);
-            } else {
-                msg.content = `I'm going to call a tool for that: ${msg.tool_calls.map(tc => tc?.function?.name).join(', ')}`;
-            }
-        }
+    const hasNonEmptyContent = (content) => (
+        (typeof content === 'string' && content.trim().length > 0)
+        || (Array.isArray(content) && content.length > 0)
+    );
+
+    const processed = [];
+    for (const rawMsg of messages) {
+        const msg = { ...rawMsg };
+
         // No names support (who would've thought)
         if (msg.name) {
             if (msg.role == 'system' && msg.name == 'example_assistant') {
@@ -834,9 +857,22 @@ export function convertCohereMessages(messages, names) {
             }
             delete msg.name;
         }
-    });
 
-    return { chatHistory: serializeOutboundMessagesForSource(messages, 'cohere') };
+        // Tool calls require an assistant primer when the tool-call turn has no content of its own.
+        if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0 && !hasNonEmptyContent(msg.content)) {
+            const prev = processed.length > 0 ? processed[processed.length - 1] : null;
+            if (prev && prev.role === 'assistant' && !Array.isArray(prev.tool_calls)) {
+                msg.content = prev.content;
+                processed.pop();
+            } else {
+                msg.content = `I'm going to call a tool for that: ${msg.tool_calls.map(tc => tc?.function?.name).join(', ')}`;
+            }
+        }
+
+        processed.push(msg);
+    }
+
+    return { chatHistory: serializeOutboundMessagesForSource(processed, 'cohere') };
 }
 
 /**
@@ -851,19 +887,19 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
     const sysPrompt = [];
 
     if (useSysPrompt) {
-        while (messages.length > 1 && messages[0].role === 'system') {
+        while (messages.length > 1 && messages[0].role === 'system' && !hasNonTextMediaPart(messages[0].content)) {
             // Append example names if not already done by the frontend (e.g. for group chats).
             if (names.userName && messages[0].name === 'example_user') {
-                if (!messages[0].content.startsWith(`${names.userName}: `)) {
-                    messages[0].content = `${names.userName}: ${messages[0].content}`;
-                }
+                prependNamePrefixToMessage(messages[0], names.userName);
             }
             if (names.charName && messages[0].name === 'example_assistant') {
-                if (!messages[0].content.startsWith(`${names.charName}: `) && !names.startsWithGroupName(messages[0].content)) {
-                    messages[0].content = `${names.charName}: ${messages[0].content}`;
-                }
+                prependNamePrefixToMessage(messages[0], names.charName, text => names.startsWithGroupName(text));
             }
-            sysPrompt.push(messages[0].content);
+            if (Array.isArray(messages[0].content)) {
+                sysPrompt.push(...extractTextPartsFromContent(messages[0].content));
+            } else {
+                sysPrompt.push(messages[0].content);
+            }
             messages.shift();
         }
     }
@@ -1273,25 +1309,24 @@ export function convertAI21Messages(messages, names) {
     }
     messages = stripNonChatReplayFields(messages);
 
-    // Collect all the system messages up until the first instance of a non-system message, and then remove them from the messages array.
+    // Collect leading text-only system messages up until the first non-system or media-bearing system message.
     let i = 0, systemPrompt = '';
 
     for (i = 0; i < messages.length; i++) {
-        if (messages[i].role !== 'system') {
+        if (messages[i].role !== 'system' || hasNonTextMediaPart(messages[i].content)) {
             break;
         }
         // Append example names if not already done by the frontend (e.g. for group chats).
         if (names.userName && messages[i].name === 'example_user') {
-            if (!messages[i].content.startsWith(`${names.userName}: `)) {
-                messages[i].content = `${names.userName}: ${messages[i].content}`;
-            }
+            prependNamePrefixToMessage(messages[i], names.userName);
         }
         if (names.charName && messages[i].name === 'example_assistant') {
-            if (!messages[i].content.startsWith(`${names.charName}: `) && !names.startsWithGroupName(messages[i].content)) {
-                messages[i].content = `${names.charName}: ${messages[i].content}`;
-            }
+            prependNamePrefixToMessage(messages[i], names.charName, text => names.startsWithGroupName(text));
         }
-        systemPrompt += `${messages[i].content}\n\n`;
+        const textChunk = Array.isArray(messages[i].content)
+            ? extractTextPartsFromContent(messages[i].content).join('\n\n')
+            : String(messages[i].content ?? '');
+        systemPrompt += `${textChunk}\n\n`;
     }
 
     messages.splice(0, i);
@@ -1314,18 +1349,29 @@ export function convertAI21Messages(messages, names) {
     // Doesn't support completion names, so prepend if not already done by the frontend (e.g. for group chats).
     messages.forEach(msg => {
         if ('name' in msg) {
-            if (msg.role !== 'system' && !msg.content.startsWith(`${msg.name}: `)) {
-                msg.content = `${msg.name}: ${msg.content}`;
+            if (msg.role === 'system' && msg.name === 'example_user') {
+                prependNamePrefixToMessage(msg, names.userName);
+            } else if (msg.role === 'system' && msg.name === 'example_assistant') {
+                prependNamePrefixToMessage(msg, names.charName, text => names.startsWithGroupName(text));
+            } else if (msg.role !== 'system') {
+                prependNamePrefixToMessage(msg, msg.name);
             }
             delete msg.name;
         }
     });
 
-    // Since the messaging endpoint only supports alternating turns, we have to merge messages with the same role if they follow each other
+    // Since the messaging endpoint only supports alternating turns, merge adjacent
+    // same-role messages safely while preserving multimodal arrays and tool boundaries.
     let mergedMessages = [];
     messages.forEach((message) => {
-        if (mergedMessages.length > 0 && mergedMessages[mergedMessages.length - 1].role === message.role) {
-            mergedMessages[mergedMessages.length - 1].content += '\n\n' + message.content;
+        const prev = mergedMessages.length > 0 ? mergedMessages[mergedMessages.length - 1] : null;
+        const canMerge = prev
+            && prev.role === message.role
+            && message.role !== 'tool'
+            && !(Array.isArray(prev.tool_calls) && prev.tool_calls.length > 0)
+            && !(Array.isArray(message.tool_calls) && message.tool_calls.length > 0);
+        if (canMerge) {
+            appendContentToMessage(prev, message.content);
         } else {
             mergedMessages.push(message);
         }
@@ -1490,6 +1536,7 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
             }).join('\n\n');
             message.content = text;
         }
+        const contentBeforeNamePrefix = message.content;
         if (message.role === 'system' && message.name === 'example_assistant') {
             if (names.charName && !message.content.startsWith(`${names.charName}: `) && !names.startsWithGroupName(message.content)) {
                 prependPrefixKeepingTokens(message, names.charName);
@@ -1504,6 +1551,15 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
             if (!message.content.startsWith(`${message.name}: `)) {
                 prependPrefixKeepingTokens(message, message.name);
             }
+        }
+        if (message.content !== contentBeforeNamePrefix) {
+            // Mutating message text with a speaker-name prefix invalidates
+            // verbatim native turn replay envelopes; keep reasoning_blocks and
+            // signatures intact so downstream converters emit the prefixed text
+            // alongside valid thinking signatures.
+            delete message.native_content_blocks;
+            delete message.native_parts;
+            delete message.responses_output_items;
         }
         if (message.role === 'tool' && !tools) {
             message.role = 'user';
@@ -1525,6 +1581,10 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
             delete message.native_parts;
             delete message.responses_output_items;
             delete message.reasoning_blocks;
+            delete message.reasoning_details;
+            delete message.reasoning;
+            delete message.reasoning_content;
+            delete message.signature;
         }
         delete message.name;
         if (!tools) {
@@ -1543,18 +1603,26 @@ export function mergeMessages(messages, names, { strict = false, placeholders = 
         || (Array.isArray(msg?.native_parts) && msg.native_parts.length > 0)
         || (Array.isArray(msg?.responses_output_items) && msg.responses_output_items.length > 0),
     );
+    const hasStructuredTurnFields = (msg) => Boolean(
+        hasNativeReplayBlocks(msg)
+        || (Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0)
+        || (typeof msg?.reasoning === 'string' && msg.reasoning.length > 0)
+        || (typeof msg?.reasoning_content === 'string' && msg.reasoning_content.length > 0)
+        || (Array.isArray(msg?.reasoning_blocks) && msg.reasoning_blocks.length > 0)
+        || (Array.isArray(msg?.reasoning_details) && msg.reasoning_details.length > 0)
+        || (typeof msg?.signature === 'string' && msg.signature.length > 0),
+    );
 
     // Squash consecutive messages with the same role, refusing to merge across
-    // assistant turns carrying native replay envelopes (thinking signatures,
-    // pause_turn server tool blocks, encrypted reasoning items).
+    // turns carrying tool_calls, reasoning metadata, or native replay envelopes.
     messages.forEach((message) => {
         const prev = mergedMessages.length > 0 ? mergedMessages[mergedMessages.length - 1] : null;
         if (prev
             && prev.role === message.role
             && message.content
             && message.role !== 'tool'
-            && !hasNativeReplayBlocks(prev)
-            && !hasNativeReplayBlocks(message)) {
+            && !hasStructuredTurnFields(prev)
+            && !hasStructuredTurnFields(message)) {
             prev.content += '\n\n' + message.content;
         } else {
             mergedMessages.push(message);
