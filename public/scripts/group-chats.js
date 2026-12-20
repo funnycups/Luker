@@ -1160,6 +1160,7 @@ const {
     endChatTransition: (...args) => endChatTransition(...args),
     onReplayPersistedSettled: () => drainPendingReplayPersistedRecovery(),
     confirmChatSwitchGuard: (...args) => confirmChatSwitchGuard(...args),
+    flushPendingSettingsSave: (...args) => flushPendingSettingsSave(...args),
     shouldBlockChatSwitchWhileSaving: (...args) => shouldBlockChatSwitchWhileSaving(...args),
     waitForChatSwitchAvailability: (...args) => waitForChatSwitchAvailability(...args),
     stopGeneration: (...args) => stopGeneration(...args),

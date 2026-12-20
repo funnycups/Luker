@@ -902,6 +902,58 @@ describe('createCharacterCatalogController', () => {
         expect(host.loadChat).toHaveBeenCalledTimes(1);
     });
 
+    test('selectCharacterById flushes pending settings save before mutating this_chid', async () => {
+        const callOrder = [];
+        let chidSeenDuringFlush = null;
+        const { host, getChid } = makeBaseCatalogHost({
+            characters: [
+                { name: 'Alice', avatar: 'alice.png', chat: 'c1' },
+                { name: 'Bob', avatar: 'bob.png', chat: 'c2' },
+            ],
+            this_chid: 0,
+        });
+        const origSetCharacterId = host.setCharacterId;
+        host.setCharacterId = jest.fn((nextId) => {
+            callOrder.push(`setCharacterId:${String(nextId)}`);
+            return origSetCharacterId(nextId);
+        });
+        host.flushPendingSettingsSave = jest.fn(async () => {
+            chidSeenDuringFlush = host.getThisChid();
+            callOrder.push('flushPendingSettingsSave');
+        });
+        const controller = createCharacterCatalogController(host);
+
+        const switched = await controller.selectCharacterById(1);
+
+        expect(switched).toBe(true);
+        expect(host.flushPendingSettingsSave).toHaveBeenCalledTimes(1);
+        expect(chidSeenDuringFlush).toBe(0);
+        expect(callOrder.indexOf('flushPendingSettingsSave')).toBeLessThan(callOrder.indexOf('setCharacterId:undefined'));
+        expect(getChid()).toBe(1);
+    });
+
+    test('selectCharacterById aborts switch when chat transition epoch changes during pending settings flush', async () => {
+        let epoch = 1;
+        const { host, getChid } = makeBaseCatalogHost({
+            characters: [
+                { name: 'Alice', avatar: 'alice.png', chat: 'c1' },
+                { name: 'Bob', avatar: 'bob.png', chat: 'c2' },
+            ],
+            this_chid: 0,
+        });
+        host.getChatTransitionEpoch = jest.fn(() => epoch);
+        host.flushPendingSettingsSave = jest.fn(async () => {
+            epoch += 1;
+        });
+        const controller = createCharacterCatalogController(host);
+
+        const switched = await controller.selectCharacterById(1);
+
+        expect(switched).toBe(false);
+        expect(getChid()).toBe(0);
+        expect(host.loadChat).not.toHaveBeenCalled();
+    });
+
     test('duplicateCharacter posts request, emits event, reloads characters, and returns new path', async () => {
         globalThis.fetch = jest.fn(async (url) => {
             if (String(url) === '/api/characters/duplicate') {

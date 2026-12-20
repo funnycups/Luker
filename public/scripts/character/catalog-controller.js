@@ -98,6 +98,13 @@ export function createCharacterCatalogController(host) {
         }
 
         if (host.getSelectedGroup() || String(host.getThisChid()) !== String(id)) {
+            if (typeof host.flushPendingSettingsSave === 'function') {
+                const flushEpoch = host.getChatTransitionEpoch();
+                await host.flushPendingSettingsSave();
+                if (host.getChatTransitionEpoch() !== flushEpoch || host.getCharacters()[id] === undefined) {
+                    return false;
+                }
+            }
             host.cancelDebounce(host.getSaveCharacterDebounced());
             $('#avatar_url_pole').val('');
             host.setCharacterId(undefined);

@@ -173,7 +173,12 @@ import {
 import { encodeCardBoundOptionValue, decodeCardBoundOptionValue } from './lib/preset-ref-codec.js';
 import { readSelectedPresetRef, decideSavePresetDispatch } from './character/save-dispatch.js';
 import { hasUnsavedOpenAIPresetChanges as hasUnsavedOpenAIPresetChangesImpl } from './character/has-unsaved-openai-preset-changes.js';
-import { updateCharacterBoundPresetActiveState, clearCharacterBoundActiveAfterRemoval } from './character/character-bound-preset-state-sync.js';
+import {
+    updateCharacterBoundPresetActiveState,
+    clearCharacterBoundActiveAfterRemoval,
+    resolveCharacterBoundCaptureTarget,
+    flushPreviousCardBoundPresetBeforeSwitch,
+} from './character/character-bound-preset-state-sync.js';
 import {
     listCharacterBoundPresets,
     readCharacterBoundState,
@@ -7139,15 +7144,20 @@ const cardBodyLineage = createPresetLineage();
 
 export function captureCharacterBoundSettingsSave(settings, owner = null) {
     const ghost = getActiveCardBoundGhostSnapshot();
-    const character = characters[Number(this_chid)];
-    const name = ghost?.name;
-    const boundState = character ? readCharacterBoundStateRaw(character) : null;
-    const slot = boundState?.presets?.find(preset => preset.name === name);
-    if (!ghost || !slot) return null;
+    const resolved = resolveCharacterBoundCaptureTarget({
+        ghost,
+        characters,
+        thisChid: this_chid,
+        owner,
+        readCharacterBoundStateRaw,
+        decodeCardBoundOptionValue,
+    });
+    if (!resolved) return null;
+    const { character, id, name, slot } = resolved;
     const cached = characterBoundPresetState.runtimeOptions.get(ghost.ghostValue);
     if (!cached?.body) return null;
     return {
-        character, id: Number(this_chid), name, ghostValue: ghost.ghostValue, cached, cacheIdentity: cardCacheLineage.capture(cached.body), bodyIdentity: cardBodyLineage.capture(slot.preset),
+        character, id, name, ghostValue: ghost.ghostValue, cached, cacheIdentity: cardCacheLineage.capture(cached.body), bodyIdentity: cardBodyLineage.capture(slot.preset),
         before: cloneAsJsonWire(slot.preset),
         body: cloneAsJsonWire(stripOpenAIConnectionFieldsFromPreset(getChatCompletionPreset(settings, { includeConnectionFields: false }))),
         owner: owner ? { source: structuredClone(owner.source) } : null,
@@ -8500,6 +8510,15 @@ function onSettingsPresetChange(event) {
             const previousSelectValue = lastOpenAIPresetSelectValue;
             const previousGlobalPresetName = getStoredGlobalOpenAIPresetName();
             const wasCharacterBoundPreset = Boolean(decodeCardBoundOptionValue(previousSelectValue));
+
+            await flushPreviousCardBoundPresetBeforeSwitch({
+                previousSelectValue,
+                requestedSelectValue,
+                hasOptionValue: (value) => $('#settings_preset_openai').find(`option[value="${CSS.escape(value)}"]`).length > 0,
+                holdSelectValue: setOpenAIPresetSelectValueSilently,
+                flushPendingSettingsSave,
+                decodeCardBoundOptionValue,
+            });
 
             const needsUnsavedConfirm = isUserInitiated
                 && !wasCharacterBoundPreset

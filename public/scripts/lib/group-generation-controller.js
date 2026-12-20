@@ -33,6 +33,7 @@ export function createGroupGenerationController({
     endChatTransition = undefined,
     onReplayPersistedSettled = undefined,
     confirmChatSwitchGuard,
+    flushPendingSettingsSave = async () => {},
     shouldBlockChatSwitchWhileSaving,
     waitForChatSwitchAvailability,
     stopGeneration,
@@ -303,6 +304,11 @@ export function createGroupGenerationController({
         select_group_chats(groupId, false);
 
         if (getSelectedGroup() !== groupId) {
+            const flushEpoch = getChatTransitionEpoch();
+            await flushPendingSettingsSave();
+            if (getChatTransitionEpoch() !== flushEpoch) {
+                return false;
+            }
             bumpChatTransitionEpoch();
             setGroupChatQueueOrder(new Map());
             setCharacterId(undefined);

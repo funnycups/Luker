@@ -87,3 +87,111 @@ export function updateCharacterBoundPresetActiveState({
 export function clearCharacterBoundActiveAfterRemoval(state) {
     state.active = false;
 }
+
+/**
+ * Resolves and validates the character-card target for saving settings into an
+ * active character-bound OpenAI preset slot.
+ *
+ * Always decodes `ghost.ghostValue` to obtain the owning avatar and preset name,
+ * refusing cross-character writes when `thisChid` has already moved to a
+ * different character or when an explicit `owner` does not match the decoded avatar.
+ *
+ * @param {object} params
+ * @param {{ name?: string, ghostValue?: string, body?: object } | null | undefined} params.ghost
+ * @param {Array<object>} params.characters
+ * @param {number | string | undefined} params.thisChid
+ * @param {{ character?: object, source?: object } | null} [params.owner=null]
+ * @param {(character: object) => { presets?: Array<{ name: string, preset: object }> } | null} params.readCharacterBoundStateRaw
+ * @param {(value: string) => { avatar: string, name: string } | null} params.decodeCardBoundOptionValue
+ * @returns {{ character: object, id: number, name: string, slot: { name: string, preset: object } } | null}
+ */
+export function resolveCharacterBoundCaptureTarget({
+    ghost,
+    characters,
+    thisChid,
+    owner = null,
+    readCharacterBoundStateRaw,
+    decodeCardBoundOptionValue,
+}) {
+    if (!ghost?.ghostValue || !Array.isArray(characters)) {
+        return null;
+    }
+    const decoded = decodeCardBoundOptionValue(ghost.ghostValue);
+    const ghostAvatar = String(decoded?.avatar || '').trim();
+    const name = String(decoded?.name || '').trim();
+    if (!ghostAvatar || !name) {
+        return null;
+    }
+
+    let targetId = -1;
+    let character = null;
+
+    if (owner?.character) {
+        targetId = characters.indexOf(owner.character);
+        if (targetId < 0) {
+            return null;
+        }
+        character = characters[targetId];
+        if (!character || character.avatar !== ghostAvatar) {
+            return null;
+        }
+    } else {
+        const activeId = Number(thisChid);
+        if (!Number.isInteger(activeId) || activeId < 0) {
+            return null;
+        }
+        const activeCharacter = characters[activeId];
+        if (!activeCharacter || activeCharacter.avatar !== ghostAvatar) {
+            return null;
+        }
+        targetId = activeId;
+        character = activeCharacter;
+    }
+
+    const boundState = readCharacterBoundStateRaw(character);
+    const slot = boundState?.presets?.find(preset => preset.name === name);
+    if (!slot) {
+        return null;
+    }
+
+    return { character, id: targetId, name, slot };
+}
+
+/**
+ * Flushes any pending debounced settings save belonging to an outgoing
+ * card-bound preset before `onSettingsPresetChange` overwrites `oai_settings`.
+ *
+ * Temporarily holds `#settings_preset_openai` on `previousSelectValue` while
+ * flushing so `captureCharacterBoundSettingsSave` resolves the outgoing card
+ * slot rather than the newly requested option.
+ *
+ * @param {object} params
+ * @param {string} params.previousSelectValue
+ * @param {string} params.requestedSelectValue
+ * @param {(value: string) => boolean} params.hasOptionValue
+ * @param {(value: string) => void} params.holdSelectValue
+ * @param {() => Promise<unknown>} params.flushPendingSettingsSave
+ * @param {(value: string) => { avatar: string, name: string } | null} params.decodeCardBoundOptionValue
+ * @returns {Promise<boolean>} true when a pre-switch flush ran
+ */
+export async function flushPreviousCardBoundPresetBeforeSwitch({
+    previousSelectValue,
+    requestedSelectValue,
+    hasOptionValue,
+    holdSelectValue,
+    flushPendingSettingsSave,
+    decodeCardBoundOptionValue,
+}) {
+    if (!previousSelectValue || previousSelectValue === requestedSelectValue) {
+        return false;
+    }
+    if (!decodeCardBoundOptionValue(previousSelectValue)) {
+        return false;
+    }
+    if (typeof hasOptionValue !== 'function' || !hasOptionValue(previousSelectValue)) {
+        return false;
+    }
+    holdSelectValue(previousSelectValue);
+    await flushPendingSettingsSave();
+    return true;
+}
