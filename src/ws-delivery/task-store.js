@@ -414,6 +414,7 @@ export function notifyTaskStatus(task) {
     const payload = {
         type: 'status',
         status: task.status,
+        attempt: Number(task.attempt || 1),
         text: '',
         last_seq: task.lastSeq,
         error: task.error || '',
@@ -442,7 +443,7 @@ export function appendDeliveryEvent(task, event) {
 
     const nextSeq = Number(task.lastSeq || 0) + 1;
     task.lastSeq = nextSeq;
-    const entry = { seq: nextSeq, data: event, ts: Date.now() };
+    const entry = { seq: nextSeq, attempt: Number(task.attempt || 1), data: event, ts: Date.now() };
     task.events.push(entry);
     adjustTaskPayloadBytes(task, estimateEventBytes(event));
 
@@ -473,6 +474,9 @@ export function subscribeToTask(taskId, callback, options = {}) {
 
     if (fromSeq > 0 && initialTask && Array.isArray(initialTask.events)) {
         for (const entry of initialTask.events) {
+            if (boundAttempt !== null && entry.attempt !== undefined && Number(entry.attempt) !== boundAttempt) {
+                continue;
+            }
             if (entry.seq >= fromSeq) {
                 try {
                     callback({ type: 'event', entry });

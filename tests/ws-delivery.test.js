@@ -664,4 +664,70 @@ describe('ws-delivery server', () => {
             ws.close();
         } finally { await server.close(); }
     });
+
+    test('wire frames carry attempt and server ignores stale-attempt subscribe, resume, unsubscribe, and ack frames', async () => {
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+        });
+        try {
+            const request = { user: { profile: { handle: 'alice' }, directories: {} }, body: {} };
+            const task1 = createDeliveryTask(request, { taskId: 'attempt-fence-1', endpoint: 'sd/comfy' });
+            expect(task1.attempt).toBe(1);
+            appendDeliveryEvent(task1, { kind: 'head', data: { status: 502, headers: {} } });
+            appendDeliveryEvent(task1, { kind: 'end', data: null });
+
+            // Retry recycles taskId -> attempt 2.
+            const task2 = createDeliveryTask(request, { taskId: 'attempt-fence-1', endpoint: 'sd/comfy' });
+            expect(task2.attempt).toBe(2);
+
+            const ws = server.connect('good');
+            await waitOpen(ws);
+            const received = [];
+            ws.on('message', (raw) => received.push(JSON.parse(String(raw))));
+
+            // Subscribe on attempt 2.
+            ws.send(JSON.stringify({ type: 'resume', request_id: 'attempt-fence-1', from_seq: 1, attempt: 2 }));
+            await new Promise(r => setTimeout(r, 25));
+
+            // Stale attempt-1 resume & unsubscribe must NOT evict or cancel the active attempt-2 subscription.
+            ws.send(JSON.stringify({ type: 'resume', request_id: 'attempt-fence-1', from_seq: 1, attempt: 1 }));
+            ws.send(JSON.stringify({ type: 'unsubscribe', request_id: 'attempt-fence-1', attempt: 1 }));
+            await new Promise(r => setTimeout(r, 25));
+
+            appendDeliveryEvent(task2, { kind: 'head', data: { status: 200, headers: {} } });
+            appendDeliveryEvent(task2, { kind: 'chunk', data: Buffer.from('attempt2-ok', 'utf8') });
+            appendDeliveryEvent(task2, { kind: 'meta', data: { generation_id: 'attempt-fence-1', persisted: false, status: 'completed' } });
+            appendDeliveryEvent(task2, { kind: 'end', data: null });
+            completeDeliveryTask(task2);
+            await new Promise(r => setTimeout(r, 30));
+
+            expect(received).toMatchObject([
+                { type: 'head', request_id: 'attempt-fence-1', seq: 1, attempt: 2, status: 200 },
+                { type: 'chunk', request_id: 'attempt-fence-1', seq: 2, attempt: 2 },
+                { type: 'meta', request_id: 'attempt-fence-1', seq: 3, attempt: 2 },
+                { type: 'end', request_id: 'attempt-fence-1', seq: 4, attempt: 2 },
+            ]);
+
+            // Stale attempt-1 ack must NOT release attempt-2's buffer; matching attempt-2 ack DOES.
+            ws.send(JSON.stringify({ type: 'ack', request_id: 'attempt-fence-1', seq: 4, attempt: 1 }));
+            await new Promise(r => setTimeout(r, 25));
+            expect(task2.events).toHaveLength(4);
+
+            ws.send(JSON.stringify({ type: 'ack', request_id: 'attempt-fence-1', seq: 4, attempt: 2 }));
+            await new Promise(r => setTimeout(r, 25));
+            expect(task2.events).toHaveLength(0);
+
+            // Missing task echoes requested attempt on not_found error frame so attempt-bound client matches it.
+            const nextMsg = makeMsgQueue(ws);
+            ws.send(JSON.stringify({ type: 'resume', request_id: 'missing-attempt-task', from_seq: 1, attempt: 3 }));
+            const notFoundFrame = await nextMsg();
+            expect(notFoundFrame).toMatchObject({
+                type: 'error',
+                request_id: 'missing-attempt-task',
+                code: 'not_found',
+                attempt: 3,
+            });
+            ws.close();
+        } finally { await server.close(); }
+    });
 });

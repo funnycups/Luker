@@ -889,4 +889,70 @@ describe('lukerDelivery request inactivity timeout', () => {
             attempt: 2,
         }));
     });
+
+    test('client sends attempt on subscribe/resume/unsubscribe/ack and drops stale-attempt inbound frames', async () => {
+        const { delivery, ws: ws1 } = await fixture.connect({ reconnectBackoffMs: 5 });
+        const receivedMeta = [];
+        const { stream, headPromise, unsubscribe } = delivery.subscribe('req-attempt-fence', {}, {
+            attempt: 2,
+            onMeta: (m) => receivedMeta.push(m),
+        });
+
+        expect(ws1.sent).toContainEqual(JSON.stringify({
+            type: 'resume',
+            request_id: 'req-attempt-fence',
+            from_seq: 1,
+            attempt: 2,
+        }));
+
+        // Late frames from superseded attempt 1 must be ignored completely (head, chunk, meta, end, error).
+        ws1._receive({ type: 'head', request_id: 'req-attempt-fence', seq: 1, attempt: 1, status: 502, headers: {} });
+        ws1._receive({ type: 'chunk', request_id: 'req-attempt-fence', seq: 2, attempt: 1, data: 'b2xk' }); // 'old'
+        ws1._receive({ type: 'meta', request_id: 'req-attempt-fence', seq: 3, attempt: 1, meta: { persisted: true, status: 'failed' } });
+        ws1._receive({ type: 'error', request_id: 'req-attempt-fence', seq: 4, attempt: 1, code: 'failed', message: 'old error' });
+        ws1._receive({ type: 'end', request_id: 'req-attempt-fence', seq: 5, attempt: 1 });
+
+        expect(receivedMeta).toEqual([]);
+
+        // Reconnect must carry attempt: 2 and from_seq: 1 (stale attempt-1 frames must NOT have bumped lastSeq).
+        ws1.close();
+        await waitFor(() => fixture.sockets.length >= 2 && fixture.sockets[1].readyState === 1);
+        const ws2 = fixture.sockets[1];
+        expect(ws2.sent).toContainEqual(JSON.stringify({
+            type: 'resume',
+            request_id: 'req-attempt-fence',
+            from_seq: 1,
+            attempt: 2,
+        }));
+
+        // Real attempt-2 frames succeed cleanly.
+        ws2._receive({ type: 'head', request_id: 'req-attempt-fence', seq: 1, attempt: 2, status: 200, headers: {} });
+        ws2._receive({ type: 'chunk', request_id: 'req-attempt-fence', seq: 2, attempt: 2, data: 'bmV3' }); // 'new'
+        ws2._receive({ type: 'meta', request_id: 'req-attempt-fence', seq: 3, attempt: 2, meta: { status: 'completed' } });
+        ws2._receive({ type: 'end', request_id: 'req-attempt-fence', seq: 4, attempt: 2 });
+
+        await expect(headPromise).resolves.toEqual({ status: 200, headers: {} });
+        const reader = stream.getReader();
+        const first = await reader.read();
+        expect(new TextDecoder().decode(first.value)).toBe('new');
+        expect((await reader.read()).done).toBe(true);
+        expect(receivedMeta).toEqual([{ status: 'completed' }]);
+        expect(ws2.sent).toContainEqual(JSON.stringify({
+            type: 'ack',
+            request_id: 'req-attempt-fence',
+            seq: 4,
+            attempt: 2,
+        }));
+
+        // Separate subscription verifies unsubscribe also sends attempt.
+        const sub3 = delivery.subscribe('req-unsub-attempt', {}, { attempt: 4 });
+        sub3.unsubscribe();
+        await expect(sub3.headPromise).rejects.toThrow();
+        expect(ws2.sent).toContainEqual(JSON.stringify({
+            type: 'unsubscribe',
+            request_id: 'req-unsub-attempt',
+            attempt: 4,
+        }));
+        void unsubscribe;
+    });
 });

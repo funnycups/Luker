@@ -46,6 +46,14 @@ function sendJson(ws, obj) {
     }
 }
 
+function parseOptionalAttempt(value) {
+    if (value === undefined || value === null) {
+        return null;
+    }
+    const parsed = Number(value);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : Number.NaN;
+}
+
 function eventToFrame(requestId, entry, job = null) {
     const data = entry?.data;
     if (!data || typeof data !== 'object') {
@@ -56,8 +64,9 @@ function eventToFrame(requestId, entry, job = null) {
         console.warn('[ws-delivery] eventToFrame got malformed entry for', requestId, entry);
         return null;
     }
+    const attempt = Number(entry?.attempt || job?.attempt || 1);
     if (data.kind === 'head') {
-        return { type: 'head', request_id: requestId, seq: entry.seq, headers: data.data?.headers, status: data.data?.status };
+        return { type: 'head', request_id: requestId, seq: entry.seq, attempt, headers: data.data?.headers, status: data.data?.status };
     }
     if (data.kind === 'chunk') {
         let payload = data.data;
@@ -68,7 +77,7 @@ function eventToFrame(requestId, entry, job = null) {
         if (payload instanceof Uint8Array || Buffer.isBuffer(payload)) {
             payload = Buffer.from(payload).toString('base64');
         }
-        return { type: 'chunk', request_id: requestId, seq: entry.seq, data: payload };
+        return { type: 'chunk', request_id: requestId, seq: entry.seq, attempt, data: payload };
     }
     if (data.kind === 'meta') {
         const metaPayload = (data.data && typeof data.data === 'object') ? { ...data.data } : {};
@@ -84,14 +93,15 @@ function eventToFrame(requestId, entry, job = null) {
             type: 'meta',
             request_id: requestId,
             seq: entry.seq,
+            attempt,
             meta: metaPayload,
         };
     }
     if (data.kind === 'end') {
-        return { type: 'end', request_id: requestId, seq: entry.seq };
+        return { type: 'end', request_id: requestId, seq: entry.seq, attempt };
     }
     if (data.kind === 'error') {
-        return { type: 'error', request_id: requestId, seq: entry.seq, code: data.data?.code || 'internal', message: data.data?.message || '' };
+        return { type: 'error', request_id: requestId, seq: entry.seq, attempt, code: data.data?.code || 'internal', message: data.data?.message || '' };
     }
     console.warn('[ws-delivery] eventToFrame unknown kind for', requestId, data.kind);
     return null;
@@ -200,17 +210,26 @@ export function createDeliveryServer({
         async function handleSubscribeOrResume(msg) {
             const requestId = String(msg.request_id || '');
             if (!requestId) return;
+            const requestedAttempt = parseOptionalAttempt(msg.attempt);
+            if (Number.isNaN(requestedAttempt)) {
+                return;
+            }
+            const attemptEcho = requestedAttempt !== null ? { attempt: requestedAttempt } : {};
             const subToken = (ws.subscribeSeq.get(requestId) || 0) + 1;
             ws.subscribeSeq.set(requestId, subToken);
             let job;
             try { job = getTaskByRequestId(requestId, ws.userHandle, msg.transient_session_id); } catch (err) {
                 console.warn(`[ws-delivery] subscribe forbidden user=${ws.userHandle} request_id=${requestId}`);
-                sendJson(ws, { type: 'error', request_id: requestId, code: 'forbidden', message: 'access denied' });
+                sendJson(ws, { type: 'error', request_id: requestId, ...attemptEcho, code: 'forbidden', message: 'access denied' });
                 return;
             }
             if (!job) {
                 console.warn(`[ws-delivery] subscribe not_found user=${ws.userHandle} request_id=${requestId}`);
-                sendJson(ws, { type: 'error', request_id: requestId, code: 'not_found', message: 'task not found' });
+                sendJson(ws, { type: 'error', request_id: requestId, ...attemptEcho, code: 'not_found', message: 'task not found' });
+                return;
+            }
+            if (requestedAttempt !== null && requestedAttempt !== Number(job.attempt || 1)) {
+                console.info(`[ws-delivery] ignoring stale-attempt ${msg.type} user=${ws.userHandle} request_id=${requestId} got=${requestedAttempt} current=${job.attempt}`);
                 return;
             }
 
@@ -224,22 +243,26 @@ export function createDeliveryServer({
                     return;
                 }
                 try { job = getTaskByRequestId(requestId, ws.userHandle, msg.transient_session_id); } catch {
-                    sendJson(ws, { type: 'error', request_id: requestId, code: 'forbidden', message: 'access denied' });
+                    sendJson(ws, { type: 'error', request_id: requestId, ...attemptEcho, code: 'forbidden', message: 'access denied' });
                     return;
                 }
                 if (!job) {
-                    sendJson(ws, { type: 'error', request_id: requestId, code: 'not_found', message: 'task not found' });
+                    sendJson(ws, { type: 'error', request_id: requestId, ...attemptEcho, code: 'not_found', message: 'task not found' });
+                    return;
+                }
+                if (requestedAttempt !== null && requestedAttempt !== Number(job.attempt || 1)) {
                     return;
                 }
             }
 
+            const currentAttempt = Number(job.attempt || 1);
             const key = activeSubsKey(ws.userHandle, requestId);
             // Retire any existing subscription on this socket so recycled
             // job_ids (retry loops) and explicit re-resumes never stall
             // behind a stale entry in ws.subscriptions.
             const existingOnSocket = ws.subscriptions.get(requestId);
             if (existingOnSocket) {
-                try { existingOnSocket(); } catch { /* ignore */ }
+                try { existingOnSocket.unsub(); } catch { /* ignore */ }
                 ws.subscriptions.delete(requestId);
                 const current = activeSubscriptions.get(key);
                 if (current && current.ws === ws) activeSubscriptions.delete(key);
@@ -256,7 +279,7 @@ export function createDeliveryServer({
                 activeSubscriptions.delete(key);
             }
             const fromSeq = msg.type === 'resume' ? Number(msg.from_seq || 0) : 0;
-            console.info(`[ws-delivery] ${msg.type} user=${ws.userHandle} request_id=${requestId} from_seq=${fromSeq}`);
+            console.info(`[ws-delivery] ${msg.type} user=${ws.userHandle} request_id=${requestId} attempt=${currentAttempt} from_seq=${fromSeq}`);
 
             // Detect released/evicted replay buffers before subscribing so
             // neither `resume` nor `subscribe` on a released terminal job
@@ -275,6 +298,7 @@ export function createDeliveryServer({
                     sendJson(ws, {
                         type: 'meta',
                         request_id: requestId,
+                        attempt: currentAttempt,
                         meta: {
                             generation_id: job.id,
                             persisted: true,
@@ -285,6 +309,7 @@ export function createDeliveryServer({
                         type: 'error',
                         request_id: requestId,
                         seq: lastSeq,
+                        attempt: currentAttempt,
                         code: 'replay_persisted',
                         message: 'Generation completed and persisted on server; reload chat to sync.',
                     });
@@ -295,6 +320,7 @@ export function createDeliveryServer({
                         type: 'error',
                         request_id: requestId,
                         seq: lastSeq,
+                        attempt: currentAttempt,
                         code: 'aborted',
                         message: job.error || 'Cancelled',
                     });
@@ -305,6 +331,7 @@ export function createDeliveryServer({
                         type: 'error',
                         request_id: requestId,
                         seq: lastSeq,
+                        attempt: currentAttempt,
                         code: 'failed',
                         message: job.error || 'Generation failed',
                     });
@@ -314,6 +341,7 @@ export function createDeliveryServer({
                     type: 'error',
                     request_id: requestId,
                     seq: lastSeq,
+                    attempt: currentAttempt,
                     code: 'replay_unavailable',
                     message: 'Generation replay buffer is no longer available.',
                 });
@@ -323,13 +351,14 @@ export function createDeliveryServer({
             let deliveredTerminal = false;
             let sentPersistedMeta = false;
             let rawUnsub = null;
+            let subRecord = null;
             const cleanupSub = () => {
                 if (rawUnsub) {
                     const fn = rawUnsub;
                     rawUnsub = null;
                     try { fn(); } catch { /* subscriber already gone */ }
                 }
-                if (ws.subscriptions.get(requestId) === cleanupSub) {
+                if (ws.subscriptions.get(requestId) === subRecord) {
                     ws.subscriptions.delete(requestId);
                 }
                 const current = activeSubscriptions.get(key);
@@ -337,6 +366,7 @@ export function createDeliveryServer({
                     activeSubscriptions.delete(key);
                 }
             };
+            subRecord = { unsub: cleanupSub, attempt: currentAttempt };
             rawUnsub = subscribeToTask(requestId, (payload) => {
                 if (deliveredTerminal) return;
                 if (payload.type !== 'event') return;
@@ -354,6 +384,7 @@ export function createDeliveryServer({
                     sendJson(ws, {
                         type: 'meta',
                         request_id: requestId,
+                        attempt: currentAttempt,
                         meta: {
                             generation_id: job.id,
                             persisted: true,
@@ -386,6 +417,7 @@ export function createDeliveryServer({
                         type: 'error',
                         request_id: requestId,
                         seq: postLastSeq,
+                        attempt: currentAttempt,
                         code: 'aborted',
                         message: job.error || 'Cancelled',
                     });
@@ -394,6 +426,7 @@ export function createDeliveryServer({
                         type: 'error',
                         request_id: requestId,
                         seq: postLastSeq,
+                        attempt: currentAttempt,
                         code: 'failed',
                         message: job.error || 'Generation failed',
                     });
@@ -402,6 +435,7 @@ export function createDeliveryServer({
                         sendJson(ws, {
                             type: 'meta',
                             request_id: requestId,
+                            attempt: currentAttempt,
                             meta: {
                                 generation_id: job.id,
                                 persisted: true,
@@ -409,13 +443,13 @@ export function createDeliveryServer({
                             },
                         });
                     }
-                    sendJson(ws, { type: 'end', request_id: requestId, seq: postLastSeq });
+                    sendJson(ws, { type: 'end', request_id: requestId, seq: postLastSeq, attempt: currentAttempt });
                 }
                 return;
             }
 
-            ws.subscriptions.set(requestId, cleanupSub);
-            activeSubscriptions.set(key, { ws, unsub: cleanupSub });
+            ws.subscriptions.set(requestId, subRecord);
+            activeSubscriptions.set(key, { ws, unsub: cleanupSub, attempt: currentAttempt });
         }
 
         ws.on('message', (raw) => {
@@ -487,8 +521,8 @@ export function createDeliveryServer({
             } else if (msg.type === 'ack') {
                 const requestId = String(msg.request_id || '');
                 const seq = Number(msg.seq || 0);
-                const attempt = msg.attempt != null ? Number(msg.attempt) : null;
-                if (!requestId || !Number.isInteger(seq) || seq <= 0) return;
+                const attempt = parseOptionalAttempt(msg.attempt);
+                if (!requestId || !Number.isInteger(seq) || seq <= 0 || Number.isNaN(attempt)) return;
                 let task;
                 try {
                     task = getTaskByRequestId(requestId, ws.userHandle, msg.transient_session_id);
@@ -500,9 +534,14 @@ export function createDeliveryServer({
                 return;
             } else if (msg.type === 'unsubscribe') {
                 const requestId = String(msg.request_id || '');
-                const unsub = ws.subscriptions.get(requestId);
-                if (unsub) {
-                    unsub();
+                const requestedAttempt = parseOptionalAttempt(msg.attempt);
+                if (Number.isNaN(requestedAttempt)) return;
+                const sub = ws.subscriptions.get(requestId);
+                if (sub) {
+                    if (requestedAttempt !== null && sub.attempt !== requestedAttempt) {
+                        return;
+                    }
+                    sub.unsub();
                     ws.subscriptions.delete(requestId);
                     // Only clear activeSubscriptions if we're the current
                     // owner — a newer socket may have already replaced us.
@@ -515,8 +554,8 @@ export function createDeliveryServer({
 
         ws.on('close', (code, reason) => {
             console.info(`[ws-delivery] closed user=${ws.userHandle} code=${code} reason="${String(reason || '')}" subs=${ws.subscriptions.size}`);
-            for (const [requestId, unsub] of ws.subscriptions.entries()) {
-                try { unsub(); } catch { /* ignore */ }
+            for (const [requestId, sub] of ws.subscriptions.entries()) {
+                try { sub.unsub(); } catch { /* ignore */ }
                 // Only release the active-subscriptions slot if we still own
                 // it — a newer socket may have already evicted us above.
                 const key = activeSubsKey(ws.userHandle, requestId);

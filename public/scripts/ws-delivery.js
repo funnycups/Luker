@@ -509,6 +509,13 @@ export function createLukerDelivery({
                 }
                 return;
             }
+            if (entry.attempt !== null && msg.attempt != null) {
+                const frameAttempt = Number(msg.attempt);
+                if (!Number.isInteger(frameAttempt) || frameAttempt !== entry.attempt) {
+                    console.debug(`[ws-delivery] ignoring stale attempt frame request_id=${msg.request_id} type=${msg.type} got=${msg.attempt} expected=${entry.attempt}`);
+                    return;
+                }
+            }
             if (msg.type === 'head') {
                 if (typeof msg.seq === 'number') {
                     if (msg.seq <= entry.lastSeq && entry.headResolved) return;
@@ -564,12 +571,14 @@ export function createLukerDelivery({
                 pending.delete(msg.request_id);
                 entry.onSettle?.();
                 if (socket.readyState === WebSocket.OPEN && typeof msg.seq === 'number' && msg.seq > 0) {
+                    const frameAttempt = Number(msg.attempt);
+                    const ackAttempt = entry.attempt ?? (Number.isInteger(frameAttempt) && frameAttempt > 0 ? frameAttempt : null);
                     try {
                         socket.send(JSON.stringify({
                             type: 'ack',
                             request_id: msg.request_id,
                             seq: msg.seq,
-                            ...(entry.attempt ? { attempt: entry.attempt } : {}),
+                            ...(ackAttempt ? { attempt: ackAttempt } : {}),
                             ...(entry.transientSessionId ? { transient_session_id: entry.transientSessionId } : {}),
                         }));
                     } catch { /* best-effort delivery ack */ }
@@ -703,6 +712,7 @@ export function createLukerDelivery({
                         type: 'resume',
                         request_id: requestId,
                         from_seq: fromSeq,
+                        ...(entry.attempt ? { attempt: entry.attempt } : {}),
                         ...(entry.transientSessionId ? { transient_session_id: entry.transientSessionId } : {}),
                     }));
                 }
@@ -822,11 +832,13 @@ export function createLukerDelivery({
                     type: 'resume',
                     request_id: requestId,
                     from_seq: fromSeq,
+                    ...(attempt ? { attempt } : {}),
                     ...(transientSessionId ? { transient_session_id: transientSessionId } : {}),
                 }
                 : {
                     type: 'subscribe',
                     request_id: requestId,
+                    ...(attempt ? { attempt } : {}),
                     ...(transientSessionId ? { transient_session_id: transientSessionId } : {}),
                 }));
         } else {
@@ -878,7 +890,13 @@ export function createLukerDelivery({
         disarmEntryTimer(entry);
         detachAbortListener(entry);
         if (ws && ws.readyState === WebSocket.OPEN) {
-            try { ws.send(JSON.stringify({ type: 'unsubscribe', request_id: requestId })); } catch { /* ignore */ }
+            try {
+                ws.send(JSON.stringify({
+                    type: 'unsubscribe',
+                    request_id: requestId,
+                    ...(entry?.attempt ? { attempt: entry.attempt } : {}),
+                }));
+            } catch { /* ignore */ }
         }
         if (entry) {
             // Reject headPromise if it never resolved, so a caller doing
