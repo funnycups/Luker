@@ -7,6 +7,7 @@ import { textgen_types, textgenerationwebui_settings } from '../textgen-settings
 import { getTokenCountAsync } from '../tokenizers.js';
 import { createThumbnail, isValidUrl } from '../utils.js';
 import { acquire as acquireRequestSlot } from './connection-manager/request-throttler.js';
+import { withProfileRetry } from './connection-manager/profile-retry.js';
 import { getProfileRequestTimeoutMs } from './connection-manager/request-timeout.js';
 import { getProfileNetworkProxy } from './connection-manager/network-proxy.js';
 import {
@@ -415,6 +416,7 @@ export class ConnectionManagerRequestService {
         includePreset: true,
         includeInstruct: true,
         instructSettings: {},
+        presetName: '',
     };
 
     static getAllowedTypes() {
@@ -439,7 +441,10 @@ export class ConnectionManagerRequestService {
      * @returns {Promise<import('../custom-request.js').ExtractedData | (() => AsyncGenerator<import('../custom-request.js').StreamResponse>)>} If not streaming, returns extracted data; if streaming, returns a function that creates an AsyncGenerator
      */
     static async sendRequest(profileId, prompt, maxTokens, custom = this.defaultSendRequestParams, overridePayload = {}) {
-        const { stream, signal, extractData, includePreset, includeInstruct, instructSettings } = { ...this.defaultSendRequestParams, ...custom };
+        const { stream, signal, extractData, includePreset, includeInstruct, instructSettings, presetName: explicitPresetName } = {
+            ...this.defaultSendRequestParams,
+            ...custom,
+        };
 
         const context = Luker.getContext();
         if (context.extensionSettings.disabledExtensions.includes('connection-manager')) {
@@ -448,6 +453,12 @@ export class ConnectionManagerRequestService {
 
         const profile = this.getProfile(profileId);
         const selectedApiMap = this.validateProfile(profile);
+
+        if (signal?.aborted) {
+            throw (typeof DOMException === 'function'
+                ? new DOMException('Aborted', 'AbortError')
+                : Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+        }
 
         const requestTimeoutMs = getProfileRequestTimeoutMs(profile);
         const requestTimeoutFields = requestTimeoutMs > 0
@@ -458,6 +469,9 @@ export class ConnectionManagerRequestService {
         if (rpmLimit > 0) {
             await acquireRequestSlot(profileId, rpmLimit, { signal, label: profile.name || profileId });
         }
+
+        const retryProfileName = String(profile.name || '').trim();
+        const trimmedExplicitPreset = String(explicitPresetName || '').trim();
 
         try {
             switch (selectedApiMap.selected) {
@@ -472,7 +486,7 @@ export class ConnectionManagerRequestService {
                     const providerFields = resolveProviderConnectionSettingsOverrides(profile, selectedApiMap.source);
 
                     const messages = Array.isArray(prompt) ? prompt : [{ role: 'user', content: prompt }];
-                    return await context.ChatCompletionService.processRequest({
+                    const requestPayload = {
                         stream,
                         messages,
                         max_tokens: maxTokens,
@@ -486,9 +500,6 @@ export class ConnectionManagerRequestService {
                         proxy_password: legacyProxy.password,
                         network_proxy: getProfileNetworkProxy(profile) || undefined,
                         custom_prompt_post_processing: knobs.customPromptPostProcessing,
-                        function_calling_plain_text: knobs.plainTextFunctionCalling,
-                        function_calling_plain_text_error_retry: knobs.plainTextFunctionCallingErrorRetry,
-                        function_calling_plain_text_error_retry_max_attempts: knobs.plainTextFunctionCallingErrorRetryMaxAttempts,
                         claude_enable_system_prompt_cache: knobs.claudeEnableSystemPromptCache,
                         claude_extended_ttl: knobs.claudeExtendedTtl,
                         claude_caching_at_depth: knobs.claudeCachingAtDepth,
@@ -505,16 +516,76 @@ export class ConnectionManagerRequestService {
                         custom_include_headers: knobs.customIncludeHeaders,
                         ...overridePayload,
                         ...requestTimeoutFields,
-                    }, {
-                        presetName: includePreset ? profile.preset : undefined,
-                    }, extractData, signal);
+                    };
+
+                    // Substitute macros on custom request parameters uniformly so both
+                    // profile-level and caller override templates resolve consistently.
+                    for (const field of ['custom_include_body', 'custom_exclude_body', 'custom_include_headers']) {
+                        const rawVal = requestPayload[field];
+                        requestPayload[field] = typeof rawVal === 'string' && rawVal
+                            ? substituteParams(rawVal)
+                            : String(rawVal ?? '');
+                    }
+
+                    // Translate profile plain-text function-calling knobs into the
+                    // authoritative backend `luker_plain_text_tools` envelope (matching
+                    // openai.js) and never emit obsolete `function_calling_plain_text*` fields.
+                    if (knobs.plainTextFunctionCalling
+                        && Array.isArray(requestPayload.tools)
+                        && requestPayload.tools.length > 0
+                        && !requestPayload.luker_plain_text_tools) {
+                        const toolChoice = requestPayload.tool_choice !== undefined
+                            ? structuredClone(requestPayload.tool_choice)
+                            : 'auto';
+                        const requiredFunctionName = String(
+                            toolChoice?.function?.name
+                            || toolChoice?.name
+                            || '',
+                        ).trim();
+                        requestPayload.luker_plain_text_tools = {
+                            mode: 'prompt_xml',
+                            tools: structuredClone(requestPayload.tools),
+                            toolChoice,
+                            protocolStyle: 'json_schema',
+                            requiredFunctionName,
+                            retry: {
+                                enabled: knobs.plainTextFunctionCallingErrorRetry,
+                                maxAttempts: knobs.plainTextFunctionCallingErrorRetryMaxAttempts,
+                            },
+                        };
+                        delete requestPayload.tools;
+                        delete requestPayload.tool_choice;
+                    }
+
+                    const activePresetName = String(
+                        oai_settings?.preset_settings_openai
+                        || context.getPresetManager?.('openai')?.getSelectedPresetName?.()
+                        || '',
+                    ).trim();
+                    const resolvedPresetName = includePreset
+                        ? (trimmedExplicitPreset || activePresetName || undefined)
+                        : undefined;
+
+                    return await withProfileRetry(
+                        () => context.ChatCompletionService.processRequest(
+                            requestPayload,
+                            { presetName: resolvedPresetName },
+                            extractData,
+                            signal,
+                        ),
+                        {
+                            profileName: retryProfileName,
+                            signal,
+                            label: 'connection-manager-request',
+                        },
+                    );
                 }
                 case 'textgenerationwebui': {
                     if (!selectedApiMap.type) {
                         throw new Error(`API type ${selectedApiMap.selected} does not support text completions`);
                     }
 
-                    return await context.TextCompletionService.processRequest({
+                    const tcPayload = {
                         stream,
                         prompt,
                         max_tokens: maxTokens,
@@ -524,17 +595,30 @@ export class ConnectionManagerRequestService {
                         secret_id: profile['secret-id'],
                         ...overridePayload,
                         ...requestTimeoutFields,
-                    }, {
+                    };
+                    const tcOptions = {
                         instructName: includeInstruct ? profile.instruct : undefined,
-                        presetName: includePreset ? profile.preset : undefined,
+                        presetName: includePreset ? (trimmedExplicitPreset || profile.preset || undefined) : undefined,
                         instructSettings: includeInstruct ? instructSettings : undefined,
-                    }, extractData, signal);
+                    };
+
+                    return await withProfileRetry(
+                        () => context.TextCompletionService.processRequest(tcPayload, tcOptions, extractData, signal),
+                        {
+                            profileName: retryProfileName,
+                            signal,
+                            label: 'connection-manager-request',
+                        },
+                    );
                 }
                 default: {
                     throw new Error(`Unknown API type ${selectedApiMap.selected}`);
                 }
             }
         } catch (error) {
+            if (error?.name === 'AbortError' || error?.code === 20) {
+                throw error;
+            }
             throw new Error('API request failed', { cause: error });
         }
     }

@@ -102,6 +102,56 @@ describe('generateTask end-to-end', () => {
         expect(capturedPresetName).toBe('P1');
     });
 
+    test('explicit missing or tc-mode apiPresetName throws GenerateTaskError instead of falling back to main chat connection', async () => {
+        let senderCalled = false;
+        const fakeOpenAI = async () => {
+            senderCalled = true;
+            return { choices: [{ message: { content: 'should not happen' }, finish_reason: 'stop' }] };
+        };
+
+        await expect(generateTask({
+            taskMessages: [{ role: 'user', content: 'hi' }],
+            apiPresetName: 'DeletedConn',
+        }, {
+            _injected: baseInjected({
+                profileResolver: () => ({
+                    profile: null,
+                    requestApi: 'openai',
+                    apiSettingsOverride: null,
+                    notFoundReason: 'not_found',
+                    matchedMode: '',
+                }),
+                senders: { sendOpenAIRequest: fakeOpenAI },
+            }),
+        })).rejects.toMatchObject({
+            name: 'GenerateTaskError',
+            code: 'invalid_input',
+            message: expect.stringMatching(/DeletedConn/),
+        });
+
+        await expect(generateTask({
+            taskMessages: [{ role: 'user', content: 'hi' }],
+            apiPresetName: 'MyTcProfile',
+        }, {
+            _injected: baseInjected({
+                profileResolver: () => ({
+                    profile: null,
+                    requestApi: 'openai',
+                    apiSettingsOverride: null,
+                    notFoundReason: 'unsupported_mode',
+                    matchedMode: 'tc',
+                }),
+                senders: { sendOpenAIRequest: fakeOpenAI },
+            }),
+        })).rejects.toMatchObject({
+            name: 'GenerateTaskError',
+            code: 'invalid_input',
+            message: expect.stringMatching(/MyTcProfile.*tc/i),
+        });
+
+        expect(senderCalled).toBe(false);
+    });
+
     test('AbortError from sender wraps to code=aborted', async () => {
         const fakeOpenAI = async () => {
             const e = new Error('aborted');
@@ -154,7 +204,7 @@ describe('generateTask end-to-end', () => {
         console.warn = (...a) => warns.push(a.join(' '));
         try {
             const inj = baseInjected({
-                profileResolver: () => ({ requestApi: 'kobold', apiSettingsOverride: null }),
+                profileResolver: () => ({ profile: { name: 'KoboldProfile' }, requestApi: 'kobold', apiSettingsOverride: null }),
                 senders: {
                     generateHorde: async () => ({ results: [{ text: 'k' }] }),
                     getKoboldGenerationData: () => ({}),
@@ -418,6 +468,58 @@ describe('generateTaskStream — openai happy path', () => {
         }, { _injected: baseInjected({ senders: { sendOpenAIRequest: fakeStreamingOpenAI } }) });
         await result;
         expect(capturedPresetName).toBe('P1');
+    });
+
+    test('generateTaskStream rejects explicit missing or tc-mode apiPresetName synchronously without calling sender', () => {
+        let senderCalled = false;
+        const fakeStreamingOpenAI = async () => {
+            senderCalled = true;
+            return async function* gen() {
+                yield { text: 'should not happen', toolCalls: [], state: { reasoning: '' } };
+            };
+        };
+
+        expect(() => generateTaskStream({
+            taskMessages: [{ role: 'user', content: 'hi' }],
+            apiPresetName: 'DeletedConn',
+        }, {
+            _injected: baseInjected({
+                profileResolver: () => ({
+                    profile: null,
+                    requestApi: 'openai',
+                    apiSettingsOverride: null,
+                    notFoundReason: 'not_found',
+                    matchedMode: '',
+                }),
+                senders: { sendOpenAIRequest: fakeStreamingOpenAI },
+            }),
+        })).toThrow(expect.objectContaining({
+            name: 'GenerateTaskError',
+            code: 'invalid_input',
+            message: expect.stringMatching(/DeletedConn/),
+        }));
+
+        expect(() => generateTaskStream({
+            taskMessages: [{ role: 'user', content: 'hi' }],
+            apiPresetName: 'MyTcProfile',
+        }, {
+            _injected: baseInjected({
+                profileResolver: () => ({
+                    profile: null,
+                    requestApi: 'openai',
+                    apiSettingsOverride: null,
+                    notFoundReason: 'unsupported_mode',
+                    matchedMode: 'tc',
+                }),
+                senders: { sendOpenAIRequest: fakeStreamingOpenAI },
+            }),
+        })).toThrow(expect.objectContaining({
+            name: 'GenerateTaskError',
+            code: 'invalid_input',
+            message: expect.stringMatching(/MyTcProfile.*tc/i),
+        }));
+
+        expect(senderCalled).toBe(false);
     });
 
     test('forwards postActivationHook to the world-info resolver', async () => {

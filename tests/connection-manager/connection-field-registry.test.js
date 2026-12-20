@@ -247,6 +247,45 @@ describe('unified connection field registry and profile resolution (1.2)', () =>
         });
     });
 
+    test('resolveChatCompletionRequestProfile distinguishes missing profiles from non-cc mode profiles', () => {
+        settings.connectionManager.profiles = [
+            {
+                name: 'Local Ooba TC',
+                mode: 'tc',
+                api: 'ooba',
+                model: 'llama-3',
+            },
+            {
+                name: 'Embed Only',
+                mode: 'embed',
+                source: 'openai',
+                model: 'text-embedding-3-small',
+            },
+        ];
+
+        const missing = resolveChatCompletionRequestProfile({ profileName: 'Ghost Profile' });
+        expect(missing.profile).toBeNull();
+        expect(missing.apiSettingsOverride).toBeNull();
+        expect(missing.notFoundReason).toBe('not_found');
+        expect(missing.matchedMode).toBe('');
+
+        const tcMatch = resolveChatCompletionRequestProfile({ profileName: 'Local Ooba TC' });
+        expect(tcMatch.profile).toBeNull();
+        expect(tcMatch.apiSettingsOverride).toBeNull();
+        expect(tcMatch.notFoundReason).toBe('unsupported_mode');
+        expect(tcMatch.matchedMode).toBe('tc');
+
+        const embedMatch = resolveChatCompletionRequestProfile({ profileName: 'Embed Only' });
+        expect(embedMatch.profile).toBeNull();
+        expect(embedMatch.notFoundReason).toBe('unsupported_mode');
+        expect(embedMatch.matchedMode).toBe('embed');
+
+        const empty = resolveChatCompletionRequestProfile({ profileName: '' });
+        expect(empty.profile).toBeNull();
+        expect(empty.notFoundReason).toBeNull();
+        expect(empty.matchedMode).toBe('');
+    });
+
     test('canonical registry covers every chat_completion_sources member', async () => {
         const registryPath = new URL('../../public/scripts/lib/connection-field-registry.js', import.meta.url);
         expect(() => readFileSync(registryPath, 'utf8')).not.toThrow();

@@ -47,7 +47,19 @@ function throwIfChatCompletionJsonError(response, json) {
         } else {
             errMsg = 'Response not OK';
         }
-        throw new Error(String(errMsg || 'Response not OK'));
+        const err = /** @type {any} */ (new Error(String(errMsg || 'Response not OK')));
+        if (!response.ok) {
+            err.status = response.status;
+            err.retryAfter = response.headers?.get?.('Retry-After') || null;
+            if (isPlainObj && (json.non_retryable === true
+                || json.error?.non_retryable === true
+                || json.error?.type === 'capability_conflict')) {
+                err.nonRetryable = true;
+            }
+        } else {
+            err.skipRetry = true;
+        }
+        throw err;
     }
 }
 
@@ -72,7 +84,19 @@ export function createCompletionServices({
     isOpenAIConnectionPresetField,
     getOpenAISettingsToUpdate,
     getOpenAISettings,
+    substituteParams = (value) => value,
 }) {
+    const applyCustomParamMacroSubstitution = (target) => {
+        if (!target || typeof target !== 'object') {
+            return target;
+        }
+        for (const field of ['custom_include_body', 'custom_exclude_body', 'custom_include_headers']) {
+            if (Object.hasOwn(target, field) && typeof target[field] === 'string' && target[field]) {
+                target[field] = substituteParams(target[field]);
+            }
+        }
+        return target;
+    };
     async function openSseStreamWithLease(url, sanitizedData, signal, leaseOptions, { allowJsonFallback = false } = {}) {
         return await runWithRequestActivityLease(leaseOptions, async () => {
             const response = await fetch(url, {
@@ -87,7 +111,10 @@ export function createCompletionServices({
                 const text = await response.text();
                 tryParseStreamingError(response, text, { quiet: true });
 
-                throw new Error(`Got response status ${response.status}`);
+                const err = /** @type {any} */ (new Error(`Got response status ${response.status}`));
+                err.status = response.status;
+                err.retryAfter = response.headers?.get?.('Retry-After') || null;
+                throw err;
             }
 
             const contentType = String(response.headers?.get?.('content-type') || '').toLowerCase();
@@ -142,7 +169,14 @@ export function createCompletionServices({
 
                     const json = await response.json();
                     if (!response.ok || json.error) {
-                        throw new Error(String(json.error?.message || 'Response not OK'));
+                        const err = /** @type {any} */ (new Error(String(json.error?.message || 'Response not OK')));
+                        if (!response.ok) {
+                            err.status = response.status;
+                            err.retryAfter = response.headers?.get?.('Retry-After') || null;
+                        } else {
+                            err.skipRetry = true;
+                        }
+                        throw err;
                     }
 
                     if (!extractData) {
@@ -629,6 +663,7 @@ export function createCompletionServices({
             const { presetName, activity } = options || {};
             requestData = this.createRequestData(requestData);
 
+            let appliedPreset = false;
             if (presetName) {
                 const presetManager = getPresetManager(this.TYPE);
                 if (presetManager) {
@@ -636,12 +671,17 @@ export function createCompletionServices({
                     const preset = presetManager.getCompletionPresetByName(presetName);
                     if (preset) {
                         requestData = await this.presetToGeneratePayload(preset, {}, requestData);
+                        appliedPreset = true;
                     } else {
                         console.warn(`Preset "${presetName}" not found, continuing with default settings`);
                     }
                 } else {
                     console.warn('Preset manager not found, continuing with default settings');
                 }
+            }
+
+            if (!appliedPreset) {
+                applyCustomParamMacroSubstitution(requestData);
             }
 
             return await this.sendRequest(requestData, extractData, signal, { activity });
@@ -672,6 +712,11 @@ export function createCompletionServices({
                     overridePayload[field] = settings[field] ?? oai_settings[field];
                 }
             }
+            for (const field of ['custom_include_body', 'custom_exclude_body', 'custom_include_headers']) {
+                if (Object.hasOwn(overridePayload, field) && overridePayload[field] !== undefined) {
+                    settings[field] = overridePayload[field];
+                }
+            }
             if (overridePayload.chat_completion_source) {
                 settings.chat_completion_source = overridePayload.chat_completion_source;
             }
@@ -680,6 +725,16 @@ export function createCompletionServices({
             const payload = data.generate_data;
 
             const merged = this.createRequestData({ ...payload, ...overridePayload });
+            // Ensure caller override templates are macro-substituted and never overwrite
+            // the substituted values computed by createGenerationParameters.
+            for (const field of ['custom_include_body', 'custom_exclude_body', 'custom_include_headers']) {
+                if (Object.hasOwn(overridePayload, field) && overridePayload[field] !== undefined) {
+                    merged[field] = typeof payload[field] === 'string'
+                        ? payload[field]
+                        : substituteParams(String(overridePayload[field]));
+                }
+            }
+            applyCustomParamMacroSubstitution(merged);
             reconcileGeminiStickyToggles(merged, {
                 reconcileRequestImages: !Object.hasOwn(overridePayload, 'request_images'),
                 reconcileWebSearch: !Object.hasOwn(overridePayload, 'enable_web_search'),

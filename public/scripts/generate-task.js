@@ -314,11 +314,32 @@ export function resolveProfile(apiPresetName, {
             'No connection-profile resolver available (Luker.getContext().connectionProfiles.resolve missing). Inject `resolver` or call generateTask after Luker boot.',
         );
     }
+    const trimmedProfileName = String(apiPresetName || '').trim();
     const resolution = effectiveResolver({
-        profileName: String(apiPresetName || '').trim(),
+        profileName: trimmedProfileName,
         defaultApi: String(defaultApi || 'openai').trim() || 'openai',
         defaultSource: String(defaultSource || '').trim(),
     });
+    if (trimmedProfileName) {
+        const missingByReason = Boolean(resolution?.notFoundReason);
+        const explicitlyNullProfile = Boolean(resolution && Object.hasOwn(resolution, 'profile') && !resolution.profile);
+        const emptyResolution = !resolution || (!resolution.profile && !resolution.apiSettingsOverride);
+        if (missingByReason || explicitlyNullProfile || emptyResolution) {
+            if (resolution?.notFoundReason === 'unsupported_mode') {
+                const modeLabel = String(resolution.matchedMode || 'non-cc').trim();
+                throw new GenerateTaskError(
+                    'invalid_input',
+                    `Connection profile "${trimmedProfileName}" uses mode "${modeLabel}" and cannot be used for chat-completion tasks. Select a Chat Completion (cc) profile or leave apiPresetName empty.`,
+                    { details: { apiPresetName: trimmedProfileName, reason: 'unsupported_mode', mode: modeLabel } },
+                );
+            }
+            throw new GenerateTaskError(
+                'invalid_input',
+                `Connection profile "${trimmedProfileName}" was not found or is not a Chat Completion (cc) profile. Select a valid profile or leave apiPresetName empty.`,
+                { details: { apiPresetName: trimmedProfileName, reason: 'not_found' } },
+            );
+        }
+    }
     return {
         requestApi: String(resolution?.requestApi || defaultApi || 'openai'),
         apiSettingsOverride: resolution?.apiSettingsOverride && typeof resolution.apiSettingsOverride === 'object'

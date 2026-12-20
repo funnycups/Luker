@@ -127,12 +127,29 @@ export function resolveChatCompletionRequestProfile({
     defaultSource = '',
     defaultApi = 'openai',
 } = {}) {
-    const profile = getChatCompletionConnectionProfileByName(profileName);
+    const trimmedName = String(profileName || '').trim();
+    const profile = getChatCompletionConnectionProfileByName(trimmedName);
+    let notFoundReason = null;
+    let matchedMode = '';
+    if (trimmedName && !profile) {
+        const allProfiles = extension_settings?.connectionManager?.profiles;
+        const nonCcMatch = Array.isArray(allProfiles)
+            ? allProfiles.find(p => p && typeof p === 'object' && String(p.name || '').trim() === trimmedName)
+            : null;
+        if (nonCcMatch) {
+            notFoundReason = 'unsupported_mode';
+            matchedMode = String(nonCcMatch.mode || '').trim() || 'unknown';
+        } else {
+            notFoundReason = 'not_found';
+        }
+    }
     const requestApi = resolveRequestApiFromProfile(String(defaultApi || 'openai').trim() || 'openai', profile);
     const apiSettingsOverride = buildApiSettingsOverrideFromProfile(profile, defaultSource);
     return {
         profile,
         requestApi,
         apiSettingsOverride,
+        notFoundReason,
+        matchedMode,
     };
 }

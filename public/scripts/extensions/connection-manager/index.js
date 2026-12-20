@@ -1319,7 +1319,7 @@ export async function init() {
         refreshBehaviorSummaries();
     }
 
-    async function applySelectedProfileMutation(mutator) {
+    async function applySelectedProfileMutation(mutator, applyRuntimeChange = null) {
         const profile = getSelectedProfile();
         if (!profile || resolveProfileMode(profile) !== 'cc') {
             syncProfileEditorControls();
@@ -1328,11 +1328,8 @@ export async function init() {
 
         const oldProfile = structuredClone(profile);
         mutator(profile);
-
-        try {
-            await applyConnectionProfile(profile);
-        } catch (error) {
-            console.error('Failed to apply profile after plain-text function calling change', error);
+        if (typeof applyRuntimeChange === 'function') {
+            applyRuntimeChange(profile);
         }
 
         saveSettingsDebounced();
@@ -1504,8 +1501,11 @@ export async function init() {
                 return;
             }
 
+            const enabled = !!plainTextFunctionCallingToggle.checked;
             await applySelectedProfileMutation((selectedProfile) => {
-                setProfileCommandValue(selectedProfile, 'function-calling-plain-text', plainTextFunctionCallingToggle.checked ? 'true' : 'false');
+                setProfileCommandValue(selectedProfile, 'function-calling-plain-text', enabled ? 'true' : 'false');
+            }, () => {
+                oai_settings.function_calling_plain_text = enabled;
             });
         });
 
@@ -1522,8 +1522,11 @@ export async function init() {
                 return;
             }
 
+            const retryEnabled = !!plainTextFunctionCallingErrorRetryToggle.checked;
             await applySelectedProfileMutation((selectedProfile) => {
-                setProfileCommandValue(selectedProfile, 'function-calling-plain-text-error-retry', plainTextFunctionCallingErrorRetryToggle.checked ? 'true' : 'false');
+                setProfileCommandValue(selectedProfile, 'function-calling-plain-text-error-retry', retryEnabled ? 'true' : 'false');
+            }, () => {
+                oai_settings.function_calling_plain_text_error_retry = retryEnabled;
             });
         });
 
@@ -1545,6 +1548,8 @@ export async function init() {
 
             await applySelectedProfileMutation((selectedProfile) => {
                 setProfileCommandValue(selectedProfile, 'function-calling-plain-text-error-retry-max-attempts', String(value));
+            }, () => {
+                oai_settings.function_calling_plain_text_error_retry_max_attempts = value;
             });
         });
     }
@@ -1563,8 +1568,11 @@ export async function init() {
                 syncProfileEditorControls();
                 return;
             }
+            const checked = !!toggle.checked;
             await applySelectedProfileMutation((selectedProfile) => {
-                setProfileCommandValue(selectedProfile, profileKey, toggle.checked ? 'true' : 'false');
+                setProfileCommandValue(selectedProfile, profileKey, checked ? 'true' : 'false');
+            }, () => {
+                oai_settings[oaiKey] = checked;
             });
         });
     };
@@ -1586,6 +1594,8 @@ export async function init() {
         } else if (resolveProfileMode(profile) === 'cc') {
             await applySelectedProfileMutation(selectedProfile => {
                 setProfileCommandValue(selectedProfile, 'gemini-cache-keep-recent-turns', String(turns));
+            }, () => {
+                oai_settings.gemini_cache_keep_recent_turns = turns;
             });
         }
     });
@@ -1609,6 +1619,8 @@ export async function init() {
             }
             await applySelectedProfileMutation((selectedProfile) => {
                 setProfileCommandValue(selectedProfile, 'claude-caching-at-depth', String(value));
+            }, () => {
+                oai_settings.claude_caching_at_depth = value;
             });
         });
     }
@@ -1945,19 +1957,29 @@ export async function init() {
                 await applyConnectionProfile(profile);
             } catch (error) {
                 if (switchSeq === mainSwitchSeq) {
-                    const validRollbackId = rollbackId && extension_settings.connectionManager.profiles.some(p => p.id === rollbackId)
-                        ? rollbackId
+                    const rollbackProfile = rollbackId
+                        ? extension_settings.connectionManager.profiles.find(p => p.id === rollbackId) || null
                         : null;
+                    const validRollbackId = rollbackProfile ? rollbackProfile.id : null;
                     extension_settings.connectionManager.selectedProfile = validRollbackId;
                     lastStableSelectedId = validRollbackId;
-                    saveSettingsDebounced();
-                    renderConnectionProfiles(profiles);
-                    applyCacheBlockVisibility();
-                    syncProfileEditorControls();
-                    await renderDetailsContent(detailsContent);
+                    if (rollbackProfile && rollbackProfile.id !== profile.id) {
+                        try {
+                            await applyConnectionProfile(rollbackProfile);
+                        } catch (rollbackError) {
+                            console.error(`Failed to roll back to connection profile "${rollbackProfile.name}":`, rollbackError);
+                        }
+                    }
                     if (switchSeq === mainSwitchSeq) {
-                        toggleProfileSpecificButtons();
-                        notifyWorkbench();
+                        saveSettingsDebounced();
+                        renderConnectionProfiles(profiles);
+                        applyCacheBlockVisibility();
+                        syncProfileEditorControls();
+                        await renderDetailsContent(detailsContent);
+                        if (switchSeq === mainSwitchSeq) {
+                            toggleProfileSpecificButtons();
+                            notifyWorkbench();
+                        }
                     }
                 }
                 if (throwOnError) {

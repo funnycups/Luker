@@ -7,16 +7,18 @@ const settings = {
 };
 const proxies = [];
 const processRequestMock = jest.fn(async () => ({ content: 'ok' }));
+const substituteParamsMock = jest.fn((value) => String(value ?? '').replace(/\{\{user\}\}/g, 'Alice'));
 
 jest.unstable_mockModule('../../public/script.js', () => ({
     CONNECT_API_MAP: {
         openai: { selected: 'openai', source: 'openai' },
         makersuite: { selected: 'openai', source: 'makersuite' },
         custom: { selected: 'openai', source: 'custom' },
+        openai_responses: { selected: 'openai', source: 'openai_responses' },
     },
     createModelIcon: () => '',
     getRequestHeaders: () => ({}),
-    substituteParams: (s) => s,
+    substituteParams: substituteParamsMock,
 }));
 jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
     extension_settings: settings,
@@ -27,6 +29,7 @@ jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
 }));
 jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
     oai_settings: {
+        preset_settings_openai: 'ActiveChatPreset',
         function_calling_plain_text: true,
         custom_prompt_post_processing: 'strict',
         base_url: 'https://main-bleed.example/v1',
@@ -35,8 +38,8 @@ jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
         custom_include_body: 'reasoning_effort: high',
     },
     proxies,
-    ZAI_ENDPOINT: 'https://api.z.ai/api/paas/v4',
-    POLLINATIONS_ENDPOINT: 'https://gen.pollinations.ai/text',
+    ZAI_ENDPOINT: { COMMON: 'common', CODING: 'coding' },
+    POLLINATIONS_ENDPOINT: { AUTHENTICATED: 'authenticated', ANONYMOUS: 'anonymous' },
 }));
 jest.unstable_mockModule('../../public/scripts/secrets.js', () => ({
     SECRET_KEYS: { MAKERSUITE: 'api_key_makersuite', CUSTOM: 'api_key_custom' },
@@ -59,9 +62,11 @@ jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/req
 
 const { ConnectionManagerRequestService } = await import('../../public/scripts/extensions/shared.js');
 
-describe('ConnectionManagerRequestService cc profile isolation', () => {
+describe('ConnectionManagerRequestService cc profile isolation and unified transport (1.4)', () => {
     beforeEach(() => {
-        processRequestMock.mockClear();
+        processRequestMock.mockReset();
+        processRequestMock.mockResolvedValue({ content: 'ok' });
+        substituteParamsMock.mockClear();
         settings.connectionManager.profiles = [];
         proxies.splice(0, proxies.length);
         globalThis.Luker = {
@@ -70,6 +75,7 @@ describe('ConnectionManagerRequestService cc profile isolation', () => {
                     openai: { selected: 'openai', source: 'openai' },
                     makersuite: { selected: 'openai', source: 'makersuite' },
                     custom: { selected: 'openai', source: 'custom' },
+                    openai_responses: { selected: 'openai', source: 'openai_responses' },
                 },
                 extensionSettings: settings,
                 ChatCompletionService: { processRequest: processRequestMock },
@@ -77,7 +83,7 @@ describe('ConnectionManagerRequestService cc profile isolation', () => {
         };
     });
 
-    test('sendRequest explicitly passes canonical safe cc defaults for minimal profiles so oai_settings never bleed through', async () => {
+    test('sendRequest explicitly passes canonical safe cc defaults for minimal profiles without dead function_calling_plain_text* wire fields', async () => {
         settings.connectionManager.profiles = [
             {
                 id: 'aux-minimal',
@@ -95,7 +101,7 @@ describe('ConnectionManagerRequestService cc profile isolation', () => {
         });
 
         expect(processRequestMock).toHaveBeenCalledTimes(1);
-        const [payload] = processRequestMock.mock.calls[0];
+        const [payload, options] = processRequestMock.mock.calls[0];
         expect(payload).toMatchObject({
             chat_completion_source: 'makersuite',
             model: 'gemini-2.5-flash',
@@ -103,9 +109,6 @@ describe('ConnectionManagerRequestService cc profile isolation', () => {
             reverse_proxy: '',
             proxy_password: '',
             custom_prompt_post_processing: '',
-            function_calling_plain_text: false,
-            function_calling_plain_text_error_retry: false,
-            function_calling_plain_text_error_retry_max_attempts: 3,
             claude_enable_system_prompt_cache: false,
             claude_extended_ttl: false,
             claude_caching_at_depth: -1,
@@ -121,9 +124,14 @@ describe('ConnectionManagerRequestService cc profile isolation', () => {
             custom_exclude_body: '',
             custom_include_headers: '',
         });
+        expect(payload).not.toHaveProperty('function_calling_plain_text');
+        expect(payload).not.toHaveProperty('function_calling_plain_text_error_retry');
+        expect(payload).not.toHaveProperty('function_calling_plain_text_error_retry_max_attempts');
+        expect(payload).not.toHaveProperty('luker_plain_text_tools');
+        expect(options.presetName).toBeUndefined();
     });
 
-    test('sendRequest forwards explicit per-profile cc knobs when declared on profile', async () => {
+    test('sendRequest builds luker_plain_text_tools instead of dead fields when plain-text tool calling is enabled with tools, and substitutes macros in custom params', async () => {
         settings.connectionManager.profiles = [
             {
                 id: 'custom-pt',
@@ -138,29 +146,111 @@ describe('ConnectionManagerRequestService cc profile isolation', () => {
                 'function-calling-plain-text-error-retry-max-attempts': '6',
                 'gemini-enable-history-cache': 'true',
                 'gemini-cache-keep-recent-turns': '4',
-                'custom-include-body': 'top_k: 40',
+                'custom-include-body': 'caller: {{user}}',
+                'custom-exclude-body': '- {{user}}_ignored',
+                'custom-include-headers': 'X-User: {{user}}',
             },
         ];
 
+        const tools = [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }];
         await ConnectionManagerRequestService.sendRequest('custom-pt', 'hello', 512, {
             stream: false,
-            includePreset: false,
+            includePreset: true,
             includeInstruct: false,
+        }, {
+            tools,
+            tool_choice: { type: 'function', function: { name: 'lookup' } },
         });
 
         expect(processRequestMock).toHaveBeenCalledTimes(1);
-        const [payload] = processRequestMock.mock.calls[0];
+        const [payload, options] = processRequestMock.mock.calls[0];
         expect(payload).toMatchObject({
             chat_completion_source: 'custom',
             custom_url: 'https://relay.example/v1',
             custom_prompt_post_processing: 'merge',
-            function_calling_plain_text: true,
-            function_calling_plain_text_error_retry: true,
-            function_calling_plain_text_error_retry_max_attempts: 6,
             gemini_enable_history_cache: true,
             gemini_cache_keep_recent_turns: 4,
-            custom_include_body: 'top_k: 40',
+            custom_include_body: 'caller: Alice',
+            custom_exclude_body: '- Alice_ignored',
+            custom_include_headers: 'X-User: Alice',
+            luker_plain_text_tools: {
+                mode: 'prompt_xml',
+                tools,
+                toolChoice: { type: 'function', function: { name: 'lookup' } },
+                protocolStyle: 'json_schema',
+                requiredFunctionName: 'lookup',
+                retry: {
+                    enabled: true,
+                    maxAttempts: 6,
+                },
+            },
         });
+        expect(payload).not.toHaveProperty('tools');
+        expect(payload).not.toHaveProperty('tool_choice');
+        expect(payload).not.toHaveProperty('function_calling_plain_text');
+        expect(payload).not.toHaveProperty('function_calling_plain_text_error_retry');
+        expect(payload).not.toHaveProperty('function_calling_plain_text_error_retry_max_attempts');
+        // includePreset: true uses active chat preset (not stripped profile.preset)
+        expect(options.presetName).toBe('ActiveChatPreset');
+    });
+
+    test('sendRequest retries retriable HTTP failures via withProfileRetry and respects AbortSignal', async () => {
+        settings.connectionManager.profiles = [
+            {
+                id: 'retry-profile',
+                name: 'Retry Profile',
+                mode: 'cc',
+                api: 'openai',
+                model: 'gpt-5',
+                'max-request-retries': 2,
+                'retry-status-whitelist': '503',
+            },
+        ];
+
+        let attempts = 0;
+        processRequestMock.mockImplementation(async () => {
+            attempts += 1;
+            if (attempts === 1) {
+                const err = new Error('HTTP 503');
+                err.status = 503;
+                err.retryAfter = '0';
+                throw err;
+            }
+            return { content: 'recovered' };
+        });
+
+        const res = await ConnectionManagerRequestService.sendRequest('retry-profile', 'hello', 128, {
+            stream: false,
+            includePreset: false,
+        });
+        expect(res).toEqual({ content: 'recovered' });
+        expect(attempts).toBe(2);
+
+        // Non-whitelisted 400 fails immediately without retrying
+        processRequestMock.mockReset();
+        let badAttempts = 0;
+        processRequestMock.mockImplementation(async () => {
+            badAttempts += 1;
+            const err = new Error('Bad Request');
+            err.status = 400;
+            throw err;
+        });
+        await expect(ConnectionManagerRequestService.sendRequest('retry-profile', 'hello', 128, {
+            stream: false,
+            includePreset: false,
+        })).rejects.toThrow();
+        expect(badAttempts).toBe(1);
+
+        // Aborted signal short-circuits without sending
+        processRequestMock.mockReset();
+        const controller = new AbortController();
+        controller.abort();
+        await expect(ConnectionManagerRequestService.sendRequest('retry-profile', 'hello', 128, {
+            stream: false,
+            includePreset: false,
+            signal: controller.signal,
+        })).rejects.toThrow();
+        expect(processRequestMock).not.toHaveBeenCalled();
     });
 
     test('sendRequest preserves inline proxy-url and proxy-password when profile.proxy is the None sentinel', async () => {

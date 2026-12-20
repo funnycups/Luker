@@ -209,7 +209,7 @@ describe('builtin preset runtime resolution in generate-task', () => {
             apiPresetName: 'KoboldProfile',
         }, {
             _injected: {
-                profileResolver: () => ({ requestApi: 'kobold', apiSettingsOverride: null }),
+                profileResolver: () => ({ profile: { name: 'KoboldProfile' }, requestApi: 'kobold', apiSettingsOverride: null }),
                 builder: (args) => {
                     capturedBuilderArgs = args;
                     return args.messages;

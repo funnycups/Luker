@@ -300,4 +300,76 @@ describe('ChatCompletionService SSE and error handling', () => {
         expect(payload.responses_url).toBe('');
         expect(payload.azure_base_url).toBe('');
     });
+
+    test('presetToGeneratePayload substitutes macros in custom_include_* without letting overridePayload overwrite with raw templates', async () => {
+        const substituteParams = jest.fn((str) => String(str ?? '').replace(/\{\{user\}\}/g, 'Alice'));
+        const { ChatCompletionService } = createCompletionServices({
+            getPresetManager: () => null,
+            extractJsonFromData: () => '{}',
+            extractMessageFromData: () => '',
+            getGenerateUrl: (type) => `/api/generate/${type}`,
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            getName1: () => 'Alice',
+            getName2: () => 'Bob',
+            getTextGenServer: () => '',
+            createTextGenGenerationData: () => ({}),
+            getTextGenSettingNames: () => [],
+            getTextGenSettings: () => ({}),
+            extractReasoningFromData: () => '',
+            formatInstructModeChat: (_n, content) => content,
+            formatInstructModePrompt: () => '',
+            getInstructStoppingSequences: () => [],
+            tryParseStreamingError: jest.fn(),
+            substituteParams,
+            createGenerationParameters: async (settings, model) => ({
+                generate_data: {
+                    model,
+                    chat_completion_source: settings.chat_completion_source,
+                    custom_include_body: substituteParams(settings.custom_include_body),
+                    custom_exclude_body: substituteParams(settings.custom_exclude_body),
+                    custom_include_headers: substituteParams(settings.custom_include_headers),
+                },
+            }),
+            isOpenAIConnectionPresetField: () => false,
+            getOpenAISettingsToUpdate: () => ({}),
+            getOpenAISettings: () => ({
+                chat_completion_source: 'custom',
+                custom_include_body: '',
+                custom_exclude_body: '',
+                custom_include_headers: '',
+            }),
+        });
+
+        const payload = await ChatCompletionService.presetToGeneratePayload({}, {}, {
+            chat_completion_source: 'custom',
+            model: 'gpt-5',
+            messages: [{ role: 'user', content: 'hi' }],
+            custom_include_body: 'user: {{user}}',
+            custom_exclude_body: '- {{user}}_field',
+            custom_include_headers: 'X-User: {{user}}',
+        });
+
+        expect(payload.custom_include_body).toBe('user: Alice');
+        expect(payload.custom_exclude_body).toBe('- Alice_field');
+        expect(payload.custom_include_headers).toBe('X-User: Alice');
+    });
+
+    test('sendRequest attaches HTTP status and retryAfter to non-ok errors for retry handling', async () => {
+        const { ChatCompletionService } = createServices();
+        globalThis.fetch = jest.fn(async () => new Response(JSON.stringify({ error: { message: 'Overloaded' } }), {
+            status: 503,
+            headers: { 'content-type': 'application/json', 'Retry-After': '2' },
+        }));
+
+        await expect(ChatCompletionService.sendRequest({
+            stream: false,
+            chat_completion_source: 'openai',
+            model: 'gpt-5',
+            messages: [{ role: 'user', content: 'hi' }],
+        })).rejects.toMatchObject({
+            message: 'Overloaded',
+            status: 503,
+            retryAfter: '2',
+        });
+    });
 });
