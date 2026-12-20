@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -38,6 +40,10 @@ jobs:
 
       - name: Check plugin import boundaries
         run: npm run lint:plugin-imports
+
+      - name: Warn on newly-added arbitrary caps in PR diff
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-arbitrary-caps.js --base HEAD^1 --warn-only
 
   run-tests:
     name: ✅ Run Unit & Local Storage Tests on PR
