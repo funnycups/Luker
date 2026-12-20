@@ -758,6 +758,76 @@ describe.each(ENDPOINT_HARNESSES)('atomic character rename & batch mutations on 
             .post('/api/characters/rename')
             .send({ avatar_url: 'LegacyTwo.png' })
             .expect(400);
+
+        // Legacy rename also guards against target sidecar collisions (409), cascades groups & settings, and rolls back on failure.
+        writeFile(path.join(harness.dirs.characters, 'LegacyTwo.state.mem.json'), JSON.stringify({ step: 1 }));
+        writeFile(path.join(harness.dirs.characters, 'LegacyThree.state.mem.json'), JSON.stringify({ orphan: true }));
+        const sidecarConflict = await request(harness.server)
+            .post('/api/characters/rename')
+            .send({ avatar_url: 'LegacyTwo.png', new_name: 'LegacyThree' })
+            .expect(409);
+        expect(sidecarConflict.body.code).toBe('rename_target_exists');
+        fs.unlinkSync(path.join(harness.dirs.characters, 'LegacyThree.state.mem.json'));
+
+        const groupRepo = getGroupRepo();
+        const settingsRepo = getSettingsRepo();
+        await groupRepo.save(harness.handle, 'g-legacy-ren', {
+            id: 'g-legacy-ren',
+            name: 'Legacy Rename Group',
+            members: ['LegacyTwo.png'],
+            disabled_members: [],
+            chats: [],
+            chat_id: '',
+        });
+        await settingsRepo.save(harness.handle, {
+            active_character: 'LegacyTwo.png',
+            tag_map: { 'LegacyTwo.png': ['hero'] },
+            favourites: ['LegacyTwo.png'],
+            extension_settings: {
+                gallery: { folders: { 'LegacyTwo.png': 'CustomLegacyGallery' } },
+            },
+            power_user: {
+                persona_descriptions: {
+                    'user.png': {
+                        connections: [{ type: 'character', id: 'LegacyTwo.png' }],
+                    },
+                },
+            },
+            world_info_settings: {
+                world_info: {
+                    charLore: [{ name: 'LegacyTwo', extraBooks: ['SomeLore'] }],
+                },
+            },
+        });
+
+        const patchFailSpy = jest.spyOn(settingsRepo, 'patch').mockRejectedValueOnce(new Error('legacy_rename_patch_boom'));
+        await request(harness.server)
+            .post('/api/characters/rename')
+            .send({ avatar_url: 'LegacyTwo.png', new_name: 'LegacyRolledBack' })
+            .expect(500);
+        patchFailSpy.mockRestore();
+        expect(fs.existsSync(path.join(harness.dirs.characters, 'LegacyTwo.png'))).toBe(true);
+        expect(fs.existsSync(path.join(harness.dirs.characters, 'LegacyRolledBack.png'))).toBe(false);
+
+        const cascadedRes = await request(harness.server)
+            .post('/api/characters/rename')
+            .send({ avatar_url: 'LegacyTwo.png', new_name: 'LegacyFinal' })
+            .expect(200);
+        expect(cascadedRes.body).toEqual({ avatar: 'LegacyFinal.png' });
+
+        const groupAfter = await groupRepo.get(harness.handle, 'g-legacy-ren');
+        expect(groupAfter.members).toEqual(['LegacyFinal.png']);
+        const settingsAfter = await settingsRepo.get(harness.handle);
+        expect(settingsAfter.active_character).toBe('LegacyFinal.png');
+        expect(settingsAfter.tag_map).toEqual({ 'LegacyFinal.png': ['hero'] });
+        expect(settingsAfter.favourites).toEqual(['LegacyFinal.png']);
+        expect(settingsAfter.extension_settings.gallery.folders).toEqual({ 'LegacyFinal.png': 'CustomLegacyGallery' });
+        expect(settingsAfter.power_user.persona_descriptions['user.png'].connections).toEqual([
+            { type: 'character', id: 'LegacyFinal.png' },
+        ]);
+        expect(settingsAfter.world_info_settings.world_info.charLore).toEqual([
+            { name: 'LegacyFinal', extraBooks: ['SomeLore'] },
+        ]);
     });
 
     test('POST /api/characters/batch-favorite toggles fav across multiple avatars, isolates missing avatars, and validates inputs', async () => {

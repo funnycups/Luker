@@ -19,13 +19,11 @@ import {
     resolveWorldIdentityKey,
     withCompositeWorldMutation,
     withWorldReferenceOperation,
-    withWorldReferenceWrite,
 } from '../storage/world-reference-coordination.js';
 import { buildWorldSettingsCleanupPlan } from '../storage/world-settings-cleanup.js';
 import { rollbackStagedTrashEntry, stageTrashEntry } from '../trash/service.js';
 import { isPathUnderParent } from '../util.js';
 import { invalidateAllCharacterCaches } from './cache.js';
-import { deleteCardAppFiles } from './card-app-files.js';
 import {
     requireCharactersDirectory,
     resolveCharacterPath,
@@ -39,11 +37,12 @@ import {
     CharacterValidationError,
 } from './errors.js';
 import { normalizeCharacterLockKey, withCharacterFileLocks } from './locks.js';
-import { deleteAllCharacterStateSidecars, getAllCharacterStateSidecarPaths } from './state.js';
+import { getAllCharacterStateSidecarPaths } from './state.js';
 
 /**
  * Deletes a character card, its state sidecars, thumbnail, read caches, CardApp files,
- * and optionally its chats and unshared name-keyed asset directories.
+ * character-scoped skills, group memberships, settings references, and optionally its
+ * chats and unshared name-keyed asset directories inside the atomic coordination lock.
  * @param {object} owner Character owner `{ handle, directories }`
  * @param {object} options
  * @param {string} options.avatarUrl Character PNG filename
@@ -53,11 +52,11 @@ import { deleteAllCharacterStateSidecars, getAllCharacterStateSidecarPaths } fro
  * @returns {Promise<{ ok: true }>}
  */
 export async function deleteCharacter(owner, { avatarUrl, deleteChats = false, skipAssetCascade = false, syncGate = true } = {}) {
-    const handle = resolveHandle(owner);
+    resolveHandle(owner);
     if (typeof avatarUrl === 'string' && avatarUrl && avatarUrl !== sanitize(avatarUrl)) {
         throw new CharacterForbiddenError('Malicious filename prevented');
     }
-    const avatarPath = resolveCharacterPath(owner, avatarUrl);
+    resolveCharacterPath(owner, avatarUrl);
 
     const dirName = avatarUrl.replace(/\.png$/i, '');
     if (!dirName.length) {
@@ -65,87 +64,14 @@ export async function deleteCharacter(owner, { avatarUrl, deleteChats = false, s
     }
     assertWritable();
 
-    return await withOptionalSyncGate(owner, syncGate, () =>
-        withWorldReferenceOperation(getStorageEngine(), handle, () =>
-            withCharacterFileLocks([avatarPath], () =>
-                withWorldReferenceWrite(getStorageEngine(), handle, async () => {
-                    if (!fs.existsSync(avatarPath)) {
-                        throw new CharacterNotFoundError('Character not found.');
-                    }
-
-                    // Resolve the name-keyed asset folder before unlinking the card.
-                    const ownedFolderName = await readCharacterFolderName(avatarPath);
-
-                    deleteAllCharacterStateSidecars(avatarPath);
-                    const presetRepo = getPresetRepo();
-                    const boundPresetStates = await collectCharacterBoundPresetStates(presetRepo, handle, avatarUrl);
-                    for (const entry of boundPresetStates) {
-                        await presetRepo.deleteAllStates(handle, entry.apiId, entry.name);
-                    }
-                    fs.unlinkSync(avatarPath);
-                    if (typeof owner.directories?.thumbnailsAvatar === 'string' && owner.directories.thumbnailsAvatar) {
-                        invalidateThumbnail(owner.directories, 'avatar', avatarUrl);
-                    }
-                    invalidateAllCharacterCaches(handle, {
-                        filePaths: [avatarPath],
-                        avatars: [avatarUrl],
-                    });
-
-                    if (ownedFolderName && !skipAssetCascade) {
-                        const sharedName = await isCharacterFolderNameShared(
-                            owner.directories.characters,
-                            ownedFolderName,
-                            { excludeAvatars: [String(avatarUrl)] },
-                        );
-                        if (sharedName) {
-                            console.warn(`Skipping asset cascade for "${ownedFolderName}": another card resolves to the same folder name.`);
-                        } else {
-                            const ownedDirs = [
-                                path.join(owner.directories.characters, ownedFolderName),
-                            ];
-                            if (typeof owner.directories?.userImages === 'string' && owner.directories.userImages) {
-                                ownedDirs.push(path.join(owner.directories.userImages, ownedFolderName));
-                            }
-                            for (const ownedDir of ownedDirs) {
-                                try {
-                                    await fsPromises.rm(ownedDir, { recursive: true, force: true });
-                                } catch (error) {
-                                    console.warn('Failed to delete character-owned assets:', ownedDir, error);
-                                }
-                            }
-                        }
-                    }
-
-                    if (deleteChats === true) {
-                        await getChatRepo().deleteAllForCharacter(handle, dirName);
-                        if (typeof owner.directories?.chats === 'string' && owner.directories.chats) {
-                            const removedChatsDir = path.join(owner.directories.chats, sanitize(dirName));
-                            await fsPromises.rm(removedChatsDir, { recursive: true, force: true });
-                            await deleteRecentChatIndexEntriesUnderDirectory(owner, removedChatsDir);
-                        } else {
-                            await invalidateRecentChatIndex(owner);
-                        }
-                    }
-
-                    if (typeof owner.directories?.cardApps === 'string' && owner.directories.cardApps) {
-                        deleteCardAppFiles(dirName, owner.directories.cardApps);
-                    }
-
-                    const skillDir = resolveCharacterSkillScopeDir(owner, avatarUrl);
-                    if (skillDir) {
-                        try {
-                            await fsPromises.rm(skillDir, { recursive: true, force: true });
-                        } catch (error) {
-                            console.warn('Failed to delete character-scoped skills:', skillDir, error);
-                        }
-                    }
-                    invalidateSkillMemoryIndex(handle);
-
-                    return { ok: true };
-                }),
-            ),
-        ),
-    );
+    await deleteCharactersBatch(owner, {
+        avatars: [avatarUrl],
+        deleteChats: deleteChats === true,
+        skipAssetCascade: Boolean(skipAssetCascade),
+        undoable: false,
+        syncGate,
+    });
+    return { ok: true };
 }
 
 function normalizeValidatedAvatars(owner, avatars) {
@@ -353,7 +279,95 @@ async function collectSettingsCleanupPlan({
         });
     }
 
-    // 4. WorldInfo & persona lorebook references (shared canonical planner)
+    // 4. extension_settings.gallery.folders
+    const galleryFolders = liveSettings.extension_settings?.gallery?.folders;
+    if (isPlainRecord(galleryFolders)) {
+        for (const avatar of deletedAvatars) {
+            if (Object.prototype.hasOwnProperty.call(galleryFolders, avatar)) {
+                operations.push({
+                    op: 'remove',
+                    path: `/extension_settings/gallery/folders/${encodeJsonPointerSegment(avatar)}`,
+                });
+                rollbackRules.push({
+                    type: 'map_entry',
+                    path: '/extension_settings/gallery/folders',
+                    key: avatar,
+                    value: cloneJsonRecord(galleryFolders[avatar]),
+                });
+            }
+        }
+    }
+
+    // 5. power_user.persona_descriptions.*.connections (character locks)
+    const personaDescriptions = liveSettings.power_user?.persona_descriptions;
+    if (isPlainRecord(personaDescriptions)) {
+        for (const [personaKey, descriptor] of Object.entries(personaDescriptions)) {
+            if (!isPlainRecord(descriptor) || !Array.isArray(descriptor.connections)) {
+                continue;
+            }
+            const connBasePath = `/power_user/persona_descriptions/${encodeJsonPointerSegment(personaKey)}/connections`;
+            const matchedConns = [];
+            for (let idx = 0; idx < descriptor.connections.length; idx++) {
+                const conn = descriptor.connections[idx];
+                if (isPlainRecord(conn)
+                    && (!conn.type || conn.type === 'character')
+                    && typeof conn.id === 'string'
+                    && deletedIdentifierSet.has(conn.id)) {
+                    matchedConns.push({ idx, conn });
+                }
+            }
+            for (let i = matchedConns.length - 1; i >= 0; i--) {
+                operations.push({ op: 'remove', path: `${connBasePath}/${matchedConns[i].idx}` });
+            }
+            for (const { idx, conn } of matchedConns) {
+                rollbackRules.push({
+                    type: 'array_item',
+                    path: connBasePath,
+                    index: idx,
+                    matchBy: ['type', 'id'],
+                    value: cloneJsonRecord(conn),
+                });
+            }
+        }
+    }
+
+    // 6. Legacy favourites / favorites character lists
+    const cleanFavArray = (list, basePointer) => {
+        if (!Array.isArray(list)) {
+            return;
+        }
+        const matchedFavs = [];
+        for (let idx = 0; idx < list.length; idx++) {
+            const item = list[idx];
+            if (typeof item === 'string' && deletedIdentifierSet.has(item)) {
+                matchedFavs.push({ idx, item, matchBy: undefined });
+            } else if (isPlainRecord(item) && typeof item.avatar === 'string' && deletedIdentifierSet.has(item.avatar)) {
+                matchedFavs.push({ idx, item, matchBy: 'avatar' });
+            } else if (isPlainRecord(item) && typeof item.name === 'string' && deletedIdentifierSet.has(item.name)) {
+                matchedFavs.push({ idx, item, matchBy: 'name' });
+            }
+        }
+        for (let i = matchedFavs.length - 1; i >= 0; i--) {
+            operations.push({ op: 'remove', path: `${basePointer}/${matchedFavs[i].idx}` });
+        }
+        for (const { idx, item, matchBy } of matchedFavs) {
+            rollbackRules.push({
+                type: 'array_item',
+                path: basePointer,
+                index: idx,
+                ...(matchBy ? { matchBy } : {}),
+                value: cloneJsonRecord(item),
+            });
+        }
+    };
+    cleanFavArray(liveSettings.favourites, '/favourites');
+    cleanFavArray(liveSettings.favorites, '/favorites');
+    if (isPlainRecord(liveSettings.power_user)) {
+        cleanFavArray(liveSettings.power_user.favourites, '/power_user/favourites');
+        cleanFavArray(liveSettings.power_user.favorites, '/power_user/favorites');
+    }
+
+    // 7. WorldInfo & persona lorebook references (shared canonical planner)
     const worldPlan = await buildWorldSettingsCleanupPlan({
         liveSettings,
         deletedWorldIdentityKeys,
@@ -479,7 +493,7 @@ export async function deleteCharactersBatch(
                         const cleanedSettingsForCheck = stripDeletedCharLoreFromSettingsView(liveSettings, deletedIdentifierSet);
                         for (const world of resolvedLorebooks) {
                             await assertWorldNotBound(
-                                owner.directories.characters,
+                                requireCharactersDirectory(owner),
                                 world.canonicalName,
                                 null,
                                 cleanedSettingsForCheck,
@@ -715,8 +729,8 @@ export async function deleteCharactersBatch(
                     try {
                         if (deleteChats === true) {
                             for (const { dirName, chatSnapshots } of capturedChatDirTargets) {
+                                await chatRepo.deleteAllForCharacter(handle, dirName);
                                 if (chatSnapshots.length > 0) {
-                                    await chatRepo.deleteAllForCharacter(handle, dirName);
                                     repoRollbacks.push(async () => {
                                         for (const snap of chatSnapshots) {
                                             await chatRepo.saveRaw(handle, dirName, snap.name, snap.record, { isGroup: false });

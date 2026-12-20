@@ -343,8 +343,72 @@ describe('worldinfo domain service', () => {
         await expect(deleteWorldInfo(owner, 'BoundBook', { expectedVersion: 'wrong-version' })).rejects.toBeInstanceOf(WorldInfoConflictError);
 
         const deleted = await deleteWorldInfo(owner, 'BoundBook', { expectedVersion: saved.version });
-        expect(deleted).toEqual({ ok: true, deleted: true, name: 'BoundBook' });
+        expect(deleted).toEqual({
+            ok: true,
+            deleted: true,
+            name: 'BoundBook',
+            settingsDelta: { operations: [] },
+        });
         expect(await getWorldInfo(owner, 'BoundBook')).toBeNull();
+    });
+
+    testWithResources('legacy deleteWorldInfo and POST /api/worldinfo/delete atomically clean SettingsRepo references so subsequent settings saves never hit 409 world_deleted', async (scope) => {
+        const h = await makeEndpointHarness({
+            scope,
+            mode: 'sqlite',
+            mount: (app) => {
+                app.use(syncWriteGateMiddleware());
+                app.use('/api/worldinfo', worldInfoEndpoint.router);
+                app.use(storageErrorHandler);
+            },
+        });
+        const owner = ownerOf(h);
+        const settingsRepo = getSettingsRepo();
+
+        await saveWorldInfo(owner, 'LegacyDelWorld', { entries: { '0': { uid: 0, content: 'lore' } } });
+        await saveWorldInfo(owner, 'SurvivingWorld', { entries: { '1': { uid: 1, content: 'keep' } } });
+
+        await settingsRepo.save(h.handle, {
+            world_info_settings: {
+                world_info: {
+                    globalSelect: ['LegacyDelWorld', 'SurvivingWorld'],
+                    pinnedWorlds: ['LegacyDelWorld'],
+                    charLore: [
+                        { name: 'Alice', extraBooks: ['LegacyDelWorld', 'SurvivingWorld'] },
+                        { name: 'Bob', extraBooks: ['LegacyDelWorld'] },
+                    ],
+                },
+            },
+            power_user: {
+                persona_description_lorebook: 'LegacyDelWorld',
+                persona_descriptions: {
+                    'user.png': { lorebook: 'LegacyDelWorld' },
+                },
+            },
+        });
+
+        const delRes = await request(h.server)
+            .post('/api/worldinfo/delete')
+            .send({ name: 'LegacyDelWorld' })
+            .expect(200);
+        expect(delRes.text).toBe('OK');
+        expect(typeof delRes.headers['x-settings-delta']).toBe('string');
+        const deltaOps = JSON.parse(Buffer.from(delRes.headers['x-settings-delta'], 'base64').toString('utf8'));
+        expect(deltaOps.length).toBeGreaterThan(0);
+
+        const cleanedSettings = await settingsRepo.get(h.handle);
+        expect(cleanedSettings.world_info_settings.world_info.globalSelect).toEqual(['SurvivingWorld']);
+        expect(cleanedSettings.world_info_settings.world_info.pinnedWorlds).toEqual([]);
+        expect(cleanedSettings.world_info_settings.world_info.charLore).toEqual([
+            { name: 'Alice', extraBooks: ['SurvivingWorld'] },
+        ]);
+        expect(cleanedSettings.power_user.persona_description_lorebook).toBe('');
+        expect(cleanedSettings.power_user.persona_descriptions['user.png'].lorebook).toBe('');
+
+        // Subsequent settings save succeeds cleanly without 409 world_deleted.
+        await expect(
+            settingsRepo.save(h.handle, { ...cleanedSettings, extraFlag: true }),
+        ).resolves.toBeUndefined();
     });
 
     testWithResources('deleteWorldInfoBatch stages trash, cleans settings, and rolls back on fault', async (scope) => {

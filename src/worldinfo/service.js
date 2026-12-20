@@ -30,9 +30,8 @@ import {
     withWorldReferenceOperation,
 } from '../storage/world-reference-coordination.js';
 import { buildWorldSettingsCleanupPlan, getWorldSettingsContainers } from '../storage/world-settings-cleanup.js';
-import { runGatedWrite } from '../sync/in-progress-gate.js';
 import { TrashConflictError, TrashValidationError } from '../trash/errors.js';
-import { rollbackStagedTrashEntry, stageTrashEntry } from '../trash/service.js';
+import { rollbackStagedTrashEntry, stageTrashEntry, withOptionalSyncGate } from '../trash/service.js';
 import { normalizeLookupText } from '../util.js';
 import {
     WorldInfoBoundError,
@@ -41,7 +40,8 @@ import {
     WorldInfoValidationError,
 } from './errors.js';
 
-const MAX_LOCK_EXPANSION_RETRIES = 8; // Express HTTP request timeout / socket livelock bound under continuous concurrent binding churn
+// downstream-limit(protocol): bounds lock-set expansion retries under concurrent binding churn so HTTP rename returns 409 instead of livelocking the request socket
+const MAX_LOCK_EXPANSION_RETRIES = 8;
 
 function resolveOwner(owner) {
     const handle = String(owner?.handle || '').trim();
@@ -52,15 +52,6 @@ function resolveOwner(owner) {
         handle,
         directories: owner?.directories ?? null,
     };
-}
-
-async function withOptionalSyncGate(owner, syncGate, fn) {
-    const userRoot = owner?.directories?.root;
-    if (syncGate !== false && typeof userRoot === 'string' && userRoot.length > 0) {
-        const handle = String(owner?.handle || '').trim() || null;
-        return runGatedWrite({ userRoot, handle }, fn);
-    }
-    return fn();
 }
 
 function formatWorldInfoDirectoryItems(entries) {
@@ -865,11 +856,12 @@ export async function renameWorldInfo(owner, {
 
 /**
  * Deletes a single World Info book with optional version precondition and
- * `onlyIfUnbound` ownership enforcement.
+ * `onlyIfUnbound` ownership enforcement, cleaning dangling SettingsRepo references
+ * inside the atomic composite world mutation lock.
  * @param {{ handle: string, directories?: object }} owner
  * @param {string} name
  * @param {{ expectedVersion?: string, onlyIfUnbound?: boolean, syncGate?: boolean }} [options]
- * @returns {Promise<{ ok: true, deleted: true, name: string }>}
+ * @returns {Promise<{ ok: true, deleted: true, name: string, settingsDelta: { operations: Array<object> } }>}
  */
 export async function deleteWorldInfo(owner, name, { expectedVersion, onlyIfUnbound, syncGate = true } = {}) {
     const resolvedOwner = resolveOwner(owner);
@@ -882,27 +874,69 @@ export async function deleteWorldInfo(owner, name, { expectedVersion, onlyIfUnbo
     if (onlyIfUnbound !== undefined && typeof onlyIfUnbound !== 'boolean') {
         throw new WorldInfoValidationError('onlyIfUnbound must be a boolean');
     }
+    assertWritable();
+
+    const { handle } = resolvedOwner;
+    const engine = getStorageEngine();
+    const worldRepo = getWorldInfoRepo();
+    const settingsRepo = getSettingsRepo();
+
     try {
-        const deleted = await withOptionalSyncGate(resolvedOwner, syncGate, () =>
-            getWorldInfoRepo().delete(resolvedOwner.handle, name, {
-                expectedVersion,
-                beforeDelete: onlyIfUnbound
-                    ? async (resolveName) => assertWorldNotBound(
-                        resolvedOwner.directories?.characters,
+        return await withOptionalSyncGate(resolvedOwner, syncGate, () =>
+            withWorldReferenceOperation(engine, handle, () =>
+                withCompositeWorldMutation(engine, handle, [name], async ({ resolveName }) => {
+                    let capturedSettings;
+                    let capturedResolveName = resolveName;
+
+                    const deleted = await worldRepo.delete(handle, name, {
+                        expectedVersion,
+                        beforeDelete: onlyIfUnbound
+                            ? async (deletionResolveName) => {
+                                capturedResolveName = deletionResolveName;
+                                capturedSettings = (await settingsRepo.get(handle)) ?? null;
+                                await assertWorldNotBound(
+                                    resolvedOwner.directories?.characters,
+                                    name,
+                                    undefined,
+                                    capturedSettings,
+                                    deletionResolveName,
+                                    { owner: resolvedOwner },
+                                );
+                            }
+                            : undefined,
+                    });
+
+                    if (!deleted) {
+                        throw new WorldInfoNotFoundError(`World Info '${name}' not found.`, {
+                            code: 'world_missing',
+                            details: { resourceState: 'missing' },
+                        });
+                    }
+
+                    const deletedIdentityKey = await resolveWorldIdentityKey(capturedResolveName, name);
+                    let settingsOps = [];
+                    if (deletedIdentityKey !== null) {
+                        const liveSettings = capturedSettings !== undefined
+                            ? capturedSettings
+                            : ((await settingsRepo.get(handle)) ?? null);
+                        const cleanupPlan = await buildWorldSettingsCleanupPlan({
+                            liveSettings,
+                            deletedWorldIdentityKeys: new Set([deletedIdentityKey]),
+                            resolveName: capturedResolveName,
+                        });
+                        settingsOps = cleanupPlan.operations;
+                        if (settingsOps.length > 0) {
+                            await settingsRepo.patch(handle, settingsOps);
+                        }
+                    }
+
+                    return {
+                        ok: true,
+                        deleted: true,
                         name,
-                        undefined,
-                        await getSettingsRepo().get(resolvedOwner.handle),
-                        resolveName,
-                    )
-                    : undefined,
-            }));
-        if (!deleted) {
-            throw new WorldInfoNotFoundError(`World Info '${name}' not found.`, {
-                code: 'world_missing',
-                details: { resourceState: 'missing' },
-            });
-        }
-        return { ok: true, deleted: true, name };
+                        settingsDelta: { operations: settingsOps },
+                    };
+                })));
     } catch (error) {
         if (error instanceof ConflictError) {
             throw wrapWorldConflict(error, `Conflict deleting World Info '${name}'.`);

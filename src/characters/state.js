@@ -235,23 +235,6 @@ export function renameAllCharacterStateSidecars(sourceCharacterPath, targetChara
 
     fs.mkdirSync(targetParsed.dir, { recursive: true });
     for (const { sourceFilePath, targetFilePath } of renames) {
-        fs.copyFileSync(sourceFilePath, targetFilePath);
-        fs.unlinkSync(sourceFilePath);
-    }
-}
-
-/**
- * Deletes all state sidecar files belonging to `characterFilePath`.
- * @param {string} characterFilePath
- * @returns {void}
- */
-export function deleteAllCharacterStateSidecars(characterFilePath) {
-    const sidecars = getAllCharacterStateSidecarPaths(characterFilePath);
-    for (const sidecarPath of sidecars) {
-        try {
-            fs.unlinkSync(sidecarPath);
-        } catch (error) {
-            console.warn('Failed to delete character state sidecar:', sidecarPath, error);
-        }
+        fs.renameSync(sourceFilePath, targetFilePath);
     }
 }

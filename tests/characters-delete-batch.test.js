@@ -19,6 +19,7 @@ import { getChatRepo, getGroupRepo, getSettingsRepo, getWorldInfoRepo, setReadOn
 import { applyJsonPatch } from '../src/storage/repositories/json-patch.js';
 import { resolveUserTrashRoot } from '../src/trash/service.js';
 import { syncWriteGateMiddleware } from '../src/sync/in-progress-gate.js';
+import { deleteWorldInfo } from '../src/worldinfo/service.js';
 
 const SEED_PNG = fileURLToPath(new URL('../default/content/default_Seraphina.png', import.meta.url));
 const SEED_BUFFER = fs.readFileSync(SEED_PNG);
@@ -568,6 +569,116 @@ describe.each(ENDPOINT_HARNESSES)('atomic character batch delete and trash undo 
             .expect(200);
         expect(fs.existsSync(legacySkill)).toBe(false);
         expect(invalidatedHandles).toContain(harness.handle);
+    });
+
+    test('deleteCharactersBatch cleans and restores gallery.folders and persona connections, and legacy POST /api/characters/delete cascades settings and groups atomically without leaving ghost charLore', async () => {
+        const settingsRepo = getSettingsRepo();
+        const groupRepo = getGroupRepo();
+        const worldRepo = getWorldInfoRepo();
+
+        seedCard(harness.dirs.characters, 'GalleryChar.png', { name: 'GalleryChar' });
+        seedCard(harness.dirs.characters, 'LegacyBound.png', { name: 'LegacyBound' });
+        await worldRepo.save(harness.handle, 'GhostProneLore', {
+            entries: { 0: { uid: 0, content: 'lore' } },
+        });
+
+        await groupRepo.save(harness.handle, 'g-legacy', {
+            id: 'g-legacy',
+            name: 'Legacy Group',
+            members: ['GalleryChar.png', 'LegacyBound.png'],
+            disabled_members: ['LegacyBound.png'],
+            chats: [],
+            chat_id: '',
+        });
+
+        await settingsRepo.save(harness.handle, {
+            active_character: 'LegacyBound.png',
+            tag_map: {
+                'GalleryChar.png': ['art'],
+                'LegacyBound.png': ['bound'],
+            },
+            favourites: ['GalleryChar.png', 'LegacyBound.png'],
+            extension_settings: {
+                gallery: {
+                    folders: {
+                        'GalleryChar.png': 'CustomGalleryFolder',
+                        'LegacyBound.png': 'LegacyGalleryFolder',
+                    },
+                },
+            },
+            power_user: {
+                persona_descriptions: {
+                    'user.png': {
+                        description: 'hero persona',
+                        connections: [
+                            { type: 'character', id: 'GalleryChar.png' },
+                            { type: 'character', id: 'LegacyBound.png' },
+                            { type: 'group', id: 'g-legacy' },
+                        ],
+                    },
+                },
+            },
+            world_info_settings: {
+                world_info: {
+                    charLore: [
+                        { name: 'LegacyBound', extraBooks: ['GhostProneLore'] },
+                    ],
+                },
+            },
+        });
+
+        // 1. deleteCharactersBatch cleans gallery.folders, persona connections, and favourites, then restores on undo.
+        const batchRes = await request(harness.server)
+            .post('/api/characters/delete-batch')
+            .send({ avatars: ['GalleryChar.png'], undoable: true })
+            .expect(200);
+        expect(batchRes.body.deleted).toEqual(['GalleryChar.png']);
+
+        let liveSettings = await settingsRepo.get(harness.handle);
+        expect(liveSettings.extension_settings.gallery.folders['GalleryChar.png']).toBeUndefined();
+        expect(liveSettings.favourites).toEqual(['LegacyBound.png']);
+        expect(liveSettings.power_user.persona_descriptions['user.png'].connections).toEqual([
+            { type: 'character', id: 'LegacyBound.png' },
+            { type: 'group', id: 'g-legacy' },
+        ]);
+
+        await request(harness.server)
+            .post('/api/trash/restore')
+            .send({ tokenId: batchRes.body.undoToken })
+            .expect(200);
+
+        liveSettings = await settingsRepo.get(harness.handle);
+        expect(liveSettings.extension_settings.gallery.folders['GalleryChar.png']).toBe('CustomGalleryFolder');
+        expect(liveSettings.favourites).toContain('GalleryChar.png');
+        expect(liveSettings.power_user.persona_descriptions['user.png'].connections).toEqual(
+            expect.arrayContaining([{ type: 'character', id: 'GalleryChar.png' }]),
+        );
+
+        // 2. Legacy POST /api/characters/delete cleans charLore, gallery.folders, persona connections, favourites, and GroupRepo.members.
+        await request(harness.server)
+            .post('/api/characters/delete')
+            .send({ avatar_url: 'LegacyBound.png' })
+            .expect(200);
+
+        liveSettings = await settingsRepo.get(harness.handle);
+        expect(liveSettings.world_info_settings.world_info.charLore).toEqual([]);
+        expect(liveSettings.extension_settings.gallery.folders['LegacyBound.png']).toBeUndefined();
+        expect(liveSettings.tag_map['LegacyBound.png']).toBeUndefined();
+        expect(liveSettings.active_character).toBeUndefined();
+        expect(liveSettings.favourites).toEqual(['GalleryChar.png']);
+        expect(liveSettings.power_user.persona_descriptions['user.png'].connections).toEqual([
+            { type: 'character', id: 'GalleryChar.png' },
+            { type: 'group', id: 'g-legacy' },
+        ]);
+
+        const liveGroup = await groupRepo.get(harness.handle, 'g-legacy');
+        expect(liveGroup.members).toEqual(['GalleryChar.png']);
+        expect(liveGroup.disabled_members).toEqual([]);
+
+        // Deleting GhostProneLore with onlyIfUnbound: true must succeed instead of failing with 409 world_in_use!
+        await expect(
+            deleteWorldInfo({ handle: harness.handle, directories: harness.dirs }, 'GhostProneLore', { onlyIfUnbound: true }),
+        ).resolves.toMatchObject({ ok: true, deleted: true, name: 'GhostProneLore' });
     });
 });
 
@@ -1170,6 +1281,73 @@ describe('frontend deleteCharacter delta migration flow', () => {
         expect(hB.deps.selectCharacterById).not.toHaveBeenCalled();
         expect(charsB.map((c) => c.avatar)).toEqual(['Carol.png']);
         expect(chidB).toBeUndefined();
+    });
+
+    test('aborts deletion with toastr.error when media candidate lookup fails and logs non-404 trash commit errors', async () => {
+        const {
+            executeDeleteCharactersFlow,
+        } = await import('../public/scripts/character/delete-character-flow.js');
+
+        seedCard(harness.dirs.characters, 'Alice.png', { name: 'Alice' });
+        const characters = [{ avatar: 'Alice.png', name: 'Alice', data: { name: 'Alice' } }];
+        const failedLookup = createFlowDeps({
+            characters,
+            onMediaCandidates: async () => {
+                throw new Error('deletion-candidates failed: 502');
+            },
+        });
+
+        const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const ok = await executeDeleteCharactersFlow(failedLookup.deps, 'Alice.png', {
+                deleteChats: true,
+                mediaPrompt: true,
+            });
+            expect(ok).toBe(false);
+            expect(characters).toHaveLength(1);
+            expect(failedLookup.deps.toastr.error).toHaveBeenCalledWith(
+                expect.stringContaining('deletion-candidates failed: 502'),
+            );
+            expect(failedLookup.networkLog.some((r) => r.url.includes('/delete-batch'))).toBe(false);
+
+            // Non-404 trash commit error logs console.error with HTTP status; 404 is ignored quietly
+            let commitStatus = 500;
+            const commitFlow = createFlowDeps({ characters });
+            const baseFetch = commitFlow.deps.fetch;
+            commitFlow.deps.fetch = async (url, init) => {
+                if (String(url).includes('/api/trash/commit')) {
+                    return {
+                        ok: false,
+                        status: commitStatus,
+                        statusText: commitStatus === 404 ? 'Not Found' : 'Internal Server Error',
+                        text: async () => JSON.stringify({
+                            code: commitStatus === 404 ? 'trash_not_found' : 'commit_boom',
+                            message: commitStatus === 404 ? 'Expired' : 'Disk write error',
+                        }),
+                    };
+                }
+                return await baseFetch(url, init);
+            };
+
+            expect(await executeDeleteCharactersFlow(commitFlow.deps, 'Alice.png', {
+                deleteChats: false,
+                mediaPrompt: false,
+            })).toBe(true);
+
+            errSpy.mockClear();
+            await commitFlow.toastCallbacks[0].onCommit();
+            expect(errSpy).toHaveBeenCalledWith(
+                expect.stringMatching(/HTTP 500.*Disk write error/),
+                expect.any(Error),
+            );
+
+            errSpy.mockClear();
+            commitStatus = 404;
+            await commitFlow.toastCallbacks[0].onCommit();
+            expect(errSpy).not.toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
+        }
     });
 });
 

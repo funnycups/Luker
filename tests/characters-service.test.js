@@ -13,8 +13,11 @@ import { read as readCardChunk, stripCharacterMetadata, write as writeCardChunk 
 import {
     diskCache,
     getCachedCharacterResourceView,
+    getCharacterMetadataIndex,
     invalidateAllCharacterCaches,
+    primeCharacterCardCache,
     readCharacterData,
+    rememberCharacterResourceView,
 } from '../src/characters/cache.js';
 import {
     CharacterForbiddenError,
@@ -936,7 +939,7 @@ describe.each([
         expect(await getCharacterState(owner, 'Alice.png', 'ns_one')).toBeNull();
     });
 
-    test('safely skips optional directory operations and runGatedWrite when caller passes partial owner.directories', async () => {
+    test('safely skips optional directory operations while still gating writes by handle when caller passes partial owner.directories', async () => {
         const partialOwner = {
             handle,
             directories: {
@@ -948,8 +951,8 @@ describe.each([
             body: { ch_name: 'PartialHero', description: 'minimal owner' },
         });
         expect(created.avatarName).toBe('PartialHero.png');
-        // No directories.root -> syncGate safely skipped
-        expect(dirtyEvents).toHaveLength(0);
+        // Resolved userRoot from handle via storage engine -> syncGate runs cleanly
+        expect(dirtyEvents).toHaveLength(1);
 
         const exported = await exportCharacter(partialOwner, 'PartialHero.png', { format: 'json', includeSkills: false });
         expect(JSON.parse(exported.json).data.name).toBe('PartialHero');
@@ -1240,5 +1243,80 @@ describe.each([
         }
 
         expect(fs.readdirSync(directories.characters)).toEqual([]);
+    });
+
+    test('editCharacter fails closed without overwriting embedded lorebook or extensions when existing card cannot be read or parsed', async () => {
+        await expect(editCharacter(owner, {
+            body: { avatar_url: 'Missing.png', ch_name: 'Missing', description: 'x' },
+        })).rejects.toBeInstanceOf(CharacterNotFoundError);
+
+        const corruptPngPath = path.join(directories.characters, 'CorruptBinary.png');
+        fs.writeFileSync(corruptPngPath, 'not-a-valid-png-stream');
+        await expect(editCharacter(owner, {
+            body: { avatar_url: 'CorruptBinary.png', ch_name: 'CorruptBinary', description: 'overwrite attempt' },
+        })).rejects.toBeInstanceOf(CharacterInvalidResourceError);
+        expect(fs.readFileSync(corruptPngPath, 'utf8')).toBe('not-a-valid-png-stream');
+
+        await expect(editCharacter(owner, {
+            body: { avatar_url: 'CorruptBinary.png', ch_name: 'CorruptBinary', description: 'avatar replace attempt' },
+            avatarFilePath: seedPath,
+        })).rejects.toBeInstanceOf(CharacterInvalidResourceError);
+        expect(fs.readFileSync(corruptPngPath, 'utf8')).toBe('not-a-valid-png-stream');
+
+        const cleanSeed = stripCharacterMetadata(fs.readFileSync(seedPath));
+        const badJsonChunks = extractPng(cleanSeed);
+        const brokenBase64 = Buffer.from('{"spec":"chara_card_v2","data":{"character_book":BROKEN', 'utf8').toString('base64');
+        badJsonChunks.splice(-1, 0, {
+            name: 'tEXt',
+            data: Buffer.concat([Buffer.from('chara\0', 'latin1'), Buffer.from(brokenBase64, 'latin1')]),
+        });
+        const badJsonBytes = encodePng(badJsonChunks);
+        const badJsonPath = path.join(directories.characters, 'BadJson.png');
+        fs.writeFileSync(badJsonPath, badJsonBytes);
+
+        await expect(editCharacter(owner, {
+            body: { avatar_url: 'BadJson.png', ch_name: 'BadJson', description: 'bare form overwrite' },
+        })).rejects.toBeInstanceOf(CharacterInvalidResourceError);
+        expect(fs.readFileSync(badJsonPath).equals(badJsonBytes)).toBe(true);
+    });
+
+    test('duplicateCharacter invalidates character caches and advances metadata index generation', async () => {
+        seedCardFile(directories.characters, 'Alice.png', {
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: {
+                name: 'Alice',
+                description: 'source card',
+                extensions: { world: 'BoundRealm' },
+            },
+        });
+        await getWorldInfoRepo().save(handle, 'BoundRealm', { entries: {} });
+
+        const targetDupPath = path.join(directories.characters, 'Alice_1.png');
+        await primeCharacterCardCache(targetDupPath, JSON.stringify({
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: 'StaleGhost', description: 'ghost', extensions: {} },
+        }));
+        rememberCharacterResourceView(handle, 'Alice_1.png', {
+            raw: '{}',
+            view: { values: new Map(), rawLayout: [] },
+            fieldRepresentations: new Map(),
+            fieldsDirectoryRepresentation: null,
+        });
+
+        const indexBefore = await getCharacterMetadataIndex(owner);
+        expect(indexBefore.has('Alice.png')).toBe(true);
+        expect(indexBefore.has('Alice_1.png')).toBe(false);
+
+        const duplicated = await duplicateCharacter(owner, { avatarUrl: 'Alice.png' });
+        expect(duplicated).toEqual({ path: 'Alice_1.png' });
+        expect(getCachedCharacterResourceView(handle, 'Alice_1.png')).toBeUndefined();
+
+        const indexAfter = await getCharacterMetadataIndex(owner);
+        expect(indexAfter.get('Alice_1.png')).toMatchObject({
+            folderName: 'Alice',
+            boundWorld: 'BoundRealm',
+        });
     });
 });

@@ -278,6 +278,14 @@ describe.each(ENDPOINT_HARNESSES)('chat read endpoints on $name', ({ mode }) => 
         expect(res.body).toEqual({ error: 'invalid_target' });
     });
 
+    test.each(['..', '.', '../escape'])('REGRESSION: /api/chats/search rejects unsafe group_id %s with 400 invalid_target', async (badGroupId) => {
+        const res = await request(harness.server)
+            .post('/api/chats/search')
+            .send({ query: '', group_id: badGroupId })
+            .expect(400);
+        expect(res.body).toEqual({ error: 'invalid_target' });
+    });
+
     // --- /api/chats/recent ---
 
     test('REGRESSION: /api/chats/recent surfaces Repo-resident chats with their latest mtime', async () => {

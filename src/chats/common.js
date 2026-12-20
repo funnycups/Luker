@@ -6,7 +6,7 @@ import _ from 'lodash';
 import { getGroupRepo } from '../storage/index.js';
 import { ConflictError } from '../storage/errors.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
-import { runGatedWrite } from '../sync/in-progress-gate.js';
+import { withOptionalSyncGate } from '../trash/service.js';
 import { isPathUnderParent } from '../util.js';
 import { scheduleChatBackup } from './backups.js';
 import { ChatIntegrityConflictError, ChatValidationError } from './errors.js';
@@ -139,14 +139,7 @@ export function assertIntegrityMatchesExpected(existing, expectedSlug, force) {
     }
 }
 
-export async function withOptionalSyncGate(owner, syncGate, fn) {
-    const userRoot = owner?.directories?.root;
-    if (syncGate !== false && typeof userRoot === 'string' && userRoot.length > 0) {
-        const handle = String(owner?.handle || '').trim() || null;
-        return runGatedWrite({ userRoot, handle }, fn);
-    }
-    return fn();
-}
+export { withOptionalSyncGate };
 
 export async function afterChatWrite(
     owner,

@@ -10,10 +10,11 @@ import {
     resolveChatTarget,
     saveChat,
 } from '../chats/service.js';
-import { getChatRepo, getGroupRepo } from '../storage/index.js';
+import { getChatRepo, getGroupRepo, getStorageEngine } from '../storage/index.js';
 import { cloneJsonRecord, isPlainRecord } from '../storage/json-utils.js';
 import { assertWritable } from '../storage/read-only-mode.js';
-import { runGatedWrite } from '../sync/in-progress-gate.js';
+import { withCompositeWorldMutation } from '../storage/world-reference-coordination.js';
+import { withOptionalSyncGate } from '../trash/service.js';
 import { color } from '../util.js';
 import { GroupNotFoundError, GroupValidationError } from './errors.js';
 
@@ -33,15 +34,6 @@ function resolveOwner(owner) {
         handle,
         directories: owner?.directories ?? null,
     };
-}
-
-async function withOptionalSyncGate(owner, syncGate, fn) {
-    const userRoot = owner?.directories?.root;
-    if (syncGate !== false && typeof userRoot === 'string' && userRoot.length > 0) {
-        const handle = String(owner?.handle || '').trim() || null;
-        return runGatedWrite({ userRoot, handle }, fn);
-    }
-    return fn();
 }
 
 function assertSafeGroupId(rawId, field = 'id') {
@@ -130,7 +122,8 @@ export async function createGroup(owner, data, { syncGate = true } = {}) {
     };
     assertWritable();
     await withOptionalSyncGate(resolvedOwner, syncGate, () =>
-        getGroupRepo().save(resolvedOwner.handle, id, groupMetadata));
+        withCompositeWorldMutation(getStorageEngine(), resolvedOwner.handle, [], () =>
+            getGroupRepo().save(resolvedOwner.handle, id, groupMetadata)));
     return groupMetadata;
 }
 
@@ -151,7 +144,8 @@ export async function editGroup(owner, data, { syncGate = true } = {}) {
     warnAndStripDeprecatedGroupMetadata(nextDoc);
     assertWritable();
     await withOptionalSyncGate(resolvedOwner, syncGate, () =>
-        getGroupRepo().save(resolvedOwner.handle, id, nextDoc));
+        withCompositeWorldMutation(getStorageEngine(), resolvedOwner.handle, [], () =>
+            getGroupRepo().save(resolvedOwner.handle, id, nextDoc)));
     return { ok: true };
 }
 
@@ -167,13 +161,14 @@ export async function deleteGroup(owner, id, { syncGate = true } = {}) {
     const resolvedOwner = resolveOwner(owner);
     const safeId = assertSafeGroupId(id);
     assertWritable();
-    const result = await withOptionalSyncGate(resolvedOwner, syncGate, async () => {
-        const deleted = await getGroupRepo().delete(resolvedOwner.handle, safeId);
-        if (deleted.chatsDeleted > 0) {
-            await invalidateRecentChatIndex(resolvedOwner);
-        }
-        return deleted;
-    });
+    const result = await withOptionalSyncGate(resolvedOwner, syncGate, () =>
+        withCompositeWorldMutation(getStorageEngine(), resolvedOwner.handle, [], async () => {
+            const deleted = await getGroupRepo().delete(resolvedOwner.handle, safeId);
+            if (deleted.chatsDeleted > 0) {
+                await invalidateRecentChatIndex(resolvedOwner);
+            }
+            return deleted;
+        }));
     return { ok: true, deleted: result.deleted, chatsDeleted: result.chatsDeleted };
 }
 
@@ -211,52 +206,53 @@ export async function saveGroupChatAndRegister(owner, {
     const targetMeta = resolveChatTarget(resolvedOwner, { isGroup: true, id: safeChatId });
     assertWritable();
 
-    return withOptionalSyncGate(resolvedOwner, syncGate, async () => {
-        const groupRepo = getGroupRepo();
-        const chatRepo = getChatRepo();
-        const group = await groupRepo.get(resolvedOwner.handle, safeGroupId);
-        if (!group) {
-            throw new GroupNotFoundError('Group not found.', { details: { id: safeGroupId } });
-        }
-
-        const chatExisted = await chatRepo.exists(resolvedOwner.handle, '', targetMeta.name, targetMeta.repoOptions);
-
-        const { integrity } = await saveChat(
-            resolvedOwner,
-            { isGroup: true, id: targetMeta.name },
-            {
-                chatData,
-                force,
-                checkIntegrity,
-                allowHeaderless,
-                syncGate: false,
-            },
-        );
-
-        const existingChats = Array.isArray(group.chats) ? group.chats : [];
-        const needsUpdate = !existingChats.includes(targetMeta.name);
-        const nextGroup = needsUpdate
-            ? { ...cloneJsonRecord(group), chats: [...existingChats, targetMeta.name] }
-            : group;
-
-        if (needsUpdate) {
-            try {
-                await groupRepo.save(resolvedOwner.handle, safeGroupId, nextGroup);
-            } catch (err) {
-                if (!chatExisted) {
-                    try {
-                        await chatRepo.delete(resolvedOwner.handle, '', targetMeta.name, targetMeta.repoOptions);
-                        if (targetMeta.logicalFilePath) {
-                            await deleteRecentChatIndexEntry(resolvedOwner, targetMeta.logicalFilePath);
-                        }
-                    } catch (rollbackErr) {
-                        console.error('[groups] failed to roll back newly saved group chat:', rollbackErr);
-                    }
-                }
-                throw err;
+    return withOptionalSyncGate(resolvedOwner, syncGate, () =>
+        withCompositeWorldMutation(getStorageEngine(), resolvedOwner.handle, [], async () => {
+            const groupRepo = getGroupRepo();
+            const chatRepo = getChatRepo();
+            const group = await groupRepo.get(resolvedOwner.handle, safeGroupId);
+            if (!group) {
+                throw new GroupNotFoundError('Group not found.', { details: { id: safeGroupId } });
             }
-        }
 
-        return { ok: true, integrity, group: nextGroup };
-    });
+            const chatExisted = await chatRepo.exists(resolvedOwner.handle, '', targetMeta.name, targetMeta.repoOptions);
+
+            const { integrity } = await saveChat(
+                resolvedOwner,
+                { isGroup: true, id: targetMeta.name },
+                {
+                    chatData,
+                    force,
+                    checkIntegrity,
+                    allowHeaderless,
+                    syncGate: false,
+                },
+            );
+
+            const existingChats = Array.isArray(group.chats) ? group.chats : [];
+            const needsUpdate = !existingChats.includes(targetMeta.name);
+            const nextGroup = needsUpdate
+                ? { ...cloneJsonRecord(group), chats: [...existingChats, targetMeta.name] }
+                : group;
+
+            if (needsUpdate) {
+                try {
+                    await groupRepo.save(resolvedOwner.handle, safeGroupId, nextGroup);
+                } catch (err) {
+                    if (!chatExisted) {
+                        try {
+                            await chatRepo.delete(resolvedOwner.handle, '', targetMeta.name, targetMeta.repoOptions);
+                            if (targetMeta.logicalFilePath) {
+                                await deleteRecentChatIndexEntry(resolvedOwner, targetMeta.logicalFilePath);
+                            }
+                        } catch (rollbackErr) {
+                            console.error('[groups] failed to roll back newly saved group chat:', rollbackErr);
+                        }
+                    }
+                    throw err;
+                }
+            }
+
+            return { ok: true, integrity, group: nextGroup };
+        }));
 }

@@ -6,9 +6,16 @@ import sanitize from 'sanitize-filename';
 import _ from 'lodash';
 
 import { applyPatch as applyJsonPatch } from '../../public/scripts/util/fast-json-patch.js';
+import {
+    EPOCH_SECONDS_LOWER_BOUND,
+    EPOCH_SECONDS_UPPER_BOUND,
+    normalizeChatTimestampMs,
+} from '../storage/engines/chat-record.js';
 import { ConflictError } from '../storage/errors.js';
 import { formatBytes, tryParse } from '../util.js';
 import { ChatValidationError } from './errors.js';
+
+export { EPOCH_SECONDS_LOWER_BOUND, EPOCH_SECONDS_UPPER_BOUND, normalizeChatTimestampMs };
 
 const MONTH_NAMES = [
     'January',
@@ -125,24 +132,29 @@ export function getPreviewMessage(lastMessage) {
  * @returns {number}
  */
 export function normalizeRecentChatSortTime(timestamp, fallback = 0) {
+    const normalizedFallback = normalizeChatTimestampMs(fallback);
     if (!timestamp) {
-        return fallback;
+        return normalizedFallback;
     }
 
     if (timestamp instanceof Date) {
-        return Number.isFinite(timestamp.getTime()) ? timestamp.getTime() : fallback;
+        return Number.isFinite(timestamp.getTime())
+            ? normalizeChatTimestampMs(timestamp.getTime())
+            : normalizedFallback;
     }
 
     if (typeof timestamp === 'number' || /^\d+$/.test(String(timestamp))) {
         const unixTime = Number(timestamp);
-        return Number.isFinite(unixTime) && !Number.isNaN(unixTime) && unixTime >= 0 ? unixTime : fallback;
+        return Number.isFinite(unixTime) && !Number.isNaN(unixTime) && unixTime >= 0
+            ? normalizeChatTimestampMs(unixTime)
+            : normalizedFallback;
     }
 
     const normalizedTimestamp = String(timestamp).trim();
     const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
     if (isoPattern.test(normalizedTimestamp)) {
         const parsedIsoTime = new Date(normalizedTimestamp).getTime();
-        return Number.isFinite(parsedIsoTime) ? parsedIsoTime : fallback;
+        return Number.isFinite(parsedIsoTime) ? normalizeChatTimestampMs(parsedIsoTime) : normalizedFallback;
     }
 
     const meridiemMatch = normalizedTimestamp.match(/(\w+)\s(\d{1,2}),\s(\d{4})\s(\d{1,2}):(\d{1,2})(am|pm)/i);
@@ -154,7 +166,7 @@ export function normalizeRecentChatSortTime(timestamp, fallback = 0) {
             const isoTimestamp = `${year}-${monthNum.toString().padStart(2, '0')}-${day.padStart(2, '0')}T${hour24.toString().padStart(2, '0')}:${minute.padStart(2, '0')}:00`;
             const parsedMeridiemTime = new Date(isoTimestamp).getTime();
             if (Number.isFinite(parsedMeridiemTime)) {
-                return parsedMeridiemTime;
+                return normalizeChatTimestampMs(parsedMeridiemTime);
             }
         }
     }
@@ -170,12 +182,12 @@ export function normalizeRecentChatSortTime(timestamp, fallback = 0) {
         const isoTimestamp = `${year.padStart(4, '0')}-${month.padStart(2, '0')}-${day.padStart(2, '0')}T${hour.padStart(2, '0')}:${minute.padStart(2, '0')}:${second.padStart(2, '0')}${fractional}Z`;
         const parsedHumanizedTime = new Date(isoTimestamp).getTime();
         if (Number.isFinite(parsedHumanizedTime)) {
-            return parsedHumanizedTime;
+            return normalizeChatTimestampMs(parsedHumanizedTime);
         }
     }
 
     const parsedTime = new Date(normalizedTimestamp).getTime();
-    return Number.isFinite(parsedTime) ? parsedTime : fallback;
+    return Number.isFinite(parsedTime) ? normalizeChatTimestampMs(parsedTime) : normalizedFallback;
 }
 
 /**

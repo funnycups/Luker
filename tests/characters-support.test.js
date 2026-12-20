@@ -42,7 +42,6 @@ import {
     getAllCharacterStateSidecarPaths,
     readAllCharacterStateSidecars,
     renameAllCharacterStateSidecars,
-    deleteAllCharacterStateSidecars,
 } from '../src/characters/state.js';
 
 describe('src/characters/errors.js', () => {
@@ -198,6 +197,22 @@ describe('src/characters/locks.js', () => {
 
         const direct = await withCharacterFileLocks(['', null], async () => 'no-locks');
         expect(direct).toBe('no-locks');
+    });
+
+    test('rejects out-of-order nested lock expansion to prevent AB-BA deadlocks', async () => {
+        const pathA = path.join(tempDir, 'Alpha.png');
+        const pathB = path.join(tempDir, 'Beta.png');
+
+        await expect(
+            withCharacterFileLocks([pathB], async () => {
+                await withCharacterFileLocks([pathA], async () => 'unreachable');
+            }),
+        ).rejects.toThrow(/out-of-order nested lock acquisition/);
+
+        // Same-path re-entry remains allowed after rejection releases the outer lock.
+        const reentered = await withCharacterFileLocks([pathB], async () =>
+            withCharacterFileLocks([pathB], async () => 'same-ok'));
+        expect(reentered).toBe('same-ok');
     });
 
     test('normalizes lock keys according to directory case sensitivity', () => {
@@ -509,7 +524,7 @@ describe('src/characters/state.js', () => {
         expect(deleteCharacterStateSidecar(charPath, 'alpha')).toBe(false);
     });
 
-    test('enumerates, reads, renames, and deletes all sidecars while guarding collisions', () => {
+    test('enumerates, reads, and renames all sidecars while guarding collisions', () => {
         const siblingPath = path.join(path.dirname(charPath), 'Sibling.png');
         fs.writeFileSync(siblingPath, Buffer.from('sibling'));
         writeCharacterStateSidecar(siblingPath, 'keep', { sibling: true });
@@ -543,9 +558,6 @@ describe('src/characters/state.js', () => {
         expect(() => renameAllCharacterStateSidecars(charPath, targetPath)).toThrow('collision');
         expect(readCharacterStateSidecar(charPath, 'alpha')).toEqual({ conflict: true });
         expect(readCharacterStateSidecar(targetPath, 'alpha')).toEqual({ a: 1 });
-
-        deleteAllCharacterStateSidecars(targetPath);
-        expect(getAllCharacterStateSidecarPaths(targetPath)).toEqual([]);
         expect(fs.existsSync(targetPath)).toBe(true);
         expect(readCharacterStateSidecar(siblingPath, 'keep')).toEqual({ sibling: true });
     });

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import mime from 'mime-types';
 import express from 'express';
 import sanitize from 'sanitize-filename';
+import { sync as writeFileAtomicSync } from 'write-file-atomic';
 import { createGitClient, isValidGitCommitHash, resolveGitBackend } from '../git/client.js';
 
 import {
@@ -194,7 +195,7 @@ router.put('/:charId/*', express.json({ limit: '5mb' }), (request, response) => 
             return response.status(400).json({ error: 'Missing content field' });
         }
 
-        fs.writeFileSync(fullPath, content, 'utf8');
+        writeFileAtomicSync(fullPath, content, 'utf8');
         // Auto-commit after write
         autoCommit(charDir, `[Studio] write ${filePath}`).catch(() => {});
         return response.json({ ok: true });

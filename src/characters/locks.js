@@ -127,6 +127,18 @@ export async function withCharacterFileLocks(filePaths, task) {
     if (needed.length === 0) {
         return await task();
     }
+    if (held.size > 0) {
+        let maxHeld = '';
+        for (const key of held) {
+            if (key > maxHeld) maxHeld = key;
+        }
+        const outOfOrder = needed.find(key => key < maxHeld);
+        if (outOfOrder !== undefined) {
+            throw new Error(
+                `withCharacterFileLocks: out-of-order nested lock acquisition (${outOfOrder} < ${maxHeld}); acquire all target locks together at the outer scope`,
+            );
+        }
+    }
     const nextHeld = new Set(held);
     const runAt = async index => {
         if (index >= needed.length) {

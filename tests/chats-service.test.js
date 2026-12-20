@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1158,6 +1158,67 @@ describe.each([
         }));
         expect(missingChatErr).toBeInstanceOf(NotFoundError);
         expect(events).toHaveLength(1);
+    });
+
+    test('legacy deleteChat and renameChat for group chats atomically cascade GroupRepo chats and chat_id with rollback on failure', async () => {
+        const groupRepo = getGroupRepo();
+
+        await saveChat(owner, { isGroup: true, id: 'gchat-alpha' }, {
+            chatData: [{ chat_metadata: {} }, makeMessage('User', 'alpha')],
+        });
+        await saveChat(owner, { isGroup: true, id: 'gchat-beta' }, {
+            chatData: [{ chat_metadata: {} }, makeMessage('User', 'beta')],
+        });
+
+        await groupRepo.save(handle, 'grp-cascade-1', {
+            id: 'grp-cascade-1',
+            name: 'Cascade Group',
+            members: [],
+            chats: ['gchat-alpha', 'gchat-beta'],
+            chat_id: 'gchat-alpha',
+        });
+
+        // 1. Legacy renameChat updates group.chats and active group.chat_id, rolling back on GroupRepo.save fault.
+        const failRenameGroupSpy = jest.spyOn(groupRepo, 'save').mockRejectedValueOnce(new Error('rename_group_save_boom'));
+        await expect(renameChat(owner, {
+            isGroup: true,
+            originalName: 'gchat-alpha',
+            renamedName: 'gchat-alpha-v2',
+        })).rejects.toThrow('rename_group_save_boom');
+        failRenameGroupSpy.mockRestore();
+        expect(await getChat(owner, { isGroup: true, id: 'gchat-alpha' })).not.toBeNull();
+        expect(await getChat(owner, { isGroup: true, id: 'gchat-alpha-v2' })).toBeNull();
+
+        const renamed = await renameChat(owner, {
+            isGroup: true,
+            originalName: 'gchat-alpha',
+            renamedName: 'gchat-alpha-v2',
+        });
+        expect(renamed).toEqual({ sanitizedFileName: 'gchat-alpha-v2' });
+
+        let liveGroup = await groupRepo.get(handle, 'grp-cascade-1');
+        expect(liveGroup.chats).toEqual(['gchat-alpha-v2', 'gchat-beta']);
+        expect(liveGroup.chat_id).toBe('gchat-alpha-v2');
+
+        // 2. Legacy deleteChat removes chat from group.chats and falls back group.chat_id, rolling back on GroupRepo.save fault.
+        const failDeleteGroupSpy = jest.spyOn(groupRepo, 'save').mockRejectedValueOnce(new Error('delete_group_save_boom'));
+        await expect(deleteChat(owner, { isGroup: true, id: 'gchat-alpha-v2' })).rejects.toThrow('delete_group_save_boom');
+        failDeleteGroupSpy.mockRestore();
+        expect(await getChat(owner, { isGroup: true, id: 'gchat-alpha-v2' })).not.toBeNull();
+
+        const deleted = await deleteChat(owner, { isGroup: true, id: 'gchat-alpha-v2' });
+        expect(deleted).toEqual({ ok: true });
+        expect(await getChat(owner, { isGroup: true, id: 'gchat-alpha-v2' })).toBeNull();
+
+        liveGroup = await groupRepo.get(handle, 'grp-cascade-1');
+        expect(liveGroup.chats).toEqual(['gchat-beta']);
+        expect(liveGroup.chat_id).toBe('gchat-beta');
+
+        // Deleting the last group chat clears group.chat_id to ''.
+        await deleteChat(owner, { isGroup: true, id: 'gchat-beta' });
+        liveGroup = await groupRepo.get(handle, 'grp-cascade-1');
+        expect(liveGroup.chats).toEqual([]);
+        expect(liveGroup.chat_id).toBe('');
     });
 });
 

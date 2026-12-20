@@ -3,14 +3,17 @@ import path from 'node:path';
 import sanitize from 'sanitize-filename';
 
 import { writeCharacterChatPointer } from '../characters/chat-pointer.js';
-import { getChatRepo, getGroupRepo } from '../storage/index.js';
+import { getChatRepo, getGroupRepo, getStorageEngine } from '../storage/index.js';
+import { assertWritable } from '../storage/read-only-mode.js';
 import { cloneJsonRecord } from '../storage/json-utils.js';
 import { stripJsonlExt } from '../storage/name-validation.js';
+import { withCompositeWorldMutation, withWorldReferenceOperation } from '../storage/world-reference-coordination.js';
 import { humanizedDateTime, isPathUnderParent } from '../util.js';
 import {
     afterChatWrite,
     appendChatNamesToGroup,
     hasUnsafePathToken,
+    isGroupChatMember,
     resolveCharDirectory,
     resolveChatTarget,
     resolveHandle,
@@ -270,53 +273,118 @@ export async function renameChat(
     const oldLogicalPath = folderPath ? path.join(folderPath, safeOriginal) : '';
     const newLogicalPath = folderPath ? path.join(folderPath, safeRenamed) : '';
 
-    return withOptionalSyncGate(owner, syncGate, async () => {
-        const previousRecentEntry = oldLogicalPath
-            ? await getReadyRecentChatIndexEntry(owner, oldLogicalPath)
-            : null;
+    const engine = getStorageEngine();
+    return withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(engine, handle, () =>
+            withCompositeWorldMutation(engine, handle, [], async () => {
+                const previousRecentEntry = oldLogicalPath
+                    ? await getReadyRecentChatIndexEntry(owner, oldLogicalPath)
+                    : null;
 
-        const repo = getChatRepo();
-        const oldGroupId = groupMode ? oldName : undefined;
-        const newGroupId = groupMode ? newName : undefined;
+                const repo = getChatRepo();
+                const oldGroupId = groupMode ? oldName : undefined;
+                const newGroupId = groupMode ? newName : undefined;
 
-        const existing = await repo.exists(handle, resolvedCharDir, oldName, {
-            isGroup: groupMode,
-            groupId: oldGroupId,
-        });
-        if (!existing) {
-            throw new ChatValidationError('chat_not_found', 400);
-        }
+                const existing = await repo.exists(handle, resolvedCharDir, oldName, {
+                    isGroup: groupMode,
+                    groupId: oldGroupId,
+                });
+                if (!existing) {
+                    throw new ChatValidationError('chat_not_found', 400);
+                }
 
-        const collision = await repo.exists(handle, resolvedCharDir, newName, {
-            isGroup: groupMode,
-            groupId: newGroupId,
-        });
-        if (collision) {
-            throw new ChatValidationError('target_name_exists', 400);
-        }
+                const collision = await repo.exists(handle, resolvedCharDir, newName, {
+                    isGroup: groupMode,
+                    groupId: newGroupId,
+                });
+                if (collision) {
+                    throw new ChatValidationError('target_name_exists', 400);
+                }
 
-        await repo.rename(handle, resolvedCharDir, oldName, newName, {
-            isGroup: groupMode,
-            groupId: oldGroupId,
-        });
+                let groupUpdatePlans = [];
+                let matchedParentGroupId = '';
+                const groupRepo = groupMode ? getGroupRepo() : null;
+                if (groupMode && groupRepo) {
+                    const groupRefs = await groupRepo.list(handle);
+                    for (const ref of groupRefs) {
+                        const gid = ref?.key?.id;
+                        if (!gid) {
+                            continue;
+                        }
+                        const groupDoc = await groupRepo.get(handle, gid);
+                        if (!groupDoc || !isGroupChatMember(groupDoc, oldName)) {
+                            continue;
+                        }
+                        if (!matchedParentGroupId) {
+                            matchedParentGroupId = String(groupDoc.id ?? gid);
+                        }
+                        const prevChats = Array.isArray(groupDoc.chats) ? groupDoc.chats.map(String) : [];
+                        const nextChats = [];
+                        const seen = new Set();
+                        for (const rawId of prevChats) {
+                            const mapped = stripJsonlExt(rawId.trim()) === oldName ? newName : rawId;
+                            if (!seen.has(mapped)) {
+                                seen.add(mapped);
+                                nextChats.push(mapped);
+                            }
+                        }
+                        const wasActiveChat = stripJsonlExt(String(groupDoc.chat_id ?? '').trim()) === oldName;
+                        const nextGroup = {
+                            ...cloneJsonRecord(groupDoc),
+                            chats: nextChats,
+                            ...(wasActiveChat ? { chat_id: newName } : {}),
+                        };
+                        groupUpdatePlans.push({
+                            groupId: String(gid),
+                            prevGroup: cloneJsonRecord(groupDoc),
+                            nextGroup,
+                        });
+                    }
+                }
 
-        if (oldLogicalPath) {
-            await deleteRecentChatIndexEntry(owner, oldLogicalPath);
-        }
-        if (newLogicalPath) {
-            const avatarOverride = groupMode ? '' : resolveIndexAvatar(resolvedCharDir, avatar);
-            const groupOverride = groupMode ? String(previousRecentEntry?.group || '') : '';
-            await refreshRecentChatIndexEntry(owner, newLogicalPath, {
-                avatar: avatarOverride,
-                group: groupOverride,
-            });
-            if (groupMode && !groupOverride && !(await getReadyRecentChatIndexEntry(owner, newLogicalPath))) {
-                await refreshRecentChatIndexEntry(owner, newLogicalPath, { group: newName });
-            }
-        }
+                const rollbacks = [];
+                try {
+                    await repo.rename(handle, resolvedCharDir, oldName, newName, {
+                        isGroup: groupMode,
+                        groupId: oldGroupId,
+                    });
+                    rollbacks.push(() => repo.rename(handle, resolvedCharDir, newName, oldName, {
+                        isGroup: groupMode,
+                        groupId: newGroupId,
+                    }));
 
-        return { sanitizedFileName: newName };
-    });
+                    for (const plan of groupUpdatePlans) {
+                        await groupRepo.save(handle, plan.groupId, plan.nextGroup);
+                        rollbacks.push(() => groupRepo.save(handle, plan.groupId, plan.prevGroup));
+                    }
+                } catch (err) {
+                    for (let i = rollbacks.length - 1; i >= 0; i--) {
+                        try {
+                            await rollbacks[i]();
+                        } catch (rollbackErr) {
+                            console.error('[chats] failed to roll back renameChat step:', rollbackErr);
+                        }
+                    }
+                    throw err;
+                }
+
+                if (oldLogicalPath) {
+                    await deleteRecentChatIndexEntry(owner, oldLogicalPath);
+                }
+                if (newLogicalPath) {
+                    const avatarOverride = groupMode ? '' : resolveIndexAvatar(resolvedCharDir, avatar);
+                    const groupOverride = groupMode ? String(previousRecentEntry?.group || matchedParentGroupId || '') : '';
+                    await refreshRecentChatIndexEntry(owner, newLogicalPath, {
+                        avatar: avatarOverride,
+                        group: groupOverride,
+                    });
+                    if (groupMode && !groupOverride && !(await getReadyRecentChatIndexEntry(owner, newLogicalPath))) {
+                        await refreshRecentChatIndexEntry(owner, newLogicalPath, { group: newName });
+                    }
+                }
+
+                return { sanitizedFileName: newName };
+            })));
 }
 
 /**
@@ -359,6 +427,7 @@ export async function renameCharacterChats(
     if (!charDir || !targetName) {
         throw new ChatValidationError('invalid_request', 400);
     }
+    assertWritable();
 
     const oldPrefix = renameChatFiles && typeof previousDisplayName === 'string' && previousDisplayName
         ? `${previousDisplayName} - `
@@ -495,20 +564,121 @@ export async function renameCharacterChats(
  */
 export async function deleteChat(owner, target, { syncGate = true } = {}) {
     const resolved = resolveChatTarget(owner, target);
+    const engine = getStorageEngine();
 
-    return withOptionalSyncGate(owner, syncGate, async () => {
-        const repo = getChatRepo();
-        const existing = await repo.exists(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
-        if (!existing) {
-            throw new ChatValidationError('chat_not_found', 400);
-        }
+    return withOptionalSyncGate(owner, syncGate, () =>
+        withWorldReferenceOperation(engine, resolved.handle, () =>
+            withCompositeWorldMutation(engine, resolved.handle, [], async () => {
+                const repo = getChatRepo();
+                const existing = await repo.exists(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+                if (!existing) {
+                    throw new ChatValidationError('chat_not_found', 400);
+                }
 
-        await repo.delete(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
-        if (resolved.logicalFilePath) {
-            await deleteRecentChatIndexEntry(owner, resolved.logicalFilePath);
-        }
-        return { ok: true };
-    });
+                const groupRepo = resolved.isGroup ? getGroupRepo() : null;
+                const groupUpdatePlans = [];
+                if (resolved.isGroup && groupRepo) {
+                    const groupRefs = await groupRepo.list(resolved.handle);
+                    for (const ref of groupRefs) {
+                        const gid = ref?.key?.id;
+                        if (!gid) {
+                            continue;
+                        }
+                        const groupDoc = await groupRepo.get(resolved.handle, gid);
+                        if (!groupDoc || !isGroupChatMember(groupDoc, resolved.name)) {
+                            continue;
+                        }
+                        const prevChats = Array.isArray(groupDoc.chats) ? groupDoc.chats.map(String) : [];
+                        const nextChats = prevChats.filter((id) => stripJsonlExt(id.trim()) !== resolved.name);
+                        const wasActiveChat = stripJsonlExt(String(groupDoc.chat_id ?? '').trim()) === resolved.name;
+                        const fallbackChatId = nextChats.length > 0 ? stripJsonlExt(nextChats[nextChats.length - 1].trim()) : '';
+                        const nextGroup = {
+                            ...cloneJsonRecord(groupDoc),
+                            chats: nextChats,
+                            ...(wasActiveChat ? { chat_id: fallbackChatId } : {}),
+                        };
+                        groupUpdatePlans.push({
+                            groupId: String(gid),
+                            prevGroup: cloneJsonRecord(groupDoc),
+                            nextGroup,
+                        });
+                    }
+                }
+
+                let capturedChat = null;
+                let capturedStates = {};
+                if (groupUpdatePlans.length > 0) {
+                    const record = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+                    if (record) {
+                        capturedChat = cloneJsonRecord(record);
+                        const namespaces = await repo.listStateNamespaces(
+                            resolved.handle,
+                            resolved.charDir,
+                            resolved.name,
+                            resolved.repoOptions,
+                        );
+                        if (namespaces.length > 0) {
+                            const batch = await repo.getStateBatch(
+                                resolved.handle,
+                                resolved.charDir,
+                                resolved.name,
+                                namespaces,
+                                resolved.repoOptions,
+                            );
+                            for (const [ns, doc] of Object.entries(batch || {})) {
+                                if (doc !== null && doc !== undefined) {
+                                    capturedStates[ns] = cloneJsonRecord(doc);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                const rollbacks = [];
+                try {
+                    await repo.delete(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
+                    if (capturedChat) {
+                        rollbacks.push(async () => {
+                            await repo.saveRaw(
+                                resolved.handle,
+                                resolved.charDir,
+                                resolved.name,
+                                capturedChat,
+                                resolved.repoOptions,
+                            );
+                            for (const [ns, stateDoc] of Object.entries(capturedStates)) {
+                                await repo.setState(
+                                    resolved.handle,
+                                    resolved.charDir,
+                                    resolved.name,
+                                    ns,
+                                    stateDoc,
+                                    resolved.repoOptions,
+                                );
+                            }
+                        });
+                    }
+
+                    for (const plan of groupUpdatePlans) {
+                        await groupRepo.save(resolved.handle, plan.groupId, plan.nextGroup);
+                        rollbacks.push(() => groupRepo.save(resolved.handle, plan.groupId, plan.prevGroup));
+                    }
+                } catch (err) {
+                    for (let i = rollbacks.length - 1; i >= 0; i--) {
+                        try {
+                            await rollbacks[i]();
+                        } catch (rollbackErr) {
+                            console.error('[chats] failed to roll back deleteChat step:', rollbackErr);
+                        }
+                    }
+                    throw err;
+                }
+
+                if (resolved.logicalFilePath) {
+                    await deleteRecentChatIndexEntry(owner, resolved.logicalFilePath);
+                }
+                return { ok: true };
+            })));
 }
 
 /**

@@ -17,8 +17,9 @@ import {
     isStorageInitialized,
 } from '../storage/index.js';
 import { assertWritable } from '../storage/read-only-mode.js';
+import { normalizeChatTimestampMs } from '../chats/transforms.js';
 import { withWorldReferenceOperation, withWorldReferenceWrite } from '../storage/world-reference-coordination.js';
-import { runGatedWrite } from '../sync/in-progress-gate.js';
+import { resolveOwnerDirectories, withOptionalSyncGate } from '../trash/service.js';
 import { loadAvatarImageBuffer } from './avatar.js';
 import {
     invalidateAllCharacterCaches,
@@ -48,7 +49,8 @@ export function resolveHandle(owner) {
 }
 
 export function requireCharactersDirectory(owner) {
-    const charactersDir = owner?.directories?.characters;
+    const dirs = owner?.directories !== undefined ? owner.directories : resolveOwnerDirectories(owner);
+    const charactersDir = dirs?.characters;
     if (typeof charactersDir !== 'string' || !charactersDir) {
         throw new CharacterValidationError('Invalid character owner: missing characters directory.');
     }
@@ -72,14 +74,7 @@ export function resolveCharacterPath(owner, avatarUrl) {
     return resolved;
 }
 
-export async function withOptionalSyncGate(owner, syncGate, fn) {
-    const userRoot = owner?.directories?.root;
-    if (syncGate !== false && typeof userRoot === 'string' && userRoot.length > 0) {
-        const handle = String(owner?.handle || '').trim() || null;
-        return runGatedWrite({ userRoot, handle }, fn);
-    }
-    return fn();
-}
+export { withOptionalSyncGate };
 
 export async function mapWithConcurrency(items, concurrency, mapper) {
     if (!Array.isArray(items) || items.length === 0) {
@@ -113,7 +108,9 @@ export async function calculateChatSize(handle, charDir) {
     try {
         const entries = await getChatRepo().listForCharacter(handle, charDir, { orderBy: 'updatedAt' });
         for (const entry of entries) {
-            const updatedAtMs = typeof entry.updatedAt === 'number' ? entry.updatedAt : 0;
+            const updatedAtMs = typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)
+                ? normalizeChatTimestampMs(entry.updatedAt)
+                : 0;
             if (updatedAtMs > dateLastChat) {
                 dateLastChat = updatedAtMs;
             }
@@ -126,7 +123,7 @@ export async function calculateChatSize(handle, charDir) {
 
 export async function processCharacter(item, owner, { shallow }) {
     try {
-        const imgFile = path.join(owner.directories.characters, item);
+        const imgFile = path.join(requireCharactersDirectory(owner), item);
         const imgData = await readCharacterData(imgFile);
         if (imgData === undefined) {
             throw new Error('Failed to read character file');
@@ -305,7 +302,8 @@ export async function moveDirectoryAsync(srcDir, dstDir, rollbacks = null) {
 }
 
 export function resolveCharacterSkillScopeDir(owner, avatarFileName) {
-    const userRoot = owner?.directories?.root;
+    const dirs = owner?.directories !== undefined ? owner.directories : resolveOwnerDirectories(owner);
+    const userRoot = dirs?.root;
     if (typeof userRoot !== 'string' || !userRoot || typeof avatarFileName !== 'string' || !avatarFileName) {
         return '';
     }

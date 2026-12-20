@@ -255,11 +255,15 @@ router.post('/delete', async (request, response) => {
     const owner = ownerFromRequest(request);
     try {
         const { expectedVersion, onlyIfUnbound } = request.body;
-        await deleteWorldInfo(owner, request.body.name, {
+        const result = await deleteWorldInfo(owner, request.body.name, {
             expectedVersion,
             onlyIfUnbound,
             syncGate: false,
         });
+        const ops = Array.isArray(result?.settingsDelta?.operations) ? result.settingsDelta.operations : [];
+        if (ops.length > 0) {
+            response.setHeader('X-Settings-Delta', Buffer.from(JSON.stringify(ops), 'utf8').toString('base64'));
+        }
         return response.sendStatus(200);
     } catch (error) {
         if (error instanceof StorageReadOnlyError) {

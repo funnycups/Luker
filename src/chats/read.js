@@ -7,7 +7,12 @@ import { hasUnsafePathToken, resolveCharDirectory, resolveChatTarget, resolveHan
 import { ChatValidationError } from './errors.js';
 import { formatChatExport } from './importers.js';
 import { ensureRecentChatIndex } from './recent-index.js';
-import { getPreviewMessage, getRecentChatSortTime, normalizeRecentChatSortTime } from './transforms.js';
+import {
+    getPreviewMessage,
+    getRecentChatSortTime,
+    normalizeChatTimestampMs,
+    normalizeRecentChatSortTime,
+} from './transforms.js';
 
 /**
  * Reads a full chat document from the repository. Propagates UnreadableResourceError untouched.
@@ -25,8 +30,8 @@ export async function getChat(owner, target) {
         header: chat.header,
         body: chat.body,
         integrity: chat.integrity,
-        updatedAt: chat.updatedAt,
-        createdAt: chat.createdAt,
+        updatedAt: normalizeChatTimestampMs(chat.updatedAt),
+        createdAt: normalizeChatTimestampMs(chat.createdAt),
     };
 }
 
@@ -43,7 +48,8 @@ export async function getChatSummary(owner, target) {
         return null;
     }
     const lastMessage = info.lastMessage;
-    const last_mes = lastMessage?.send_date || new Date(info.updatedAt).toISOString();
+    const updatedAtMs = normalizeChatTimestampMs(info.updatedAt);
+    const last_mes = lastMessage?.send_date || new Date(updatedAtMs).toISOString();
     return {
         file_id: resolved.name,
         file_name: `${resolved.name}.jsonl`,
@@ -51,7 +57,7 @@ export async function getChatSummary(owner, target) {
         chat_items: info.messageCount,
         mes: lastMessage?.mes || '[The chat is empty]',
         last_mes,
-        sort_time: normalizeRecentChatSortTime(last_mes, info.updatedAt),
+        sort_time: normalizeRecentChatSortTime(last_mes, updatedAtMs),
     };
 }
 
@@ -67,7 +73,11 @@ export async function searchChats(owner, { query, charDir, groupId } = {}) {
 
     let candidates = [];
     if (groupId) {
-        const group = await getGroupRepo().get(handle, String(groupId));
+        const safeGroupId = String(groupId).trim();
+        if (!safeGroupId || hasUnsafePathToken(safeGroupId)) {
+            throw new ChatValidationError('invalid_target', 400);
+        }
+        const group = await getGroupRepo().get(handle, safeGroupId);
         const groupChatIds = new Set(Array.isArray(group?.chats) ? group.chats.map(String) : []);
         if (groupChatIds.size > 0) {
             const allGroupChats = await repo.listAllGroupChats(handle, { orderBy: 'updatedAt' });
@@ -124,11 +134,12 @@ export async function searchChats(owner, { query, charDir, groupId } = {}) {
             'utf8',
         );
 
+        const updatedAtMs = normalizeChatTimestampMs(entry.updatedAt);
         results.push({
             file_name: `${entry.key.name}.jsonl`,
             file_size: formatBytes(serializedSize),
             message_count: messageCount,
-            last_mes: last?.send_date || new Date(entry.updatedAt).toISOString(),
+            last_mes: last?.send_date || new Date(updatedAtMs).toISOString(),
             preview_message: getPreviewMessage(last?.mes || ''),
         });
     }
@@ -186,7 +197,8 @@ export async function exportChat(owner, target, format) {
 
 function buildChatInfoItem(chatId, info) {
     const lastMessage = info.lastMessage;
-    const last_mes = lastMessage?.send_date || new Date(info.updatedAt).toISOString();
+    const updatedAtMs = normalizeChatTimestampMs(info.updatedAt);
+    const last_mes = lastMessage?.send_date || new Date(updatedAtMs).toISOString();
     return {
         file_id: chatId,
         file_name: `${chatId}.jsonl`,
@@ -194,7 +206,7 @@ function buildChatInfoItem(chatId, info) {
         chat_items: info.messageCount,
         mes: lastMessage?.mes || '[The chat is empty]',
         last_mes,
-        sort_time: normalizeRecentChatSortTime(last_mes, info.updatedAt),
+        sort_time: normalizeRecentChatSortTime(last_mes, updatedAtMs),
     };
 }
 

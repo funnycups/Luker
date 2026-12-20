@@ -3,7 +3,7 @@ import path from 'node:path';
 import { getChatRepo, getGroupRepo } from '../storage/index.js';
 import { registerSyncHooks } from '../sync/pipeline/sync-hooks.js';
 import { formatBytes } from '../util.js';
-import { normalizeRecentChatSortTime } from './transforms.js';
+import { normalizeChatTimestampMs, normalizeRecentChatSortTime } from './transforms.js';
 
 /**
  * @typedef {{ chats: string, groupChats: string }} ChatOwnerDirectories
@@ -57,7 +57,8 @@ async function getReadyRecentChatIndexState(owner) {
 
 function buildRecentChatIndexRecord(name, info, descriptor, groupTag) {
     const lastMessage = info.lastMessage;
-    const last_mes = lastMessage?.send_date || new Date(info.updatedAt).toISOString();
+    const updatedAtMs = normalizeChatTimestampMs(info.updatedAt);
+    const last_mes = lastMessage?.send_date || new Date(updatedAtMs).toISOString();
     return {
         file_id: name,
         file_name: `${name}.jsonl`,
@@ -65,7 +66,7 @@ function buildRecentChatIndexRecord(name, info, descriptor, groupTag) {
         chat_items: info.messageCount,
         mes: lastMessage?.mes || '[The chat is empty]',
         last_mes,
-        sort_time: normalizeRecentChatSortTime(last_mes, info.updatedAt),
+        sort_time: normalizeRecentChatSortTime(last_mes, updatedAtMs),
         ...(descriptor.avatar ? { avatar: descriptor.avatar } : {}),
         ...(groupTag ? { group: groupTag } : {}),
     };
@@ -389,7 +390,7 @@ let registeredRecentChatSyncHookUnregister = null;
  * characters for a user.
  * @returns {() => void} Unregister function
  */
-export function registerRecentChatIndexSyncHooks() {
+function registerRecentChatIndexSyncHooks() {
     if (registeredRecentChatSyncHookUnregister) {
         return registeredRecentChatSyncHookUnregister;
     }

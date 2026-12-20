@@ -78,8 +78,54 @@ describe('src/characters/cache.js', () => {
         expect(getCacheKey(targetPath)).toBe(`card-v2:${targetPath}`);
 
         fs.copyFileSync(seedPath, targetPath);
-        const stat = fs.statSync(targetPath);
-        expect(getCacheKey(targetPath)).toBe(`card-v2:${targetPath}-${stat.mtimeMs}`);
+        const stat = fs.statSync(targetPath, { bigint: true });
+        expect(getCacheKey(targetPath)).toBe(
+            `card-v2:${targetPath}:${stat.size}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`,
+        );
+    });
+
+    test('getCacheKey distinguishes same-mtime atomic replacements and degrades cleanly without bigint stat fields', async () => {
+        const atomicPath = path.join(charsDir, 'SameMtime.png');
+        const firstPng = writeCard(fs.readFileSync(seedPath), JSON.stringify({
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: 'FirstPayload', description: 'alpha' },
+        }));
+        const secondPng = writeCard(fs.readFileSync(seedPath), JSON.stringify({
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: 'SecondPayloadWithExtraBytes', description: 'bravo-extended' },
+        }));
+
+        fs.writeFileSync(atomicPath, firstPng);
+        const fixedTime = new Date(1700000000000);
+        fs.utimesSync(atomicPath, fixedTime, fixedTime);
+        const firstRead = await readCharacterData(atomicPath);
+        expect(JSON.parse(firstRead).data.name).toBe('FirstPayload');
+        const firstKey = getCacheKey(atomicPath);
+
+        const tmpPath = `${atomicPath}.tmp`;
+        fs.writeFileSync(tmpPath, secondPng);
+        fs.utimesSync(tmpPath, fixedTime, fixedTime);
+        fs.renameSync(tmpPath, atomicPath);
+        fs.utimesSync(atomicPath, fixedTime, fixedTime);
+
+        const secondKey = getCacheKey(atomicPath);
+        expect(secondKey).not.toBe(firstKey);
+        const secondRead = await readCharacterData(atomicPath);
+        expect(JSON.parse(secondRead).data.name).toBe('SecondPayloadWithExtraBytes');
+
+        const statSpy = jest.spyOn(fs, 'statSync').mockReturnValue({
+            size: 4096,
+            ino: 77,
+            mtimeMs: 1700000000123,
+            ctimeMs: 1700000000456,
+        });
+        try {
+            expect(getCacheKey(atomicPath)).toBe(`card-v2:${atomicPath}:4096:77:1700000000123:1700000000456`);
+        } finally {
+            statSpy.mockRestore();
+        }
     });
 
     test('readCharacterData parses seed PNG, hits memoryCache, and refreshes after invalidation or file update', async () => {
@@ -324,35 +370,69 @@ describe('src/characters/cache.js', () => {
         expect(hashSpy).not.toHaveBeenCalled();
     });
 
-    test('invalidateAllCharacterCaches clears both memoryCache and resource views for targeted handle and avatars', async () => {
+    test('invalidateAllCharacterCaches clears memoryCache, persistent diskCache entries, and resource views synchronously', async () => {
         const targetPath = path.join(charsDir, 'InvalidateBoth.png');
-        fs.copyFileSync(seedPath, targetPath);
-        await readCharacterData(targetPath);
+        const initialPng = writeCard(fs.readFileSync(seedPath), JSON.stringify({
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: 'InitialDiskCached', description: 'before' },
+        }));
+        const updatedPng = writeCard(fs.readFileSync(seedPath), JSON.stringify({
+            spec: 'chara_card_v2',
+            spec_version: '2.0',
+            data: { name: 'FreshAfterInvalidate', description: 'after' },
+        }));
+        fs.writeFileSync(targetPath, initialPng);
 
-        const raw = JSON.stringify({ spec: 'chara_card_v2', data: { name: 'Alice', description: 'hi' } });
-        const aliceEntry = makeResourceEntry(raw, { name: 'Alice' });
-        const bobEntry = makeResourceEntry(raw, { name: 'Bob' });
-        const otherUserEntry = makeResourceEntry(raw, { name: 'Alice' });
-
-        rememberCharacterResourceView('u1', 'Alice.png', aliceEntry);
-        rememberCharacterResourceView('u1', 'Bob.png', bobEntry);
-        rememberCharacterResourceView('u2', 'Alice.png', otherUserEntry);
-
-        expect(getCachedCharacterResourceView('u1', 'Alice.png')).toBe(aliceEntry);
-
-        invalidateAllCharacterCaches('u1', {
-            filePaths: [targetPath],
-            avatars: ['Alice.png'],
+        const frozenStat = {
+            size: 8192,
+            ino: 901,
+            mtimeMs: 1700000005000,
+            ctimeMs: 1700000005000,
+        };
+        const origStatSync = fs.statSync.bind(fs);
+        const statSpy = jest.spyOn(fs, 'statSync').mockImplementation((p, opts) => {
+            if (String(p) === targetPath) {
+                return frozenStat;
+            }
+            return origStatSync(p, opts);
         });
 
-        expect(getCachedCharacterResourceView('u1', 'Alice.png')).toBeUndefined();
-        expect(getCachedCharacterResourceView('u1', 'Bob.png')).toBe(bobEntry);
-        expect(getCachedCharacterResourceView('u2', 'Alice.png')).toBe(otherUserEntry);
+        try {
+            const firstRead = await readCharacterData(targetPath);
+            expect(JSON.parse(firstRead).data.name).toBe('InitialDiskCached');
 
-        // memoryCache was invalidated for targetPath -> readCharacterData must touch diskCache.instance().
-        const instanceSpy = jest.spyOn(diskCache, 'instance');
-        await readCharacterData(targetPath);
-        expect(instanceSpy).toHaveBeenCalledTimes(1);
+            const cache = await diskCache.instance();
+            const keyBefore = getCacheKey(targetPath);
+            expect(await cache.getItem(keyBefore)).toBe(firstRead);
+
+            const raw = JSON.stringify({ spec: 'chara_card_v2', data: { name: 'Alice', description: 'hi' } });
+            const aliceEntry = makeResourceEntry(raw, { name: 'Alice' });
+            const bobEntry = makeResourceEntry(raw, { name: 'Bob' });
+            const otherUserEntry = makeResourceEntry(raw, { name: 'Alice' });
+
+            rememberCharacterResourceView('u1', 'Alice.png', aliceEntry);
+            rememberCharacterResourceView('u1', 'Bob.png', bobEntry);
+            rememberCharacterResourceView('u2', 'Alice.png', otherUserEntry);
+
+            expect(getCachedCharacterResourceView('u1', 'Alice.png')).toBe(aliceEntry);
+
+            fs.writeFileSync(targetPath, updatedPng);
+            invalidateAllCharacterCaches('u1', {
+                filePaths: [targetPath],
+                avatars: ['Alice.png'],
+            });
+
+            expect(getCachedCharacterResourceView('u1', 'Alice.png')).toBeUndefined();
+            expect(getCachedCharacterResourceView('u1', 'Bob.png')).toBe(bobEntry);
+            expect(getCachedCharacterResourceView('u2', 'Alice.png')).toBe(otherUserEntry);
+            expect(await cache.getItem(keyBefore)).toBeUndefined();
+
+            const afterInvalidate = await readCharacterData(targetPath);
+            expect(JSON.parse(afterInvalidate).data.name).toBe('FreshAfterInvalidate');
+        } finally {
+            statSpy.mockRestore();
+        }
     });
 
     test('rememberCharacterResourceView enforces byte budget and preserves LRU recency', async () => {

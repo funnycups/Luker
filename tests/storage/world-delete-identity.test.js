@@ -69,8 +69,7 @@ describeSql('conditional HTTP identity on $name', ({ make }) => {
             conditional = deletion({ name: FIRST, onlyIfUnbound: true });
             let waits;
             do { waits = await lock.waits(); } while (waits.length === 0);
-            const ordinary = await deletion({ name: FIRST });
-            expect(ordinary.status).toBe(200);
+            expect(await worlds.delete(h.handle, FIRST)).toBe(true);
             const afterOrdinary = await exactWorldState(h);
             const intended = { ...before.settings, world_info_settings: { world_info: { ...before.settings.world_info_settings.world_info, charLore: [{ name: 'keeper', extraBooks: [SECOND] }, { name: 'other', extraBooks: ['Unchanged'] }] } } };
             // Admission is synchronous at this actual repository call and overlaps
@@ -83,7 +82,6 @@ describeSql('conditional HTTP identity on $name', ({ make }) => {
             const writer = await writing;
             const patchWriter = await patching;
             const actual = await snapshot(h, settings);
-            expect(ordinary).toEqual({ status: 200, body: 'OK' });
             expect(afterOrdinary).toEqual({ [SECOND]: before.books[SECOND], Unchanged: before.books.Unchanged });
             expect(result).toEqual({ status: 404, body: { code: 'world_missing', resourceState: 'missing' } });
             expect(writer).toEqual({ saved: true });
@@ -114,8 +112,7 @@ describeSql('conditional HTTP identity on $name', ({ make }) => {
             conditional = deletion({ name: FIRST, onlyIfUnbound: true, expectedVersion: before.books[FIRST].revision });
             let waits;
             do { waits = await lock.waits(); } while (waits.length === 0);
-            const ordinary = await deletion({ name: FIRST });
-            expect(ordinary.status).toBe(200);
+            expect(await worlds.delete(h.handle, FIRST)).toBe(true);
             await lock.release();
             const result = await conditional;
             const actual = await snapshot(h, settings);
@@ -155,7 +152,7 @@ describeSql('conditional HTTP identity on $name', ({ make }) => {
         expect(refused).toEqual({ status: 409, body: { code: 'world_in_use', details: adoption === 'auxiliary' ? { name: SECOND, reference: 'auxiliary' } : { name: SECOND, avatar: 'keeper.png' }, resourceState: 'present' } });
         expect(afterRefusal).toEqual(retained);
         expect(ordinary).toEqual({ status: 200, body: 'OK' });
-        expect(afterOrdinary).toEqual({ books: { Unchanged: before.books.Unchanged }, settings: before.settings, cards: before.cards });
+        expect(afterOrdinary).toEqual({ books: { Unchanged: before.books.Unchanged }, settings: SOURCE, cards: before.cards });
     });
 });
 

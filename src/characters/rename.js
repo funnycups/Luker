@@ -18,7 +18,7 @@ import { cloneJsonRecord, encodeJsonPointerSegment, isPlainRecord } from '../sto
 import { stripJsonlExt } from '../storage/name-validation.js';
 import { assertWritable } from '../storage/read-only-mode.js';
 import { applyJsonPatch } from '../storage/repositories/json-patch.js';
-import { withCompositeWorldMutation, withWorldReferenceOperation, withWorldReferenceWrite } from '../storage/world-reference-coordination.js';
+import { withCompositeWorldMutation, withWorldReferenceOperation } from '../storage/world-reference-coordination.js';
 import { resolvePathWithinParent } from '../util.js';
 import { invalidateAllCharacterCaches, readCharacterData } from './cache.js';
 import { writeCharacterChatPointer } from './chat-pointer.js';
@@ -63,7 +63,8 @@ function normalizeFolderNameFromDisplay(displayName) {
 
 /**
  * Renames a character card, migrating chats, card-app files, skills, state sidecars,
- * thumbnails, and read caches while preserving same-stem extension casing.
+ * thumbnails, read caches, group memberships, and settings references atomically
+ * while preserving same-stem extension casing and legacy `{ avatar }` wire shape.
  * @param {object} owner Character owner `{ handle, directories }`
  * @param {object} options
  * @param {string} options.avatarUrl Existing character PNG filename
@@ -72,120 +73,14 @@ function normalizeFolderNameFromDisplay(displayName) {
  * @returns {Promise<{ avatar: string }>}
  */
 export async function renameCharacter(owner, { avatarUrl, newName, syncGate = true } = {}) {
-    const handle = resolveHandle(owner);
-    const oldAvatarPath = resolveCharacterPath(owner, avatarUrl);
-    if (typeof newName !== 'string' || !newName) {
-        throw new CharacterValidationError('Both avatarUrl and newName are required.');
-    }
-
-    const sanitizedNewName = sanitize(newName);
-    if (!sanitizedNewName) {
-        throw new CharacterValidationError('New character name is invalid after sanitization.');
-    }
-
-    const oldAvatarName = avatarUrl;
-    const oldInternalName = oldAvatarName.replace(/\.png$/i, '');
-    assertWritable();
-
-    return await withOptionalSyncGate(owner, syncGate, () =>
-        withWorldReferenceOperation(getStorageEngine(), handle, async () => {
-            const newInternalName = await resolveUniqueCharacterName(owner, sanitizedNewName, {
-                excludeInternalName: oldInternalName,
-            });
-            const sameInternalName = newInternalName === oldInternalName;
-            const newAvatarName = sameInternalName ? oldAvatarName : `${newInternalName}.png`;
-            const newAvatarPath = resolveCharacterPath(owner, newAvatarName);
-
-            return await withCharacterFileLocks([oldAvatarPath, newAvatarPath], async () => {
-                if (!fs.existsSync(oldAvatarPath)) {
-                    throw new CharacterNotFoundError('Character not found.');
-                }
-                const rawOldData = await readCharacterData(oldAvatarPath);
-                if (rawOldData === undefined) {
-                    throw new Error('Failed to read character file');
-                }
-
-                const oldData = getStoredCharaCardV2(JSON.parse(rawOldData));
-                _.set(oldData, 'data.name', sanitizedNewName);
-                const newData = JSON.stringify(oldData);
-
-                const cardAppsDir = owner.directories?.cardApps;
-                const oldCardAppsPath = typeof cardAppsDir === 'string' && cardAppsDir
-                    ? path.join(cardAppsDir, oldInternalName)
-                    : '';
-                const newCardAppsPath = typeof cardAppsDir === 'string' && cardAppsDir
-                    ? path.join(cardAppsDir, newInternalName)
-                    : '';
-                if (!sameInternalName && oldCardAppsPath && fs.existsSync(oldCardAppsPath) && fs.existsSync(newCardAppsPath)) {
-                    throw new Error(`CardApp directory already exists: ${newCardAppsPath}`);
-                }
-
-                const oldSkillDir = resolveCharacterSkillScopeDir(owner, oldAvatarName);
-                const newSkillDir = resolveCharacterSkillScopeDir(owner, newAvatarName);
-                if (oldAvatarName !== newAvatarName && oldSkillDir && newSkillDir && fs.existsSync(oldSkillDir)) {
-                    const sameCaseAlias = normalizeCharacterLockKey(oldSkillDir) === normalizeCharacterLockKey(newSkillDir);
-                    if (!sameCaseAlias && fs.existsSync(newSkillDir)) {
-                        throw new ConflictError('rename_target_exists', { target: newSkillDir });
-                    }
-                }
-
-                const presetRepo = getPresetRepo();
-                const boundPresetStatePlans = !sameInternalName
-                    ? await planCharacterBoundPresetStateRename(presetRepo, handle, oldAvatarName, newAvatarName)
-                    : [];
-
-                await writeCharacterCard(owner, {
-                    inputFile: oldAvatarPath,
-                    data: newData,
-                    outputFile: newInternalName,
-                    outputFileName: newAvatarName,
-                    syncGate: false,
-                });
-
-                if (!sameInternalName) {
-                    await getChatRepo().renameCharDir(handle, oldInternalName, newInternalName);
-
-                    if (typeof owner.directories?.chats === 'string' && owner.directories.chats) {
-                        const oldChatsPath = path.join(owner.directories.chats, oldInternalName);
-                        const newChatsPath = path.join(owner.directories.chats, newInternalName);
-                        await moveDirectoryAsync(oldChatsPath, newChatsPath);
-                    }
-
-                    if (oldCardAppsPath && newCardAppsPath && fs.existsSync(oldCardAppsPath) && !fs.existsSync(newCardAppsPath)) {
-                        await fsPromises.mkdir(path.dirname(newCardAppsPath), { recursive: true });
-                        await fsPromises.rename(oldCardAppsPath, newCardAppsPath);
-                    }
-
-                    renameAllCharacterStateSidecars(oldAvatarPath, newAvatarPath);
-
-                    for (const plan of boundPresetStatePlans) {
-                        await presetRepo.renameStates(handle, plan.apiId, plan.oldKey, plan.newKey);
-                    }
-
-                    if (oldSkillDir && newSkillDir && fs.existsSync(oldSkillDir)) {
-                        await fsPromises.mkdir(path.dirname(newSkillDir), { recursive: true });
-                        await fsPromises.rename(oldSkillDir, newSkillDir);
-                    }
-
-                    await withWorldReferenceWrite(getStorageEngine(), handle, async () => {
-                        await fsPromises.unlink(oldAvatarPath);
-                    });
-
-                    if (typeof owner.directories?.thumbnailsAvatar === 'string' && owner.directories.thumbnailsAvatar) {
-                        invalidateThumbnail(owner.directories, 'avatar', oldAvatarName);
-                    }
-                    invalidateAllCharacterCaches(handle, {
-                        filePaths: [oldAvatarPath],
-                        avatars: [oldAvatarName],
-                    });
-                    invalidateSkillMemoryIndex(handle);
-                }
-
-                await invalidateRecentChatIndex(owner);
-                return { avatar: newAvatarName };
-            });
-        }),
-    );
+    const result = await renameCharacterAtomic(owner, {
+        avatarUrl,
+        newName,
+        renameChats: false,
+        renameSprites: false,
+        syncGate,
+    });
+    return { avatar: result.newAvatar };
 }
 
 function buildCharacterRenameSettingsOps(
@@ -325,6 +220,58 @@ function buildCharacterRenameSettingsOps(
     // 5. active_character
     if (oldAvatarName !== newAvatarName && workingDoc.active_character === oldAvatarName) {
         emitAndApply({ op: 'replace', path: '/active_character', value: newAvatarName });
+    }
+
+    // 6. power_user.persona_descriptions.*.connections
+    if (isPlainRecord(workingDoc.power_user?.persona_descriptions)) {
+        for (const [personaKey, descriptor] of Object.entries(workingDoc.power_user.persona_descriptions)) {
+            if (!isPlainRecord(descriptor) || !Array.isArray(descriptor.connections)) {
+                continue;
+            }
+            const connBasePath = `/power_user/persona_descriptions/${encodeJsonPointerSegment(personaKey)}/connections`;
+            for (let idx = 0; idx < descriptor.connections.length; idx++) {
+                const conn = descriptor.connections[idx];
+                if (!isPlainRecord(conn) || (conn.type && conn.type !== 'character')) {
+                    continue;
+                }
+                if (conn.id === oldAvatarName && oldAvatarName !== newAvatarName) {
+                    emitAndApply({ op: 'replace', path: `${connBasePath}/${idx}/id`, value: newAvatarName });
+                } else if (conn.id === oldInternalName && oldInternalName !== newInternalName) {
+                    emitAndApply({ op: 'replace', path: `${connBasePath}/${idx}/id`, value: newInternalName });
+                }
+            }
+        }
+    }
+
+    // 7. Legacy favourites / favorites character lists
+    const renameFavArray = (list, basePointer) => {
+        if (!Array.isArray(list)) {
+            return;
+        }
+        for (let idx = 0; idx < list.length; idx++) {
+            const item = list[idx];
+            if (typeof item === 'string') {
+                if (item === oldAvatarName && oldAvatarName !== newAvatarName) {
+                    emitAndApply({ op: 'replace', path: `${basePointer}/${idx}`, value: newAvatarName });
+                } else if (item === oldInternalName && oldInternalName !== newInternalName) {
+                    emitAndApply({ op: 'replace', path: `${basePointer}/${idx}`, value: newInternalName });
+                }
+            } else if (isPlainRecord(item)) {
+                if (item.avatar === oldAvatarName && oldAvatarName !== newAvatarName) {
+                    emitAndApply({ op: 'replace', path: `${basePointer}/${idx}/avatar`, value: newAvatarName });
+                } else if (item.name === oldInternalName && oldInternalName !== newInternalName) {
+                    emitAndApply({ op: 'replace', path: `${basePointer}/${idx}/name`, value: newInternalName });
+                } else if (item.name === oldAvatarName && oldAvatarName !== newAvatarName) {
+                    emitAndApply({ op: 'replace', path: `${basePointer}/${idx}/name`, value: newAvatarName });
+                }
+            }
+        }
+    };
+    renameFavArray(workingDoc.favourites, '/favourites');
+    renameFavArray(workingDoc.favorites, '/favorites');
+    if (isPlainRecord(workingDoc.power_user)) {
+        renameFavArray(workingDoc.power_user.favourites, '/power_user/favourites');
+        renameFavArray(workingDoc.power_user.favorites, '/power_user/favorites');
     }
 
     return ops;

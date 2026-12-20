@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
@@ -36,6 +37,82 @@ const useDiskCache = !!readCacheConfigValue('performance.useDiskCache', true, 'b
 
 function canUseDiskCache() {
     return useDiskCache && typeof globalThis.DATA_ROOT === 'string' && globalThis.DATA_ROOT.length > 0;
+}
+
+const fileCacheGenerations = new Map();
+
+function bumpFileCacheGeneration(filePath) {
+    if (typeof filePath !== 'string' || filePath.length === 0) {
+        return;
+    }
+    const resolved = path.resolve(filePath);
+    fileCacheGenerations.set(resolved, (fileCacheGenerations.get(resolved) ?? 0) + 1);
+}
+
+function getFileCacheGeneration(filePath) {
+    if (typeof filePath !== 'string' || filePath.length === 0) {
+        return 0;
+    }
+    return fileCacheGenerations.get(path.resolve(filePath)) ?? 0;
+}
+
+function cacheKeyMatchesFile(cacheKey, filePath) {
+    if (typeof cacheKey !== 'string' || typeof filePath !== 'string' || filePath.length === 0) {
+        return false;
+    }
+    const prefix = `card-v2:${filePath}`;
+    return cacheKey === filePath
+        || cacheKey === prefix
+        || cacheKey.startsWith(`${prefix}:`)
+        || cacheKey.startsWith(`${prefix}-`);
+}
+
+function parseJsonStringLiteralWithoutGlobalParse(literal) {
+    if (typeof literal !== 'string' || literal.length < 2 || literal[0] !== '"' || literal[literal.length - 1] !== '"') {
+        return null;
+    }
+    const inner = literal.slice(1, -1);
+    if (!inner.includes('\\')) {
+        return inner;
+    }
+    try {
+        return JSON.parse(literal);
+    } catch {
+        return null;
+    }
+}
+
+function extractStoredNodePersistKey(datumFilePath) {
+    let fd;
+    try {
+        fd = fs.openSync(datumFilePath, 'r');
+        const head = Buffer.alloc(4096);
+        const bytesRead = fs.readSync(fd, head, 0, head.length, 0);
+        if (bytesRead <= 0) {
+            return null;
+        }
+        const snippet = head.toString('utf8', 0, bytesRead);
+        const keyMarker = '{"key":';
+        if (snippet.startsWith(keyMarker)) {
+            const valueMarkerIndex = snippet.indexOf(',"value":');
+            if (valueMarkerIndex > keyMarker.length) {
+                return parseJsonStringLiteralWithoutGlobalParse(snippet.slice(keyMarker.length, valueMarkerIndex));
+            }
+        }
+    } catch {
+        return null;
+    } finally {
+        if (fd !== undefined) {
+            try { fs.closeSync(fd); } catch { /* ignore close error */ }
+        }
+    }
+
+    try {
+        const parsed = JSON.parse(fs.readFileSync(datumFilePath, 'utf8'));
+        return typeof parsed?.key === 'string' ? parsed.key : null;
+    } catch {
+        return null;
+    }
 }
 
 /**
@@ -83,6 +160,15 @@ class DiskCache {
 
     /** @type {NodeJS.Timeout | undefined} */
     #syncInterval;
+
+    /** @type {Map<string, Set<string>>} */
+    #keysByFile = new Map();
+
+    /** @type {Set<string>} */
+    #trackedHashes = new Set();
+
+    /** @type {Map<string, Set<string>>} */
+    #coldKeysByDir = new Map();
 
     /**
      * Queue of user handles to sync.
@@ -201,6 +287,145 @@ class DiskCache {
     }
 
     /**
+     * Records a disk-cache key under its resolved source file path for O(1) synchronous invalidation.
+     * @param {string} filePath
+     * @param {string} cacheKey
+     * @returns {void}
+     */
+    trackKey(filePath, cacheKey) {
+        if (typeof filePath !== 'string' || !filePath || typeof cacheKey !== 'string' || !cacheKey) {
+            return;
+        }
+        const resolved = path.resolve(filePath);
+        let keys = this.#keysByFile.get(resolved);
+        if (!keys) {
+            keys = new Set();
+            this.#keysByFile.set(resolved, keys);
+        }
+        keys.add(cacheKey);
+        this.#trackedHashes.add(crypto.createHash('sha256').update(cacheKey).digest('hex'));
+    }
+
+    #ensureColdIndex(cacheDir) {
+        if (this.#coldKeysByDir.has(cacheDir)) {
+            return this.#coldKeysByDir.get(cacheDir);
+        }
+        const coldKeys = new Set();
+        this.#coldKeysByDir.set(cacheDir, coldKeys);
+        let entries;
+        try {
+            entries = fs.readdirSync(cacheDir, { withFileTypes: true });
+        } catch (error) {
+            if (error?.code !== 'ENOENT') {
+                console.error('Error while scanning disk cache directory:', error);
+            }
+            return coldKeys;
+        }
+        for (const entry of entries) {
+            if (!entry.isFile() || entry.name.startsWith('.') || this.#trackedHashes.has(entry.name)) {
+                continue;
+            }
+            const storedKey = extractStoredNodePersistKey(path.join(cacheDir, entry.name));
+            if (typeof storedKey === 'string' && storedKey.length > 0) {
+                coldKeys.add(storedKey);
+            }
+        }
+        return coldKeys;
+    }
+
+    #deleteKeySync(cacheDir, cacheKey) {
+        if (typeof cacheKey !== 'string' || cacheKey.length === 0) {
+            return;
+        }
+        const hash = crypto.createHash('sha256').update(cacheKey).digest('hex');
+        this.#trackedHashes.delete(hash);
+        const datumPath = path.join(cacheDir, hash);
+        const writeQueue = this.#instance?.q;
+        if (writeQueue && Array.isArray(writeQueue[datumPath])) {
+            const queued = writeQueue[datumPath];
+            delete writeQueue[datumPath];
+            for (const item of queued) {
+                item?.resolve?.({ file: datumPath, content: item.content });
+            }
+        }
+        try {
+            fs.unlinkSync(datumPath);
+        } catch (error) {
+            if (error?.code !== 'ENOENT') {
+                console.error('Error while deleting disk cache entry:', error);
+            }
+        }
+    }
+
+    /**
+     * Synchronously removes persisted disk-cache entries matching any of `filePaths`.
+     * @param {Iterable<string>} filePaths
+     * @returns {void}
+     */
+    invalidateFiles(filePaths) {
+        if (!filePaths || typeof filePaths === 'string' || typeof filePaths[Symbol.iterator] !== 'function') {
+            return;
+        }
+
+        const targets = [];
+        for (const rawPath of filePaths) {
+            if (typeof rawPath === 'string' && rawPath.length > 0) {
+                targets.push({ rawPath, resolvedPath: path.resolve(rawPath) });
+            }
+        }
+        if (targets.length === 0) {
+            return;
+        }
+
+        const keysToDelete = new Set();
+        for (const { rawPath, resolvedPath } of targets) {
+            const tracked = this.#keysByFile.get(resolvedPath);
+            if (tracked) {
+                for (const key of tracked) {
+                    keysToDelete.add(key);
+                }
+                this.#keysByFile.delete(resolvedPath);
+            }
+            keysToDelete.add(`card-v2:${rawPath}`);
+            keysToDelete.add(`card-v2:${resolvedPath}`);
+            keysToDelete.add(getCacheKey(rawPath));
+            if (resolvedPath !== rawPath) {
+                keysToDelete.add(getCacheKey(resolvedPath));
+            }
+        }
+
+        if (!canUseDiskCache()) {
+            return;
+        }
+
+        const cacheDir = this.cachePath;
+        if (!fs.existsSync(cacheDir)) {
+            if (this.#instance?.q) {
+                for (const key of keysToDelete) {
+                    this.#deleteKeySync(cacheDir, key);
+                }
+            }
+            return;
+        }
+
+        const coldKeys = this.#ensureColdIndex(cacheDir);
+        if (coldKeys && coldKeys.size > 0) {
+            for (const coldKey of [...coldKeys]) {
+                if (targets.some(({ rawPath, resolvedPath }) => (
+                    cacheKeyMatchesFile(coldKey, rawPath) || cacheKeyMatchesFile(coldKey, resolvedPath)
+                ))) {
+                    keysToDelete.add(coldKey);
+                    coldKeys.delete(coldKey);
+                }
+            }
+        }
+
+        for (const key of keysToDelete) {
+            this.#deleteKeySync(cacheDir, key);
+        }
+    }
+
+    /**
      * Stops the background sync timer so callers and tests can shut down cleanly.
      * @returns {void}
      */
@@ -209,6 +434,7 @@ class DiskCache {
             clearInterval(this.#syncInterval);
             this.#syncInterval = undefined;
         }
+        this.#coldKeysByDir.clear();
     }
 }
 
@@ -221,8 +447,20 @@ export const diskCache = new DiskCache();
  */
 export function getCacheKey(inputFile) {
     if (fs.existsSync(inputFile)) {
-        const stat = fs.statSync(inputFile);
-        return `card-v2:${inputFile}-${stat.mtimeMs}`;
+        let stat;
+        try {
+            stat = fs.statSync(inputFile, { bigint: true });
+        } catch (error) {
+            if (error?.code === 'ENOENT') {
+                return `card-v2:${inputFile}`;
+            }
+            stat = fs.statSync(inputFile);
+        }
+        const size = stat.size ?? 0;
+        const ino = stat.ino ?? 0;
+        const mtime = stat.mtimeNs ?? stat.mtimeMs;
+        const ctime = stat.ctimeNs ?? stat.ctimeMs;
+        return `card-v2:${inputFile}:${size}:${ino}:${mtime}:${ctime}`;
     }
 
     return `card-v2:${inputFile}`;
@@ -235,6 +473,7 @@ export function getCacheKey(inputFile) {
  * @returns {Promise<string | undefined>} Character card JSON payload
  */
 export async function readCharacterData(inputFile, inputFormat = 'png') {
+    const startGeneration = getFileCacheGeneration(inputFile);
     const cacheKey = getCacheKey(inputFile);
     if (memoryCache.has(cacheKey)) {
         return memoryCache.get(cacheKey);
@@ -242,9 +481,12 @@ export async function readCharacterData(inputFile, inputFormat = 'png') {
     if (canUseDiskCache()) {
         try {
             const cache = await diskCache.instance();
-            const cachedData = await cache.getItem(cacheKey);
-            if (cachedData) {
-                return cachedData;
+            if (getFileCacheGeneration(inputFile) === startGeneration) {
+                const cachedData = await cache.getItem(cacheKey);
+                if (cachedData && getFileCacheGeneration(inputFile) === startGeneration) {
+                    diskCache.trackKey(inputFile, cacheKey);
+                    return cachedData;
+                }
             }
         } catch (error) {
             console.warn('Error while reading from disk cache:', error);
@@ -252,14 +494,17 @@ export async function readCharacterData(inputFile, inputFormat = 'png') {
     }
 
     const result = await parse(inputFile, inputFormat);
-    if (getCacheKey(inputFile) === cacheKey) {
+    if (getFileCacheGeneration(inputFile) === startGeneration && getCacheKey(inputFile) === cacheKey) {
         if (!isAndroid && !memoryCache.has(cacheKey)) {
             memoryCache.set(cacheKey, result);
         }
         if (canUseDiskCache()) {
             try {
                 const cache = await diskCache.instance();
-                await cache.setItem(cacheKey, result);
+                if (getFileCacheGeneration(inputFile) === startGeneration && getCacheKey(inputFile) === cacheKey) {
+                    diskCache.trackKey(inputFile, cacheKey);
+                    await cache.setItem(cacheKey, result);
+                }
             } catch (error) {
                 console.warn('Error while writing to disk cache:', error);
             }
@@ -278,18 +523,22 @@ export function invalidateCharacterCardMemoryCache(filePaths) {
         return;
     }
 
-    const matchers = [];
+    const candidatePaths = [];
     for (const filePath of filePaths) {
         if (typeof filePath === 'string' && filePath.length > 0) {
-            matchers.push({ filePath, prefix: `card-v2:${filePath}` });
+            candidatePaths.push(filePath);
+            const resolved = path.resolve(filePath);
+            if (resolved !== filePath) {
+                candidatePaths.push(resolved);
+            }
         }
     }
-    if (matchers.length === 0) {
+    if (candidatePaths.length === 0) {
         return;
     }
 
     for (const key of [...memoryCache.keys()]) {
-        if (matchers.some(({ filePath, prefix }) => key === filePath || key.startsWith(prefix))) {
+        if (candidatePaths.some(candidate => cacheKeyMatchesFile(key, candidate))) {
             memoryCache.delete(key);
         }
     }
@@ -317,6 +566,7 @@ export async function primeCharacterCardCache(outputImagePath, preferredData) {
         return;
     }
 
+    const startGeneration = getFileCacheGeneration(outputImagePath);
     const outputCacheKey = getCacheKey(outputImagePath);
     if (outputCacheKey) {
         if (!isAndroid) {
@@ -325,7 +575,10 @@ export async function primeCharacterCardCache(outputImagePath, preferredData) {
         if (canUseDiskCache()) {
             try {
                 const cache = await diskCache.instance();
-                await cache.setItem(outputCacheKey, preferredData);
+                if (getFileCacheGeneration(outputImagePath) === startGeneration) {
+                    diskCache.trackKey(outputImagePath, outputCacheKey);
+                    await cache.setItem(outputCacheKey, preferredData);
+                }
             } catch (error) {
                 console.warn('Error while writing output character payload to disk cache:', error);
             }
@@ -757,18 +1010,47 @@ export function invalidateCharacterResourceView(handle, avatar) {
 }
 
 /**
- * Invalidates both card memory cache entries and resource views for a character mutation.
+ * Invalidates card memory cache entries, persistent disk cache entries, metadata index,
+ * and resource views for a character mutation.
  * @param {string} handle User profile handle
  * @param {object} [targets]
- * @param {Iterable<string>} [targets.filePaths=[]] Character PNG paths to clear from memoryCache
+ * @param {Iterable<string>} [targets.filePaths=[]] Character PNG paths to clear from caches
  * @param {Iterable<string>} [targets.avatars=[]] Character avatar filenames to clear from resource views
  * @returns {void}
  */
 export function invalidateAllCharacterCaches(handle, targets = {}) {
     const { filePaths = [], avatars = [] } = targets || {};
-    invalidateCharacterCardMemoryCache(filePaths);
+    const expandedPaths = new Set();
+    if (filePaths && typeof filePaths !== 'string' && typeof filePaths[Symbol.iterator] === 'function') {
+        for (const filePath of filePaths) {
+            if (typeof filePath === 'string' && filePath.length > 0) {
+                expandedPaths.add(filePath);
+            }
+        }
+    }
+    const hasAvatarsIterable = avatars && typeof avatars !== 'string' && typeof avatars[Symbol.iterator] === 'function';
+    if (handle && hasAvatarsIterable) {
+        const knownDirs = new Set(handleMetaDirs.get(handle) || []);
+        if (typeof globalThis.DATA_ROOT === 'string' && globalThis.DATA_ROOT.length > 0) {
+            knownDirs.add(path.join(globalThis.DATA_ROOT, handle, USER_DIRECTORY_TEMPLATE.characters));
+        }
+        for (const avatar of avatars) {
+            if (typeof avatar === 'string' && avatar.length > 0) {
+                for (const dirKey of knownDirs) {
+                    expandedPaths.add(path.join(dirKey, avatar));
+                }
+            }
+        }
+    }
+
+    for (const filePath of expandedPaths) {
+        bumpFileCacheGeneration(filePath);
+    }
+    invalidateCharacterCardMemoryCache(expandedPaths);
+    diskCache.invalidateFiles(expandedPaths);
     invalidateCharacterMetaIndex(handle, filePaths, avatars);
-    if (!handle || !avatars || typeof avatars === 'string' || typeof avatars[Symbol.iterator] !== 'function') {
+
+    if (!handle || !hasAvatarsIterable) {
         return;
     }
     for (const avatar of avatars) {

@@ -17,7 +17,7 @@ import { applyJsonPatch } from '../storage/repositories/json-patch.js';
 import { withWorldReferenceOperation, withWorldReferenceWrite } from '../storage/world-reference-coordination.js';
 import { deepMerge } from '../util.js';
 import { TavernCardValidator } from '../validator/TavernCardValidator.js';
-import { readCharacterData } from './cache.js';
+import { invalidateAllCharacterCaches, readCharacterData } from './cache.js';
 import { extractCardAppFiles } from './card-app-files.js';
 import {
     BULK_MERGE_CONCURRENCY,
@@ -29,7 +29,7 @@ import {
     withOptionalSyncGate,
     writeCharacterCard,
 } from './common.js';
-import { CharacterNotFoundError, CharacterValidationError } from './errors.js';
+import { CharacterInvalidResourceError, CharacterNotFoundError, CharacterValidationError } from './errors.js';
 import {
     importFromByaf,
     importFromCharX,
@@ -37,7 +37,7 @@ import {
     importFromPng,
     importFromYaml,
 } from './importers.js';
-import { withCharacterFileLocks } from './locks.js';
+import { normalizeCharacterLockKey, withCharacterFileLocks } from './locks.js';
 import { getCharacter } from './read.js';
 import {
     applyCharacterMergeUpdate,
@@ -213,18 +213,46 @@ export async function editCharacter(owner, { body, avatarFilePath, crop, syncGat
                 let char = charaFormatData(body);
                 await healCharacterWorldBinding(char, handle);
 
-                try {
-                    const existingRaw = await readCharacterData(avatarPath);
-                    if (typeof existingRaw === 'string' && existingRaw.length > 0) {
-                        try {
-                            const existingChar = getStoredCharaCardV2(JSON.parse(existingRaw), false);
-                            char = toStoredV2Character(deepMerge(existingChar, char));
-                        } catch (error) {
-                            console.warn('Failed to parse existing character while preserving extension fields in editCharacter', error);
+                const cardExists = fs.existsSync(avatarPath);
+                if (!cardExists && !avatarFilePath) {
+                    throw new CharacterNotFoundError(`Character card "${avatarUrl}" does not exist.`);
+                }
+                if (cardExists) {
+                    let existingRaw;
+                    try {
+                        existingRaw = await readCharacterData(avatarPath);
+                    } catch (error) {
+                        if (error?.code === 'ENOENT' && !avatarFilePath) {
+                            throw new CharacterNotFoundError(`Character card "${avatarUrl}" does not exist.`);
+                        }
+                        if (error?.code !== 'ENOENT') {
+                            throw new CharacterInvalidResourceError(
+                                `Failed to read existing character card "${avatarUrl}" before edit: ${error?.message || error}`,
+                            );
                         }
                     }
-                } catch (error) {
-                    console.warn('Failed to read existing character while preserving extension fields in editCharacter', error);
+                    if (existingRaw !== undefined) {
+                        if (typeof existingRaw !== 'string' || existingRaw.length === 0) {
+                            throw new CharacterInvalidResourceError(
+                                `Existing character card "${avatarUrl}" has empty metadata; refusing to overwrite embedded fields.`,
+                            );
+                        }
+                        let parsedExisting;
+                        try {
+                            parsedExisting = JSON.parse(existingRaw);
+                        } catch (error) {
+                            throw new CharacterInvalidResourceError(
+                                `Failed to parse existing character card JSON for "${avatarUrl}" before edit: ${error?.message || error}`,
+                            );
+                        }
+                        if (!parsedExisting || typeof parsedExisting !== 'object' || Array.isArray(parsedExisting)) {
+                            throw new CharacterInvalidResourceError(
+                                `Existing character card JSON for "${avatarUrl}" must be an object.`,
+                            );
+                        }
+                        const existingChar = getStoredCharaCardV2(parsedExisting, false);
+                        char = toStoredV2Character(deepMerge(existingChar, char));
+                    }
                 }
 
                 char.chat = body.chat;
@@ -607,7 +635,12 @@ export async function duplicateCharacter(owner, { avatarUrl, syncGate = true } =
                         const parsed = JSON.parse(read(rawBuffer));
                         await assertReferences([parsed.data?.extensions?.world]);
                         fs.copyFileSync(filename, newFilename, fs.constants.COPYFILE_EXCL);
-                        return { path: path.parse(newFilename).base, newFilename };
+                        const duplicateAvatar = path.parse(newFilename).base;
+                        invalidateAllCharacterCaches(handle, {
+                            filePaths: [newFilename],
+                            avatars: [duplicateAvatar],
+                        });
+                        return { path: duplicateAvatar, newFilename };
                     }),
                 );
 
@@ -712,7 +745,7 @@ export async function batchDuplicateCharacters(owner, { avatars, syncGate = true
  */
 export async function importCharacter(owner, { filePath, format, preservedName, preservedChat, userName, syncGate = true } = {}) {
     const handle = resolveHandle(owner);
-    const charactersDir = requireCharactersDirectory(owner);
+    requireCharactersDirectory(owner);
 
     if (typeof filePath !== 'string' || !filePath) {
         throw new CharacterValidationError('Import filePath is required.');
@@ -727,6 +760,7 @@ export async function importCharacter(owner, { filePath, format, preservedName, 
     assertWritable();
 
     let preservedFileName;
+    let preservedAvatarPath = null;
     if (typeof preservedName === 'string' && preservedName.length > 0) {
         if (preservedName === '.' || preservedName === '..' || /[/\\\x00]/.test(preservedName)) {
             throw new CharacterValidationError('Invalid preserved character filename.');
@@ -735,7 +769,7 @@ export async function importCharacter(owner, { filePath, format, preservedName, 
         if (!preservedFileName || preservedFileName === '.' || preservedFileName === '..') {
             throw new CharacterValidationError('Invalid preserved character filename.');
         }
-        resolveCharacterPath(owner, `${preservedFileName}.png`);
+        preservedAvatarPath = resolveCharacterPath(owner, `${preservedFileName}.png`);
     }
 
     const trimmedChat = typeof preservedChat === 'string' ? preservedChat.trim() : '';
@@ -743,13 +777,52 @@ export async function importCharacter(owner, { filePath, format, preservedName, 
         ? undefined
         : trimmedChat;
 
-    const preservedAvatarPath = preservedFileName
-        ? path.join(charactersDir, `${preservedFileName}.png`)
-        : null;
+    const finalizeImportedCharacter = async (charFilePath, charId) => {
+        if (typeof owner.directories?.cardApps === 'string' && owner.directories.cardApps) {
+            try {
+                const rawData = await readCharacterData(charFilePath);
+                if (rawData) {
+                    const charData = JSON.parse(rawData);
+                    if (extractCardAppFiles(charData, charId, owner.directories.cardApps)) {
+                        await writeCharacterCard(owner, {
+                            inputFile: charFilePath,
+                            data: JSON.stringify(charData),
+                            outputFile: charId,
+                            requireExistingOutput: true,
+                            syncGate: false,
+                        });
+                    }
+                }
+            } catch (cardAppErr) {
+                if (cardAppErr instanceof ConflictError) throw cardAppErr;
+                console.warn('[card-app] Failed to extract CardApp files during import:', cardAppErr);
+            }
+        }
+
+        if (preservedFileName && safePreservedChat) {
+            try {
+                const rawData = await readCharacterData(charFilePath);
+                if (rawData) {
+                    const charData = JSON.parse(rawData);
+                    charData.chat = safePreservedChat;
+                    await writeCharacterCard(owner, {
+                        inputFile: charFilePath,
+                        data: JSON.stringify(charData),
+                        outputFile: charId,
+                        requireExistingOutput: true,
+                        syncGate: false,
+                    });
+                }
+            } catch (preservedChatError) {
+                if (preservedChatError instanceof ConflictError) throw preservedChatError;
+                console.warn('Failed to preserve the chat pointer during import:', preservedChatError);
+            }
+        }
+    };
 
     return await withOptionalSyncGate(owner, syncGate, () =>
-        withWorldReferenceOperation(getStorageEngine(), handle, () =>
-            withCharacterFileLocks(preservedAvatarPath ? [preservedAvatarPath] : [], async () => {
+        withWorldReferenceOperation(getStorageEngine(), handle, async () => {
+            const imported = await withCharacterFileLocks(preservedAvatarPath ? [preservedAvatarPath] : [], async () => {
                 const fileName = await importFunction(owner, filePath, {
                     preservedFileName,
                     userName,
@@ -767,51 +840,23 @@ export async function importCharacter(owner, { filePath, format, preservedName, 
                     invalidateThumbnail(owner.directories, 'avatar', `${preservedFileName}.png`);
                 }
 
-                await withCharacterFileLocks([charFilePath], async () => {
-                    if (typeof owner.directories?.cardApps === 'string' && owner.directories.cardApps) {
-                        try {
-                            const rawData = await readCharacterData(charFilePath);
-                            if (rawData) {
-                                const charData = JSON.parse(rawData);
-                                if (extractCardAppFiles(charData, charId, owner.directories.cardApps)) {
-                                    await writeCharacterCard(owner, {
-                                        inputFile: charFilePath,
-                                        data: JSON.stringify(charData),
-                                        outputFile: charId,
-                                        requireExistingOutput: true,
-                                        syncGate: false,
-                                    });
-                                }
-                            }
-                        } catch (cardAppErr) {
-                            if (cardAppErr instanceof ConflictError) throw cardAppErr;
-                            console.warn('[card-app] Failed to extract CardApp files during import:', cardAppErr);
-                        }
-                    }
+                const sameTargetLock = Boolean(
+                    preservedAvatarPath
+                    && normalizeCharacterLockKey(charFilePath) === normalizeCharacterLockKey(preservedAvatarPath),
+                );
+                if (sameTargetLock) {
+                    await finalizeImportedCharacter(charFilePath, charId);
+                }
 
-                    if (preservedFileName && safePreservedChat) {
-                        try {
-                            const rawData = await readCharacterData(charFilePath);
-                            if (rawData) {
-                                const charData = JSON.parse(rawData);
-                                charData.chat = safePreservedChat;
-                                await writeCharacterCard(owner, {
-                                    inputFile: charFilePath,
-                                    data: JSON.stringify(charData),
-                                    outputFile: charId,
-                                    requireExistingOutput: true,
-                                    syncGate: false,
-                                });
-                            }
-                        } catch (preservedChatError) {
-                            if (preservedChatError instanceof ConflictError) throw preservedChatError;
-                            console.warn('Failed to preserve the chat pointer during import:', preservedChatError);
-                        }
-                    }
-                });
+                return { fileName, charId, charFilePath, finalized: sameTargetLock };
+            });
 
-                return { fileName };
-            }),
-        ),
+            if (!imported.finalized) {
+                await withCharacterFileLocks([imported.charFilePath], () =>
+                    finalizeImportedCharacter(imported.charFilePath, imported.charId));
+            }
+
+            return { fileName: imported.fileName };
+        }),
     );
 }

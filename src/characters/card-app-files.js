@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import mime from 'mime-types';
 import sanitize from 'sanitize-filename';
+import { sync as writeFileAtomicSync } from 'write-file-atomic';
 
 import { isStorageInitialized } from '../storage/index.js';
 import { assertWritable } from '../storage/read-only-mode.js';
@@ -109,12 +110,12 @@ export function extractCardAppFiles(charData, charId, cardAppsDir) {
             if (content.startsWith('data:')) {
                 const base64Match = content.match(/^data:[^;]+;base64,(.+)$/);
                 if (base64Match) {
-                    fs.writeFileSync(fullPath, Buffer.from(base64Match[1], 'base64'));
+                    writeFileAtomicSync(fullPath, Buffer.from(base64Match[1], 'base64'));
                 } else {
-                    fs.writeFileSync(fullPath, content, 'utf8');
+                    writeFileAtomicSync(fullPath, content, 'utf8');
                 }
             } else {
-                fs.writeFileSync(fullPath, content, 'utf8');
+                writeFileAtomicSync(fullPath, content, 'utf8');
             }
         }
     }
