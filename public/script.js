@@ -468,6 +468,8 @@ import {
     createSwipeController,
     ensureSwipes as ensureSwipesImpl,
 } from './scripts/chats/swipe-controller.js';
+import { createMessageEditorController } from './scripts/messages/editor.js';
+import { createCurrentChatToolsController } from './scripts/ui/current-chat-tools.js';
 import { createFlushableDebouncedSave } from './scripts/lib/settings-save-coordinator.js';
 import { activePresetApiId, loadSettingsEnvelope } from './scripts/settings-resource-read.js';
 import { PRESET_API_IDS, listPresetDocuments, loadPresetResources, readPresetDocument } from './scripts/named-resource-read.js';
@@ -9629,118 +9631,40 @@ export function setGenerationParamsFromPreset(preset) {
     }
 }
 
-// Common code for message editor done and auto-save
-function updateMessage(div) {
-    const mesBlock = div.closest('.mes_block');
-    let text = mesBlock.find('.edit_textarea').val()
-        ?? mesBlock.find('.mes_text').text();
-    const mesElement = div.closest('.mes');
-    const mes = chat[mesElement.attr('mesid')];
-
-    // editing old messages
-    mes.extra ??= {};
-
-    let regexPlacement;
-    if (mes?.is_user) {
-        regexPlacement = regex_placement.USER_INPUT;
-    } else if (mes.extra?.type === 'narrator') {
-        regexPlacement = regex_placement.SLASH_COMMAND;
-    } else {
-        regexPlacement = regex_placement.AI_OUTPUT;
-    }
-
-    // Ignore character override if sent as system
-    text = getRegexedString(
-        text,
-        regexPlacement,
-        {
-            characterOverride: mes.extra?.type === 'narrator' ? undefined : mes.name,
-            isEdit: true,
-        },
-    );
-
-
-    if (power_user.trim_spaces) {
-        text = text.trim();
-    }
-
-    const bias = substituteParams(extractMessageBias(text));
-    text = substituteParams(text);
-    if (bias) {
-        text = removeMacros(text);
-    }
-    const previousMes = mes.mes;
-    mes.mes = text;
-    if (mes.swipe_id !== undefined) {
-        ensureSwipes(mes);
-        mes.swipes[mes.swipe_id] = text;
-    }
-    if (text !== previousMes) {
-        clearNativeReplayBlocks(mes);
-    }
-
-    if (mes?.is_system || mes?.is_user || mes.extra?.type === system_message_types.NARRATOR) {
-        mes.extra.bias = bias ?? null;
-    } else {
-        mes.extra.bias = null;
-    }
-
-    chat_metadata.tainted = true;
-
-    return { mesBlock, text, mes, bias };
-}
-
-/**
- * Re-renders a message from the current chat state after exiting edit mode.
- * @param {number} messageId
- * @param {object} [options={}]
- * @param {JQuery<HTMLElement>} [options.messageElement]
- * @param {string|null|undefined} [options.bias]
- * @param {boolean} [options.updateBias=false]
- * @returns {JQuery<HTMLElement>}
- */
-function renderEditedMessage(messageId, { messageElement = null, bias = undefined, updateBias = false } = {}) {
-    const message = chat[messageId];
-    if (!message) {
-        return $();
-    }
-
-    const resolvedMessageElement = messageElement?.length
-        ? messageElement
-        : chatElement.children('.mes').filter(`[mesid="${messageId}"]`);
-
-    if (resolvedMessageElement.length === 0) {
-        return resolvedMessageElement;
-    }
-
-    const messageBlock = resolvedMessageElement.find('.mes_block');
-    messageBlock.find('.mes_edit_buttons').css('display', 'none');
-    messageBlock.find('.mes_buttons').css('display', '');
-    const messageName = message.name || (message.is_user ? name1 : name2);
-    const text = message?.extra?.display_text ?? message.mes;
-    messageBlock.find('.mes_text')
-        .empty()
-        .append(messageFormatting(
-            text,
-            messageName,
-            message.is_system,
-            message.is_user,
-            messageId,
-            {},
-            false,
-        ));
-
-    updateReasoningUI(resolvedMessageElement);
-
-    if (updateBias) {
-        messageBlock.find('.mes_bias').empty();
-        messageBlock.find('.mes_bias').append(messageFormatting(bias, '', false, false, -1, {}, false));
-    }
-
-    appendMediaToMessage(message, resolvedMessageElement);
-    addCopyToCodeBlocks(resolvedMessageElement);
-    return resolvedMessageElement;
-}
+const messageEditor = createMessageEditorController({
+    getChat: () => chat,
+    getChatMetadata: () => chat_metadata,
+    getChatElement: () => chatElement,
+    getName1: () => name1,
+    getName2: () => name2,
+    getIsSendPress: () => is_send_press,
+    getThisEditMesId: () => this_edit_mes_id,
+    setThisEditMesId: (value) => { this_edit_mes_id = value; },
+    getThisEditMesChname: () => this_edit_mes_chname,
+    setThisEditMesChname: (value) => { this_edit_mes_chname = value; },
+    get regex_placement() { return regex_placement; },
+    get getRegexedString() { return getRegexedString; },
+    get power_user() { return power_user; },
+    get system_message_types() { return system_message_types; },
+    substituteParams,
+    extractMessageBias,
+    removeMacros,
+    ensureSwipes,
+    clearNativeReplayBlocks,
+    messageFormatting,
+    updateReasoningUI,
+    appendMediaToMessage,
+    addCopyToCodeBlocks,
+    saveChatDebounced,
+    refreshSwipeButtons,
+    trimSpaces,
+    showSwipeButtons,
+    swapItemizedPrompts,
+    updateViewMessageIds,
+    patchChatMessages,
+    saveChatConditional,
+    getChatMessageMutationMeta,
+});
 
 function openMessageDelete(fromSlashCommand, deleteToolCalls = true) {
     closeMessageEditor();
@@ -9766,228 +9690,12 @@ function openMessageDelete(fromSlashCommand, deleteToolCalls = true) {
     is_delete_mode = true;
 }
 
-function messageEditAuto(div) {
-    const { mesBlock, text, mes, bias } = updateMessage(div);
-
-    mesBlock.find('.mes_text').val('');
-    mesBlock.find('.mes_text').val(messageFormatting(
-        text,
-        this_edit_mes_chname,
-        mes.is_system,
-        mes.is_user,
-        this_edit_mes_id,
-        {},
-        false,
-    ));
-    mesBlock.find('.mes_bias').empty();
-    mesBlock.find('.mes_bias').append(messageFormatting(bias, '', false, false, -1, {}, false));
-    saveChatDebounced();
-}
-
 /**
  * Create the message edit UI.
  * @param {number} editMessageId The ID of the message to edit
  */
 export async function messageEdit(editMessageId) {
-    const editMessage = chat[editMessageId];
-    if (!editMessage) {
-        console.warn(`Message with id ${editMessageId} not found in chat array.`);
-        return;
-    }
-
-    const messageElement = chatElement.find(`.mes[mesid="${editMessageId}"]`);
-    if (messageElement.length === 0) {
-        console.warn(`Message element with id ${editMessageId} not found in DOM.`);
-        return;
-    }
-
-    this_edit_mes_id = editMessageId;
-    this_edit_mes_chname = editMessage.name || (editMessage.is_user ? name1 : name2);
-
-    refreshSwipeButtons();
-
-    const chatScrollPosition = chatElement.scrollTop();
-    const messageBlock = messageElement.find('.mes_block');
-    const messageText = messageBlock.find('.mes_text');
-
-    messageText.empty();
-    messageBlock.find('.mes_buttons').css('display', 'none');
-    messageBlock.find('.mes_edit_buttons').css('display', 'inline-flex');
-
-    // Also edit reasoning, if it exists
-    const reasoningEdit = messageBlock.find('.mes_reasoning_edit:visible');
-    if (reasoningEdit.length > 0) {
-        reasoningEdit.trigger('click');
-    }
-
-    const editTextArea = document.createElement('textarea');
-    editTextArea.id = 'curEditTextarea';
-    editTextArea.className = 'edit_textarea mdHotkeys';
-    editTextArea.dataset.macros = '';
-    messageText.append(editTextArea);
-
-    const text = trimSpaces(editMessage.mes || '');
-    const $editTextArea = $(editTextArea);
-    $editTextArea.val(text);
-
-    const cssAutofit = CSS.supports('field-sizing', 'content');
-    if (!cssAutofit) {
-        $editTextArea.height(0);
-        $editTextArea.height(editTextArea.scrollHeight);
-    }
-
-    $editTextArea.trigger('focus');
-
-    // Sets the cursor at the end of the text
-    editTextArea.setSelectionRange(text.length, text.length);
-
-    if (Number(this_edit_mes_id) === chat.length - 1) {
-        chatElement.scrollTop(chatScrollPosition);
-    }
-
-    updateEditArrowClasses();
-}
-
-/**
- * Close the open message editor.
- * This deletes the user's unsaved changes.
- * @param {number} [messageId=this_edit_mes_id]
- */
-async function messageEditCancel(messageId = this_edit_mes_id) {
-    if (!(messageId >= 0) || !chat[messageId]) {
-        return;
-    }
-
-    let thisMesDiv;
-    // If this is the button then select it's parent. Otherwise, select by messageId.
-    if (this?.classList?.contains('mes_edit_cancel')) {
-        thisMesDiv = $(this).closest('.mes');
-    } else {
-        thisMesDiv = chatElement.children('.mes').filter(`[mesid="${messageId}"]`);
-    }
-
-    const thisMesBlock = thisMesDiv.find('.mes_block');
-    thisMesDiv.find('.mes_edit_buttons').css('display', 'none');
-    thisMesBlock.find('.mes_buttons').css('display', '');
-
-    // Render the message text first so the message editor is gone before the
-    // reasoning editor is cancelled: while both editors are open CSS hides
-    // `.mes_reasoning_actions`, so the `:visible` check below would match
-    // nothing and the reasoning textarea would be stranded.
-    renderEditedMessage(messageId);
-
-    const reasoningEditCancel = thisMesBlock.find('.mes_reasoning_edit_cancel:visible');
-    if (reasoningEditCancel.length > 0) {
-        reasoningEditCancel.trigger('click');
-    }
-
-    if (messageId == this_edit_mes_id) {
-        this_edit_mes_id = undefined;
-    } else {
-        console.warn(`The message editor was closed on message #${messageId} while #${this_edit_mes_id} is being edited.`);
-    }
-
-    await eventSource.emit(event_types.MESSAGE_UPDATED, messageId);
-    showSwipeButtons();
-}
-
-/**
- * Swaps chat[sourceId] with chat[targetId]. They must be adjacent.
- * @param {number} sourceId Index of the message to move
- * @param {number} targetId Index of the target message
- * @returns {Promise<boolean>} True if the messages were moved, false otherwise
- */
-async function messageEditMove(sourceId, targetId) {
-    if (is_send_press) {
-        console.warn(`The message #${sourceId} was not moved to #${targetId} because a generation is in progress.`);
-        return false;
-    }
-
-    if (Math.abs(sourceId - targetId) !== 1) {
-        console.error(`Message #${sourceId} and #${targetId} are not adjacent.`);
-        return false;
-    }
-
-    const targetMessageDiv = chatElement.find(`.mes[mesid="${targetId}"]`);
-    const sourceMessageDiv = chatElement.find(`.mes[mesid="${sourceId}"]`);
-
-    if (sourceMessageDiv.length === 0 || targetMessageDiv.length === 0) {
-        console.error(`Message #${sourceId} or #${targetId} were not found.`);
-        return false;
-    }
-
-    if (sourceId <= targetId) {
-        sourceMessageDiv.insertAfter(targetMessageDiv);
-    } else {
-        sourceMessageDiv.insertBefore(targetMessageDiv);
-    }
-
-    //Swap Ids.
-    targetMessageDiv.attr('mesid', sourceId);
-    sourceMessageDiv.attr('mesid', targetId);
-
-    // Swap chat array entries.
-    [chat[sourceId], chat[targetId]] = [chat[targetId], chat[sourceId]];
-
-    // Update edited message id
-    if (this_edit_mes_id === sourceId) {
-        this_edit_mes_id = targetId;
-    }
-
-    swapItemizedPrompts(sourceId, targetId);
-    updateViewMessageIds();
-    refreshSwipeButtons();
-    const patched = await patchChatMessages([
-        { op: 'replace', path: `/${sourceId}`, value: chat[sourceId] },
-        { op: 'replace', path: `/${targetId}`, value: chat[targetId] },
-    ]);
-    if (!patched) {
-        await saveChatConditional();
-    }
-    await settleMessageDeleted(Math.min(Number(sourceId), Number(targetId)));
-    return true;
-}
-
-async function messageEditDone(div) {
-    if (!(this_edit_mes_id >= 0)) {
-        console.trace('this_edit_mes_id cannot be blank when calling messageEditDone.');
-        return;
-    }
-    const editedMessageId = Number(this_edit_mes_id);
-
-    let { mesBlock, bias, mes } = updateMessage(div);
-    clearNativeReplayBlocks(mes);
-
-    const messageElement = chatElement.children('.mes').filter(`[mesid="${editedMessageId}"]`);
-    messageElement.find('.mes_edit_buttons').css('display', 'none');
-    mesBlock.find('.mes_buttons').css('display', '');
-
-    // Close the editor before async MESSAGE_EDITED listeners run, so slow listeners
-    // cannot leave the textarea stranded after the action buttons disappear.
-    renderEditedMessage(editedMessageId, {
-        bias: chat[editedMessageId]?.extra?.bias ?? bias,
-        updateBias: true,
-    });
-
-    // Must run after the message textarea is gone: while both editors are open
-    // CSS hides `.mes_reasoning_actions`, so the visible check below would match
-    // nothing and the reasoning editor would stay stranded.
-    const reasoningEditDone = mesBlock.find('.mes_reasoning_edit_done:visible');
-    if (reasoningEditDone.length > 0) {
-        reasoningEditDone.trigger('click');
-    }
-
-    this_edit_mes_id = undefined;
-
-    await eventSource.emit(event_types.MESSAGE_EDITED, editedMessageId, getChatMessageMutationMeta(editedMessageId));
-    await eventSource.emit(event_types.MESSAGE_UPDATED, editedMessageId);
-    const patched = await patchChatMessages([
-        { op: 'replace', path: `/${editedMessageId}`, value: chat[editedMessageId] },
-    ]);
-    if (!patched) {
-        await saveChatConditional();
-    }
-    showSwipeButtons();
+    return messageEditor.messageEdit(editMessageId);
 }
 
 /**
@@ -10892,26 +10600,7 @@ export function getFirstDisplayedMessageId() {
 }
 
 export function updateEditArrowClasses() {
-    if (!(this_edit_mes_id >= 0)) {
-        return;
-    }
-
-    const message = chatElement.children('.mes').filter(`.mes[mesid="${this_edit_mes_id}"]`);
-
-    const downButton = message.find('.mes_edit_down');
-    const upButton = message.find('.mes_edit_up');
-    const copyButton = message.find('.mes_edit_copy');
-    const deleteButton = message.find('.mes_edit_delete');
-    const lastId = Number(chatElement.find('.mes').last().attr('mesid'));
-    const firstId = Number(chatElement.find('.mes').first().attr('mesid'));
-
-    copyButton.removeClass('disabled');
-    deleteButton.removeClass('disabled');
-
-    // The last message cannot be moved down.
-    downButton.toggleClass('disabled', lastId === Number(this_edit_mes_id));
-    // The first message cannot be moved up.
-    upButton.toggleClass('disabled', firstId === Number(this_edit_mes_id));
+    return messageEditor.updateEditArrowClasses();
 }
 
 /**
@@ -10919,19 +10608,7 @@ export function updateEditArrowClasses() {
  * @param {'message'|'reasoning'|'all'} what What to close. Default is 'all'.
  */
 export function closeMessageEditor(what = 'all') {
-    if (what === 'message' || what === 'all') {
-        if (this_edit_mes_id >= 0) {
-            chatElement.find(`.mes[mesid="${this_edit_mes_id}"] .mes_edit_cancel`).trigger('click');
-        }
-    }
-    if (what === 'reasoning' || what === 'all') {
-        document.querySelectorAll('.reasoning_edit_textarea').forEach((el) => {
-            const cancelButton = el.closest('.mes')?.querySelector('.mes_reasoning_edit_cancel');
-            if (cancelButton instanceof HTMLElement) {
-                cancelButton.click();
-            }
-        });
-    }
+    return messageEditor.closeMessageEditor(what);
 }
 
 export function setGenerationProgress(progress) {
@@ -12494,6 +12171,32 @@ export function handleBeforeUnload(e) {
     return beforeUnloadCoordinator.handleBeforeUnload(e);
 }
 
+const currentChatTools = createCurrentChatToolsController({
+    getChat: () => chat,
+    getChatMetadata: () => chat_metadata,
+    getChatElement: () => chatElement,
+    getName1: () => name1,
+    getName2: () => name2,
+    getSystemUserName: () => systemUserName,
+    getSystemAvatar: () => system_avatar,
+    getAnimationDuration: () => animation_duration,
+    getPowerUser: () => power_user,
+    get system_message_types() { return system_message_types; },
+    get POPUP_TYPE() { return POPUP_TYPE; },
+    get POPUP_RESULT() { return POPUP_RESULT; },
+    resolveChatStateTarget,
+    showMoreMessages,
+    flashHighlight,
+    hideChatMessageRange,
+    callGenericPopup,
+    deleteMessage,
+    getMessageTimeStamp,
+    patchChatMessages,
+    saveChatConditional,
+    reloadCurrentChat: (...args) => reloadCurrentChat(...args),
+    openMessageDelete: (...args) => openMessageDelete(...args),
+});
+
 // MARK: DOM Handlers Start
 jQuery(async function () {
     await waitForPageLoad();
@@ -12999,872 +12702,12 @@ jQuery(async function () {
     });
 
 
-    const currentChatToolsPanel = $('#current_chat_tools_panel');
-    const currentChatToolsQuery = $('#current_chat_tools_query');
-    const currentChatToolsStatus = $('#current_chat_tools_status');
-    const currentChatToolsPrev = $('#current_chat_tools_prev');
-    const currentChatToolsNext = $('#current_chat_tools_next');
-    const currentChatToolsClose = $('#current_chat_tools_close');
-    const currentChatToolsHide = $('#current_chat_tools_hide');
-    const currentChatToolsUnhide = $('#current_chat_tools_unhide');
-    const currentChatToolsDelete = $('#current_chat_tools_delete');
-    const currentChatToolsDeleteMode = $('#current_chat_tools_delete_mode');
-    const currentChatToolsSelectAll = $('#current_chat_tools_select_all');
-    const currentChatToolsSelectInvert = $('#current_chat_tools_select_invert');
-    const currentChatToolsSelectClear = $('#current_chat_tools_select_clear');
-    const currentChatToolsInsertRole = $('#current_chat_tools_insert_role');
-    const currentChatToolsInsertText = $('#current_chat_tools_insert_text');
-    const currentChatToolsInsertAt = $('#current_chat_tools_insert_at');
-    const currentChatToolsInsertBefore = $('#current_chat_tools_insert_before');
-    const currentChatToolsInsertAfter = $('#current_chat_tools_insert_after');
-    const currentChatToolsList = $('#current_chat_tools_list');
-
-    /** @type {JQuery<HTMLElement>[]} */
-    let currentChatToolsMatches = [];
-    let currentChatToolsMatchIndex = -1;
-    let currentChatToolsLastQuery = '';
-    /** @type {Set<number>} */
-    const currentChatToolsSelectedIds = new Set();
-    const CURRENT_CHAT_TOOLS_PREVIEW_MAX_CHARS = 120;
-
-    function isCurrentChatToolsOpen() {
-        return !currentChatToolsPanel.hasClass('displayNone');
-    }
-
-    function setCurrentChatToolsStatus(text) {
-        currentChatToolsStatus.text(text);
-    }
-
-    function clearCurrentChatToolsHighlight() {
-        chatElement.children('.mes.chat_tools_match_active, .mes.chat_tools_match_found')
-            .removeClass('chat_tools_match_active chat_tools_match_found');
-    }
-
-    function clearCurrentChatToolsInlineHighlights(scope = chatElement) {
-        scope.find('mark.chat_tools_inline_mark').each((_, markElement) => {
-            const mark = markElement;
-            const parent = mark.parentNode;
-            if (!parent) {
-                return;
-            }
-            parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
-            parent.normalize();
-        });
-    }
-
-    function escapeCurrentChatToolsRegex(value) {
-        return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    }
-
-    function applyCurrentChatToolsInlineHighlights() {
-        clearCurrentChatToolsInlineHighlights();
-
-        const query = String(currentChatToolsQuery.val() ?? '').trim();
-        if (!query) {
-            return;
-        }
-
-        const regex = new RegExp(escapeCurrentChatToolsRegex(query), 'gi');
-        const blockedTags = new Set(['MARK', 'CODE', 'PRE', 'SCRIPT', 'STYLE', 'TEXTAREA', 'INPUT']);
-
-        const highlightElement = (element) => {
-            const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
-                acceptNode(textNode) {
-                    const parent = textNode.parentElement;
-                    const text = textNode.nodeValue || '';
-                    if (!parent || !text.trim()) {
-                        return NodeFilter.FILTER_REJECT;
-                    }
-                    if (blockedTags.has(parent.tagName)) {
-                        return NodeFilter.FILTER_REJECT;
-                    }
-                    return regex.test(text) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-                },
-            });
-
-            /** @type {Text[]} */
-            const nodes = [];
-            let node = walker.nextNode();
-            while (node) {
-                nodes.push(/** @type {Text} */ (node));
-                node = walker.nextNode();
-            }
-
-            for (const textNode of nodes) {
-                const source = textNode.nodeValue || '';
-                regex.lastIndex = 0;
-                if (!regex.test(source)) {
-                    continue;
-                }
-
-                const fragment = document.createDocumentFragment();
-                let lastIndex = 0;
-                regex.lastIndex = 0;
-
-                source.replace(regex, (match, offset) => {
-                    const index = Number(offset);
-                    if (index > lastIndex) {
-                        fragment.appendChild(document.createTextNode(source.slice(lastIndex, index)));
-                    }
-                    const mark = document.createElement('mark');
-                    mark.className = 'chat_tools_inline_mark';
-                    mark.textContent = match;
-                    fragment.appendChild(mark);
-                    lastIndex = index + match.length;
-                    return match;
-                });
-
-                if (lastIndex < source.length) {
-                    fragment.appendChild(document.createTextNode(source.slice(lastIndex)));
-                }
-
-                textNode.parentNode?.replaceChild(fragment, textNode);
-            }
-        };
-
-        for (const messageId of currentChatToolsMatches) {
-            const message = chatElement.find(`.mes[mesid="${messageId}"]`).first();
-            if (!message.length) continue;
-            message.find('.mes_text, .mes_reasoning').each((_, element) => highlightElement(element));
-        }
-    }
-
-    function applyCurrentChatToolsMatchHighlights() {
-        chatElement.children('.mes.chat_tools_match_found').removeClass('chat_tools_match_found');
-        for (const messageId of currentChatToolsMatches) {
-            chatElement.find(`.mes[mesid="${messageId}"]`).addClass('chat_tools_match_found');
-        }
-    }
-
-    function scrollCurrentChatToolsMessageIntoView(messageId) {
-        const container = chatElement?.[0];
-        const target = chatElement.find(`.mes[mesid="${messageId}"]`).first()[0];
-        if (!container || !target) {
-            return;
-        }
-
-        const containerRect = container.getBoundingClientRect();
-        const targetRect = target.getBoundingClientRect();
-        const currentScrollTop = container.scrollTop;
-        const targetCenter = (targetRect.top - containerRect.top) + (targetRect.height / 2);
-        const desiredScrollTop = currentScrollTop + targetCenter - (container.clientHeight / 2);
-        const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
-        const nextScrollTop = Math.max(0, Math.min(maxScrollTop, desiredScrollTop));
-
-        chatElement.stop(true).animate({ scrollTop: nextScrollTop }, 140);
-    }
-
-    function getCurrentChatToolsMessageId() {
-        if (currentChatToolsMatchIndex < 0 || currentChatToolsMatchIndex >= currentChatToolsMatches.length) {
-            return null;
-        }
-        const messageId = currentChatToolsMatches[currentChatToolsMatchIndex];
-        return Number.isInteger(messageId) ? messageId : null;
-    }
-
-    function getCurrentChatToolsVisibleMessageIds() {
-        return currentChatToolsMatches.filter(messageId => Number.isInteger(messageId));
-    }
-
-    function sanitizeCurrentChatToolsSelections() {
-        for (const messageId of Array.from(currentChatToolsSelectedIds)) {
-            if (!Number.isInteger(messageId) || messageId < 0 || messageId >= chat.length) {
-                currentChatToolsSelectedIds.delete(messageId);
-            }
-        }
-    }
-
-    function getCurrentChatToolsSelectedMessageIds({ fallbackToActive = false } = {}) {
-        sanitizeCurrentChatToolsSelections();
-        const ids = Array.from(currentChatToolsSelectedIds)
-            .filter(messageId => Number.isInteger(messageId) && messageId >= 0 && messageId < chat.length)
-            .sort((a, b) => a - b);
-
-        if (ids.length > 0 || !fallbackToActive) {
-            return ids;
-        }
-
-        const activeId = getCurrentChatToolsMessageId();
-        return activeId === null ? [] : [activeId];
-    }
-
-    function getCurrentChatToolsRoleLabel(message) {
-        if (!message) {
-            return t`Unknown`;
-        }
-        if (message.is_system || message.extra?.type === system_message_types.NARRATOR) {
-            return t`System`;
-        }
-        return message.is_user ? t`User` : t`Assistant`;
-    }
-
-    function canMutateCurrentChatToolsMessages() {
-        return Boolean(resolveChatStateTarget());
-    }
-
-    function getCurrentChatToolsReadOnlyText() {
-        return document.querySelector('#chat .welcomePanel')
-            ? t`Welcome screen messages are read-only.`
-            : t`Current chat is read-only.`;
-    }
-
-    function getCurrentChatToolsMessagePreview(message) {
-        const raw = String(message?.extra?.display_text ?? message?.mes ?? '');
-        if (!raw) {
-            return '';
-        }
-
-        const previewNode = document.createElement('div');
-        previewNode.innerHTML = raw;
-        const text = previewNode.textContent || previewNode.innerText || raw;
-        return text.replace(/\s+/g, ' ').trim();
-    }
-
-    function truncateCurrentChatToolsPreview(text, maxChars = CURRENT_CHAT_TOOLS_PREVIEW_MAX_CHARS) {
-        if (!text || text.length <= maxChars) {
-            return text;
-        }
-        return `${text.slice(0, maxChars)}...`;
-    }
-
-    function appendCurrentChatToolsHighlightedText(target, text, query) {
-        target.empty();
-        if (!text) {
-            return;
-        }
-
-        const normalizedQuery = String(query ?? '').trim();
-        if (!normalizedQuery) {
-            target.text(text);
-            return;
-        }
-
-        const source = text;
-        const sourceLower = source.toLocaleLowerCase();
-        const queryLower = normalizedQuery.toLocaleLowerCase();
-        if (!queryLower) {
-            target.text(source);
-            return;
-        }
-
-        let cursor = 0;
-        while (cursor < source.length) {
-            const hitIndex = sourceLower.indexOf(queryLower, cursor);
-            if (hitIndex < 0) {
-                target.append(document.createTextNode(source.slice(cursor)));
-                break;
-            }
-
-            if (hitIndex > cursor) {
-                target.append(document.createTextNode(source.slice(cursor, hitIndex)));
-            }
-
-            const mark = $('<mark class="chat_tools_match_mark"></mark>');
-            mark.text(source.slice(hitIndex, hitIndex + normalizedQuery.length));
-            target.append(mark);
-            cursor = hitIndex + normalizedQuery.length;
-        }
-    }
-
-    function getCurrentChatToolsInsertAt() {
-        const raw = String(currentChatToolsInsertAt.val() ?? '').trim();
-        if (!raw) {
-            return null;
-        }
-        const parsed = Number(raw);
-        if (!Number.isInteger(parsed) || parsed < 0 || parsed > chat.length) {
-            return Number.NaN;
-        }
-        return parsed;
-    }
-
-    function updateCurrentChatToolsStatus() {
-        const query = String(currentChatToolsQuery.val() ?? '').trim();
-        const selectedCount = getCurrentChatToolsSelectedMessageIds().length;
-        const totalCount = currentChatToolsMatches.length;
-        const readOnly = !canMutateCurrentChatToolsMessages();
-
-        if (totalCount === 0) {
-            if (!query && chat.length === 0) {
-                setCurrentChatToolsStatus(readOnly ? getCurrentChatToolsReadOnlyText() : t`No messages in current chat.`);
-                return;
-            }
-            setCurrentChatToolsStatus(t`No messages matched.`);
-            return;
-        }
-
-        const currentIndex = Math.max(0, currentChatToolsMatchIndex) + 1;
-        const status = selectedCount > 0
-            ? `${t`Match`} ${currentIndex} / ${totalCount} · ${t`Selected`} ${selectedCount}`
-            : `${t`Match`} ${currentIndex} / ${totalCount}`;
-        setCurrentChatToolsStatus(readOnly ? `${status} · ${getCurrentChatToolsReadOnlyText()}` : status);
-    }
-
-    function toggleCurrentChatToolsButton(button, disabled) {
-        button.toggleClass('disabled', disabled);
-        button.attr('aria-disabled', String(disabled));
-    }
-
-    function updateCurrentChatToolsButtons() {
-        const hasMatches = currentChatToolsMatches.length > 0;
-        const hasSelectedOrActive = getCurrentChatToolsSelectedMessageIds({ fallbackToActive: true }).length > 0;
-        const hasInsertText = String(currentChatToolsInsertText.val() ?? '').trim().length > 0;
-        const explicitInsertAt = getCurrentChatToolsInsertAt();
-        const hasValidExplicitInsertAt = explicitInsertAt === null || Number.isFinite(explicitInsertAt);
-        const hasAnchorForInsert = getCurrentChatToolsMessageId() !== null || getCurrentChatToolsSelectedMessageIds().length > 0 || chat.length === 0;
-        const canInsert = hasInsertText && hasValidExplicitInsertAt && (explicitInsertAt !== null || hasAnchorForInsert);
-        const canMutate = canMutateCurrentChatToolsMessages();
-
-        toggleCurrentChatToolsButton(currentChatToolsPrev, !hasMatches);
-        toggleCurrentChatToolsButton(currentChatToolsNext, !hasMatches);
-        toggleCurrentChatToolsButton(currentChatToolsSelectAll, !hasMatches);
-        toggleCurrentChatToolsButton(currentChatToolsSelectInvert, !hasMatches);
-        toggleCurrentChatToolsButton(currentChatToolsSelectClear, getCurrentChatToolsSelectedMessageIds().length === 0);
-        toggleCurrentChatToolsButton(currentChatToolsHide, !canMutate || !hasSelectedOrActive);
-        toggleCurrentChatToolsButton(currentChatToolsUnhide, !canMutate || !hasSelectedOrActive);
-        toggleCurrentChatToolsButton(currentChatToolsDelete, !canMutate || !hasSelectedOrActive);
-        toggleCurrentChatToolsButton(currentChatToolsDeleteMode, !canMutate || chat.length === 0);
-        toggleCurrentChatToolsButton(currentChatToolsInsertBefore, !canMutate || !canInsert);
-        toggleCurrentChatToolsButton(currentChatToolsInsertAfter, !canMutate || !canInsert);
-    }
-
-    function getCurrentChatToolsSearchableText(message) {
-        // Approximate the DOM-based extraction that used to inspect
-        // .name_text / .mes_text / .mes_reasoning: parse each field as HTML
-        // and take textContent so tags/attributes don't leak into matches.
-        const parts = [
-            String(message?.name ?? ''),
-            String(message?.extra?.display_text ?? message?.mes ?? ''),
-            String(message?.extra?.reasoning ?? ''),
-        ].filter(Boolean);
-        if (!parts.length) return '';
-        const container = document.createElement('div');
-        container.innerHTML = parts.join('\n');
-        return (container.textContent || '').toLocaleLowerCase();
-    }
-
-    function collectCurrentChatMatches(query) {
-        const normalizedQuery = String(query ?? '').trim().toLocaleLowerCase();
-        /** @type {number[]} */
-        const found = [];
-
-        for (let messageId = 0; messageId < chat.length; messageId++) {
-            const message = chat[messageId];
-            if (!message) continue;
-
-            if (!normalizedQuery) {
-                found.push(messageId);
-                continue;
-            }
-
-            if (getCurrentChatToolsSearchableText(message).includes(normalizedQuery)) {
-                found.push(messageId);
-            }
-        }
-
-        return found;
-    }
-
-    function renderCurrentChatToolsList() {
-        currentChatToolsList.empty();
-
-        if (!currentChatToolsMatches.length) {
-            return;
-        }
-
-        const activeMessageId = getCurrentChatToolsMessageId();
-        const currentQuery = String(currentChatToolsQuery.val() ?? '').trim();
-        for (const messageId of currentChatToolsMatches) {
-            if (!Number.isInteger(messageId)) {
-                continue;
-            }
-
-            const message = chat[messageId];
-            const selected = currentChatToolsSelectedIds.has(messageId);
-            const active = messageId === activeMessageId;
-            const hidden = Boolean(message?.extra?.[IGNORE_SYMBOL]);
-
-            const row = $('<div class="current_chat_tools_list_item"></div>');
-            row.attr('data-mesid', String(messageId));
-            if (selected) {
-                row.addClass('selected');
-            }
-            if (active) {
-                row.addClass('active');
-            }
-
-            const checkbox = $('<input type="checkbox" class="chat_tools_select_box">');
-            checkbox.prop('checked', selected);
-
-            const body = $('<div class="flex-container flexFlowColumn flex1"></div>');
-            const meta = $('<div class="current_chat_tools_list_meta"></div>');
-            meta.append($('<span></span>').text(`#${messageId + 1}`));
-            meta.append($('<span></span>').text(getCurrentChatToolsRoleLabel(message)));
-            if (hidden) {
-                meta.append($('<span class="text_muted"></span>').text(t`Hidden from AI`));
-            }
-
-            const previewText = getCurrentChatToolsMessagePreview(message);
-            const preview = $('<div class="current_chat_tools_list_preview"></div>');
-            const previewDisplayText = truncateCurrentChatToolsPreview(previewText || t`(empty)`);
-            appendCurrentChatToolsHighlightedText(preview, previewDisplayText, currentQuery);
-            if (previewText) {
-                preview.attr('title', previewText);
-            }
-
-            body.append(meta);
-            body.append(preview);
-            row.append(checkbox);
-            row.append(body);
-            currentChatToolsList.append(row);
-        }
-    }
-
-    async function setCurrentChatToolsActiveMatch(index, { scroll = true, flash = false } = {}) {
-        if (!currentChatToolsMatches.length) {
-            currentChatToolsMatchIndex = -1;
-            clearCurrentChatToolsHighlight();
-            renderCurrentChatToolsList();
-            updateCurrentChatToolsStatus();
-            updateCurrentChatToolsButtons();
-            return;
-        }
-
-        currentChatToolsMatchIndex = ((index % currentChatToolsMatches.length) + currentChatToolsMatches.length) % currentChatToolsMatches.length;
-        const activeMessageId = getCurrentChatToolsMessageId();
-
-        // Lazy load: if the match lies outside the currently rendered DOM window
-        // (chat_truncation cap), expand via showMoreMessages() so we have a
-        // DOM node to scroll/highlight. This also sets manualTruncationOverride,
-        // which is intentional — searching signals the user wants to see history.
-        if (activeMessageId !== null && chatElement.find(`.mes[mesid="${activeMessageId}"]`).length === 0) {
-            await showMoreMessages(Number.MAX_SAFE_INTEGER);
-        }
-
-        clearCurrentChatToolsHighlight();
-        applyCurrentChatToolsMatchHighlights();
-        applyCurrentChatToolsInlineHighlights();
-        if (activeMessageId !== null) {
-            const activeMessage = chatElement.find(`.mes[mesid="${activeMessageId}"]`).first();
-            activeMessage.addClass('chat_tools_match_active');
-            if (flash) {
-                flashHighlight(activeMessage, 1000);
-            }
-        }
-
-        if (scroll && activeMessageId !== null) {
-            scrollCurrentChatToolsMessageIntoView(activeMessageId);
-        }
-
-        renderCurrentChatToolsList();
-        updateCurrentChatToolsStatus();
-        updateCurrentChatToolsButtons();
-    }
-
-    async function refreshCurrentChatMatches({ recollect = false, scroll = false, flash = false } = {}) {
-        const query = String(currentChatToolsQuery.val() ?? '').trim();
-        const previousActiveId = getCurrentChatToolsMessageId();
-
-        if (recollect || query !== currentChatToolsLastQuery) {
-            currentChatToolsMatches = collectCurrentChatMatches(query);
-            currentChatToolsLastQuery = query;
-
-            if (previousActiveId !== null) {
-                const index = currentChatToolsMatches.findIndex(id => id === previousActiveId);
-                currentChatToolsMatchIndex = index >= 0 ? index : 0;
-            }
-        }
-
-        if (!currentChatToolsMatches.length) {
-            currentChatToolsMatchIndex = -1;
-            clearCurrentChatToolsHighlight();
-            clearCurrentChatToolsInlineHighlights();
-            renderCurrentChatToolsList();
-            updateCurrentChatToolsStatus();
-            updateCurrentChatToolsButtons();
-            return;
-        }
-
-        if (currentChatToolsMatchIndex < 0 || currentChatToolsMatchIndex >= currentChatToolsMatches.length) {
-            currentChatToolsMatchIndex = 0;
-        }
-
-        await setCurrentChatToolsActiveMatch(currentChatToolsMatchIndex, { scroll, flash });
-    }
-
-    async function openCurrentChatToolsPanel() {
-        currentChatToolsPanel.removeClass('displayNone');
-        currentChatToolsQuery.trigger('focus');
-        await refreshCurrentChatMatches({ recollect: true, scroll: false });
-    }
-
-    function closeCurrentChatToolsPanel() {
-        currentChatToolsPanel.addClass('displayNone');
-        clearCurrentChatToolsHighlight();
-        clearCurrentChatToolsInlineHighlights();
-    }
-
-    async function toggleCurrentChatToolsPanel() {
-        if (isCurrentChatToolsOpen()) {
-            closeCurrentChatToolsPanel();
-            return;
-        }
-        await openCurrentChatToolsPanel();
-    }
-
-    function toMessageRanges(messageIds) {
-        if (!messageIds.length) {
-            return [];
-        }
-
-        const sortedIds = Array.from(new Set(messageIds)).sort((a, b) => a - b);
-        const ranges = [];
-        let start = sortedIds[0];
-        let end = sortedIds[0];
-
-        for (let i = 1; i < sortedIds.length; i++) {
-            const messageId = sortedIds[i];
-            if (messageId === end + 1) {
-                end = messageId;
-                continue;
-            }
-            ranges.push([start, end]);
-            start = messageId;
-            end = messageId;
-        }
-        ranges.push([start, end]);
-        return ranges;
-    }
-
-    async function applyActionToCurrentSelection(action) {
-        if (!canMutateCurrentChatToolsMessages()) {
-            toastr.info(getCurrentChatToolsReadOnlyText());
-            return;
-        }
-
-        const messageIds = getCurrentChatToolsSelectedMessageIds({ fallbackToActive: true });
-        if (!messageIds.length) {
-            toastr.info(t`No messages matched.`);
-            return;
-        }
-
-        if (action === 'hide' || action === 'unhide') {
-            const unhide = action === 'unhide';
-            for (const [start, end] of toMessageRanges(messageIds)) {
-                await hideChatMessageRange(start, end, unhide);
-            }
-        } else if (action === 'delete') {
-            if (power_user.confirm_message_delete) {
-                const confirmed = await callGenericPopup(t`Are you sure you want to delete selected messages?`, POPUP_TYPE.CONFIRM);
-                if (confirmed !== POPUP_RESULT.AFFIRMATIVE) {
-                    return;
-                }
-            }
-
-            for (const messageId of [...messageIds].sort((a, b) => b - a)) {
-                await deleteMessage(messageId, undefined, false);
-            }
-        }
-
-        currentChatToolsSelectedIds.clear();
-        currentChatToolsLastQuery = '';
-        await refreshCurrentChatMatches({ recollect: true, scroll: false });
-    }
-
-    function createCurrentChatToolsInsertedMessage(role, text) {
-        const baseMessage = {
-            send_date: getMessageTimeStamp(),
-            mes: text,
-            extra: {},
-        };
-
-        if (role === 'user') {
-            return {
-                ...baseMessage,
-                name: name1,
-                is_user: true,
-                is_system: false,
-            };
-        }
-
-        if (role === 'system') {
-            return {
-                ...baseMessage,
-                name: systemUserName,
-                is_user: false,
-                is_system: true,
-                force_avatar: system_avatar,
-                extra: {
-                    type: system_message_types.GENERIC,
-                },
-            };
-        }
-
-        return {
-            ...baseMessage,
-            name: name2,
-            is_user: false,
-            is_system: false,
-        };
-    }
-
-    function resolveInsertAnchorId(direction) {
-        const selectedMessageIds = getCurrentChatToolsSelectedMessageIds();
-        if (selectedMessageIds.length === 1) {
-            return selectedMessageIds[0];
-        }
-        if (selectedMessageIds.length > 1) {
-            return direction === 'before' ? selectedMessageIds[0] : selectedMessageIds[selectedMessageIds.length - 1];
-        }
-        return getCurrentChatToolsMessageId();
-    }
-
-    async function insertCurrentChatMessage(direction) {
-        if (!canMutateCurrentChatToolsMessages()) {
-            toastr.info(getCurrentChatToolsReadOnlyText());
-            return;
-        }
-
-        const text = String(currentChatToolsInsertText.val() ?? '').trim();
-        if (!text) {
-            toastr.warning(t`Message text cannot be empty.`);
-            return;
-        }
-
-        const role = String(currentChatToolsInsertRole.val() ?? 'assistant');
-        const explicitInsertAt = getCurrentChatToolsInsertAt();
-        let insertAt = 0;
-
-        if (Number.isNaN(explicitInsertAt)) {
-            toastr.warning(t`Insert position is invalid.`);
-            return;
-        }
-
-        if (Number.isFinite(explicitInsertAt)) {
-            const bounded = Math.max(0, Math.min(chat.length, explicitInsertAt));
-            insertAt = direction === 'before'
-                ? bounded
-                : Math.min(chat.length, bounded + 1);
-        } else {
-            const anchorId = resolveInsertAnchorId(direction);
-            insertAt = anchorId === null
-                ? (direction === 'before' ? 0 : chat.length)
-                : (direction === 'before' ? anchorId : anchorId + 1);
-        }
-
-        const message = createCurrentChatToolsInsertedMessage(role, text);
-        chat.splice(insertAt, 0, message);
-        chat_metadata.tainted = true;
-
-        const patched = await patchChatMessages([{ op: 'add', path: `/${insertAt}`, value: message }]);
-        if (!patched) {
-            // chat[] is already mutated; recover immediately rather than after
-            // a 1s debounce, otherwise a follow-up write can race a stale BE.
-            await saveChatConditional();
-        }
-
-        await settleMessageDeleted(insertAt);
-        await reloadCurrentChat();
-
-        currentChatToolsSelectedIds.clear();
-        currentChatToolsSelectedIds.add(insertAt);
-        currentChatToolsLastQuery = '';
-        currentChatToolsInsertText.val('');
-        await refreshCurrentChatMatches({ recollect: true, scroll: true, flash: true });
-    }
-
-    currentChatToolsQuery.on('input', async () => {
-        currentChatToolsLastQuery = '';
-        await refreshCurrentChatMatches({ recollect: true, scroll: false });
-    });
-
-    currentChatToolsQuery.on('keydown', async (event) => {
-        if (event.key !== 'Enter') {
-            return;
-        }
-        event.preventDefault();
-        if (currentChatToolsMatches.length === 0) {
-            await refreshCurrentChatMatches({ recollect: true, scroll: true });
-            return;
-        }
-        await setCurrentChatToolsActiveMatch(currentChatToolsMatchIndex + 1, { scroll: true, flash: true });
-    });
-
-    currentChatToolsInsertText.on('input', () => {
-        updateCurrentChatToolsButtons();
-    });
-
-    currentChatToolsInsertAt.on('input', () => {
-        updateCurrentChatToolsButtons();
-    });
-
-    currentChatToolsPrev.on('click', async (event) => {
-        event.preventDefault();
-        if (currentChatToolsPrev.hasClass('disabled')) {
-            return;
-        }
-        await setCurrentChatToolsActiveMatch(currentChatToolsMatchIndex - 1, { scroll: true, flash: true });
-    });
-
-    currentChatToolsNext.on('click', async (event) => {
-        event.preventDefault();
-        if (currentChatToolsNext.hasClass('disabled')) {
-            return;
-        }
-        await setCurrentChatToolsActiveMatch(currentChatToolsMatchIndex + 1, { scroll: true, flash: true });
-    });
-
-    currentChatToolsClose.on('click', (event) => {
-        event.preventDefault();
-        closeCurrentChatToolsPanel();
-    });
-
-    currentChatToolsSelectAll.on('click', (event) => {
-        event.preventDefault();
-        if (currentChatToolsSelectAll.hasClass('disabled')) {
-            return;
-        }
-        for (const messageId of getCurrentChatToolsVisibleMessageIds()) {
-            currentChatToolsSelectedIds.add(messageId);
-        }
-        renderCurrentChatToolsList();
-        updateCurrentChatToolsStatus();
-        updateCurrentChatToolsButtons();
-    });
-
-    currentChatToolsSelectInvert.on('click', (event) => {
-        event.preventDefault();
-        if (currentChatToolsSelectInvert.hasClass('disabled')) {
-            return;
-        }
-        for (const messageId of getCurrentChatToolsVisibleMessageIds()) {
-            if (currentChatToolsSelectedIds.has(messageId)) {
-                currentChatToolsSelectedIds.delete(messageId);
-            } else {
-                currentChatToolsSelectedIds.add(messageId);
-            }
-        }
-        renderCurrentChatToolsList();
-        updateCurrentChatToolsStatus();
-        updateCurrentChatToolsButtons();
-    });
-
-    currentChatToolsSelectClear.on('click', (event) => {
-        event.preventDefault();
-        if (currentChatToolsSelectClear.hasClass('disabled')) {
-            return;
-        }
-        currentChatToolsSelectedIds.clear();
-        renderCurrentChatToolsList();
-        updateCurrentChatToolsStatus();
-        updateCurrentChatToolsButtons();
-    });
-
-    currentChatToolsHide.on('click', async (event) => {
-        event.preventDefault();
-        if (currentChatToolsHide.hasClass('disabled')) {
-            return;
-        }
-        await applyActionToCurrentSelection('hide');
-    });
-
-    currentChatToolsUnhide.on('click', async (event) => {
-        event.preventDefault();
-        if (currentChatToolsUnhide.hasClass('disabled')) {
-            return;
-        }
-        await applyActionToCurrentSelection('unhide');
-    });
-
-    currentChatToolsDelete.on('click', async (event) => {
-        event.preventDefault();
-        if (currentChatToolsDelete.hasClass('disabled')) {
-            return;
-        }
-        await applyActionToCurrentSelection('delete');
-    });
-
-    currentChatToolsDeleteMode.on('click', (event) => {
-        event.preventDefault();
-        setTimeout(() => openMessageDelete(false), animation_duration);
-    });
-
-    currentChatToolsInsertBefore.on('click', async (event) => {
-        event.preventDefault();
-        if (currentChatToolsInsertBefore.hasClass('disabled')) {
-            return;
-        }
-        await insertCurrentChatMessage('before');
-    });
-
-    currentChatToolsInsertAfter.on('click', async (event) => {
-        event.preventDefault();
-        if (currentChatToolsInsertAfter.hasClass('disabled')) {
-            return;
-        }
-        await insertCurrentChatMessage('after');
-    });
-
-    currentChatToolsList.on('click', '.current_chat_tools_list_item', async (event) => {
-        const row = $(event.currentTarget);
-        const messageId = Number(row.attr('data-mesid'));
-        if (!Number.isInteger(messageId)) {
-            return;
-        }
-
-        const index = currentChatToolsMatches.findIndex(id => id === messageId);
-        if (index >= 0) {
-            currentChatToolsInsertAt.val(String(messageId));
-            await setCurrentChatToolsActiveMatch(index, { scroll: true, flash: true });
-        }
-    });
-
-    currentChatToolsList.on('click', '.chat_tools_select_box', (event) => {
-        event.stopPropagation();
-    });
-
-    currentChatToolsList.on('change', '.chat_tools_select_box', (event) => {
-        event.stopPropagation();
-        const checkbox = $(event.currentTarget);
-        const row = checkbox.closest('.current_chat_tools_list_item');
-        const messageId = Number(row.attr('data-mesid'));
-        if (!Number.isInteger(messageId)) {
-            return;
-        }
-
-        if (checkbox.prop('checked')) {
-            currentChatToolsSelectedIds.add(messageId);
-        } else {
-            currentChatToolsSelectedIds.delete(messageId);
-        }
-
-        renderCurrentChatToolsList();
-        updateCurrentChatToolsStatus();
-        updateCurrentChatToolsButtons();
-    });
-
-    const refreshCurrentChatToolsOnUpdate = async () => {
-        if (!isCurrentChatToolsOpen()) {
-            return;
-        }
-        currentChatToolsLastQuery = '';
-        await refreshCurrentChatMatches({ recollect: true, scroll: false });
-    };
-
-    eventSource.on(event_types.MESSAGE_SENT, refreshCurrentChatToolsOnUpdate);
-    eventSource.on(event_types.MESSAGE_RECEIVED, refreshCurrentChatToolsOnUpdate);
-    eventSource.on(event_types.MESSAGE_UPDATED, refreshCurrentChatToolsOnUpdate);
-    eventSource.on(event_types.MESSAGE_EDITED, refreshCurrentChatToolsOnUpdate);
-    eventSource.on(event_types.MESSAGE_DELETED, refreshCurrentChatToolsOnUpdate);
-    eventSource.on(event_types.CHAT_CHANGED, refreshCurrentChatToolsOnUpdate);
-    eventSource.on(event_types.CHAT_LOADED, refreshCurrentChatToolsOnUpdate);
+    currentChatTools.bindCurrentChatToolsHandlers();
 
     // Reset the auto-continue-on-truncated attempt counter on user-initiated
     // boundaries so a fresh conversational turn always gets full credit.
     eventSource.on(event_types.CHAT_CHANGED, resetAutoContinueOnTruncatedCounter);
     eventSource.on(event_types.MESSAGE_SENT, resetAutoContinueOnTruncatedCounter);
-
-    updateCurrentChatToolsButtons();
 
     const button = $('#options_button');
     const menu = $('#options');
@@ -14010,7 +12853,7 @@ jQuery(async function () {
         } else if (id == 'option_delete_mes') {
             setTimeout(() => openMessageDelete(fromSlashCommand, deleteToolCalls), animation_duration);
         } else if (id == 'option_search_chat') {
-            await toggleCurrentChatToolsPanel();
+            await currentChatTools.toggleCurrentChatToolsPanel();
         } else if (id == 'option_close_chat') {
             await closeCurrentChat();
         } else if (id === 'option_settings') {
@@ -14203,7 +13046,7 @@ jQuery(async function () {
                         hideSwipeButtons();
                     }
                 }
-                await messageEditDone(mes_edited);
+                await messageEditor.messageEditDone(mes_edited);
             }
             var edit_mes_id = Number($(this).closest('.mes').attr('mesid'));
 
@@ -14213,7 +13056,7 @@ jQuery(async function () {
 
     $(document).on('input', '#curEditTextarea', function () {
         if (power_user.auto_save_msg_edits === true) {
-            messageEditAuto($(this));
+            messageEditor.messageEditAuto($(this));
         }
     });
 
@@ -14286,7 +13129,7 @@ jQuery(async function () {
     });
 
     $(document).on('click', '.mes_edit_cancel', async function () {
-        await messageEditCancel.call(this, this_edit_mes_id);
+        await messageEditor.messageEditCancel.call(this, this_edit_mes_id);
     });
 
     $(document).on('click', '.mes_edit_up', async function () {
@@ -14294,7 +13137,7 @@ jQuery(async function () {
             return;
         }
         const targetId = Number(this_edit_mes_id) - 1;
-        await messageEditMove(this_edit_mes_id, targetId);
+        await messageEditor.messageEditMove(this_edit_mes_id, targetId);
     });
 
     $(document).on('click', '.mes_edit_down', async function () {
@@ -14303,7 +13146,7 @@ jQuery(async function () {
         }
 
         const targetId = Number(this_edit_mes_id) + 1;
-        await messageEditMove(this_edit_mes_id, targetId);
+        await messageEditor.messageEditMove(this_edit_mes_id, targetId);
     });
 
     $(document).on('click', '.mes_edit_copy', async function () {
@@ -14345,7 +13188,7 @@ jQuery(async function () {
     });
 
     $(document).on('click', '.mes_edit_done', async function () {
-        await messageEditDone($(this));
+        await messageEditor.messageEditDone($(this));
     });
 
     //Select chat

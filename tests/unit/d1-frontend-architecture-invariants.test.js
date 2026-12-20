@@ -13,8 +13,10 @@ import {
     createTempResponseLengthController,
 } from '../../public/scripts/generation/streaming-processor.js';
 import { createMessageMediaPipeline } from '../../public/scripts/messages/media-pipeline.js';
+import { createMessageEditorController } from '../../public/scripts/messages/editor.js';
 import { createMessageRenderer } from '../../public/scripts/messages/renderer.js';
 import { createNativeMobileShellController } from '../../public/scripts/shell/native-mobile-shell.js';
+import { createCurrentChatToolsController } from '../../public/scripts/ui/current-chat-tools.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SCRIPT_JS_PATH = path.join(REPO_ROOT, 'public/script.js');
@@ -39,7 +41,12 @@ const D2A_MODULES = [
     'public/scripts/chats/swipe-controller.js',
 ];
 
-const GUARDED_MODULES = [...D1_MODULES, ...D2A_MODULES];
+const D2B_MODULES = [
+    'public/scripts/ui/current-chat-tools.js',
+    'public/scripts/messages/editor.js',
+];
+
+const GUARDED_MODULES = [...D1_MODULES, ...D2A_MODULES, ...D2B_MODULES];
 
 const GUARDED_FACTORY_NAMES = new Set([
     'createGenerationRecoveryController',
@@ -53,6 +60,8 @@ const GUARDED_FACTORY_NAMES = new Set([
     'createChatPersistenceController',
     'createSettingsBootstrapController',
     'createSwipeController',
+    'createCurrentChatToolsController',
+    'createMessageEditorController',
 ]);
 
 const D2A_FACTORIES = [
@@ -65,6 +74,13 @@ const D2A_FACTORIES = [
     ['createMessageRenderer', createMessageRenderer],
     ['createSwipeController', createSwipeController],
 ];
+
+const D2B_FACTORIES = [
+    ['createCurrentChatToolsController', createCurrentChatToolsController],
+    ['createMessageEditorController', createMessageEditorController],
+];
+
+const TDZ_GUARDED_FACTORIES = [...D2A_FACTORIES, ...D2B_FACTORIES];
 
 const EXPECTED_SCRIPT_JS_EXPORTS = [
     'ANIMATION_DURATION_DEFAULT', 'CLIENT_VERSION', 'CONNECT_API_MAP', 'DEFAULT_PRINT_TIMEOUT',
@@ -566,7 +582,7 @@ describe('frontend architecture invariants', () => {
         expect(lineCount).toBeLessThan(15800);
     });
 
-    test('D1 + D2a factory calls in public/script.js do not eagerly pass non-function cyclic imports', () => {
+    test('D1 + D2a + D2b factory calls in public/script.js do not eagerly pass non-function cyclic imports', () => {
         const astCache = new Map();
         const scriptAst = parseModule(SCRIPT_JS_PATH);
         astCache.set(SCRIPT_JS_PATH, scriptAst);
@@ -612,14 +628,14 @@ describe('frontend architecture invariants', () => {
         expect(violations).toEqual([]);
     });
 
-    test('all 8 D2a factories construct without eagerly reading any host property', () => {
+    test('all D2a + D2b factories construct without eagerly reading any host property', () => {
         const tdzHost = new Proxy({}, {
             get(_target, prop) {
                 throw new ReferenceError(`Cannot access '${String(prop)}' before initialization`);
             },
         });
 
-        for (const [name, factory] of D2A_FACTORIES) {
+        for (const [name, factory] of TDZ_GUARDED_FACTORIES) {
             expect(() => factory(tdzHost)).not.toThrow();
             expect(name).toBeTruthy();
         }
