@@ -82,6 +82,20 @@ module.exports = {
                 'luker/no-raw-fs-in-endpoint': 'error',
             },
         },
+        {
+            // Request-handling layers must use strict secret resolution helpers
+            // instead of raw readSecret. See eslint-rules/no-raw-secret-read.cjs.
+            files: [
+                'src/endpoints/**/*.js',
+                'src/google/**/*.js',
+                'src/luker-dispatch/**/*.js',
+                'src/vectors/**/*.js',
+                'src/additional-headers.js',
+            ],
+            rules: {
+                'luker/no-raw-secret-read': 'error',
+            },
+        },
     ],
     ignorePatterns: [
         '**/node_modules/**',
