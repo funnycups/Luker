@@ -11,6 +11,7 @@ import {
     createLukerSelect,
     destroyLukerSelect,
     destroyLukerSelectsIn,
+    enhanceContainerSelects,
     enhanceLukerSelect,
     ensureLukerSelectStyles,
     isLukerSelectActive,
@@ -486,5 +487,180 @@ describe('lens-shared select engine', () => {
         expect(Array.from(document.querySelectorAll('.luker-select-option'), (el) => el.dataset.value))
             .toEqual(['shown-g']);
         groupedHandle.close();
+    });
+
+    test('ignores Enter, Escape, and Arrow keys during IME composition (isComposing or keyCode 229)', () => {
+        const select = document.createElement('select');
+        populateOptions(select, [
+            { value: 'a', label: 'Alpha', selected: true },
+            { value: 'b', label: 'Beta' },
+            { value: 'c', label: 'Gamma' },
+        ]);
+        document.body.appendChild(select);
+
+        const handle = enhanceLukerSelect(select, { searchable: true });
+        handle.open();
+        const searchInput = document.querySelector('.luker-select-search__input');
+        expect(searchInput).not.toBeNull();
+
+        // Active row starts at 'a' (index 0); move to 'b' normally first, then test IME guard
+        const imeDown = new KeyboardEvent('keydown', { key: 'ArrowDown', isComposing: true, bubbles: true, cancelable: true });
+        searchInput.dispatchEvent(imeDown);
+        expect(document.querySelector('.luker-select-option[data-active="true"]')?.dataset.value).toBe('a');
+
+        const ime229Down = new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 229, bubbles: true, cancelable: true });
+        searchInput.dispatchEvent(ime229Down);
+        expect(document.querySelector('.luker-select-option[data-active="true"]')?.dataset.value).toBe('a');
+
+        // Normal ArrowDown moves active row to 'b'
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+        expect(document.querySelector('.luker-select-option[data-active="true"]')?.dataset.value).toBe('b');
+
+        // IME Enter must NOT select 'b' or close dropdown
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
+        expect(handle.isOpen()).toBe(true);
+        expect(select.value).toBe('a');
+
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true }));
+        expect(handle.isOpen()).toBe(true);
+        expect(select.value).toBe('a');
+
+        // IME Escape must NOT close dropdown
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }));
+        expect(handle.isOpen()).toBe(true);
+
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }));
+        expect(handle.isOpen()).toBe(true);
+
+        // Non-IME Enter selects 'b' and closes dropdown
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        expect(handle.isOpen()).toBe(false);
+        expect(select.value).toBe('b');
+    });
+
+    test('observes subtree option and optgroup mutations and recomputes model on native change events', async () => {
+        const select = document.createElement('select');
+        const group = document.createElement('optgroup');
+        group.label = 'Tier 1';
+        const optA = document.createElement('option');
+        optA.value = 'a';
+        optA.textContent = 'Alpha';
+        optA.selected = true;
+        group.appendChild(optA);
+        select.appendChild(group);
+        document.body.appendChild(select);
+
+        const handle = enhanceLukerSelect(select);
+        expect(handle.trigger.querySelector('.luker-select-trigger__label')?.textContent).toBe('Alpha');
+
+        // Synchronous text edit + change event updates trigger immediately before microtasks
+        optA.textContent = 'Alpha Renamed Sync';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        expect(handle.trigger.querySelector('.luker-select-trigger__label')?.textContent).toBe('Alpha Renamed Sync');
+
+        // Subtree MutationObserver updates open panel and trigger without manual sync()
+        handle.open();
+        group.label = 'Tier Prime';
+        optA.firstChild.data = 'Alpha CharacterData';
+        const optB = document.createElement('option');
+        optB.value = 'b';
+        optB.textContent = 'Beta Dynamic';
+        optB.disabled = true;
+        group.appendChild(optB);
+
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(handle.trigger.querySelector('.luker-select-trigger__label')?.textContent).toBe('Alpha CharacterData');
+        expect(document.querySelector('.luker-select-group__name')?.textContent).toBe('Tier Prime');
+        const optionRows = Array.from(document.querySelectorAll('.luker-select-option'));
+        expect(optionRows.map((el) => el.dataset.value)).toEqual(['a', 'b']);
+        expect(optionRows[1].getAttribute('aria-disabled') || String(optionRows[1].disabled)).toBe('true');
+
+        handle.close();
+    });
+
+    test('syncs direct select.value, select.selectedIndex, and silent jQuery .val() writes and skips select2-hidden-accessible in enhanceContainerSelects', () => {
+        const __dirname = path.dirname(fileURLToPath(import.meta.url));
+        const jqSource = fs.readFileSync(
+            path.resolve(__dirname, '../../public/lib/jquery-3.5.1.min.js'),
+            'utf8',
+        );
+        const origJQuery = window.jQuery;
+        const origDollar = window.$;
+        const factory = new Function('window', 'document', jqSource);
+        factory.call(window, window, document);
+
+        try {
+            const container = document.createElement('div');
+            const normalSelect = document.createElement('select');
+            populateOptions(normalSelect, [
+                { value: 'none', label: 'None', selected: true },
+                { value: 'merge', label: 'Merge' },
+                { value: 'strict', label: 'Strict' },
+            ]);
+            const legacySelect2 = document.createElement('select');
+            legacySelect2.classList.add('select2-hidden-accessible');
+            populateOptions(legacySelect2, [{ value: 'x', label: 'Legacy' }]);
+            container.append(normalSelect, legacySelect2);
+            document.body.appendChild(container);
+
+            const handles = enhanceContainerSelects(container);
+            expect(handles).toHaveLength(1);
+            expect(handles[0].select).toBe(normalSelect);
+            expect(legacySelect2.classList.contains('luker-select-native')).toBe(false);
+
+            const handle = handles[0];
+            // Direct native .value assignment without dispatching change
+            normalSelect.value = 'merge';
+            expect(handle.trigger.querySelector('.luker-select-trigger__label')?.textContent).toBe('Merge');
+
+            // Direct native .selectedIndex assignment without dispatching change
+            normalSelect.selectedIndex = 2;
+            expect(handle.trigger.querySelector('.luker-select-trigger__label')?.textContent).toBe('Strict');
+
+            // Silent jQuery .val() without .trigger('change')
+            window.jQuery(normalSelect).val('none');
+            expect(handle.trigger.querySelector('.luker-select-trigger__label')?.textContent).toBe('None');
+
+            // Destroy restores clean instance descriptors on selectEl
+            destroyLukerSelect(normalSelect);
+            expect(Object.getOwnPropertyDescriptor(normalSelect, 'value')).toBeUndefined();
+            expect(Object.getOwnPropertyDescriptor(normalSelect, 'selectedIndex')).toBeUndefined();
+        } finally {
+            window.jQuery = origJQuery;
+            window.$ = origDollar;
+        }
+    });
+
+    test('closes open dropdown panel automatically when trigger becomes hidden via drawer close or zero client rects', () => {
+        const drawer = document.createElement('div');
+        drawer.className = 'openDrawer';
+        const selectEl = document.createElement('select');
+        populateOptions(selectEl, [
+            { value: 'a', label: 'Alpha' },
+            { value: 'b', label: 'Beta' },
+        ]);
+        drawer.appendChild(selectEl);
+        document.body.appendChild(drawer);
+
+        const handle = enhanceLukerSelect(selectEl);
+        handle.open();
+        expect(handle.isOpen()).toBe(true);
+
+        // Drawer switches to closedDrawer (display: none) -> reposition closes panel
+        drawer.classList.remove('openDrawer');
+        drawer.classList.add('closedDrawer');
+        window.dispatchEvent(new Event('resize'));
+        expect(handle.isOpen()).toBe(false);
+
+        // Reopen with visible drawer, then simulate zero client rects (layout hidden)
+        drawer.classList.remove('closedDrawer');
+        drawer.classList.add('openDrawer');
+        handle.open();
+        expect(handle.isOpen()).toBe(true);
+        handle.trigger.getClientRects = () => [];
+        window.dispatchEvent(new Event('resize'));
+        expect(handle.isOpen()).toBe(false);
     });
 });

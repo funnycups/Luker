@@ -9,6 +9,7 @@
 // in Node/jsdom unit tests without pulling in app bootstrap modules.
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const OVERLAY_DISMISS_SYMBOL = Symbol.for('luker.overlay.dismiss');
 
 const ACTION_ICON_PATHS = {
     check: 'M5 12.5l4.5 4.5L19 7.5',
@@ -361,6 +362,8 @@ export function createActionableExtensions(ctx) {
             role: 'menu',
             dataset: { lukerActionOwner: ownerKey },
             onPointerdown: (e) => e.stopPropagation(),
+            onMousedown: (e) => e.stopPropagation(),
+            onTouchstart: (e) => e.stopPropagation(),
             onClick: (e) => e.stopPropagation(),
         });
 
@@ -472,6 +475,7 @@ export function createActionableExtensions(ctx) {
         menu.style.top = `${Math.round(y)}px`;
 
         const mount = getMountTarget?.() || doc.body;
+        menu[OVERLAY_DISMISS_SYMBOL] = dismissContextMenu;
         mount.appendChild(menu);
         if (typeof menu.showPopover === 'function') {
             menu.setAttribute('popover', 'manual');
@@ -502,6 +506,7 @@ export function createActionableExtensions(ctx) {
         }, { capture: true, signal: ctxMenuAbort.signal });
 
         doc.addEventListener('keydown', (event) => {
+            if (event.isComposing || event.keyCode === 229) return;
             if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopImmediatePropagation();

@@ -375,6 +375,21 @@ describe('lens-shared select actionable extensions', () => {
             expect(shown).toContain(menu);
             expect(shown.indexOf(menu)).toBeGreaterThan(shown.indexOf(panel));
 
+            // mousedown / touchstart inside menu must stop propagation so drawer auto-close does not fire
+            const docMouseDown = jest.fn();
+            const docTouchStart = jest.fn();
+            document.addEventListener('mousedown', docMouseDown);
+            document.addEventListener('touchstart', docTouchStart);
+            try {
+                menu.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                menu.dispatchEvent(new Event('touchstart', { bubbles: true, cancelable: true }));
+                expect(docMouseDown).not.toHaveBeenCalled();
+                expect(docTouchStart).not.toHaveBeenCalled();
+            } finally {
+                document.removeEventListener('mousedown', docMouseDown);
+                document.removeEventListener('touchstart', docTouchStart);
+            }
+
             // Escape closes only the context menu and leaves dropdown open
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
             expect(document.querySelector('.luker-select-ctx-menu')).toBeNull();

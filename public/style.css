@@ -6393,13 +6393,10 @@ body:not(.movingUI) .drawer-content.maximized {
 }
 
 #openai_api-presets .preset_manager_select_row > select,
-#openai_api-presets .preset_manager_select_row > .select2-container {
+#openai_api-presets .preset_manager_select_row > .luker-select {
     flex: 1 1 16rem;
     min-width: min(100%, 16rem);
-}
-
-#openai_api-presets .preset_manager_select_row > .select2-container {
-    width: auto !important;
+    width: auto;
 }
 
 #openai_api-presets .preset_manager_select_row > .luker-char-bound-preset-badge,
@@ -6423,12 +6420,9 @@ body:not(.movingUI) .drawer-content.maximized {
 
 @container (max-width: 27rem) {
     #openai_api-presets .preset_manager_select_row > select,
-    #openai_api-presets .preset_manager_select_row > .select2-container {
+    #openai_api-presets .preset_manager_select_row > .luker-select {
         flex-basis: 100%;
-    }
-
-    #openai_api-presets .preset_manager_select_row > .select2-container {
-        width: 100% !important;
+        width: 100%;
     }
 
     #openai_api-presets .preset_manager_select_row > .luker-char-bound-preset-badge {

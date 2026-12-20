@@ -8,6 +8,7 @@ import {
     destroyLukerTagInput,
     enhanceLukerTagInput,
     ensureLukerTagInputStyles,
+    syncLukerTagInput,
 } from '../../public/scripts/lens-shared/tag-input.js';
 
 function createRegexAwareTokenizer() {
@@ -368,5 +369,117 @@ describe('lens-shared tag-input component', () => {
         expect(legacyBackspace.defaultPrevented).toBe(false);
         expect(handle.getValues()).toEqual(['existing']);
         expect(onRemove).not.toHaveBeenCalled();
+    });
+
+    test('defers comma tokenization during IME composition until compositionend', () => {
+        const select = document.createElement('select');
+        select.multiple = true;
+        document.body.appendChild(select);
+
+        const onAdd = jest.fn();
+        const handle = enhanceLukerTagInput(select, {
+            onAdd,
+            getSuggestions: (q) => [{ text: '魔法少女', count: 1 }].filter(i => i.text.includes(q)),
+        });
+
+        handle.input.focus();
+        handle.input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+        handle.input.value = 'mo,fa';
+        handle.input.dispatchEvent(new Event('input', { bubbles: true }));
+
+        // Must not tokenize or mutate preedit string while composing.
+        expect(handle.getValues()).toEqual([]);
+        expect(handle.input.value).toBe('mo,fa');
+        expect(onAdd).not.toHaveBeenCalled();
+
+        // Even without compositionstart, InputEvent.isComposing guards tokenization.
+        const composingInput = new Event('input', { bubbles: true });
+        Object.defineProperty(composingInput, 'isComposing', { value: true });
+        handle.input.dispatchEvent(composingInput);
+        expect(handle.getValues()).toEqual([]);
+        expect(handle.input.value).toBe('mo,fa');
+
+        // Finalizing IME composition commits comma-delimited tokens and updates suggestions.
+        handle.input.value = '魔法, 少女';
+        handle.input.dispatchEvent(new Event('compositionend', { bubbles: true }));
+        expect(handle.getValues()).toEqual(['魔法']);
+        expect(handle.input.value).toBe('少女');
+        expect(onAdd).toHaveBeenCalledTimes(1);
+        expect(onAdd).toHaveBeenCalledWith('魔法');
+    });
+
+    test('forwards initial and dynamically mutated data-macros attributes from backing select to visible input field', async () => {
+        const preConfigured = document.createElement('select');
+        preConfigured.multiple = true;
+        preConfigured.setAttribute('data-macros', '');
+        preConfigured.setAttribute('data-macros-autocomplete', 'always');
+        preConfigured.setAttribute('data-macros-autocomplete-style', 'expanded');
+        document.body.appendChild(preConfigured);
+
+        const preHandle = enhanceLukerTagInput(preConfigured);
+        expect(preHandle.input.hasAttribute('data-macros')).toBe(true);
+        expect(preHandle.input.getAttribute('data-macros')).toBe('');
+        expect(preHandle.input.getAttribute('data-macros-autocomplete')).toBe('always');
+        expect(preHandle.input.getAttribute('data-macros-autocomplete-style')).toBe('expanded');
+
+        const dynamicSelect = document.createElement('select');
+        dynamicSelect.multiple = true;
+        document.body.appendChild(dynamicSelect);
+
+        const dynHandle = enhanceLukerTagInput(dynamicSelect);
+        expect(dynHandle.input.hasAttribute('data-macros')).toBe(false);
+
+        dynamicSelect.dataset.macros = '';
+        await Promise.resolve();
+        expect(dynHandle.input.hasAttribute('data-macros')).toBe(true);
+        expect(dynHandle.input.getAttribute('data-macros')).toBe('');
+
+        dynamicSelect.removeAttribute('data-macros');
+        await Promise.resolve();
+        expect(dynHandle.input.hasAttribute('data-macros')).toBe(false);
+    });
+
+    test('syncLukerTagInput refreshes chips from backing select, closes suggestions when hidden, and captures Escape', () => {
+        const drawer = document.createElement('div');
+        drawer.className = 'openDrawer';
+        const select = document.createElement('select');
+        select.multiple = true;
+        drawer.appendChild(select);
+        document.body.appendChild(drawer);
+
+        const handle = enhanceLukerTagInput(select, {
+            getSuggestions: () => [{ text: 'alpha', count: 1 }],
+        });
+
+        // External DOM write to backing select synced via syncLukerTagInput
+        const opt = document.createElement('option');
+        opt.value = 'ext-tag';
+        opt.textContent = 'ext-tag';
+        opt.selected = true;
+        select.appendChild(opt);
+        syncLukerTagInput(select);
+        expect(handle.getValues()).toEqual(['ext-tag']);
+
+        // Open suggestions and verify Escape capture calls stopImmediatePropagation
+        handle.input.focus();
+        expect(handle.el.classList.contains('is-open')).toBe(true);
+        const laterCapture = jest.fn();
+        document.addEventListener('keydown', laterCapture, true);
+        try {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            expect(handle.el.classList.contains('is-open')).toBe(false);
+            expect(laterCapture).not.toHaveBeenCalled();
+        } finally {
+            document.removeEventListener('keydown', laterCapture, true);
+        }
+
+        // Open suggestions again and close drawer -> resize closes suggestions
+        handle.input.blur();
+        handle.input.focus();
+        expect(handle.el.classList.contains('is-open')).toBe(true);
+        drawer.classList.remove('openDrawer');
+        drawer.classList.add('closedDrawer');
+        window.dispatchEvent(new Event('resize'));
+        expect(handle.el.classList.contains('is-open')).toBe(false);
     });
 });

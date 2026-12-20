@@ -11,6 +11,12 @@ import { sharedIcon } from './ui.js';
 
 const STYLE_LINK_ID = 'luker-lens-shared-tag-input-css';
 const CONTROLLERS = new WeakMap();
+const OVERLAY_DISMISS_SYMBOL = Symbol.for('luker.overlay.dismiss');
+const MACRO_FORWARD_ATTRS = [
+    'data-macros',
+    'data-macros-autocomplete',
+    'data-macros-autocomplete-style',
+];
 
 let listCounter = 0;
 
@@ -183,6 +189,20 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
         'aria-controls': listId,
     });
 
+    const syncMacroAttributes = () => {
+        for (const attrName of MACRO_FORWARD_ATTRS) {
+            if (selectEl.hasAttribute(attrName)) {
+                const nextVal = selectEl.getAttribute(attrName) ?? '';
+                if (inputEl.getAttribute(attrName) !== nextVal) {
+                    inputEl.setAttribute(attrName, nextVal);
+                }
+            } else if (inputEl.hasAttribute(attrName)) {
+                inputEl.removeAttribute(attrName);
+            }
+        }
+    };
+    syncMacroAttributes();
+
     const chipsWrap = h('div', { class: 'luker-tag-input__chips' }, inputEl);
     wrapper.appendChild(chipsWrap);
 
@@ -255,6 +275,8 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
         } else {
             inputEl.removeAttribute('aria-label');
         }
+
+        syncMacroAttributes();
 
         if ((isDisabled || isHidden || selectEl.classList.contains('displayNone')) && panel) {
             closeSuggestions();
@@ -385,11 +407,29 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
         }
     };
 
-    const positionPanel = () => {
-        if (!panel || !wrapper.isConnected) {
-            if (panel && !wrapper.isConnected) {
-                closeSuggestions();
+    const isWrapperHidden = () => {
+        if (!wrapper.isConnected) return true;
+        const win = doc.defaultView || globalThis.window;
+        if (typeof wrapper.getClientRects === 'function') {
+            const rects = wrapper.getClientRects();
+            const hasLayoutEngine = Boolean(doc.documentElement?.getClientRects?.().length);
+            if (rects.length === 0 && (hasLayoutEngine || Object.prototype.hasOwnProperty.call(wrapper, 'getClientRects'))) {
+                return true;
             }
+        }
+        if (win?.getComputedStyle) {
+            for (let cur = wrapper; cur instanceof Element; cur = cur.parentElement) {
+                if (cur.hidden || cur.classList?.contains('closedDrawer')) return true;
+                if (win.getComputedStyle(cur).display === 'none') return true;
+            }
+        }
+        return false;
+    };
+
+    const positionPanel = () => {
+        if (!panel) return;
+        if (isWrapperHidden()) {
+            closeSuggestions();
             return;
         }
         const win = doc.defaultView || globalThis.window;
@@ -481,6 +521,14 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
         wrapper.classList.remove('is-open');
     };
 
+    const isExternalAutoCompleteOpen = () => {
+        if (doc.activeElement !== inputEl) {
+            return false;
+        }
+        const layer = inputEl.closest('dialog, body') || doc.body;
+        return Boolean(layer?.querySelector?.('.autoComplete-wrap, .autoComplete-detailsWrap'));
+    };
+
     const ensurePanelOpen = () => {
         if (panel) return;
         panel = h('div', {
@@ -507,6 +555,18 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
         openAbort = new AbortController();
         const { signal } = openAbort;
         const win = doc.defaultView || globalThis.window;
+        const hostDialog = wrapper.closest('dialog');
+        hostDialog?.addEventListener('close', closeSuggestions, { signal });
+
+        doc.addEventListener('keydown', (event) => {
+            if (!panel || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+            if (event.key === 'Escape' && !isExternalAutoCompleteOpen()) {
+                event.preventDefault();
+                event.stopPropagation();
+                event.stopImmediatePropagation();
+                closeSuggestions();
+            }
+        }, { capture: true, signal });
 
         doc.addEventListener('pointerdown', (event) => {
             const target = event.target;
@@ -654,7 +714,9 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
         wrapper.classList.remove('is-focused');
     }, { signal: persistentAbort.signal });
 
-    inputEl.addEventListener('input', () => {
+    let isComposing = false;
+
+    const handleInputTokenize = () => {
         if (destroyed || selectEl.disabled) return;
         const { tokens, remainder } = runTokenize(inputEl.value);
         if (tokens.length > 0) {
@@ -662,6 +724,21 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
             commitTokens(tokens, { action: 'tokenize' });
         }
         updateSuggestions();
+    };
+
+    inputEl.addEventListener('compositionstart', () => {
+        isComposing = true;
+    }, { signal: persistentAbort.signal });
+
+    inputEl.addEventListener('compositionend', () => {
+        isComposing = false;
+        handleInputTokenize();
+    }, { signal: persistentAbort.signal });
+
+    inputEl.addEventListener('input', (event) => {
+        if (destroyed || selectEl.disabled) return;
+        if (isComposing || event.isComposing) return;
+        handleInputTokenize();
     }, { signal: persistentAbort.signal });
 
     inputEl.addEventListener('paste', (event) => {
@@ -686,6 +763,12 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
     inputEl.addEventListener('keydown', (event) => {
         if (destroyed || selectEl.disabled) return;
         if (event.isComposing || event.keyCode === 229) return;
+        if (
+            isExternalAutoCompleteOpen()
+            && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === 'Tab' || event.key === 'Escape')
+        ) {
+            return;
+        }
         if (event.key === 'ArrowDown' && suggestionRows.length > 0) {
             event.preventDefault();
             event.stopPropagation();
@@ -755,7 +838,14 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
     });
     observer.observe(selectEl, {
         attributes: true,
-        attributeFilter: ['disabled', 'hidden', 'class', 'aria-label', 'placeholder'],
+        attributeFilter: [
+            'disabled',
+            'hidden',
+            'class',
+            'aria-label',
+            'placeholder',
+            ...MACRO_FORWARD_ATTRS,
+        ],
     });
 
     const handle = {
@@ -776,10 +866,23 @@ export function enhanceLukerTagInput(selectEl, options = {}) {
         sync,
     };
 
+    wrapper[OVERLAY_DISMISS_SYMBOL] = closeSuggestions;
     CONTROLLERS.set(selectEl, controller);
     renderChips();
 
     return handle;
+}
+
+/**
+ * Re-sync an enhanced `luker-tag-input` control with its backing `<select>`.
+ * @param {HTMLSelectElement | null | undefined} selectEl
+ */
+export function syncLukerTagInput(selectEl) {
+    if (!selectEl) return;
+    const ctrl = CONTROLLERS.get(selectEl);
+    if (ctrl) {
+        ctrl.sync();
+    }
 }
 
 /**

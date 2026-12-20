@@ -1150,7 +1150,7 @@
         grid-column: 1 / -1;
     }
 
-    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-edit :is(.world_entry_form_control, .range-block-range, .select2-container) {
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-edit :is(.world_entry_form_control, .range-block-range, .luker-select, .luker-tag-input) {
         min-width: 0;
         max-width: 100%;
     }
@@ -1163,81 +1163,10 @@
         max-width: 100%;
     }
 
-    /* Select2 keeps its inline search as an 18px textarea. Long mobile
-       placeholders then get clipped before the user can start searching. */
-    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-filter-grid .select2-selection--multiple {
-        box-sizing: border-box;
-        display: flex;
-        flex-wrap: wrap;
-        align-items: flex-start;
-        min-height: 42px;
-        height: auto;
-        padding: 3px 4px;
-        overflow: visible;
-    }
-
-    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-filter-grid .select2-selection--multiple .select2-selection__rendered {
-        display: flex;
-        flex: 1 1 100%;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 3px;
-        width: 100%;
-        min-width: 0;
-        margin: 0;
-        padding: 0;
-    }
-
-    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-filter-grid .select2-search--inline {
-        flex: 1 1 100%;
-        min-width: 0;
-        width: 100%;
-    }
-
-    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-filter-grid .select2-search--inline textarea.select2-search__field {
-        box-sizing: border-box;
-        display: block;
-        width: 100% !important;
-        min-width: 0 !important;
-        max-width: 100%;
-        min-height: 36px;
-        height: 36px;
-        margin: 0 !important;
-        padding: 6px 7px;
-        line-height: 1.25;
-        overflow: hidden;
-        overflow-wrap: anywhere;
-        resize: none;
-    }
-
-    /* Real phones skip Select2 and expose the native multiple list. Keep it
-       scrollable without letting a dynamic character/tag list dominate the card. */
-    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-filter-grid select[multiple]:not(.select2-hidden-accessible) {
-        box-sizing: border-box;
-        height: 6.5rem;
-        min-height: 0;
-        max-height: 6.5rem;
-        overflow-y: auto;
-        padding: 2px 0;
-    }
-
-    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-filter-grid:has(select[multiple]:not(.select2-hidden-accessible)) {
-        grid-template-columns: minmax(0, 1fr);
-    }
-
-    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-filter-grid select[multiple]:not(.select2-hidden-accessible) option {
-        padding: 0.3rem 0.5rem;
-        line-height: 1.3;
-    }
-
-    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-edit :is(select.widthNatural, select.widthFitContent) {
+    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-edit :is(select.widthNatural, select.widthFitContent, .luker-select, .luker-tag-input) {
         width: 100% !important;
         min-width: 0 !important;
         max-width: 100% !important;
-    }
-
-    #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-edit .select2-container {
-        width: 100% !important;
     }
 
     #WorldInfo #world_popup_entries_list > .world_entry .wi-entry-content-block {

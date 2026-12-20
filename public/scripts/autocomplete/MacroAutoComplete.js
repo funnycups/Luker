@@ -229,6 +229,38 @@ function handleNodeChange(node) {
     }
 }
 
+function cleanupRemovedElement(element) {
+    if (!(element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement)) {
+        return;
+    }
+    if (element.isConnected) {
+        return;
+    }
+    const ac = elementAutoCompleteMap.get(element);
+    if (ac) {
+        ac.destroy();
+        elementAutoCompleteMap.delete(element);
+    }
+    initializedElements.delete(element);
+}
+
+/**
+ * Handles node removals from MutationObserver - destroys autocomplete instances
+ * attached to removed inputs and their descendants.
+ *
+ * @param {Node} node - The removed node.
+ */
+function handleNodeRemoval(node) {
+    if (node.nodeType !== Node.ELEMENT_NODE || !(node instanceof Element)) {
+        return;
+    }
+    cleanupRemovedElement(node);
+    const children = node.querySelectorAll('textarea, input');
+    for (const child of children) {
+        cleanupRemovedElement(child);
+    }
+}
+
 /**
  * MutationObserver to watch for dynamically added elements with macro autocomplete attribute.
  * @type {MutationObserver}
@@ -236,6 +268,9 @@ function handleNodeChange(node) {
 const observer = new MutationObserver(mutations => {
     for (const mutation of mutations) {
         if (mutation.type === 'childList') {
+            for (const node of mutation.removedNodes) {
+                handleNodeRemoval(node);
+            }
             for (const node of mutation.addedNodes) {
                 handleNodeChange(node);
             }

@@ -14,6 +14,54 @@ import { createActionableExtensions } from './select-actions.js';
 const STYLE_LINK_ID = 'luker-lens-shared-select-css';
 const AUTO_SEARCH_THRESHOLD = 8;
 const CONTROLLERS = new WeakMap();
+const HOOKED_JQUERY_INSTANCES = new WeakSet();
+const HOOKED_SELECT_PROTOTYPES = new WeakSet();
+const OVERLAY_DISMISS_SYMBOL = Symbol.for('luker.overlay.dismiss');
+
+function ensureSelectPrototypeValueHooks(selectEl) {
+    const proto = selectEl ? Object.getPrototypeOf(selectEl) : null;
+    if (!proto || HOOKED_SELECT_PROTOTYPES.has(proto)) {
+        return;
+    }
+    HOOKED_SELECT_PROTOTYPES.add(proto);
+    for (const propName of ['value', 'selectedIndex']) {
+        const desc = Object.getOwnPropertyDescriptor(proto, propName);
+        if (!desc?.get || !desc?.set || !desc.configurable) continue;
+        Object.defineProperty(proto, propName, {
+            configurable: true,
+            enumerable: desc.enumerable,
+            get() {
+                return desc.get.call(this);
+            },
+            set(next) {
+                desc.set.call(this, next);
+                const ctrl = CONTROLLERS.get(this);
+                if (ctrl) {
+                    ctrl.notifyNativePropertyWrite();
+                }
+            },
+        });
+    }
+}
+
+function ensureJQuerySelectValHook(jq) {
+    if (typeof jq !== 'function' || !jq.valHooks || HOOKED_JQUERY_INSTANCES.has(jq)) {
+        return;
+    }
+    const selectHook = jq.valHooks.select;
+    if (!selectHook || typeof selectHook.set !== 'function') {
+        return;
+    }
+    HOOKED_JQUERY_INSTANCES.add(jq);
+    const origSet = selectHook.set;
+    selectHook.set = function lukerSelectValHookSet(elem, value, name) {
+        const ctrl = elem ? CONTROLLERS.get(elem) : null;
+        if (!ctrl) {
+            return origSet.call(this, elem, value, name);
+        }
+        return ctrl.runWithValueHookGuard(() => origSet.call(this, elem, value, name));
+    };
+}
 
 let panelCounter = 0;
 let ownerCounter = 0;
@@ -507,6 +555,55 @@ export function enhanceLukerSelect(selectEl, options = {}) {
     let visibleRows = [];
     let destroyed = false;
     let actionExt = null;
+    let observer = null;
+    let inInternalMutation = false;
+    let inNativeSetterSync = false;
+
+    const handleSelectMutations = (mutations) => {
+        if (destroyed) return;
+        const hasSubtreeChange = mutations.some((m) => (
+            m.type === 'childList'
+            || m.type === 'characterData'
+            || m.target !== selectEl
+        ));
+        if (hasSubtreeChange) {
+            currentModel = resolveCurrentModel();
+            if (isMultiple && cfg.preserveSelectionOrder) {
+                const liveSelected = Array.from(selectEl.selectedOptions, (opt) => String(opt.value ?? ''));
+                const liveSet = new Set(liveSelected);
+                selectedOrder = selectedOrder.filter((v) => liveSet.has(v));
+                for (const v of liveSelected) {
+                    if (!selectedOrder.includes(v)) selectedOrder.push(v);
+                }
+            }
+            actionExt?.pruneSelection?.();
+            syncTriggerAppearance();
+            if (panel) {
+                renderList({ keepActiveRow: true });
+                syncBulkToolbar();
+                positionPanel();
+            }
+            return;
+        }
+        syncTriggerAppearance();
+    };
+
+    const runInternalSelectMutation = (fn) => {
+        if (inInternalMutation) {
+            return fn();
+        }
+        const pendingExternal = observer ? observer.takeRecords() : [];
+        if (pendingExternal.length > 0) {
+            handleSelectMutations(pendingExternal);
+        }
+        inInternalMutation = true;
+        try {
+            return fn();
+        } finally {
+            observer?.takeRecords();
+            inInternalMutation = false;
+        }
+    };
 
     const rebuildActionExt = () => {
         if (actionExt) {
@@ -723,7 +820,9 @@ export function enhanceLukerSelect(selectEl, options = {}) {
                 : (currentModel.flatOptions[0]?.value ?? '');
             const isFollow = Boolean(cfg.follow) && hasSelection && val === String(firstValue);
             trigger.classList.toggle('is-follow', isFollow);
-            selectEl.classList.toggle('is-follow', isFollow);
+            runInternalSelectMutation(() => {
+                selectEl.classList.toggle('is-follow', isFollow);
+            });
 
             const showClear = Boolean(cfg.allowClear) && hasSelection && val !== '' && !isDisabled;
             clearSelectionBtn.hidden = !showClear;
@@ -738,23 +837,25 @@ export function enhanceLukerSelect(selectEl, options = {}) {
     const sync = (nextValue) => {
         if (destroyed) return;
         currentModel = resolveCurrentModel(isMultiple ? undefined : nextValue);
-        if (cfg.syncBackingOptions) {
-            syncNativeOptions(selectEl, currentModel.flatOptions, nextValue, isMultiple);
-        } else if (nextValue !== undefined) {
-            if (isMultiple) {
-                const ordered = normalizeToArray(nextValue);
-                const set = new Set(ordered);
-                for (const opt of selectEl.options) {
-                    opt.selected = set.has(opt.value);
+        runInternalSelectMutation(() => {
+            if (cfg.syncBackingOptions) {
+                syncNativeOptions(selectEl, currentModel.flatOptions, nextValue, isMultiple);
+            } else if (nextValue !== undefined) {
+                if (isMultiple) {
+                    const ordered = normalizeToArray(nextValue);
+                    const set = new Set(ordered);
+                    for (const opt of selectEl.options) {
+                        opt.selected = set.has(opt.value);
+                    }
+                    if (cfg.preserveSelectionOrder) {
+                        selectedOrder = ordered.filter((v) => Array.from(selectEl.options).some((o) => o.value === v));
+                        reorderPreservedOptions(selectedOrder);
+                    }
+                } else {
+                    selectEl.value = String(nextValue ?? '');
                 }
-                if (cfg.preserveSelectionOrder) {
-                    selectedOrder = ordered.filter((v) => Array.from(selectEl.options).some((o) => o.value === v));
-                    reorderPreservedOptions(selectedOrder);
-                }
-            } else {
-                selectEl.value = String(nextValue ?? '');
             }
-        }
+        });
         syncTriggerAppearance();
         actionExt?.pruneSelection?.();
         if (panel) {
@@ -769,7 +870,9 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         const prevScrollTop = listEl?.scrollTop ?? 0;
         currentModel = resolveCurrentModel();
         if (cfg.syncBackingOptions) {
-            syncNativeOptions(selectEl, currentModel.flatOptions, undefined, isMultiple);
+            runInternalSelectMutation(() => {
+                syncNativeOptions(selectEl, currentModel.flatOptions, undefined, isMultiple);
+            });
         }
         actionExt?.pruneSelection?.();
         syncTriggerAppearance();
@@ -792,11 +895,29 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         return currentModel.flatOptions.length >= AUTO_SEARCH_THRESHOLD;
     };
 
-    const positionPanel = () => {
-        if (!panel || !trigger.isConnected) {
-            if (panel && !trigger.isConnected) {
-                close({ restoreFocus: false });
+    const isTriggerHidden = () => {
+        if (!trigger.isConnected) return true;
+        const win = doc.defaultView || globalThis.window;
+        if (typeof trigger.getClientRects === 'function') {
+            const rects = trigger.getClientRects();
+            const hasLayoutEngine = Boolean(doc.documentElement?.getClientRects?.().length);
+            if (rects.length === 0 && (hasLayoutEngine || Object.prototype.hasOwnProperty.call(trigger, 'getClientRects'))) {
+                return true;
             }
+        }
+        if (win?.getComputedStyle) {
+            for (let cur = trigger; cur instanceof Element; cur = cur.parentElement) {
+                if (cur.hidden || cur.classList?.contains('closedDrawer')) return true;
+                if (win.getComputedStyle(cur).display === 'none') return true;
+            }
+        }
+        return false;
+    };
+
+    const positionPanel = () => {
+        if (!panel) return;
+        if (isTriggerHidden()) {
+            close({ restoreFocus: false });
             return;
         }
 
@@ -889,12 +1010,14 @@ export function enhanceLukerSelect(selectEl, options = {}) {
     const deselectMultiValue = (value) => {
         const strVal = String(value ?? '');
         let changed = false;
-        for (const opt of selectEl.options) {
-            if (opt.value === strVal && opt.selected) {
-                opt.selected = false;
-                changed = true;
+        runInternalSelectMutation(() => {
+            for (const opt of selectEl.options) {
+                if (opt.value === strVal && opt.selected) {
+                    opt.selected = false;
+                    changed = true;
+                }
             }
-        }
+        });
         if (cfg.preserveSelectionOrder) {
             selectedOrder = selectedOrder.filter((v) => v !== strVal);
         }
@@ -912,12 +1035,14 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         if (selectEl.disabled) return;
         if (isMultiple) {
             let changed = false;
-            for (const opt of selectEl.options) {
-                if (opt.selected) {
-                    opt.selected = false;
-                    changed = true;
+            runInternalSelectMutation(() => {
+                for (const opt of selectEl.options) {
+                    if (opt.selected) {
+                        opt.selected = false;
+                        changed = true;
+                    }
                 }
-            }
+            });
             selectedOrder = [];
             syncTriggerAppearance();
             if (panel) {
@@ -932,11 +1057,13 @@ export function enhanceLukerSelect(selectEl, options = {}) {
 
         const hasEmptyOption = Array.from(selectEl.options).some((opt) => opt.value === '');
         const wasSelected = selectEl.selectedIndex >= 0 && selectEl.value !== '';
-        if (hasEmptyOption) {
-            selectEl.value = '';
-        } else {
-            selectEl.selectedIndex = -1;
-        }
+        runInternalSelectMutation(() => {
+            if (hasEmptyOption) {
+                selectEl.value = '';
+            } else {
+                selectEl.selectedIndex = -1;
+            }
+        });
         syncTriggerAppearance();
         if (panel) {
             renderList({ keepActiveRow: true });
@@ -957,7 +1084,9 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         if (!changed) {
             return;
         }
-        selectEl.value = strVal;
+        runInternalSelectMutation(() => {
+            selectEl.value = strVal;
+        });
         syncTriggerAppearance();
         if (panel) {
             renderList({ keepActiveRow: true });
@@ -971,17 +1100,19 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         const opt = Array.from(selectEl.options).find((o) => o.value === strVal);
         if (!opt || opt.disabled) return;
         const nextSelected = !opt.selected;
-        opt.selected = nextSelected;
-        if (cfg.preserveSelectionOrder) {
-            if (nextSelected) {
-                selectedOrder = [...selectedOrder.filter((v) => v !== strVal), strVal];
-                if (opt.parentNode) {
-                    opt.parentNode.appendChild(opt);
+        runInternalSelectMutation(() => {
+            opt.selected = nextSelected;
+            if (cfg.preserveSelectionOrder) {
+                if (nextSelected) {
+                    selectedOrder = [...selectedOrder.filter((v) => v !== strVal), strVal];
+                    if (opt.parentNode) {
+                        opt.parentNode.appendChild(opt);
+                    }
+                } else {
+                    selectedOrder = selectedOrder.filter((v) => v !== strVal);
                 }
-            } else {
-                selectedOrder = selectedOrder.filter((v) => v !== strVal);
             }
-        }
+        });
         syncTriggerAppearance();
         if (shouldCloseOnSelect()) {
             close({ restoreFocus: true });
@@ -1274,7 +1405,9 @@ export function enhanceLukerSelect(selectEl, options = {}) {
 
         currentModel = resolveCurrentModel();
         if (cfg.syncBackingOptions) {
-            syncNativeOptions(selectEl, currentModel.flatOptions, undefined, isMultiple);
+            runInternalSelectMutation(() => {
+                syncNativeOptions(selectEl, currentModel.flatOptions, undefined, isMultiple);
+            });
         }
         syncTriggerAppearance();
 
@@ -1381,6 +1514,8 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         openAbort = new AbortController();
         const { signal } = openAbort;
         const win = doc.defaultView || globalThis.window;
+        const hostDialog = trigger.closest('dialog');
+        hostDialog?.addEventListener('close', () => close({ restoreFocus: false }), { signal });
 
         doc.addEventListener('pointerdown', (event) => {
             const target = event.target;
@@ -1391,7 +1526,11 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         }, { capture: true, signal });
 
         doc.addEventListener('keydown', (event) => {
-            if (!panel) return;
+            if (!panel || !panel.isConnected || !trigger.isConnected) {
+                close({ restoreFocus: false });
+                return;
+            }
+            if (event.isComposing || event.keyCode === 229) return;
             if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopImmediatePropagation();
@@ -1538,6 +1677,7 @@ export function enhanceLukerSelect(selectEl, options = {}) {
 
     trigger.addEventListener('keydown', (event) => {
         if (panel) return;
+        if (event.isComposing || event.keyCode === 229) return;
         const target = event.target;
         if (target instanceof Element && target.closest('.luker-select-chip__remove')) {
             return;
@@ -1557,6 +1697,7 @@ export function enhanceLukerSelect(selectEl, options = {}) {
 
     const onNativeValueEvent = () => {
         if (destroyed) return;
+        currentModel = resolveCurrentModel();
         if (isMultiple && cfg.preserveSelectionOrder) {
             const liveSelected = Array.from(selectEl.selectedOptions, (opt) => String(opt.value ?? ''));
             const liveSet = new Set(liveSelected);
@@ -1565,18 +1706,25 @@ export function enhanceLukerSelect(selectEl, options = {}) {
                 if (!selectedOrder.includes(v)) selectedOrder.push(v);
             }
         }
+        actionExt?.pruneSelection?.();
         syncTriggerAppearance();
         if (panel) {
             renderList({ keepActiveRow: true });
+            syncBulkToolbar();
             positionPanel();
         }
     };
+
+    ensureSelectPrototypeValueHooks(selectEl);
 
     selectEl.addEventListener('change', onNativeValueEvent, { signal: persistentAbort.signal });
     selectEl.addEventListener('input', onNativeValueEvent, { signal: persistentAbort.signal });
 
     const hostWin = doc.defaultView || globalThis.window;
-    const hostJQuery = typeof hostWin?.jQuery === 'function' ? hostWin.jQuery : null;
+    const hostJQuery = typeof hostWin?.jQuery === 'function'
+        ? hostWin.jQuery
+        : (typeof globalThis.jQuery === 'function' ? globalThis.jQuery : null);
+    ensureJQuerySelectValHook(hostJQuery);
     const onJQueryChange = (event) => {
         if (event?.originalEvent) return;
         onNativeValueEvent();
@@ -1588,14 +1736,27 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         }
     }
 
-    const observer = new MutationObserver(() => {
-        if (!destroyed) {
-            syncTriggerAppearance();
+    observer = new MutationObserver((mutations) => {
+        if (!destroyed && !inInternalMutation) {
+            handleSelectMutations(mutations);
         }
     });
     observer.observe(selectEl, {
+        childList: true,
+        subtree: true,
+        characterData: true,
         attributes: true,
-        attributeFilter: ['disabled', 'hidden', 'class', 'aria-label', 'aria-labelledby', 'multiple'],
+        attributeFilter: [
+            'disabled',
+            'hidden',
+            'class',
+            'aria-label',
+            'aria-labelledby',
+            'multiple',
+            'label',
+            'value',
+            'selected',
+        ],
     });
 
     const handle = {
@@ -1628,8 +1789,31 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         close,
         isOpen: () => Boolean(panel),
         getPanel: () => panel,
+        notifyNativePropertyWrite() {
+            if (destroyed || inInternalMutation || inNativeSetterSync) return;
+            inNativeSetterSync = true;
+            try {
+                onNativeValueEvent();
+            } finally {
+                inNativeSetterSync = false;
+            }
+        },
+        runWithValueHookGuard(fn) {
+            if (destroyed || inInternalMutation || inNativeSetterSync) {
+                return fn();
+            }
+            inNativeSetterSync = true;
+            try {
+                const res = fn();
+                onNativeValueEvent();
+                return res;
+            } finally {
+                inNativeSetterSync = false;
+            }
+        },
     };
 
+    wrapper[OVERLAY_DISMISS_SYMBOL] = () => close({ restoreFocus: false });
     CONTROLLERS.set(selectEl, controller);
     sync();
 
@@ -1894,6 +2078,7 @@ export function enhanceContainerSelects(container, { excludeSelector = '', optio
     for (const selectEl of container.querySelectorAll('select')) {
         if (!(selectEl instanceof HTMLSelectElement)) continue;
         if (CONTROLLERS.has(selectEl) || selectEl.classList.contains('luker-select-native')) continue;
+        if (selectEl.classList.contains('select2-hidden-accessible')) continue;
         if (selectEl.matches('[data-luker-select-skip]')) continue;
         if (excludeSelector && selectEl.matches(excludeSelector)) continue;
         const resolvedOptions = typeof getOptions === 'function' ? (getOptions(selectEl) ?? {}) : options;
@@ -1934,6 +2119,20 @@ export function destroyLukerSelect(selectEl) {
     const ctrl = CONTROLLERS.get(selectEl);
     if (ctrl) {
         ctrl.handle.destroy();
+    }
+}
+
+/**
+ * Close any open `luker-select` dropdown panels inside `rootEl` without destroying controls.
+ * @param {Element | Document | null | undefined} rootEl
+ */
+export function closeLukerSelectsIn(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+    for (const selectEl of rootEl.querySelectorAll('select.luker-select-native')) {
+        const ctrl = CONTROLLERS.get(selectEl);
+        if (ctrl?.isOpen()) {
+            ctrl.close({ restoreFocus: false });
+        }
     }
 }
 

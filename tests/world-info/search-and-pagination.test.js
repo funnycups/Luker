@@ -1,5 +1,5 @@
 import { describe, test, expect, jest } from '@jest/globals';
-import { normalizeSearchText, paginateSelect2Options } from '../../public/scripts/lib/search-normalize.js';
+import { normalizeSearchText } from '../../public/scripts/lib/search-normalize.js';
 
 await jest.unstable_mockModule('../../public/scripts/power-user.js', () => ({
     fuzzySearchCharacters: () => [],
@@ -28,25 +28,6 @@ describe('search-normalize', () => {
         expect(normalizeSearchText('❤️World')).toBe('❤world');
         expect(normalizeSearchText('')).toBe('');
         expect(normalizeSearchText(null)).toBe('');
-    });
-
-    test('paginateSelect2Options filters case/accent-insensitively and paginates with accurate more flag', () => {
-        const items = Array.from({ length: 120 }, (_, i) => ({
-            id: String(i),
-            text: i === 5 ? 'Café Special' : `Keyword_${String(i).padStart(3, '0')}`,
-        }));
-
-        const p1 = paginateSelect2Options(items, { page: 1, pageSize: 50 });
-        expect(p1.results).toHaveLength(50);
-        expect(p1.pagination).toEqual({ more: true });
-
-        const p3 = paginateSelect2Options(items, { page: 3, pageSize: 50 });
-        expect(p3.results).toHaveLength(20);
-        expect(p3.pagination).toEqual({ more: false });
-
-        const filtered = paginateSelect2Options(items, { query: 'cafe', page: 1, pageSize: 50 });
-        expect(filtered.results).toEqual([{ id: '5', text: 'Café Special' }]);
-        expect(filtered.pagination).toEqual({ more: false });
     });
 });
 

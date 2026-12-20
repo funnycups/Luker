@@ -649,7 +649,7 @@ export async function openCharacterLorebookDialog({
         if (!hasNewerPendingPrimary(seq)) {
             syncAll();
         }
-        toastr?.success?.(formatMessage(tr("Primary lorebook set to '${0}'."), nextPrimary));
+        toastr?.success?.(formatMessage(tr('Primary lorebook set to \'${0}\'.'), nextPrimary));
     }
 
     async function handleCreatePrimary() {
@@ -662,7 +662,7 @@ export async function openCharacterLorebookDialog({
         }
         const lowerTarget = trimmedName.toLowerCase();
         if (currentWorldNames.some((existing) => existing.toLowerCase() === lowerTarget)) {
-            showNewError(formatMessage(tr("A lorebook named '${0}' already exists."), trimmedName));
+            showNewError(formatMessage(tr('A lorebook named \'${0}\' already exists.'), trimmedName));
             newInput.focus();
             return;
         }
@@ -690,8 +690,8 @@ export async function openCharacterLorebookDialog({
         if (created === false || createError) {
             const detail = createError ? buildErrorDetail(createError) : '';
             const msg = detail
-                ? formatMessage(tr("Failed to create lorebook '${0}': ${1}"), trimmedName, detail)
-                : formatMessage(tr("Failed to create lorebook '${0}'."), trimmedName);
+                ? formatMessage(tr('Failed to create lorebook \'${0}\': ${1}'), trimmedName, detail)
+                : formatMessage(tr('Failed to create lorebook \'${0}\'.'), trimmedName);
             showNewError(msg);
             toastr?.error?.(msg);
             return;
@@ -707,7 +707,7 @@ export async function openCharacterLorebookDialog({
             } catch (err) {
                 console.error('Failed to refresh lorebook list after creation', err);
                 const detail = buildErrorDetail(err);
-                toastr?.error?.(formatMessage(tr("Failed to refresh lorebooks after creating '${0}': ${1}"), trimmedName, detail));
+                toastr?.error?.(formatMessage(tr('Failed to refresh lorebooks after creating \'${0}\': ${1}'), trimmedName, detail));
                 if (destroyed) return;
                 if (!currentWorldNames.includes(trimmedName)) {
                     currentWorldNames = [...currentWorldNames, trimmedName];
@@ -752,7 +752,7 @@ export async function openCharacterLorebookDialog({
         }
 
         syncAll();
-        toastr?.success?.(formatMessage(tr("Created and bound lorebook '${0}'."), trimmedName));
+        toastr?.success?.(formatMessage(tr('Created and bound lorebook \'${0}\'.'), trimmedName));
     }
 
     const cleanup = () => {
