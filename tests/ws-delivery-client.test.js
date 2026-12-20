@@ -594,6 +594,47 @@ describe('lukerDelivery request inactivity timeout', () => {
         });
     });
 
+    test('sends ws ack when terminal dispatch error or aborted error frame with seq is consumed', async () => {
+        const { delivery, ws } = await fixture.connect();
+
+        const subErr = delivery.subscribe('req-err-ack-1', {}, {
+            attempt: 1,
+            transientSessionId: 'sess-err-1',
+        });
+        ws._receive({ type: 'head', request_id: 'req-err-ack-1', seq: 1, status: 200, headers: {} });
+        await expect(subErr.headPromise).resolves.toEqual({ status: 200, headers: {} });
+        ws._receive({ type: 'error', request_id: 'req-err-ack-1', seq: 2, attempt: 1, code: 'internal', message: 'stream crashed' });
+        await expect(subErr.stream.getReader().read()).rejects.toThrow('stream crashed');
+
+        const subAbort = delivery.subscribe('req-abort-ack-1', {}, { attempt: 3 });
+        ws._receive({ type: 'error', request_id: 'req-abort-ack-1', seq: 4, attempt: 3, code: 'aborted', message: 'stopped' });
+        await expect(subAbort.headPromise).rejects.toMatchObject({ name: 'AbortError' });
+        await expect(subAbort.stream.getReader().read()).rejects.toMatchObject({ name: 'AbortError' });
+
+        // Un-sequenced control error (not_found) must NOT send an ack with invalid seq.
+        const subNotFound = delivery.subscribe('req-notfound-no-ack', {});
+        ws._receive({ type: 'error', request_id: 'req-notfound-no-ack', code: 'not_found', message: 'task not found' });
+        await expect(subNotFound.headPromise).rejects.toMatchObject({ code: 'not_found' });
+        await expect(subNotFound.stream.getReader().read()).rejects.toMatchObject({ code: 'not_found' });
+
+        const ackFrames = ws.sent.map(raw => JSON.parse(raw)).filter(f => f.type === 'ack');
+        expect(ackFrames).toEqual([
+            {
+                type: 'ack',
+                request_id: 'req-err-ack-1',
+                seq: 2,
+                attempt: 1,
+                transient_session_id: 'sess-err-1',
+            },
+            {
+                type: 'ack',
+                request_id: 'req-abort-ack-1',
+                seq: 4,
+                attempt: 3,
+            },
+        ]);
+    });
+
     test('visibilitychange:visible probes live socket and detaches half-open zombie stuck in CLOSING', async () => {
         const docListeners = new Map();
         const winListeners = new Map();
@@ -888,6 +929,39 @@ describe('lukerDelivery request inactivity timeout', () => {
             request_id: 'req-defer-1',
             attempt: 2,
         }));
+    });
+
+    test('ackPersist sends ack_persist immediately when open, retires active deferral, and flushes queued ack_persist on reconnect', async () => {
+        const { delivery, ws: ws1 } = await fixture.connect({ reconnectBackoffMs: 5 });
+        delivery.deferPersist('req-ackp-open', { attempt: 2 });
+        delivery.ackPersist('req-ackp-open');
+        delivery.releasePersistDeferral('req-ackp-open');
+
+        expect(ws1.sent).toContainEqual(JSON.stringify({
+            type: 'ack_persist',
+            request_id: 'req-ackp-open',
+            attempt: 2,
+        }));
+        expect(ws1.sent).not.toContainEqual(JSON.stringify({
+            type: 'resume_persist',
+            request_id: 'req-ackp-open',
+            attempt: 2,
+        }));
+
+        // Queue ackPersist while disconnected -> flushed on reconnect without re-sending retired defer_persist.
+        delivery.deferPersist('req-ackp-offline', { attempt: 1 });
+        ws1.close();
+        delivery.ackPersist('req-ackp-offline');
+        delivery.releasePersistDeferral('req-ackp-offline');
+
+        await waitFor(() => fixture.sockets.length >= 2 && fixture.sockets[1].readyState === 1);
+        const ws2 = fixture.sockets[1];
+        expect(ws2.sent).toContainEqual(JSON.stringify({
+            type: 'ack_persist',
+            request_id: 'req-ackp-offline',
+            attempt: 1,
+        }));
+        expect(ws2.sent.some(raw => raw.includes('"defer_persist"'))).toBe(false);
     });
 
     test('client sends attempt on subscribe/resume/unsubscribe/ack and drops stale-attempt inbound frames', async () => {

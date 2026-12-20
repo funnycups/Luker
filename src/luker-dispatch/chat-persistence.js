@@ -23,17 +23,6 @@ import {
 } from '../ws-delivery/task-store.js';
 
 const DEFAULT_LUKER_GENERATION_ACK_GRACE_MS = Math.max(1000, Number(getConfigValue('generationAckGraceMs', 15_000, 'number')) || 15_000);
-let persistenceAckGraceMsOverride = null;
-
-function getPersistenceAckGraceMs() {
-    return persistenceAckGraceMsOverride ?? DEFAULT_LUKER_GENERATION_ACK_GRACE_MS;
-}
-
-export function setPersistenceAckGraceMsForTest(graceMs) {
-    persistenceAckGraceMsOverride = graceMs == null
-        ? null
-        : Math.max(1, Math.floor(Number(graceMs) || 1));
-}
 
 // Live-text progress feed for recovery subscribers (/jobs/events-stream).
 // Every status frame carries the FULL accumulated text, so notifying on each
@@ -105,7 +94,7 @@ function armPersistenceTimer(task, state) {
     state.persistenceTimer = setTimeout(() => {
         state.persistenceTimer = null;
         void persistTaskIfUnacked(task);
-    }, getPersistenceAckGraceMs());
+    }, state.ackGraceMs);
     // A pending grace period must not keep the process alive during shutdown.
     state.persistenceTimer.unref?.();
 }
@@ -199,10 +188,10 @@ export function getTaskDisplayText(task) {
  * carrying an explicit `persist_target`.
  *
  * @param {object} task
- * @param {{ request: object, persistTarget: object }} options
+ * @param {{ request: object, persistTarget: object, ackGraceMs?: number }} options
  * @returns {object | null}
  */
-export function attachChatPersistence(task, { request, persistTarget } = {}) {
+export function attachChatPersistence(task, { request, persistTarget, ackGraceMs } = {}) {
     if (!task || typeof task !== 'object' || task.transientSessionId) {
         return null;
     }
@@ -215,12 +204,17 @@ export function attachChatPersistence(task, { request, persistTarget } = {}) {
         clearPersistenceTimers(existing);
     }
 
+    const resolvedAckGraceMs = Number.isFinite(ackGraceMs) && ackGraceMs > 0
+        ? Math.max(1, Math.floor(ackGraceMs))
+        : DEFAULT_LUKER_GENERATION_ACK_GRACE_MS;
+
     const state = {
         persistTarget,
         chatKey: getPersistChatKey(persistTarget),
         requestMeta: buildRequestMeta(request, persistTarget),
         userRoot: String(request?.user?.directories?.root || ''),
         modelName: String(request?.body?.model || ''),
+        ackGraceMs: resolvedAckGraceMs,
         text: '',
         parsedTurn: null,
         toolCallPreview: '',

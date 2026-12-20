@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { afterEach, describe, expect, jest, test } from '@jest/globals';
+import { describe, expect, jest, test } from '@jest/globals';
 import {
     abortDeliveryTaskForInspector,
     acknowledgeDeliveredTask,
@@ -9,18 +9,18 @@ import {
     cancelDeliveryTaskForRequest,
     completeDeliveryTask,
     createDeliveryTask,
+    createDeliveryTaskStore,
     failDeliveryTask,
-    getDeliveryTaskByteBudgetStats,
     getDeliveryTaskForRequest,
     getTaskByRequestId,
     getTaskFromRequest,
     markDeliveryTaskExternallyAcked,
     markDeliveryTaskPersisted,
     notifyTaskStatus,
+    pruneDeliveryTasks,
     registerTaskHooks,
     releaseTaskPayloadBuffers,
     releaseTransientDeliveryTasks,
-    setDeliveryTaskByteBudgetForTest,
     setDeliveryTaskStatus,
     setTaskExternalAckRequired,
     setTaskSettlePromise,
@@ -43,10 +43,6 @@ function baseReq(overrides = {}) {
 }
 
 describe('Layer 1 delivery task store', () => {
-    afterEach(() => {
-        setDeliveryTaskByteBudgetForTest(null);
-    });
-
     test('creates a pure transport task without chat or parser properties and binds to request', () => {
         const req = baseReq();
         const task = createDeliveryTask(req, { taskId: 'ts-pure-1', endpoint: 'sd/comfy' });
@@ -285,7 +281,7 @@ describe('Layer 1 delivery task store', () => {
     });
 
     test('byte budget evicts oldest terminal tasks (including transient) while protecting active tasks and running onEvict hooks', async () => {
-        setDeliveryTaskByteBudgetForTest(96 * 1024);
+        const store = createDeliveryTaskStore({ byteBudgetBytes: 96 * 1024 });
         const dir = (await currentScopeForResources().directory('ts-budget')).path;
         const session = await createTransientSession({
             userHandle: 'task-store-alice',
@@ -294,26 +290,26 @@ describe('Layer 1 delivery task store', () => {
         });
         const evictedIds = [];
         try {
-            const transientTask = createDeliveryTask(baseReq({
+            const transientTask = store.createDeliveryTask(baseReq({
                 headers: { [TRANSIENT_SESSION_HEADER.toLowerCase()]: session.id },
             }), { taskId: 'ts-budget-transient', endpoint: 'chat-completions' });
             registerTaskHooks(transientTask, { onEvict: (t) => evictedIds.push(t.id) });
-            appendDeliveryEvent(transientTask, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 65) });
-            completeDeliveryTask(transientTask);
+            store.appendDeliveryEvent(transientTask, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 65) });
+            store.completeDeliveryTask(transientTask);
 
-            const activeTask = createDeliveryTask(baseReq(), { taskId: 'ts-budget-active', endpoint: 'sd/comfy' });
-            appendDeliveryEvent(activeTask, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 66) });
+            const activeTask = store.createDeliveryTask(baseReq(), { taskId: 'ts-budget-active', endpoint: 'sd/comfy' });
+            store.appendDeliveryEvent(activeTask, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 66) });
 
-            const triggerTask = createDeliveryTask(baseReq(), { taskId: 'ts-budget-trigger', endpoint: 'sd/comfy' });
-            appendDeliveryEvent(triggerTask, { kind: 'chunk', data: Buffer.alloc(16 * 1024, 67) });
+            const triggerTask = store.createDeliveryTask(baseReq(), { taskId: 'ts-budget-trigger', endpoint: 'sd/comfy' });
+            store.appendDeliveryEvent(triggerTask, { kind: 'chunk', data: Buffer.alloc(16 * 1024, 67) });
 
             expect(evictedIds).toContain('ts-budget-transient');
-            expect(getTaskByRequestId('ts-budget-transient', 'task-store-alice', session.id)).toBeNull();
-            expect(getTaskByRequestId('ts-budget-active', 'task-store-alice')).toBe(activeTask);
-            expect(getDeliveryTaskByteBudgetStats().totalBytes).toBeLessThanOrEqual(96 * 1024);
+            expect(store.getTaskByRequestId('ts-budget-transient', 'task-store-alice', session.id)).toBeNull();
+            expect(store.getTaskByRequestId('ts-budget-active', 'task-store-alice')).toBe(activeTask);
+            expect(store.getTaskByRequestId('ts-budget-trigger', 'task-store-alice')).toBe(triggerTask);
 
-            releaseTaskPayloadBuffers(activeTask);
-            releaseTaskPayloadBuffers(triggerTask);
+            store.releaseTaskPayloadBuffers(activeTask);
+            store.releaseTaskPayloadBuffers(triggerTask);
         } finally {
             await closeTransientSession(session);
         }
@@ -362,5 +358,94 @@ describe('Layer 1 delivery task store', () => {
         }
         expect(() => subscribeToTask('', () => {})()).not.toThrow();
         expect(() => subscribeToTask('any', null)()).not.toThrow();
+    });
+
+    test('pruneDeliveryTasks never evicts non-terminal tasks across TTL or >128 task creations while reaping expired terminal tasks', () => {
+        const req = baseReq();
+        const expiredTs = Date.now() - (3 * 60 * 60 * 1000);
+
+        const runningTask = createDeliveryTask(req, { taskId: 'ts-prune-running' });
+        runningTask.createdAt = expiredTs;
+        runningTask.updatedAt = expiredTs;
+        const liveFrames = [];
+        const unsubRunning = subscribeToTask(runningTask.id, (p) => liveFrames.push(p));
+
+        const awaitingAckTask = createDeliveryTask(req, { taskId: 'ts-prune-awaiting-ack' });
+        setTaskExternalAckRequired(awaitingAckTask, true);
+        setDeliveryTaskStatus(awaitingAckTask, 'awaiting_ack');
+        awaitingAckTask.createdAt = expiredTs;
+        awaitingAckTask.updatedAt = expiredTs;
+
+        const persistingTask = createDeliveryTask(req, { taskId: 'ts-prune-persisting' });
+        setDeliveryTaskStatus(persistingTask, 'persisting');
+        persistingTask.createdAt = expiredTs;
+        persistingTask.updatedAt = expiredTs;
+
+        const expiredTerminalTask = createDeliveryTask(req, { taskId: 'ts-prune-expired-terminal' });
+        completeDeliveryTask(expiredTerminalTask);
+        expiredTerminalTask.createdAt = expiredTs;
+        expiredTerminalTask.updatedAt = expiredTs;
+
+        const batchTasks = [];
+        for (let i = 0; i < 160; i++) {
+            const batchTask = createDeliveryTask(req, { taskId: `ts-prune-batch-${i}` });
+            completeDeliveryTask(batchTask);
+            batchTasks.push(batchTask);
+        }
+
+        try {
+            pruneDeliveryTasks();
+
+            expect(getTaskByRequestId('ts-prune-running', 'task-store-alice')).toBe(runningTask);
+            expect(getTaskByRequestId('ts-prune-awaiting-ack', 'task-store-alice')).toBe(awaitingAckTask);
+            expect(getTaskByRequestId('ts-prune-persisting', 'task-store-alice')).toBe(persistingTask);
+            expect(getTaskByRequestId('ts-prune-expired-terminal', 'task-store-alice')).toBeNull();
+            expect(getTaskByRequestId('ts-prune-batch-0', 'task-store-alice')).toBe(batchTasks[0]);
+            expect(getTaskByRequestId('ts-prune-batch-159', 'task-store-alice')).toBe(batchTasks[159]);
+
+            // Subscriber on the long-running task must remain attached and receive subsequent chunks.
+            appendDeliveryEvent(runningTask, { kind: 'chunk', data: 'ok' });
+            expect(liveFrames).toHaveLength(1);
+            expect(runningTask.updatedAt).toBeGreaterThan(expiredTs);
+        } finally {
+            unsubRunning();
+            completeDeliveryTask(runningTask);
+            markDeliveryTaskExternallyAcked(awaitingAckTask);
+            completeDeliveryTask(persistingTask);
+        }
+    });
+
+    test('retains full streaming replay buffer past 8000 chunks without head truncation and releases cancelled task buffers on ws ack', () => {
+        const req = baseReq();
+        const streamTask = createDeliveryTask(req, { taskId: 'ts-long-stream-replay' });
+        try {
+            for (let i = 1; i <= 8500; i++) {
+                appendDeliveryEvent(streamTask, { kind: 'chunk', data: 'x' });
+            }
+            expect(streamTask.events).toHaveLength(8500);
+            expect(streamTask.events[0].seq).toBe(1);
+            expect(streamTask.events.at(-1).seq).toBe(8500);
+
+            const replayedSeqs = [];
+            const unsub = subscribeToTask(streamTask.id, (payload) => {
+                if (payload.type === 'event') replayedSeqs.push(payload.entry.seq);
+            }, { fromSeq: 1, bindAttempt: true });
+            unsub();
+            expect(replayedSeqs).toHaveLength(8500);
+            expect(replayedSeqs[0]).toBe(1);
+            expect(replayedSeqs.at(-1)).toBe(8500);
+        } finally {
+            completeDeliveryTask(streamTask);
+            releaseTaskPayloadBuffers(streamTask);
+        }
+
+        const cancelledTask = createDeliveryTask(req, { taskId: 'ts-ack-cancelled-1' });
+        appendDeliveryEvent(cancelledTask, { kind: 'chunk', data: Buffer.alloc(16 * 1024, 65) });
+        abortDeliveryTaskForInspector(cancelledTask, 'Stopped');
+        expect(cancelledTask.status).toBe('cancelled');
+        expect(cancelledTask.events).toHaveLength(2);
+        expect(acknowledgeDeliveredTask(cancelledTask, 2, 1)).toBe(true);
+        expect(cancelledTask.events).toHaveLength(0);
+        expect(cancelledTask._payloadBytes).toBe(0);
     });
 });

@@ -5,6 +5,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { pipeResponseBodyToEmit } from '../../response-stream.js';
 import { getConfigValue } from '../../../util.js';
 import { redactError, redactText } from '../../../util/redact.js';
+import { isAbortError } from '../../../endpoints/backends/model-list-probe-utils.js';
 
 /**
  * Resolve Anthropic prompt-caching settings from request body overrides with
@@ -172,20 +173,21 @@ export async function relayUpstreamResponse(ctx, resp, {
  */
 export function handleProviderDispatchError(ctx, err, label) {
     const safeErr = redactError(err);
-    const isAbort = safeErr?.name === 'AbortError' || Boolean(ctx.signal?.aborted);
+    const isAbort = isAbortError(err) || isAbortError(safeErr) || Boolean(ctx.signal?.aborted);
     if (isAbort) {
         try {
             ctx.inspection.abort?.();
         } catch (inspectionErr) {
             console.error(`[${label}] Failed to record aborted request inspection state:`, inspectionErr);
         }
-    } else {
-        try {
-            ctx.inspection.fail(safeErr, Number.isInteger(safeErr?.status) ? safeErr.status : 500);
-        } catch (inspectionErr) {
-            console.error(`[${label}] Failed to record failed request inspection state:`, inspectionErr);
-        }
-        console.error(`Error communicating with ${label}:`, safeErr);
+        ctx.emit.error(new Error(safeErr?.message || 'Cancelled by user'), { code: 'aborted' });
+        return;
     }
+    try {
+        ctx.inspection.fail(safeErr, Number.isInteger(safeErr?.status) ? safeErr.status : 500);
+    } catch (inspectionErr) {
+        console.error(`[${label}] Failed to record failed request inspection state:`, inspectionErr);
+    }
+    console.error(`Error communicating with ${label}:`, safeErr);
     ctx.emit.error(safeErr);
 }

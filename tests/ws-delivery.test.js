@@ -17,6 +17,7 @@ import {
     attachChatPersistence,
     completePersistedTask,
     getChatPersistenceState,
+    persistTaskIfUnacked,
 } from '../src/luker-dispatch/chat-persistence.js';
 
 async function startTestServer({ verifyTicket }) {
@@ -615,6 +616,53 @@ describe('ws-delivery server', () => {
             expect(state.persistenceTimer).not.toBeNull();
             clearTimeout(state.persistenceTimer);
             state.persistenceTimer = null;
+        } finally { await server.close(); }
+    });
+
+    test('ws ack_persist settles awaiting_ack task, clears fallback timer across resume_persist, and prevents fallback disk write', async () => {
+        const server = await startTestServer({
+            verifyTicket: (ticket) => ({ user_handle: ticket === 'bob' ? 'bob' : 'alice' }),
+        });
+        try {
+            const request = { user: { profile: { handle: 'alice' }, directories: {} }, body: { model: 'gpt-4o' } };
+            const task = createDeliveryTask(request, { taskId: 'ws-ack-persist-1', endpoint: 'chat-completions' });
+            attachChatPersistence(task, { request, persistTarget: { kind: 'group', id: 'ws-ack-persist-grp' } });
+            appendDeliveryEvent(task, { kind: 'chunk', data: Buffer.from('...') });
+            await completePersistedTask(task, { text: '...' });
+            const state = getChatPersistenceState(task);
+            expect(task.status).toBe('awaiting_ack');
+
+            // Non-owner ack_persist is ignored.
+            const bobWs = server.connect('bob');
+            await waitOpen(bobWs);
+            bobWs.send(JSON.stringify({ type: 'ack_persist', request_id: 'ws-ack-persist-1', attempt: 1 }));
+            await new Promise(r => setTimeout(r, 25));
+            expect(task.status).toBe('awaiting_ack');
+            expect(task.acked).toBe(false);
+            bobWs.close();
+
+            const ws = server.connect('alice');
+            await waitOpen(ws);
+
+            // Stale attempt ack_persist is ignored.
+            ws.send(JSON.stringify({ type: 'ack_persist', request_id: 'ws-ack-persist-1', attempt: 2 }));
+            await new Promise(r => setTimeout(r, 25));
+            expect(task.status).toBe('awaiting_ack');
+
+            // Real tool-stop sequence: defer_persist -> ack_persist -> resume_persist.
+            ws.send(JSON.stringify({ type: 'defer_persist', request_id: 'ws-ack-persist-1', attempt: 1 }));
+            ws.send(JSON.stringify({ type: 'ack_persist', request_id: 'ws-ack-persist-1', attempt: 1 }));
+            ws.send(JSON.stringify({ type: 'resume_persist', request_id: 'ws-ack-persist-1', attempt: 1 }));
+            await new Promise(r => setTimeout(r, 30));
+
+            expect(task.acked).toBe(true);
+            expect(task.status).toBe('completed');
+            expect(task.persisted).toBe(false);
+            expect(task.events).toHaveLength(0);
+            expect(state.persistenceTimer).toBeNull();
+            expect(await persistTaskIfUnacked(task)).toBe(false);
+
+            ws.close();
         } finally { await server.close(); }
     });
 

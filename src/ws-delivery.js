@@ -4,6 +4,7 @@ import { getUserDirectories } from './users.js';
 import { closeTransientOwnerSessions, closeTransientSession, createTransientSession } from './transient-sessions.js';
 import {
     acknowledgeDeliveredTask,
+    acknowledgeExternalTaskPersistence,
     deferTaskPersistence,
     getTaskByRequestId,
     getTaskSettlePromise,
@@ -517,6 +518,20 @@ export function createDeliveryServer({
                 }
                 ws.deferredPersistTasks.delete(requestId);
                 releaseTaskPersistenceDeferral(task, ws);
+                return;
+            } else if (msg.type === 'ack_persist') {
+                const requestId = String(msg.request_id || '');
+                const attempt = parseOptionalAttempt(msg.attempt);
+                if (!requestId || Number.isNaN(attempt)) return;
+                let task;
+                try {
+                    task = getTaskByRequestId(requestId, ws.userHandle, msg.transient_session_id);
+                } catch {
+                    return;
+                }
+                if (!task) return;
+                ws.deferredPersistTasks.delete(requestId);
+                acknowledgeExternalTaskPersistence(task, attempt);
                 return;
             } else if (msg.type === 'ack') {
                 const requestId = String(msg.request_id || '');

@@ -7,7 +7,8 @@
  */
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const MAX_ARRAY_INDEX = 0xffffffff; // ECMAScript Array index upper bound (2^32 - 1)
+// downstream-limit(protocol): ECMAScript specification defines valid Array indices as uint32 < 2^32 - 1 (0xffffffff)
+const MAX_ARRAY_INDEX = 0xffffffff;
 
 function decodeQuotedPathKey(quoted) {
     const json = quoted.startsWith('\'')

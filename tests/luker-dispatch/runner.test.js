@@ -847,7 +847,14 @@ describe('runLukerDispatch', () => {
         const abortEntry = buf.find(e => e.id === reqAbort.__inspectorId);
         expect(abortEntry.type).toBe('image');
         expect(abortEntry.status).toBe('aborted');
-        expect(getTaskByRequestId('image-abort-inspect-1', 'alice').status).toBe('failed');
+        const abortedTask = getTaskByRequestId('image-abort-inspect-1', 'alice');
+        expect(abortedTask.status).toBe('cancelled');
+        expect(abortedTask.cancelledByUser).toBe(true);
+        const errorEvents = abortedTask.events.filter(e => e.data?.kind === 'error');
+        expect(errorEvents.length).toBeGreaterThan(0);
+        for (const ev of errorEvents) {
+            expect(ev.data.data.code).toBe('aborted');
+        }
     });
 
     test('text pipeline strips luker_streaming_tool_reply from request.body before dispatch and exposes normalized ctx.streamingToolReply', async () => {
@@ -1231,5 +1238,34 @@ describe('runLukerDispatch', () => {
             expect(failCalls).toHaveLength(1);
             expect(failCalls[0].status).toBe(500);
         }
+    });
+
+    test('AbortError with code ABORT_ERR emits code aborted and marks task cancelled instead of failed', async () => {
+        const { handleProviderDispatchError } = await import('../../src/luker-dispatch/providers/chat-completions/upstream-relay.js');
+        const req = fakeRequest({
+            requestId: 'abort-code-norm-1',
+            body: { chat_completion_source: 'openai', model: 'gpt-4o' },
+        });
+        const res = fakeResponse();
+        await runLukerDispatch(req, res, {
+            endpoint: 'chat-completions',
+            select: () => async (ctx) => {
+                ctx.inspection.start();
+                const abortErr = Object.assign(new Error('The operation was aborted.'), {
+                    name: 'AbortError',
+                    code: 'ABORT_ERR',
+                });
+                handleProviderDispatchError(ctx, abortErr, 'OpenAI');
+            },
+        });
+        await new Promise(r => setTimeout(r, 30));
+
+        const task = getTaskByRequestId('abort-code-norm-1', 'alice');
+        expect(task.status).toBe('cancelled');
+        expect(task.cancelledByUser).toBe(true);
+        const errorEvents = task.events.filter(e => e.data?.kind === 'error');
+        expect(errorEvents.length).toBeGreaterThan(0);
+        expect(errorEvents.every(e => e.data.data.code === 'aborted')).toBe(true);
+        expect(errorEvents.some(e => e.data.data.code === 'ABORT_ERR')).toBe(false);
     });
 });

@@ -2,7 +2,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, test } from '@jest/globals';
+import { describe, expect, test } from '@jest/globals';
 import {
     acknowledgeDeliveredTask,
     appendDeliveryEvent,
@@ -24,7 +24,6 @@ import {
     notifyTaskTextProgress,
     persistTaskIfUnacked,
     releasePersistedTaskDeferral,
-    setPersistenceAckGraceMsForTest,
     syncPersistedTaskPreview,
 } from '../../src/luker-dispatch/chat-persistence.js';
 import { initStorage } from '../../src/storage/index.js';
@@ -37,9 +36,6 @@ import {
 import { currentScopeForResources } from '../harness/storage-scope.js';
 
 describe('Layer 2 chat-persistence', () => {
-    afterEach(() => {
-        setPersistenceAckGraceMsForTest(null);
-    });
     test('getPersistChatKey normalizes character and group targets stripping .jsonl', () => {
         expect(getPersistChatKey(null)).toBe('');
         expect(getPersistChatKey({ kind: 'group', id: 'grp-1.jsonl' })).toBe('group:grp-1');
@@ -207,7 +203,6 @@ describe('Layer 2 chat-persistence', () => {
         const groupId = 'grp-defer-1';
         await fs.writeFile(path.join(groupChatsDir, `${groupId}.jsonl`), `${JSON.stringify({ chat_metadata: {} })}\n`, 'utf8');
 
-        setPersistenceAckGraceMsForTest(35);
         try {
             const persistTarget = { kind: 'group', id: groupId, char_name: 'Aria' };
             const req = {
@@ -221,7 +216,7 @@ describe('Layer 2 chat-persistence', () => {
 
             // Case A: Healthy multi-turn stays deferred well past grace period without premature server persistence.
             const taskA = createDeliveryTask(req, { taskId: 'cp-defer-healthy', endpoint: 'chat-completions' });
-            attachChatPersistence(taskA, { request: req, persistTarget });
+            attachChatPersistence(taskA, { request: req, persistTarget, ackGraceMs: 35 });
             await completePersistedTask(taskA, { text: 'round 1 partial', modelName: 'gpt-4o' });
             expect(deferPersistedTask(taskA, socketToken)).toBe(true);
             expect(getChatPersistenceState(taskA).persistenceTimer).toBeNull();
@@ -237,7 +232,7 @@ describe('Layer 2 chat-persistence', () => {
 
             // Case B: Mid-turn disconnect releases deferral and server persists after grace period.
             const taskB = createDeliveryTask(req, { taskId: 'cp-defer-disconnect', endpoint: 'chat-completions' });
-            attachChatPersistence(taskB, { request: req, persistTarget });
+            attachChatPersistence(taskB, { request: req, persistTarget, ackGraceMs: 35 });
             await completePersistedTask(taskB, { text: 'recovered after drop', modelName: 'gpt-4o' });
             expect(deferPersistedTask(taskB, socketToken)).toBe(true);
 
@@ -278,11 +273,20 @@ describe('Layer 2 chat-persistence', () => {
         expect(getTaskDisplayText(task)).toBe('');
         expect(getActivePersistedTasks(req, persistTarget)).toEqual([]);
 
-        // Failing a persisted task clears timer & parsedTurn.
+        // awaiting_ack protects completed output from late failDeliveryTask clobbering,
+        // while an explicit allowFromPersisting failure or reset clears persistence state.
         const task2 = createDeliveryTask(req, { taskId: 'cp-clean-2', endpoint: 'chat-completions' });
         attachChatPersistence(task2, { request: req, persistTarget });
         await completePersistedTask(task2, { text: 'draft2', parsedTurn: { text: 'draft2' } });
-        failDeliveryTask(task2, 'aborted');
+        const timerBeforeFail = getChatPersistenceState(task2).persistenceTimer;
+        expect(timerBeforeFail).not.toBeNull();
+        failDeliveryTask(task2, 'late error');
+        expect(task2.status).toBe('awaiting_ack');
+        expect(getChatPersistenceState(task2).persistenceTimer).toBe(timerBeforeFail);
+
+        // Failing during persisting clears timer & parsedTurn.
+        task2.status = 'persisting';
+        failDeliveryTask(task2, 'disk write failed', { allowFromPersisting: true });
         expect(getChatPersistenceState(task2).persistenceTimer).toBeNull();
         expect(getChatPersistenceState(task2).parsedTurn).toBeNull();
     });
@@ -414,25 +418,34 @@ describe('Layer 2 chat-persistence', () => {
         expect(task.persisted).toBe(false);
     });
 
-    test('active/ack entry points prune expired tasks beyond 2h TTL (C2)', () => {
+    test('active/ack entry points prune expired terminal tasks beyond 2h TTL while retaining non-terminal tasks (C2)', () => {
         const persistTarget = { kind: 'group', id: 'grp-ttl-prune-1' };
         const req = {
             user: { profile: { handle: 'cp-c2' }, directories: {} },
             body: { model: 'gpt-4o' },
         };
-        const task1 = createDeliveryTask(req, { taskId: 'cp-c2-active-1', endpoint: 'chat-completions' });
-        attachChatPersistence(task1, { request: req, persistTarget });
-        task1.updatedAt = Date.now() - (3 * 60 * 60 * 1000);
+        const expiredTerminal = createDeliveryTask(req, { taskId: 'cp-c2-terminal-1', endpoint: 'chat-completions' });
+        attachChatPersistence(expiredTerminal, { request: req, persistTarget });
+        failDeliveryTask(expiredTerminal, 'upstream error');
+        expiredTerminal.updatedAt = Date.now() - (3 * 60 * 60 * 1000);
 
+        const runningTask = createDeliveryTask(req, { taskId: 'cp-c2-active-1', endpoint: 'chat-completions' });
+        attachChatPersistence(runningTask, { request: req, persistTarget });
+        runningTask.updatedAt = Date.now() - (3 * 60 * 60 * 1000);
+
+        expect(getActivePersistedTasks(req, persistTarget).map(t => t.id)).toEqual(['cp-c2-active-1']);
+        expect(getChatPersistenceState(expiredTerminal)).toBeNull();
+        expect(getChatPersistenceState(runningTask)).not.toBeNull();
+        failDeliveryTask(runningTask, 'done');
+
+        const awaitingTask = createDeliveryTask(req, { taskId: 'cp-c2-ack-1', endpoint: 'chat-completions' });
+        attachChatPersistence(awaitingTask, { request: req, persistTarget });
+        awaitingTask.status = 'awaiting_ack';
+        awaitingTask.updatedAt = Date.now() - (3 * 60 * 60 * 1000);
+        expect(acknowledgePersistedTasksById(req, [awaitingTask.id])).toEqual([awaitingTask.id]);
+        awaitingTask.updatedAt = Date.now() - (3 * 60 * 60 * 1000);
         expect(getActivePersistedTasks(req, persistTarget)).toEqual([]);
-        expect(getChatPersistenceState(task1)).toBeNull();
-
-        const task2 = createDeliveryTask(req, { taskId: 'cp-c2-ack-1', endpoint: 'chat-completions' });
-        attachChatPersistence(task2, { request: req, persistTarget });
-        task2.status = 'awaiting_ack';
-        task2.updatedAt = Date.now() - (3 * 60 * 60 * 1000);
-        expect(acknowledgePersistedTasksById(req, [task2.id])).toEqual([]);
-        expect(getChatPersistenceState(task2)).toBeNull();
+        expect(getChatPersistenceState(awaitingTask)).toBeNull();
     });
 
     test('failing or cancelling during active plain-text mask preserves safe visible prefix instead of raw trigger text (C3)', () => {
@@ -489,16 +502,28 @@ describe('Layer 2 chat-persistence', () => {
             };
             const persistTarget = { kind: 'group', id: groupId, char_name: 'Aria' };
 
-            // 1) Cancelled before persist starts -> must never write to disk.
+            // 1) Cancelled while running -> must never write to disk.
             const preCancelled = createDeliveryTask(req, { taskId: 'cp-fence-pre-cancel', endpoint: 'chat-completions' });
             attachChatPersistence(preCancelled, { request: req, persistTarget });
-            await completePersistedTask(preCancelled, { text: 'should not be saved', modelName: 'gpt-4o' });
             const preCancelRes = await cancelDeliveryTaskForRequest(req, 'cp-fence-pre-cancel');
             expect(preCancelRes).toMatchObject({ ok: true, cancelled: true, persisted: false });
             expect(await persistTaskIfUnacked(preCancelled)).toBe(false);
 
             const afterPreCancel = (await fs.readFile(groupFile, 'utf8')).trim().split('\n');
             expect(afterPreCancel).toHaveLength(1);
+
+            // 1b) Cancel invoked during awaiting_ack -> idempotent alreadyCompleted,
+            // preserves awaiting_ack status and persistenceTimer so disk write succeeds.
+            const awaitingTask = createDeliveryTask(req, { taskId: 'cp-fence-awaiting-ack', endpoint: 'chat-completions' });
+            attachChatPersistence(awaitingTask, { request: req, persistTarget });
+            await completePersistedTask(awaitingTask, { text: 'already finished before abort', modelName: 'gpt-4o' });
+            const timerBefore = getChatPersistenceState(awaitingTask).persistenceTimer;
+            expect(timerBefore).not.toBeNull();
+            const awaitingCancelRes = await cancelDeliveryTaskForRequest(req, 'cp-fence-awaiting-ack');
+            expect(awaitingCancelRes).toMatchObject({ ok: true, cancelled: false, alreadyCompleted: true });
+            expect(awaitingTask.status).toBe('awaiting_ack');
+            expect(getChatPersistenceState(awaitingTask).persistenceTimer).toBe(timerBefore);
+            clearTimeout(timerBefore);
 
             // 2) Cancel invoked concurrently while persistTaskIfUnacked is already persisting ->
             // waits for disk write and reports accurate persisted:true, cancelled:false.

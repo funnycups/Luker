@@ -184,6 +184,7 @@ export function createLukerDelivery({
     let closed = false;
     const pending = new Map();  // request_id → { controller, lastSeq, initialHeaders }
     const deferredPersists = new Map(); // request_id → { attempt, refCount }
+    const pendingPersistAcks = new Map(); // request_id → { attempt }
     // Timestamp of the last frame received from the server (ping, chunk, head,
     // anything). Used by the stale-check timer to detect zombie TCP where
     // ws.readyState === OPEN in the browser but no bytes actually flow.
@@ -481,6 +482,23 @@ export function createLukerDelivery({
         return runConnect;
     }
 
+    function sendDeliveryAck(socket, msg, entry) {
+        if (socket.readyState !== WebSocket.OPEN || typeof msg.seq !== 'number' || msg.seq <= 0) {
+            return;
+        }
+        const frameAttempt = Number(msg.attempt);
+        const ackAttempt = entry.attempt ?? (Number.isInteger(frameAttempt) && frameAttempt > 0 ? frameAttempt : null);
+        try {
+            socket.send(JSON.stringify({
+                type: 'ack',
+                request_id: msg.request_id,
+                seq: msg.seq,
+                ...(ackAttempt ? { attempt: ackAttempt } : {}),
+                ...(entry.transientSessionId ? { transient_session_id: entry.transientSessionId } : {}),
+            }));
+        } catch { /* best-effort delivery ack */ }
+    }
+
     function setupHandlers(socket) {
         socket.onmessage = (evt) => {
             noteServerFrame();
@@ -570,19 +588,7 @@ export function createLukerDelivery({
                 try { entry.controller.close(); } catch { /* ignore */ }
                 pending.delete(msg.request_id);
                 entry.onSettle?.();
-                if (socket.readyState === WebSocket.OPEN && typeof msg.seq === 'number' && msg.seq > 0) {
-                    const frameAttempt = Number(msg.attempt);
-                    const ackAttempt = entry.attempt ?? (Number.isInteger(frameAttempt) && frameAttempt > 0 ? frameAttempt : null);
-                    try {
-                        socket.send(JSON.stringify({
-                            type: 'ack',
-                            request_id: msg.request_id,
-                            seq: msg.seq,
-                            ...(ackAttempt ? { attempt: ackAttempt } : {}),
-                            ...(entry.transientSessionId ? { transient_session_id: entry.transientSessionId } : {}),
-                        }));
-                    } catch { /* best-effort delivery ack */ }
-                }
+                sendDeliveryAck(socket, msg, entry);
             } else if (msg.type === 'error') {
                 disarmEntryTimer(entry);
                 detachAbortListener(entry);
@@ -602,6 +608,7 @@ export function createLukerDelivery({
                     try { entry.controller.error(abortErr); } catch { /* ignore */ }
                     pending.delete(msg.request_id);
                     entry.onSettle?.();
+                    sendDeliveryAck(socket, msg, entry);
                     if (typeof entry.onServerAbort === 'function') {
                         try { entry.onServerAbort(msg.request_id, msg); } catch (cbErr) {
                             console.error('[ws-delivery] onServerAbort callback threw:', cbErr);
@@ -689,12 +696,32 @@ export function createLukerDelivery({
                 }
                 pending.delete(msg.request_id);
                 entry.onSettle?.();
+                sendDeliveryAck(socket, msg, entry);
             }
         };
         // NOTE: onclose and onerror are intentionally NOT re-installed here.
         // connectOnce() attaches them and they remain active for the whole
         // socket lifetime, so mid-life errors and closes reach the same
         // logging + reconnect path as connect-time ones.
+    }
+
+    function flushPendingPersistAcks() {
+        if (closed || !ws || ws.readyState !== WebSocket.OPEN || pendingPersistAcks.size === 0) {
+            return;
+        }
+        for (const [requestId, ackEntry] of [...pendingPersistAcks.entries()]) {
+            if (closed || !ws || ws.readyState !== WebSocket.OPEN) break;
+            try {
+                ws.send(JSON.stringify({
+                    type: 'ack_persist',
+                    request_id: requestId,
+                    ...(ackEntry?.attempt ? { attempt: ackEntry.attempt } : {}),
+                }));
+                pendingPersistAcks.delete(requestId);
+            } catch {
+                break;
+            }
+        }
     }
 
     function scheduleReconnect() {
@@ -741,6 +768,7 @@ export function createLukerDelivery({
                         ...(deferEntry.attempt ? { attempt: deferEntry.attempt } : {}),
                     }));
                 }
+                flushPendingPersistAcks();
             } catch (err) {
                 console.warn('[ws-delivery] reconnect failed, retrying:', err?.message || err);
                 scheduleReconnect();
@@ -954,6 +982,7 @@ export function createLukerDelivery({
             ticketProvider = provider;
             try {
                 await connectOnce();
+                flushPendingPersistAcks();
             } catch (err) {
                 // Keep retrying in the background even if the initial handshake
                 // fails or hits connectTimeoutMs (which detaches socket.onclose).
@@ -1016,6 +1045,27 @@ export function createLukerDelivery({
                 } catch { /* server restores timer on socket close */ }
             }
         },
+        ackPersist(requestId, options = {}) {
+            const id = String(requestId || '').trim();
+            if (!id || closed) return;
+            const parsedAttempt = Number(options?.attempt);
+            const explicitAttempt = Number.isInteger(parsedAttempt) && parsedAttempt > 0 ? parsedAttempt : null;
+            const deferredEntry = deferredPersists.get(id);
+            deferredPersists.delete(id);
+            const attempt = explicitAttempt ?? deferredEntry?.attempt ?? pendingPersistAcks.get(id)?.attempt ?? null;
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                try {
+                    ws.send(JSON.stringify({
+                        type: 'ack_persist',
+                        request_id: id,
+                        ...(attempt ? { attempt } : {}),
+                    }));
+                    pendingPersistAcks.delete(id);
+                    return;
+                } catch { /* queue below for reconnect flush */ }
+            }
+            pendingPersistAcks.set(id, { attempt });
+        },
         isConnected() { return ws !== null && ws.readyState === WebSocket.OPEN; },
         // Exposed so page-lifecycle hooks (visibilitychange/online, installed
         // by installLifecycleHooks below) can force a reconnect when they
@@ -1059,6 +1109,7 @@ export function createLukerDelivery({
             }
             pending.clear();
             deferredPersists.clear();
+            pendingPersistAcks.clear();
         },
     };
 }

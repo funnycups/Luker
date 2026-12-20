@@ -36,7 +36,7 @@ function makeRequestForOwner(handle) {
 describe('POST /api/generation/:request_id/abort', () => {
     beforeEach(() => {});
 
-    test('happy path: owner aborts existing task, returns 200 and sets status=failed', async () => {
+    test('happy path: owner aborts existing task, returns 200 and sets status=cancelled', async () => {
         const req = makeRequestForOwner('alice');
         const task = createDeliveryTask(req, { taskId: 'abort-happy-1' });
         attachChatPersistence(task, {
@@ -51,8 +51,10 @@ describe('POST /api/generation/:request_id/abort', () => {
 
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ aborted: true });
-        expect(task.status).toBe('failed');
-        expect(task.error).toBe('aborted by client');
+        expect(task.status).toBe('cancelled');
+        expect(task.cancelledByUser).toBe(true);
+        expect(task.error).toBe('Cancelled by user');
+        expect(task.events.some(e => e.data?.kind === 'error' && e.data?.data?.code === 'aborted')).toBe(true);
     });
 
     test('non-owner receives 403', async () => {
@@ -90,7 +92,7 @@ describe('POST /api/generation/:request_id/abort', () => {
 
         expect(res.status).toBe(200);
         expect(controller.signal.aborted).toBe(true);
-        expect(abortReason).toBe('client abort');
+        expect(abortReason).toBe('Cancelled by user');
     });
 
     test('aborted task cannot transition back to awaiting_ack or arm auto-persist on late completion', async () => {
@@ -103,12 +105,38 @@ describe('POST /api/generation/:request_id/abort', () => {
         const app = makeApp('alice');
         const res = await request(app).post('/api/generation/abort-no-reopen-1/abort').send();
         expect(res.status).toBe(200);
-        expect(task.status).toBe('failed');
+        expect(task.status).toBe('cancelled');
 
         await completePersistedTask(task, { text: 'late assistant output', modelName: 'gpt-4o' });
-        expect(task.status).toBe('failed');
+        expect(task.status).toBe('cancelled');
         expect(getChatPersistenceState(task).persistenceTimer).toBeNull();
         expect(task.persisted).toBe(false);
+    });
+
+    test('aborting an awaiting_ack task returns alreadyCompleted without overwriting status or clearing persistenceTimer', async () => {
+        const req = makeRequestForOwner('alice');
+        const task = createDeliveryTask(req, { taskId: 'abort-awaiting-ack-1' });
+        attachChatPersistence(task, {
+            request: req,
+            persistTarget: { avatar_url: 'alice.png', file_name: 'chat.jsonl' },
+        });
+        await completePersistedTask(task, { text: 'completed output', modelName: 'gpt-4o' });
+        expect(task.status).toBe('awaiting_ack');
+        const timerBefore = getChatPersistenceState(task).persistenceTimer;
+        expect(timerBefore).not.toBeNull();
+
+        const app = makeApp('alice');
+        const res = await request(app).post('/api/generation/abort-awaiting-ack-1/abort').send();
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({
+            ok: true,
+            aborted: false,
+            alreadyCompleted: true,
+            status: 'awaiting_ack',
+        });
+        expect(task.status).toBe('awaiting_ack');
+        expect(getChatPersistenceState(task).persistenceTimer).toBe(timerBefore);
+        clearTimeout(timerBefore);
     });
 
     test('aborting an already-completed task returns aborted:false without clobbering status', async () => {
@@ -150,7 +178,7 @@ describe('POST /api/generation/:request_id/abort', () => {
         expect(matchingRes.status).toBe(200);
         expect(matchingRes.body).toEqual({ aborted: true });
         expect(attempt2Controller.signal.aborted).toBe(true);
-        expect(taskAttempt2.status).toBe('failed');
+        expect(taskAttempt2.status).toBe('cancelled');
     });
 
     test('pre-abort tombstone arriving before /generate prevents upstream dispatch from starting and scopes to owner', async () => {

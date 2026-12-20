@@ -1,7 +1,7 @@
 import express from 'express';
 import {
     getTaskByRequestId,
-    failDeliveryTask,
+    cancelDeliveryTaskForRequest,
     abortDeliveryTaskForInspector,
     recordPreAbortTombstone,
     waitForTaskSettle,
@@ -78,6 +78,15 @@ generationControlRouter.post('/:request_id/abort', async (req, res) => {
         const aborted = withDispatchLogging(true, () => abortDeliveryTaskForInspector(job, 'Aborted by caller'));
         return res.json({ aborted });
     }
+    if (String(job.status || '') === 'awaiting_ack') {
+        return res.json({
+            ok: true,
+            aborted: false,
+            alreadyCompleted: true,
+            persisted: Boolean(job.persisted),
+            status: job.status,
+        });
+    }
     if (String(job.status || '') === 'persisting') {
         await waitForTaskSettle(job);
         return res.json({
@@ -100,11 +109,20 @@ generationControlRouter.post('/:request_id/abort', async (req, res) => {
         }
         return res.json({ aborted: false });
     }
-    if (job.abortController) {
-        try { job.abortController.abort('client abort'); } catch { /* already aborted */ }
+    const result = await cancelDeliveryTaskForRequest(req, requestId, 'Cancelled by user');
+    if (!result.ok) {
+        return res.status(result.status).json({ error: result.message });
     }
-    failDeliveryTask(job, 'aborted by client');
-    return res.json({ aborted: true });
+    if (result.alreadyCompleted) {
+        return res.json({
+            ok: true,
+            aborted: false,
+            alreadyCompleted: true,
+            persisted: Boolean(result.persisted),
+            status: result.job?.status,
+        });
+    }
+    return res.json({ aborted: Boolean(result.cancelled) });
 });
 
 generationControlRouter.get('/active', (req, res) => {

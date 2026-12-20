@@ -3,16 +3,13 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, test } from '@jest/globals';
+import { describe, expect, test } from '@jest/globals';
 import {
     acknowledgeDeliveredTask,
     appendDeliveryEvent,
     completeDeliveryTask,
     createDeliveryTask,
-    getDeliveryTaskByteBudgetStats,
-    getDeliveryTaskForRequest,
-    releaseTransientDeliveryTasks,
-    setDeliveryTaskByteBudgetForTest,
+    createDeliveryTaskStore,
     subscribeToTask,
 } from '../src/ws-delivery/task-store.js';
 import {
@@ -43,10 +40,6 @@ function baseReq(overrides = {}) {
 }
 
 describe('delivery task memory bounds and buffer release', () => {
-    afterEach(() => {
-        setDeliveryTaskByteBudgetForTest(null);
-    });
-
     test('text-stream-parser clears sseBuffer on complete non-text JSON payloads', () => {
         const payload = JSON.stringify({ image: 'A'.repeat(256 * 1024) });
         const state = createTextStreamState({ api: '', isStream: false });
@@ -74,8 +67,11 @@ describe('delivery task memory bounds and buffer release', () => {
             parsedTurn: { text: 'hello' },
             toolCallPreview: 'stale preview',
         });
-        const beforeBytes = getDeliveryTaskByteBudgetStats().totalBytes;
-        expect(beforeBytes).toBeGreaterThanOrEqual(128 * 1024);
+        const replayedBeforeAck = [];
+        subscribeToTask(taskId, (payload) => {
+            if (payload?.type === 'event') replayedBeforeAck.push(payload.entry);
+        }, { fromSeq: 1 })();
+        expect(replayedBeforeAck).toHaveLength(1);
 
         const acked = acknowledgePersistedTasksById(req, [taskId]);
         unsub();
@@ -85,7 +81,11 @@ describe('delivery task memory bounds and buffer release', () => {
         expect(task.events).toEqual([]);
         expect(getChatPersistenceState(task).parsedTurn).toBeNull();
         expect(statusUpdates).toContain('completed');
-        expect(getDeliveryTaskByteBudgetStats().totalBytes).toBeLessThan(beforeBytes);
+        const replayedAfterAck = [];
+        subscribeToTask(taskId, (payload) => {
+            if (payload?.type === 'event') replayedAfterAck.push(payload.entry);
+        }, { fromSeq: 1 })();
+        expect(replayedAfterAck).toEqual([]);
     });
 
     test('non-persisted image and LLM tasks retain bounded WS replay events until WS ack or byte-budget eviction', () => {
@@ -99,24 +99,31 @@ describe('delivery task memory bounds and buffer release', () => {
 
         expect(task.status).toBe('completed');
         expect(task.events).toHaveLength(3);
-        const beforeAckBytes = getDeliveryTaskByteBudgetStats().totalBytes;
-        expect(beforeAckBytes).toBeGreaterThanOrEqual(64 * 1024);
+        const replayedBeforeAck = [];
+        subscribeToTask(taskId, (payload) => {
+            if (payload?.type === 'event') replayedBeforeAck.push(payload.entry);
+        }, { fromSeq: 1 })();
+        expect(replayedBeforeAck).toHaveLength(3);
 
         expect(acknowledgeDeliveredTask(task, 3, 1)).toBe(true);
         expect(task.events).toEqual([]);
-        expect(getDeliveryTaskByteBudgetStats().totalBytes).toBeLessThan(beforeAckBytes);
+        const replayedAfterAck = [];
+        subscribeToTask(taskId, (payload) => {
+            if (payload?.type === 'event') replayedAfterAck.push(payload.entry);
+        }, { fromSeq: 1 })();
+        expect(replayedAfterAck).toEqual([]);
     });
 
     test('persistTaskIfUnacked retains bounded WS replay events for tool-only persisted tasks while releasing parsedTurn', async () => {
-        setDeliveryTaskByteBudgetForTest(64 * 1024);
+        const store = createDeliveryTaskStore({ byteBudgetBytes: 64 * 1024 });
         const req = baseReq();
         const taskId = `chat-tool-retain-${randomUUID()}`;
-        const task = createDeliveryTask(req, { taskId, endpoint: 'chat-completions' });
+        const task = store.createDeliveryTask(req, { taskId, endpoint: 'chat-completions' });
         attachChatPersistence(task, {
             request: req,
             persistTarget: { kind: 'group', id: 'mem-group-2' },
         });
-        appendDeliveryEvent(task, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 67) });
+        store.appendDeliveryEvent(task, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 67) });
         await completePersistedTask(task, {
             text: '',
             parsedTurn: { text: '', images: ['data:image/png;base64,' + 'A'.repeat(1024)] },
@@ -128,56 +135,56 @@ describe('delivery task memory bounds and buffer release', () => {
         expect(getChatPersistenceState(task).parsedTurn).toBeNull();
         expect(task.events).toHaveLength(1);
 
-        // Once global byte budget is exceeded by newer tasks, this completed task is evicted cleanly.
+        // Once store byte budget is exceeded by newer tasks, this completed task is evicted cleanly.
         const activeId = `active-push-${randomUUID()}`;
-        const activeTask = createDeliveryTask(req, { taskId: activeId, endpoint: 'chat-completions' });
-        appendDeliveryEvent(activeTask, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 68) });
-        expect(getDeliveryTaskForRequest(req, taskId)).toBeNull();
-        expect(getDeliveryTaskForRequest(req, activeId)?.id).toBe(activeId);
+        const activeTask = store.createDeliveryTask(req, { taskId: activeId, endpoint: 'chat-completions' });
+        store.appendDeliveryEvent(activeTask, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 68) });
+        expect(store.getDeliveryTaskForRequest(req, taskId)).toBeNull();
+        expect(store.getDeliveryTaskForRequest(req, activeId)?.id).toBe(activeId);
 
-        completeDeliveryTask(activeTask);
-        acknowledgeDeliveredTask(activeTask, activeTask.lastSeq, activeTask.attempt);
+        store.completeDeliveryTask(activeTask);
+        store.acknowledgeDeliveredTask(activeTask, activeTask.lastSeq, activeTask.attempt);
     });
 
     test('byte budget evicts oldest terminal tasks including completed transient-session tasks while protecting active tasks', async () => {
+        const store = createDeliveryTaskStore({ byteBudgetBytes: 64 * 1024 });
         const tempRoot = (await currentScopeForResources().directory('luker-gen-budget')).path;
         const directories = { userImages: path.join(tempRoot, 'images') };
         await fs.mkdir(directories.userImages, { recursive: true });
         let session;
         try {
             session = await createTransientSession({ userHandle: 'mem-alice', directories, owner: {} });
-            setDeliveryTaskByteBudgetForTest(64 * 1024);
 
             const transientReq = baseReq({
                 headers: { [TRANSIENT_SESSION_HEADER.toLowerCase()]: session.id },
             });
             const oldTransientId = `transient-old-${randomUUID()}`;
-            const oldTransient = createDeliveryTask(transientReq, { taskId: oldTransientId, endpoint: 'sd/google' });
-            appendDeliveryEvent(oldTransient, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 67) });
-            completeDeliveryTask(oldTransient);
+            const oldTransient = store.createDeliveryTask(transientReq, { taskId: oldTransientId, endpoint: 'sd/google' });
+            store.appendDeliveryEvent(oldTransient, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 67) });
+            store.completeDeliveryTask(oldTransient);
             expect(oldTransient.status).toBe('completed');
 
             const activeReq = baseReq();
             const activeId = `active-keep-${randomUUID()}`;
-            const activeTask = createDeliveryTask(activeReq, { taskId: activeId });
-            appendDeliveryEvent(activeTask, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 68) });
+            const activeTask = store.createDeliveryTask(activeReq, { taskId: activeId });
+            store.appendDeliveryEvent(activeTask, { kind: 'chunk', data: Buffer.alloc(48 * 1024, 68) });
             expect(activeTask.status).toBe('running');
 
             // Triggering prune via another task pushes total bytes over 64 KB.
             const newestId = `newest-${randomUUID()}`;
-            const newest = createDeliveryTask(activeReq, { taskId: newestId });
-            appendDeliveryEvent(newest, { kind: 'chunk', data: Buffer.alloc(8 * 1024, 69) });
+            const newest = store.createDeliveryTask(activeReq, { taskId: newestId });
+            store.appendDeliveryEvent(newest, { kind: 'chunk', data: Buffer.alloc(8 * 1024, 69) });
 
-            expect(getDeliveryTaskForRequest(transientReq, oldTransientId)).toBeNull();
-            expect(getDeliveryTaskForRequest(activeReq, activeId)?.id).toBe(activeId);
+            expect(store.getDeliveryTaskForRequest(transientReq, oldTransientId)).toBeNull();
+            expect(store.getDeliveryTaskForRequest(activeReq, activeId)?.id).toBe(activeId);
 
-            completeDeliveryTask(activeTask);
-            acknowledgeDeliveredTask(activeTask, activeTask.lastSeq, activeTask.attempt);
-            completeDeliveryTask(newest);
-            acknowledgeDeliveredTask(newest, newest.lastSeq, newest.attempt);
+            store.completeDeliveryTask(activeTask);
+            store.acknowledgeDeliveredTask(activeTask, activeTask.lastSeq, activeTask.attempt);
+            store.completeDeliveryTask(newest);
+            store.acknowledgeDeliveredTask(newest, newest.lastSeq, newest.attempt);
         } finally {
             if (session) {
-                releaseTransientDeliveryTasks(session);
+                store.releaseTransientDeliveryTasks(session);
                 await closeTransientSession(session).catch(() => {});
             }
         }

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import {
     appendDeliveryEvent,
     attachTaskToRequest,
+    cancelDeliveryTask,
     completeDeliveryTask,
     createDeliveryTask,
     failDeliveryTask,
@@ -15,6 +16,7 @@ import { createDispatchContext } from './context.js';
 import { redactError } from '../util/redact.js';
 import { createRequestProxyAgent } from '../request-proxy.js';
 import { createFetchAbortError } from '../util/node-fetch.js';
+import { isAbortError } from '../endpoints/backends/model-list-probe-utils.js';
 import {
     assertTransientMediaRead,
     getRequestTransientSession,
@@ -171,6 +173,16 @@ export async function runLukerDispatch(request, response, { endpoint, select, pi
                     }
                     dispatchSawError = true;
                     dispatchErrorMessage = String(rawEvent.data?.message || 'Dispatch error');
+                    const isAbortEvent = rawEvent.data?.code === 'aborted'
+                        || rawEvent.data?.code === 'ABORT_ERR'
+                        || abortController.signal.aborted
+                        || task.status === 'cancelled';
+                    if (isAbortEvent) {
+                        if (task.status !== 'cancelled') {
+                            cancelDeliveryTask(task, dispatchErrorMessage || 'Cancelled by user');
+                        }
+                        return;
+                    }
                     if (!headEmitted && Number.isInteger(rawEvent.data?.status) && rawEvent.data.status >= 400 && rawEvent.data.status < 500) {
                         // Translate pre-head 4xx errors into a non-retryable HTTP response frame
                         // sequence so WS delivery surfaces the real client status instead of 502.
@@ -311,11 +323,13 @@ export async function runLukerDispatch(request, response, { endpoint, select, pi
 
             const abortedNow = isAborted || abortController.signal.aborted || task.status === 'cancelled';
             try {
-                if (abortedNow || task.status === 'failed') {
+                if (abortedNow) {
                     if (task.status !== 'cancelled' && task.status !== 'failed') {
                         const reason = abortController.signal.reason;
-                        failDeliveryTask(task, reason instanceof Error ? reason.message : String(reason || 'Aborted'));
+                        cancelDeliveryTask(task, reason instanceof Error ? reason.message : String(reason || 'Cancelled by user'));
                     }
+                } else if (task.status === 'failed') {
+                    // Already failed
                 } else if (!isSuccessStatus) {
                     failDeliveryTask(task, `Upstream returned HTTP ${upstreamHeadStatus}`);
                 } else if (outcome?.failedReason) {
@@ -345,7 +359,7 @@ export async function runLukerDispatch(request, response, { endpoint, select, pi
                 return;
             }
             const safeErr = redactError(err);
-            const isAbort = safeErr?.name === 'AbortError' || abortController.signal.aborted;
+            const isAbort = isAbortError(err) || isAbortError(safeErr) || abortController.signal.aborted || task.status === 'cancelled';
             if (pipeline && typeof pipeline.onDispatchError === 'function') {
                 try {
                     pipeline.onDispatchError(runState, { request, error: safeErr, isAbort });
@@ -353,11 +367,19 @@ export async function runLukerDispatch(request, response, { endpoint, select, pi
                     console.error('[Runner] pipeline.onDispatchError threw:', pipeErr);
                 }
             }
-            // Order matters: (1) surface error over WS delivery, (2) mark task
-            // failed, (3) finalize running Request Inspector entry. Each step
-            // has its own try/catch so one failure cannot skip the others.
-            try { ctx.emit.error(safeErr); } catch (e) { console.warn('[Runner] emit.error threw:', e); }
-            try { failDeliveryTask(task, safeErr?.message || String(safeErr)); } catch (e) { console.warn('[Runner] failDeliveryTask threw:', e); }
+            if (isAbort) {
+                try {
+                    if (task.status !== 'cancelled') {
+                        cancelDeliveryTask(task, safeErr?.message || 'Cancelled by user');
+                    }
+                } catch (e) { console.warn('[Runner] cancelDeliveryTask threw:', e); }
+            } else {
+                // Order matters: (1) surface error over WS delivery, (2) mark task
+                // failed, (3) finalize running Request Inspector entry. Each step
+                // has its own try/catch so one failure cannot skip the others.
+                try { ctx.emit.error(safeErr); } catch (e) { console.warn('[Runner] emit.error threw:', e); }
+                try { failDeliveryTask(task, safeErr?.message || String(safeErr)); } catch (e) { console.warn('[Runner] failDeliveryTask threw:', e); }
+            }
             try {
                 const entry = findEntry(request);
                 if (entry && entry.status === 'running') {
