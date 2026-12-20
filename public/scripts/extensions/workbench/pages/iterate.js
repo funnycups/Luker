@@ -2396,6 +2396,7 @@ export function createIteratePage(app) {
                         if (o.ws && !o.sessionId) work.delete(keyOf(launchTarget.id, 'global'));
                     }
                 }
+                const prevScopeKey = activeScopeKey;
                 activeScopeKey = currentScopeKey();
                 do {
                     pendingSnapshotDuringShow = false;
@@ -2403,7 +2404,16 @@ export function createIteratePage(app) {
                     if (version !== selectionVersion) return launchCompletion?.promise;
                 } while (pendingSnapshotDuringShow);
                 fixScope();
-                activeScopeKey = currentScopeKey();
+                const nextScopeKey = currentScopeKey();
+                if (!o.sessionId && prevScopeKey && nextScopeKey !== prevScopeKey) {
+                    if (reviews.current && reviews.current !== newReview) {
+                        void reviews.complete(reviews.current);
+                    }
+                    session = null;
+                    recentSessions = [];
+                    loadError = '';
+                }
+                activeScopeKey = nextScopeKey;
                 snapshotVersion++;
             } finally {
                 endTransition();

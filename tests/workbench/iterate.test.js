@@ -3088,4 +3088,85 @@ describe('workbench iterate page (scopes, controls, preview, runId isolation)', 
             if (savedLuker !== undefined) globalThis.Luker = savedLuker;
         }
     });
+
+    test('reopening iterate resets the previous session when the active preset changed while collapsed', async () => {
+        const savedLuker = globalThis.Luker;
+        delete globalThis.Luker;
+        try {
+            let activePreset = 'GlobalLive';
+            const requests = [];
+            const presetTarget = {
+                id: 'preset',
+                label: 'Preset',
+                tone: 'preset',
+                scopes: async () => ({ preset: true }),
+                load: async () => ({ live: { temperature: activePreset === 'CardLive' ? 0.27 : 0.55 }, target: { apiId: 'openai', name: activePreset }, title: activePreset }),
+                tools: () => [{ type: 'function', function: { name: 'preset_set_field' } }],
+                systemPrompt: () => 'preset system',
+                isRead: () => false,
+                runRead: async () => ({}),
+                runEdit: async (_call, live) => ({ ...live, temperature: 0.42 }),
+                units: () => [],
+                rebuild: (_base, ai) => ai,
+                commit: async () => ({ applied: 1, undo: async () => {} }),
+            };
+            const store = createMemorySessionStore();
+            const toast = jest.fn();
+            const page = createIteratePage({
+                sessions: store,
+                layer: document.body,
+                iterateTargets: () => [presetTarget],
+                snapshot: () => ({
+                    preset: { name: activePreset, ref: { apiId: 'openai', scope: activePreset === 'CardLive' ? 'character' : 'global', name: activePreset } },
+                    card: { avatar: '', name: '' },
+                    chat: { character: { avatar: '', name: '' } },
+                }),
+                settings: () => ({ builtinPrompt: false, reviewChanges: true }),
+                history: { record: () => 'h_1', canUndo: () => false, undo: async () => {} },
+                toast,
+                reload: jest.fn(),
+                refreshBadges: jest.fn(),
+                source: {
+                    aiRequest: jest.fn(async () => {
+                        requests.push(activePreset);
+                        return { text: `Reply for ${activePreset}`, calls: [] };
+                    }),
+                },
+            });
+            document.body.appendChild(page.el);
+            await page.show({ ws: 'preset', scope: 'preset' });
+            await flushMicrotasks();
+
+            // Send turn 1 on GlobalLive so `session` is bound to GlobalLive.
+            const input = page.el.querySelector('textarea.wb-input');
+            const sendBtn = page.el.querySelector('button.wb-send');
+            input.value = 'Adjust GlobalLive';
+            sendBtn.click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+            expect(page.el.textContent).toContain('Reply for GlobalLive');
+
+            // Collapse Workbench, switch active preset without triggering onSnapshot (matches app.js suppressing load() while collapsed), then reopen.
+            await page.onCollapse();
+            activePreset = 'CardLive';
+            await page.show({});
+            await flushMicrotasks();
+
+            expect(page.el.textContent).not.toContain('Reply for GlobalLive');
+
+            // Sending on the reopened view creates a fresh session for CardLive instead of rejecting with a mismatched-target toast.
+            const nextInput = page.el.querySelector('textarea.wb-input');
+            const nextSend = page.el.querySelector('button.wb-send');
+            nextInput.value = 'Adjust CardLive';
+            nextSend.click();
+            await flushMicrotasks();
+            await flushMicrotasks();
+
+            expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('Start a new conversation'), expect.anything());
+            expect(requests).toEqual(['GlobalLive', 'CardLive']);
+            page.destroy();
+        } finally {
+            if (savedLuker !== undefined) globalThis.Luker = savedLuker;
+        }
+    });
 });
