@@ -13,6 +13,7 @@ import {
 const deliveryTasks = new Map();
 const taskSubscribers = new Map();
 const taskHooks = new WeakMap();
+const taskSettlePromises = new WeakMap();
 
 // In-memory delivery task registry bounds: cap retained task snapshots,
 // per-task event replay queues, and total retained payload bytes so multi-MB
@@ -62,24 +63,28 @@ function getOrCreateHookLists(task) {
             onTerminal: [],
             onEvict: [],
             getStatusSnapshot: [],
+            onDeferPersist: [],
+            onReleaseDeferPersist: [],
         };
         taskHooks.set(task, lists);
     }
     return lists;
 }
 
-function invokeTaskHooks(task, hookName) {
+function invokeTaskHooks(task, hookName, ...args) {
     const lists = taskHooks.get(task);
-    if (!lists) return;
+    if (!lists) return [];
     const handlers = lists[hookName];
-    if (!Array.isArray(handlers) || handlers.length === 0) return;
+    if (!Array.isArray(handlers) || handlers.length === 0) return [];
+    const results = [];
     for (const handler of [...handlers]) {
         try {
-            handler(task);
+            results.push(handler(task, ...args));
         } catch (error) {
             console.warn(`[DeliveryTaskStore] ${hookName} hook threw`, error);
         }
     }
+    return results;
 }
 
 export function registerTaskHooks(task, hooks = {}) {
@@ -91,6 +96,55 @@ export function registerTaskHooks(task, hooks = {}) {
     if (typeof hooks.onTerminal === 'function') lists.onTerminal.push(hooks.onTerminal);
     if (typeof hooks.onEvict === 'function') lists.onEvict.push(hooks.onEvict);
     if (typeof hooks.getStatusSnapshot === 'function') lists.getStatusSnapshot.push(hooks.getStatusSnapshot);
+    if (typeof hooks.onDeferPersist === 'function') lists.onDeferPersist.push(hooks.onDeferPersist);
+    if (typeof hooks.onReleaseDeferPersist === 'function') lists.onReleaseDeferPersist.push(hooks.onReleaseDeferPersist);
+}
+
+export function setTaskSettlePromise(task, promise) {
+    if (!task || typeof task !== 'object') {
+        return;
+    }
+    if (!promise || typeof promise.then !== 'function') {
+        taskSettlePromises.delete(task);
+        return;
+    }
+    const tracked = Promise.resolve(promise).catch(() => {});
+    taskSettlePromises.set(task, tracked);
+    void tracked.finally(() => {
+        if (taskSettlePromises.get(task) === tracked) {
+            taskSettlePromises.delete(task);
+        }
+    });
+}
+
+export function getTaskSettlePromise(task) {
+    if (!task || typeof task !== 'object') {
+        return null;
+    }
+    return taskSettlePromises.get(task) || null;
+}
+
+export async function waitForTaskSettle(task) {
+    const pending = getTaskSettlePromise(task);
+    if (pending) {
+        await pending;
+    }
+}
+
+export function deferTaskPersistence(task, ownerToken) {
+    if (!task || typeof task !== 'object' || !ownerToken) {
+        return false;
+    }
+    const results = invokeTaskHooks(task, 'onDeferPersist', ownerToken);
+    return results.some(Boolean);
+}
+
+export function releaseTaskPersistenceDeferral(task, ownerToken) {
+    if (!task || typeof task !== 'object' || !ownerToken) {
+        return false;
+    }
+    const results = invokeTaskHooks(task, 'onReleaseDeferPersist', ownerToken);
+    return results.some(Boolean);
 }
 
 export function releaseTaskPayloadBuffers(task) {
@@ -111,6 +165,7 @@ function deleteDeliveryTask(id, task) {
     if (task) {
         invokeTaskHooks(task, 'onEvict');
         taskHooks.delete(task);
+        taskSettlePromises.delete(task);
         releaseTaskPayloadBuffers(task);
     }
     taskSubscribers.delete(id);
@@ -244,6 +299,7 @@ export function createDeliveryTask(request, options) {
         task.attempt = Number(task.attempt || 1) + 1;
         invokeTaskHooks(task, 'onReset');
         taskHooks.delete(task);
+        taskSettlePromises.delete(task);
         releaseTaskPayloadBuffers(task);
         task.events = [];
         task.lastSeq = 0;

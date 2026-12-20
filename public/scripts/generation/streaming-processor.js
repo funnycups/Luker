@@ -525,7 +525,7 @@ export function createStreamingProcessorClass(host) {
             }
         }
 
-        async onFinishStreaming(messageId, text, { suppress = false } = {}) {
+        async onFinishStreaming(messageId, text, { suppress = false, deferredGenerationIds = [] } = {}) {
             if (this.isStaleEpoch()) {
                 return;
             }
@@ -557,7 +557,8 @@ export function createStreamingProcessorClass(host) {
             // the request body of append/patch, not embedded in chat[i].extra. Keeping
             // it off the message keeps it off disk and out of snapshot diffs.
             // Only types that initiated Luker server persistence own this tracker;
-            // swipe/continue must never inherit the previous turn's state.
+            // swipe/continue must never inherit the previous turn's state unless
+            // explicitly forwarded via deferredGenerationIds from a prior round.
             const liveChat = host.getChat();
             const tracksLukerPersistence = host.shouldUseLukerServerPersistenceForType(this.type);
             const serverPersistedReply = tracksLukerPersistence && host.isLastLukerReplyPersistedByServerForApi();
@@ -568,12 +569,27 @@ export function createStreamingProcessorClass(host) {
                 && !liveChat[this.messageId]?.is_user
                 && !serverPersistedReply;
             const localSaveStrategy = serverPersistedReply ? 'skip_local_save' : canUseIncrementalAppend ? 'append' : 'save';
-            const commitGenerationId = tracksLukerPersistence ? host.getLastLukerGenerationIdForApi() : '';
-            if (tracksLukerPersistence) {
+            const normalizedDeferredIds = Array.isArray(deferredGenerationIds)
+                ? deferredGenerationIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
+                : [];
+            const currentRoundGenerationId = tracksLukerPersistence
+                ? String(host.getLastLukerGenerationIdForApi() || '').trim()
+                : '';
+            const allGenerationIds = [...new Set([
+                ...normalizedDeferredIds,
+                ...(currentRoundGenerationId ? [currentRoundGenerationId] : []),
+            ])];
+            const commitGenerationId = currentRoundGenerationId || allGenerationIds[allGenerationIds.length - 1] || '';
+            const ackSaveOptions = {
+                lukerGenerationId: commitGenerationId,
+                ...(allGenerationIds.length > 1 ? { lukerGenerationIds: allGenerationIds } : {}),
+            };
+            if (tracksLukerPersistence || normalizedDeferredIds.length > 0) {
                 host.logLukerPersistenceDebug(host.getMainApi(), 'save_decision', {
                     type: this.type,
                     strategy: localSaveStrategy,
                     generation_id: commitGenerationId,
+                    ...(allGenerationIds.length > 1 ? { generation_ids: allGenerationIds } : {}),
                     server_persisted: serverPersistedReply,
                     aborted: isAborted,
                     message_id: this.messageId,
@@ -582,12 +598,12 @@ export function createStreamingProcessorClass(host) {
             if (serverPersistedReply) {
                 await host.reconcileServerPersistedReply(() => this.isStaleEpoch());
             } else if (canUseIncrementalAppend) {
-                const appended = await host.appendChatMessages([liveChat[this.messageId]], 0, { lukerGenerationId: commitGenerationId });
+                const appended = await host.appendChatMessages([liveChat[this.messageId]], 0, ackSaveOptions);
                 if (!appended && !this.isStaleEpoch()) {
-                    await host.saveChatConditional({ lukerGenerationId: commitGenerationId });
+                    await host.saveChatConditional(ackSaveOptions);
                 }
             } else {
-                await host.saveChatConditional({ lukerGenerationId: commitGenerationId });
+                await host.saveChatConditional(ackSaveOptions);
             }
             if (this.isStaleEpoch()) {
                 return;

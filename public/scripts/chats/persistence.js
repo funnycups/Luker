@@ -25,6 +25,23 @@ function summarizeLukerGenerationIdsForMessages(messages) {
         .slice(0, 8);
 }
 
+function buildLukerGenerationAckPayload(context) {
+    const rawId = typeof context?.lukerGenerationId === 'string'
+        ? context.lukerGenerationId.trim()
+        : '';
+    const rawIds = Array.isArray(context?.lukerGenerationIds)
+        ? context.lukerGenerationIds
+            .map(id => (typeof id === 'string' ? id.trim() : ''))
+            .filter(Boolean)
+        : [];
+    const uniqueIds = [...new Set([...rawIds, ...(rawId ? [rawId] : [])])];
+    const primaryId = rawId || uniqueIds[uniqueIds.length - 1] || '';
+    return {
+        ...(primaryId ? { luker_generation_id: primaryId } : {}),
+        ...(uniqueIds.length > 1 ? { luker_generation_ids: uniqueIds } : {}),
+    };
+}
+
 /**
  * Formats a concise diagnostic summary of up to three JSON Patch operations.
  * @param {object[]} operations JSON Patch operations to preview.
@@ -174,9 +191,7 @@ export async function executeGroupChatSaveAttempt(params) {
     /** @type {{endpoint: string, opSummary: string|null} | null} */
     let requestSummary = null;
 
-    const lukerGenerationId = typeof saveContext?.lukerGenerationId === 'string'
-        ? saveContext.lukerGenerationId.trim()
-        : '';
+    const lukerAckPayload = buildLukerGenerationAckPayload(saveContext);
 
     if (!effectiveForce && Array.isArray(previousMessages)) {
         const operations = await buildChatMessagePatchOperations(previousMessages, messagesSnapshot, { nextIsWireForm: true });
@@ -197,7 +212,7 @@ export async function executeGroupChatSaveAttempt(params) {
                     chat_metadata: { ...metadataSnapshot },
                     integrity: metadataSnapshot?.integrity,
                     force: effectiveForce,
-                    ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
+                    ...lukerAckPayload,
                 }),
             });
         } else {
@@ -242,7 +257,7 @@ export async function executeGroupChatSaveAttempt(params) {
                 id: chatId,
                 chat: [chatHeader, ...messagesSnapshot],
                 force: effectiveForce,
-                ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
+                ...lukerAckPayload,
             }),
         });
     }
@@ -446,9 +461,7 @@ export function createChatPersistenceController(host) {
                 rememberChatMessageSnapshot(target, [...previousMessages, ...messages]);
             }
 
-            const lukerGenerationId = typeof context?.lukerGenerationId === 'string'
-                ? context.lukerGenerationId.trim()
-                : '';
+            const lukerAckPayload = buildLukerGenerationAckPayload(context);
 
             if (target?.is_group) {
                 const groupChatId = target.id;
@@ -462,7 +475,7 @@ export function createChatPersistenceController(host) {
                         messages: messages,
                         chat_metadata: { ...metadata },
                         integrity: metadata.integrity,
-                        ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
+                        ...lukerAckPayload,
                     }),
                 });
 
@@ -533,7 +546,7 @@ export function createChatPersistenceController(host) {
                     avatar_url: avatar,
                     chat_metadata: { ...metadata },
                     integrity: metadata.integrity,
-                    ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
+                    ...lukerAckPayload,
                 }),
             });
 
@@ -592,11 +605,19 @@ export function createChatPersistenceController(host) {
         const lukerGenerationId = (options && typeof options === 'object' && typeof options.lukerGenerationId === 'string')
             ? options.lukerGenerationId.trim()
             : '';
+        const lukerGenerationIds = (options && typeof options === 'object' && Array.isArray(options.lukerGenerationIds))
+            ? options.lukerGenerationIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
+            : [];
         const selectedGroup = getSelectedGroup();
         const baseContext = selectedGroup ? buildActiveChatSaveContext() : null;
         if (selectedGroup && !baseContext) return false;
-        const context = lukerGenerationId
-            ? { ...(baseContext || {}), lukerGenerationId }
+        const hasAckMeta = Boolean(lukerGenerationId || lukerGenerationIds.length > 0);
+        const context = hasAckMeta
+            ? {
+                ...(baseContext || {}),
+                ...(lukerGenerationId ? { lukerGenerationId } : {}),
+                ...(lukerGenerationIds.length > 0 ? { lukerGenerationIds } : {}),
+            }
             : baseContext;
         return await runSerializedChatWrite(() => appendChatMessagesInternal(queuedMessages, retryCount, context));
     }
@@ -653,9 +674,7 @@ export function createChatPersistenceController(host) {
                 }
             }
 
-            const lukerGenerationId = typeof context?.lukerGenerationId === 'string'
-                ? context.lukerGenerationId.trim()
-                : '';
+            const lukerAckPayload = buildLukerGenerationAckPayload(context);
 
             if (target?.is_group) {
                 const groupChatId = target.id;
@@ -669,7 +688,7 @@ export function createChatPersistenceController(host) {
                         operations: guardedOperations,
                         chat_metadata: { ...metadata },
                         integrity: metadata.integrity,
-                        ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
+                        ...lukerAckPayload,
                     }),
                 });
 
@@ -711,7 +730,7 @@ export function createChatPersistenceController(host) {
                     avatar_url: avatar,
                     chat_metadata: { ...metadata },
                     integrity: metadata.integrity,
-                    ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
+                    ...lukerAckPayload,
                 }),
             });
 
@@ -739,11 +758,25 @@ export function createChatPersistenceController(host) {
         }
     }
 
-    async function patchChatMessages(operations, retryCount = 0) {
+    async function patchChatMessages(operations, retryCount = 0, options = {}) {
         const queuedOperations = cloneAsJsonWire(operations) ?? operations;
+        const lukerGenerationId = (options && typeof options === 'object' && typeof options.lukerGenerationId === 'string')
+            ? options.lukerGenerationId.trim()
+            : '';
+        const lukerGenerationIds = (options && typeof options === 'object' && Array.isArray(options.lukerGenerationIds))
+            ? options.lukerGenerationIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
+            : [];
         const selectedGroup = getSelectedGroup();
-        const context = selectedGroup ? buildActiveChatSaveContext() : null;
-        if (selectedGroup && !context) return false;
+        const baseContext = selectedGroup ? buildActiveChatSaveContext() : null;
+        if (selectedGroup && !baseContext) return false;
+        const hasAckMeta = Boolean(lukerGenerationId || lukerGenerationIds.length > 0);
+        const context = hasAckMeta
+            ? {
+                ...(baseContext || {}),
+                ...(lukerGenerationId ? { lukerGenerationId } : {}),
+                ...(lukerGenerationIds.length > 0 ? { lukerGenerationIds } : {}),
+            }
+            : baseContext;
         return await runSerializedChatWrite(() => patchChatMessagesInternal(queuedOperations, retryCount, context));
     }
 
@@ -1175,9 +1208,7 @@ export function createChatPersistenceController(host) {
             const effectiveForce = force || Boolean(forceRecovery);
             const previousMessages = chatIntegrityStore.getRawMessageSnapshot(writeTarget);
 
-            const lukerGenerationId = typeof saveContext?.lukerGenerationId === 'string'
-                ? saveContext.lukerGenerationId.trim()
-                : '';
+            const lukerAckPayload = buildLukerGenerationAckPayload(saveContext);
 
             if (!effectiveForce && Array.isArray(previousMessages)) {
                 const operations = await defaultBuildChatMessagePatchOperations(previousMessages, trimmedChat, { nextIsWireForm: true });
@@ -1197,7 +1228,7 @@ export function createChatPersistenceController(host) {
                             chat_metadata: metadata,
                             integrity: metadata?.integrity,
                             force: effectiveForce,
-                            ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
+                            ...lukerAckPayload,
                         }),
                     });
 
@@ -1260,7 +1291,7 @@ export function createChatPersistenceController(host) {
                     chat: [chatHeader, ...trimmedChat],
                     avatar_url: avatar,
                     force: effectiveForce,
-                    ...(lukerGenerationId ? { luker_generation_id: lukerGenerationId } : {}),
+                    ...lukerAckPayload,
                 }),
             });
             const result = await doFetch('/api/chats/save', saveChatRequest);

@@ -19,9 +19,21 @@ import {
     registerTaskHooks,
     setDeliveryTaskStatus,
     setTaskExternalAckRequired,
+    setTaskSettlePromise,
 } from '../ws-delivery/task-store.js';
 
-const LUKER_GENERATION_ACK_GRACE_MS = Math.max(1000, Number(getConfigValue('generationAckGraceMs', 15_000, 'number')) || 15_000);
+const DEFAULT_LUKER_GENERATION_ACK_GRACE_MS = Math.max(1000, Number(getConfigValue('generationAckGraceMs', 15_000, 'number')) || 15_000);
+let persistenceAckGraceMsOverride = null;
+
+function getPersistenceAckGraceMs() {
+    return persistenceAckGraceMsOverride ?? DEFAULT_LUKER_GENERATION_ACK_GRACE_MS;
+}
+
+export function setPersistenceAckGraceMsForTest(graceMs) {
+    persistenceAckGraceMsOverride = graceMs == null
+        ? null
+        : Math.max(1, Math.floor(Number(graceMs) || 1));
+}
 
 // Live-text progress feed for recovery subscribers (/jobs/events-stream).
 // Every status frame carries the FULL accumulated text, so notifying on each
@@ -73,6 +85,62 @@ function clearPersistenceTimers(state) {
         clearTimeout(state.persistenceTimer);
         state.persistenceTimer = null;
     }
+}
+
+function armPersistenceTimer(task, state) {
+    if (!task || !state) {
+        return;
+    }
+    if (state.persistenceTimer) {
+        clearTimeout(state.persistenceTimer);
+        state.persistenceTimer = null;
+    }
+    if (String(task.status || '') !== 'awaiting_ack'
+        || task.persisted
+        || task.acked
+        || state.persistenceInFlight
+        || state.deferredSockets.size > 0) {
+        return;
+    }
+    state.persistenceTimer = setTimeout(() => {
+        state.persistenceTimer = null;
+        void persistTaskIfUnacked(task);
+    }, getPersistenceAckGraceMs());
+    // A pending grace period must not keep the process alive during shutdown.
+    state.persistenceTimer.unref?.();
+}
+
+export function deferPersistedTask(task, ownerToken) {
+    const state = getChatPersistenceState(task);
+    if (!task || !state || !ownerToken) {
+        return false;
+    }
+    const status = String(task.status || '');
+    if (task.persisted
+        || task.acked
+        || state.persistenceInFlight
+        || status === 'persisting'
+        || TERMINAL_DELIVERY_STATUSES.has(status)) {
+        return false;
+    }
+    state.deferredSockets.add(ownerToken);
+    if (state.persistenceTimer) {
+        clearTimeout(state.persistenceTimer);
+        state.persistenceTimer = null;
+    }
+    return true;
+}
+
+export function releasePersistedTaskDeferral(task, ownerToken) {
+    const state = getChatPersistenceState(task);
+    if (!task || !state || !ownerToken) {
+        return false;
+    }
+    const removed = state.deferredSockets.delete(ownerToken);
+    if (removed && state.deferredSockets.size === 0) {
+        armPersistenceTimer(task, state);
+    }
+    return removed;
 }
 
 export function getPersistChatKey(persistTarget) {
@@ -161,6 +229,8 @@ export function attachChatPersistence(task, { request, persistTarget } = {}) {
         plainTextVisibleText: '',
         persistenceTimer: null,
         persistenceInFlight: false,
+        persistencePromise: null,
+        deferredSockets: new Set(),
         _textNotifyTimer: null,
         _lastTextNotifyAt: 0,
         _lastNotifiedDisplayText: '',
@@ -175,12 +245,16 @@ export function attachChatPersistence(task, { request, persistTarget } = {}) {
             getStatusSnapshot: (currentTask) => ({
                 text: getTaskDisplayText(currentTask),
             }),
+            onDeferPersist: (currentTask, ownerToken) => deferPersistedTask(currentTask, ownerToken),
+            onReleaseDeferPersist: (currentTask, ownerToken) => releasePersistedTaskDeferral(currentTask, ownerToken),
             onReset: (currentTask) => {
                 const st = persistenceStates.get(currentTask);
                 if (st) {
                     clearPersistenceTimers(st);
+                    st.deferredSockets.clear();
                     st.parsedTurn = null;
                     st.persistenceInFlight = false;
+                    st.persistencePromise = null;
                 }
                 persistenceStates.delete(currentTask);
                 if (persistedTasksById.get(currentTask.id) === currentTask) {
@@ -191,7 +265,7 @@ export function attachChatPersistence(task, { request, persistTarget } = {}) {
                 const st = persistenceStates.get(currentTask);
                 if (!st) return;
                 clearPersistenceTimers(st);
-                st.persistenceInFlight = false;
+                st.deferredSockets.clear();
                 if (currentTask.status === 'failed' || currentTask.status === 'cancelled') {
                     if (st.plainTextMaskActive) {
                         st.text = st.plainTextVisibleText || '';
@@ -206,8 +280,10 @@ export function attachChatPersistence(task, { request, persistTarget } = {}) {
                 const st = persistenceStates.get(currentTask);
                 if (st) {
                     clearPersistenceTimers(st);
+                    st.deferredSockets.clear();
                     st.parsedTurn = null;
                     st.persistenceInFlight = false;
+                    st.persistencePromise = null;
                 }
                 persistenceStates.delete(currentTask);
                 if (persistedTasksById.get(currentTask.id) === currentTask) {
@@ -445,12 +521,7 @@ export async function completePersistedTask(task, { text, parsedTurn = null, mod
     state.persistenceInFlight = false;
     task.abortController = null;
     setDeliveryTaskStatus(task, 'awaiting_ack');
-
-    state.persistenceTimer = setTimeout(() => {
-        void persistTaskIfUnacked(task);
-    }, LUKER_GENERATION_ACK_GRACE_MS);
-    // A pending grace period must not keep the process alive during shutdown.
-    state.persistenceTimer.unref?.();
+    armPersistenceTimer(task, state);
 
     notifyTaskStatus(task);
     return false;
@@ -458,10 +529,14 @@ export async function completePersistedTask(task, { text, parsedTurn = null, mod
 
 export async function persistTaskIfUnacked(task) {
     const state = getChatPersistenceState(task);
-    if (!task
-        || !state
-        || state.persistenceInFlight
-        || TERMINAL_DELIVERY_STATUSES.has(String(task.status || ''))
+    if (!task || !state) {
+        return Boolean(task?.persisted);
+    }
+    if (state.persistenceInFlight && state.persistencePromise) {
+        return await state.persistencePromise;
+    }
+    if (TERMINAL_DELIVERY_STATUSES.has(String(task.status || ''))
+        || task.cancelledByUser
         || task.persisted
         || task.acked
         || task.abortController?.signal?.aborted) {
@@ -482,29 +557,38 @@ export async function persistTaskIfUnacked(task) {
     state.persistenceInFlight = true;
     notifyTaskStatus(task);
 
-    try {
-        const persisted = await persistGeneratedReply(task, state, persistableText, task.id, state.modelName);
-        state.parsedTurn = null;
-        if (getChatPersistenceState(task) !== state) {
+    const run = (async () => {
+        try {
+            const persisted = await persistGeneratedReply(task, state, persistableText, task.id, state.modelName);
+            state.parsedTurn = null;
+            if (getChatPersistenceState(task) !== state) {
+                return false;
+            }
+            if (persisted) {
+                markDeliveryTaskPersisted(task);
+                completeDeliveryTask(task);
+            } else {
+                failDeliveryTask(task, 'Generation could not be persisted on server.');
+            }
+            return Boolean(task.persisted);
+        } catch (error) {
+            state.parsedTurn = null;
+            if (getChatPersistenceState(task) !== state) {
+                return false;
+            }
+            failDeliveryTask(task, String(error?.message || 'Generation could not be persisted on server.'));
             return false;
+        } finally {
+            state.persistenceInFlight = false;
+            if (state.persistencePromise === run) {
+                state.persistencePromise = null;
+            }
         }
-        if (persisted) {
-            markDeliveryTaskPersisted(task);
-            completeDeliveryTask(task);
-        } else {
-            failDeliveryTask(task, 'Generation could not be persisted on server.');
-        }
-        return Boolean(task.persisted);
-    } catch (error) {
-        state.parsedTurn = null;
-        if (getChatPersistenceState(task) !== state) {
-            return false;
-        }
-        failDeliveryTask(task, String(error?.message || 'Generation could not be persisted on server.'));
-        return false;
-    } finally {
-        state.persistenceInFlight = false;
-    }
+    })();
+
+    state.persistencePromise = run;
+    setTaskSettlePromise(task, run);
+    return await run;
 }
 
 export function acknowledgePersistedTasksById(request, generationIds = []) {
@@ -534,55 +618,13 @@ export function acknowledgePersistedTasksById(request, generationIds = []) {
         }
 
         clearPersistenceTimers(state);
+        state.deferredSockets.clear();
         state.parsedTurn = null;
         markDeliveryTaskExternallyAcked(task, acknowledgedAt);
         acknowledged.push(id);
     }
 
     return acknowledged;
-}
-
-/**
- * Acknowledge a single unpersisted generation task for a persist target when
- * the client saved chat state without forwarding an explicit generation id.
- *
- * @param {import('express').Request} request
- * @param {object} persistTarget
- * @param {{statuses?: string[], maxJobs?: number}} [options]
- * @returns {string[]}
- */
-export function acknowledgePersistedTasksByTarget(request, persistTarget, options = {}) {
-    pruneDeliveryTasks();
-    const handle = String(request?.user?.profile?.handle || '');
-    const chatKey = getPersistChatKey(persistTarget);
-    if (!handle || !chatKey) {
-        return [];
-    }
-
-    const statuses = new Set(
-        Array.isArray(options?.statuses) && options.statuses.length
-            ? options.statuses.map(status => String(status || '').trim()).filter(Boolean)
-            : ['awaiting_ack'],
-    );
-    const maxJobs = Math.max(1, Number(options?.maxJobs) || 1);
-
-    const candidates = Array.from(persistedTasksById.values())
-        .filter((task) => {
-            const state = getChatPersistenceState(task);
-            return Boolean(state)
-                && task.owner === handle
-                && state.chatKey === chatKey
-                && !task.persisted
-                && !state.persistenceInFlight
-                && statuses.has(String(task.status || ''));
-        })
-        .sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0));
-
-    if (candidates.length === 0 || candidates.length > maxJobs) {
-        return [];
-    }
-
-    return acknowledgePersistedTasksById(request, candidates.map(task => task.id));
 }
 
 export function getActivePersistedTasks(request, persistTarget) {

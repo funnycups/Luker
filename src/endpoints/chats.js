@@ -8,7 +8,6 @@ import _ from 'lodash';
 import validateAvatarUrlMiddleware from '../middleware/validateFileName.js';
 import {
     acknowledgePersistedTasksById,
-    acknowledgePersistedTasksByTarget,
 } from '../luker-dispatch/chat-persistence.js';
 import { isPathUnderParent } from '../util.js';
 import { ConflictError, InvalidArgumentError, NotFoundError, StorageReadOnlyError } from '../storage/errors.js';
@@ -212,50 +211,20 @@ function acknowledgeGenerationIdsFromValue(request, value, { includeBodyGenerati
         if (bodyGenerationId) {
             generationIds.add(bodyGenerationId);
         }
+        if (Array.isArray(request?.body?.luker_generation_ids)) {
+            for (const rawId of request.body.luker_generation_ids) {
+                const normalized = typeof rawId === 'string' ? rawId.trim() : '';
+                if (normalized) {
+                    generationIds.add(normalized);
+                }
+            }
+        }
     }
     const ids = Array.from(generationIds);
     if (ids.length === 0) {
         return [];
     }
     return acknowledgePersistedTasksById(request, ids);
-}
-
-function acknowledgeGenerationFromValueOrPersistTarget(request, value, persistTarget) {
-    const explicitAcknowledged = acknowledgeGenerationIdsFromValue(request, value);
-    if (explicitAcknowledged.length > 0 || !persistTarget || typeof persistTarget !== 'object') {
-        return explicitAcknowledged;
-    }
-
-    return acknowledgePersistedTasksByTarget(request, persistTarget, {
-        statuses: ['awaiting_ack'],
-        maxJobs: 1,
-    });
-}
-
-function buildCharacterPersistTargetHint(request) {
-    const avatarUrl = String(request?.body?.avatar_url || '').trim();
-    const fileName = String(request?.body?.file_name || '').trim();
-    if (!avatarUrl || !fileName) {
-        return null;
-    }
-
-    return {
-        kind: 'character',
-        avatar_url: avatarUrl,
-        file_name: fileName,
-    };
-}
-
-function buildGroupPersistTargetHint(request) {
-    const groupId = String(request?.body?.id || '').trim();
-    if (!groupId) {
-        return null;
-    }
-
-    return {
-        kind: 'group',
-        id: groupId,
-    };
 }
 
 function sendIntegrityConflict(response, error) {
@@ -462,7 +431,7 @@ router.post('/save', validateAvatarUrlMiddleware, async function (request, respo
             },
         );
 
-        acknowledgeGenerationFromValueOrPersistTarget(request, chatData, buildCharacterPersistTargetHint(request));
+        acknowledgeGenerationIdsFromValue(request, chatData);
         return response.send({ ok: true, integrity });
     } catch (error) {
         return handleChatWriteError(response, error);
@@ -538,7 +507,7 @@ router.post('/append', validateAvatarUrlMiddleware, async function (request, res
             },
         );
 
-        acknowledgeGenerationFromValueOrPersistTarget(request, messages, buildCharacterPersistTargetHint(request));
+        acknowledgeGenerationIdsFromValue(request, messages);
         return response.send({ ok: true, ...result });
     } catch (error) {
         return handleChatWriteError(response, error);
@@ -571,11 +540,7 @@ router.post('/patch', validateAvatarUrlMiddleware, async function (request, resp
             },
         );
 
-        if (touchesMessageContent) {
-            acknowledgeGenerationFromValueOrPersistTarget(request, operations, buildCharacterPersistTargetHint(request));
-        } else {
-            acknowledgeGenerationIdsFromValue(request, operations, { includeBodyGenerationId: false });
-        }
+        acknowledgeGenerationIdsFromValue(request, operations, { includeBodyGenerationId: touchesMessageContent });
         return response.send({ ok: true, ...result });
     } catch (error) {
         return handleChatWriteError(response, error);
@@ -1058,7 +1023,7 @@ router.post('/group/save', async function (request, response) {
                 },
             );
 
-            acknowledgeGenerationFromValueOrPersistTarget(request, chatData, buildGroupPersistTargetHint(request));
+            acknowledgeGenerationIdsFromValue(request, chatData);
             return response.send({ ok: true, integrity, group });
         }
 
@@ -1074,7 +1039,7 @@ router.post('/group/save', async function (request, response) {
             },
         );
 
-        acknowledgeGenerationFromValueOrPersistTarget(request, chatData, buildGroupPersistTargetHint(request));
+        acknowledgeGenerationIdsFromValue(request, chatData);
         return response.send({ ok: true, integrity });
     } catch (error) {
         return handleChatWriteError(response, error);
@@ -1152,7 +1117,7 @@ router.post('/group/append', async function (request, response) {
             },
         );
 
-        acknowledgeGenerationFromValueOrPersistTarget(request, messages, buildGroupPersistTargetHint(request));
+        acknowledgeGenerationIdsFromValue(request, messages);
         return response.send({ ok: true, ...result });
     } catch (error) {
         return handleChatWriteError(response, error);
@@ -1189,11 +1154,7 @@ router.post('/group/patch', async function (request, response) {
             },
         );
 
-        if (touchesMessageContent) {
-            acknowledgeGenerationFromValueOrPersistTarget(request, operations, buildGroupPersistTargetHint(request));
-        } else {
-            acknowledgeGenerationIdsFromValue(request, operations, { includeBodyGenerationId: false });
-        }
+        acknowledgeGenerationIdsFromValue(request, operations, { includeBodyGenerationId: touchesMessageContent });
         return response.send({ ok: true, ...result });
     } catch (error) {
         return handleChatWriteError(response, error, { notFoundMessage: 'Chat not found.' });

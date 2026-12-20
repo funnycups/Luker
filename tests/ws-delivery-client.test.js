@@ -862,4 +862,31 @@ describe('lukerDelivery request inactivity timeout', () => {
         expect(fixture.sockets).toHaveLength(2);
         expect(delivery.isConnected()).toBe(true);
     });
+
+    test('deferPersist sends defer_persist, re-sends on reconnect, and releasePersistDeferral sends resume_persist', async () => {
+        const { delivery, ws: ws1 } = await fixture.connect({ reconnectBackoffMs: 5 });
+        delivery.deferPersist('req-defer-1', { attempt: 2 });
+        expect(ws1.sent).toContainEqual(JSON.stringify({
+            type: 'defer_persist',
+            request_id: 'req-defer-1',
+            attempt: 2,
+        }));
+
+        // After reconnect, active deferrals are re-established on the new socket.
+        ws1.close();
+        await waitFor(() => fixture.sockets.length >= 2 && fixture.sockets[1].readyState === 1);
+        const ws2 = fixture.sockets[1];
+        expect(ws2.sent).toContainEqual(JSON.stringify({
+            type: 'defer_persist',
+            request_id: 'req-defer-1',
+            attempt: 2,
+        }));
+
+        delivery.releasePersistDeferral('req-defer-1');
+        expect(ws2.sent).toContainEqual(JSON.stringify({
+            type: 'resume_persist',
+            request_id: 'req-defer-1',
+            attempt: 2,
+        }));
+    });
 });

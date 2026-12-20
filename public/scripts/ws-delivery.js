@@ -183,6 +183,7 @@ export function createLukerDelivery({
     let ticketProvider = null;
     let closed = false;
     const pending = new Map();  // request_id → { controller, lastSeq, initialHeaders }
+    const deferredPersists = new Map(); // request_id → { attempt, refCount }
     // Timestamp of the last frame received from the server (ping, chunk, head,
     // anything). Used by the stale-check timer to detect zombie TCP where
     // ws.readyState === OPEN in the browser but no bytes actually flow.
@@ -705,6 +706,14 @@ export function createLukerDelivery({
                         ...(entry.transientSessionId ? { transient_session_id: entry.transientSessionId } : {}),
                     }));
                 }
+                for (const [requestId, deferEntry] of deferredPersists.entries()) {
+                    if (closed || !ws || ws.readyState !== WebSocket.OPEN) break;
+                    ws.send(JSON.stringify({
+                        type: 'defer_persist',
+                        request_id: requestId,
+                        ...(deferEntry.attempt ? { attempt: deferEntry.attempt } : {}),
+                    }));
+                }
             } catch (err) {
                 console.warn('[ws-delivery] reconnect failed, retrying:', err?.message || err);
                 scheduleReconnect();
@@ -930,6 +939,48 @@ export function createLukerDelivery({
         resume(requestId, fromSeq, options = {}) {
             return subscribeInternal(requestId, {}, fromSeq, options);
         },
+        deferPersist(requestId, options = {}) {
+            const id = String(requestId || '').trim();
+            if (!id || closed) return;
+            const parsedAttempt = Number(options?.attempt);
+            const attempt = Number.isInteger(parsedAttempt) && parsedAttempt > 0 ? parsedAttempt : null;
+            const existing = deferredPersists.get(id);
+            if (existing) {
+                existing.refCount += 1;
+                if (attempt !== null) {
+                    existing.attempt = attempt;
+                }
+                return;
+            }
+            deferredPersists.set(id, { attempt, refCount: 1 });
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                try {
+                    ws.send(JSON.stringify({
+                        type: 'defer_persist',
+                        request_id: id,
+                        ...(attempt ? { attempt } : {}),
+                    }));
+                } catch { /* reconnect will re-send active deferrals */ }
+            }
+        },
+        releasePersistDeferral(requestId) {
+            const id = String(requestId || '').trim();
+            if (!id) return;
+            const existing = deferredPersists.get(id);
+            if (!existing) return;
+            existing.refCount -= 1;
+            if (existing.refCount > 0) return;
+            deferredPersists.delete(id);
+            if (!closed && ws && ws.readyState === WebSocket.OPEN) {
+                try {
+                    ws.send(JSON.stringify({
+                        type: 'resume_persist',
+                        request_id: id,
+                        ...(existing.attempt ? { attempt: existing.attempt } : {}),
+                    }));
+                } catch { /* server restores timer on socket close */ }
+            }
+        },
         isConnected() { return ws !== null && ws.readyState === WebSocket.OPEN; },
         // Exposed so page-lifecycle hooks (visibilitychange/online, installed
         // by installLifecycleHooks below) can force a reconnect when they
@@ -972,6 +1023,7 @@ export function createLukerDelivery({
                 entry.onSettle?.();
             }
             pending.clear();
+            deferredPersists.clear();
         },
     };
 }

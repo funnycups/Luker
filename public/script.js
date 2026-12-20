@@ -3729,6 +3729,24 @@ const generationOrchestrator = createGenerationOrchestrator({
     reconcileServerPersistedReply: (...args) => reconcileServerPersistedReply(...args),
     isLastLukerReplyPersistedByServerForApi: (...args) => isLastLukerReplyPersistedByServerForApi(...args),
     getLastLukerGenerationIdForApi: (...args) => getLastLukerGenerationIdForApi(...args),
+    deferGenerationPersist: (generationIds) => {
+        const delivery = window.__lukerDelivery;
+        if (!delivery || typeof delivery.deferPersist !== 'function' || !Array.isArray(generationIds)) {
+            return;
+        }
+        for (const id of generationIds) {
+            if (id) delivery.deferPersist(id);
+        }
+    },
+    releaseGenerationPersistDeferral: (generationIds) => {
+        const delivery = window.__lukerDelivery;
+        if (!delivery || typeof delivery.releasePersistDeferral !== 'function' || !Array.isArray(generationIds)) {
+            return;
+        }
+        for (const id of generationIds) {
+            if (id) delivery.releasePersistDeferral(id);
+        }
+    },
     logLukerPersistenceDebug: (...args) => logLukerPersistenceDebug(...args),
     queueReplayPersistedRecovery: (...args) => queueReplayPersistedRecovery(...args),
     appendChatMessages: (...args) => appendChatMessages(...args),
@@ -5667,8 +5685,8 @@ export async function appendChatMessages(messages, retryCount = 0, options = {})
  * @param {object[]|object} operations Patch operations (single op or op array).
  * @returns {Promise<boolean>} True on successful patch.
  */
-export async function patchChatMessages(operations, retryCount = 0) {
-    return await chatPersistenceController.patchChatMessages(operations, retryCount);
+export async function patchChatMessages(operations, retryCount = 0, options = {}) {
+    return await chatPersistenceController.patchChatMessages(operations, retryCount, options);
 }
 
 export function shouldBlockChatSwitchWhileSaving() {
@@ -6521,6 +6539,12 @@ export async function saveChatConditional(options = {}) {
             : '';
         if (lukerGenerationId) {
             saveContext.lukerGenerationId = lukerGenerationId;
+        }
+        const lukerGenerationIds = (options && typeof options === 'object' && Array.isArray(options.lukerGenerationIds))
+            ? options.lukerGenerationIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
+            : [];
+        if (lukerGenerationIds.length > 0) {
+            saveContext.lukerGenerationIds = lukerGenerationIds;
         }
 
         await runSerializedChatWrite(async () => {

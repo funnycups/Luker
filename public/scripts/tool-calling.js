@@ -1068,8 +1068,9 @@ export class ToolManager {
     /**
      * Saves function tool invocations to the last user chat message extra metadata.
      * @param {ToolInvocation[]} invocations Successful tool invocations
+     * @param {{ lukerGenerationId?: string, lukerGenerationIds?: string[] }} [options]
      */
-    static async saveFunctionToolInvocations(invocations) {
+    static async saveFunctionToolInvocations(invocations, options = {}) {
         if (!Array.isArray(invocations) || invocations.length === 0) {
             return;
         }
@@ -1090,7 +1091,15 @@ export class ToolManager {
         await eventSource.emit(event_types.TOOL_CALLS_PERFORMED, invocations);
         addOneMessage(message);
         await eventSource.emit(event_types.TOOL_CALLS_RENDERED, invocations);
-        await saveChatConditional();
+        const lukerGenerationId = typeof options?.lukerGenerationId === 'string' ? options.lukerGenerationId.trim() : '';
+        const lukerGenerationIds = Array.isArray(options?.lukerGenerationIds)
+            ? options.lukerGenerationIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
+            : [];
+        const saveOptions = {
+            ...(lukerGenerationId ? { lukerGenerationId } : {}),
+            ...(lukerGenerationIds.length > 0 ? { lukerGenerationIds } : {}),
+        };
+        await saveChatConditional(saveOptions);
     }
 
     /**

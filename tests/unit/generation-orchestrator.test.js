@@ -330,8 +330,10 @@ function createHarness(overrides = {}) {
         shouldAutoContinueOnTruncated: calls.shouldAutoContinueOnTruncated,
         triggerAutoContinue: calls.triggerAutoContinue,
         reconcileServerPersistedReply: calls.reconcileServerPersistedReply,
-        isLastLukerReplyPersistedByServerForApi: jest.fn(() => false),
-        getLastLukerGenerationIdForApi: jest.fn(() => 'gen-1'),
+        isLastLukerReplyPersistedByServerForApi: calls.isLastLukerReplyPersistedByServerForApi ?? jest.fn(() => false),
+        getLastLukerGenerationIdForApi: calls.getLastLukerGenerationIdForApi ?? jest.fn(() => 'gen-1'),
+        deferGenerationPersist: calls.deferGenerationPersist ?? jest.fn(),
+        releaseGenerationPersistDeferral: calls.releaseGenerationPersistDeferral ?? jest.fn(),
         logLukerPersistenceDebug: jest.fn(),
         queueReplayPersistedRecovery: calls.queueReplayPersistedRecovery,
         appendChatMessages: calls.appendChatMessages,
@@ -729,6 +731,131 @@ describe('createGenerationOrchestrator', () => {
         await expect(orchestrator.generateInternal('normal', { depth: 0 }, false)).rejects.toThrow('stream aborted');
         expect(state.streamingProcessor).toBeNull();
         expect(calls.unblockGeneration).toHaveBeenCalledWith('normal', { suppress: false });
+    });
+
+    test('streaming auto-continue defers round-1 persistence, forwards deferredGenerationIds to continue, and ACKs round-1 id on final save', async () => {
+        const deferCalls = [];
+        const releaseCalls = [];
+        const saveCalls = [];
+        let round = 0;
+
+        class MultiRoundStreamingProcessor {
+            constructor(type) {
+                round += 1;
+                this.type = type;
+                this.messageId = 1;
+                this.isStopped = false;
+                this.isFinished = true;
+                this.toolCalls = [];
+                this.result = round === 1 ? 'part 1' : 'part 2';
+                this.showingToolCallPreview = false;
+                this.reasoningHandler = { reasoning: '' };
+                this.recoveredByServerPersistence = false;
+                this.finishReason = round === 1 ? 'length' : 'stop';
+                this.nativeContentBlocks = [];
+            }
+            isStaleEpoch() { return false; }
+            async generate() { return this.result; }
+            async onFinishStreaming(_mesId, _text, opts = {}) {
+                if (opts.suppress) return;
+                saveCalls.push({
+                    type: this.type,
+                    deferredGenerationIds: opts.deferredGenerationIds || [],
+                });
+            }
+        }
+
+        let orch;
+        const { orchestrator, calls } = createHarness({
+            StreamingProcessor: MultiRoundStreamingProcessor,
+            calls: {
+                isStreamingEnabled: jest.fn(() => true),
+                shouldAutoContinueOnTruncated: jest.fn((reason) => reason === 'length'),
+                getLastLukerGenerationIdForApi: jest.fn(() => 'gen-round-1'),
+                deferGenerationPersist: jest.fn((ids) => deferCalls.push([...ids])),
+                releaseGenerationPersistDeferral: jest.fn((ids) => releaseCalls.push([...ids])),
+                sendStreamingRequest: jest.fn(async () => (async function* () {})()),
+                Generate: jest.fn(async (type, options, dryRun) => orch.generateInternal(type, options, dryRun)),
+            },
+        });
+        orch = orchestrator;
+
+        await orchestrator.generateInternal('normal', { depth: 0 }, false);
+
+        expect(deferCalls).toEqual([['gen-round-1']]);
+        expect(calls.Generate).toHaveBeenCalledWith(
+            'continue',
+            expect.objectContaining({ depth: 1, deferredGenerationIds: ['gen-round-1'] }),
+            false,
+        );
+        expect(saveCalls).toEqual([
+            { type: 'continue', deferredGenerationIds: ['gen-round-1'] },
+        ]);
+        expect(releaseCalls).toEqual([['gen-round-1']]);
+    });
+
+    test('streaming tool call defers persistence while tools execute and forwards lukerGenerationId to saveFunctionToolInvocations', async () => {
+        const events = [];
+        class ToolStreamingProcessor {
+            constructor() {
+                this.messageId = 1;
+                this.isStopped = false;
+                this.isFinished = true;
+                this.toolCalls = [{ id: 'tc1', function: { name: 'lookup', arguments: '{}' } }];
+                this.result = 'Calling tool';
+                this.showingToolCallPreview = false;
+                this.reasoningHandler = { reasoning: '' };
+                this.recoveredByServerPersistence = false;
+                this.finishReason = 'tool_calls';
+                this.nativeContentBlocks = [];
+            }
+            isStaleEpoch() { return false; }
+            async generate() { return 'Calling tool'; }
+            async finalizeIntermediaryMessage() {}
+            async onFinishStreaming() {}
+        }
+
+        const { orchestrator, state } = createHarness({
+            StreamingProcessor: ToolStreamingProcessor,
+            state: {
+                ToolManager: {
+                    RECURSE_LIMIT: 5,
+                    isToolCallingSupported: () => true,
+                    canPerformToolCalls: () => true,
+                    hasToolCalls: () => true,
+                    invokeFunctionTools: jest.fn(async () => {
+                        events.push('invoke');
+                        return { invocations: [{ id: 'tc1' }], stealthCalls: [], errors: [] };
+                    }),
+                    saveFunctionToolInvocations: jest.fn(async (_invocations, opts) => {
+                        events.push({ save: opts });
+                    }),
+                    showToolCallError: jest.fn(),
+                },
+            },
+            calls: {
+                isStreamingEnabled: jest.fn(() => true),
+                getLastLukerGenerationIdForApi: jest.fn(() => 'gen-tool-round-1'),
+                deferGenerationPersist: jest.fn((ids) => events.push({ defer: [...ids] })),
+                releaseGenerationPersistDeferral: jest.fn((ids) => events.push({ release: [...ids] })),
+            },
+        });
+
+        await orchestrator.generateInternal('normal', { depth: 0 }, false);
+
+        expect(state.ToolManager.saveFunctionToolInvocations).toHaveBeenCalledWith(
+            [{ id: 'tc1' }],
+            expect.objectContaining({
+                lukerGenerationId: 'gen-tool-round-1',
+                lukerGenerationIds: ['gen-tool-round-1'],
+            }),
+        );
+        expect(events).toEqual([
+            { defer: ['gen-tool-round-1'] },
+            'invoke',
+            { save: { lukerGenerationId: 'gen-tool-round-1', lukerGenerationIds: ['gen-tool-round-1'] } },
+            { release: ['gen-tool-round-1'] },
+        ]);
     });
 
     test('impersonate isolated branch short-circuits cleanly on missing openai connection and unblocks generation', async () => {

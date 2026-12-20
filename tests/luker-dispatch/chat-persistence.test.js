@@ -2,7 +2,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { describe, expect, test } from '@jest/globals';
+import { afterEach, describe, expect, test } from '@jest/globals';
 import {
     acknowledgeDeliveredTask,
     appendDeliveryEvent,
@@ -13,15 +13,17 @@ import {
 } from '../../src/ws-delivery/task-store.js';
 import {
     acknowledgePersistedTasksById,
-    acknowledgePersistedTasksByTarget,
     attachChatPersistence,
     completePersistedTask,
+    deferPersistedTask,
     getActivePersistedTasks,
     getChatPersistenceState,
     getPersistChatKey,
     getTaskDisplayText,
     notifyTaskTextProgress,
     persistTaskIfUnacked,
+    releasePersistedTaskDeferral,
+    setPersistenceAckGraceMsForTest,
     syncPersistedTaskPreview,
 } from '../../src/luker-dispatch/chat-persistence.js';
 import { initStorage } from '../../src/storage/index.js';
@@ -34,6 +36,9 @@ import {
 import { currentScopeForResources } from '../harness/storage-scope.js';
 
 describe('Layer 2 chat-persistence', () => {
+    afterEach(() => {
+        setPersistenceAckGraceMsForTest(null);
+    });
     test('getPersistChatKey normalizes character and group targets stripping .jsonl', () => {
         expect(getPersistChatKey(null)).toBe('');
         expect(getPersistChatKey({ kind: 'group', id: 'grp-1.jsonl' })).toBe('group:grp-1');
@@ -164,7 +169,7 @@ describe('Layer 2 chat-persistence', () => {
         }
     });
 
-    test('chat-write ack by id and by target releases events, clears timers, and removes from active list', async () => {
+    test('explicit chat-write ack by id releases events, clears timers, and removes from active list', async () => {
         const persistTarget = { kind: 'group', id: 'grp-ack-1', char_name: 'Aria' };
         const req = {
             user: { profile: { handle: 'cp-bob' }, directories: {} },
@@ -183,17 +188,74 @@ describe('Layer 2 chat-persistence', () => {
         expect(task1.events).toHaveLength(0);
         expect(getChatPersistenceState(task1).persistenceTimer).toBeNull();
         expect(getChatPersistenceState(task1).parsedTurn).toBeNull();
-
-        const task2 = createDeliveryTask(req, { taskId: 'cp-ack-by-target', endpoint: 'chat-completions' });
-        attachChatPersistence(task2, { request: req, persistTarget });
-        appendDeliveryEvent(task2, { kind: 'chunk', data: Buffer.from('two') });
-        await completePersistedTask(task2, { text: 'two', parsedTurn: { text: 'two' } });
-        expect(getActivePersistedTasks(req, persistTarget)).toHaveLength(1);
-
-        const targetAcked = acknowledgePersistedTasksByTarget(req, persistTarget);
-        expect(targetAcked).toEqual(['cp-ack-by-target']);
-        expect(task2.status).toBe('completed');
         expect(getActivePersistedTasks(req, persistTarget)).toEqual([]);
+    });
+
+    test('deferPersistedTask suspends fallback persistence across healthy multi-turn rounds and releasePersistedTaskDeferral resumes fallback persistence on disconnect', async () => {
+        const tempRoot = (await currentScopeForResources().directory('cp-defer')).path;
+        const chatsDir = path.join(tempRoot, 'chats');
+        const groupChatsDir = path.join(tempRoot, 'group_chats');
+        const backupsDir = path.join(tempRoot, 'backups');
+        await fs.mkdir(chatsDir, { recursive: true });
+        await fs.mkdir(groupChatsDir, { recursive: true });
+        await fs.mkdir(backupsDir, { recursive: true });
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: () => ({ root: tempRoot, chats: chatsDir, groupChats: groupChatsDir, backups: backupsDir }),
+        });
+        const groupId = 'grp-defer-1';
+        await fs.writeFile(path.join(groupChatsDir, `${groupId}.jsonl`), `${JSON.stringify({ chat_metadata: {} })}\n`, 'utf8');
+
+        setPersistenceAckGraceMsForTest(35);
+        try {
+            const persistTarget = { kind: 'group', id: groupId, char_name: 'Aria' };
+            const req = {
+                user: {
+                    profile: { handle: 'cp-defer-user' },
+                    directories: { root: tempRoot, chats: chatsDir, groupChats: groupChatsDir, backups: backupsDir },
+                },
+                body: { model: 'gpt-4o', chat_completion_source: 'openai' },
+            };
+            const socketToken = { id: 'ws-1' };
+
+            // Case A: Healthy multi-turn stays deferred well past grace period without premature server persistence.
+            const taskA = createDeliveryTask(req, { taskId: 'cp-defer-healthy', endpoint: 'chat-completions' });
+            attachChatPersistence(taskA, { request: req, persistTarget });
+            await completePersistedTask(taskA, { text: 'round 1 partial', modelName: 'gpt-4o' });
+            expect(deferPersistedTask(taskA, socketToken)).toBe(true);
+            expect(getChatPersistenceState(taskA).persistenceTimer).toBeNull();
+
+            await new Promise(r => setTimeout(r, 80));
+            expect(taskA.persisted).toBe(false);
+            expect(taskA.status).toBe('awaiting_ack');
+
+            // Final client save ACKs cleanly.
+            expect(acknowledgePersistedTasksById(req, ['cp-defer-healthy'])).toEqual(['cp-defer-healthy']);
+            expect(taskA.status).toBe('completed');
+            expect(taskA.persisted).toBe(false);
+
+            // Case B: Mid-turn disconnect releases deferral and server persists after grace period.
+            const taskB = createDeliveryTask(req, { taskId: 'cp-defer-disconnect', endpoint: 'chat-completions' });
+            attachChatPersistence(taskB, { request: req, persistTarget });
+            await completePersistedTask(taskB, { text: 'recovered after drop', modelName: 'gpt-4o' });
+            expect(deferPersistedTask(taskB, socketToken)).toBe(true);
+
+            await new Promise(r => setTimeout(r, 60));
+            expect(taskB.persisted).toBe(false);
+
+            expect(releasePersistedTaskDeferral(taskB, socketToken)).toBe(true);
+            expect(getChatPersistenceState(taskB).persistenceTimer).not.toBeNull();
+
+            await new Promise(r => setTimeout(r, 120));
+            expect(taskB.persisted).toBe(true);
+            expect(taskB.status).toBe('completed');
+
+            const raw = await fs.readFile(path.join(groupChatsDir, `${groupId}.jsonl`), 'utf8');
+            const savedLines = raw.trim().split('\n').map(l => JSON.parse(l));
+            expect(savedLines.at(-1).mes).toBe('recovered after drop');
+        } finally {
+            flushChatBackups(backupsDir);
+        }
     });
 
     test('onReset and failDeliveryTask clear persistence timers and drop stale state cleanly', async () => {
@@ -370,13 +432,6 @@ describe('Layer 2 chat-persistence', () => {
         task2.updatedAt = Date.now() - (3 * 60 * 60 * 1000);
         expect(acknowledgePersistedTasksById(req, [task2.id])).toEqual([]);
         expect(getChatPersistenceState(task2)).toBeNull();
-
-        const task3 = createDeliveryTask(req, { taskId: 'cp-c2-target-1', endpoint: 'chat-completions' });
-        attachChatPersistence(task3, { request: req, persistTarget });
-        task3.status = 'awaiting_ack';
-        task3.updatedAt = Date.now() - (3 * 60 * 60 * 1000);
-        expect(acknowledgePersistedTasksByTarget(req, persistTarget)).toEqual([]);
-        expect(getChatPersistenceState(task3)).toBeNull();
     });
 
     test('failing or cancelling during active plain-text mask preserves safe visible prefix instead of raw trigger text (C3)', () => {

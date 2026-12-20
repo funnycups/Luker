@@ -10,8 +10,14 @@ import {
     markDeliveryTaskPersisted,
     setDeliveryTaskStatus,
     setTaskExternalAckRequired,
+    setTaskSettlePromise,
     subscribeToTask,
 } from '../src/ws-delivery/task-store.js';
+import {
+    attachChatPersistence,
+    completePersistedTask,
+    getChatPersistenceState,
+} from '../src/luker-dispatch/chat-persistence.js';
 
 async function startTestServer({ verifyTicket }) {
     const httpServer = http.createServer((req, res) => res.end('ok'));
@@ -580,6 +586,81 @@ describe('ws-delivery server', () => {
             expect(nullAttemptTask.acked).toBe(true);
             expect(nullAttemptTask.events).toHaveLength(0);
 
+            ws.close();
+        } finally { await server.close(); }
+    });
+
+    test('ws defer_persist pauses fallback timer and socket close restores fallback timer', async () => {
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+        });
+        try {
+            const request = { user: { profile: { handle: 'alice' }, directories: {} }, body: { model: 'gpt-4o' } };
+            const task = createDeliveryTask(request, { taskId: 'ws-defer-1', endpoint: 'chat-completions' });
+            attachChatPersistence(task, { request, persistTarget: { kind: 'group', id: 'ws-defer-grp' } });
+            await completePersistedTask(task, { text: 'round 1' });
+            const state = getChatPersistenceState(task);
+            expect(state.persistenceTimer).not.toBeNull();
+
+            const ws = server.connect('good');
+            await waitOpen(ws);
+            ws.send(JSON.stringify({ type: 'defer_persist', request_id: 'ws-defer-1', attempt: 1 }));
+            await new Promise(r => setTimeout(r, 30));
+            expect(state.persistenceTimer).toBeNull();
+
+            // Socket disconnect must re-arm fallback persistence timer.
+            ws.close();
+            await waitClose(ws);
+            await new Promise(r => setTimeout(r, 30));
+            expect(state.persistenceTimer).not.toBeNull();
+            clearTimeout(state.persistenceTimer);
+            state.persistenceTimer = null;
+        } finally { await server.close(); }
+    });
+
+    test('resume during persisting waits for settle promise before sending terminal meta and end', async () => {
+        const server = await startTestServer({
+            verifyTicket: () => ({ user_handle: 'alice' }),
+        });
+        try {
+            const request = { user: { profile: { handle: 'alice' }, directories: {} }, body: {} };
+            const task = createDeliveryTask(request, { taskId: 'persisting-race-1', endpoint: 'chat-completions' });
+            setTaskExternalAckRequired(task, true);
+            appendDeliveryEvent(task, { kind: 'head', data: { status: 200, headers: {} } });
+            appendDeliveryEvent(task, { kind: 'chunk', data: Buffer.from('final text', 'utf8') });
+            setDeliveryTaskStatus(task, 'awaiting_ack');
+            appendDeliveryEvent(task, { kind: 'meta', data: { generation_id: task.id, persisted: false, status: 'awaiting_ack' } });
+            appendDeliveryEvent(task, { kind: 'end', data: null });
+
+            // Enter persisting state with an in-flight settle promise.
+            setDeliveryTaskStatus(task, 'persisting');
+            let resolvePersist;
+            const persistPromise = new Promise((resolve) => { resolvePersist = resolve; });
+            setTaskSettlePromise(task, persistPromise);
+
+            const ws = server.connect('good');
+            await waitOpen(ws);
+            const received = [];
+            ws.on('message', (raw) => received.push(JSON.parse(String(raw))));
+
+            ws.send(JSON.stringify({ type: 'resume', request_id: 'persisting-race-1', from_seq: 1 }));
+            await new Promise(r => setTimeout(r, 40));
+            // Must NOT emit stale awaiting_ack / persisted:false while disk write is in flight.
+            expect(received).toEqual([]);
+
+            markDeliveryTaskPersisted(task);
+            completeDeliveryTask(task);
+            resolvePersist();
+            await new Promise(r => setTimeout(r, 40));
+
+            const metaFrame = received.find(f => f.type === 'meta');
+            const endFrame = received.find(f => f.type === 'end');
+            expect(metaFrame?.meta).toMatchObject({
+                generation_id: 'persisting-race-1',
+                persisted: true,
+                status: 'completed',
+            });
+            expect(endFrame?.type).toBe('end');
             ws.close();
         } finally { await server.close(); }
     });

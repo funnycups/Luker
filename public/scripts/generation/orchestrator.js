@@ -164,6 +164,19 @@ export function createGenerationOrchestrator(host) {
     const getToastr = () => host.toastr ?? globalThis.toastr;
     const getEventCtor = () => host.Event ?? globalThis.Event;
 
+    function normalizeGenerationIdList(ids) {
+        if (!Array.isArray(ids)) return [];
+        return [...new Set(ids.map(id => (typeof id === 'string' ? id.trim() : '')).filter(Boolean))];
+    }
+
+    function collectPendingGenerationIds(genCtx) {
+        const inherited = normalizeGenerationIdList(genCtx?.deferredGenerationIds);
+        const current = shouldUseLukerServerPersistenceForType(genCtx?.type)
+            ? String(host.getLastLukerGenerationIdForApi?.() || '').trim()
+            : '';
+        return [...new Set([...inherited, ...(current ? [current] : [])])];
+    }
+
     function modifyLastPromptLine(genCtx, lastMesString) {
         const name1 = host.getName1();
         const name2 = host.getName2();
@@ -1855,50 +1868,72 @@ export function createGenerationOrchestrator(host) {
                         && (['', '...'].includes(lastMessage?.mes) || onlyHadPreview)
                         && !lastMessage?.extra?.reasoning
                         && (['', '...'].includes(streamProcessor.result) || onlyHadPreview);
-                    hasToolCalls && shouldDeleteMessage && await host.deleteLastMessage();
-                    if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                        return Object.defineProperties(new String(''), {
-                            'messageChunk': { value: '' },
-                            'fromStream': { value: true },
-                        });
+                    const toolRoundGenIds = hasToolCalls ? collectPendingGenerationIds(genCtx) : [];
+                    let invocationResult;
+                    let shouldContinueAfterTools = false;
+                    if (toolRoundGenIds.length > 0) {
+                        host.deferGenerationPersist?.(toolRoundGenIds);
                     }
-                    if (hasToolCalls && !shouldDeleteMessage && !onlyHadPreview) {
-                        await streamProcessor.finalizeIntermediaryMessage(streamProcessor.messageId, getMessage, { unlockUI: false });
+                    try {
+                        hasToolCalls && shouldDeleteMessage && await host.deleteLastMessage();
                         if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
                             return Object.defineProperties(new String(''), {
                                 'messageChunk': { value: '' },
                                 'fromStream': { value: true },
                             });
                         }
-                    }
-                    const invocationResult = await host.ToolManager.invokeFunctionTools(streamProcessor.toolCalls, {
-                        reasoningText: streamProcessor.reasoningHandler.reasoning,
-                    });
-                    if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                        return Object.defineProperties(new String(''), {
-                            'messageChunk': { value: '' },
-                            'fromStream': { value: true },
-                        });
-                    }
-                    const shouldStopGeneration = (!invocationResult.invocations.length && shouldDeleteMessage) || invocationResult.stealthCalls.length;
-                    if (hasToolCalls) {
-                        if (shouldStopGeneration) {
-                            if (Array.isArray(invocationResult.errors) && invocationResult.errors.length) {
-                                host.ToolManager.showToolCallError(invocationResult.errors);
+                        if (hasToolCalls && !shouldDeleteMessage && !onlyHadPreview) {
+                            await streamProcessor.finalizeIntermediaryMessage(streamProcessor.messageId, getMessage, { unlockUI: false });
+                            if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
+                                return Object.defineProperties(new String(''), {
+                                    'messageChunk': { value: '' },
+                                    'fromStream': { value: true },
+                                });
                             }
-                            genCtx.unblockThisGeneration(genCtx.type);
-                            return;
                         }
-
-                        clearStreamingProcessorIfOwned();
-                        genCtx.depth = genCtx.depth + 1;
-                        await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
+                        invocationResult = await host.ToolManager.invokeFunctionTools(streamProcessor.toolCalls, {
+                            reasoningText: streamProcessor.reasoningHandler.reasoning,
+                        });
                         if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
                             return Object.defineProperties(new String(''), {
                                 'messageChunk': { value: '' },
                                 'fromStream': { value: true },
                             });
                         }
+                        const shouldStopGeneration = (!invocationResult.invocations.length && shouldDeleteMessage) || invocationResult.stealthCalls.length;
+                        if (hasToolCalls) {
+                            if (shouldStopGeneration) {
+                                if (Array.isArray(invocationResult.errors) && invocationResult.errors.length) {
+                                    host.ToolManager.showToolCallError(invocationResult.errors);
+                                }
+                                genCtx.unblockThisGeneration(genCtx.type);
+                                return;
+                            }
+
+                            clearStreamingProcessorIfOwned();
+                            genCtx.depth = genCtx.depth + 1;
+                            if (toolRoundGenIds.length > 0) {
+                                await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations, {
+                                    lukerGenerationId: toolRoundGenIds[toolRoundGenIds.length - 1],
+                                    lukerGenerationIds: toolRoundGenIds,
+                                });
+                            } else {
+                                await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
+                            }
+                            if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
+                                return Object.defineProperties(new String(''), {
+                                    'messageChunk': { value: '' },
+                                    'fromStream': { value: true },
+                                });
+                            }
+                            shouldContinueAfterTools = true;
+                        }
+                    } finally {
+                        if (toolRoundGenIds.length > 0) {
+                            host.releaseGenerationPersistDeferral?.(toolRoundGenIds);
+                        }
+                    }
+                    if (shouldContinueAfterTools) {
                         return host.Generate('normal', {
                             automatic_trigger: genCtx.automatic_trigger,
                             force_name2: genCtx.force_name2,
@@ -1928,45 +1963,63 @@ export function createGenerationOrchestrator(host) {
                         // Finalize DOM / chat[i].mes state locally without emitting
                         // MESSAGE_RECEIVED / CHARACTER_MESSAGE_RENDERED, persisting,
                         // releasing the send lock, or playing the completion sound.
-                        await streamProcessor.onFinishStreaming(streamProcessor.messageId, getMessage, { suppress: true });
-                        clearStreamingProcessorIfOwned();
-                        if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
-                            return Object.defineProperties(new String(''), {
-                                'messageChunk': { value: '' },
-                                'fromStream': { value: true },
-                            });
+                        const nextDeferredIds = collectPendingGenerationIds(genCtx);
+                        if (nextDeferredIds.length > 0) {
+                            host.deferGenerationPersist?.(nextDeferredIds);
                         }
-                        // Re-check abort after async suppress-finalize before recursive Generate().
-                        if (host.getAbortController()?.signal?.aborted) {
-                            console.debug('[auto-continue-on-truncated] aborted between middle-round finalize and recursive Generate; honoring stop');
-                            await eventSource.emit(event_types.MESSAGE_RECEIVED, host.getChat().length - 1, genCtx.type);
+                        try {
+                            await streamProcessor.onFinishStreaming(streamProcessor.messageId, getMessage, { suppress: true });
+                            clearStreamingProcessorIfOwned();
                             if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
                                 return Object.defineProperties(new String(''), {
                                     'messageChunk': { value: '' },
                                     'fromStream': { value: true },
                                 });
                             }
-                            await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, host.getChat().length - 1, genCtx.type);
-                            return Object.defineProperties(new String(getMessage), {
-                                'messageChunk': { value: messageChunk },
-                                'fromStream': { value: true },
-                            });
+                            // Re-check abort after async suppress-finalize before recursive Generate().
+                            if (host.getAbortController()?.signal?.aborted) {
+                                console.debug('[auto-continue-on-truncated] aborted between middle-round finalize and recursive Generate; honoring stop');
+                                await eventSource.emit(event_types.MESSAGE_RECEIVED, host.getChat().length - 1, genCtx.type);
+                                if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
+                                    return Object.defineProperties(new String(''), {
+                                        'messageChunk': { value: '' },
+                                        'fromStream': { value: true },
+                                    });
+                                }
+                                await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, host.getChat().length - 1, genCtx.type);
+                                return Object.defineProperties(new String(getMessage), {
+                                    'messageChunk': { value: messageChunk },
+                                    'fromStream': { value: true },
+                                });
+                            }
+                            return await host.Generate('continue', {
+                                automatic_trigger: genCtx.automatic_trigger,
+                                force_name2: genCtx.force_name2,
+                                quiet_prompt: genCtx.quiet_prompt,
+                                quietToLoud: genCtx.quietToLoud,
+                                skipWIAN: genCtx.skipWIAN,
+                                force_chid: genCtx.force_chid,
+                                signal: genCtx.signal,
+                                quietImage: genCtx.quietImage,
+                                quietName: genCtx.quietName,
+                                depth: genCtx.depth + 1,
+                                ...(nextDeferredIds.length > 0 ? { deferredGenerationIds: nextDeferredIds } : {}),
+                                ...genCtx.presetForwardOptions,
+                            }, genCtx.dryRun);
+                        } finally {
+                            if (nextDeferredIds.length > 0) {
+                                host.releaseGenerationPersistDeferral?.(nextDeferredIds);
+                            }
                         }
-                        return host.Generate('continue', {
-                            automatic_trigger: genCtx.automatic_trigger,
-                            force_name2: genCtx.force_name2,
-                            quiet_prompt: genCtx.quiet_prompt,
-                            quietToLoud: genCtx.quietToLoud,
-                            skipWIAN: genCtx.skipWIAN,
-                            force_chid: genCtx.force_chid,
-                            signal: genCtx.signal,
-                            quietImage: genCtx.quietImage,
-                            quietName: genCtx.quietName,
-                            depth: genCtx.depth + 1,
-                            ...genCtx.presetForwardOptions,
-                        }, genCtx.dryRun);
                     }
-                    await streamProcessor.onFinishStreaming(streamProcessor.messageId, getMessage);
+                    const inheritedDeferredIds = normalizeGenerationIdList(genCtx.deferredGenerationIds);
+                    if (inheritedDeferredIds.length > 0) {
+                        await streamProcessor.onFinishStreaming(streamProcessor.messageId, getMessage, {
+                            deferredGenerationIds: inheritedDeferredIds,
+                        });
+                    } else {
+                        await streamProcessor.onFinishStreaming(streamProcessor.messageId, getMessage);
+                    }
                     clearStreamingProcessorIfOwned();
                     if (genCtx.isStaleEpoch() || streamProcessor.isStaleEpoch()) {
                         return Object.defineProperties(new String(''), {
@@ -2147,60 +2200,92 @@ export function createGenerationOrchestrator(host) {
             host.parseAndSaveLogprobs(data, genCtx.continue_mag);
 
             if (willAutoContinue) {
-                if (host.getAbortController()?.signal?.aborted) {
-                    console.debug('[auto-continue-on-truncated] aborted between middle-round saveReply and recursive Generate; honoring stop');
-                    await eventSource.emit(event_types.MESSAGE_RECEIVED, host.getChat().length - 1, genCtx.type);
-                    if (genCtx.isStaleEpoch()) {
+                const nextDeferredIds = collectPendingGenerationIds(genCtx);
+                if (nextDeferredIds.length > 0) {
+                    host.deferGenerationPersist?.(nextDeferredIds);
+                }
+                try {
+                    if (host.getAbortController()?.signal?.aborted) {
+                        console.debug('[auto-continue-on-truncated] aborted between middle-round saveReply and recursive Generate; honoring stop');
+                        await eventSource.emit(event_types.MESSAGE_RECEIVED, host.getChat().length - 1, genCtx.type);
+                        if (genCtx.isStaleEpoch()) {
+                            return;
+                        }
+                        await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, host.getChat().length - 1, genCtx.type);
+                        if (!genCtx.isStaleEpoch()) {
+                            genCtx.unblockThisGeneration(genCtx.type);
+                        }
                         return;
                     }
-                    await eventSource.emit(event_types.CHARACTER_MESSAGE_RENDERED, host.getChat().length - 1, genCtx.type);
-                    if (!genCtx.isStaleEpoch()) {
-                        genCtx.unblockThisGeneration(genCtx.type);
+                    return await host.Generate('continue', {
+                        automatic_trigger: genCtx.automatic_trigger,
+                        force_name2: genCtx.force_name2,
+                        quiet_prompt: genCtx.quiet_prompt,
+                        quietToLoud: genCtx.quietToLoud,
+                        skipWIAN: genCtx.skipWIAN,
+                        force_chid: genCtx.force_chid,
+                        signal: genCtx.signal,
+                        quietImage: genCtx.quietImage,
+                        quietName: genCtx.quietName,
+                        depth: genCtx.depth + 1,
+                        ...(nextDeferredIds.length > 0 ? { deferredGenerationIds: nextDeferredIds } : {}),
+                        ...genCtx.presetForwardOptions,
+                    }, genCtx.dryRun);
+                } finally {
+                    if (nextDeferredIds.length > 0) {
+                        host.releaseGenerationPersistDeferral?.(nextDeferredIds);
                     }
-                    return;
                 }
-                return host.Generate('continue', {
-                    automatic_trigger: genCtx.automatic_trigger,
-                    force_name2: genCtx.force_name2,
-                    quiet_prompt: genCtx.quiet_prompt,
-                    quietToLoud: genCtx.quietToLoud,
-                    skipWIAN: genCtx.skipWIAN,
-                    force_chid: genCtx.force_chid,
-                    signal: genCtx.signal,
-                    quietImage: genCtx.quietImage,
-                    quietName: genCtx.quietName,
-                    depth: genCtx.depth + 1,
-                    ...genCtx.presetForwardOptions,
-                }, genCtx.dryRun);
             }
         }
 
         if (genCtx.canPerformToolCalls) {
             const hasToolCalls = host.ToolManager.hasToolCalls(data);
             const shouldDeleteMessage = genCtx.type !== 'swipe' && ['', '...'].includes(getMessage) && !reasoning;
-            hasToolCalls && shouldDeleteMessage && await host.deleteLastMessage();
-            if (genCtx.isStaleEpoch()) {
-                return;
+            const toolRoundGenIds = hasToolCalls ? collectPendingGenerationIds(genCtx) : [];
+            let shouldContinueAfterTools = false;
+            if (toolRoundGenIds.length > 0) {
+                host.deferGenerationPersist?.(toolRoundGenIds);
             }
-            const invocationResult = await host.ToolManager.invokeFunctionTools(data, { reasoningText: reasoning });
-            if (genCtx.isStaleEpoch()) {
-                return;
-            }
-            const shouldStopGeneration = (!invocationResult.invocations.length && shouldDeleteMessage) || invocationResult.stealthCalls.length;
-            if (hasToolCalls) {
-                if (shouldStopGeneration) {
-                    if (Array.isArray(invocationResult.errors) && invocationResult.errors.length) {
-                        host.ToolManager.showToolCallError(invocationResult.errors);
-                    }
-                    genCtx.unblockThisGeneration(genCtx.type);
-                    return;
-                }
-
-                genCtx.depth = genCtx.depth + 1;
-                await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
+            try {
+                hasToolCalls && shouldDeleteMessage && await host.deleteLastMessage();
                 if (genCtx.isStaleEpoch()) {
                     return;
                 }
+                const invocationResult = await host.ToolManager.invokeFunctionTools(data, { reasoningText: reasoning });
+                if (genCtx.isStaleEpoch()) {
+                    return;
+                }
+                const shouldStopGeneration = (!invocationResult.invocations.length && shouldDeleteMessage) || invocationResult.stealthCalls.length;
+                if (hasToolCalls) {
+                    if (shouldStopGeneration) {
+                        if (Array.isArray(invocationResult.errors) && invocationResult.errors.length) {
+                            host.ToolManager.showToolCallError(invocationResult.errors);
+                        }
+                        genCtx.unblockThisGeneration(genCtx.type);
+                        return;
+                    }
+
+                    genCtx.depth = genCtx.depth + 1;
+                    if (toolRoundGenIds.length > 0) {
+                        await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations, {
+                            lukerGenerationId: toolRoundGenIds[toolRoundGenIds.length - 1],
+                            lukerGenerationIds: toolRoundGenIds,
+                        });
+                    } else {
+                        await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
+                    }
+                    if (genCtx.isStaleEpoch()) {
+                        return;
+                    }
+                    shouldContinueAfterTools = true;
+                }
+            } finally {
+                if (toolRoundGenIds.length > 0) {
+                    host.releaseGenerationPersistDeferral?.(toolRoundGenIds);
+                }
+            }
+            if (shouldContinueAfterTools) {
                 return host.Generate('normal', {
                     automatic_trigger: genCtx.automatic_trigger,
                     force_name2: genCtx.force_name2,
@@ -2249,12 +2334,21 @@ export function createGenerationOrchestrator(host) {
             && !chatAfterSave[chatAfterSave.length - 1]?.is_user
             && !serverPersistedReply;
         const localSaveStrategy = serverPersistedReply ? 'skip_local_save' : canUseIncrementalAppend ? 'append' : 'save';
-        const commitGenerationId = tracksLukerPersistence ? host.getLastLukerGenerationIdForApi() : '';
-        if (tracksLukerPersistence) {
+        const allGenerationIds = collectPendingGenerationIds(genCtx);
+        const currentRoundGenerationId = tracksLukerPersistence
+            ? String(host.getLastLukerGenerationIdForApi() || '').trim()
+            : '';
+        const commitGenerationId = currentRoundGenerationId || allGenerationIds[allGenerationIds.length - 1] || '';
+        const ackSaveOptions = {
+            lukerGenerationId: commitGenerationId,
+            ...(allGenerationIds.length > 1 ? { lukerGenerationIds: allGenerationIds } : {}),
+        };
+        if (tracksLukerPersistence || allGenerationIds.length > 0) {
             host.logLukerPersistenceDebug(host.getMainApi(), 'save_decision', {
                 type: genCtx.type,
                 strategy: localSaveStrategy,
                 generation_id: commitGenerationId,
+                ...(allGenerationIds.length > 1 ? { generation_ids: allGenerationIds } : {}),
                 server_persisted: serverPersistedReply,
                 aborted: Boolean(isAborted),
                 message_id: chatAfterSave.length - 1,
@@ -2263,12 +2357,12 @@ export function createGenerationOrchestrator(host) {
         if (serverPersistedReply) {
             await host.reconcileServerPersistedReply(genCtx.isStaleEpoch);
         } else if (canUseIncrementalAppend) {
-            const appended = await host.appendChatMessages([chatAfterSave[chatAfterSave.length - 1]], 0, { lukerGenerationId: commitGenerationId });
+            const appended = await host.appendChatMessages([chatAfterSave[chatAfterSave.length - 1]], 0, ackSaveOptions);
             if (!appended && !genCtx.isStaleEpoch()) {
-                await host.saveChatConditional({ lukerGenerationId: commitGenerationId });
+                await host.saveChatConditional(ackSaveOptions);
             }
         } else {
-            await host.saveChatConditional({ lukerGenerationId: commitGenerationId });
+            await host.saveChatConditional(ackSaveOptions);
         }
         if (genCtx.isStaleEpoch()) {
             return;
@@ -2386,7 +2480,7 @@ export function createGenerationOrchestrator(host) {
         );
     }
 
-    async function generateInternal(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0, llmPresetName = '', llmPresetOverride = null } = {}, dryRun = false) {
+    async function generateInternal(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0, llmPresetName = '', llmPresetOverride = null, deferredGenerationIds = [] } = {}, dryRun = false) {
         console.log('Generate entered');
         const genEpoch = host.getChatTransitionEpoch();
         // A quiet generation started while another generation is in flight
@@ -2487,6 +2581,7 @@ export function createGenerationOrchestrator(host) {
             quietName,
             jsonSchema,
             depth,
+            deferredGenerationIds: normalizeGenerationIdList(deferredGenerationIds),
             dryRun,
             genEpoch,
             generationEventParams,

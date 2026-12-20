@@ -146,9 +146,8 @@ export async function appendMessages(
         const repo = getChatRepo();
         const existing = await repo.get(resolved.handle, resolved.charDir, resolved.name, resolved.repoOptions);
 
-        assertIntegrityMatchesExpected(existing, slugRaw, force);
-
         if (!existing) {
+            assertIntegrityMatchesExpected(existing, slugRaw, force);
             const safeMeta = _.isObjectLike(chatMetadata) && !Array.isArray(chatMetadata) ? chatMetadata : {};
             const header = createChatHeader(safeMeta);
             const saved = await repo.save(
@@ -177,10 +176,34 @@ export async function appendMessages(
         }
 
         const existingBody = Array.isArray(existing.body) ? existing.body : [];
-        const lastStoredMessage = existingBody.length > 0 ? existingBody[existingBody.length - 1] : null;
         const lastGenerationId = readLastChatGenerationId(genIdKey);
+        const matchesExistingGenerationId = Boolean(
+            incomingId
+            && (
+                (lastGenerationId && incomingId === lastGenerationId)
+                || existingBody.some(msg => String(msg?.extra?.luker_generation_id || '').trim() === incomingId)
+            ),
+        );
+
+        // Idempotent duplicate delivery of an already-persisted generation_id
+        // must short-circuit BEFORE integrity validation so a client racing
+        // server fallback persistence (which rotated integrity) receives 200
+        // with the latest integrity instead of a spurious 409 conflict.
+        if (matchesExistingGenerationId) {
+            await afterChatWrite(owner, resolved, { skipBackup: true });
+            return {
+                appended: 0,
+                created: false,
+                skipped: cleanedMessages.length,
+                matched_existing_generation_id: true,
+                integrity: existing.integrity,
+            };
+        }
+
+        assertIntegrityMatchesExpected(existing, slugRaw, force);
+
+        const lastStoredMessage = existingBody.length > 0 ? existingBody[existingBody.length - 1] : null;
         const dedupedMessages = cleanedMessages.slice();
-        let matchedExistingGenerationId = false;
 
         while (dedupedMessages.length > 0) {
             const lastStoredStripped = isChatMessageLike(lastStoredMessage)
@@ -190,11 +213,7 @@ export async function appendMessages(
                 dedupedMessages.shift();
                 continue;
             }
-            if (!lastGenerationId || !incomingId || incomingId !== lastGenerationId) {
-                break;
-            }
-            matchedExistingGenerationId = true;
-            dedupedMessages.shift();
+            break;
         }
 
         if (dedupedMessages.length === 0) {
@@ -203,7 +222,7 @@ export async function appendMessages(
                 appended: 0,
                 created: false,
                 skipped: cleanedMessages.length,
-                matched_existing_generation_id: matchedExistingGenerationId,
+                matched_existing_generation_id: false,
                 integrity: existing.integrity,
             };
         }
@@ -239,7 +258,7 @@ export async function appendMessages(
             appended: dedupedMessages.length,
             created: false,
             skipped: cleanedMessages.length - dedupedMessages.length,
-            matched_existing_generation_id: matchedExistingGenerationId,
+            matched_existing_generation_id: false,
             integrity: saved.integrity,
         };
     });
