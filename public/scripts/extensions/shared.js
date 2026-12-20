@@ -9,6 +9,10 @@ import { createThumbnail, isValidUrl } from '../utils.js';
 import { acquire as acquireRequestSlot } from './connection-manager/request-throttler.js';
 import { getProfileRequestTimeoutMs } from './connection-manager/request-timeout.js';
 import { getProfileNetworkProxy } from './connection-manager/network-proxy.js';
+import {
+    resolveApiUrlSettingsOverrides,
+    resolveProviderConnectionSettingsOverrides,
+} from '../lib/connection-field-registry.js';
 import { resolveChatProfileKnobs, resolveLegacyProxyEntry } from './connection-manager/profile-normalization.js';
 
 /**
@@ -464,6 +468,8 @@ export class ConnectionManagerRequestService {
 
                     const legacyProxy = resolveLegacyProxyEntry(profile, proxies);
                     const knobs = resolveChatProfileKnobs(profile);
+                    const apiUrlFields = resolveApiUrlSettingsOverrides(selectedApiMap.source, profile['api-url']);
+                    const providerFields = resolveProviderConnectionSettingsOverrides(profile, selectedApiMap.source);
 
                     const messages = Array.isArray(prompt) ? prompt : [{ role: 'user', content: prompt }];
                     return await context.ChatCompletionService.processRequest({
@@ -474,13 +480,8 @@ export class ConnectionManagerRequestService {
                         chat_completion_source: selectedApiMap.source,
                         secret_id: profile['secret-id'],
                         base_url: String(profile['base-url'] || ''),
-                        custom_url: profile['api-url'],
-                        vertexai_region: profile['api-url'],
-                        zai_endpoint: profile['api-url'],
-                        siliconflow_endpoint: profile['api-url'],
-                        minimax_endpoint: profile['api-url'],
-                        responses_url: profile['api-url'],
-                        pollinations_endpoint: profile['api-url'],
+                        ...apiUrlFields,
+                        ...providerFields,
                         reverse_proxy: legacyProxy.url,
                         proxy_password: legacyProxy.password,
                         network_proxy: getProfileNetworkProxy(profile) || undefined,

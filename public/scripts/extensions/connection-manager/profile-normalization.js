@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { CHAT_PROVIDER_CONNECTION_PROFILE_KEYS } from '../../lib/connection-field-registry.js';
+
 // Commands that can record an empty value into the profile
 export const ALLOW_EMPTY = [
     'start-reply-with',
@@ -18,6 +20,7 @@ export const CC_COMMANDS = [
     'custom-exclude-body',
     'custom-include-headers',
     'api-url',
+    ...CHAT_PROVIDER_CONNECTION_PROFILE_KEYS,
     'secret-id',
     'custom-models',
     'model',

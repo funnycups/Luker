@@ -708,24 +708,17 @@ const interleaved_reasoning_providers = [
     chat_completion_sources.CUSTOM,
 ];
 
-export const ZAI_ENDPOINT = {
-    COMMON: 'common',
-    CODING: 'coding',
-};
-
-export const POLLINATIONS_ENDPOINT = {
-    AUTHENTICATED: 'authenticated',
-    ANONYMOUS: 'anonymous',
-};
-
-export const SILICONFLOW_ENDPOINT = {
-    GLOBAL: 'global',
-    CN: 'cn',
-};
-
-export const MINIMAX_ENDPOINT = {
-    GLOBAL: 'global',
-    CN: 'cn',
+import {
+    ZAI_ENDPOINT,
+    POLLINATIONS_ENDPOINT,
+    SILICONFLOW_ENDPOINT,
+    MINIMAX_ENDPOINT,
+} from './lib/connection-field-registry.js';
+export {
+    ZAI_ENDPOINT,
+    POLLINATIONS_ENDPOINT,
+    SILICONFLOW_ENDPOINT,
+    MINIMAX_ENDPOINT,
 };
 
 import {

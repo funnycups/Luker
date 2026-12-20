@@ -2,6 +2,10 @@
 
 import { ProtocolParseError, createProtocolStreamParser, extractProviderErrorMessage, getSseEventName, isParsedTurnEmpty, parseCompatChatCompletionResponse, resolveWireProtocol } from './lib/protocol-parser/index.js';
 import { reconcileGeminiStickyToggles } from './lib/capabilities/index.js';
+import {
+    API_URL_SETTING_FIELDS,
+    CHAT_PROVIDER_CONNECTION_SETTING_KEYS,
+} from './lib/connection-field-registry.js';
 import { unescapeMacroBracesInRequestData } from './macros/util/escape.js';
 import EventSourceStream from './lib/event-source-stream.js';
 import {
@@ -661,9 +665,13 @@ export function createCompletionServices({
                 settings[settingToUpdate[1]] = value;
             }
 
-            ['custom_url', 'vertexai_region', 'zai_endpoint', 'siliconflow_endpoint', 'minimax_endpoint', 'pollinations_endpoint'].forEach(field => {
-                overridePayload[field] = overridePayload[field] || settings[field] || oai_settings[field];
-            });
+            for (const field of [...API_URL_SETTING_FIELDS, ...CHAT_PROVIDER_CONNECTION_SETTING_KEYS]) {
+                if (Object.hasOwn(overridePayload, field) && overridePayload[field] !== undefined) {
+                    settings[field] = overridePayload[field];
+                } else {
+                    overridePayload[field] = settings[field] ?? oai_settings[field];
+                }
+            }
             if (overridePayload.chat_completion_source) {
                 settings.chat_completion_source = overridePayload.chat_completion_source;
             }

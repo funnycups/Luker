@@ -7369,6 +7369,8 @@
     "MiniMax is not the currently selected API, so we cannot do an auto-connect. Consider switching to it via /api beforehand.": "MiniMax 不是目前選取的 API，因此無法自動連線。請考慮先透過 /api 切換到它。",
     "Pollinations endpoint '${0}' is not a valid option.": "Pollinations 端點「${0}」不是有效選項。",
     "Pollinations API is not the currently selected API, so we cannot do an auto-connect. Consider switching to it via /api beforehand.": "Pollinations API 不是目前選取的 API，因此無法自動連線。請考慮先透過 /api 切換到它。",
+    "${0} endpoint '${1}' is not a valid option.": "${0} 端點「${1}」不是有效選項。",
+    "${0} is not the currently selected API, so we cannot do an auto-connect. Consider switching to it via /api beforehand.": "${0} 不是目前選取的 API，因此無法自動連線。請考慮先透過 /api 切換到它。",
     "User persona ${0} is locked to group ${1}": "使用者設定 ${0} 已鎖定到群組 ${1}",
     "User-sent messages with name \"${0}\" will be attributed to ${1}.": "名稱為「${0}」的使用者傳送訊息將歸屬於 ${1}。",
     "User-sent messages in the specified range will be attributed to ${0}.": "指定範圍內的使用者傳送訊息將歸屬於 ${0}。",

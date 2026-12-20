@@ -82,7 +82,8 @@ import { hideChatMessageRange } from './chats.js';
 import { getContext, saveMetadataDebounced } from './extensions.js';
 import { getRegexedString, regex_placement } from './extensions/regex/engine.js';
 import { findGroupMemberId, groups, is_group_generating, openGroupById, regenerateGroup, saveGroupChat, selected_group, getGroupMembers } from './group-chats.js';
-import { chat_completion_sources, MINIMAX_ENDPOINT, oai_settings, POLLINATIONS_ENDPOINT, promptManager, SILICONFLOW_ENDPOINT, ZAI_ENDPOINT } from './openai.js';
+import { chat_completion_sources, oai_settings, promptManager } from './openai.js';
+import { CHAT_SOURCE_API_URL_FIELDS } from './lib/connection-field-registry.js';
 import { user_avatar } from './personas.js';
 import { addEphemeralStoppingString, chat_styles, context_presets, flushEphemeralStoppingStrings, playMessageSound, power_user } from './power-user.js';
 import { SERVER_INPUTS, textgen_types, textgenerationwebui_settings } from './textgen-settings.js';
@@ -3150,6 +3151,7 @@ export function initDefaultSlashCommands() {
                 typeList: [ARGUMENT_TYPE.STRING],
                 enumList: [
                     new SlashCommandEnumValue('custom', 'custom OpenAI-compatible', enumTypes.getBasedOnIndex(UNIQUE_APIS.findIndex(x => x === 'openai')), 'O'),
+                    new SlashCommandEnumValue('openai_responses', 'OpenAI Responses', enumTypes.getBasedOnIndex(UNIQUE_APIS.findIndex(x => x === 'openai')), 'O'),
                     new SlashCommandEnumValue('zai', 'Z.AI', enumTypes.getBasedOnIndex(UNIQUE_APIS.findIndex(x => x === 'zai')), 'Z'),
                     new SlashCommandEnumValue('vertexai', 'Google Vertex AI', enumTypes.getBasedOnIndex(UNIQUE_APIS.findIndex(x => x === 'vertexai')), 'V'),
                     new SlashCommandEnumValue('siliconflow', 'SiliconFlow', enumTypes.getBasedOnIndex(UNIQUE_APIS.findIndex(x => x === 'siliconflow')), 'S'),
@@ -6644,183 +6646,62 @@ function setPromptEntryCallback(args, targetState) {
  * @param {string} url - the API URL to set
  * @returns {Promise<string>}
  */
-async function setApiUrlCallback({ api = null, connect = 'true', quiet = 'false' }, url) {
+async function setApiUrlCallback({ api = null, connect = 'true', quiet = 'false', force = 'false' }, url) {
     const isQuiet = isTrueBoolean(quiet);
     const autoConnect = isTrueBoolean(connect);
+    const forceApply = isTrueBoolean(force);
 
-    // Special handling for Chat Completion Custom OpenAI compatible, that one can also support API url handling
-    const isCurrentlyCustomOpenai = main_api === 'openai' && oai_settings.chat_completion_source === chat_completion_sources.CUSTOM;
-    if (api === chat_completion_sources.CUSTOM || (!api && isCurrentlyCustomOpenai)) {
-        if (!url) {
-            return oai_settings.custom_url ?? '';
+    // Unified handling for all Chat Completion sources registered with an api-url field.
+    const requestedChatSource = api && Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, api)
+        ? api
+        : (!api && main_api === 'openai' && Object.hasOwn(CHAT_SOURCE_API_URL_FIELDS, oai_settings.chat_completion_source)
+            ? oai_settings.chat_completion_source
+            : null);
+
+    if (requestedChatSource) {
+        const spec = CHAT_SOURCE_API_URL_FIELDS[requestedChatSource];
+        const isCurrentlyTarget = main_api === 'openai' && oai_settings.chat_completion_source === requestedChatSource;
+        const normalizedUrl = String(url ?? '').trim();
+
+        if (!normalizedUrl && !forceApply) {
+            return oai_settings[spec.settingKey] || spec.defaultValue;
         }
 
-        if (!isCurrentlyCustomOpenai && autoConnect) {
-            toastr.warning(t`Custom OpenAI API is not the currently selected API, so we cannot do an auto-connect. Consider switching to it via /api beforehand.`);
+        const effectiveValue = normalizedUrl || spec.defaultValue;
+
+        if (normalizedUrl && Array.isArray(spec.allowedValues) && !spec.allowedValues.includes(normalizedUrl)) {
+            !isQuiet && toastr.warning(t`Valid options are: ${spec.allowedValues.join(', ')}`, t`${spec.label} endpoint '${normalizedUrl}' is not a valid option.`);
             return '';
         }
 
-        $('#custom_api_url_text').val(url).trigger('input');
+        if (normalizedUrl && requestedChatSource === chat_completion_sources.VERTEXAI) {
+            const permittedValues = Array
+                .from(document.querySelectorAll('#vertexai_region_suggestions option'))
+                .map(e => e instanceof HTMLOptionElement ? e.value : '')
+                .filter(x => x);
+            if (!permittedValues.includes(normalizedUrl)) {
+                !isQuiet && toastr.info(t`Generation requests may fail.`, t`Unknown VertexAI region '${normalizedUrl}'`);
+            }
+        }
+
+        if (!isCurrentlyTarget && autoConnect) {
+            toastr.warning(t`${spec.label} is not the currently selected API, so we cannot do an auto-connect. Consider switching to it via /api beforehand.`);
+            return '';
+        }
+
+        oai_settings[spec.settingKey] = effectiveValue;
+        const $input = $(spec.selector).val(effectiveValue);
+        if (spec.skipReconnectOnQuietInput) {
+            $input.trigger('input', [{ skipReconnect: !autoConnect }]);
+        } else {
+            $input.trigger('input');
+        }
 
         if (autoConnect) {
             $('#api_button_openai').trigger('click');
         }
 
-        return url;
-    }
-
-    const isCurrentlyResponsesOpenai = main_api === 'openai' && oai_settings.chat_completion_source === chat_completion_sources.OPENAI_RESPONSES;
-    if (api === chat_completion_sources.OPENAI_RESPONSES || (!api && isCurrentlyResponsesOpenai)) {
-        if (!url) {
-            return oai_settings.responses_url ?? '';
-        }
-
-        if (!isCurrentlyResponsesOpenai && autoConnect) {
-            toastr.warning(t`OpenAI Responses API is not the currently selected API, so we cannot do an auto-connect. Consider switching to it via /api beforehand.`);
-            return '';
-        }
-
-        $('#responses_url_text').val(url).trigger('input');
-
-        if (autoConnect) {
-            $('#api_button_openai').trigger('click');
-        }
-
-        return url;
-    }
-
-    const isCurrentlyZAI = main_api === 'openai' && oai_settings.chat_completion_source === chat_completion_sources.ZAI;
-    if (api === chat_completion_sources.ZAI || (!api && isCurrentlyZAI)) {
-        if (!url) {
-            return oai_settings.zai_endpoint || ZAI_ENDPOINT.COMMON;
-        }
-
-        const permittedValues = Object.values(ZAI_ENDPOINT);
-        if (!permittedValues.includes(url)) {
-            !isQuiet && toastr.warning(t`Valid options are: ${permittedValues.join(', ')}`, t`ZAI endpoint '${url}' is not a valid option.`);
-            return '';
-        }
-
-        if (!isCurrentlyZAI && autoConnect) {
-            toastr.warning(t`Z.AI is not the currently selected API, so we cannot do an auto-connect. Consider switching to it via /api beforehand.`);
-            return '';
-        }
-
-        $('#zai_endpoint').val(url).trigger('input');
-
-        if (autoConnect) {
-            $('#api_button_openai').trigger('click');
-        }
-
-        return oai_settings.zai_endpoint || ZAI_ENDPOINT.COMMON;
-    }
-
-    const isCurrentlySiliconFlow = main_api === 'openai' && oai_settings.chat_completion_source === chat_completion_sources.SILICONFLOW;
-    if (api === chat_completion_sources.SILICONFLOW || (!api && isCurrentlySiliconFlow)) {
-        if (!url) {
-            return oai_settings.siliconflow_endpoint || SILICONFLOW_ENDPOINT.GLOBAL;
-        }
-
-        const permittedValues = Object.values(SILICONFLOW_ENDPOINT);
-        if (!permittedValues.includes(url)) {
-            !isQuiet && toastr.warning(t`Valid options are: ${permittedValues.join(', ')}`, t`SiliconFlow endpoint '${url}' is not a valid option.`);
-            return '';
-        }
-
-        if (!isCurrentlySiliconFlow && autoConnect) {
-            toastr.warning(t`SiliconFlow is not the currently selected API, so we cannot do an auto-connect. Consider switching to it via /api beforehand.`);
-            return '';
-        }
-
-        $('#siliconflow_endpoint').val(url).trigger('input');
-
-        if (autoConnect) {
-            $('#api_button_openai').trigger('click');
-        }
-
-        return oai_settings.siliconflow_endpoint || SILICONFLOW_ENDPOINT.GLOBAL;
-    }
-
-    const isCurrentlyMinimax = main_api === 'openai' && oai_settings.chat_completion_source === chat_completion_sources.MINIMAX;
-    if (api === chat_completion_sources.MINIMAX || (!api && isCurrentlyMinimax)) {
-        if (!url) {
-            return oai_settings.minimax_endpoint || MINIMAX_ENDPOINT.GLOBAL;
-        }
-
-        const permittedValues = Object.values(MINIMAX_ENDPOINT);
-        if (!permittedValues.includes(url)) {
-            !isQuiet && toastr.warning(t`Valid options are: ${permittedValues.join(', ')}`, t`MiniMax endpoint '${url}' is not a valid option.`);
-            return '';
-        }
-
-        if (!isCurrentlyMinimax && autoConnect) {
-            toastr.warning(t`MiniMax is not the currently selected API, so we cannot do an auto-connect. Consider switching to it via /api beforehand.`);
-            return '';
-        }
-
-        $('#minimax_endpoint').val(url).trigger('input');
-
-        if (autoConnect) {
-            $('#api_button_openai').trigger('click');
-        }
-
-        return oai_settings.minimax_endpoint || MINIMAX_ENDPOINT.GLOBAL;
-    }
-
-    const isCurrentlyVertexAI = main_api === 'openai' && oai_settings.chat_completion_source === chat_completion_sources.VERTEXAI;
-    if (api === chat_completion_sources.VERTEXAI || (!api && isCurrentlyVertexAI)) {
-        const defaultRegion = 'us-central1';
-        const permittedValues = Array
-            .from(document.querySelectorAll('#vertexai_region_suggestions option'))
-            .map(e => e instanceof HTMLOptionElement ? e.value : '')
-            .filter(x => x);
-
-        if (!url) {
-            return oai_settings.vertexai_region || defaultRegion;
-        }
-
-        if (!permittedValues.includes(url)) {
-            !isQuiet && toastr.info(t`Generation requests may fail.`, t`Unknown VertexAI region '${url}'`);
-        }
-
-        if (!isCurrentlyVertexAI && autoConnect) {
-            toastr.warning(t`VertexAI is not the currently selected API, so we cannot do an auto-connect. Consider switching to it via /api beforehand.`);
-            return '';
-        }
-
-        $('#vertexai_region').val(url).trigger('input');
-
-        if (autoConnect) {
-            $('#api_button_openai').trigger('click');
-        }
-
-        return oai_settings.vertexai_region || defaultRegion;
-    }
-
-    const isCurrentlyPollinations = main_api === 'openai' && oai_settings.chat_completion_source === chat_completion_sources.POLLINATIONS;
-    if (api === chat_completion_sources.POLLINATIONS || (!api && isCurrentlyPollinations)) {
-        if (!url) {
-            return oai_settings.pollinations_endpoint || POLLINATIONS_ENDPOINT.AUTHENTICATED;
-        }
-
-        const permittedValues = Object.values(POLLINATIONS_ENDPOINT);
-        if (!permittedValues.includes(url)) {
-            !isQuiet && toastr.warning(t`Valid options are: ${permittedValues.join(', ')}`, t`Pollinations endpoint '${url}' is not a valid option.`);
-            return '';
-        }
-
-        if (!isCurrentlyPollinations && autoConnect) {
-            toastr.warning(t`Pollinations API is not the currently selected API, so we cannot do an auto-connect. Consider switching to it via /api beforehand.`);
-            return '';
-        }
-
-        $('#pollinations_endpoint').val(url).trigger('input', [{ skipReconnect: !autoConnect }]);
-
-        if (autoConnect) {
-            $('#api_button_openai').trigger('click');
-        }
-
-        return oai_settings.pollinations_endpoint || POLLINATIONS_ENDPOINT.AUTHENTICATED;
+        return oai_settings[spec.settingKey] || spec.defaultValue;
     }
 
     // Special handling for Kobold Classic API

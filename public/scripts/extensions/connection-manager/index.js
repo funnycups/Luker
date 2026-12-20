@@ -29,6 +29,11 @@ import { clampRequestTimeout } from './request-timeout.js';
 import { normalizeNetworkProxyUrl } from './network-proxy.js';
 import { clampAutoContinueMaxAttempts } from './auto-continue-truncated.js';
 import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-lifecycle.js';
+import {
+    CHAT_PROVIDER_CONNECTION_FIELD_BY_PROFILE_KEY,
+    CHAT_PROVIDER_CONNECTION_PROFILE_KEYS,
+    resolveProviderConnectionSettingsOverrides,
+} from '../../lib/connection-field-registry.js';
 import { resolveChatSourceFromApiAlias, getChatCompletionConnectionProfiles } from './profile-resolver.js';
 import {
     buildConnectionProfileViewModel,
@@ -298,6 +303,26 @@ async function readProfileFromCommands(mode, profile, cleanUp = false) {
                     profile['base-url'] = value;
                 } else {
                     delete profile['base-url'];
+                }
+                continue;
+            }
+
+            const providerFieldSpec = CHAT_PROVIDER_CONNECTION_FIELD_BY_PROFILE_KEY[command];
+            if (providerFieldSpec) {
+                const currentSource = String(oai_settings.chat_completion_source || '').trim();
+                if (currentSource === providerFieldSpec.source) {
+                    if (providerFieldSpec.type === 'boolean') {
+                        profile[command] = oai_settings[providerFieldSpec.settingKey] ? 'true' : 'false';
+                    } else {
+                        const value = String(oai_settings[providerFieldSpec.settingKey] ?? '').trim();
+                        if (value) {
+                            profile[command] = value;
+                        } else {
+                            delete profile[command];
+                        }
+                    }
+                } else {
+                    delete profile[command];
                 }
                 continue;
             }
@@ -597,6 +622,10 @@ async function applyConnectionProfile(profile) {
     const errors = [];
 
     const apiAlias = String(profile.api || '').trim().toLowerCase();
+    const targetChatSource = mode === 'cc' ? resolveChatSourceFromApiAlias(apiAlias) : '';
+    const providerFieldOverrides = mode === 'cc'
+        ? resolveProviderConnectionSettingsOverrides(profile, targetChatSource)
+        : {};
     const connectButtonSelector = CONNECT_API_MAP?.[apiAlias]?.button
         || (mode === 'cc' && apiAlias ? '#api_button_openai' : '');
     const preConnectCommands = mode === 'cc'
@@ -608,6 +637,7 @@ async function applyConnectionProfile(profile) {
             'custom-exclude-body',
             'custom-include-headers',
             'api-url',
+            ...CHAT_PROVIDER_CONNECTION_PROFILE_KEYS,
             'secret-id',
         ])
         : new Set(['api', 'api-url', 'secret-id']);
@@ -645,6 +675,24 @@ async function applyConnectionProfile(profile) {
                 $('#openai_base_url').val(value);
                 $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
                 updateReverseProxyConflictWarning();
+                continue;
+            }
+
+            const providerFieldSpec = CHAT_PROVIDER_CONNECTION_FIELD_BY_PROFILE_KEY[command];
+            if (providerFieldSpec) {
+                const resolvedValue = providerFieldOverrides[providerFieldSpec.settingKey];
+                oai_settings[providerFieldSpec.settingKey] = resolvedValue;
+                const $el = $(providerFieldSpec.selector);
+                if (providerFieldSpec.type === 'boolean') {
+                    if (typeof $el.prop === 'function') {
+                        $el.prop('checked', Boolean(resolvedValue));
+                    }
+                } else {
+                    $el.val(String(resolvedValue ?? ''));
+                    if (command === 'vertexai-auth-mode' && targetChatSource === providerFieldSpec.source) {
+                        $el.trigger('change');
+                    }
+                }
                 continue;
             }
 

@@ -1,0 +1,261 @@
+/**
+ * @jest-environment jsdom
+ */
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { jest, describe, test, expect, beforeEach } from '@jest/globals';
+import { readFileSync } from 'node:fs';
+import { chat_completion_sources } from '../../public/scripts/lib/openai-streaming-reply.js';
+import { isOpenAIConnectionPresetField, settingsToUpdate } from '../../public/scripts/lib/openai-preset-fields.js';
+import { CC_COMMANDS, normalizeConnectionProfile } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
+
+const settings = { connectionManager: { profiles: [] } };
+const proxies = [];
+
+jest.unstable_mockModule('../../public/script.js', () => ({
+    CONNECT_API_MAP: {},
+}));
+jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
+    extension_settings: settings,
+}));
+jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
+    chat_completion_sources,
+    proxies,
+}));
+
+const { resolveChatCompletionRequestProfile } = await import(
+    '../../public/scripts/extensions/connection-manager/profile-resolver.js'
+);
+
+const ISOLATED_8_PROFILE_KEYS = [
+    'vertexai-auth-mode',
+    'vertexai-express-project-id',
+    'azure-base-url',
+    'azure-deployment-name',
+    'azure-api-version',
+    'workers-ai-account-id',
+    'nanogpt-provider',
+    'nanogpt-payg-override',
+];
+
+describe('unified connection field registry and profile resolution (1.2)', () => {
+    beforeEach(() => {
+        settings.connectionManager.profiles = [];
+    });
+
+    test('settingsToUpdate covers openai_responses_model and all 8 provider connection fields as connection fields', () => {
+        expect(settingsToUpdate).toHaveProperty('openai_responses_model');
+        expect(isOpenAIConnectionPresetField('openai_responses_model')).toBe(true);
+
+        for (const key of [
+            'vertexai_auth_mode',
+            'vertexai_express_project_id',
+            'azure_base_url',
+            'azure_deployment_name',
+            'azure_api_version',
+            'workers_ai_account_id',
+            'nanogpt_provider',
+            'nanogpt_payg_override',
+            'minimax_model',
+            'workers_ai_model',
+            'siliconflow_endpoint',
+            'minimax_endpoint',
+            'pollinations_endpoint',
+            'responses_url',
+            'custom_url',
+            'zai_endpoint',
+            'vertexai_region',
+        ]) {
+            expect(isOpenAIConnectionPresetField(key)).toBe(true);
+        }
+    });
+
+    test('CC_COMMANDS includes all 8 provider connection fields and places vertexai-auth-mode before secret-id', () => {
+        for (const key of ISOLATED_8_PROFILE_KEYS) {
+            expect(CC_COMMANDS).toContain(key);
+        }
+        expect(CC_COMMANDS.indexOf('vertexai-auth-mode')).toBeLessThan(CC_COMMANDS.indexOf('secret-id'));
+    });
+
+    test('normalizeConnectionProfile preserves vertexai and workers-ai connection fields on cc profiles', () => {
+        const vertexProfile = {
+            id: 'cc-vertex',
+            name: 'Vertex Full',
+            mode: 'cc',
+            api: 'vertexai',
+            model: 'gemini-2.5-pro',
+            'api-url': 'europe-west4',
+            'vertexai-auth-mode': 'full',
+            'vertexai-express-project-id': 'proj-123',
+        };
+        normalizeConnectionProfile(vertexProfile);
+        expect(vertexProfile['vertexai-auth-mode']).toBe('full');
+        expect(vertexProfile['vertexai-express-project-id']).toBe('proj-123');
+
+        const workersProfile = {
+            id: 'cc-workers',
+            name: 'Workers AI',
+            mode: 'cc',
+            api: 'workers_ai',
+            model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+            'workers-ai-account-id': 'cf-acct-9',
+        };
+        normalizeConnectionProfile(workersProfile);
+        expect(workersProfile['workers-ai-account-id']).toBe('cf-acct-9');
+    });
+
+    test('profile-resolver maps minimax, workers_ai, siliconflow, pollinations, azure, vertexai, and nanogpt fields', () => {
+        settings.connectionManager.profiles = [
+            {
+                name: 'MiniMax CN',
+                mode: 'cc',
+                api: 'minimax',
+                model: 'MiniMax-M2.7',
+                'api-url': 'cn',
+            },
+            {
+                name: 'Workers Account',
+                mode: 'cc',
+                api: 'workers_ai',
+                model: '@cf/qwen/qwen2.5-coder',
+                'workers-ai-account-id': 'acct-42',
+            },
+            {
+                name: 'SiliconFlow CN',
+                mode: 'cc',
+                api: 'siliconflow',
+                model: 'Qwen/Qwen3-32B',
+                'api-url': 'cn',
+            },
+            {
+                name: 'Pollinations Anon',
+                mode: 'cc',
+                api: 'pollinations',
+                model: 'openai',
+                'api-url': 'anonymous',
+            },
+            {
+                name: 'Azure Prod',
+                mode: 'cc',
+                api: 'azure_openai',
+                model: 'gpt-4.1',
+                'azure-base-url': 'https://my-azure.openai.azure.com',
+                'azure-deployment-name': 'dep-prod',
+                'azure-api-version': '2025-01-01-preview',
+            },
+            {
+                name: 'Vertex Express',
+                mode: 'cc',
+                api: 'vertexai',
+                model: 'gemini-2.5-pro',
+                'api-url': 'asia-northeast1',
+                'vertexai-auth-mode': 'express',
+                'vertexai-express-project-id': 'vertex-proj-7',
+            },
+            {
+                name: 'NanoGPT Custom',
+                mode: 'cc',
+                api: 'nanogpt',
+                model: 'gpt-5',
+                'nanogpt-provider': 'openai',
+                'nanogpt-payg-override': 'true',
+            },
+        ];
+
+        expect(resolveChatCompletionRequestProfile({ profileName: 'MiniMax CN' }).apiSettingsOverride).toMatchObject({
+            chat_completion_source: 'minimax',
+            minimax_model: 'MiniMax-M2.7',
+            minimax_endpoint: 'cn',
+        });
+
+        expect(resolveChatCompletionRequestProfile({ profileName: 'Workers Account' }).apiSettingsOverride).toMatchObject({
+            chat_completion_source: 'workers_ai',
+            workers_ai_model: '@cf/qwen/qwen2.5-coder',
+            workers_ai_account_id: 'acct-42',
+        });
+
+        expect(resolveChatCompletionRequestProfile({ profileName: 'SiliconFlow CN' }).apiSettingsOverride).toMatchObject({
+            chat_completion_source: 'siliconflow',
+            siliconflow_model: 'Qwen/Qwen3-32B',
+            siliconflow_endpoint: 'cn',
+        });
+
+        expect(resolveChatCompletionRequestProfile({ profileName: 'Pollinations Anon' }).apiSettingsOverride).toMatchObject({
+            chat_completion_source: 'pollinations',
+            pollinations_model: 'openai',
+            pollinations_endpoint: 'anonymous',
+        });
+
+        expect(resolveChatCompletionRequestProfile({ profileName: 'Azure Prod' }).apiSettingsOverride).toMatchObject({
+            chat_completion_source: 'azure_openai',
+            azure_openai_model: 'gpt-4.1',
+            azure_base_url: 'https://my-azure.openai.azure.com',
+            azure_deployment_name: 'dep-prod',
+            azure_api_version: '2025-01-01-preview',
+        });
+
+        expect(resolveChatCompletionRequestProfile({ profileName: 'Vertex Express' }).apiSettingsOverride).toMatchObject({
+            chat_completion_source: 'vertexai',
+            vertexai_model: 'gemini-2.5-pro',
+            vertexai_region: 'asia-northeast1',
+            vertexai_auth_mode: 'express',
+            vertexai_express_project_id: 'vertex-proj-7',
+        });
+
+        expect(resolveChatCompletionRequestProfile({ profileName: 'NanoGPT Custom' }).apiSettingsOverride).toMatchObject({
+            chat_completion_source: 'nanogpt',
+            nanogpt_model: 'gpt-5',
+            nanogpt_provider: 'openai',
+            nanogpt_payg_override: true,
+        });
+    });
+
+    test('official openai_responses profile without api-url resets responses_url and all other provider URLs/fields to canonical defaults', () => {
+        settings.connectionManager.profiles = [
+            {
+                name: 'Official Responses',
+                mode: 'cc',
+                api: 'openai_responses',
+                model: 'gpt-5',
+                'secret-id': 'sec-official-responses',
+            },
+        ];
+
+        const { apiSettingsOverride } = resolveChatCompletionRequestProfile({
+            profileName: 'Official Responses',
+            defaultSource: 'openai_responses',
+        });
+
+        expect(apiSettingsOverride).toMatchObject({
+            chat_completion_source: 'openai_responses',
+            openai_responses_model: 'gpt-5',
+            responses_url: '',
+            custom_url: '',
+            zai_endpoint: 'common',
+            vertexai_region: 'us-central1',
+            siliconflow_endpoint: 'global',
+            minimax_endpoint: 'global',
+            pollinations_endpoint: 'authenticated',
+            vertexai_auth_mode: 'express',
+            vertexai_express_project_id: '',
+            azure_base_url: '',
+            azure_deployment_name: '',
+            azure_api_version: '2024-02-15-preview',
+            workers_ai_account_id: '',
+            nanogpt_provider: '',
+            nanogpt_payg_override: false,
+            secret_id: 'sec-official-responses',
+        });
+    });
+
+    test('canonical registry covers every chat_completion_sources member', async () => {
+        const registryPath = new URL('../../public/scripts/lib/connection-field-registry.js', import.meta.url);
+        expect(() => readFileSync(registryPath, 'utf8')).not.toThrow();
+        const registry = await import('../../public/scripts/lib/connection-field-registry.js');
+        for (const source of Object.values(chat_completion_sources)) {
+            const modelKey = registry.CHAT_SOURCE_MODEL_FIELDS[source];
+            expect(typeof modelKey).toBe('string');
+            expect(modelKey.length).toBeGreaterThan(0);
+            expect(isOpenAIConnectionPresetField(modelKey)).toBe(true);
+        }
+    });
+});

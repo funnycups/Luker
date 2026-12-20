@@ -247,4 +247,57 @@ describe('ChatCompletionService SSE and error handling', () => {
         expect(result.enable_web_search).toBe(false);
         expect(result.tools).toHaveLength(1);
     });
+
+    test('presetToGeneratePayload preserves explicit empty responses_url and provider fields instead of falling back to global oai_settings', async () => {
+        let capturedSettings = null;
+        const { ChatCompletionService } = createCompletionServices({
+            getPresetManager: () => null,
+            extractJsonFromData: () => '{}',
+            extractMessageFromData: () => '',
+            getGenerateUrl: (type) => `/api/generate/${type}`,
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            getName1: () => 'User',
+            getName2: () => 'Char',
+            getTextGenServer: () => '',
+            createTextGenGenerationData: () => ({}),
+            getTextGenSettingNames: () => [],
+            getTextGenSettings: () => ({}),
+            extractReasoningFromData: () => '',
+            formatInstructModeChat: (_n, content) => content,
+            formatInstructModePrompt: () => '',
+            getInstructStoppingSequences: () => [],
+            tryParseStreamingError: jest.fn(),
+            createGenerationParameters: async (settings, model) => {
+                capturedSettings = structuredClone(settings);
+                return {
+                    generate_data: {
+                        model,
+                        chat_completion_source: settings.chat_completion_source,
+                        responses_url: settings.responses_url,
+                        azure_base_url: settings.azure_base_url,
+                    },
+                };
+            },
+            isOpenAIConnectionPresetField: () => false,
+            getOpenAISettingsToUpdate: () => ({}),
+            getOpenAISettings: () => ({
+                chat_completion_source: 'openai_responses',
+                responses_url: 'https://stale-third-party-relay.example/v1',
+                azure_base_url: 'https://stale-azure.example',
+            }),
+        });
+
+        const payload = await ChatCompletionService.presetToGeneratePayload({}, {}, {
+            chat_completion_source: 'openai_responses',
+            model: 'gpt-5',
+            messages: [{ role: 'user', content: 'hi' }],
+            responses_url: '',
+            azure_base_url: '',
+        });
+
+        expect(capturedSettings.responses_url).toBe('');
+        expect(capturedSettings.azure_base_url).toBe('');
+        expect(payload.responses_url).toBe('');
+        expect(payload.azure_base_url).toBe('');
+    });
 });

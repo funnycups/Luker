@@ -63,6 +63,10 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     CONNECT_API_MAP: {
         openai: { selected: 'openai', button: '#api_button_openai', source: 'openai' },
         custom: { selected: 'openai', button: '#api_button_openai', source: 'custom' },
+        vertexai: { selected: 'openai', button: '#api_button_openai', source: 'vertexai' },
+        azure_openai: { selected: 'openai', button: '#api_button_openai', source: 'azure_openai' },
+        workers_ai: { selected: 'openai', button: '#api_button_openai', source: 'workers_ai' },
+        nanogpt: { selected: 'openai', button: '#api_button_openai', source: 'nanogpt' },
         ooba: { selected: 'textgenerationwebui', button: '#api_button_textgenerationwebui', type: 'ooba' },
     },
     deactivateSendButtons: jest.fn(),
@@ -235,6 +239,11 @@ function makeJQueryWrapper(target) {
         val(v) {
             if (arguments.length === 0) return el?.value ?? '';
             if (el) el.value = v;
+            return this;
+        },
+        prop(name, value) {
+            if (arguments.length === 1) return el?.[name];
+            if (el) el[name] = value;
             return this;
         },
         toggle() { return this; },
@@ -428,5 +437,61 @@ describe('profile switch secret and header isolation (1.1)', () => {
         expect(connectIdx).toBeGreaterThan(secretIdx);
         expect(connectIdx).toBeGreaterThan(apiUrlIdx);
         expect(connectIdx).toBeLessThan(modelIdx);
+    });
+
+    test('applying and switching cc profiles synchronizes and resets all 8 provider-specific connection fields', async () => {
+        document.body.innerHTML += `
+            <select id="vertexai_auth_mode"><option value="express">express</option><option value="full">full</option></select>
+            <input id="vertexai_express_project_id" />
+            <input id="azure_base_url" />
+            <input id="azure_deployment_name" />
+            <input id="azure_api_version" />
+            <input id="workers_ai_account_id" />
+            <input id="nanogpt_provider" />
+            <input id="nanogpt_payg_override" type="checkbox" />
+        `;
+
+        extension_settings.connectionManager.profiles.push(
+            {
+                id: 'prof-azure',
+                name: 'Azure Profile',
+                mode: 'cc',
+                api: 'azure_openai',
+                model: 'gpt-4.1',
+                'azure-base-url': 'https://corp.openai.azure.com',
+                'azure-deployment-name': 'prod-deploy',
+                'azure-api-version': '2025-01-01-preview',
+            },
+            {
+                id: 'prof-nanogpt',
+                name: 'NanoGPT Profile',
+                mode: 'cc',
+                api: 'nanogpt',
+                model: 'gpt-5',
+                'nanogpt-provider': 'openai',
+                'nanogpt-payg-override': 'true',
+            },
+        );
+
+        await init();
+        const selectEl = document.getElementById('connection_profiles');
+
+        // Apply Azure profile
+        selectEl.value = 'prof-azure';
+        await changeHandlers.get(selectEl).call(selectEl);
+        expect(oai_settings.azure_base_url).toBe('https://corp.openai.azure.com');
+        expect(oai_settings.azure_deployment_name).toBe('prod-deploy');
+        expect(oai_settings.azure_api_version).toBe('2025-01-01-preview');
+        expect(oai_settings.nanogpt_payg_override).toBe(false);
+
+        // Switch to NanoGPT profile -> Azure fields reset to defaults, NanoGPT fields applied
+        selectEl.value = 'prof-nanogpt';
+        await changeHandlers.get(selectEl).call(selectEl);
+        expect(oai_settings.azure_base_url).toBe('');
+        expect(oai_settings.azure_deployment_name).toBe('');
+        expect(oai_settings.azure_api_version).toBe('2024-02-15-preview');
+        expect(oai_settings.nanogpt_provider).toBe('openai');
+        expect(oai_settings.nanogpt_payg_override).toBe(true);
+        expect(document.getElementById('nanogpt_payg_override').checked).toBe(true);
     });
 });
