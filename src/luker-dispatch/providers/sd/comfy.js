@@ -26,9 +26,11 @@ import FormData from 'form-data';
 import mime from 'mime-types';
 import urlJoin from 'url-join';
 import WebSocketLib from 'ws';
-import { delay, getBasicAuthHeader, tryParse } from '../../../util.js';
+import { getBasicAuthHeader, tryParse } from '../../../util.js';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
+import { abortableDelay } from '../../../endpoints/backends/model-list-probe-utils.js';
+import { handleSdDispatchError } from './sd-auth.js';
 import path from 'node:path';
 
 export async function uploadComfyReferences({ directories, baseUrl, auth, references, fetchFn, signal }) {
@@ -165,7 +167,7 @@ async function waitForComfyCompletion(baseUrl, promptId, clientId, signal, ctxFe
 
             if (attempt < WS_MAX_RETRIES) {
                 console.debug(`[ComfyUI] WebSocket dropped (${wsError.message}), retrying in ${WS_RETRY_DELAY_MS}ms (${attempt + 1}/${WS_MAX_RETRIES})...`);
-                await delay(WS_RETRY_DELAY_MS);
+                await abortableDelay(WS_RETRY_DELAY_MS, signal);
             } else {
                 console.debug(`[ComfyUI] WebSocket failed after ${WS_MAX_RETRIES + 1} attempts, falling back to polling`);
             }
@@ -190,13 +192,13 @@ async function waitForComfyCompletion(baseUrl, promptId, clientId, signal, ctxFe
             } catch (err) {
                 lastError = err;
                 if (err.name === 'AbortError' || signal?.aborted) throw err;
-                if (retry < POLL_RETRY_MAX - 1) await delay(500);
+                if (retry < POLL_RETRY_MAX - 1) await abortableDelay(500, signal);
             }
         }
         if (lastError && lastError.name !== 'AbortError') {
             console.warn(`[ComfyUI] Poll attempt failed: ${lastError.message}, will retry...`);
         }
-        await delay(POLL_INTERVAL_MS);
+        await abortableDelay(POLL_INTERVAL_MS, signal);
     }
     throw new Error('Aborted');
 }
@@ -327,9 +329,7 @@ export async function dispatchSdComfy(ctx) {
         ctx.emit.chunk(encoder.encode(JSON.stringify(payload)));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 500);
-        console.error('ComfyUI error:', error);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error, 'ComfyUI error');
     } finally {
         if (onAbort) {
             ctx.signal?.removeEventListener?.('abort', onAbort);

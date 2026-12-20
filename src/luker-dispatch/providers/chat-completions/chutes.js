@@ -7,7 +7,10 @@ import { dispatchLog as console } from '../../logging.js';
 // head/chunk/end/error events; never touches Express request/response.
 
 import { SECRET_KEYS } from '../../../secrets/manager.js';
-import { serializeOutboundMessagesForSource } from '../../../prompt-converters.js';
+import {
+    renameAssistantReasoningToReasoningContent,
+    serializeOutboundMessagesForSource,
+} from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
@@ -69,8 +72,11 @@ export async function dispatchChutes(ctx) {
             bodyParams.enable_thinking = chutesToken !== 'off';
         }
 
+        const hoistedMessages = hoistToolMediaToUserMessages(body.messages);
+        renameAssistantReasoningToReasoningContent(hoistedMessages);
+
         const requestBody = {
-            'messages': serializeOutboundMessagesForSource(hoistToolMediaToUserMessages(body.messages), 'chutes'),
+            'messages': serializeOutboundMessagesForSource(hoistedMessages, 'chutes'),
             'model': body.model,
             'temperature': body.temperature,
             'max_tokens': body.max_tokens,

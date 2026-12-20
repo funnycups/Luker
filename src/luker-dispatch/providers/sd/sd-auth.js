@@ -5,6 +5,8 @@ import FormData from 'form-data';
 import mime from 'mime-types';
 
 import { createDispatchHttpError } from '../../context.js';
+import { isAbortError } from '../../../endpoints/backends/model-list-probe-utils.js';
+import { dispatchLog as console } from '../../logging.js';
 import {
     parseRequestedSecretId,
     resolveRequestSecret,
@@ -39,7 +41,41 @@ const CHAT_CANDIDATE_SECRET_KEYS = Object.freeze([
  * Resolves an API key for an SD provider without ever silently falling back to a global key
  * when an explicit `secret_id` was requested by a bound Connection Profile.
  */
+export function resolveSdApiUrl(body) {
+    return String(body?.reverse_proxy || body?.api_url || body?.base_url || '').trim();
+}
+
+/**
+ * Unified catch-block handler for SD image providers: records user aborts via
+ * `ctx.inspection.abort()` with `code: 'aborted'`, and real failures via
+ * `ctx.inspection.failImage(error, status)`.
+ *
+ * @param {object} ctx DispatchContext
+ * @param {any} error
+ * @param {string} [label='']
+ */
+export function handleSdDispatchError(ctx, error, label = '') {
+    if (isAbortError(error) || ctx.signal?.aborted) {
+        try { ctx.inspection.abort?.(); } catch { /* inspection best-effort */ }
+        ctx.emit.error(new Error(error?.message || 'Cancelled by user'), { code: 'aborted' });
+        return;
+    }
+    const status = Number.isInteger(error?.status) ? error.status : 500;
+    try { ctx.inspection.failImage(error, status); } catch { /* inspection best-effort */ }
+    if (label) {
+        console.error(`${label}:`, error);
+    } else {
+        console.error(error);
+    }
+    ctx.emit.error(error);
+}
+
 export function resolveSdSecret(ctx, primaryKeys, { allowEmpty = false, includeAllChatKeys = false } = {}) {
+    const reverseProxy = String(ctx?.body?.reverse_proxy || '').trim();
+    if (reverseProxy) {
+        return typeof ctx?.body?.proxy_password === 'string' ? ctx.body.proxy_password : '';
+    }
+
     const keys = [...new Set((Array.isArray(primaryKeys) ? primaryKeys : [primaryKeys]).filter(Boolean))];
     if (keys.length === 0) {
         if (allowEmpty) {
@@ -124,6 +160,9 @@ export function stripInternalSdDispatchFields(body) {
     const clone = { ...body };
     delete clone.secret_id;
     delete clone.api_url;
+    delete clone.base_url;
+    delete clone.reverse_proxy;
+    delete clone.proxy_password;
     delete clone.network_proxy;
     delete clone.references;
     delete clone.luker_generation;

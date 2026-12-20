@@ -217,5 +217,27 @@ describe('dispatchAimlapi', () => {
             expect('stop' in gpt6Sent).toBe(false);
             expect('logprobs' in gpt6Sent).toBe(false);
         });
+
+        test('maps assistant reasoning to reasoning_content on outbound wire messages', async () => {
+            const ctx = fakeCtx({
+                body: {
+                    model: 'deepseek/deepseek-r1',
+                    messages: [
+                        { role: 'user', content: 'hi' },
+                        {
+                            role: 'assistant',
+                            content: '',
+                            reasoning: 'aiml tool thought',
+                            tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'f', arguments: '{}' } }],
+                        },
+                        { role: 'tool', tool_call_id: 'tc1', content: 'ok' },
+                    ],
+                },
+            });
+            await dispatchAimlapi(ctx);
+            const sent = wireBody(ctx);
+            expect(sent.messages[1].reasoning_content).toBe('aiml tool thought');
+            expect(sent.messages[1].reasoning).toBeUndefined();
+        });
     });
 });

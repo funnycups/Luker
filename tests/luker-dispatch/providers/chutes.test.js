@@ -214,5 +214,27 @@ describe('dispatchChutes', () => {
             expect('top_logprobs' in dsrSent).toBe(false);
             expect('tool_choice' in dsrSent).toBe(false);
         });
+
+        test('maps assistant reasoning to reasoning_content and retains pre-existing reasoning_content', async () => {
+            const ctx = fakeCtx({
+                body: {
+                    model: 'deepseek-ai/DeepSeek-V3',
+                    messages: [
+                        { role: 'user', content: 'hi' },
+                        {
+                            role: 'assistant',
+                            content: '',
+                            reasoning: 'chutes tool thought',
+                            tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'f', arguments: '{}' } }],
+                        },
+                        { role: 'tool', tool_call_id: 'tc1', content: 'ok' },
+                    ],
+                },
+            });
+            await dispatchChutes(ctx);
+            const sent = wireBody(ctx);
+            expect(sent.messages[1].reasoning_content).toBe('chutes tool thought');
+            expect(sent.messages[1].reasoning).toBeUndefined();
+        });
     });
 });

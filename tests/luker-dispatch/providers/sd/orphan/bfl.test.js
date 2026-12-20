@@ -129,4 +129,41 @@ describe('dispatchSdBfl', () => {
         expect(ctx.inspection.failImage).toHaveBeenCalled();
         expect(ctx.inspection.failImage.mock.calls[0][1]).toBe(500);
     });
+
+    test('abort during polling delay cancels immediately via inspection.abort with code aborted', async () => {
+        const ac = new AbortController();
+        const fetchMock = jest.fn(async () => new Response(JSON.stringify({ id: 'task-abort' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+        }));
+        const emitted = [];
+        const ctx = fakeCtx({ onFetch: fetchMock, signal: ac.signal });
+        ctx.emit.error = (e, opts) => emitted.push({ kind: 'error', error: e, opts });
+
+        const runPromise = dispatchSdBfl(ctx);
+        setTimeout(() => ac.abort(), 30);
+        await runPromise;
+
+        expect(ctx.inspection.abort).toHaveBeenCalledTimes(1);
+        expect(ctx.inspection.failImage).not.toHaveBeenCalled();
+        expect(emitted[0]?.opts?.code).toBe('aborted');
+    });
+
+    test('supports custom base_url via resolveSdApiUrl with keyless access', async () => {
+        const fetchMock = jest.fn(async (url) => {
+            const s = String(url);
+            if (s === 'https://bfl-gw.example/v1/flux-pro') {
+                return new Response(JSON.stringify({ id: 'gw-1' }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            if (s === 'https://bfl-gw.example/v1/get_result?id=gw-1') {
+                return new Response(JSON.stringify({ status: 'Ready', result: { sample: 'https://bfl-gw.example/out.jpg' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            return new Response(Buffer.from([9, 9]), { status: 200 });
+        });
+        const ctx = fakeCtx({ body: { base_url: 'https://bfl-gw.example/v1' }, secret: '', onFetch: fetchMock });
+        await dispatchSdBfl(ctx);
+        expect(String(fetchMock.mock.calls[0][0])).toBe('https://bfl-gw.example/v1/flux-pro');
+        expect(fetchMock.mock.calls[0][1].headers['x-key']).toBeUndefined();
+        expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(1);
+    }, 15000);
 });

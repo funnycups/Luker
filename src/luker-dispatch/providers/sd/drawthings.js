@@ -22,6 +22,7 @@ import { dispatchLog as console } from '../../logging.js';
 
 import { getBasicAuthHeader } from '../../../util.js';
 import { extractImageMeta } from '../../../request-inspector.js';
+import { handleSdDispatchError } from './sd-auth.js';
 
 /**
  * @param {object} ctx DispatchContext
@@ -82,8 +83,6 @@ export async function dispatchSdDrawthings(ctx) {
         ctx.emit.chunk(encoder.encode(JSON.stringify(data)));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 500);
-        console.error(error);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error);
     }
 }

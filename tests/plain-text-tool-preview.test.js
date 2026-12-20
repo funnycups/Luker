@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from '@jest/globals';
-import { PlainTextFunctionCallStreamDetector } from '../public/scripts/extensions/function-call-runtime.js';
+import { PlainTextFunctionCallStreamDetector } from '../public/scripts/lib/function-call-runtime.js';
 
 describe('PlainTextFunctionCallStreamDetector streaming argument preview', () => {
     const trigger = '<Function_Test99_Start/>';

@@ -12,7 +12,7 @@ import {
     mergeSystemAddendumIntoPromptMessages,
     normalizeToolMessagesForPlainTextFunctionCalling,
     parseStrictPlainTextFunctionCallsAfterTrigger,
-} from '../../public/scripts/extensions/function-call-runtime.js';
+} from '../../public/scripts/lib/function-call-runtime.js';
 import {
     ProtocolParseError,
     parseProtocolResponse,
@@ -750,6 +750,36 @@ async function executeSinglePlainTextRetry({
     };
 }
 
+function buildAssistantRetryTurnMessage(rawText, turn) {
+    /** @type {Record<string, any>} */
+    const msg = { role: 'assistant', content: rawText };
+    if (!turn || typeof turn !== 'object') {
+        return msg;
+    }
+    if (typeof turn.reasoning === 'string' && turn.reasoning.length > 0) {
+        msg.reasoning = turn.reasoning;
+    }
+    if (typeof turn.signature === 'string' && turn.signature.length > 0) {
+        msg.signature = turn.signature;
+    }
+    if (Array.isArray(turn.reasoningBlocks) && turn.reasoningBlocks.length > 0) {
+        msg.reasoning_blocks = cloneJsonSafe(turn.reasoningBlocks);
+    }
+    if (Array.isArray(turn.reasoningDetails) && turn.reasoningDetails.length > 0) {
+        msg.reasoning_details = cloneJsonSafe(turn.reasoningDetails);
+    }
+    if (Array.isArray(turn.nativeParts) && turn.nativeParts.length > 0) {
+        msg.native_parts = cloneJsonSafe(turn.nativeParts);
+    }
+    if (Array.isArray(turn.nativeContentBlocks) && turn.nativeContentBlocks.length > 0) {
+        msg.native_content_blocks = cloneJsonSafe(turn.nativeContentBlocks);
+    }
+    if (Array.isArray(turn.responsesOutputItems) && turn.responsesOutputItems.length > 0) {
+        msg.responses_output_items = cloneJsonSafe(turn.responsesOutputItems);
+    }
+    return msg;
+}
+
 /**
  * Run configured backend-owned format-correction retries after Attempt 1 failed
  * plain-text function-call parsing/validation. Never swallows retry errors and
@@ -771,6 +801,7 @@ export async function runPlainTextFormatCorrectionRetries({
     const maxAttempts = config?.retry?.enabled ? Number(config.retry.maxAttempts || 1) : 1;
     let currentMessages = cloneJsonSafe(baseMessages || []);
     let lastRawText = String(initialTurn?.text || '');
+    let lastTurn = initialTurn;
     let lastPtResult = initialPtResult;
     let finalTurn = initialTurn;
     let finalAttempt = 1;
@@ -787,7 +818,7 @@ export async function runPlainTextFormatCorrectionRetries({
         });
         const appendedTurn = lastRawText.trim()
             ? [
-                { role: 'assistant', content: lastRawText },
+                buildAssistantRetryTurnMessage(lastRawText, lastTurn),
                 { role: 'user', content: retryPrompt },
             ]
             : [{ role: 'user', content: retryPrompt }];
@@ -836,6 +867,7 @@ export async function runPlainTextFormatCorrectionRetries({
         }
 
         finalTurn = outcome.turn;
+        lastTurn = outcome.turn;
         lastPtResult = outcome.ptResult;
         lastRawText = String(outcome.turn?.text || '');
         currentMessages = nextRawMessages;

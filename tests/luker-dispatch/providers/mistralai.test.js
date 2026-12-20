@@ -265,5 +265,40 @@ describe('dispatchMistralAI', () => {
             await dispatchMistralAI(ctx);
             expect(wireBody(ctx).reasoning_effort).toBeUndefined();
         });
+
+        test('keeps hoisted tool media strictly after the tool turn via an assistant bridge without tool->user ordering violation', async () => {
+            const ctx = fakeCtx({
+                body: {
+                    tools: [{ type: 'function', function: { name: 'capture', parameters: { type: 'object' } } }],
+                    messages: [
+                        { role: 'user', content: 'Take screenshot now' },
+                        {
+                            role: 'assistant',
+                            content: '',
+                            tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'capture', arguments: '{}' } }],
+                        },
+                        {
+                            role: 'tool',
+                            tool_call_id: 'call_1',
+                            content: [
+                                { type: 'text', text: 'screenshot captured' },
+                                { type: 'image', data: 'CCCC', mimeType: 'image/png' },
+                            ],
+                        },
+                    ],
+                },
+            });
+            await dispatchMistralAI(ctx);
+
+            const sent = wireBody(ctx);
+            expect(sent.messages.map(m => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant', 'user']);
+            expect(sent.messages[0].content).toBe('Take screenshot now');
+            expect(sent.messages[2].content).toBe('screenshot captured');
+            expect(typeof sent.messages[3].content).toBe('string');
+            expect(sent.messages[3].content.trim().length).toBeGreaterThan(0);
+            expect(sent.messages[4].content).toEqual([
+                { type: 'image_url', image_url: { url: 'data:image/png;base64,CCCC' } },
+            ]);
+        });
     });
 });

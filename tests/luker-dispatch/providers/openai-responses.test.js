@@ -236,6 +236,68 @@ describe('buildResponsesRequestBody', () => {
         ]);
     });
 
+    test('applies speaker name prefixes to named user and assistant messages while preserving standalone tool turns', () => {
+        const requestBody = buildResponsesRequestBody({
+            model: 'gpt-5.5',
+            char_name: 'Alice',
+            user_name: 'Player',
+            group_names: ['Alice', 'Bob'],
+            messages: [
+                { role: 'user', name: 'Player', content: 'Hello everyone' },
+                {
+                    role: 'user',
+                    name: 'Player',
+                    content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }],
+                },
+                {
+                    role: 'assistant',
+                    name: 'Alice',
+                    content: '',
+                    responses_output_items: [
+                        { type: 'reasoning', id: 'rs_tool', encrypted_content: 'enc_tool', summary: [] },
+                        { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'lookup', arguments: '{}' },
+                    ],
+                    tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }],
+                },
+                { role: 'tool', tool_call_id: 'call_1', content: 'done' },
+                {
+                    role: 'assistant',
+                    name: 'Alice',
+                    content: 'Found it!',
+                    responses_output_items: [
+                        { type: 'reasoning', id: 'rs_ans', encrypted_content: 'enc_ans', summary: [] },
+                        { type: 'message', id: 'msg_ans', role: 'assistant', content: [{ type: 'output_text', text: 'Found it!' }] },
+                    ],
+                },
+                {
+                    role: 'assistant',
+                    name: 'Bob',
+                    content: 'Nice catch.',
+                },
+            ],
+        });
+
+        expect(requestBody.input[0]).toEqual({ role: 'user', content: 'Player: Hello everyone' });
+        expect(requestBody.input[1]).toEqual({
+            role: 'user',
+            content: [
+                { type: 'input_text', text: 'Player:' },
+                { type: 'input_image', image_url: 'data:image/png;base64,AAAA' },
+            ],
+        });
+        expect(requestBody.input[2]).toEqual({ type: 'reasoning', id: 'rs_tool', encrypted_content: 'enc_tool', summary: [] });
+        expect(requestBody.input[3]).toEqual({ type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'lookup', arguments: '{}' });
+        expect(requestBody.input[4]).toEqual({ type: 'function_call_output', call_id: 'call_1', output: 'done' });
+        expect(requestBody.input[5]).toEqual({ type: 'reasoning', id: 'rs_ans', encrypted_content: 'enc_ans', summary: [] });
+        expect(requestBody.input[6]).toEqual({
+            type: 'message',
+            id: 'msg_ans',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'Alice: Found it!' }],
+        });
+        expect(requestBody.input[7]).toEqual({ role: 'assistant', content: 'Bob: Nice catch.' });
+    });
+
     test('falls back from responses_output_items when merged tool_calls or edited content diverges', () => {
         const mergedReq = buildResponsesRequestBody({
             model: 'gpt-5.5',

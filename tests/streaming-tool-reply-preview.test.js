@@ -2,7 +2,6 @@
 import { describe, expect, test } from '@jest/globals';
 import {
     createProtocolStreamParser,
-    ProtocolParseError,
 } from '../public/scripts/lib/protocol-parser/index.js';
 import {
     createIncrementalJsonStringExtractor,

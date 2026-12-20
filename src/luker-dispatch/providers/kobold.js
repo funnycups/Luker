@@ -28,6 +28,7 @@ import { dispatchLog as console } from '../logging.js';
 import { createDispatchHttpError } from '../context.js';
 import { getOverrideHeaders } from '../../additional-headers.js';
 import { pipeResponseBodyToEmit } from '../response-stream.js';
+import { abortableDelay, isAbortError } from '../../endpoints/backends/model-list-probe-utils.js';
 
 const MAX_RETRIES = 50;
 const RETRY_DELAY_MS = 2500;
@@ -114,10 +115,6 @@ function buildKoboldHeaders(apiServer) {
     return headers;
 }
 
-async function delay(ms) {
-    await new Promise(resolve => setTimeout(resolve, ms));
-}
-
 /**
  * Dispatch a Kobold /generate request through the transport-agnostic
  * event bus.
@@ -189,7 +186,7 @@ export async function dispatchKobold(ctx) {
                 if (!resp.ok && (resp.status === 403 || resp.status === 503)) {
                     if (attempt < MAX_RETRIES - 1) {
                         console.warn(`KoboldAI is busy. Retry attempt ${attempt + 1} of ${MAX_RETRIES}...`);
-                        await delay(RETRY_DELAY_MS);
+                        await abortableDelay(RETRY_DELAY_MS, ctx.signal);
                         continue;
                     }
                 }
@@ -261,6 +258,11 @@ export async function dispatchKobold(ctx) {
                 ctx.emit.end();
                 return;
             } catch (error) {
+                if (isAbortError(error) || ctx.signal?.aborted) {
+                    try { ctx.inspection.abort?.(); } catch { /* inspection best-effort */ }
+                    ctx.emit.error(new Error(error?.message || 'Cancelled by user'), { code: 'aborted' });
+                    return;
+                }
                 // fetch() rejections (network error, AbortError, invalid URL)
                 // carry no `.status`, so the 403/503 retry lives on the
                 // resolved-Response branch above. Rejections terminate the

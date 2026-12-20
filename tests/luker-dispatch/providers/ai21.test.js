@@ -190,4 +190,40 @@ describe('dispatchAI21', () => {
             expect(JSON.parse(Buffer.from(chunks[0].data).toString('utf8')).choices[0].message.content).toBe('hello back');
         }
     });
+
+    test('hoists toolResult image parts out of tool messages without sending raw private image blocks', async () => {
+        const originalMessages = [
+            { role: 'user', content: 'capture' },
+            {
+                role: 'assistant',
+                content: '',
+                tool_calls: [{ id: 'tc_1', type: 'function', function: { name: 'capture', arguments: '{}' } }],
+            },
+            {
+                role: 'tool',
+                tool_call_id: 'tc_1',
+                content: [
+                    { type: 'text', text: 'captured ok' },
+                    { type: 'image', data: 'BBBB', mimeType: 'image/jpeg' },
+                ],
+            },
+        ];
+        const ctx = fakeCtx({
+            body: {
+                tools: [{ type: 'function', function: { name: 'capture', parameters: { type: 'object' } } }],
+                messages: originalMessages,
+            },
+        });
+        await dispatchAI21(ctx);
+
+        expect(ctx.fetch).toHaveBeenCalledTimes(1);
+        const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+        const toolMsg = sent.messages.find(m => m.role === 'tool');
+        expect(toolMsg).toEqual({ role: 'tool', tool_call_id: 'tc_1', content: 'captured ok' });
+        expect(sent.messages[sent.messages.length - 1]).toEqual({
+            role: 'user',
+            content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,BBBB' } }],
+        });
+        expect(JSON.stringify(sent.messages)).not.toContain('"type":"image"');
+    });
 });

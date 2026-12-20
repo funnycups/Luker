@@ -794,4 +794,66 @@ describe('Plain-text backend orchestration end-to-end (HTTP passthrough + WS met
         expect(metaEvt).toBeDefined();
         expect(metaEvt.data.data.plain_text_function_call.attempt).toBe(2);
     });
+
+    test('format-correction retry preserves assistant reasoning and native replay blocks from initialTurn', async () => {
+        const { runPlainTextFormatCorrectionRetries } = await import('../src/luker-dispatch/plain-text-tool-calling.js');
+        const trigger = '<Function_ReasonRetry/>';
+        const capturedMessages = [];
+        const abortController = new AbortController();
+
+        const res = await runPlainTextFormatCorrectionRetries({
+            originalRequest: {
+                headers: {},
+                body: { chat_completion_source: 'claude', model: 'claude-sonnet-4-5', stream: false },
+                user: { profile: { handle: 'alice' }, directories: {} },
+            },
+            cleanDispatchBody: { chat_completion_source: 'claude', model: 'claude-sonnet-4-5', stream: false },
+            baseMessages: [{ role: 'user', content: 'call weather' }],
+            select: () => async (ctx) => {
+                capturedMessages.push(structuredClone(ctx.body.messages));
+                const reply = `${trigger}\n<function_calls><function_call><tool>get_weather</tool><args_json><![CDATA[{"city":"Tokyo"}]]></args_json></function_call></function_calls>`;
+                ctx.emit.head({ status: 200, headers: { 'content-type': 'application/json' } });
+                ctx.emit.chunk(new TextEncoder().encode(JSON.stringify({
+                    id: 'msg_retry_r',
+                    type: 'message',
+                    role: 'assistant',
+                    content: [{ type: 'text', text: reply }],
+                    stop_reason: 'end_turn',
+                })));
+                ctx.emit.end();
+            },
+            abortController,
+            initialEntryId: null,
+            initialTurn: {
+                text: `${trigger}\n<function_calls><function_call><tool>get_weather</tool><args_json>{bad</args_json></function_call></function_calls>`,
+                reasoning: 'initial thought trace',
+                signature: 'sig-abc',
+                reasoningBlocks: [{ type: 'thinking', thinking: 'initial thought trace', signature: 'sig-abc' }],
+                nativeContentBlocks: [{ type: 'thinking', thinking: 'initial thought trace', signature: 'sig-abc' }],
+            },
+            initialPtResult: {
+                status: 'error',
+                error: 'Invalid JSON',
+                callRegionRaw: '<function_calls>...</function_calls>',
+            },
+            config: {
+                mode: 'prompt_xml',
+                tools: SAMPLE_TOOLS,
+                toolChoice: 'auto',
+                triggerSignal: trigger,
+                retry: { enabled: true, maxAttempts: 2 },
+            },
+        });
+
+        expect(res.ptResult.status).toBe('parsed');
+        expect(capturedMessages).toHaveLength(1);
+        const assistantRetryMsg = capturedMessages[0].find(m => m.role === 'assistant');
+        expect(assistantRetryMsg).toMatchObject({
+            role: 'assistant',
+            reasoning: 'initial thought trace',
+            signature: 'sig-abc',
+            reasoning_blocks: [{ type: 'thinking', thinking: 'initial thought trace', signature: 'sig-abc' }],
+            native_content_blocks: [{ type: 'thinking', thinking: 'initial thought trace', signature: 'sig-abc' }],
+        });
+    });
 });

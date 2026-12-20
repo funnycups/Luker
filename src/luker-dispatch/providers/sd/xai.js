@@ -29,7 +29,9 @@ import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import {
     buildMultipartImageEditsPayload,
+    handleSdDispatchError,
     normalizeImagesBaseUrl,
+    resolveSdApiUrl,
     resolveSdSecret,
 } from './sd-auth.js';
 
@@ -62,7 +64,7 @@ export async function dispatchSdXai(ctx) {
 
     try {
         const loadedRefs = await loadReferenceInputs(ctx.user?.directories, body.references);
-        const baseUrl = normalizeImagesBaseUrl(body.api_url, DEFAULT_XAI_BASE);
+        const baseUrl = normalizeImagesBaseUrl(resolveSdApiUrl(body), DEFAULT_XAI_BASE);
 
         let targetUrl;
         let fetchOptions;
@@ -84,7 +86,7 @@ export async function dispatchSdXai(ctx) {
                 body: multipart.body,
                 headers: {
                     ...multipart.headers,
-                    'Authorization': `Bearer ${key}`,
+                    ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
                 },
                 signal: ctx.signal,
             };
@@ -103,7 +105,7 @@ export async function dispatchSdXai(ctx) {
                 body: JSON.stringify(requestBody),
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${key}`,
+                    ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
                 },
                 signal: ctx.signal,
             };
@@ -154,8 +156,6 @@ export async function dispatchSdXai(ctx) {
         ctx.emit.chunk(encoder.encode(JSON.stringify({ image, format })));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 500);
-        console.error('Error communicating with xAI', error);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error, 'Error communicating with xAI');
     }
 }

@@ -8,7 +8,9 @@ import { extractImageMeta } from '../../../request-inspector.js';
 import {
     extractImageFromChatCompletionResponse,
     formatReferenceCaption,
+    handleSdDispatchError,
     normalizeChatCompletionsUrl,
+    resolveSdApiUrl,
     resolveSdSecret,
 } from './sd-auth.js';
 
@@ -27,7 +29,7 @@ export async function dispatchSdOpenrouterImage(ctx) {
         }
 
         const loadedRefs = await loadReferenceInputs(ctx.user?.directories, body.references);
-        const url = normalizeChatCompletionsUrl(body.api_url || DEFAULT_OPENROUTER_BASE);
+        const url = normalizeChatCompletionsUrl(resolveSdApiUrl(body) || DEFAULT_OPENROUTER_BASE);
 
         let userContent;
         if (loadedRefs.length > 0) {
@@ -61,7 +63,7 @@ export async function dispatchSdOpenrouterImage(ctx) {
             headers: {
                 ...OPENROUTER_HEADERS,
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${key}`,
+                ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
             },
             body: JSON.stringify(requestBody),
             signal: ctx.signal,
@@ -85,8 +87,6 @@ export async function dispatchSdOpenrouterImage(ctx) {
         ctx.emit.chunk(new TextEncoder().encode(JSON.stringify(extracted)));
         ctx.emit.end();
     } catch (error) {
-        const status = Number.isInteger(error?.status) ? error.status : 500;
-        ctx.inspection.failImage(error, status);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error);
     }
 }

@@ -23,6 +23,7 @@ import _ from 'lodash';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { getBasicAuthHeader } from '../../../util.js';
 import { extractImageMeta } from '../../../request-inspector.js';
+import { handleSdDispatchError } from './sd-auth.js';
 
 async function tryDetectForge(ctx, baseUrl, authHeader) {
     try {
@@ -158,8 +159,6 @@ export async function dispatchSdWebui(ctx) {
         ctx.emit.chunk(encoder.encode(JSON.stringify(data)));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 500);
-        console.error(error);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error);
     }
 }

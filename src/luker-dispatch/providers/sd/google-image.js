@@ -9,7 +9,7 @@ import { getVertexApiHost } from '../../../google/vertex-host.js';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { getConfigValue, trimTrailingSlash } from '../../../util.js';
-import { formatReferenceCaption, resolveSdSecret } from './sd-auth.js';
+import { formatReferenceCaption, handleSdDispatchError, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
 
 const API_MAKERSUITE = 'https://generativelanguage.googleapis.com';
 
@@ -21,7 +21,7 @@ export function isGeminiNativeImageModel(model) {
 async function buildGoogleDispatchTarget(ctx, model, endpoint) {
     const body = ctx.body || {};
     const useVertexAi = body.api === 'vertexai';
-    const customApiUrl = trimTrailingSlash(String(body.api_url || body.reverse_proxy || body.base_url || '').trim());
+    const customApiUrl = trimTrailingSlash(resolveSdApiUrl(body));
 
     if (!useVertexAi) {
         const key = resolveSdSecret(ctx, [SECRET_KEYS.MAKERSUITE]);
@@ -33,7 +33,7 @@ async function buildGoogleDispatchTarget(ctx, model, endpoint) {
             url: `${baseUrl}/models/${model}:${endpoint}`,
             headers: {
                 'Content-Type': 'application/json',
-                'x-goog-api-key': key,
+                ...(key ? { 'x-goog-api-key': key } : {}),
             },
             key,
             isVertex: false,
@@ -55,7 +55,7 @@ async function buildGoogleDispatchTarget(ctx, model, endpoint) {
             url,
             headers: {
                 'Content-Type': 'application/json',
-                'x-goog-api-key': key,
+                ...(key ? { 'x-goog-api-key': key } : {}),
             },
             key,
             isVertex: true,
@@ -194,12 +194,6 @@ export async function dispatchSdGoogleImage(ctx) {
         ctx.emit.chunk(new TextEncoder().encode(JSON.stringify({ image: imagePart, format: 'jpg' })));
         ctx.emit.end();
     } catch (error) {
-        if (error?.name === 'AbortError' || error?.code === 'ABORT_ERR' || ctx.signal?.aborted) {
-            ctx.inspection.abort?.();
-        } else {
-            const status = Number.isInteger(error?.status) ? error.status : 500;
-            ctx.inspection.failImage(error, status);
-        }
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error);
     }
 }

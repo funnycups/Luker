@@ -1,166 +1,446 @@
+/**
+ * @jest-environment jsdom
+ */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { readFileSync } from 'node:fs';
-import { describe, expect, test } from '@jest/globals';
-import { parse } from 'espree';
+import { createRequire } from 'node:module';
+import { TextDecoder, TextEncoder } from 'node:util';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { SCRIPT_EXPORT_NAMES } from './bookmarks/_mocks/script-exports.js';
+import {
+    buildObjectPatchOperations,
+    buildObjectPatchOperationsAsync,
+} from '../public/scripts/lib/object-patch-worker.js';
+import { cloneAsJsonWire } from '../public/scripts/util/json-clone.js';
+import { resetResourceReads } from '../public/scripts/resource-read.js';
+import { TRANSIENT_SESSION_HEADER } from '../public/scripts/lib/transient-session.js';
+import {
+    fetchReferenceImage,
+    promoteLocalReferenceImage,
+} from '../public/scripts/extensions/stable-diffusion/character-sources-client.js';
+import {
+    CHARACTER_PROFILES_NAMESPACE,
+    createCharacterProfileStore,
+} from '../public/scripts/extensions/stable-diffusion/character-archive/store.js';
 
-function nodes(root, predicate) {
-    const found = [];
-    function visit(node, ancestors = []) {
-        if (!node || typeof node.type !== 'string') return;
-        if (predicate(node)) found.push({ node, ancestors });
-        for (const value of Object.values(node)) {
-            if (Array.isArray(value)) {
-                for (const child of value) visit(child, [...ancestors, node]);
-            } else if (value && typeof value === 'object') {
-                visit(value, [...ancestors, node]);
-            }
-        }
+Object.assign(globalThis, { TextEncoder, TextDecoder });
+globalThis.CSS ??= { supports: () => false, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') };
+globalThis.Response ??= class Response {};
+const require = createRequire(import.meta.url);
+jest.unstable_mockModule('fflate', () => require('fflate'));
+
+const EXTRA_SCRIPT_EXPORTS = [
+    'completeOnboardingPrompt',
+    'handleBeforeUnload',
+    'isChatTransitionInProgress',
+    'isRunningInLukerAndroidApp',
+    'isRunningInLukerHarmonyApp',
+    'listPresetDocuments',
+    'maybeApplyCharacterBoundPreset',
+    'readPresetDocument',
+    'registerStartupOnboardingPrompt',
+    'shouldWarnBeforeUnload',
+    'syncAfterBatchLorebooksMutated',
+    'wasFirstRunAtBoot',
+    'whenFirstRunOnboardingDone',
+];
+
+function installJQuery() {
+    function jQuery(target) {
+        if (typeof target === 'function') return undefined;
+        const api = {
+            length: 0,
+            on: () => api,
+            off: () => api,
+            val: () => api,
+            prop: () => api,
+            attr: () => '',
+            addClass: () => api,
+            removeClass: () => api,
+            toggleClass: () => api,
+            toggle: () => api,
+            show: () => api,
+            hide: () => api,
+            empty: () => api,
+            append: () => api,
+            text: () => api,
+            each: () => api,
+            find: () => api,
+            children: () => ({ filter: () => ({ length: 0 }) }),
+            trigger: () => api,
+        };
+        return api;
     }
-    visit(root);
-    return found;
+    jQuery.escapeSelector = (s) => String(s ?? '');
+    globalThis.$ = jQuery;
+    globalThis.jQuery = jQuery;
+}
+installJQuery();
+
+globalThis.toastr = {
+    info: jest.fn(),
+    success: jest.fn(),
+    warning: jest.fn(),
+    error: jest.fn(),
+};
+
+const emittedEvents = [];
+
+jest.unstable_mockModule('../public/script.js', () => ({
+    ...Object.fromEntries([...SCRIPT_EXPORT_NAMES, ...EXTRA_SCRIPT_EXPORTS].map((name) => [name, () => {}])),
+    CONNECT_API_MAP: {},
+    EXTENSIONS_CLIENT_VERSION: 'SillyTavern:1.12.0',
+    animation_duration: 0,
+    characters: [{ avatar: 'Alice.png', name: 'Alice', data: { extensions: {} } }],
+    this_chid: 0,
+    chat: [],
+    chat_metadata: {},
+    cloneAsJsonWire,
+    buildObjectPatchOperations,
+    buildObjectPatchOperationsAsync,
+    event_types: {
+        IMAGE_GENERATION_STARTED: 'image_generation_started',
+        IMAGE_GENERATION_ENDED: 'image_generation_ended',
+    },
+    eventSource: {
+        on: jest.fn(),
+        off: jest.fn(),
+        once: jest.fn(),
+        makeFirst: jest.fn(),
+        emit: jest.fn(async (evt, ...args) => {
+            emittedEvents.push([evt, ...args]);
+        }),
+    },
+    extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+    extension_prompt_types: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
+    extension_prompts: {},
+    getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'csrf-sd' }),
+    main_api: 'openai',
+    max_context: 4096,
+    name1: 'Traveler',
+    name2: 'Alice',
+    online_status: 'connected',
+    saveSettings: async () => ({ ok: true }),
+    saveSettingsDebounced: () => {},
+    substituteParams: (s) => String(s ?? ''),
+    substituteParamsExtended: (s) => String(s ?? ''),
+}));
+
+const trackedIntervals = [];
+const realSetInterval = globalThis.setInterval;
+globalThis.setInterval = (...args) => {
+    const handle = realSetInterval(...args);
+    trackedIntervals.push(handle);
+    return handle;
+};
+
+await import('../public/scripts/RossAscends-mods.js');
+const {
+    extension_settings,
+    patchGlobalState,
+    setGlobalState,
+    updateGlobalState,
+} = await import('../public/scripts/extensions.js');
+const { saveBase64AsFile } = await import('../public/scripts/utils.js');
+const { getActiveActivities } = await import('../public/scripts/activity-guard.js');
+const { getContext } = await import('../public/scripts/st-context.js');
+globalThis.Luker = { getContext };
+await import('../public/scripts/lukerContext.js');
+const {
+    createIllustrationBridge,
+    createImageGenerationService,
+} = await import('../public/scripts/extensions/stable-diffusion/index.js');
+
+globalThis.setInterval = realSetInterval;
+for (const handle of trackedIntervals) {
+    handle?.unref?.();
+    clearInterval(handle);
 }
 
-function moduleTree(relativePath) {
-    return parse(readFileSync(new URL(relativePath, import.meta.url), 'utf8'), {
-        ecmaVersion: 'latest',
-        sourceType: 'module',
-    });
+function makeJsonResponse(body, status = 200, statusText = 'OK') {
+    const text = typeof body === 'string' ? body : JSON.stringify(body);
+    return {
+        ok: status >= 200 && status < 300,
+        status,
+        statusText,
+        headers: {
+            get: (key) => (String(key).toLowerCase() === 'content-type' ? 'application/json' : null),
+        },
+        text: async () => text,
+        json: async () => JSON.parse(text),
+    };
 }
-
-function functions(tree) {
-    return new Map(nodes(tree, node => node.type === 'FunctionDeclaration')
-        .map(({ node }) => [node.id.name, node]));
-}
-
-const imageModule = moduleTree('../public/scripts/extensions/stable-diffusion/index.js');
-const imageFunctions = functions(imageModule);
-const send = imageFunctions.get('sendGenerationRequest');
-const backendCalls = nodes(send, node => node.type === 'CallExpression'
-    && node.callee.type === 'Identifier'
-    && /^generate.*Image$/.test(node.callee.name));
 
 describe('temporary image transport wiring', () => {
-    // These assertions inspect call-graph contracts, not prompt wording or
-    // substituted core behavior. Real media I/O runs in transient-sessions.test.
-    test('every dispatched image backend receives the request scope', () => {
-        expect(backendCalls.length).toBeGreaterThan(0);
-        for (const { node } of backendCalls) {
-            expect(node.arguments.at(-1)).toMatchObject({ type: 'Identifier', name: 'extraOptions' });
-        }
-        const assignments = nodes(send, node => node.type === 'AssignmentExpression'
-            && node.left.type === 'MemberExpression'
-            && node.left.object.name === 'extraOptions'
-            && node.left.property.name === 'transientSessionId');
-        expect(assignments).toHaveLength(1);
-        expect(assignments[0].node.right).toMatchObject({
-            type: 'MemberExpression',
-            object: { name: 'structuredOptions' },
-            property: { name: 'transientSessionId' },
-        });
+    const origFetch = globalThis.fetch;
+
+    beforeEach(() => {
+        resetResourceReads();
+        emittedEvents.length = 0;
+        extension_settings.sd = {
+            source: 'togetherai',
+            model: 'black-forest-labs/FLUX.1-schnell',
+            steps: 4,
+            width: 512,
+            height: 512,
+            seed: -1,
+            scale: 7,
+            refine_mode: false,
+            expand: false,
+            translate: false,
+            prompt_prefix: '',
+            negative_prompt: '',
+        };
     });
 
-    test('backend HTTP calls use the scope-aware header builder', () => {
-        const names = new Set(backendCalls.map(({ node }) => node.callee.name));
-        names.add('generateComfyImageCommon');
-        for (const name of names) {
-            const declaration = imageFunctions.get(name);
-            expect(declaration.params.at(-1)).toMatchObject({
-                type: 'AssignmentPattern', left: { name: 'extraOptions' },
-            });
-            const headers = nodes(declaration, node => node.type === 'Property' && node.key.name === 'headers');
-            for (const { node } of headers) {
-                expect(node.value).toMatchObject({
-                    type: 'CallExpression',
-                    callee: { name: 'generationRequestHeaders' },
-                    arguments: [{ type: 'Identifier', name: 'extraOptions' }],
-                });
+    afterEach(() => {
+        globalThis.fetch = origFetch;
+        jest.clearAllMocks();
+    });
+
+    test('dispatched image backends forward transientSessionId headers on both backend generation and image upload while keeping global activity tracking silent', async () => {
+        const requests = [];
+        let activeDuringRequest = -1;
+
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            requests.push({ url: String(url), headers: init.headers || {}, body: init.body ? JSON.parse(init.body) : null });
+            if (String(url) === '/api/sd/together/generate') {
+                activeDuringRequest = getActiveActivities().length;
+                return makeJsonResponse({ format: 'png', data: 'aGVsbG8=' });
             }
-        }
+            if (String(url) === '/api/images/upload') {
+                return makeJsonResponse({ path: '/user/images/_sandbox_tmp/generated.png' });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        const bridge = createIllustrationBridge();
+        const bridgePath = await bridge.generateImage('silver moonlight courtyard', {
+            transientSessionId: 'ts_bridge_01',
+        });
+
+        expect(bridgePath).toBe('/user/images/_sandbox_tmp/generated.png');
+        expect(activeDuringRequest).toBe(0);
+        expect(emittedEvents).toEqual([]);
+        expect(requests).toHaveLength(2);
+        expect(requests[0].url).toBe('/api/sd/together/generate');
+        expect(requests[0].headers[TRANSIENT_SESSION_HEADER]).toBe('ts_bridge_01');
+        expect(requests[1].url).toBe('/api/images/upload');
+        expect(requests[1].headers[TRANSIENT_SESSION_HEADER]).toBe('ts_bridge_01');
+
+        // Image generation service also forwards transientSessionId and suppresses global tracking
+        requests.length = 0;
+        const service = createImageGenerationService();
+        const serviceOut = await service.generate({
+            prompt: 'lantern over canal',
+            skipPromptPrefix: true,
+            transientSessionId: 'ts_service_02',
+        });
+
+        expect(serviceOut.imagePath).toBe('/user/images/_sandbox_tmp/generated.png');
+        expect(activeDuringRequest).toBe(0);
+        expect(emittedEvents).toEqual([]);
+        expect(requests[0].headers[TRANSIENT_SESSION_HEADER]).toBe('ts_service_02');
+        expect(requests[1].headers[TRANSIENT_SESSION_HEADER]).toBe('ts_service_02');
+
+        // Tracked non-transient generation DOES acquire activity lease and emit start/end lifecycle events
+        requests.length = 0;
+        await service.generate({
+            prompt: 'tracked illustration',
+            skipPromptPrefix: true,
+        });
+        expect(activeDuringRequest).toBe(1);
+        expect(getActiveActivities()).toHaveLength(0);
+        expect(emittedEvents.map(([evt]) => evt)).toEqual([
+            'image_generation_started',
+            'image_generation_ended',
+        ]);
+        expect(requests[0].headers[TRANSIENT_SESSION_HEADER]).toBeUndefined();
     });
 
-    test.each([
-        ['createIllustrationBridge', 'generateImage', 'generateBridgeImage'],
-        ['createImageGenerationService', 'generate', 'generateServiceImage'],
-    ])('%s keeps global tracking out of its untracked %s path', (factory, methodName, delegateName) => {
-        const method = nodes(imageFunctions.get(factory), node => node.type === 'Property'
-            && node.key.name === methodName)[0].node.value;
-        const delegateCalls = nodes(method, node => node.type === 'CallExpression'
-            && node.callee.type === 'Identifier'
-            && node.callee.name === delegateName);
-        expect(delegateCalls).toHaveLength(1);
+    test('global state writes forward transientSessionId through setGlobalState, patchGlobalState, and updateGlobalState', async () => {
+        const stateWriteCalls = [];
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const urlStr = String(url);
+            if (urlStr === '/api/bootstrap/metadata') {
+                return makeJsonResponse({ account: 'default-user' });
+            }
+            if (urlStr.startsWith('/api/state/get')) {
+                return makeJsonResponse({ ok: true, data: { count: 1 } });
+            }
+            if (urlStr === '/api/state/set' || urlStr === '/api/state/patch') {
+                stateWriteCalls.push({ url: urlStr, headers: init.headers || {} });
+                return makeJsonResponse({ ok: true, applied: 1, created: false });
+            }
+            throw new Error(`Unexpected fetch URL: ${urlStr}`);
+        });
 
-        const trackingTree = moduleTree('../public/scripts/extensions/stable-diffusion/generation-tracking.js');
-        const trackingFunctions = functions(trackingTree);
-        const delegateFn = trackingFunctions.get(delegateName);
-        expect(delegateFn).toBeDefined();
-        const tracking = nodes(delegateFn, node => node.type === 'CallExpression'
-            && ['registerAbortController', 'unregisterAbortController', 'startGenerationTracking', 'endGenerationTracking']
-                .includes(node.callee.name));
-        expect(tracking).toHaveLength(4);
-        for (const { ancestors } of tracking) {
-            expect(ancestors.some(node => node.type === 'IfStatement'
-                && node.test.type === 'Identifier' && node.test.name === 'trackActivity')).toBe(true);
-        }
+        const setRes = await setGlobalState('sd_ns', { count: 1 }, { transientSessionId: 'ts_state_set' });
+        expect(setRes.ok).toBe(true);
+
+        const patchRes = await patchGlobalState(
+            'sd_ns',
+            [{ op: 'replace', path: '/count', value: 2 }],
+            { transientSessionId: 'ts_state_patch' },
+        );
+        expect(patchRes.ok).toBe(true);
+
+        const updateRes = await updateGlobalState(
+            'sd_ns',
+            (cur) => ({ ...cur, count: 3 }),
+            { transientSessionId: 'ts_state_update' },
+        );
+        expect(updateRes.ok).toBe(true);
+
+        expect(stateWriteCalls).toEqual([
+            { url: '/api/state/set', headers: expect.objectContaining({ [TRANSIENT_SESSION_HEADER]: 'ts_state_set' }) },
+            { url: '/api/state/patch', headers: expect.objectContaining({ [TRANSIENT_SESSION_HEADER]: 'ts_state_patch' }) },
+            { url: '/api/state/patch', headers: expect.objectContaining({ [TRANSIENT_SESSION_HEADER]: 'ts_state_update' }) },
+        ]);
     });
 
-    test('global state writes forward the optional owner through the existing API', () => {
-        const stateFunctions = functions(moduleTree('../public/scripts/extensions.js'));
-        for (const name of ['setGlobalState', 'patchGlobalState']) {
-            const declaration = stateFunctions.get(name);
-            expect(declaration.params[2]).toMatchObject({
-                type: 'AssignmentPattern', left: { name: 'options' },
+    test('saveBase64AsFile forwards optional transientSessionId without changing ordinary folder or filename rules', async () => {
+        const uploads = [];
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            uploads.push({
+                url: String(url),
+                headers: init.headers || {},
+                body: JSON.parse(init.body),
             });
-            const headers = nodes(declaration, node => node.type === 'CallExpression'
-                && node.callee.name === 'transientSessionHeaders');
-            expect(headers).toHaveLength(1);
-            expect(headers[0].node.arguments[0]).toMatchObject({
-                type: 'MemberExpression',
-                object: { name: 'options' },
-                property: { name: 'transientSessionId' },
+            return makeJsonResponse({ path: '/user/images/Alice/scene_01.png' });
+        });
+
+        const saved = await saveBase64AsFile('aGVsbG8=', 'Alice', 'scene.01', 'png', null, {
+            transientSessionId: 'ts_upload_99',
+        });
+
+        expect(saved).toBe('/user/images/Alice/scene_01.png');
+        expect(uploads).toEqual([
+            {
+                url: '/api/images/upload',
+                headers: expect.objectContaining({
+                    'X-CSRF-Token': 'csrf-sd',
+                    [TRANSIENT_SESSION_HEADER]: 'ts_upload_99',
+                }),
+                body: {
+                    image: 'aGVsbG8=',
+                    format: 'png',
+                    ch_name: 'Alice',
+                    filename: 'scene_01',
+                },
+            },
+        ]);
+    });
+
+    test('reference downloads and local promotions forward staging and transientSessionId ownership', async () => {
+        const calls = [];
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            calls.push({
+                url: String(url),
+                headers: init.headers || {},
+                body: JSON.parse(init.body),
             });
-        }
-        const patches = nodes(stateFunctions.get('updateGlobalState'), node => node.type === 'CallExpression'
-            && node.callee.name === 'patchGlobalState');
-        expect(patches).toHaveLength(1);
-        expect(patches[0].node.arguments[2]).toMatchObject({ type: 'Identifier', name: 'options' });
+            return makeJsonResponse({ path: '/user/images/_sandbox_tmp/ref.png' });
+        });
+
+        const ctx = getContext();
+        await fetchReferenceImage({
+            context: ctx,
+            imageUrl: 'https://img.example/ref.png',
+            refererUrl: 'https://img.example/page',
+            profileId: 'char_alice',
+            staging: true,
+            transientSessionId: 'ts_ref_fetch',
+        });
+
+        await promoteLocalReferenceImage({
+            context: ctx,
+            sourcePath: '/user/images/_sandbox_tmp/raw.png',
+            profileId: 'char_alice',
+            staging: true,
+            transientSessionId: 'ts_ref_promote',
+        });
+
+        expect(calls).toEqual([
+            {
+                url: '/api/sd/character-sources/fetch-image',
+                headers: expect.objectContaining({
+                    'X-CSRF-Token': 'csrf-sd',
+                    [TRANSIENT_SESSION_HEADER]: 'ts_ref_fetch',
+                }),
+                body: {
+                    imageUrl: 'https://img.example/ref.png',
+                    refererUrl: 'https://img.example/page',
+                    profileId: 'char_alice',
+                    staging: true,
+                },
+            },
+            {
+                url: '/api/sd/character-sources/promote-local-image',
+                headers: expect.objectContaining({
+                    'X-CSRF-Token': 'csrf-sd',
+                    [TRANSIENT_SESSION_HEADER]: 'ts_ref_promote',
+                }),
+                body: {
+                    sourcePath: '/user/images/_sandbox_tmp/raw.png',
+                    profileId: 'char_alice',
+                    staging: true,
+                },
+            },
+        ]);
     });
 
-    test('base64 uploads forward the optional owner without changing ordinary folder rules', () => {
-        const save = functions(moduleTree('../public/scripts/utils.js')).get('saveBase64AsFile');
-        expect(save.params[5]).toMatchObject({ type: 'AssignmentPattern', left: { type: 'ObjectPattern' } });
-        const headers = nodes(save, node => node.type === 'CallExpression'
-            && node.callee.name === 'transientSessionHeaders');
-        expect(headers).toHaveLength(1);
-        expect(headers[0].node.arguments[0]).toMatchObject({ type: 'Identifier', name: 'transientSessionId' });
-    });
+    test('character profile store upsertProfile and deleteProfile pass transientSessionId through updateGlobalState', async () => {
+        let serverDoc = null;
+        const patchHeaders = [];
 
-    test('reference downloads and local promotions forward staging and ownership', () => {
-        const declarations = functions(moduleTree('../public/scripts/extensions/stable-diffusion/character-sources-client.js'));
-        for (const name of ['fetchReferenceImage', 'promoteLocalReferenceImage']) {
-            const declaration = declarations.get(name);
-            expect(declaration.params[0].properties.map(property => property.key.name))
-                .toEqual(expect.arrayContaining(['staging', 'transientSessionId']));
-            const headers = nodes(declaration, node => node.type === 'CallExpression'
-                && node.callee.name === 'transientSessionHeaders');
-            expect(headers).toHaveLength(1);
-            expect(headers[0].node.arguments[0]).toMatchObject({ type: 'Identifier', name: 'transientSessionId' });
-            const bodies = nodes(declaration, node => node.type === 'CallExpression'
-                && node.callee.type === 'MemberExpression'
-                && node.callee.object.name === 'JSON' && node.callee.property.name === 'stringify');
-            expect(bodies[0].node.arguments[0].properties.map(property => property.key.name)).toContain('staging');
-        }
-    });
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const urlStr = String(url);
+            if (urlStr === '/api/bootstrap/metadata') {
+                return makeJsonResponse({ account: 'default-user' });
+            }
+            if (urlStr === `/api/state/get?account=default-user&namespace=${CHARACTER_PROFILES_NAMESPACE}`) {
+                return makeJsonResponse({ ok: true, data: serverDoc });
+            }
+            if (urlStr === '/api/state/patch') {
+                patchHeaders.push(init.headers || {});
+                const parsed = JSON.parse(init.body);
+                if (!serverDoc) serverDoc = {};
+                for (const op of parsed.operations) {
+                    if (op.op === 'add' || op.op === 'replace') {
+                        if (op.path === '/version') serverDoc.version = op.value;
+                        if (op.path === '/profiles') serverDoc.profiles = op.value;
+                        if (op.path.startsWith('/profiles/')) {
+                            const id = op.path.slice('/profiles/'.length);
+                            serverDoc.profiles = serverDoc.profiles || {};
+                            serverDoc.profiles[id] = op.value;
+                        }
+                    } else if (op.op === 'remove' && op.path.startsWith('/profiles/')) {
+                        const id = op.path.slice('/profiles/'.length);
+                        delete serverDoc.profiles?.[id];
+                    }
+                }
+                return makeJsonResponse({ ok: true, applied: parsed.operations.length, created: false });
+            }
+            throw new Error(`Unexpected fetch URL: ${urlStr}`);
+        });
 
-    test('profile commits pass their owner to the existing state updater', () => {
-        const store = functions(moduleTree('../public/scripts/extensions/stable-diffusion/character-archive/store.js'))
-            .get('createCharacterProfileStore');
-        for (const name of ['upsertProfile', 'deleteProfile']) {
-            const method = nodes(store, node => node.type === 'Property' && node.key.name === name)[0].node.value;
-            const updates = nodes(method, node => node.type === 'CallExpression'
-                && node.callee.type === 'MemberExpression' && node.callee.property.name === 'updateGlobalState');
-            expect(updates).toHaveLength(1);
-            expect(updates[0].node.arguments[2].properties.map(property => property.key.name)).toContain('transientSessionId');
-        }
+        const store = createCharacterProfileStore(getContext());
+        const saved = await store.upsertProfile(
+            { id: 'char_lyra', name: 'Lyra', appearanceSummary: 'silver hair' },
+            1700000000000,
+            { transientSessionId: 'ts_profile_upsert' },
+        );
+        expect(saved.id).toBe('char_lyra');
+
+        const deleted = await store.deleteProfile('char_lyra', {
+            transientSessionId: 'ts_profile_delete',
+        });
+        expect(deleted).toBe(true);
+
+        expect(patchHeaders).toEqual([
+            expect.objectContaining({ [TRANSIENT_SESSION_HEADER]: 'ts_profile_upsert' }),
+            expect.objectContaining({ [TRANSIENT_SESSION_HEADER]: 'ts_profile_delete' }),
+        ]);
     });
 });

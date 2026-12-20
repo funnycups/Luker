@@ -313,4 +313,46 @@ describe('dispatchCohere', () => {
         expect(payload.error.code).toBe('cohere_penalties_mutually_exclusive');
         expect(payload.error.non_retryable).toBe(true);
     });
+
+    test('hoists toolResult image parts out of tool messages into a following user image_url message', async () => {
+        const ctx = fakeCtx({
+            body: {
+                model: 'command-a-vision-07-2025',
+                tools: [{ type: 'function', function: { name: 'capture', parameters: { type: 'object' } } }],
+                messages: [
+                    { role: 'user', content: 'take a screenshot' },
+                    {
+                        role: 'assistant',
+                        content: 'Capturing screen.',
+                        tool_calls: [{ id: 'tc_1', type: 'function', function: { name: 'capture', arguments: '{}' } }],
+                    },
+                    {
+                        role: 'tool',
+                        tool_call_id: 'tc_1',
+                        content: [
+                            { type: 'text', text: 'captured ok' },
+                            { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+                        ],
+                    },
+                ],
+            },
+        });
+        await dispatchCohere(ctx);
+
+        expect(ctx.fetch).toHaveBeenCalledTimes(1);
+        const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+        expect(sent.messages).toEqual([
+            { role: 'user', content: 'take a screenshot' },
+            {
+                role: 'assistant',
+                content: 'Capturing screen.',
+                tool_calls: [{ id: 'tc_1', type: 'function', function: { name: 'capture', arguments: '{}' } }],
+            },
+            { role: 'tool', tool_call_id: 'tc_1', content: 'captured ok' },
+            {
+                role: 'user',
+                content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }],
+            },
+        ]);
+    });
 });

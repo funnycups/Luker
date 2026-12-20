@@ -373,4 +373,39 @@ describe('dispatchTextCompletions', () => {
         expect(parsed.choices[0].text).toBe('hi from infermatic');
         expect(parsed.choices[0].index).toBe(0);
     });
+
+    test('strips internal routing and proxy credential fields from upstream body', async () => {
+        const ctx = fakeCtx({
+            body: {
+                api_type: TEXTGEN_TYPES.OOBA,
+                api_server: 'http://127.0.0.1:5000/v1',
+                model: 'test-model',
+                prompt: 'hello',
+                stream: false,
+                secret_id: 'sec-123',
+                strict_secret_id: true,
+                network_proxy: 'http://user:pass@127.0.0.1:8080',
+                reverse_proxy: 'https://proxy.example/v1',
+                proxy_password: 'super-secret-proxy-password',
+                base_url: 'https://gw.example/v1',
+                luker_generation: { job_id: 'job-1' },
+            },
+        });
+        await dispatchTextCompletions(ctx);
+        const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+        expect(sent.prompt).toBe('hello');
+        for (const forbidden of [
+            'secret_id',
+            'strict_secret_id',
+            'network_proxy',
+            'api_server',
+            'api_type',
+            'reverse_proxy',
+            'proxy_password',
+            'base_url',
+            'luker_generation',
+        ]) {
+            expect(Object.hasOwn(sent, forbidden)).toBe(false);
+        }
+    });
 });

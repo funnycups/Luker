@@ -7,7 +7,9 @@ import { extractImageMeta } from '../../../request-inspector.js';
 import {
     extractImageFromChatCompletionResponse,
     formatReferenceCaption,
+    handleSdDispatchError,
     normalizeChatCompletionsUrl,
+    resolveSdApiUrl,
     resolveSdSecret,
 } from './sd-auth.js';
 
@@ -16,7 +18,7 @@ export async function dispatchSdChatImage(ctx) {
     ctx.inspection.startImage(extractImageMeta('chat_image', body));
 
     try {
-        const url = normalizeChatCompletionsUrl(body.api_url || 'https://api.openai.com/v1');
+        const url = normalizeChatCompletionsUrl(resolveSdApiUrl(body) || 'https://api.openai.com/v1');
         const key = resolveSdSecret(ctx, [SECRET_KEYS.CUSTOM], { includeAllChatKeys: true });
         const model = String(body.model || '').trim();
         if (!model) {
@@ -56,7 +58,7 @@ export async function dispatchSdChatImage(ctx) {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${key}`,
+                ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
             },
             body: JSON.stringify(requestBody),
             signal: ctx.signal,
@@ -78,8 +80,6 @@ export async function dispatchSdChatImage(ctx) {
         ctx.emit.chunk(new TextEncoder().encode(JSON.stringify(extracted)));
         ctx.emit.end();
     } catch (error) {
-        const status = Number.isInteger(error?.status) ? error.status : 500;
-        ctx.inspection.failImage(error, status);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error);
     }
 }

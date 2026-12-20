@@ -163,7 +163,7 @@ describe('Chat-completions provider tool media wire format', () => {
         ]);
     });
 
-    test('MistralAI hoists tool images before convertMistralMessages so fixToolMessages folds the image into the preceding user turn', async () => {
+    test('MistralAI hoists tool images after the tool turn using a synthetic assistant bridge instead of folding backward', async () => {
         const onFetch = jest.fn(async () => okResponse());
         const ctx = fakeCtx({
             onFetch,
@@ -194,12 +194,12 @@ describe('Chat-completions provider tool media wire format', () => {
         await dispatchMistralAI(ctx);
 
         const wireBody = JSON.parse(onFetch.mock.calls[0][1].body);
-        expect(wireBody.messages.map(m => m.role)).toEqual(['user', 'assistant', 'tool']);
-        expect(wireBody.messages[0].content).toEqual([
-            { type: 'text', text: 'take a screenshot' },
-            { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
-        ]);
+        expect(wireBody.messages.map(m => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant', 'user']);
+        expect(wireBody.messages[0].content).toBe('take a screenshot');
         expect(wireBody.messages[2].content).toBe('captured');
         expect(wireBody.messages[2].name).toBeUndefined();
+        expect(wireBody.messages[4].content).toEqual([
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+        ]);
     });
 });

@@ -8,7 +8,9 @@ import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import {
     buildMultipartImageEditsPayload,
+    handleSdDispatchError,
     normalizeImagesBaseUrl,
+    resolveSdApiUrl,
     resolveSdSecret,
     stripInternalSdDispatchFields,
 } from './sd-auth.js';
@@ -22,7 +24,7 @@ export async function dispatchSdOpenaiImage(ctx) {
     try {
         const key = resolveSdSecret(ctx, [SECRET_KEYS.OPENAI]);
         const loadedRefs = await loadReferenceInputs(ctx.user?.directories, body.references);
-        const baseUrl = normalizeImagesBaseUrl(body.api_url, DEFAULT_OPENAI_BASE);
+        const baseUrl = normalizeImagesBaseUrl(resolveSdApiUrl(body), DEFAULT_OPENAI_BASE);
         const model = String(body.model || '').trim();
 
         let targetUrl;
@@ -53,7 +55,7 @@ export async function dispatchSdOpenaiImage(ctx) {
                 method: 'POST',
                 headers: {
                     ...multipart.headers,
-                    'Authorization': `Bearer ${key}`,
+                    ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
                 },
                 body: multipart.body,
                 signal: ctx.signal,
@@ -65,7 +67,7 @@ export async function dispatchSdOpenaiImage(ctx) {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${key}`,
+                    ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
                 },
                 body: JSON.stringify(cleanBody),
                 signal: ctx.signal,
@@ -106,8 +108,6 @@ export async function dispatchSdOpenaiImage(ctx) {
         ctx.emit.chunk(new TextEncoder().encode(JSON.stringify(data)));
         ctx.emit.end();
     } catch (error) {
-        const status = Number.isInteger(error?.status) ? error.status : 500;
-        ctx.inspection.failImage(error, status);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error);
     }
 }

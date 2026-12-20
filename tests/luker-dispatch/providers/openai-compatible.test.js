@@ -1843,9 +1843,135 @@ describe('dispatchOpenAICompatible', () => {
 
             expect(onFetch).toHaveBeenCalledTimes(1);
             expect(String(onFetch.mock.calls[0][0])).toBe('https://openrouter.ai/api/v1/models');
+            expect(onFetch.mock.calls[0][1].signal === ctx.signal).toBe(true);
             expect(ctx.inspection.abort).toHaveBeenCalledTimes(1);
             expect(ctx.inspection.fail).not.toHaveBeenCalled();
             expect(ctx._emitted.some(e => e.kind === 'error')).toBe(true);
+        });
+
+        test('maps assistant reasoning to reasoning_content on custom and aggregator OpenAI-compatible channels without injecting into official OpenAI/Groq', async () => {
+            const aggregatorCases = [
+                [CHAT_COMPLETION_SOURCES.CUSTOM, { api_key_custom: 'k' }, { model: 'deepseek-reasoner', custom_url: 'http://127.0.0.1:8317/v1' }],
+                [CHAT_COMPLETION_SOURCES.SILICONFLOW, { api_key_siliconflow: 'k' }, { model: 'deepseek-ai/DeepSeek-V3' }],
+                [CHAT_COMPLETION_SOURCES.FIREWORKS, { api_key_fireworks: 'k' }, { model: 'accounts/fireworks/models/deepseek-v3' }],
+                [CHAT_COMPLETION_SOURCES.NANOGPT, { api_key_nanogpt: 'k' }, { model: 'deepseek-r1' }],
+                [CHAT_COMPLETION_SOURCES.WORKERS_AI, { api_key_workers_ai: 'k' }, { model: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', workers_ai_account_id: 'acc-1' }],
+            ];
+            for (const [source, secretMap, extraBody] of aggregatorCases) {
+                const ctx = fakeCtx({
+                    body: {
+                        chat_completion_source: source,
+                        ...extraBody,
+                        messages: [
+                            { role: 'user', content: 'run tool' },
+                            {
+                                role: 'assistant',
+                                content: '',
+                                reasoning: 'tool thought',
+                                tool_calls: [{
+                                    id: 'tc1',
+                                    type: 'function',
+                                    function: { name: 'lookup', arguments: '{}' },
+                                    extra_content: { google: { thought_signature: 'g-sig' } },
+                                }],
+                            },
+                            { role: 'tool', tool_call_id: 'tc1', content: 'done' },
+                        ],
+                    },
+                    secretMap,
+                });
+                await dispatchOpenAICompatible(ctx);
+                const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+                expect(sent.messages[1].reasoning_content).toBe('tool thought');
+                expect(sent.messages[1].reasoning).toBeUndefined();
+                expect(sent.messages[1].tool_calls[0].extra_content).toEqual({ google: { thought_signature: 'g-sig' } });
+            }
+
+            const officialOpenAI = fakeCtx({
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.OPENAI,
+                    model: 'gpt-4o',
+                    messages: [
+                        { role: 'user', content: 'run tool' },
+                        {
+                            role: 'assistant',
+                            content: '',
+                            reasoning: 'stray thought',
+                            reasoning_content: 'stray cot',
+                            tool_calls: [{
+                                id: 'tc1',
+                                type: 'function',
+                                function: { name: 'lookup', arguments: '{}' },
+                                extra_content: { google: { thought_signature: 'g-sig' } },
+                            }],
+                        },
+                        { role: 'tool', tool_call_id: 'tc1', content: 'done' },
+                    ],
+                },
+                secretMap: { api_key_openai: 'oa-key' },
+            });
+            await dispatchOpenAICompatible(officialOpenAI);
+            const officialSent = JSON.parse(officialOpenAI.fetch.mock.calls[0][1].body);
+            expect(officialSent.messages[1].reasoning_content).toBeUndefined();
+            expect(officialSent.messages[1].tool_calls[0].extra_content).toBeUndefined();
+        });
+
+        test('OPENAI with custom base_url or reverse_proxy preserves tool_calls[].extra_content and tool-turn reasoning_content', async () => {
+            for (const endpointOverride of [
+                { base_url: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+                { reverse_proxy: 'https://proxy.example.com/v1', proxy_password: 'pw' },
+            ]) {
+                const ctx = fakeCtx({
+                    body: {
+                        chat_completion_source: CHAT_COMPLETION_SOURCES.OPENAI,
+                        model: 'gemini-3-pro-preview',
+                        ...endpointOverride,
+                        messages: [
+                            { role: 'user', content: 'search' },
+                            {
+                                role: 'assistant',
+                                content: '',
+                                reasoning: 'proxy thought',
+                                tool_calls: [{
+                                    id: 'call_1',
+                                    type: 'function',
+                                    function: { name: 'lookup', arguments: '{}' },
+                                    extra_content: { google: { thought_signature: 'sig_gemini3' } },
+                                }],
+                            },
+                            { role: 'tool', tool_call_id: 'call_1', content: 'ok' },
+                        ],
+                    },
+                    secretMap: { api_key_openai: 'oa-key' },
+                });
+                await dispatchOpenAICompatible(ctx);
+                const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+                expect(sent.messages[1].tool_calls[0].extra_content).toEqual({
+                    google: { thought_signature: 'sig_gemini3' },
+                });
+                expect(sent.messages[1].reasoning_content).toBe('proxy thought');
+                expect(sent.messages[1].reasoning).toBeUndefined();
+            }
+        });
+
+        test('OPENAI with custom base_url or reverse_proxy preserves non-tool assistant reasoning_content across history', async () => {
+            const ctx = fakeCtx({
+                body: {
+                    chat_completion_source: CHAT_COMPLETION_SOURCES.OPENAI,
+                    model: 'deepseek-reasoner',
+                    base_url: 'https://custom-gw.example/v1',
+                    messages: [
+                        { role: 'user', content: 'first question' },
+                        { role: 'assistant', content: 'first answer', reasoning: 'non-tool chain of thought' },
+                        { role: 'user', content: 'follow up' },
+                    ],
+                },
+                secretMap: { api_key_openai: 'oa-key' },
+            });
+            await dispatchOpenAICompatible(ctx);
+            const sent = JSON.parse(ctx.fetch.mock.calls[0][1].body);
+            expect(sent.messages[1].reasoning_content).toBe('non-tool chain of thought');
+            expect(sent.messages[1].reasoning).toBeUndefined();
         });
     });
 });

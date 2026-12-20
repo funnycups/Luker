@@ -26,7 +26,7 @@ import { attachDispatchHttpStatus } from '../../context.js';
 import mime from 'mime-types';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
-import { rejectUnsupportedReferences, resolveSdSecret } from './sd-auth.js';
+import { handleSdDispatchError, rejectUnsupportedReferences, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
 
 const DEFAULT_IMAGE_BASE = 'https://gen.pollinations.ai/image';
 
@@ -67,7 +67,7 @@ export async function dispatchSdPollinations(ctx) {
     }
 
     try {
-        const imageBase = resolvePollinationsImageBase(body.api_url);
+        const imageBase = resolvePollinationsImageBase(resolveSdApiUrl(body));
         const promptUrl = new URL(`${imageBase}/${encodeURIComponent(body.prompt)}`);
         const params = new URLSearchParams({
             model: String(body.model),
@@ -86,7 +86,7 @@ export async function dispatchSdPollinations(ctx) {
 
         const result = await ctx.fetch(promptUrl, {
             method: 'GET',
-            headers: { Authorization: `Bearer ${key}` },
+            headers: key ? { Authorization: `Bearer ${key}` } : {},
             signal: ctx.signal,
         });
 
@@ -121,8 +121,6 @@ export async function dispatchSdPollinations(ctx) {
         ctx.emit.chunk(encoder.encode(JSON.stringify(payload)));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 500);
-        console.error(error);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error);
     }
 }

@@ -51,6 +51,7 @@ import { getOverrideHeaders } from '../../../additional-headers.js';
 import { trimV1, getConfigValue } from '../../../util.js';
 import { pipeResponseBodyToEmit } from '../../response-stream.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
+import { isAbortError } from '../../../endpoints/backends/model-list-probe-utils.js';
 
 /**
  * Per-api_type URL suffix. Mirrors legacy switch at
@@ -202,7 +203,18 @@ function buildHeaders(ctx, apiType, apiServer) {
  * @returns {object} upstream body object (JSON-serialized at fetch site)
  */
 function buildUpstreamBody(apiType, body) {
-    const { luker_generation: _lg, ...rest } = body || {};
+    const {
+        luker_generation: _lg,
+        secret_id: _secretId,
+        strict_secret_id: _strictSecretId,
+        network_proxy: _networkProxy,
+        api_server: _apiServer,
+        api_type: _apiType,
+        reverse_proxy: _reverseProxy,
+        proxy_password: _proxyPassword,
+        base_url: _baseUrl,
+        ...rest
+    } = body || {};
     /** @type {any} */
     let payload = rest;
 
@@ -482,6 +494,11 @@ export async function dispatchTextCompletions(ctx) {
             }
         }
     } catch (err) {
+        if (isAbortError(err) || ctx.signal?.aborted) {
+            try { ctx.inspection.abort?.(); } catch { /* inspection best-effort */ }
+            ctx.emit.error(new Error(err?.message || 'Cancelled by user'), { code: 'aborted' });
+            return;
+        }
         try { ctx.inspection.fail(err, Number.isInteger(err?.status) ? err.status : 500); } catch { /* inspection best-effort */ }
         console.error('Endpoint error:', err);
         ctx.emit.error(err);

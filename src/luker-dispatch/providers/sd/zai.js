@@ -33,10 +33,11 @@ import { dispatchLog as console } from '../../logging.js';
 
 import { attachDispatchHttpStatus } from '../../context.js';
 import path from 'node:path';
-import { delay, isValidUrl } from '../../../util.js';
+import { isValidUrl } from '../../../util.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
-import { rejectUnsupportedReferences, resolveSdSecret } from './sd-auth.js';
+import { abortableDelay } from '../../../endpoints/backends/model-list-probe-utils.js';
+import { handleSdDispatchError, rejectUnsupportedReferences, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
 
 const DEFAULT_API_URL = 'https://api.z.ai/api/paas/v4/images/generations';
 const IMAGE_FETCH_MAX_ATTEMPTS = 5;
@@ -79,7 +80,7 @@ export async function dispatchSdZai(ctx) {
     }
 
     try {
-        const apiUrl = resolveZaiImageUrl(body.api_url);
+        const apiUrl = resolveZaiImageUrl(resolveSdApiUrl(body));
         console.debug('Z.AI image request:', body);
 
         ctx.inspection.attach(apiUrl, key);
@@ -87,7 +88,7 @@ export async function dispatchSdZai(ctx) {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${key}`,
+                ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
             },
             body: JSON.stringify({
                 prompt: body.prompt,
@@ -148,7 +149,7 @@ export async function dispatchSdZai(ctx) {
             if (!imageResponse.ok) {
                 if (imageResponse.status === 404) {
                     console.info('Z.AI image not found yet, retrying...', { attempt: attempt + 1 });
-                    await delay(IMAGE_FETCH_RETRY_MS);
+                    await abortableDelay(IMAGE_FETCH_RETRY_MS, ctx.signal);
                     continue;
                 }
                 console.warn('Z.AI image fetch returned an error. Status:', imageResponse.status, imageResponse.statusText);
@@ -174,8 +175,6 @@ export async function dispatchSdZai(ctx) {
         ctx.inspection.failImage(err, 500);
         ctx.emit.error(err);
     } catch (error) {
-        ctx.inspection.failImage(error, 500);
-        console.error(error);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error);
     }
 }

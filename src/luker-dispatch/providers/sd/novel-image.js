@@ -14,7 +14,7 @@ import { Jimp, JimpMime } from '../../../jimp.js';
 import { loadInlineMediaInput, loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { extractFileFromZipBuffer, trimTrailingSlash } from '../../../util.js';
-import { resolveSdSecret } from './sd-auth.js';
+import { handleSdDispatchError, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
 
 const DEFAULT_API_NOVELAI = 'https://api.novelai.net';
 const DEFAULT_IMAGE_NOVELAI = 'https://image.novelai.net';
@@ -26,8 +26,10 @@ const SIGMA_MAGIC_NUMBER_V4_5 = 58;
 const V5_MEDIUM_STEPS = 14;
 const V5_MEDIUM_SAMPLER = 'k_euler_ancestral';
 
-const MAX_NOVEL_PRECISE_REFERENCES = 16; // NovelAI API rejects requests with more than 16 director_reference entries
-const MAX_NOVEL_VIBE_REFERENCES = 16; // NovelAI API accepts at most 16 reference_image_multiple entries
+// downstream-limit(protocol): NovelAI image API rejects requests with more than 16 director_reference entries
+const MAX_NOVEL_PRECISE_REFERENCES = 16;
+// downstream-limit(protocol): NovelAI image API accepts at most 16 reference_image_multiple entries
+const MAX_NOVEL_VIBE_REFERENCES = 16;
 
 const DIRECTOR_TARGET_SIZES = Object.freeze([
     { width: 1024, height: 1536 },
@@ -1119,8 +1121,10 @@ export async function dispatchSdNovelImage(ctx) {
     ctx.inspection.startImage(extractImageMeta('novel', body));
 
     try {
-        const key = resolveSdSecret(ctx, [SECRET_KEYS.NOVEL]);
-        const imageBaseUrl = trimTrailingSlash(String(body.novel_url || body.api_url || DEFAULT_IMAGE_NOVELAI).trim()) || DEFAULT_IMAGE_NOVELAI;
+        const customApiUrl = resolveSdApiUrl(body);
+        const effectiveCustomUrl = String(body.novel_url || customApiUrl || '').trim();
+        const key = resolveSdSecret(ctx, [SECRET_KEYS.NOVEL], { allowEmpty: Boolean(effectiveCustomUrl) });
+        const imageBaseUrl = trimTrailingSlash(effectiveCustomUrl || DEFAULT_IMAGE_NOVELAI) || DEFAULT_IMAGE_NOVELAI;
         const payload = await buildNovelGenerationPayload({
             directories: ctx.user?.directories,
             body,
@@ -1131,12 +1135,13 @@ export async function dispatchSdNovelImage(ctx) {
         });
 
         const generateUrl = `${imageBaseUrl}/ai/generate-image`;
+        const authHeaders = key ? { 'Authorization': `Bearer ${key}` } : {};
         ctx.inspection.attach(generateUrl, key);
         const encodedRequest = encodeNovelUpstreamRequest(payload);
         const generateResult = await ctx.fetch(generateUrl, {
             method: 'POST',
             headers: {
-                'Authorization': `Bearer ${key}`,
+                ...authHeaders,
                 ...encodedRequest.headers,
             },
             body: encodedRequest.body,
@@ -1164,12 +1169,12 @@ export async function dispatchSdNovelImage(ctx) {
         let finalBase64 = imageBuffer.toString('base64');
 
         if (!isNaN(Number(body.upscale_ratio)) && Number(body.upscale_ratio) > 1) {
-            const upscaleBase = trimTrailingSlash(String(body.novel_url || DEFAULT_API_NOVELAI).trim()) || DEFAULT_API_NOVELAI;
+            const upscaleBase = trimTrailingSlash(effectiveCustomUrl || DEFAULT_API_NOVELAI) || DEFAULT_API_NOVELAI;
             const upscaleUrl = `${upscaleBase}/ai/upscale`;
             const upscaleResult = await ctx.fetch(upscaleUrl, {
                 method: 'POST',
                 headers: {
-                    'Authorization': `Bearer ${key}`,
+                    ...authHeaders,
                     'Content-Type': 'application/json',
                 },
                 body: JSON.stringify({
@@ -1180,21 +1185,22 @@ export async function dispatchSdNovelImage(ctx) {
                 }),
                 signal: ctx.signal,
             });
-            if (upscaleResult.ok) {
-                const upscaledArchive = await upscaleResult.arrayBuffer();
-                const upscaledImage = await extractGeneratedImageBuffer(upscaledArchive);
-                if (upscaledImage) {
-                    finalBase64 = upscaledImage.toString('base64');
-                }
+            if (!upscaleResult.ok) {
+                const errText = await upscaleResult.text().catch(() => '');
+                throw new Error(`NovelAI upscale failed (HTTP ${upscaleResult.status}): ${errText || upscaleResult.statusText}`);
             }
+            const upscaledArchive = await upscaleResult.arrayBuffer();
+            const upscaledImage = await extractGeneratedImageBuffer(upscaledArchive);
+            if (!upscaledImage) {
+                throw new Error('NovelAI upscale returned an archive without an image file.');
+            }
+            finalBase64 = upscaledImage.toString('base64');
         }
 
         ctx.inspection.completeImage({ format: 'png', data: finalBase64 });
         ctx.emit.chunk(new TextEncoder().encode(finalBase64));
         ctx.emit.end();
     } catch (error) {
-        const status = Number.isInteger(error?.status) ? error.status : 500;
-        ctx.inspection.failImage(error, status);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error, 'NovelAI');
     }
 }

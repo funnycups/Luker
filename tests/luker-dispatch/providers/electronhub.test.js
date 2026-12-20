@@ -213,5 +213,27 @@ describe('dispatchElectronHub', () => {
             expect('presence_penalty' in sent).toBe(false);
             expect('frequency_penalty' in sent).toBe(false);
         });
+
+        test('maps assistant reasoning to reasoning_content on outbound wire messages', async () => {
+            const ctx = fakeCtx({
+                body: {
+                    model: 'deepseek-r1',
+                    messages: [
+                        { role: 'user', content: 'hi' },
+                        {
+                            role: 'assistant',
+                            content: '',
+                            reasoning: 'eh tool thought',
+                            tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'f', arguments: '{}' } }],
+                        },
+                        { role: 'tool', tool_call_id: 'tc1', content: 'ok' },
+                    ],
+                },
+            });
+            await dispatchElectronHub(ctx);
+            const sent = wireBody(ctx);
+            expect(sent.messages[1].reasoning_content).toBe('eh tool thought');
+            expect(sent.messages[1].reasoning).toBeUndefined();
+        });
     });
 });

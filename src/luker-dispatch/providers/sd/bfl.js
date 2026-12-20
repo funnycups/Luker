@@ -27,13 +27,15 @@ import { dispatchLog as console } from '../../logging.js';
 //   • signal:ctx.signal threaded through all fetch calls — the legacy
 //     handler ignored aborts.
 
-import { createDispatchHttpError } from '../../context.js';
-import { delay } from '../../../util.js';
+import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
+import { trimTrailingSlash } from '../../../util.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
+import { abortableDelay } from '../../../endpoints/backends/model-list-probe-utils.js';
+import { handleSdDispatchError, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
 
 const POLL_INTERVAL_MS = 2500;
-const MAX_ATTEMPTS = 100;
+const DEFAULT_BFL_BASE_URL = 'https://api.bfl.ai/v1';
 
 function getClosestAspectRatio(width, height) {
     const minAspect = 9 / 21;
@@ -65,8 +67,18 @@ export async function dispatchSdBfl(ctx) {
     const body = ctx.body || {};
     ctx.inspection.startImage(extractImageMeta('bfl', body));
 
-    const key = ctx.secrets.read(SECRET_KEYS.BFL);
-    if (!key) {
+    const customApiUrl = resolveSdApiUrl(body);
+    let key = '';
+    try {
+        key = resolveSdSecret(ctx, [SECRET_KEYS.BFL], { allowEmpty: Boolean(customApiUrl) });
+    } catch (err) {
+        console.warn('BFL key not found.');
+        const tagged = attachDispatchHttpStatus(err, 400);
+        ctx.inspection.failImage(tagged, tagged.status);
+        ctx.emit.error(tagged);
+        return;
+    }
+    if (!key && !customApiUrl) {
         console.warn('BFL key not found.');
         const err = createDispatchHttpError('BFL key not found', 400);
         ctx.inspection.failImage(err, 400);
@@ -103,14 +115,16 @@ export async function dispatchSdBfl(ctx) {
 
         console.debug('BFL request:', requestBody);
 
-        const bflUrl = `https://api.bfl.ai/v1/${body.model}`;
+        const baseUrl = customApiUrl ? trimTrailingSlash(customApiUrl) : DEFAULT_BFL_BASE_URL;
+        const bflUrl = `${baseUrl}/${body.model}`;
+        const authHeaders = key ? { 'x-key': key } : {};
         ctx.inspection.attach(bflUrl, key);
         const result = await ctx.fetch(bflUrl, {
             method: 'POST',
             body: JSON.stringify(requestBody),
             headers: {
                 'Content-Type': 'application/json',
-                'x-key': key,
+                ...authHeaders,
             },
             signal: ctx.signal,
         });
@@ -140,17 +154,14 @@ export async function dispatchSdBfl(ctx) {
         /** @type {any} */
         const taskData = await result.json();
         const { id } = taskData;
-        const pollingUrl = taskData.polling_url ?? `https://api.bfl.ai/v1/get_result?id=${id}`;
+        const pollingUrl = taskData.polling_url ?? `${baseUrl}/get_result?id=${id}`;
 
-        for (let i = 0; i < MAX_ATTEMPTS; i++) {
-            if (ctx.signal.aborted) throw new Error('Aborted');
-            await delay(POLL_INTERVAL_MS);
+        while (true) {
+            await abortableDelay(POLL_INTERVAL_MS, ctx.signal);
 
             // The bfl.ai API requires authentication on the polling request as well
             const statusResult = await ctx.fetch(pollingUrl, {
-                headers: {
-                    'x-key': key,
-                },
+                headers: authHeaders,
                 signal: ctx.signal,
             });
 
@@ -183,10 +194,7 @@ export async function dispatchSdBfl(ctx) {
 
             throw new Error('BFL failed to generate image.', { cause: statusData });
         }
-        throw new Error(`BFL exceeded max poll attempts (${MAX_ATTEMPTS})`);
     } catch (error) {
-        ctx.inspection.failImage(error, 500);
-        console.error(error);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error, 'BFL');
     }
 }

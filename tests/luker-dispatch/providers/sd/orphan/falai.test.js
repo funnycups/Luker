@@ -105,4 +105,44 @@ describe('dispatchSdFalai', () => {
         expect(ctx.inspection.failImage).toHaveBeenCalled();
         expect(ctx.inspection.failImage.mock.calls[0][1]).toBe(500);
     });
+
+    test('abort during polling delay cancels immediately via inspection.abort with code aborted', async () => {
+        const ac = new AbortController();
+        const fetchMock = jest.fn(async () => new Response(JSON.stringify({ status_url: 'https://queue.fal.run/status/abort' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+        }));
+        const emitted = [];
+        const ctx = fakeCtx({ onFetch: fetchMock, signal: ac.signal });
+        ctx.emit.error = (e, opts) => emitted.push({ kind: 'error', error: e, opts });
+
+        const runPromise = dispatchSdFalai(ctx);
+        setTimeout(() => ac.abort(), 30);
+        await runPromise;
+
+        expect(ctx.inspection.abort).toHaveBeenCalledTimes(1);
+        expect(ctx.inspection.failImage).not.toHaveBeenCalled();
+        expect(emitted[0]?.opts?.code).toBe('aborted');
+    });
+
+    test('supports custom base_url via resolveSdApiUrl with keyless access', async () => {
+        const fetchMock = jest.fn(async (url) => {
+            const s = String(url);
+            if (s === 'https://fal-gw.example/fal-ai/flux/schnell') {
+                return new Response(JSON.stringify({ status_url: 'https://fal-gw.example/status/1' }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            if (s === 'https://fal-gw.example/status/1') {
+                return new Response(JSON.stringify({ status: 'COMPLETED', response_url: 'https://fal-gw.example/result/1' }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            if (s === 'https://fal-gw.example/result/1') {
+                return new Response(JSON.stringify({ detail: null, images: [{ url: 'https://fal-gw.example/img.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            return new Response(Buffer.from([1, 2]), { status: 200 });
+        });
+        const ctx = fakeCtx({ body: { base_url: 'https://fal-gw.example/fal-ai' }, secret: '', onFetch: fetchMock });
+        await dispatchSdFalai(ctx);
+        expect(String(fetchMock.mock.calls[0][0])).toBe('https://fal-gw.example/fal-ai/flux/schnell');
+        expect(fetchMock.mock.calls[0][1].headers.Authorization).toBeUndefined();
+        expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(1);
+    }, 15000);
 });

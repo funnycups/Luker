@@ -35,6 +35,7 @@ import { dispatchLog as console } from '../logging.js';
 import { createDispatchHttpError } from '../context.js';
 import { SECRET_KEYS } from '../../secrets/manager.js';
 import { pipeResponseBodyToEmit } from '../response-stream.js';
+import { isAbortError } from '../../endpoints/backends/model-list-probe-utils.js';
 import util from 'node:util';
 
 const API_NOVELAI = 'https://api.novelai.net';
@@ -310,6 +311,11 @@ export async function dispatchNovelAI(ctx) {
         ctx.emit.chunk(encoder.encode(JSON.stringify(respData)));
         ctx.emit.end();
     } catch (err) {
+        if (isAbortError(err) || ctx.signal?.aborted) {
+            try { ctx.inspection.abort?.(); } catch { /* inspection best-effort */ }
+            ctx.emit.error(new Error(err?.message || 'Cancelled by user'), { code: 'aborted' });
+            return;
+        }
         try { ctx.inspection.fail(err); } catch { /* inspection best-effort */ }
         ctx.emit.error(err);
     }

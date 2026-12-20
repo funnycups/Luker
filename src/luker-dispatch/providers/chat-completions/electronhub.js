@@ -10,6 +10,7 @@ import { SECRET_KEYS } from '../../../secrets/manager.js';
 import {
     cachingAtDepthForOpenRouterClaude,
     cachingSystemPromptForOpenRouter,
+    renameAssistantReasoningToReasoningContent,
     serializeOutboundMessagesForSource,
 } from '../../../prompt-converters.js';
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
@@ -82,6 +83,7 @@ export async function dispatchElectronHub(ctx) {
         const hoistedMessages = Array.isArray(body.messages)
             ? hoistToolMediaToUserMessages(body.messages)
             : body.messages;
+        renameAssistantReasoningToReasoningContent(hoistedMessages);
 
         if (Array.isArray(hoistedMessages) && isClaude) {
             if (enableSystemPromptCache) {

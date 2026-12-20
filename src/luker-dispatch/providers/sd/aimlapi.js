@@ -35,8 +35,10 @@ import { AIMLAPI_HEADERS } from '../../../constants.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import {
+    handleSdDispatchError,
     normalizeImagesBaseUrl,
     rejectUnsupportedReferences,
+    resolveSdApiUrl,
     resolveSdSecret,
     stripInternalSdDispatchFields,
 } from './sd-auth.js';
@@ -72,7 +74,7 @@ export async function dispatchSdAimlapi(ctx) {
     }
 
     try {
-        const apiUrl = `${normalizeImagesBaseUrl(body.api_url, DEFAULT_BASE_URL)}/images/generations`;
+        const apiUrl = `${normalizeImagesBaseUrl(resolveSdApiUrl(body), DEFAULT_BASE_URL)}/images/generations`;
         const outgoing = stripInternalSdDispatchFields(body);
         console.debug('AI/ML API image request:', outgoing);
 
@@ -81,7 +83,7 @@ export async function dispatchSdAimlapi(ctx) {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${key}`,
+                ...(key ? { 'Authorization': `Bearer ${key}` } : {}),
                 ...AIMLAPI_HEADERS,
             },
             body: JSON.stringify(outgoing),
@@ -136,8 +138,6 @@ export async function dispatchSdAimlapi(ctx) {
         ctx.emit.chunk(encoder.encode(JSON.stringify({ format: 'png', data: base64 })));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 500);
-        console.error(error);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error, 'AI/ML API');
     }
 }

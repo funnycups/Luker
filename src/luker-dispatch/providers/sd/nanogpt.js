@@ -23,7 +23,9 @@ import { attachDispatchHttpStatus } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import {
+    handleSdDispatchError,
     rejectUnsupportedReferences,
+    resolveSdApiUrl,
     resolveSdSecret,
     stripInternalSdDispatchFields,
 } from './sd-auth.js';
@@ -67,7 +69,7 @@ export async function dispatchSdNanoGpt(ctx) {
     }
 
     try {
-        const apiUrl = resolveNanoGptUrl(body.api_url);
+        const apiUrl = resolveNanoGptUrl(resolveSdApiUrl(body));
         const outgoing = stripInternalSdDispatchFields(body);
         console.debug('NanoGPT request:', outgoing);
 
@@ -76,7 +78,7 @@ export async function dispatchSdNanoGpt(ctx) {
             method: 'POST',
             body: JSON.stringify(outgoing),
             headers: {
-                'x-api-key': key,
+                ...(key ? { 'x-api-key': key } : {}),
                 'Content-Type': 'application/json',
             },
             signal: ctx.signal,
@@ -119,8 +121,6 @@ export async function dispatchSdNanoGpt(ctx) {
         ctx.emit.chunk(encoder.encode(JSON.stringify({ image })));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 500);
-        console.error(error);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error);
     }
 }

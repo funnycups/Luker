@@ -153,12 +153,10 @@ async function isOpenRouterModelCacheable(ctx, modelId) {
         throw createFetchAbortError(ctx.signal.reason);
     }
     try {
-        const timeoutSignal = AbortSignal.timeout(5000);
-        const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeoutSignal]) : timeoutSignal;
         const response = await ctx.fetch('https://openrouter.ai/api/v1/models', {
             method: 'GET',
             headers: { 'Accept': 'application/json' },
-            signal,
+            signal: ctx.signal,
         });
         if (!response.ok) {
             console.warn(`OpenRouter models API returned ${response.status}: ${response.statusText}`);
@@ -264,6 +262,9 @@ async function resolveOpenAI(ctx) {
         bodyParams.user = uuidv4();
     }
     embedOpenRouterMedia(body.messages, { audio: true, video: false });
+    if (endpoint.mode !== 'official' && Array.isArray(body.messages)) {
+        renameAssistantReasoningToReasoningContent(body.messages);
+    }
     return { apiUrl, apiKey, endpointMode: endpoint.mode, headers, bodyParams };
 }
 
@@ -374,6 +375,7 @@ async function resolveCustom(ctx) {
         bodyParams.logprobs = true;
     }
     embedOpenRouterMedia(body.messages, { audio: true, video: false });
+    renameAssistantReasoningToReasoningContent(body.messages);
     if (body.json_schema) {
         bodyParams.response_format = {
             type: 'json_schema',
@@ -470,6 +472,7 @@ async function resolveFireworks(ctx) {
     if (body.chat_id) {
         headers['x-session-affinity'] = createHmac('sha256', getAffinityKey()).update(body.chat_id).digest('hex').slice(0, 16);
     }
+    renameAssistantReasoningToReasoningContent(body.messages);
     return { apiUrl, apiKey, headers, bodyParams };
 }
 
@@ -503,6 +506,7 @@ async function resolveNanogpt(ctx) {
     if (enableSystemPromptCache && isClaude) {
         bodyParams.cache_control = { 'enabled': true, 'ttl': cacheTTL };
     }
+    renameAssistantReasoningToReasoningContent(body.messages);
     return { apiUrl, apiKey, headers, bodyParams };
 }
 
@@ -658,6 +662,7 @@ async function resolveSiliconflow(ctx) {
     if (body.json_schema) {
         setJsonObjectFormat(bodyParams, body.messages, body.json_schema);
     }
+    renameAssistantReasoningToReasoningContent(body.messages);
     return { apiUrl, apiKey, headers, bodyParams };
 }
 
@@ -684,6 +689,7 @@ async function resolveWorkersai(ctx) {
             json_schema: body.json_schema.value,
         };
     }
+    renameAssistantReasoningToReasoningContent(body.messages);
     return { apiUrl, apiKey, headers, bodyParams };
 }
 
@@ -805,9 +811,15 @@ export async function dispatchOpenAICompatible(ctx) {
             };
         }
 
+        const isCustomEndpoint = endpointMode !== 'official';
         /** @type {any} */
         const requestBody = {
-            'messages': isTextCompletion === false ? serializeOutboundMessagesForSource(body.messages, source) : undefined,
+            'messages': isTextCompletion === false
+                ? serializeOutboundMessagesForSource(body.messages, source, {
+                    preserveToolCallExtraContent: isCustomEndpoint,
+                    preserveReasoningContent: isCustomEndpoint,
+                })
+                : undefined,
             'prompt': isTextCompletion === true ? textPrompt : undefined,
             'model': body.model,
             'temperature': body.temperature,

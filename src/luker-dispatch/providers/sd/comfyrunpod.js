@@ -28,9 +28,11 @@ import { dispatchLog as console } from '../../logging.js';
 import { createDispatchHttpError } from '../../context.js';
 import path from 'node:path';
 import urlJoin from 'url-join';
-import { delay, tryParse } from '../../../util.js';
+import { tryParse } from '../../../util.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
+import { abortableDelay } from '../../../endpoints/backends/model-list-probe-utils.js';
+import { handleSdDispatchError } from './sd-auth.js';
 
 /**
  * @param {object} ctx DispatchContext
@@ -134,7 +136,7 @@ export async function dispatchSdComfyRunPod(ctx) {
                 item = status.output.images[0];
             }
             if (item) break;
-            await delay(500);
+            await abortableDelay(500, ctx.signal);
         }
 
         const format = path.extname(item.filename).slice(1).toLowerCase() || 'png';
@@ -146,8 +148,6 @@ export async function dispatchSdComfyRunPod(ctx) {
         ctx.emit.chunk(encoder.encode(JSON.stringify(payload)));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 500);
-        console.error('ComfyUI error:', error);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error, 'ComfyUI error');
     }
 }

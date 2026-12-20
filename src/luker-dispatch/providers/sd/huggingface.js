@@ -23,6 +23,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { createDispatchHttpError } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
+import { handleSdDispatchError } from './sd-auth.js';
 
 /**
  * @param {object} ctx DispatchContext
@@ -86,8 +87,6 @@ export async function dispatchSdHuggingface(ctx) {
         ctx.emit.chunk(encoder.encode(JSON.stringify(payload)));
         ctx.emit.end();
     } catch (error) {
-        ctx.inspection.failImage(error, 500);
-        console.error(error);
-        ctx.emit.error(error);
+        handleSdDispatchError(ctx, error);
     }
 }
