@@ -30,6 +30,9 @@ const WORKER_FILE_SET = new Set([
 ]);
 
 const EXTERNAL_SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+const HTML_SCRIPT_TAG_RE = /<script\b([^>]*)>/gi;
+const HTML_MODULE_TYPE_ATTR_RE = /\btype\s*=\s*(?:"module"|'module'|module\b)/i;
+const HTML_SRC_ATTR_RE = /\bsrc\s*=\s*(["'])([^"']+)\1/i;
 
 /**
  * Normalizes a path to POSIX forward-slash separators.
@@ -513,6 +516,53 @@ function discoverBuiltinExtensions(publicDir) {
 }
 
 /**
+ * Discovers built-in login page ESM entry scripts from `publicDir/login.html`
+ * (plus `scripts/login.js` when present), excluding `faviconThemePath` which is
+ * emitted under its dedicated `bundles.faviconTheme` slot.
+ * @param {string} publicDir
+ * @param {string | null} faviconThemePath
+ * @returns {string[]}
+ */
+function discoverLoginEntryPaths(publicDir, faviconThemePath) {
+    /** @type {Set<string>} */
+    const entries = new Set();
+    const loginHtmlPath = path.join(publicDir, 'login.html');
+    if (fs.existsSync(loginHtmlPath) && fs.statSync(loginHtmlPath).isFile()) {
+        const html = fs.readFileSync(loginHtmlPath, 'utf8');
+        for (const match of html.matchAll(HTML_SCRIPT_TAG_RE)) {
+            const attrs = match[1] || '';
+            if (!HTML_MODULE_TYPE_ATTR_RE.test(attrs)) {
+                continue;
+            }
+            const srcMatch = HTML_SRC_ATTR_RE.exec(attrs);
+            if (!srcMatch) {
+                continue;
+            }
+            const rawSrc = srcMatch[2].trim();
+            if (!rawSrc || EXTERNAL_SCHEME_RE.test(rawSrc)) {
+                continue;
+            }
+            const normalizedSpec = (rawSrc.startsWith('/') || rawSrc.startsWith('./') || rawSrc.startsWith('../'))
+                ? rawSrc
+                : `./${rawSrc}`;
+            const resolved = resolveLocalModulePath(loginHtmlPath, normalizedSpec, publicDir);
+            if (resolved && resolved !== faviconThemePath) {
+                entries.add(resolved);
+            }
+        }
+    }
+
+    const defaultLoginScript = path.resolve(publicDir, 'scripts', 'login.js');
+    if (defaultLoginScript !== faviconThemePath && fs.existsSync(defaultLoginScript) && fs.statSync(defaultLoginScript).isFile()) {
+        entries.add(defaultLoginScript);
+    }
+
+    return [...entries].sort((a, b) => (
+        toPosixPath(path.relative(publicDir, a)).localeCompare(toPosixPath(path.relative(publicDir, b)))
+    ));
+}
+
+/**
  * Recursively collects all non-ignored files relative to `rootDir`.
  * @param {string} rootDir
  * @param {string} currentDir
@@ -590,7 +640,7 @@ export function buildFrontendGraph({ publicDir, parseAst }) {
 
     const resolveDependency = (fromFile, specifier) => resolveLocalModulePath(fromFile, specifier, resolvedPublicDir);
 
-    // 1. Core static graph (exact original boot order)
+    // 1. Resolve core boot chain and built-in extension entries
     const coreBootPaths = [];
     for (const rel of CORE_BOOT_CHAIN) {
         const abs = path.resolve(resolvedPublicDir, rel);
@@ -600,10 +650,90 @@ export function buildFrontendGraph({ publicDir, parseAst }) {
             throw new Error(`Missing core boot module: ${rel} (expected at ${abs})`);
         }
     }
+    const coreBootSet = new Set(coreBootPaths);
+    const extensionEntries = discoverBuiltinExtensions(resolvedPublicDir);
+    const extensionEntrySet = new Set(extensionEntries.map(ext => ext.entryPath));
 
+    // 2. Standalone favicon-theme and login page static graphs (must never pull in core or extensions)
+    const rawFaviconPath = path.resolve(resolvedPublicDir, 'scripts', 'favicon-theme.js');
+    const faviconThemePath = (fs.existsSync(rawFaviconPath) && fs.statSync(rawFaviconPath).isFile())
+        ? rawFaviconPath
+        : null;
+    /** @type {Set<string>} */
+    const faviconModules = new Set();
+    const visitFavicon = (modPath) => {
+        if (faviconModules.has(modPath)) return;
+        if (coreBootSet.has(modPath) || extensionEntrySet.has(modPath)) {
+            const rel = toPosixPath(path.relative(resolvedPublicDir, modPath));
+            throw new Error(`scripts/favicon-theme.js dependency chain must not import core or extension entry module ${rel}.`);
+        }
+        faviconModules.add(modPath);
+        const info = ensureScanned(modPath);
+        for (const spec of info.staticImports) {
+            const dep = resolveDependency(modPath, spec);
+            if (dep) visitFavicon(dep);
+        }
+    };
+    if (faviconThemePath) {
+        visitFavicon(faviconThemePath);
+    }
+
+    const loginEntryPaths = discoverLoginEntryPaths(resolvedPublicDir, faviconThemePath);
+    const loginEntrySet = new Set(loginEntryPaths);
+    /** @type {Set<string>} */
+    const loginStaticModules = new Set();
+    const visitLoginStatic = (modPath) => {
+        if (loginStaticModules.has(modPath) || faviconModules.has(modPath)) return;
+        if (coreBootSet.has(modPath) || extensionEntrySet.has(modPath)) {
+            const rel = toPosixPath(path.relative(resolvedPublicDir, modPath));
+            throw new Error(`Login page dependency chain must not import core or extension entry module ${rel}.`);
+        }
+        loginStaticModules.add(modPath);
+        const info = ensureScanned(modPath);
+        for (const spec of info.staticImports) {
+            const dep = resolveDependency(modPath, spec);
+            if (dep) visitLoginStatic(dep);
+        }
+    };
+    for (const entryPath of loginEntryPaths) {
+        visitLoginStatic(entryPath);
+    }
+
+    /** @type {Set<string>} */
+    const loginSharedModules = new Set();
+    const markLoginShared = (modPath) => {
+        if (!loginStaticModules.has(modPath) || loginSharedModules.has(modPath)) {
+            return;
+        }
+        if (loginEntrySet.has(modPath)) {
+            const rel = toPosixPath(path.relative(resolvedPublicDir, modPath));
+            throw new Error(`${rel} must remain standalone for the login page and not be imported by app.core or extensions.`);
+        }
+        loginSharedModules.add(modPath);
+        const info = ensureScanned(modPath);
+        for (const spec of info.staticImports) {
+            const dep = resolveDependency(modPath, spec);
+            if (dep && loginStaticModules.has(dep)) {
+                markLoginShared(dep);
+            }
+        }
+    };
+
+    // 3. Core static graph (exact original boot order, stopping at isolated login/favicon modules)
     /** @type {Set<string>} */
     const coreModules = new Set();
     const visitCore = (modPath) => {
+        if (faviconThemePath && modPath === faviconThemePath) {
+            throw new Error('scripts/favicon-theme.js must remain standalone and not be statically imported by app.core.');
+        }
+        if (faviconModules.has(modPath)) {
+            const rel = toPosixPath(path.relative(resolvedPublicDir, modPath));
+            throw new Error(`Favicon module ${rel} must remain standalone and not be statically imported by app.core.`);
+        }
+        if (loginStaticModules.has(modPath)) {
+            markLoginShared(modPath);
+            return;
+        }
         if (coreModules.has(modPath)) return;
         coreModules.add(modPath);
         const info = ensureScanned(modPath);
@@ -616,8 +746,7 @@ export function buildFrontendGraph({ publicDir, parseAst }) {
         visitCore(bootPath);
     }
 
-    // 2. Built-in extension static graphs (stopping at coreModules)
-    const extensionEntries = discoverBuiltinExtensions(resolvedPublicDir);
+    // 4. Built-in extension static graphs (stopping at coreModules and isolated login/favicon modules)
     /** @type {Record<string, Set<string>>} */
     const extensionModulesByName = {};
     /** @type {Map<string, Set<string>>} */
@@ -627,6 +756,14 @@ export function buildFrontendGraph({ publicDir, parseAst }) {
         /** @type {Set<string>} */
         const extSet = new Set();
         const visitExt = (modPath) => {
+            if (faviconModules.has(modPath)) {
+                const rel = toPosixPath(path.relative(resolvedPublicDir, modPath));
+                throw new Error(`Favicon module ${rel} must remain standalone and not be imported by extension "${ext.name}".`);
+            }
+            if (loginStaticModules.has(modPath)) {
+                markLoginShared(modPath);
+                return;
+            }
             if (coreModules.has(modPath) || extSet.has(modPath)) return;
             extSet.add(modPath);
             let owners = staticExtensionOwners.get(modPath);
@@ -653,7 +790,7 @@ export function buildFrontendGraph({ publicDir, parseAst }) {
         }
     }
 
-    // 3. Dynamic import targets reachable from core or extensions
+    // 5. Dynamic import targets reachable from core, extensions, or login/favicon scripts
     /** @type {Map<string, Set<string>>} */
     const lazyEntryModules = new Map();
     /** @type {Map<string, Set<string>>} */
@@ -670,6 +807,19 @@ export function buildFrontendGraph({ publicDir, parseAst }) {
     };
     const visitLazy = (modPath, ownerTag, isDirectTarget = false) => {
         if (coreModules.has(modPath) || staticExtensionOwners.has(modPath)) {
+            if (ownerTag === 'login') {
+                const rel = toPosixPath(path.relative(resolvedPublicDir, modPath));
+                throw new Error(`Login page dynamic dependency chain must not import core or extension module ${rel}.`);
+            }
+            return;
+        }
+        if (faviconModules.has(modPath)) {
+            return;
+        }
+        if (loginStaticModules.has(modPath)) {
+            if (ownerTag !== 'login') {
+                markLoginShared(modPath);
+            }
             return;
         }
         if (isDirectTarget) {
@@ -706,17 +856,20 @@ export function buildFrontendGraph({ publicDir, parseAst }) {
             }
         }
     }
-
-    // 4. Standalone favicon-theme check (must not be inside coreModules)
-    const faviconThemePath = path.resolve(resolvedPublicDir, 'scripts', 'favicon-theme.js');
-    if (fs.existsSync(faviconThemePath) && fs.statSync(faviconThemePath).isFile()) {
-        if (coreModules.has(faviconThemePath)) {
-            throw new Error('scripts/favicon-theme.js must remain standalone and not be statically imported by app.core.');
+    for (const modPath of [...faviconModules, ...loginStaticModules]) {
+        const info = ensureScanned(modPath);
+        for (const spec of info.dynamicImports) {
+            const dep = resolveDependency(modPath, spec);
+            if (dep) visitLazy(dep, 'login', true);
         }
-        ensureScanned(faviconThemePath);
     }
 
-    // 5. Resolve recursive export lists (ECMAScript GetExportedNames)
+    /** @type {Set<string>} */
+    const loginExclusiveModules = new Set(
+        [...loginStaticModules].filter(modPath => !loginSharedModules.has(modPath)),
+    );
+
+    // 6. Resolve recursive export lists (ECMAScript GetExportedNames)
     /** @type {Map<string, any>} */
     const exportsByModule = new Map();
     for (const [modPath, rawInfo] of rawExportsByModule) {
@@ -728,19 +881,19 @@ export function buildFrontendGraph({ publicDir, parseAst }) {
         });
     }
 
-    // 6. Compute staticTreeHash over non-bundled built-in static files
+    // 7. Compute staticTreeHash over non-bundled built-in static files
     const bundledModules = new Set([
         ...coreModules,
         ...sharedExtensionModules,
         ...lazyModules.keys(),
+        ...faviconModules,
+        ...loginSharedModules,
+        ...loginExclusiveModules,
     ]);
     for (const extSet of Object.values(extensionModulesByName)) {
         for (const modPath of extSet) {
             bundledModules.add(modPath);
         }
-    }
-    if (fs.existsSync(faviconThemePath)) {
-        bundledModules.add(faviconThemePath);
     }
 
     const staticTreeHash = computeStaticTreeHash({ publicDir: resolvedPublicDir, bundledModules });
@@ -756,7 +909,11 @@ export function buildFrontendGraph({ publicDir, parseAst }) {
         lazyEntryModules,
         lazyModules,
         exportsByModule,
-        faviconThemePath: fs.existsSync(faviconThemePath) ? faviconThemePath : null,
+        faviconThemePath,
+        faviconModules,
+        loginEntryPaths,
+        loginSharedModules,
+        loginExclusiveModules,
         staticTreeHash,
     };
 }

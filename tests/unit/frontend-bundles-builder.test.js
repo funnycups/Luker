@@ -48,6 +48,56 @@ function writeFiles(rootDir, files) {
     }
 }
 
+function collectTransitiveChunks(outputDir, initialChunkUrls) {
+    const visited = new Set();
+    const resolveChunkFile = (spec) => {
+        if (typeof spec !== 'string') return null;
+        if (spec.startsWith('/_assets/')) {
+            return spec.slice('/_assets/'.length);
+        }
+        if (spec.startsWith('./')) {
+            return spec.slice('./'.length);
+        }
+        return null;
+    };
+    const walkAstDynamicImports = (node, onSpec) => {
+        if (!node || typeof node !== 'object') return;
+        if (Array.isArray(node)) {
+            for (const item of node) walkAstDynamicImports(item, onSpec);
+            return;
+        }
+        if (node.type === 'ImportExpression' && node.source?.type === 'Literal' && typeof node.source.value === 'string') {
+            onSpec(node.source.value);
+        }
+        for (const [key, val] of Object.entries(node)) {
+            if (key === 'loc' || key === 'range' || key === 'start' || key === 'end') continue;
+            if (val && typeof val === 'object') walkAstDynamicImports(val, onSpec);
+        }
+    };
+    const visit = (chunkUrlOrFile) => {
+        const fileName = resolveChunkFile(chunkUrlOrFile) ?? chunkUrlOrFile;
+        if (!fileName || visited.has(fileName)) return;
+        const absPath = path.join(outputDir, fileName);
+        if (!fs.existsSync(absPath)) return;
+        visited.add(fileName);
+        const ast = parseAst(fs.readFileSync(absPath, 'utf8'));
+        for (const stmt of ast.body || []) {
+            if ((stmt.type === 'ImportDeclaration' || stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportAllDeclaration') && stmt.source?.value) {
+                const next = resolveChunkFile(stmt.source.value);
+                if (next) visit(next);
+            }
+        }
+        walkAstDynamicImports(ast, (spec) => {
+            const next = resolveChunkFile(spec);
+            if (next) visit(next);
+        });
+    };
+    for (const url of initialChunkUrls) {
+        visit(url);
+    }
+    return visited;
+}
+
 function createSyntheticPublicDir(extraFiles = {}) {
     const publicDir = makeTempDir('luker-builder-pub-');
     writeFiles(publicDir, {
@@ -446,11 +496,26 @@ describe('dual-stage frontend bundle builder', () => {
         expect(codemirrorWrapper).toContain(`export * from '${manifest.bundles.codemirror}';`);
         expect(codemirrorWrapper).not.toContain('export { default }');
 
-        // favicon-theme is strictly separate from app.core
+        // favicon-theme and login page module graph (/scripts/login.js, /scripts/a11y.js) are strictly isolated from app.core
         const faviconFile = path.basename(manifest.bundles.faviconTheme);
         const appCoreFile = path.basename(manifest.bundles.appCore);
         const appInitFile = path.basename(manifest.bundles.appInit);
         expect(fs.readFileSync(path.join(outputDir, faviconFile), 'utf8')).not.toContain(appCoreFile);
+
+        const loginHtml = fs.readFileSync(path.join(REAL_PUBLIC_DIR, 'login.html'), 'utf8');
+        const loginModulePaths = [...loginHtml.matchAll(/<script\b[^>]*\btype=["']module["'][^>]*\bsrc=["']([^"']+)["'][^>]*>|<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*\btype=["']module["'][^>]*>/gi)]
+            .map(m => `/${(m[1] || m[2]).replace(/^(?:\.\/|\/)+/, '')}`);
+        expect(loginModulePaths).toEqual(expect.arrayContaining(['/scripts/favicon-theme.js', '/scripts/login.js']));
+
+        for (const loginEntryPath of [...loginModulePaths, '/scripts/a11y.js']) {
+            expect(manifest.facades[loginEntryPath]).toBeDefined();
+            const closure = collectTransitiveChunks(outputDir, [manifest.facades[loginEntryPath].chunk]);
+            expect([...closure]).not.toContain(appCoreFile);
+            expect([...closure]).not.toContain(appInitFile);
+            for (const chunkFile of closure) {
+                expect(chunkFile).not.toMatch(/^(?:lazy\.)?ext\./);
+            }
+        }
 
         // app.init dynamically imports app.core
         const appInitCode = fs.readFileSync(path.join(outputDir, appInitFile), 'utf8');
@@ -493,6 +558,41 @@ describe('dual-stage frontend bundle builder', () => {
         expect(mgLensFacade).toBeDefined();
         expect(mgLensFacade.chunk).toMatch(/^\/_assets\/lazy\.ext\.memory-graph\.index\.[0-9a-f]{12}\.js$/);
         expect(mgLensFacade.chunk.match(BUNDLED_EXTENSION_FRAME_RE)?.[1]).toBe('memory-graph');
+
+        // Every bundled module across core, extensions, login, favicon, and transitive lazy subtrees must have a validated facade
+        const realGraph = buildFrontendGraph({ publicDir: REAL_PUBLIC_DIR, parseAst });
+        const allBundledAbsPaths = new Set([
+            ...realGraph.coreModules,
+            ...realGraph.sharedExtensionModules,
+            ...realGraph.lazyModules.keys(),
+            ...realGraph.faviconModules,
+            ...realGraph.loginSharedModules,
+            ...realGraph.loginExclusiveModules,
+        ]);
+        for (const extSet of Object.values(realGraph.extensionModulesByName)) {
+            for (const modPath of extSet) {
+                allBundledAbsPaths.add(modPath);
+            }
+        }
+        const missingFacades = [];
+        for (const absPath of allBundledAbsPaths) {
+            const pubUrl = `/${path.relative(REAL_PUBLIC_DIR, absPath).split(path.sep).join('/')}`;
+            if (!Object.hasOwn(manifest.facades, pubUrl)) {
+                missingFacades.push(pubUrl);
+            }
+        }
+        expect(missingFacades).toEqual([]);
+
+        for (const requiredLazySubmodule of [
+            '/scripts/lan-sync.js',
+            '/scripts/sync-s3.js',
+            '/scripts/data-window-sync.js',
+            '/scripts/account-admin.js',
+            '/scripts/admin-config-center.js',
+            '/scripts/skills/skill-chips.js',
+        ]) {
+            expect(manifest.facades[requiredLazySubmodule]).toBeDefined();
+        }
 
         // Every emitted JS chunk must have zero static bare ImportDeclaration/re-export specifiers
         const invalidStaticSpecifiers = [];
@@ -762,5 +862,307 @@ describe('dual-stage frontend bundle builder', () => {
         ]);
         expect(hashedConfig.output?.filename).toBe('[name].[contenthash:12].js');
         expect(hashedConfig.output?.chunkFilename).toBe('[name].[contenthash:12].js');
+    });
+
+    test('isolates login page module graph from app.core while preserving shared a11y singleton and rejecting core imports', async () => {
+        const publicDir = createSyntheticPublicDir({
+            'login.html': [
+                '<!DOCTYPE html><html><head>',
+                '<script type="module" src="scripts/favicon-theme.js"></script>',
+                '</head><body>',
+                '<script src="scripts/login.js" type="module"></script>',
+                '</body></html>',
+                '',
+            ].join('\n'),
+            'scripts/a11y.js': [
+                'export let a11yInitCount = 0;',
+                'export function initAccessibility() { a11yInitCount += 1; return a11yInitCount; }',
+                '',
+            ].join('\n'),
+            'scripts/login.js': [
+                'import { initAccessibility } from "./a11y.js";',
+                'globalThis.__loginBootRuns = (globalThis.__loginBootRuns || 0) + 1;',
+                'initAccessibility();',
+                '',
+            ].join('\n'),
+            'script.js': [
+                'import { initAccessibility, a11yInitCount } from "./scripts/a11y.js";',
+                'globalThis.__appCoreBootRuns = (globalThis.__appCoreBootRuns || 0) + 1;',
+                'export let count = 1;',
+                'export function runMainA11y() { return initAccessibility(); }',
+                'export function readMainA11yCount() { return a11yInitCount; }',
+                '',
+            ].join('\n'),
+        });
+        const outputDir = makeTempDir('luker-builder-login-isolation-');
+        const graph = buildFrontendGraph({ publicDir, parseAst });
+
+        const { manifest } = await buildRollupBundles({
+            publicDir,
+            outputDir,
+            graph,
+            vendorBundles: {
+                libCore: 'lib.core.000000000001.js',
+                libOptional: 'lib.optional.000000000002.js',
+                codemirror: 'codemirror.000000000003.js',
+            },
+            minify: false,
+        });
+
+        const appCoreFile = path.basename(manifest.bundles.appCore);
+        expect(manifest.facades['/scripts/login.js']).toBeDefined();
+        expect(manifest.facades['/scripts/a11y.js']).toBeDefined();
+
+        const loginClosure = collectTransitiveChunks(outputDir, [
+            manifest.facades['/scripts/login.js'].chunk,
+            manifest.facades['/scripts/a11y.js'].chunk,
+            manifest.facades['/scripts/favicon-theme.js'].chunk,
+        ]);
+        expect([...loginClosure]).not.toContain(appCoreFile);
+
+        fs.writeFileSync(path.join(outputDir, 'package.json'), JSON.stringify({ type: 'module' }));
+        for (const [key, name] of [
+            ['/scripts/login.js', '__facade_login.mjs'],
+            ['/scripts/a11y.js', '__facade_a11y.mjs'],
+            ['/script.js', '__facade_script.mjs'],
+        ]) {
+            const src = synthesizeFacadeSource(manifest.facades[key]).replaceAll('/_assets/', './');
+            fs.writeFileSync(path.join(outputDir, name), src, 'utf8');
+        }
+
+        // 1. Login page execution must never load or evaluate app.core
+        const loginProbe = [
+            `await import(${JSON.stringify(pathToFileURL(path.join(outputDir, '__facade_login.mjs')).href)});`,
+            `const a11y = await import(${JSON.stringify(pathToFileURL(path.join(outputDir, '__facade_a11y.mjs')).href)});`,
+            'console.log(JSON.stringify({',
+            '  loginBootRuns: globalThis.__loginBootRuns ?? 0,',
+            '  appCoreBootRuns: globalThis.__appCoreBootRuns ?? 0,',
+            '  a11yInitCount: a11y.a11yInitCount,',
+            '}));',
+        ].join('\n');
+        const loginObserved = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', loginProbe], { encoding: 'utf8' }));
+        expect(loginObserved).toEqual({
+            loginBootRuns: 1,
+            appCoreBootRuns: 0,
+            a11yInitCount: 1,
+        });
+
+        // 2. Main app execution shares the exact same a11y singleton and never evaluates login.js
+        const appProbe = [
+            `const appMod = await import(${JSON.stringify(pathToFileURL(path.join(outputDir, '__facade_script.mjs')).href)});`,
+            `const a11y = await import(${JSON.stringify(pathToFileURL(path.join(outputDir, '__facade_a11y.mjs')).href)});`,
+            'const afterFirst = appMod.runMainA11y();',
+            'const afterSecond = a11y.initAccessibility();',
+            'console.log(JSON.stringify({',
+            '  loginBootRuns: globalThis.__loginBootRuns ?? 0,',
+            '  appCoreBootRuns: globalThis.__appCoreBootRuns ?? 0,',
+            '  afterFirst,',
+            '  afterSecond,',
+            '  seenFromMain: appMod.readMainA11yCount(),',
+            '  seenFromFacade: a11y.a11yInitCount,',
+            '}));',
+        ].join('\n');
+        const appObserved = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', appProbe], { encoding: 'utf8' }));
+        expect(appObserved).toEqual({
+            loginBootRuns: 0,
+            appCoreBootRuns: 1,
+            afterFirst: 1,
+            afterSecond: 2,
+            seenFromMain: 2,
+            seenFromFacade: 2,
+        });
+
+        // 3. Guardrail: login dependency chain importing app.core boot modules must fail fast
+        const brokenPublicDir = createSyntheticPublicDir({
+            'scripts/a11y.js': 'import { count } from "../script.js";\nexport function initAccessibility() { return count; }\n',
+            'scripts/login.js': 'import { initAccessibility } from "./a11y.js";\ninitAccessibility();\n',
+            'script.js': 'export let count = 1;\n',
+        });
+        expect(() => buildFrontendGraph({ publicDir: brokenPublicDir, parseAst })).toThrow(/login/i);
+    });
+
+    test('emits conflict-free virtual facades for all transitive and shared lazy modules without singleton split', async () => {
+        const publicDir = createSyntheticPublicDir({
+            'script.js': [
+                'export let count = 1;',
+                'export async function loadRoot() { return import("./scripts/lazy-root.js"); }',
+                'export async function loadPeer() { return import("./scripts/lazy-peer.js"); }',
+                '',
+            ].join('\n'),
+            'scripts/lazy-root.js': [
+                'import childADef, { sharedName as nameA, mutateState, readState } from "./lazy-child-a.js";',
+                'import childBDef, { sharedName as nameB } from "./lazy-child-b.js";',
+                'import { bumpCommon } from "./lazy-common.js";',
+                'import "./lazy-side-effect.js";',
+                'export function triggerRootMutations() {',
+                '  return { a: mutateState(), common: bumpCommon(), summary: `${childADef}:${nameA}/${childBDef}:${nameB}:${readState()}` };',
+                '}',
+                '',
+            ].join('\n'),
+            'scripts/lazy-child-a.js': [
+                'export const sharedName = "from-a";',
+                'export let liveState = 10;',
+                'export function mutateState() { liveState += 5; return liveState; }',
+                'export function readState() { return liveState; }',
+                'export function unusedInRoot() { return "preserved-unused"; }',
+                'export default "default-a";',
+                '',
+            ].join('\n'),
+            'scripts/lazy-child-b.js': [
+                'export const sharedName = "from-b";',
+                'export default "default-b";',
+                '',
+            ].join('\n'),
+            'scripts/lazy-side-effect.js': 'globalThis.__lazySideEffects = (globalThis.__lazySideEffects || 0) + 1;\n',
+            'scripts/lazy-peer.js': [
+                'import { bumpCommon, commonCount } from "./lazy-common.js";',
+                'export function bumpFromPeer() { return bumpCommon(); }',
+                'export function readCommonFromPeer() { return commonCount; }',
+                '',
+            ].join('\n'),
+            'scripts/lazy-common.js': [
+                'export let commonCount = 0;',
+                'export function bumpCommon() { commonCount += 1; return commonCount; }',
+                'export const commonUnused = "kept-common";',
+                'export default "common-default";',
+                '',
+            ].join('\n'),
+            'scripts/extensions/alpha/index.js': [
+                'export const alphaName = "alpha";',
+                'export async function openOne() { return import("./panel-one.js"); }',
+                'export async function openTwo() { return import("./panel-two.js"); }',
+                '',
+            ].join('\n'),
+            'scripts/extensions/alpha/panel-one.js': [
+                'import { bumpPanelShared } from "./panel-shared.js";',
+                'globalThis.__panelOneEvaluated = (globalThis.__panelOneEvaluated || 0) + 1;',
+                'export function clickOne() { return bumpPanelShared(); }',
+                '',
+            ].join('\n'),
+            'scripts/extensions/alpha/panel-two.js': [
+                'import { bumpPanelShared } from "./panel-shared.js";',
+                'globalThis.__panelTwoEvaluated = (globalThis.__panelTwoEvaluated || 0) + 1;',
+                'export function clickTwo() { return bumpPanelShared(); }',
+                '',
+            ].join('\n'),
+            'scripts/extensions/alpha/panel-shared.js': [
+                'export let panelSharedCount = 0;',
+                'export function bumpPanelShared() { panelSharedCount += 1; return panelSharedCount; }',
+                'export function panelSharedUnused() { return "panel-unused-ok"; }',
+                '',
+            ].join('\n'),
+        });
+        const outputDir = makeTempDir('luker-builder-lazy-submodules-');
+        const graph = buildFrontendGraph({ publicDir, parseAst });
+
+        const { manifest } = await buildRollupBundles({
+            publicDir,
+            outputDir,
+            graph,
+            vendorBundles: {
+                libCore: 'lib.core.000000000001.js',
+                libOptional: 'lib.optional.000000000002.js',
+                codemirror: 'codemirror.000000000003.js',
+            },
+            minify: false,
+        });
+
+        for (const expectedFacade of [
+            '/scripts/lazy-root.js',
+            '/scripts/lazy-child-a.js',
+            '/scripts/lazy-child-b.js',
+            '/scripts/lazy-side-effect.js',
+            '/scripts/lazy-peer.js',
+            '/scripts/lazy-common.js',
+            '/scripts/extensions/alpha/panel-one.js',
+            '/scripts/extensions/alpha/panel-two.js',
+            '/scripts/extensions/alpha/panel-shared.js',
+        ]) {
+            expect(manifest.facades[expectedFacade]).toBeDefined();
+        }
+
+        // Single-extension shared lazy chunk preserves extension attribution in EventEmitter stack regex
+        const panelSharedChunk = manifest.facades['/scripts/extensions/alpha/panel-shared.js'].chunk;
+        expect(panelSharedChunk).toMatch(/^\/_assets\/lazy\.ext\.alpha\.[a-z0-9_.-]+\.js$/);
+        expect(panelSharedChunk.match(BUNDLED_EXTENSION_FRAME_RE)?.[1]).toBe('alpha');
+
+        fs.writeFileSync(path.join(outputDir, 'package.json'), JSON.stringify({ type: 'module' }));
+        const facadeFiles = {
+            script: ['/script.js', '__facade_script.mjs'],
+            childA: ['/scripts/lazy-child-a.js', '__facade_child_a.mjs'],
+            childB: ['/scripts/lazy-child-b.js', '__facade_child_b.mjs'],
+            sideEffect: ['/scripts/lazy-side-effect.js', '__facade_lazy_se.mjs'],
+            common: ['/scripts/lazy-common.js', '__facade_common.mjs'],
+            panelShared: ['/scripts/extensions/alpha/panel-shared.js', '__facade_panel_shared.mjs'],
+        };
+        for (const [origUrl, fileName] of Object.values(facadeFiles)) {
+            const code = synthesizeFacadeSource(manifest.facades[origUrl]).replaceAll('/_assets/', './');
+            fs.writeFileSync(path.join(outputDir, fileName), code, 'utf8');
+        }
+
+        // Importing shared extension lazy facade alone must not evaluate either parent lazy entry
+        const isolatedSharedProbe = [
+            `const ps = await import(${JSON.stringify(pathToFileURL(path.join(outputDir, '__facade_panel_shared.mjs')).href)});`,
+            'ps.bumpPanelShared();',
+            'console.log(JSON.stringify({',
+            '  count: ps.panelSharedCount,',
+            '  unused: ps.panelSharedUnused(),',
+            '  oneEval: globalThis.__panelOneEvaluated ?? 0,',
+            '  twoEval: globalThis.__panelTwoEvaluated ?? 0,',
+            '}));',
+        ].join('\n');
+        const isolatedObserved = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', isolatedSharedProbe], { encoding: 'utf8' }));
+        expect(isolatedObserved).toEqual({
+            count: 1,
+            unused: 'panel-unused-ok',
+            oneEval: 0,
+            twoEval: 0,
+        });
+
+        // Dynamic import + external facade imports share exact singletons and live bindings
+        const singletonProbe = [
+            `const app = await import(${JSON.stringify(pathToFileURL(path.join(outputDir, '__facade_script.mjs')).href)});`,
+            'const rootMod = await app.loadRoot();',
+            'const peerMod = await app.loadPeer();',
+            `const childA = await import(${JSON.stringify(pathToFileURL(path.join(outputDir, '__facade_child_a.mjs')).href)});`,
+            `const childB = await import(${JSON.stringify(pathToFileURL(path.join(outputDir, '__facade_child_b.mjs')).href)});`,
+            `await import(${JSON.stringify(pathToFileURL(path.join(outputDir, '__facade_lazy_se.mjs')).href)});`,
+            `const common = await import(${JSON.stringify(pathToFileURL(path.join(outputDir, '__facade_common.mjs')).href)});`,
+            'const rootRes = rootMod.triggerRootMutations();',
+            'const peerRes = peerMod.bumpFromPeer();',
+            'console.log(JSON.stringify({',
+            '  rootKeys: Object.keys(rootMod).sort(),',
+            '  rootRes,',
+            '  peerRes,',
+            '  childALive: childA.liveState,',
+            '  childAUnused: childA.unusedInRoot(),',
+            '  childAName: childA.sharedName,',
+            '  childADef: childA.default,',
+            '  childBName: childB.sharedName,',
+            '  childBDef: childB.default,',
+            '  commonLive: common.commonCount,',
+            '  commonPeerRead: peerMod.readCommonFromPeer(),',
+            '  commonUnused: common.commonUnused,',
+            '  commonDef: common.default,',
+            '  sideEffects: globalThis.__lazySideEffects,',
+            '}));',
+        ].join('\n');
+        const observed = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', singletonProbe], { encoding: 'utf8' }));
+        expect(observed).toEqual({
+            rootKeys: ['triggerRootMutations'],
+            rootRes: { a: 15, common: 1, summary: 'default-a:from-a/default-b:from-b:15' },
+            peerRes: 2,
+            childALive: 15,
+            childAUnused: 'preserved-unused',
+            childAName: 'from-a',
+            childADef: 'default-a',
+            childBName: 'from-b',
+            childBDef: 'default-b',
+            commonLive: 2,
+            commonPeerRead: 2,
+            commonUnused: 'kept-common',
+            commonDef: 'common-default',
+            sideEffects: 1,
+        });
     });
 });

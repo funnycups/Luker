@@ -358,7 +358,81 @@ export async function buildRollupBundles({
         });
     }
 
-    // 4. Direct dynamic-import targets as explicit entries so Rollup never drops their facadeModuleId
+    // 4. Standalone favicon-theme and isolated login page entries (zero dependency on app.core)
+    const faviconModulesSorted = sortByRelPath(
+        graph.faviconModules || (graph.faviconThemePath ? [graph.faviconThemePath] : []),
+    );
+    if (graph.faviconThemePath && faviconModulesSorted.length > 0) {
+        const faviconEntryId = `${VIRTUAL_ENTRY_PREFIX}favicon-theme`;
+        const faviconVirtual = buildVirtualEntrySource({
+            sideEffectImports: [graph.faviconThemePath],
+            exportModules: faviconModulesSorted,
+            unaliasedModule: graph.faviconThemePath,
+            exportsByModule: graph.exportsByModule,
+            nextModuleIndex,
+        });
+        virtualModules.set(faviconEntryId, faviconVirtual.code);
+        virtualEntryChunkNames.set(faviconEntryId, 'favicon-theme');
+        inputMap['favicon-theme'] = faviconEntryId;
+        entryMetaByName.set('favicon-theme', {
+            entryName: 'favicon-theme',
+            aliasMapByModule: faviconVirtual.aliasMapByModule,
+        });
+    }
+
+    const loginSharedSorted = sortByRelPath(graph.loginSharedModules || []);
+    if (loginSharedSorted.length > 0) {
+        const loginSharedEntryId = `${VIRTUAL_ENTRY_PREFIX}login.shared`;
+        const loginSharedSideEffects = loginSharedSorted.filter((absPath) => {
+            const info = graph.exportsByModule.get(absPath);
+            return !info || (!info.hasDefault && info.named.length === 0);
+        });
+        const loginSharedVirtual = buildVirtualEntrySource({
+            sideEffectImports: loginSharedSideEffects,
+            exportModules: loginSharedSorted,
+            exportsByModule: graph.exportsByModule,
+            nextModuleIndex,
+        });
+        virtualModules.set(loginSharedEntryId, loginSharedVirtual.code);
+        virtualEntryChunkNames.set(loginSharedEntryId, 'login.shared');
+        inputMap['login.shared'] = loginSharedEntryId;
+        entryMetaByName.set('login.shared', {
+            entryName: 'login.shared',
+            aliasMapByModule: loginSharedVirtual.aliasMapByModule,
+        });
+    }
+
+    const loginExclusiveSorted = sortByRelPath(graph.loginExclusiveModules || []);
+    if (loginExclusiveSorted.length > 0) {
+        const loginEntryId = `${VIRTUAL_ENTRY_PREFIX}login`;
+        const exclusiveLoginEntries = (graph.loginEntryPaths || []).filter(
+            absPath => graph.loginExclusiveModules.has(absPath),
+        );
+        const loginSideEffects = [
+            ...exclusiveLoginEntries,
+            ...loginExclusiveSorted.filter((absPath) => {
+                const info = graph.exportsByModule.get(absPath);
+                return !info || (!info.hasDefault && info.named.length === 0);
+            }),
+        ];
+        const primaryLoginEntry = exclusiveLoginEntries.length === 1 ? exclusiveLoginEntries[0] : null;
+        const loginVirtual = buildVirtualEntrySource({
+            sideEffectImports: loginSideEffects,
+            exportModules: loginExclusiveSorted,
+            unaliasedModule: primaryLoginEntry,
+            exportsByModule: graph.exportsByModule,
+            nextModuleIndex,
+        });
+        virtualModules.set(loginEntryId, loginVirtual.code);
+        virtualEntryChunkNames.set(loginEntryId, 'login');
+        inputMap.login = loginEntryId;
+        entryMetaByName.set('login', {
+            entryName: 'login',
+            aliasMapByModule: loginVirtual.aliasMapByModule,
+        });
+    }
+
+    // 5. Lazy dynamic-import entries and shared transitive lazy chunks
     const usedEntryNames = new Set(Object.keys(inputMap));
     const uniqueEntryName = (baseName) => {
         if (!usedEntryNames.has(baseName)) {
@@ -373,22 +447,153 @@ export async function buildRollupBundles({
         usedEntryNames.add(candidate);
         return candidate;
     };
+
+    const resolveLazyBaseChunkName = (rawFilePath, owners) => {
+        const rawSlug = sanitizeSlug(path.basename(rawFilePath));
+        const extOwners = [...owners].filter(
+            owner => owner !== 'core' && owner !== 'login' && isValidExtChunkSegment(owner),
+        );
+        if (extOwners.length === 1 && !owners.has('core') && !owners.has('login')) {
+            return `lazy.ext.${extOwners[0]}.${rawSlug}`;
+        }
+        const safeNeutralSlug = rawSlug === 'ext' ? 'ext-chunk' : rawSlug;
+        return `lazy.${safeNeutralSlug}`;
+    };
+
     /** @type {Set<string>} */
     const lazyEntryModulePaths = new Set(graph.lazyEntryModules.keys());
-    for (const lazyModPath of sortByRelPath(lazyEntryModulePaths)) {
-        const slug = sanitizeSlug(path.basename(lazyModPath));
-        const owners = graph.lazyModules.get(lazyModPath) || graph.lazyEntryModules.get(lazyModPath) || new Set();
-        const extOwners = [...owners].filter(owner => owner !== 'core' && isValidExtChunkSegment(owner));
-        const baseName = (extOwners.length === 1 && !owners.has('core'))
-            ? `lazy.ext.${extOwners[0]}.${slug}`
-            : `lazy.${slug}`;
-        const entryName = uniqueEntryName(baseName);
-        inputMap[entryName] = lazyModPath;
+    /** @type {Map<string, Set<string>>} */
+    const directLazyEntriesByMod = new Map();
+    for (const entryModPath of sortByRelPath(lazyEntryModulePaths)) {
+        const visited = new Set();
+        const walkLazySubtree = (modPath, isRoot) => {
+            if (!graph.lazyModules.has(modPath) || visited.has(modPath)) {
+                return;
+            }
+            if (!isRoot && lazyEntryModulePaths.has(modPath)) {
+                return;
+            }
+            visited.add(modPath);
+            if (!isRoot) {
+                let entries = directLazyEntriesByMod.get(modPath);
+                if (!entries) {
+                    entries = new Set();
+                    directLazyEntriesByMod.set(modPath, entries);
+                }
+                entries.add(entryModPath);
+            }
+            const info = graph.exportsByModule.get(modPath);
+            for (const spec of info?.staticImports || []) {
+                const dep = resolveLocalModulePath(modPath, spec, resolvedPublicDir);
+                if (dep) {
+                    walkLazySubtree(dep, false);
+                }
+            }
+        };
+        walkLazySubtree(entryModPath, true);
     }
 
-    // 5. Standalone favicon-theme entry (zero dependency on app.core)
-    if (graph.faviconThemePath) {
-        inputMap['favicon-theme'] = graph.faviconThemePath;
+    /** @type {Map<string, string[]>} */
+    const ownedLazySubsByEntry = new Map();
+    /** @type {Map<string, string[]>} */
+    const sharedLazyGroupByKey = new Map();
+    for (const lazyModPath of sortByRelPath(graph.lazyModules.keys())) {
+        if (lazyEntryModulePaths.has(lazyModPath)) {
+            continue;
+        }
+        const directEntries = directLazyEntriesByMod.get(lazyModPath);
+        if (!directEntries || directEntries.size === 0) {
+            throw new Error(`Lazy module ${toPublicUrl(lazyModPath)} is unreachable from any lazy entry module.`);
+        }
+        if (directEntries.size === 1) {
+            const [onlyEntry] = directEntries;
+            let list = ownedLazySubsByEntry.get(onlyEntry);
+            if (!list) {
+                list = [];
+                ownedLazySubsByEntry.set(onlyEntry, list);
+            }
+            list.push(lazyModPath);
+        } else {
+            const groupKey = sortByRelPath(directEntries).map(toPublicUrl).join('\0');
+            let list = sharedLazyGroupByKey.get(groupKey);
+            if (!list) {
+                list = [];
+                sharedLazyGroupByKey.set(groupKey, list);
+            }
+            list.push(lazyModPath);
+        }
+    }
+
+    /** @type {Map<string, string>} */
+    const lazyChunkNameByModule = new Map();
+    for (const lazyEntryModPath of sortByRelPath(lazyEntryModulePaths)) {
+        const ownedSubs = sortByRelPath(ownedLazySubsByEntry.get(lazyEntryModPath) || []);
+        const groupModules = sortByRelPath([lazyEntryModPath, ...ownedSubs]);
+        const mergedOwners = new Set();
+        for (const modPath of groupModules) {
+            const modOwners = graph.lazyModules.get(modPath) || graph.lazyEntryModules.get(modPath);
+            if (modOwners) {
+                for (const owner of modOwners) {
+                    mergedOwners.add(owner);
+                }
+            }
+        }
+        const baseName = resolveLazyBaseChunkName(lazyEntryModPath, mergedOwners);
+        const entryName = uniqueEntryName(baseName);
+        const virtualEntryId = `${VIRTUAL_ENTRY_PREFIX}${entryName}`;
+        const lazyVirtual = buildVirtualEntrySource({
+            sideEffectImports: [lazyEntryModPath],
+            exportModules: groupModules,
+            unaliasedModule: lazyEntryModPath,
+            exportsByModule: graph.exportsByModule,
+            nextModuleIndex,
+        });
+        virtualModules.set(virtualEntryId, lazyVirtual.code);
+        virtualEntryChunkNames.set(virtualEntryId, entryName);
+        inputMap[entryName] = virtualEntryId;
+        entryMetaByName.set(entryName, {
+            entryName,
+            aliasMapByModule: lazyVirtual.aliasMapByModule,
+        });
+        for (const modPath of groupModules) {
+            lazyChunkNameByModule.set(modPath, entryName);
+        }
+    }
+
+    for (const groupKey of [...sharedLazyGroupByKey.keys()].sort()) {
+        const groupModules = sortByRelPath(sharedLazyGroupByKey.get(groupKey));
+        const mergedOwners = new Set();
+        for (const modPath of groupModules) {
+            const modOwners = graph.lazyModules.get(modPath);
+            if (modOwners) {
+                for (const owner of modOwners) {
+                    mergedOwners.add(owner);
+                }
+            }
+        }
+        const baseName = resolveLazyBaseChunkName(groupModules[0], mergedOwners);
+        const entryName = uniqueEntryName(baseName);
+        const virtualEntryId = `${VIRTUAL_ENTRY_PREFIX}${entryName}`;
+        const sharedSideEffects = groupModules.filter((absPath) => {
+            const info = graph.exportsByModule.get(absPath);
+            return !info || (!info.hasDefault && info.named.length === 0);
+        });
+        const sharedLazyVirtual = buildVirtualEntrySource({
+            sideEffectImports: sharedSideEffects,
+            exportModules: groupModules,
+            exportsByModule: graph.exportsByModule,
+            nextModuleIndex,
+        });
+        virtualModules.set(virtualEntryId, sharedLazyVirtual.code);
+        virtualEntryChunkNames.set(virtualEntryId, entryName);
+        inputMap[entryName] = virtualEntryId;
+        entryMetaByName.set(entryName, {
+            entryName,
+            aliasMapByModule: sharedLazyVirtual.aliasMapByModule,
+        });
+        for (const modPath of groupModules) {
+            lazyChunkNameByModule.set(modPath, entryName);
+        }
     }
 
     const vendorExternalIds = {
@@ -519,8 +724,8 @@ export async function buildRollupBundles({
             ? (graph.lazyModules.get(chunkInfo.facadeModuleId) || graph.lazyEntryModules.get(chunkInfo.facadeModuleId))
             : null;
         if (lazyOwners) {
-            const extOwners = [...lazyOwners].filter(owner => owner !== 'core' && isValidExtChunkSegment(owner));
-            if (extOwners.length === 1 && !lazyOwners.has('core')) {
+            const extOwners = [...lazyOwners].filter(owner => owner !== 'core' && owner !== 'login' && isValidExtChunkSegment(owner));
+            if (extOwners.length === 1 && !lazyOwners.has('core') && !lazyOwners.has('login')) {
                 return `lazy.ext.${extOwners[0]}.${slug}.[hash:12].js`;
             }
         }
@@ -539,6 +744,15 @@ export async function buildRollupBundles({
             if (virtualEntryName) {
                 return virtualEntryName;
             }
+            if (graph.faviconModules?.has(id) || (graph.faviconThemePath && id === graph.faviconThemePath)) {
+                return 'favicon-theme';
+            }
+            if (graph.loginSharedModules?.has(id)) {
+                return 'login.shared';
+            }
+            if (graph.loginExclusiveModules?.has(id)) {
+                return 'login';
+            }
             if (graph.coreModules.has(id)) {
                 return 'app.core';
             }
@@ -549,6 +763,10 @@ export async function buildRollupBundles({
             if (extOwner) {
                 return `ext.${extOwner}`;
             }
+            const lazyChunkName = lazyChunkNameByModule.get(id);
+            if (lazyChunkName) {
+                return lazyChunkName;
+            }
             return undefined;
         },
     });
@@ -557,8 +775,6 @@ export async function buildRollupBundles({
 
     /** @type {Map<string, import('rollup').OutputChunk>} */
     const entryChunksByName = new Map();
-    /** @type {Map<string, import('rollup').OutputChunk>} */
-    const lazyChunkByFacadeModule = new Map();
     const emittedFiles = new Set();
 
     for (const item of output) {
@@ -570,9 +786,6 @@ export async function buildRollupBundles({
         assertNoStaticBareImports(item, parseAst);
         if (item.isEntry && item.name) {
             entryChunksByName.set(item.name, item);
-        }
-        if (item.facadeModuleId && !item.facadeModuleId.startsWith(VIRTUAL_ENTRY_PREFIX)) {
-            lazyChunkByFacadeModule.set(item.facadeModuleId, item);
         }
     }
 
@@ -703,31 +916,28 @@ export async function buildRollupBundles({
         }
     }
 
-    if (graph.faviconThemePath && faviconChunk) {
-        const faviconExports = faviconChunk.exports.map(name => [name, name]);
-        recordFacade(graph.faviconThemePath, `/_assets/${faviconChunk.fileName}`, faviconExports);
-    }
-
-    for (const lazyModPath of sortByRelPath(graph.lazyEntryModules.keys())) {
-        const lazyChunk = lazyChunkByFacadeModule.get(lazyModPath);
-        if (!lazyChunk) {
-            const containingChunk = output.find(
-                item => item.type === 'chunk' && item.moduleIds.includes(lazyModPath),
-            );
-            if (!containingChunk) {
-                throw new Error(`Lazy module ${toPublicUrl(lazyModPath)} was not emitted in any Rollup chunk.`);
-            }
-            const info = graph.exportsByModule.get(lazyModPath);
-            if (info && (info.hasDefault || info.named.length > 0)) {
-                throw new Error(
-                    `Lazy module ${toPublicUrl(lazyModPath)} was merged into ${containingChunk.fileName} without a standalone facade.`,
-                );
-            }
-            recordFacade(lazyModPath, `/_assets/${containingChunk.fileName}`, []);
-            continue;
+    const expectedFacadeModules = new Set([
+        ...graph.coreModules,
+        ...graph.sharedExtensionModules,
+        ...graph.lazyModules.keys(),
+        ...(graph.faviconModules || (graph.faviconThemePath ? [graph.faviconThemePath] : [])),
+        ...(graph.loginSharedModules || []),
+        ...(graph.loginExclusiveModules || []),
+    ]);
+    for (const extSet of Object.values(graph.extensionModulesByName)) {
+        for (const modPath of extSet) {
+            expectedFacadeModules.add(modPath);
         }
-        const exportsList = lazyChunk.exports.map(name => [name, name]);
-        recordFacade(lazyModPath, `/_assets/${lazyChunk.fileName}`, exportsList);
+    }
+    const missingFacadeUrls = [];
+    for (const absPath of sortByRelPath(expectedFacadeModules)) {
+        const origPath = toPublicUrl(absPath);
+        if (!Object.hasOwn(facades, origPath)) {
+            missingFacadeUrls.push(origPath);
+        }
+    }
+    if (missingFacadeUrls.length > 0) {
+        throw new Error(`Missing virtual ESM facades for bundled modules: ${missingFacadeUrls.join(', ')}`);
     }
 
     const sortedFacades = {};
