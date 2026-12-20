@@ -4,6 +4,7 @@ import { SWIPE_DIRECTION, SWIPE_SOURCE } from '../constants.js';
 import { event_types, eventSource } from '../events.js';
 import { t } from '../i18n.js';
 import { mergeCitations, renderMessageCitations } from '../lib/citations.js';
+import { applyCodeBlockWrapSafety } from '../lib/code-block-wrap.js';
 import { resolveStreamingFinalReturn, resolveStreamingFrameDisplay } from '../lib/streaming-tool-reply.js';
 
 export function createTempResponseLengthController(host) {
@@ -354,6 +355,7 @@ export function createStreamingProcessorClass(host) {
                 } else {
                     this.messageTextDom.innerHTML = formattedText;
                 }
+                applyCodeBlockWrapSafety(this.messageTextDom);
             }
 
             const timePassed = host.formatGenerationTimer(this.timeStarted, currentTime, currentTokenCount, this.reasoningHandler.getDuration(), this.timeToFirstToken);
@@ -459,12 +461,11 @@ export function createStreamingProcessorClass(host) {
                 }
                 renderMessageCitations(message, messageElement, { sourcesLabel: t`Sources` });
             }
-            host.addCopyToCodeBlocks(messageElement);
-
             await this.reasoningHandler.finish(messageId);
             if (this.isStaleEpoch()) {
                 return;
             }
+            host.addCopyToCodeBlocks(messageElement);
 
             if (message && Array.isArray(this.swipes) && this.swipes.length > 0) {
                 const swipeInfoExtra = structuredClone(message.extra ?? {});

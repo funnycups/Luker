@@ -67,6 +67,31 @@
     text-align: left;
 }
 
+.file_modal pre {
+    position: relative;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+}
+
+.file_modal pre code {
+    display: block;
+    box-sizing: border-box;
+    overflow-x: auto;
+    padding: 1em;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.file_modal pre.code-block-with-actions > code {
+    padding-top: calc(1em + 28px);
+}
+
+.file_modal pre code[data-code-wrap="off"] {
+    white-space: pre;
+    overflow-wrap: normal;
+}
+
 /* Audio Player Styles */
 .mes_audio_container {
     cursor: default;

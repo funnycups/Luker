@@ -1,7 +1,7 @@
 import {
     moment,
 } from '../lib.js';
-import { chat, closeMessageEditor, event_types, eventSource, main_api, messageFormatting, saveChatConditional, saveChatDebounced, saveSettingsDebounced, substituteParams, syncMesToSwipe, updateMessageBlock } from '../script.js';
+import { addCopyToCodeBlocks, chat, closeMessageEditor, event_types, eventSource, main_api, messageFormatting, saveChatConditional, saveChatDebounced, saveSettingsDebounced, substituteParams, syncMesToSwipe, updateMessageBlock } from '../script.js';
 import { getRegexedString, regex_placement } from './extensions/regex/engine.js';
 import { getCurrentLocale, t, translate } from './i18n.js';
 import { macros, MacroCategory } from './macros/macro-system.js';
@@ -20,6 +20,7 @@ import { copyText, escapeRegex, isFalseBoolean, isTrueBoolean, setDatasetPropert
 import { isSummaryResourceEntry, readPresetDocument } from './named-resource-read.js';
 import { hydrateSummaryTemplateList, trackPresetApplication } from './util/preset-hydration.js';
 import { joinReasoningDetailsText } from './lib/reasoning-details.js';
+import { applyCodeBlockWrapSafety } from './lib/code-block-wrap.js';
 
 /**
  * @typedef {object} ReasoningTemplate
@@ -858,6 +859,11 @@ export class ReasoningHandler {
             applyStreamFadeIn(this.messageReasoningContentDom, displayReasoning);
         } else {
             this.messageReasoningContentDom.innerHTML = displayReasoning;
+        }
+        if (this.state === ReasoningState.Thinking) {
+            applyCodeBlockWrapSafety(this.messageReasoningContentDom);
+        } else if (this.state !== ReasoningState.None && hasReasoningContent) {
+            addCopyToCodeBlocks(this.messageReasoningContentDom);
         }
 
         // Update tooltip for hidden reasoning edit

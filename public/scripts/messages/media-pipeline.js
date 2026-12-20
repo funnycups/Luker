@@ -2,10 +2,18 @@
 
 import { debounce_timeout, MEDIA_DISPLAY, MEDIA_TYPE, SCROLL_BEHAVIOR } from '../constants.js';
 import { t } from '../i18n.js';
+import {
+    applyCodeBlockWrapState,
+    CODE_WRAP_ATTR,
+    isCodeBlockWrapped,
+    shouldSoftWrapCodeBlock,
+} from '../lib/code-block-wrap.js';
 import { encodeRelativeMediaUrl } from '../lib/media-inlining.js';
 
 export const MESSAGE_MEDIA_SELECTOR = '.mes_text img, .mes_text video, .mes_media_wrapper img, .mes_media_wrapper video';
 export const MESSAGE_MEDIA_LAZY_ROOT_MARGIN = '200px 0px';
+
+const CODE_WRAP_ICON_SVG = '<svg class="code-action-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11"/><path d="M2.5 8h8a2.25 2.25 0 0 1 0 4.5H8.5"/><path d="M10.25 10.75L8.25 12.5l2 1.75"/><path d="M2.5 12.5h3.25"/></svg>';
 
 function isInstanceOfGlobal(value, ctorName) {
     const Ctor = globalThis[ctorName];
@@ -730,7 +738,7 @@ export function createMessageMediaPipeline(host) {
     }
 
     /**
-     * Highlights code blocks inside a message element and attaches copy buttons.
+     * Highlights code blocks inside a message element and attaches wrap-toggle and copy controls.
      * @param {any} messageElement Message element
      */
     function addCopyToCodeBlocks(messageElement) {
@@ -738,19 +746,85 @@ export function createMessageMediaPipeline(host) {
         const doc = getDocument();
         const codeBlocks = $(messageElement).find('pre code');
         for (let i = 0; i < codeBlocks.length; i++) {
-            host.hljs.highlightElement(codeBlocks.get(i));
-            const copyButton = doc.createElement('i');
-            copyButton.classList.add('fa-solid', 'fa-copy', 'code-copy', 'interactable');
-            copyButton.title = 'Copy code';
-            codeBlocks.get(i).appendChild(copyButton);
-            copyButton.addEventListener('click', function (e) {
+            const codeEl = codeBlocks.get(i);
+            const preEl = codeEl?.parentElement;
+            if (!codeEl || !preEl) {
+                continue;
+            }
+
+            if (preEl.querySelectorAll?.('.code-actions').length > 0) {
+                continue;
+            }
+
+            const rawText = codeEl.textContent ?? '';
+            const initialWrapped = codeEl.hasAttribute?.(CODE_WRAP_ATTR)
+                ? isCodeBlockWrapped(codeEl)
+                : shouldSoftWrapCodeBlock(rawText);
+            applyCodeBlockWrapState(codeEl, initialWrapped);
+
+            host.hljs.highlightElement(codeEl);
+
+            const actions = doc.createElement('div');
+            actions.classList.add('code-actions');
+            actions.addEventListener('click', function (e) {
                 e.stopPropagation();
             });
-            copyButton.addEventListener('pointerup', async function () {
-                const text = codeBlocks.get(i).textContent;
+
+            const wrapButton = doc.createElement('button');
+            wrapButton.setAttribute('type', 'button');
+            wrapButton.classList.add('code-action-btn', 'code-wrap-toggle', 'interactable');
+            wrapButton.innerHTML = CODE_WRAP_ICON_SVG;
+
+            const syncWrapButton = (wrapped) => {
+                const label = wrapped ? t`Disable word wrap` : t`Enable word wrap`;
+                wrapButton.setAttribute('aria-pressed', wrapped ? 'true' : 'false');
+                wrapButton.classList.toggle('is-active', wrapped);
+                wrapButton.title = label;
+                wrapButton.setAttribute('aria-label', label);
+            };
+            syncWrapButton(initialWrapped);
+
+            wrapButton.addEventListener('click', function (e) {
+                e.stopPropagation();
+                const nextWrapped = !isCodeBlockWrapped(codeEl);
+                applyCodeBlockWrapState(codeEl, nextWrapped);
+                syncWrapButton(nextWrapped);
+            });
+
+            const copyButton = doc.createElement('button');
+            copyButton.setAttribute('type', 'button');
+            copyButton.classList.add('code-action-btn', 'code-copy', 'interactable');
+            const copyLabel = t`Copy code`;
+            copyButton.title = copyLabel;
+            copyButton.setAttribute('aria-label', copyLabel);
+            const copyIcon = doc.createElement('i');
+            copyIcon.classList.add('fa-solid', 'fa-copy');
+            copyIcon.setAttribute('aria-hidden', 'true');
+            copyButton.appendChild(copyIcon);
+
+            const performCopy = async () => {
+                const text = codeEl.textContent;
                 await host.copyText(text);
                 getToastr().info(t`Copied!`, '', { timeOut: 2000 });
+            };
+
+            copyButton.addEventListener('click', function (e) {
+                e.stopPropagation();
+                if (e.detail === 0) {
+                    void performCopy();
+                }
             });
+            copyButton.addEventListener('pointerup', async function (e) {
+                if (typeof e.button === 'number' && e.button !== 0) {
+                    return;
+                }
+                await performCopy();
+            });
+
+            actions.appendChild(wrapButton);
+            actions.appendChild(copyButton);
+            preEl.classList.add('code-block-with-actions');
+            preEl.appendChild(actions);
         }
     }
 

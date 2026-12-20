@@ -67,6 +67,7 @@ jest.unstable_mockModule('../public/script.js', () => ({
     saveChatConditional: jest.fn(async () => {}),
     saveChatDebounced: jest.fn(),
     saveSettingsDebounced: jest.fn(),
+    addCopyToCodeBlocks: jest.fn(),
     substituteParams: (s) => s,
     syncMesToSwipe: jest.fn(),
     updateMessageBlock: jest.fn(),

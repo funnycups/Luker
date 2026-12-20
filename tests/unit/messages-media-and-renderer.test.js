@@ -1063,7 +1063,7 @@ describe('message media pipeline', () => {
         expect(chatRoot.scrollTop).toBe(75);
     });
 
-    test('addCopyToCodeBlocks highlights code, copies text, and resolves toastr dynamically per call', async () => {
+    test('addCopyToCodeBlocks highlights code, wires wrap toggle and copy actions in pre, and resolves toastr dynamically per call', async () => {
         const dom = installDomGlobals();
         const fakeJQuery = createFakeJQuery();
         setGlobal('$', fakeJQuery);
@@ -1094,16 +1094,45 @@ describe('message media pipeline', () => {
         pipeline.addCopyToCodeBlocks(fakeJQuery(mes));
 
         expect(hljs.highlightElement).toHaveBeenCalledWith(code);
-        expect(code.children).toHaveLength(1);
-        const copyBtn = code.children[0];
-        expect(copyBtn.tagName).toBe('I');
-        expect(copyBtn.classList.contains('fa-solid')).toBe(true);
-        expect(copyBtn.classList.contains('fa-copy')).toBe(true);
+        expect(code.getAttribute('data-code-wrap')).toBe('on');
+        expect(code.children).toHaveLength(0);
+        expect(pre.classList.contains('code-block-with-actions')).toBe(true);
+
+        const actions = pre.children.find((child) => child.classList.contains('code-actions'));
+        expect(actions).toBeDefined();
+        expect(actions.children).toHaveLength(2);
+
+        const [wrapBtn, copyBtn] = actions.children;
+        expect(wrapBtn.tagName).toBe('BUTTON');
+        expect(wrapBtn.classList.contains('code-wrap-toggle')).toBe(true);
+        expect(wrapBtn.classList.contains('code-action-btn')).toBe(true);
+        expect(wrapBtn.classList.contains('interactable')).toBe(true);
+        expect(wrapBtn.classList.contains('is-active')).toBe(true);
+        expect(wrapBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(wrapBtn.title).toBe('Disable word wrap');
+
+        // Clicking wrap toggle flips soft wrapping off and back on without bubbling
+        const wrapClickOff = { type: 'click', stopPropagation: jest.fn() };
+        wrapBtn.dispatchEvent(wrapClickOff);
+        expect(wrapClickOff.stopPropagation).toHaveBeenCalledTimes(1);
+        expect(code.getAttribute('data-code-wrap')).toBe('off');
+        expect(wrapBtn.getAttribute('aria-pressed')).toBe('false');
+        expect(wrapBtn.classList.contains('is-active')).toBe(false);
+        expect(wrapBtn.title).toBe('Enable word wrap');
+
+        const wrapClickOn = { type: 'click', stopPropagation: jest.fn() };
+        wrapBtn.dispatchEvent(wrapClickOn);
+        expect(code.getAttribute('data-code-wrap')).toBe('on');
+        expect(wrapBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(wrapBtn.classList.contains('is-active')).toBe(true);
+
+        expect(copyBtn.tagName).toBe('BUTTON');
         expect(copyBtn.classList.contains('code-copy')).toBe(true);
+        expect(copyBtn.classList.contains('code-action-btn')).toBe(true);
         expect(copyBtn.classList.contains('interactable')).toBe(true);
         expect(copyBtn.title).toBe('Copy code');
 
-        const clickEvent = { type: 'click', stopPropagation: jest.fn() };
+        const clickEvent = { type: 'click', detail: 1, stopPropagation: jest.fn() };
         copyBtn.dispatchEvent(clickEvent);
         expect(clickEvent.stopPropagation).toHaveBeenCalledTimes(1);
 
@@ -1115,6 +1144,49 @@ describe('message media pipeline', () => {
         expect(copyText).toHaveBeenCalledWith('console.log(42);');
         expect(initialToastr.info).not.toHaveBeenCalled();
         expect(replacedToastr.info).toHaveBeenCalledWith('Copied!', '', { timeOut: 2000 });
+
+        // Calling addCopyToCodeBlocks again on the same element is idempotent.
+        pipeline.addCopyToCodeBlocks(fakeJQuery(mes));
+        expect(pre.children.filter((child) => child.classList.contains('code-actions'))).toHaveLength(1);
+    });
+
+    test('addCopyToCodeBlocks defaults very long single-line code blocks to unwrapped while allowing manual toggle', () => {
+        const dom = installDomGlobals();
+        const fakeJQuery = createFakeJQuery();
+        setGlobal('$', fakeJQuery);
+
+        const hljs = { highlightElement: jest.fn() };
+        const pipeline = createMessageMediaPipeline({
+            hljs,
+            AudioPlayer: jest.fn(),
+            copyText: jest.fn(async () => {}),
+            delay: () => Promise.resolve(),
+            humanFileSize: (n) => `${n} B`,
+            getPowerUser: () => ({ media_display: MEDIA_DISPLAY.LIST, message_media_lazy_load: true }),
+            getChatElement: () => fakeJQuery([]),
+        });
+
+        const { mes, mesText } = createMessageElement(dom);
+        const pre = new dom.FakeElement('pre');
+        const code = new dom.FakeElement('code');
+        code.textContent = `<img src="data:image/png;base64,${'A'.repeat(10_000)}">`;
+        pre.appendChild(code);
+        mesText.appendChild(pre);
+
+        pipeline.addCopyToCodeBlocks(fakeJQuery(mes));
+
+        expect(code.getAttribute('data-code-wrap')).toBe('off');
+        const actions = pre.children.find((child) => child.classList.contains('code-actions'));
+        const wrapBtn = actions.children[0];
+        expect(wrapBtn.getAttribute('aria-pressed')).toBe('false');
+        expect(wrapBtn.classList.contains('is-active')).toBe(false);
+        expect(wrapBtn.title).toBe('Enable word wrap');
+
+        // User can still opt into wrapping manually
+        wrapBtn.dispatchEvent({ type: 'click', stopPropagation: jest.fn() });
+        expect(code.getAttribute('data-code-wrap')).toBe('on');
+        expect(wrapBtn.getAttribute('aria-pressed')).toBe('true');
+        expect(wrapBtn.classList.contains('is-active')).toBe(true);
     });
 });
 

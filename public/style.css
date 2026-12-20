@@ -609,12 +609,30 @@ input[type='checkbox']:focus-visible {
     font-weight: bold;
 }
 
+.mes_text pre,
+.mes_reasoning pre {
+    position: relative;
+    max-width: 100%;
+}
+
 .mes_text pre code,
 .mes_reasoning pre code {
     position: relative;
     display: block;
+    box-sizing: border-box;
     overflow-x: auto;
     padding: 1em;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.mes_text pre.code-block-with-actions > code,
+.mes_reasoning pre.code-block-with-actions > code {
+    padding-top: calc(1em + 28px);
+}
+
+.mes_text pre code[data-code-wrap="off"],
+.mes_reasoning pre code[data-code-wrap="off"] {
     white-space: pre;
     overflow-wrap: normal;
 }
@@ -5686,17 +5704,28 @@ body:not(.caption) .mes_img_caption {
 .img_enlarged_container pre code {
     position: relative;
     display: block;
-    overflow-x: auto;
+    box-sizing: border-box;
+    max-height: 25vh;
+    max-height: 25dvh;
+    overflow: auto;
     padding: 1em;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.img_enlarged_container pre.code-block-with-actions > code {
+    padding-top: calc(1em + 28px);
+}
+
+.img_enlarged_container pre code[data-code-wrap="off"] {
     white-space: pre;
     overflow-wrap: normal;
 }
 
 .img_enlarged_container pre {
-    max-height: 25vh;
-    max-height: 25dvh;
+    position: relative;
     flex-shrink: 0;
-    overflow: auto;
+    overflow: hidden;
 }
 
 .popup:has(.img_enlarged.zoomed).large_dialogue_popup {
@@ -5955,7 +5984,79 @@ body:has(#character_popup.open) #top-settings-holder:has(.drawer-content.openDra
     opacity: 1;
 }
 
-.code-copy {
+.code-actions {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px;
+    border-radius: 6px;
+    background-color: var(--black50a);
+    border: 1px solid var(--SmartThemeBorderColor);
+    opacity: 0.55;
+    transition: opacity var(--animation-duration-2x);
+}
+
+pre:hover > .code-actions,
+.code-actions:hover,
+.code-actions:focus-within {
+    opacity: 1;
+}
+
+.code-action-btn {
+    cursor: pointer;
+    appearance: none;
+    -webkit-appearance: none;
+    margin: 0;
+    padding: 0;
+    height: 24px;
+    width: 24px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background-color: transparent;
+    color: var(--white70a);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    line-height: 1;
+    transition: background-color var(--animation-duration-2x), border-color var(--animation-duration-2x), color var(--animation-duration-2x);
+}
+
+.code-action-btn:hover,
+.code-action-btn:focus-visible {
+    background-color: var(--white20a);
+    color: var(--white100);
+}
+
+.code-wrap-toggle.is-active {
+    background-color: var(--white20a);
+    border-color: var(--SmartThemeBorderColor);
+    color: var(--white100);
+}
+
+.code-action-icon {
+    width: 14px;
+    height: 14px;
+    display: block;
+    pointer-events: none;
+}
+
+@media (hover: none) {
+    .code-actions {
+        opacity: 0.8;
+    }
+
+    .code-action-btn {
+        height: 26px;
+        width: 26px;
+    }
+}
+
+.code-copy:not(.code-action-btn) {
     cursor: pointer;
     position: absolute;
     top: 0;
@@ -5969,7 +6070,7 @@ body:has(#character_popup.open) #top-settings-holder:has(.drawer-content.openDra
     justify-content: center;
 }
 
-.code-copy:hover {
+.code-copy:not(.code-action-btn):hover {
     opacity: 0.8;
 }
 

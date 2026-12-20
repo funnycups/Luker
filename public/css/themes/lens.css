@@ -819,8 +819,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
 }
 
 .mes_text pre {
-    max-height: var(--lt-code-max);
-    overflow: auto;
+    overflow: hidden;
     background-color: var(--lt-fill);
     border: 1px solid var(--lt-hair);
     border-radius: var(--lt-radius-sm);
@@ -828,9 +827,32 @@ body.swipeAllMessages #chat .mes:not(.last_mes) {
 }
 
 .mes_text pre code {
+    max-height: var(--lt-code-max);
+    overflow: auto;
     font-size: 0.86em;
     background-color: transparent !important;
     border: 0;
+}
+
+pre .code-actions {
+    background-color: var(--lt-panel);
+    border-color: var(--lt-hair);
+}
+
+pre .code-action-btn {
+    color: var(--lt-dim);
+}
+
+pre .code-action-btn:hover,
+pre .code-action-btn:focus-visible {
+    background-color: var(--lt-fill-2);
+    color: var(--lt-ink);
+}
+
+pre .code-wrap-toggle.is-active {
+    background-color: var(--lt-accent-soft);
+    border-color: var(--lt-accent-line);
+    color: var(--lt-accent);
 }
 
 /* 编辑框 */

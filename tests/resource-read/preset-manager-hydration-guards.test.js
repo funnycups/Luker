@@ -131,6 +131,7 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     saveSettingsDebounced: jest.fn(),
     flushPendingSettingsSave: jest.fn(async () => {}),
     reconcileServerSettingsDelta: jest.fn(),
+    addCopyToCodeBlocks: jest.fn(),
     substituteParams: (s) => s,
     syncMesToSwipe: jest.fn(),
     this_chid: undefined,
