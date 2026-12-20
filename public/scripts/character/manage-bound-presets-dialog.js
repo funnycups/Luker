@@ -67,7 +67,6 @@ function getLocalPresetNames() {
         : Array.from(document.querySelectorAll('#settings_preset_openai option'));
     const names = [];
     for (const el of options) {
-        if (el.dataset?.presetGroupHeader === 'true') continue;
         const value = String(el.value ?? '');
         if (decodeCardBoundOptionValue(value)) continue;
         const text = String(el.textContent ?? '').replace(/^\u00A0+/, '').trim();

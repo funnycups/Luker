@@ -1,5 +1,4 @@
 import { DOMPurify } from '../lib.js';
-import { isMobile } from './RossAscends-mods.js';
 import { amount_gen, eventSource, event_types, getRequestHeaders, max_context, online_status, setGenerationParamsFromPreset } from '../script.js';
 import { textgenerationwebui_settings as textgen_settings, textgen_types } from './textgen-settings.js';
 import { tokenizers } from './tokenizers.js';
@@ -7,7 +6,8 @@ import { renderTemplateAsync } from './templates.js';
 import { POPUP_TYPE, callGenericPopup } from './popup.js';
 import { t } from './i18n.js';
 import { accountStorage } from './util/AccountStorage.js';
-import { localizePagination, PAGINATION_TEMPLATE, textValueMatcher } from './utils.js';
+import { enhanceLukerSelect, syncLukerSelect } from './lens-shared/select.js';
+import { compareIgnoreCaseAndAccents, localizePagination, PAGINATION_TEMPLATE } from './utils.js';
 
 let mancerModels = [];
 let togetherModels = [];
@@ -378,7 +378,7 @@ export async function syncOpenRouterProvidersForModel(modelId, providersSelector
 
     if (!modelId || !modelId.includes('/')) {
         $providers.find('option').prop('disabled', false);
-        $providers.trigger('change.select2');
+        $providers.each((_, el) => syncLukerSelect(/** @type {HTMLSelectElement} */ (el)));
         refreshWarningState();
         return;
     }
@@ -399,7 +399,7 @@ export async function syncOpenRouterProvidersForModel(modelId, providersSelector
 
         if (!Array.isArray(providerNames) || providerNames.length === 0) {
             $providers.find('option').prop('disabled', false);
-            $providers.trigger('change.select2');
+            $providers.each((_, el) => syncLukerSelect(/** @type {HTMLSelectElement} */ (el)));
             refreshWarningState();
             return;
         }
@@ -409,7 +409,7 @@ export async function syncOpenRouterProvidersForModel(modelId, providersSelector
             $(this).prop('disabled', !isAvailable);
         });
 
-        $providers.trigger('change.select2');
+        $providers.each((_, el) => syncLukerSelect(/** @type {HTMLSelectElement} */ (el)));
         refreshWarningState();
     } catch (error) {
         console.error('Failed to fetch OpenRouter providers for model', error);
@@ -426,7 +426,7 @@ export async function syncNanoGptProvidersForModel(modelId, providersSelector) {
 
     if (!modelId) {
         $providers.find('option').prop('disabled', false);
-        $providers.trigger('change.select2');
+        $providers.each((_, el) => syncLukerSelect(/** @type {HTMLSelectElement} */ (el)));
         refreshWarningState();
         return;
     }
@@ -450,7 +450,8 @@ export async function syncNanoGptProvidersForModel(modelId, providersSelector) {
             $providers.find('option').each(function () {
                 $(this).prop('disabled', Boolean($(this).val()));
             });
-            $providers.trigger('change').trigger('change.select2');
+            $providers.trigger('change');
+            $providers.each((_, el) => syncLukerSelect(/** @type {HTMLSelectElement} */ (el)));
             refreshWarningState();
             return;
         }
@@ -461,7 +462,7 @@ export async function syncNanoGptProvidersForModel(modelId, providersSelector) {
             $(this).prop('disabled', !isAvailable);
         });
 
-        $providers.trigger('change.select2');
+        $providers.each((_, el) => syncLukerSelect(/** @type {HTMLSelectElement} */ (el)));
         refreshWarningState();
     } catch (error) {
         console.error('Failed to fetch NanoGPT providers for model', error);
@@ -501,6 +502,7 @@ export async function loadOllamaModels(data) {
         option.selected = model.id === textgen_settings.ollama_model;
         $('#ollama_model').append(option);
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('ollama_model')));
 }
 
 export async function loadTabbyModels(data) {
@@ -525,6 +527,7 @@ export async function loadTabbyModels(data) {
         option.selected = model.id === textgen_settings.tabby_model;
         $('#tabby_model').append(option);
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('tabby_model')));
 }
 
 export async function loadLlamaCppModels(data) {
@@ -549,6 +552,7 @@ export async function loadLlamaCppModels(data) {
         option.selected = model.id === textgen_settings.llamacpp_model;
         $('#llamacpp_model').append(option);
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('llamacpp_model')));
 }
 
 export async function loadTogetherAIModels(data) {
@@ -577,6 +581,7 @@ export async function loadTogetherAIModels(data) {
         option.selected = model.id === textgen_settings.togetherai_model;
         $('#model_togetherai_select').append(option);
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_togetherai_select')));
 }
 
 export async function loadInfermaticAIModels(data) {
@@ -604,6 +609,7 @@ export async function loadInfermaticAIModels(data) {
         option.selected = model.id === textgen_settings.infermaticai_model;
         $('#model_infermaticai_select').append(option);
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_infermaticai_select')));
 }
 
 export function loadGenericModels(data) {
@@ -644,6 +650,7 @@ export function loadGenericModels(data) {
             selected: true,
         }));
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('generic_model_select')));
 }
 
 export async function loadDreamGenModels(data) {
@@ -670,6 +677,7 @@ export async function loadDreamGenModels(data) {
         option.selected = model.id === textgen_settings.dreamgen_model;
         $('#model_dreamgen_select').append(option);
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_dreamgen_select')));
 }
 
 export async function loadMancerModels(data) {
@@ -693,6 +701,7 @@ export async function loadMancerModels(data) {
         option.selected = model.id === textgen_settings.mancer_model;
         $('#mancer_model').append(option);
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('mancer_model')));
 }
 
 export async function loadOpenRouterModels(data) {
@@ -716,6 +725,7 @@ export async function loadOpenRouterModels(data) {
         option.selected = model.id === textgen_settings.openrouter_model;
         $('#openrouter_model').append(option);
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('openrouter_model')));
 
     // Calculate the cost of the selected model + update on settings change
     calculateOpenRouterCost();
@@ -742,6 +752,7 @@ export async function loadVllmModels(data) {
         option.selected = model.id === textgen_settings.vllm_model;
         $('#vllm_model').append(option);
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('vllm_model')));
 }
 
 export async function loadAphroditeModels(data) {
@@ -764,6 +775,7 @@ export async function loadAphroditeModels(data) {
         option.selected = model.id === textgen_settings.aphrodite_model;
         $('#aphrodite_model').append(option);
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('aphrodite_model')));
 }
 
 let featherlessCurrentPage = 1;
@@ -1400,6 +1412,7 @@ function populateOpenRouterProviders() {
                 text: provider,
             }));
         }
+        syncLukerSelect(/** @type {HTMLSelectElement} */ (element));
     });
 }
 
@@ -1433,123 +1446,143 @@ export function initTextGenModels() {
             text: provider.label,
         }));
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ (nanoGptProvidersSelect[0]));
 }
 
 export function initTextGenModelSelects() {
-    if (textGenModelSelectsInitialized || isMobile()) {
+    if (textGenModelSelectsInitialized) {
         return;
     }
 
     textGenModelSelectsInitialized = true;
-    const providersSelect = $('.openrouter_providers');
-    const nanoGptProvidersSelect = $('#nanogpt_provider');
 
-    $('#mancer_model').select2({
-        placeholder: t`Select a model`,
-        searchInputPlaceholder: t`Search models...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
-        templateResult: getMancerModelTemplate,
-    });
-    $('#model_togetherai_select').select2({
-        placeholder: t`Select a model`,
-        searchInputPlaceholder: t`Search models...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
-        templateResult: getTogetherModelTemplate,
-    });
-    $('#ollama_model').select2({
-        placeholder: t`Select a model`,
-        searchInputPlaceholder: t`Search models...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
-    });
-    $('#tabby_model').select2({
-        placeholder: t`[Currently loaded]`,
-        searchInputPlaceholder: t`Search models...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
-        allowClear: true,
-    });
-    $('#llamacpp_model').select2({
-        placeholder: t`[Currently loaded]`,
-        searchInputPlaceholder: t`Search models...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
-        allowClear: true,
-    });
-    $('#generic_model_select').select2({
-        placeholder: t`Select a model`,
-        searchInputPlaceholder: t`Search models...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
-        allowClear: true,
-    });
-    $('#model_infermaticai_select').select2({
-        placeholder: t`Select a model`,
-        searchInputPlaceholder: t`Search models...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
-        templateResult: getInfermaticAIModelTemplate,
-    });
-    $('#model_dreamgen_select').select2({
-        placeholder: t`Select a model`,
-        searchInputPlaceholder: t`Search models...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
-        templateResult: getDreamGenModelTemplate,
-    });
-    $('#openrouter_model').select2({
-        placeholder: t`Select a model`,
-        searchInputPlaceholder: t`Search models...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
-        templateResult: getOpenRouterModelTemplate,
-        matcher: textValueMatcher,
-    });
-    $('#vllm_model').select2({
-        placeholder: t`Select a model`,
-        searchInputPlaceholder: t`Search models...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
-        templateResult: getVllmModelTemplate,
-    });
-    $('#aphrodite_model').select2({
-        placeholder: t`Select a model`,
-        searchInputPlaceholder: t`Search models...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
-        templateResult: getAphroditeModelTemplate,
-    });
-    $('.openrouter_quantizations').select2({
-        closeOnSelect: false,
-        placeholder: t`Select quantizations. No selection = all quantizations.`,
-        searchInputCssClass: 'text_pole',
-        searchInputPlaceholder: t`Search quantizations...`,
-        width: '100%',
-    });
-    providersSelect.select2({
-        sorter: data => data.sort((a, b) => a.text.localeCompare(b.text)),
-        placeholder: t`Select providers. No selection = all providers.`,
-        searchInputPlaceholder: t`Search providers...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
-        closeOnSelect: false,
-    });
-    providersSelect.on('select2:select', function (/** @type {any} */ evt) {
-        const element = evt.params.data.element;
-        const $element = $(element);
+    const matchModelTextOrValue = (query, item) => (
+        compareIgnoreCaseAndAccents(item.label, query, (a, b) => a.indexOf(b) > -1)
+        || compareIgnoreCaseAndAccents(item.value, query, (a, b) => a.indexOf(b) > -1)
+    );
+    const adaptModelTemplate = (templateFn) => (item) => {
+        const rendered = templateFn({
+            id: item.value,
+            text: item.label,
+            element: item.element,
+        });
+        if (rendered?.jquery) {
+            const nodes = Array.from(rendered).filter(
+                (node) => node.nodeType !== Node.TEXT_NODE || node.textContent?.trim(),
+            );
+            if (nodes.length === 1) {
+                return nodes[0];
+            }
+            if (nodes.length > 1) {
+                const frag = document.createDocumentFragment();
+                frag.append(...nodes);
+                return frag;
+            }
+            return item.label;
+        }
+        return rendered;
+    };
+    const enhanceById = (id, options) => {
+        const el = document.getElementById(id);
+        if (el instanceof HTMLSelectElement) {
+            enhanceLukerSelect(el, options);
+        }
+    };
+    const sortByLabel = (items) => items.sort((a, b) => a.label.localeCompare(b.label));
 
-        $element.detach();
-        $(this).append($element);
-        $(this).trigger('change');
+    enhanceById('mancer_model', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        renderOption: adaptModelTemplate(getMancerModelTemplate),
     });
-    nanoGptProvidersSelect.select2({
-        sorter: data => data.sort((a, b) => a.text.localeCompare(b.text)),
+    enhanceById('model_togetherai_select', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        renderOption: adaptModelTemplate(getTogetherModelTemplate),
+    });
+    enhanceById('ollama_model', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+    });
+    enhanceById('tabby_model', {
+        placeholder: t`[Currently loaded]`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        allowClear: true,
+    });
+    enhanceById('llamacpp_model', {
+        placeholder: t`[Currently loaded]`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        allowClear: true,
+    });
+    enhanceById('generic_model_select', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        allowClear: true,
+    });
+    enhanceById('model_infermaticai_select', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        renderOption: adaptModelTemplate(getInfermaticAIModelTemplate),
+    });
+    enhanceById('model_dreamgen_select', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        renderOption: adaptModelTemplate(getDreamGenModelTemplate),
+    });
+    enhanceById('openrouter_model', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        renderOption: adaptModelTemplate(getOpenRouterModelTemplate),
+        matchOption: matchModelTextOrValue,
+    });
+    enhanceById('vllm_model', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        renderOption: adaptModelTemplate(getVllmModelTemplate),
+    });
+    enhanceById('aphrodite_model', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        renderOption: adaptModelTemplate(getAphroditeModelTemplate),
+    });
+    for (const el of document.querySelectorAll('.openrouter_quantizations')) {
+        if (el instanceof HTMLSelectElement) {
+            enhanceLukerSelect(el, {
+                closeOnSelect: false,
+                placeholder: t`Select quantizations. No selection = all quantizations.`,
+                searchPlaceholder: t`Search quantizations...`,
+                searchable: true,
+            });
+        }
+    }
+    for (const el of document.querySelectorAll('.openrouter_providers')) {
+        if (el instanceof HTMLSelectElement) {
+            enhanceLukerSelect(el, {
+                sortOptions: sortByLabel,
+                placeholder: t`Select providers. No selection = all providers.`,
+                searchPlaceholder: t`Search providers...`,
+                searchable: true,
+                closeOnSelect: false,
+                preserveSelectionOrder: true,
+            });
+        }
+    }
+    enhanceById('nanogpt_provider', {
+        sortOptions: sortByLabel,
         placeholder: t`Select providers. No selection = all providers.`,
-        searchInputPlaceholder: t`Search providers...`,
-        searchInputCssClass: 'text_pole',
-        width: '100%',
+        searchPlaceholder: t`Search providers...`,
+        searchable: true,
         allowClear: true,
     });
 }

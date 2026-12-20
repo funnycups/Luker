@@ -162,6 +162,8 @@ export function createShellDomBindings(host) {
                 '#toast-container',
                 '.select2-dropdown',
                 '.luker-gpselect-panel',
+                '.luker-select-panel',
+                '.luker-tag-suggestions',
             ];
 
             for (const id of forbiddenTargets) {

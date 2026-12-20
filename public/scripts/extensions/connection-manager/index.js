@@ -17,8 +17,8 @@ import { collapseSpaces, getUniqueName, isFalseBoolean, isTrueBoolean, uuidv4, w
 import { t, translate } from '../../i18n.js';
 import { getSecretLabelById, SECRET_KEYS, writeSecret } from '../../secrets.js';
 import { applyProxyProfileEntry, getCurrentProxyProfileEntry, oai_settings, proxies, updateReverseProxyConflictWarning, whenChatCompletionModelListReady } from '../../openai.js';
-import { initActionableSingleSelect } from '../../select2-actionable-single.js';
-import { buildBulkDeleteConfirmBody } from '../../select2-multiselect.js';
+import { enhanceLukerSelect, syncLukerSelect } from '../../lens-shared/select.js';
+import { buildBulkDeleteConfirmBody } from '../../lens-shared/select-actions.js';
 import { showUndoToast } from '../../undo-toast.js';
 import { performFuzzySearch } from '/scripts/power-user.js';
 import { StreamingDisplay } from '/scripts/streaming-display.js';
@@ -827,9 +827,7 @@ function renderConnectionProfiles(profiles) {
     const persistedId = extension_settings.connectionManager.selectedProfile || '';
     const persistedVisible = visibleProfiles.some(p => p.id === persistedId);
     profiles.value = persistedVisible ? persistedId : '';
-    if ($(profiles).data('select2')) {
-        $(profiles).trigger('change.select2');
-    }
+    syncLukerSelect(profiles);
 }
 
 /**
@@ -1127,52 +1125,57 @@ export async function init() {
     const geminiEnableHistoryCacheToggle = /** @type {HTMLInputElement|null} */ (document.getElementById('connection_profile_gemini_enable_history_cache'));
     const geminiCacheKeepRecentTurnsInput = /** @type {HTMLInputElement|null} */ (document.getElementById('connection_profile_gemini_cache_keep_recent_turns'));
     renderConnectionProfiles(profiles);
-    initActionableSingleSelect(profiles, {
-        searchInputPlaceholder: t`Search...`,
-        deleteButtonTitle: t`Delete a connection profile`,
-        canDelete: ({ value }) => Boolean(value),
-        onDelete: async ({ value }) => {
-            const deletedSelected = extension_settings.connectionManager.selectedProfile === value;
-            const deleted = await deleteConnectionProfile(value);
-            if (!deleted) {
-                return;
-            }
+    if (profiles instanceof HTMLSelectElement) {
+        enhanceLukerSelect(profiles, {
+            searchPlaceholder: t`Search...`,
+            translate,
+            actions: {
+                deleteButtonTitle: t`Delete a connection profile`,
+                canDelete: ({ value }) => Boolean(value),
+                onDelete: async ({ value }) => {
+                    const deletedSelected = extension_settings.connectionManager.selectedProfile === value;
+                    const deleted = await deleteConnectionProfile(value);
+                    if (!deleted) {
+                        return;
+                    }
 
-            renderConnectionProfiles(profiles);
-            await renderDetailsContent(detailsContent);
-            toggleProfileSpecificButtons();
+                    renderConnectionProfiles(profiles);
+                    await renderDetailsContent(detailsContent);
+                    toggleProfileSpecificButtons();
 
-            if (deletedSelected) {
-                await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, NONE);
-            }
-        },
-        onBulkDelete: async (items) => {
-            const ids = items.map((item) => item.value).filter(Boolean);
-            if (!ids.length) {
-                return;
-            }
+                    if (deletedSelected) {
+                        await eventSource.emit(event_types.CONNECTION_PROFILE_LOADED, NONE);
+                    }
+                },
+                onBulkDelete: async (items) => {
+                    const ids = items.map((item) => item.value).filter(Boolean);
+                    if (!ids.length) {
+                        return;
+                    }
 
-            const names = ids.map((id) => extension_settings.connectionManager.profiles
-                .find((profile) => profile.id === id)?.name || id);
-            const confirmed = await Popup.show.confirm(
-                t`Delete the selected connection profiles?`,
-                `${buildBulkDeleteConfirmBody(names)}<br><br>${t`This action is irreversible!`}`,
-            );
-            if (!confirmed) {
-                return;
-            }
+                    const names = ids.map((id) => extension_settings.connectionManager.profiles
+                        .find((profile) => profile.id === id)?.name || id);
+                    const confirmed = await Popup.show.confirm(
+                        t`Delete the selected connection profiles?`,
+                        `${buildBulkDeleteConfirmBody(names)}<br><br>${t`This action is irreversible!`}`,
+                    );
+                    if (!confirmed) {
+                        return;
+                    }
 
-            const refreshProfileUi = async () => {
-                renderConnectionProfiles(profiles);
-                await renderDetailsContent(detailsContent);
-                toggleProfileSpecificButtons();
-            };
-            await deleteConnectionProfilesWithUndo(ids, refreshProfileUi);
-        },
-        bulkDeleteButtonTitle: t`Delete a connection profile`,
-        selectAllTitle: t`Select all`,
-        selectedLabel: t`Selected`,
-    });
+                    const refreshProfileUi = async () => {
+                        renderConnectionProfiles(profiles);
+                        await renderDetailsContent(detailsContent);
+                        toggleProfileSpecificButtons();
+                    };
+                    await deleteConnectionProfilesWithUndo(ids, refreshProfileUi);
+                },
+                bulkDeleteButtonTitle: t`Delete a connection profile`,
+                selectAllTitle: t`Select all`,
+                selectedLabel: t`Selected`,
+            },
+        });
+    }
 
     /**
      * @returns {ConnectionProfile|null}
@@ -2292,6 +2295,8 @@ export async function init() {
         },
     });
 
+    if (embedSelect) enhanceLukerSelect(embedSelect);
+    if (rerankSelect) enhanceLukerSelect(rerankSelect);
     refreshEmbedSelect();
     refreshRerankSelect();
 
@@ -2352,7 +2357,7 @@ export async function init() {
         } else if (targetTab === 'chat' && targetId) {
             const profilesEl = document.getElementById('connection_profiles');
             if (profilesEl && getChatCompletionConnectionProfiles().some((p) => p && p.id === targetId)) {
-                const focusTarget = profilesEl.closest?.('.connection_profile_picker')?.querySelector?.('.select2-selection[tabindex]')
+                const focusTarget = profilesEl.closest?.('.connection_profile_picker')?.querySelector?.('.luker-select-trigger')
                     || profilesEl;
                 profilesEl.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
                 focusTarget.focus?.({ preventScroll: true });

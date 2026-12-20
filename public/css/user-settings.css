@@ -37,8 +37,22 @@
     min-width: 0;
 }
 
-#user-settings-block .luker-us-header :is(select, .menu_button) {
+#user-settings-block .luker-us-header :is(select, .menu_button, .luker-select-trigger) {
     min-height: var(--us-control-height);
+}
+
+#user-settings-block #UI-language-block .luker-select {
+    flex: 0 1 8em;
+    width: 8em;
+    min-width: 0;
+    max-width: 100%;
+}
+
+#user-settings-block #luker_update_controls .luker-select {
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
 }
 
 #user-settings-block [name="userSettingsRowOne"] h3 {
@@ -559,13 +573,15 @@
 }
 
 #user-settings-block .luker-us-field select,
+#user-settings-block .luker-us-field .luker-select,
 #user-settings-block .luker-us-field textarea {
     width: 100%;
     min-width: 0;
     margin: 0;
 }
 
-#user-settings-block .luker-us-field select {
+#user-settings-block .luker-us-field select,
+#user-settings-block .luker-us-field .luker-select-trigger {
     min-height: var(--us-control-height);
 }
 
@@ -601,7 +617,12 @@
     padding: 3px 8px;
 }
 
-#user-settings-block .luker-us-row-control .select2-selection--single {
+#user-settings-block .luker-us-row-control .luker-select {
+    width: 100%;
+    min-width: 0;
+}
+
+#user-settings-block .luker-us-row-control .luker-select-trigger {
     min-height: var(--us-control-height);
     height: var(--us-control-height);
 }
@@ -691,9 +712,17 @@
 }
 
 #user-settings-block .luker-us-theme-controls select,
-#user-settings-block .luker-us-inline-actions select {
+#user-settings-block .luker-us-theme-controls .luker-select,
+#user-settings-block .luker-us-inline-actions select,
+#user-settings-block .luker-us-inline-actions .luker-select {
     flex: 1 1 0%;
     min-width: 0;
+}
+
+#user-settings-block .luker-us-theme-controls .luker-select-trigger,
+#user-settings-block .luker-us-inline-actions .luker-select-trigger {
+    min-height: var(--us-control-height);
+    height: var(--us-control-height);
 }
 
 #user-settings-block .luker-us-theme-file-actions {

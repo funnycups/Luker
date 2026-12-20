@@ -17,6 +17,7 @@ import { BACKGROUND_PRELOAD_CONCURRENCY, BULK_RESOURCE_READ_CONCURRENCY } from '
 import { applyCommittedSnapshotOperations } from '../util/fast-json-patch.js';
 import { listHydratedIndexedPresetNames, listHydratedOrderedPresetNames } from '../util/preset-hydration.js';
 import { shouldUseSettingsPatch } from '../util/settings-patch-threshold.js';
+import { syncLukerSelect } from '../lens-shared/select.js';
 
 export const SETTINGS_GET_ENDPOINT = '/api/settings/get';
 export const TEMPLATE_API_IDS = Object.freeze(['context', 'instruct', 'sysprompt', 'reasoning']);
@@ -687,6 +688,7 @@ export function createSettingsBootstrapController(host) {
             scalars.main_api.set(currentSettings.main_api);
             $('#main_api').val(currentSettings.main_api);
             $(`#main_api option[value=${currentSettings.main_api}]`).attr('selected', 'true');
+            syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('main_api')));
             changeMainAPI();
 
             // Load User's Name and Avatar

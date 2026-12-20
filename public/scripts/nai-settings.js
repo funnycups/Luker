@@ -15,6 +15,7 @@ import { readPresetDocument } from './named-resource-read.js';
 import { getTextTokens, tokenizers } from './tokenizers.js';
 import { getEventSourceStream } from './sse-stream.js';
 import { onLukerResponseMeta } from './ws-delivery.js';
+import { syncLukerSelect } from './lens-shared/select.js';
 import { attachStreamingResponseMeta } from './lib/response-meta-subscription.js';
 import { peekPresetSlot, readPresetDocumentSync } from './util/lazy-preset-slots.js';
 import { hydrateIndexedPresetEntries, syncIndexedPresetSelectOptionValues, trackPresetApplication } from './util/preset-hydration.js';
@@ -278,6 +279,7 @@ export function loadNovelSettings(data, settings) {
     nai_settings.model_novel = settings.model_novel;
     $('#model_novel_select').val(nai_settings.model_novel);
     $(`#model_novel_select option[value=${nai_settings.model_novel}]`).prop('selected', true);
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_novel_select')));
 
     if (settings.nai_preamble !== undefined) {
         nai_settings.preamble = settings.nai_preamble;

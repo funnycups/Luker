@@ -440,13 +440,6 @@ jest.unstable_mockModule('../../public/scripts/resource-read.js', () => ({
     readResourceJson: jest.fn(),
     readResourceText: jest.fn(),
 }));
-jest.unstable_mockModule('../../public/scripts/select2-actionable-single.js', () => ({
-    initActionableSingleSelect: jest.fn(),
-    refreshOpenDropdown: jest.fn(),
-}));
-jest.unstable_mockModule('../../public/scripts/select2-multiselect.js', () => ({
-    buildBulkDeleteConfirmBody: jest.fn(),
-}));
 jest.unstable_mockModule('../../public/scripts/zip-export.js', () => ({
     downloadTextFilesAsZip: jest.fn(),
 }));

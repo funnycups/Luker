@@ -3592,6 +3592,7 @@ class PromptManager {
         injectionDepthField.value = DEFAULT_DEPTH.toString();
         injectionOrderField.value = DEFAULT_ORDER.toString();
         injectionTriggerField.value = '';
+        injectionTriggerField.dispatchEvent(new Event('change', { bubbles: true }));
         setInjectionDepthOrderDisplay(injectionDepthBlock, injectionOrderBlock, true);
         attachBlock.style.display = 'none';
         attachRoleField.value = 'user';

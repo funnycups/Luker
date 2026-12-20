@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import lodash from 'lodash';
 import { cloneAsJsonWire } from '../public/scripts/util/json-clone.js';
 import { areLookupNamesEqual, findCanonicalNameInList } from '../public/scripts/util/lookup-name.js';
@@ -15,7 +15,6 @@ import { encodeCardBoundOptionValue } from '../public/scripts/lib/preset-ref-cod
 globalThis.structuredClone ??= (v) => JSON.parse(JSON.stringify(v));
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const capturedSelect2Configs = new Map();
 
 function loadRealJQuery() {
     const jqSource = fs.readFileSync(
@@ -26,15 +25,6 @@ function loadRealJQuery() {
     factory.call(window, window, document);
     globalThis.jQuery = window.jQuery;
     globalThis.$ = window.$;
-    window.jQuery.fn.select2 = function (arg) {
-        if (arg && typeof arg === 'object') {
-            this.each((_, el) => {
-                capturedSelect2Configs.set(el.id, arg);
-                window.jQuery(el).data('select2', { $dropdown: null });
-            });
-        }
-        return this;
-    };
 }
 
 loadRealJQuery();
@@ -302,22 +292,59 @@ beforeEach(() => {
     resetDomOptions();
 });
 
+afterEach(() => {
+    for (const trigger of document.querySelectorAll('.luker-select-trigger[aria-expanded="true"]')) {
+        trigger.click();
+    }
+});
+
+function openLukerSelectPanel(selectId) {
+    const select = document.getElementById(selectId);
+    const wrapper = select.closest('.luker-select');
+    expect(wrapper).not.toBeNull();
+    const trigger = wrapper.querySelector('.luker-select-trigger');
+    expect(trigger).not.toBeNull();
+    if (trigger.getAttribute('aria-expanded') !== 'true') {
+        trigger.click();
+    }
+    const panelId = trigger.getAttribute('aria-controls');
+    const panel = document.getElementById(panelId);
+    expect(panel).not.toBeNull();
+    return { select, wrapper, trigger, panel };
+}
+
 describe('PresetManager preset group fixes', () => {
-    test('getAllPresets, findPreset, and canDeletePreset exclude group header options', () => {
+    test('PresetManager renders nested group tree in luker-select without injecting fake header options', () => {
         const pm = getPresetManager('openai');
         const parentId = pm.createPresetGroup('Alpha');
         const childId = pm.createPresetGroup('RP Folder', parentId);
         pm.addPresetToGroup('Beta', childId);
         pm.rebuildSelectWithGroups();
 
-        const headerOptions = Array.from(document.querySelectorAll('#settings_preset_openai option[data-preset-group-header="true"]'));
-        expect(headerOptions.map(o => o.textContent)).toEqual(['Alpha', 'RP Folder']);
+        expect(document.querySelectorAll('#settings_preset_openai option[data-preset-group-header="true"]')).toHaveLength(0);
+        expect(document.querySelectorAll('#settings_preset_openai option[data-preset-group-member="true"]')).toHaveLength(0);
 
-        expect(pm.getAllPresets()).toEqual(['Alpha', 'SharedName', 'Beta']);
+        expect(pm.getAllPresets()).toEqual(['Alpha', 'Beta', 'SharedName']);
         expect(pm.findPreset('Alpha')).toBe('0');
         expect(pm.findPreset('RP Folder')).toBeUndefined();
         expect(pm.canDeletePreset('RP Folder')).toBe(false);
-        expect(pm.canDeletePreset('Alpha', headerOptions[0])).toBe(false);
+
+        const { panel } = openLukerSelectPanel('settings_preset_openai');
+        const parentHeader = panel.querySelector(`.luker-select-group[data-group-id="${parentId}"]`);
+        expect(parentHeader).not.toBeNull();
+        expect(parentHeader.querySelector('.luker-select-group__name').textContent).toBe('Alpha');
+        expect(panel.querySelector(`.luker-select-group[data-group-id="${childId}"]`)).toBeNull();
+
+        parentHeader.click();
+        const childHeader = panel.querySelector(`.luker-select-group[data-group-id="${childId}"]`);
+        expect(childHeader).not.toBeNull();
+        expect(childHeader.querySelector('.luker-select-group__name').textContent).toBe('RP Folder');
+        expect(panel.querySelector('.luker-select-option[data-value="1"]')).toBeNull();
+
+        childHeader.click();
+        const betaOption = panel.querySelector('.luker-select-option[data-value="1"]');
+        expect(betaOption).not.toBeNull();
+        expect(betaOption.dataset.parentGroupId).toBe(childId);
     });
 
     test('rebuildSelectWithGroups preserves card-bound optgroup and same-named global preset inside a group', () => {
@@ -331,33 +358,51 @@ describe('PresetManager preset group fixes', () => {
         const cardGroup = select.querySelector('optgroup[data-luker-card-bound="1"]');
         expect(cardGroup).not.toBeNull();
         expect(select.firstElementChild).toBe(cardGroup);
+        expect(select.querySelectorAll('option[data-preset-group-header="true"]')).toHaveLength(0);
+        expect(select.querySelectorAll('option[data-preset-group-member="true"]')).toHaveLength(0);
 
         const cardOpts = Array.from(cardGroup.querySelectorAll('option'));
         expect(cardOpts).toHaveLength(1);
         expect(cardOpts[0].getAttribute('data-luker-char-bound')).toBe('1');
-        expect(cardOpts[0].value).toBe(encodeCardBoundOptionValue('alice.png', 'SharedName'));
+        const cardVal = encodeCardBoundOptionValue('alice.png', 'SharedName');
+        expect(cardOpts[0].value).toBe(cardVal);
 
-        const memberOpts = Array.from(select.querySelectorAll(`option[data-preset-group-id="${gid}"][data-preset-group-member="true"]`));
-        expect(memberOpts).toHaveLength(1);
-        expect(memberOpts[0].value).toBe('2');
-        expect(memberOpts[0].textContent).toBe('SharedName');
-        expect(memberOpts[0].getAttribute('data-luker-char-bound')).toBeNull();
+        const { panel } = openLukerSelectPanel('settings_preset_openai');
+        const pinnedCardRow = Array.from(panel.querySelectorAll('.luker-select-option'))
+            .find((el) => el.dataset.value === cardVal);
+        expect(pinnedCardRow).toBeDefined();
+        expect(pinnedCardRow.dataset.parentGroupId).toBeUndefined();
+        expect(pinnedCardRow.querySelector('.luker-select-option__group')).toBeNull();
+
+        const groupHeader = panel.querySelector(`.luker-select-group[data-group-id="${gid}"]`);
+        expect(groupHeader).not.toBeNull();
+        groupHeader.click();
+
+        const memberRow = panel.querySelector('.luker-select-option[data-value="2"]');
+        expect(memberRow).not.toBeNull();
+        expect(memberRow.dataset.parentGroupId).toBe(gid);
+        expect(memberRow.querySelector('.luker-select-option__label').textContent).toBe('SharedName');
+        expect(memberRow.querySelector('.luker-select-option__group')).not.toBeNull();
     });
 
-    test('deleting the last preset group cleans stale header and member DOM attributes', () => {
+    test('deleting the last preset group updates luker-select without leaving fake group options', () => {
         const pm = getPresetManager('openai');
         const gid = pm.createPresetGroup('OnlyGroup');
         pm.addPresetToGroup('Beta', gid);
         pm.rebuildSelectWithGroups();
 
-        expect(document.querySelectorAll('#settings_preset_openai option[data-preset-group-header="true"]')).toHaveLength(1);
+        expect(document.querySelectorAll('#settings_preset_openai option[data-preset-group-header="true"]')).toHaveLength(0);
+        const { panel } = openLukerSelectPanel('settings_preset_openai');
+        expect(panel.querySelectorAll('.luker-select-group')).toHaveLength(1);
 
         pm.deletePresetGroup(gid);
         pm.rebuildSelectWithGroups();
 
         expect(document.querySelectorAll('#settings_preset_openai option[data-preset-group-header="true"]')).toHaveLength(0);
         expect(document.querySelectorAll('#settings_preset_openai option[data-preset-group-member="true"]')).toHaveLength(0);
-        expect(pm.getAllPresets()).toEqual(['Alpha', 'SharedName', 'Beta']);
+        expect(panel.querySelectorAll('.luker-select-group')).toHaveLength(0);
+        expect(pm.getAllPresets()).toEqual(['Alpha', 'Beta', 'SharedName']);
+        expect(pm.findPreset('Alpha')).toBe('0');
     });
 
     test('orphaned and cyclic parentId groups render without losing member presets', () => {
@@ -373,6 +418,17 @@ describe('PresetManager preset group fixes', () => {
         const names = pm.getAllPresets();
         expect(names).toEqual(expect.arrayContaining(['Alpha', 'Beta', 'SharedName']));
         expect(names).toHaveLength(3);
+
+        const { panel } = openLukerSelectPanel('settings_preset_openai');
+        for (const gid of ['orphan', 'cyc-a', 'cyc-b']) {
+            const header = panel.querySelector(`.luker-select-group[data-group-id="${gid}"]`);
+            expect(header).not.toBeNull();
+            if (header.getAttribute('aria-expanded') !== 'true') {
+                header.click();
+            }
+        }
+        const labels = Array.from(panel.querySelectorAll('.luker-select-option__label'), (el) => el.textContent);
+        expect(labels).toEqual(expect.arrayContaining(['Alpha', 'Beta', 'SharedName']));
     });
 
     test('group mutations and PRESET_DELETED emit PRESET_GROUPS_CHANGED', async () => {
@@ -405,90 +461,51 @@ describe('PresetManager preset group fixes', () => {
         expect(eventSourceMock.emit).toHaveBeenCalledWith('preset_groups_changed', { apiId: 'openai' });
     });
 
-    test('primary select2 templateResult hides group button on card-bound and gui options and matcher skips headers during search', () => {
-        const openaiCfg = capturedSelect2Configs.get('settings_preset_openai');
-        const koboldCfg = capturedSelect2Configs.get('settings_preset');
-        expect(openaiCfg).toBeDefined();
-        expect(typeof openaiCfg.matcher).toBe('function');
+    test('luker-select hides group button on card-bound and gui options', () => {
+        resetDomOptions({ includeCardBound: true });
+        getPresetManager('openai').rebuildSelectWithGroups();
+        const cardVal = encodeCardBoundOptionValue('alice.png', 'SharedName');
+        const { panel: openaiPanel, trigger: openaiTrigger } = openLukerSelectPanel('settings_preset_openai');
+        const cardRow = Array.from(openaiPanel.querySelectorAll('.luker-select-option'))
+            .find((el) => el.dataset.value === cardVal);
+        expect(cardRow).toBeDefined();
+        expect(cardRow.querySelector('.luker-select-option__group')).toBeNull();
+        openaiTrigger.click();
 
-        const cardOpt = document.createElement('option');
-        cardOpt.value = encodeCardBoundOptionValue('alice.png', 'SharedName');
-        cardOpt.textContent = 'SharedName';
-        cardOpt.setAttribute('data-luker-char-bound', '1');
-        const cardRendered = openaiCfg.templateResult({ id: cardOpt.value, text: 'SharedName', element: cardOpt });
-        expect(cardRendered.find('.luker-action-select2-option__group')).toHaveLength(0);
-
-        const guiOpt = document.querySelector('#settings_preset option[value="gui"]');
-        const guiRendered = koboldCfg.templateResult({ id: 'gui', text: 'GUI KoboldAI Settings', element: guiOpt });
-        expect(guiRendered.find('.luker-action-select2-option__group')).toHaveLength(0);
-
-        const headerOpt = document.createElement('option');
-        headerOpt.value = '__group_header__g1';
-        headerOpt.textContent = 'Story Group';
-        headerOpt.dataset.presetGroupHeader = 'true';
-        headerOpt.dataset.presetGroupId = 'g1';
-
-        const memberOpt = document.createElement('option');
-        memberOpt.value = '1';
-        memberOpt.textContent = 'Story Draft';
-        memberOpt.dataset.presetGroupMember = 'true';
-        memberOpt.dataset.presetGroupId = 'g1';
-
-        const headerDatum = { id: headerOpt.value, text: headerOpt.textContent, element: headerOpt };
-        const memberDatum = { id: memberOpt.value, text: memberOpt.textContent, element: memberOpt };
-
-        // Empty search keeps headers and members
-        expect(openaiCfg.matcher({ term: '' }, headerDatum)).toBe(headerDatum);
-        expect(openaiCfg.matcher({ term: '' }, memberDatum)).toBe(memberDatum);
-
-        // Non-empty search skips headers even when text matches, and keeps matching member
-        expect(openaiCfg.matcher({ term: 'Story' }, headerDatum)).toBeNull();
-        expect(openaiCfg.matcher({ term: 'story' }, memberDatum)).toBe(memberDatum);
-        expect(openaiCfg.matcher({ term: 'nomatch' }, memberDatum)).toBeNull();
+        const { panel: koboldPanel } = openLukerSelectPanel('settings_preset');
+        const guiRow = koboldPanel.querySelector('.luker-select-option[data-value="gui"]');
+        expect(guiRow).not.toBeNull();
+        expect(guiRow.querySelector('.luker-select-option__group')).toBeNull();
     });
 
-    test('primary select2 unhides collapsed group members during search and restores collapse when cleared', () => {
+    test('luker-select unhides collapsed group members during search and restores collapse when cleared', () => {
         const pm = getPresetManager('openai');
         const gid = pm.createPresetGroup('Story Group');
         pm.addPresetToGroup('Beta', gid);
         pm.rebuildSelectWithGroups();
 
-        const $select = window.jQuery('#settings_preset_openai');
-        const $dropdown = window.jQuery(`
-            <span class="select2-dropdown">
-                <span class="select2-search"><input class="select2-search__field" value=""></span>
-                <span class="select2-results">
-                    <ul class="select2-results__options">
-                        <li class="select2-results__option">
-                            <div class="luker-preset-group-header" data-preset-group-id="${gid}" data-preset-group-parent-id="">
-                                <i class="luker-preset-group-chevron"></i>
-                            </div>
-                        </li>
-                        <li class="select2-results__option">
-                            <div class="luker-preset-group-member" data-preset-group-id="${gid}">Beta</div>
-                        </li>
-                    </ul>
-                </span>
-            </span>
-        `);
-        $select.data('select2', { $dropdown });
+        const { panel } = openLukerSelectPanel('settings_preset_openai');
+        expect(panel.querySelector('.luker-select-option[data-value="1"]')).toBeNull();
 
-        const origRaf = globalThis.requestAnimationFrame;
-        globalThis.requestAnimationFrame = (cb) => { cb(); return 1; };
-        try {
-            $select.trigger('select2:open');
-            const $memberLi = $dropdown.find('.luker-preset-group-member').closest('.select2-results__option');
-            expect($memberLi.hasClass('luker-preset-group-member--hidden')).toBe(true);
+        const search = panel.querySelector('.luker-select-search__input');
+        expect(search).not.toBeNull();
 
-            const $search = $dropdown.find('.select2-search__field');
-            $search.val('Beta').trigger('input');
-            expect($memberLi.hasClass('luker-preset-group-member--hidden')).toBe(false);
+        search.value = 'Beta';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+        const betaRow = panel.querySelector('.luker-select-option[data-value="1"]');
+        expect(betaRow).not.toBeNull();
+        expect(betaRow.dataset.parentGroupId).toBe(gid);
 
-            $search.val('').trigger('input');
-            expect($memberLi.hasClass('luker-preset-group-member--hidden')).toBe(true);
-        } finally {
-            globalThis.requestAnimationFrame = origRaf;
-        }
+        search.value = 'nomatch';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+        expect(panel.querySelector('.luker-select-option[data-value="1"]')).toBeNull();
+        expect(panel.querySelector('.luker-select-group')).toBeNull();
+        expect(panel.querySelector('.luker-select-empty')).not.toBeNull();
+
+        search.value = '';
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+        expect(panel.querySelector('.luker-select-option[data-value="1"]')).toBeNull();
+        expect(panel.querySelector(`.luker-select-group[data-group-id="${gid}"]`)).not.toBeNull();
     });
 
     test('updateList with { select: false } emits PRESET_GROUPS_CHANGED without changing active selection', () => {

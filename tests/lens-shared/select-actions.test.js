@@ -75,14 +75,17 @@ describe('lens-shared select actionable extensions', () => {
         window.confirm = origConfirm;
     });
 
-    test('inline delete honors canDelete, invokes onDelete without changing selection or closing panel', async () => {
+    test('inline delete honors canDelete, closes panel before invoking onDelete, and leaves Escape/Enter uncaptured', async () => {
         const select = document.createElement('select');
         populateSelect(select, ['Protected', 'UserItem', 'OtherItem'], 'Protected');
         document.body.appendChild(select);
 
         const changeSpy = jest.fn();
         select.addEventListener('change', changeSpy);
-        const onDelete = jest.fn(async () => {});
+        let openDuringCallback = null;
+        const onDelete = jest.fn(async () => {
+            openDuringCallback = handle.isOpen();
+        });
 
         const handle = enhanceLukerSelect(select, {
             actions: {
@@ -100,22 +103,42 @@ describe('lens-shared select actionable extensions', () => {
         delBtn.click();
 
         expect(onDelete).toHaveBeenCalledTimes(1);
+        expect(openDuringCallback).toBe(false);
         expect(onDelete.mock.calls[0][0]).toMatchObject({ value: 'UserItem', text: 'UserItem' });
         expect(onDelete.mock.calls[0][0].selectElement).toBe(select);
         expect(select.value).toBe('Protected');
         expect(changeSpy).not.toHaveBeenCalled();
-        expect(handle.isOpen()).toBe(true);
+        expect(handle.isOpen()).toBe(false);
+
+        const escEvt = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        document.dispatchEvent(escEvt);
+        expect(escEvt.defaultPrevented).toBe(false);
+
+        const enterEvt = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        document.dispatchEvent(enterEvt);
+        expect(enterEvt.defaultPrevented).toBe(false);
+        expect(select.value).toBe('Protected');
     });
 
-    test('bulk checkbox column shows toolbar with select-all, count, export, and delete without switching selection or closing', async () => {
+    test('bulk checkbox column shows toolbar with select-all, count, export, and delete and closes panel before invoking callbacks', async () => {
         const select = document.createElement('select');
         populateSelect(select, ['System', 'ItemA', 'ItemB', 'OtherC'], 'System');
         document.body.appendChild(select);
 
         const changeSpy = jest.fn();
         select.addEventListener('change', changeSpy);
-        const onBulkDelete = jest.fn(async () => {});
-        const onBulkExport = jest.fn(async () => {});
+        let exportOpenDuringCallback = null;
+        let deleteOpenDuringCallback = null;
+        let exportItems = [];
+        let deleteItems = [];
+        const onBulkDelete = jest.fn(async (items) => {
+            deleteOpenDuringCallback = handle.isOpen();
+            deleteItems = items.map((i) => i.value);
+        });
+        const onBulkExport = jest.fn(async (items) => {
+            exportOpenDuringCallback = handle.isOpen();
+            exportItems = items.map((i) => i.value);
+        });
 
         const handle = enhanceLukerSelect(select, {
             actions: {
@@ -147,7 +170,7 @@ describe('lens-shared select actionable extensions', () => {
         expect(select.value).toBe('System');
         expect(document.querySelector('.luker-select-bulk-toolbar__count').textContent).toBe('Selected: 2');
 
-        // Filter to "Item" and click select-all -> only rendered deletable matches remain checked? Toggling select-all adds missing rendered items (ItemA & ItemB already checked -> removes them)
+        // Filter to "Item" and verify select-all reflects all rendered deletable matches
         const search = document.querySelector('.luker-select-search__input');
         search.value = 'Item';
         search.dispatchEvent(new Event('input', { bubbles: true }));
@@ -162,14 +185,39 @@ describe('lens-shared select actionable extensions', () => {
         selectAll2.click();
         expect(document.querySelector('.luker-select-bulk-toolbar__count').textContent).toBe('Selected: 3');
 
-        // Export & delete invoke callbacks with all deletable selected items
+        // Export closes panel and clears batch mode BEFORE invoking onBulkExport with captured items
         document.querySelector('.luker-select-bulk-toolbar__export').click();
         expect(onBulkExport).toHaveBeenCalledTimes(1);
-        expect(onBulkExport.mock.calls[0][0].map((i) => i.value)).toEqual(['ItemA', 'ItemB', 'OtherC']);
+        expect(exportOpenDuringCallback).toBe(false);
+        expect(exportItems).toEqual(['ItemA', 'ItemB', 'OtherC']);
+        expect(handle.isOpen()).toBe(false);
+
+        // Re-opening confirms batch mode was cleared cleanly by export
+        handle.open();
+        expect(document.querySelector('.luker-select-bulk-toolbar')).toBeNull();
+        expect(document.querySelector('.luker-select-option[data-value="ItemA"] .luker-select-option__checkbox').checked).toBe(false);
+
+        // Select all 3 again and click delete -> closes panel & clears batch mode before callback
+        document.querySelector('.luker-select-option[data-value="ItemA"] .luker-select-option__checkbox').click();
+        document.querySelector('.luker-select-bulk-toolbar__select-all').click();
+        expect(document.querySelector('.luker-select-bulk-toolbar__count').textContent).toBe('Selected: 3');
 
         document.querySelector('.luker-select-bulk-toolbar__delete').click();
         expect(onBulkDelete).toHaveBeenCalledTimes(1);
-        expect(onBulkDelete.mock.calls[0][0].map((i) => i.value)).toEqual(['ItemA', 'ItemB', 'OtherC']);
+        expect(deleteOpenDuringCallback).toBe(false);
+        expect(deleteItems).toEqual(['ItemA', 'ItemB', 'OtherC']);
+        expect(handle.isOpen()).toBe(false);
+
+        const escEvt = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        document.dispatchEvent(escEvt);
+        expect(escEvt.defaultPrevented).toBe(false);
+        const enterEvt = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        document.dispatchEvent(enterEvt);
+        expect(enterEvt.defaultPrevented).toBe(false);
+        expect(select.value).toBe('System');
+
+        handle.open();
+        expect(document.querySelector('.luker-select-bulk-toolbar')).toBeNull();
     });
 
     test('presetGroupCallbacks manage nested groups (create, rename, delete, move in/out, collapse/expand) without fake <option> headers', async () => {

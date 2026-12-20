@@ -34,8 +34,8 @@ import {
 } from './world-info-bulk-edit.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { getOrCreatePersonaDescriptor, setPersonaDescription, user_avatar } from './personas.js';
-import { initActionableSingleSelect, refreshOpenDropdown } from './select2-actionable-single.js';
-import { buildBulkDeleteConfirmBody } from './select2-multiselect.js';
+import { destroyLukerSelectsIn, enhanceLukerSelect, refreshOpenLukerSelect, syncLukerSelect } from './lens-shared/select.js';
+import { buildBulkDeleteConfirmBody } from './lens-shared/select-actions.js';
 import { downloadTextFilesAsZip } from './zip-export.js';
 import { enhanceLukerTagInput, destroyLukerTagInput } from './lens-shared/tag-input.js';
 import { showUndoToast } from './undo-toast.js';
@@ -2452,14 +2452,7 @@ export async function updateWorldInfoList() {
         const nextEditorIndex = editorSelected ? world_names.indexOf(editorSelected) : -1;
         const $editorSelect = $('#world_editor_select');
         $editorSelect.val(nextEditorIndex === -1 ? '' : String(nextEditorIndex));
-        if ($editorSelect.data('select2')) {
-            const isOpen = $editorSelect.next('.select2-container').hasClass('select2-container--open');
-            if (isOpen) {
-                refreshOpenDropdown($editorSelect[0]);
-            } else {
-                $editorSelect.trigger('change.select2');
-            }
-        }
+        refreshOpenLukerSelect($editorSelect[0]);
 
         if (Array.isArray(data)) {
             data.forEach((entry) => {
@@ -2503,7 +2496,7 @@ function syncGlobalWorldInfoSelectionUi() {
         });
 
         selector.val(selectedValues);
-        selector.trigger('change.select2');
+        syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ (selector[0]));
     });
     renderWorldInfoManager();
 }
@@ -2728,18 +2721,8 @@ function cleanupEntryList($list, { measure = true } = {}) {
         return;
     }
 
-    // Only destroy Select2 and tag-input instances that were actually initialized (expanded editors).
-    const select2Els = listEl.querySelectorAll('select.select2-hidden-accessible');
-    for (const selectEl of select2Els) {
-        const $select = $(selectEl);
-        if ($select.data('select2')) {
-            try {
-                $select.select2('destroy');
-            } catch (e) {
-                console.debug('Select2 destroy failed:', e);
-            }
-        }
-    }
+    // Only destroy luker-select and tag-input instances that were actually initialized (expanded editors).
+    destroyLukerSelectsIn(listEl);
     const tagInputSelectEls = listEl.querySelectorAll('select.luker-tag-input-native');
     for (const selectEl of tagInputSelectEls) {
         destroyLukerTagInput(selectEl);
@@ -5363,17 +5346,7 @@ function destroyWorldEntryBlock($block) {
     }
 
     clearPendingDrawerDestroyTimeoutForElement(root);
-    const select2Els = root.querySelectorAll('select.select2-hidden-accessible');
-    for (const selectEl of select2Els) {
-        const $select = $(selectEl);
-        if ($select.data('select2')) {
-            try {
-                $select.select2('destroy');
-            } catch (e) {
-                console.debug('Select2 destroy failed:', e);
-            }
-        }
-    }
+    destroyLukerSelectsIn(root);
     const tagInputSelectEls = root.querySelectorAll('select.luker-tag-input-native');
     for (const selectEl of tagInputSelectEls) {
         destroyLukerTagInput(selectEl);
@@ -5407,7 +5380,7 @@ function isWorldEntryBlockInteractive(entryEl) {
         return true;
     }
 
-    return $(root).find('.inline-drawer-content:visible, .select2-container--open, .luker-select.is-open, .luker-tag-input.is-open').length > 0;
+    return $(root).find('.inline-drawer-content:visible, .luker-select.is-open, .luker-tag-input.is-open').length > 0;
 }
 
 function getWorldEntryRenderContextKey({ isCustomOrder }) {
@@ -7088,13 +7061,13 @@ function updatePosOrdDisplayHelper({ template, data, uid }) {
 }
 
 /**
- * Helper to initialize character filter select2.
+ * Helper to initialize character filter select.
  * @param {JQuery<HTMLElement>} characterFilter - The select element for character filter.
  */
-function initCharacterFilterSelect2Helper(characterFilter) {
-    if (!isMobile()) {
-        $(characterFilter).select2({
-            width: '100%',
+function initCharacterFilterSelectHelper(characterFilter) {
+    const selectEl = characterFilter[0];
+    if (selectEl instanceof HTMLSelectElement) {
+        enhanceLukerSelect(selectEl, {
             placeholder: t`Tie this entry to specific characters or characters with specific tags`,
             allowClear: true,
             closeOnSelect: false,
@@ -7566,8 +7539,9 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
 
     const characterFilter = editTemplate.find('select[name="characterFilter"]');
     characterFilter.data('uid', entry.uid);
-    initCharacterFilterSelect2Helper(characterFilter);
+    initCharacterFilterSelectHelper(characterFilter);
     fillCharacterAndTagOptionsHelper({ characterFilter, entry });
+    syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ (characterFilter[0]));
     handleCharacterFilterChangeHelper({ characterFilter, data, entry, name });
 
     // Content
@@ -7734,25 +7708,24 @@ function buildEntryEditorDrawerContent({ name, data, entry, headerTemplate, edit
     // Generation Type Triggers
     const generationTypeTriggers = editTemplate.find('select[name="triggers"]');
     generationTypeTriggers.data('uid', entry.uid);
-    generationTypeTriggers.on('input', async function (_, { noSave = false } = {}) {
+    generationTypeTriggers.on('change', async function (_, { noSave = false } = {}) {
         const uid = $(this).data('uid');
         const value = $(this).val();
         data.entries[uid].triggers = Array.isArray(value) ? value : [];
         setWIOriginalDataValue(data, uid, 'extensions.triggers', data.entries[uid].triggers);
         !noSave && await saveWorldInfo(name, data);
     });
-    if (!isMobile()) {
-        generationTypeTriggers.select2({
+    const triggersSelectEl = generationTypeTriggers[0];
+    if (triggersSelectEl instanceof HTMLSelectElement) {
+        enhanceLukerSelect(triggersSelectEl, {
             placeholder: t`All types (default)`,
-            width: '100%',
             closeOnSelect: false,
             allowClear: true,
         });
     }
     generationTypeTriggers
         .val(Array.isArray(entry.triggers) ? entry.triggers : [])
-        .trigger('input', { noSave: true })
-        .trigger('change');
+        .trigger('change', { noSave: true });
 
     // Ignore budget
     const ignoreBudgetInput = editTemplate.find('input[name="ignoreBudget"]');
@@ -11527,86 +11500,92 @@ export function initWorldInfo() {
         await assignLorebookToChat({ shiftKey: true, altKey: false });
     });
 
-    initActionableSingleSelect($('#world_editor_select'), {
-        placeholder: t`--- Pick to Edit ---`,
-        searchInputPlaceholder: t`Search...`,
-        allowClear: true,
-        closeOnSelect: true,
-        deleteButtonTitle: t`Delete lorebook`,
-        canDelete: ({ text }) => Boolean(resolveWorldInfoName(text)),
-        onDelete: async ({ text }) => {
-            const worldName = resolveWorldInfoName(text);
-            if (!worldName) {
-                return;
-            }
-
-            const confirmation = await Popup.show.confirm(
-                t`Delete the World/Lorebook: "${worldName}"?`,
-                t`This action is irreversible!`,
-            );
-
-            if (!confirmation) {
-                return;
-            }
-
-            await deleteWorldInfoWithUndo(worldName);
-        },
-        onBulkDelete: async (items) => {
-            const worldNames = Array.from(new Set(items.map((item) => resolveWorldInfoName(item.text)).filter(Boolean)));
-            if (!worldNames.length) {
-                return;
-            }
-
-            const confirmation = await Popup.show.confirm(
-                t`Delete the selected World/Lorebooks?`,
-                `${buildBulkDeleteConfirmBody(worldNames)}<br><br>${t`This action is irreversible!`}`,
-            );
-
-            if (!confirmation) {
-                return;
-            }
-
-            await deleteWorldInfoWithUndo(worldNames);
-        },
-        bulkDeleteButtonTitle: t`Delete`,
-        onBulkExport: async (items) => {
-            const worldNames = Array.from(new Set(items.map((item) => resolveWorldInfoName(item.text)).filter(Boolean)));
-            if (!worldNames.length) {
-                return;
-            }
-
-            try {
-                const dataByName = await worldInfoPersistence.loadWorldInfoBatch(worldNames, { clone: false });
-                const files = [];
-                const missing = [];
-
-                for (const worldName of worldNames) {
-                    const worldData = dataByName.get(worldName);
-                    if (!worldData) {
-                        missing.push(worldName);
-                        continue;
+    const worldEditorSelectEl = document.getElementById('world_editor_select');
+    if (worldEditorSelectEl instanceof HTMLSelectElement) {
+        enhanceLukerSelect(worldEditorSelectEl, {
+            placeholder: t`--- Pick to Edit ---`,
+            searchPlaceholder: t`Search...`,
+            allowClear: true,
+            closeOnSelect: true,
+            translate,
+            actions: {
+                deleteButtonTitle: t`Delete lorebook`,
+                canDelete: ({ text }) => Boolean(resolveWorldInfoName(text)),
+                onDelete: async ({ text }) => {
+                    const worldName = resolveWorldInfoName(text);
+                    if (!worldName) {
+                        return;
                     }
 
-                    files.push({
-                        name: `${worldName}.json`,
-                        content: JSON.stringify(worldData),
-                    });
-                }
+                    const confirmation = await Popup.show.confirm(
+                        t`Delete the World/Lorebook: "${worldName}"?`,
+                        t`This action is irreversible!`,
+                    );
 
-                if (missing.length) {
-                    throw new Error(`World/Lorebook data not found: ${missing.join(', ')}`);
-                }
+                    if (!confirmation) {
+                        return;
+                    }
 
-                await downloadTextFilesAsZip(files, 'worldbooks.zip');
-            } catch (error) {
-                console.error('Failed to export World/Lorebooks', error);
-                toastr.error(String(error?.message || error), t`Failed to export World/Lorebooks`);
-            }
-        },
-        bulkExportButtonTitle: t`Export`,
-        selectAllTitle: t`Select all`,
-        selectedLabel: t`Selected`,
-    });
+                    await deleteWorldInfoWithUndo(worldName);
+                },
+                onBulkDelete: async (items) => {
+                    const worldNames = Array.from(new Set(items.map((item) => resolveWorldInfoName(item.text)).filter(Boolean)));
+                    if (!worldNames.length) {
+                        return;
+                    }
+
+                    const confirmation = await Popup.show.confirm(
+                        t`Delete the selected World/Lorebooks?`,
+                        `${buildBulkDeleteConfirmBody(worldNames)}<br><br>${t`This action is irreversible!`}`,
+                    );
+
+                    if (!confirmation) {
+                        return;
+                    }
+
+                    await deleteWorldInfoWithUndo(worldNames);
+                },
+                bulkDeleteButtonTitle: t`Delete`,
+                onBulkExport: async (items) => {
+                    const worldNames = Array.from(new Set(items.map((item) => resolveWorldInfoName(item.text)).filter(Boolean)));
+                    if (!worldNames.length) {
+                        return;
+                    }
+
+                    try {
+                        const dataByName = await worldInfoPersistence.loadWorldInfoBatch(worldNames, { clone: false });
+                        const files = [];
+                        const missing = [];
+
+                        for (const worldName of worldNames) {
+                            const worldData = dataByName.get(worldName);
+                            if (!worldData) {
+                                missing.push(worldName);
+                                continue;
+                            }
+
+                            files.push({
+                                name: `${worldName}.json`,
+                                content: JSON.stringify(worldData),
+                            });
+                        }
+
+                        if (missing.length) {
+                            throw new Error(`World/Lorebook data not found: ${missing.join(', ')}`);
+                        }
+
+                        await downloadTextFilesAsZip(files, 'worldbooks.zip');
+                    } catch (error) {
+                        console.error('Failed to export World/Lorebooks', error);
+                        toastr.error(String(error?.message || error), t`Failed to export World/Lorebooks`);
+                    }
+                },
+                bulkExportButtonTitle: t`Export`,
+                selectAllTitle: t`Select all`,
+                selectedLabel: t`Selected`,
+            },
+        });
+    }
 
     let worldInfoAutocompleteCloseFrame = 0;
     $('#WorldInfo').on('scroll', () => {

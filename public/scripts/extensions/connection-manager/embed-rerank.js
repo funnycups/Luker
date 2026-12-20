@@ -17,6 +17,11 @@ import { uuidv4, getUniqueName } from '../../utils.js';
 import { t } from '../../i18n.js';
 import { secret_state } from '../../secrets.js';
 import {
+    destroyLukerSelectsIn,
+    enhanceContainerSelects,
+    syncLukerSelect,
+} from '../../lens-shared/select.js';
+import {
     EMBED_MODE,
     RERANK_MODE,
     EMBEDDING_SOURCE_DEFS,
@@ -350,6 +355,7 @@ function readFormValues($form) {
  */
 export function mountInlineProfileEditor(container, mode, profileId, opts = {}) {
     if (!container) return;
+    destroyLukerSelectsIn(container);
     container.innerHTML = '';
     if (!profileId) return;
 
@@ -379,6 +385,7 @@ export function mountInlineProfileEditor(container, mode, profileId, opts = {}) 
         } else {
             refreshSecretSelect($secretSelect, def, profile['secret-id'] || '', { allowOrphan: true });
         }
+        syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ ($secretSelect[0]));
         const $modelInput = $form.find('[data-field="model"]');
         if (def && !String($modelInput.val() || '').trim() && def.defaultModel) {
             $modelInput.val(def.defaultModel);
@@ -386,6 +393,7 @@ export function mountInlineProfileEditor(container, mode, profileId, opts = {}) 
     };
     $sourceSelect.on('change', () => syncSourceView(true));
     syncSourceView(false);
+    enhanceContainerSelects(container);
 
     const saveChanges = () => {
         const values = readFormValues($form);
@@ -708,6 +716,7 @@ export function renderProfileSelect(selectEl, mode, selectedId = '') {
         selectEl.appendChild(opt);
     }
     selectEl.value = selectedId || '';
+    syncLukerSelect(selectEl);
 }
 
 export const EMBEDDING_MODE_NAME = EMBED_MODE;

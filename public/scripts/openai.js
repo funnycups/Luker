@@ -109,8 +109,10 @@ import { deletePresetsBatch } from './presets/batch-delete-client.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { peekPresetSlot, readPresetDocumentSync, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
 import { hydrateIndexedPresetEntries } from './util/preset-hydration.js';
+import { enhanceLukerSelect, refreshOpenLukerSelect, syncLukerSelect, syncLukerSelectsIn } from './lens-shared/select.js';
 import {
     areLookupNamesEqual,
+    compareIgnoreCaseAndAccents,
     findCanonicalNameInList,
     createThumbnail,
     delay,
@@ -130,13 +132,11 @@ import {
     parseJsonFile,
     resetScrollHeight,
     stringFormat,
-    textValueMatcher,
     toggleDrawer,
     uuidv4,
 } from './utils.js';
 import { countTokensOpenAIAsync, countTokensOpenAIItemsAsync, getEncodingTokenizerType, getTokenizerModel, tokenizers } from './tokenizers.js';
 import { setLastUsage } from './last-usage.js';
-import { isMobile } from './RossAscends-mods.js';
 import { saveLogprobsForActiveMessage } from './logprobs.js';
 import { persistPreset } from './preset-persistence.js';
 import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
@@ -2884,6 +2884,7 @@ function syncCustomModelsToModelPicker({ triggerModelChange = false } = {}) {
         const $select = $(selector);
         removeStaleCustomModelOptions($select, keepIds);
         appendMissingModelOptions($select, customModels);
+        syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ ($select[0]));
     }
 
     if (triggerModelChange) {
@@ -3088,6 +3089,7 @@ function syncSourceModelInputs({ selectSelector, datalistSelector, modelList = [
     } else if (selectEl) {
         selectEl.selectedIndex = -1;
     }
+    syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ (selectEl));
 }
 
 // All chat-completion sources where the model id is a free-form text input
@@ -3134,6 +3136,7 @@ function saveModelList(data) {
         }
 
         $('#model_openrouter_select').val(oai_settings.openrouter_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_openrouter_select')));
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.OPENAI) {
@@ -3217,6 +3220,7 @@ function saveModelList(data) {
         oai_settings.aimlapi_model = reconcileModelSelection('#model_aimlapi_select', model_list, oai_settings.aimlapi_model);
 
         $('#model_aimlapi_select').val(oai_settings.aimlapi_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_aimlapi_select')));
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.MISTRALAI) {
@@ -3254,6 +3258,7 @@ function saveModelList(data) {
 
         oai_settings.electronhub_model = reconcileModelSelection('#model_electronhub_select', model_list, oai_settings.electronhub_model);
         $('#model_electronhub_select').val(oai_settings.electronhub_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_electronhub_select')));
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.CHUTES) {
@@ -3277,6 +3282,7 @@ function saveModelList(data) {
 
         oai_settings.chutes_model = reconcileModelSelection('#model_chutes_select', model_list, oai_settings.chutes_model);
         $('#model_chutes_select').val(oai_settings.chutes_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_chutes_select')));
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.NANOGPT) {
@@ -3299,6 +3305,7 @@ function saveModelList(data) {
 
         oai_settings.nanogpt_model = reconcileModelSelection('#model_nanogpt_select', model_list, oai_settings.nanogpt_model);
         $('#model_nanogpt_select').val(oai_settings.nanogpt_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_nanogpt_select')));
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.DEEPSEEK) {
@@ -3326,6 +3333,7 @@ function saveModelList(data) {
 
         oai_settings.openai_responses_model = reconcileModelSelection('#model_responses_select', model_list, oai_settings.openai_responses_model);
         $('#model_responses_select').val(oai_settings.openai_responses_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_responses_select')));
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.POLLINATIONS) {
@@ -3336,6 +3344,7 @@ function saveModelList(data) {
 
         oai_settings.pollinations_model = reconcileModelSelection('#model_pollinations_select', model_list, oai_settings.pollinations_model);
         $('#model_pollinations_select').val(oai_settings.pollinations_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_pollinations_select')));
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.MAKERSUITE) {
@@ -3391,6 +3400,7 @@ function saveModelList(data) {
 
         oai_settings.groq_model = reconcileModelSelection('#model_groq_select', model_list, oai_settings.groq_model);
         $('#model_groq_select').val(oai_settings.groq_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_groq_select')));
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.SILICONFLOW) {
@@ -3405,6 +3415,7 @@ function saveModelList(data) {
 
         oai_settings.siliconflow_model = reconcileModelSelection('#model_siliconflow_select', model_list, oai_settings.siliconflow_model);
         $('#model_siliconflow_select').val(oai_settings.siliconflow_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_siliconflow_select')));
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.FIREWORKS) {
@@ -3420,6 +3431,7 @@ function saveModelList(data) {
 
         oai_settings.fireworks_model = reconcileModelSelection('#model_fireworks_select', model_list, oai_settings.fireworks_model);
         $('#model_fireworks_select').val(oai_settings.fireworks_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_fireworks_select')));
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.WORKERS_AI) {
@@ -3434,6 +3446,7 @@ function saveModelList(data) {
 
         oai_settings.workers_ai_model = reconcileModelSelection('#model_workers_ai_select', model_list, oai_settings.workers_ai_model);
         $('#model_workers_ai_select').val(oai_settings.workers_ai_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_workers_ai_select')));
     }
 
     if (oai_settings.chat_completion_source === chat_completion_sources.COMETAPI) {
@@ -3457,6 +3470,7 @@ function saveModelList(data) {
         }
 
         $('#model_cometapi_select').val(oai_settings.cometapi_model).trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_cometapi_select')));
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.AZURE_OPENAI) {
@@ -3467,6 +3481,7 @@ function saveModelList(data) {
             .empty()
             .append(new Option(modelId || 'None', modelId || '', true, true))
             .trigger('change');
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('azure_openai_model')));
     }
 
     if (oai_settings.chat_completion_source == chat_completion_sources.XAI) {
@@ -6282,9 +6297,7 @@ function setOpenAIPresetSelectValueSilently(selectValue) {
     }
     $select.val(normalized);
     $select.find(`option[value="${CSS.escape(normalized)}"]`).prop('selected', true);
-    if ($select.data('select2')) {
-        $select.trigger('change.select2');
-    }
+    syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ ($select[0]));
 }
 
 function syncOpenAIPresetSelectOptionValues() {
@@ -6298,7 +6311,7 @@ function syncOpenAIPresetSelectOptionValues() {
         : String($select.find('option:selected').text() || '').replace(/^[\u00A0]+/, '').trim();
     $select.find('option').each(function () {
         const el = /** @type {HTMLOptionElement} */ (this);
-        if (el.getAttribute('data-luker-char-bound') === '1' || el.dataset?.presetGroupHeader) {
+        if (el.getAttribute('data-luker-char-bound') === '1') {
             return;
         }
         const optionName = String(el.textContent || '').replace(/^[\u00A0]+/, '').trim();
@@ -6555,6 +6568,7 @@ function loadOpenAISettings(data, settings) {
     $('#nanogpt_provider').trigger('change');
     refreshCustomModelsEditor();
     $('#chat_completion_source').trigger('change');
+    syncLukerSelectsIn(document.getElementById('rm_api_block'));
 }
 
 function setNamesBehaviorControls() {
@@ -6834,8 +6848,8 @@ function upsertCharacterBoundRuntimeOptions(character, presets) {
     if (selectedRestored) {
         setOpenAIPresetSelectValueSilently(previousSelectedValue);
         updateCharacterBoundPresetBadge(true);
-    } else if ($sel.data('select2')) {
-        $sel.trigger('change.select2');
+    } else {
+        syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ ($sel[0]));
     }
     return {
         prepared: true,
@@ -7584,9 +7598,12 @@ async function saveOpenAIPresetBody(name, presetBody, triggerUi = true) {
     option.innerText = data.name;
     if (triggerUi) {
         option.selected = true;
-        $('#settings_preset_openai').append(option).trigger('change');
+        $('#settings_preset_openai').append(option);
+        refreshOpenLukerSelect(document.getElementById('settings_preset_openai'));
+        $('#settings_preset_openai').trigger('change');
     } else {
         $('#settings_preset_openai').append(option);
+        refreshOpenLukerSelect(document.getElementById('settings_preset_openai'));
     }
 }
 
@@ -8575,6 +8592,7 @@ function onSettingsPresetChange(event) {
                     }
                 }
                 syncLiveReasoningEffortFromPreset(preset);
+                syncLukerSelectsIn(document.getElementById('rm_api_block'));
 
                 // These cannot be changed via preset if unbound to connection
                 if (oai_settings.bind_preset_to_connection) {
@@ -8818,6 +8836,7 @@ async function onModelChange() {
         if (value === '' || value.startsWith('j2-')) {
             value = 'jamba-large';
             $('#model_ai21_select').val(value);
+            syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('model_ai21_select')));
         }
 
         console.log('AI21 model changed to', value);
@@ -9605,6 +9624,10 @@ export function isReasoningSignatureSupported(settings = oai_settings) {
 /**
  * Proxy stuff
  */
+function syncProxyPresetSelect() {
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('openai_proxy_preset')));
+}
+
 function syncProxyPresetSelectionByConnection() {
     const currentUrl = String(oai_settings.reverse_proxy || '');
     const currentPassword = String(oai_settings.proxy_password || '');
@@ -9614,6 +9637,7 @@ function syncProxyPresetSelectionByConnection() {
         selected_proxy = matched;
         $('#openai_proxy_preset').val(matched.name);
         $('#openai_reverse_proxy_name').val(matched.name);
+        syncProxyPresetSelect();
         return;
     }
 
@@ -9628,6 +9652,7 @@ function syncProxyPresetSelectionByConnection() {
             $('#openai_proxy_preset').val('');
             $('#openai_reverse_proxy_name').val(selected_proxy.name);
         }
+        syncProxyPresetSelect();
         return;
     }
 
@@ -9635,6 +9660,7 @@ function syncProxyPresetSelectionByConnection() {
     selected_proxy = { name: '', url: currentUrl, password: currentPassword };
     $('#openai_proxy_preset').val('');
     $('#openai_reverse_proxy_name').val('');
+    syncProxyPresetSelect();
 }
 
 function ensureProxyPresetOption(name) {
@@ -9692,6 +9718,7 @@ function persistCurrentProxyPresetSelection() {
     ensureProxyPresetOption(candidateName);
     $('#openai_proxy_preset').val(candidateName);
     $('#openai_reverse_proxy_name').val(candidateName);
+    syncProxyPresetSelect();
     return selected_proxy;
 }
 
@@ -9731,11 +9758,13 @@ export function applyProxyProfileEntry({
         if (nonePreset) {
             setProxyPreset(nonePreset.name, nonePreset.url, nonePreset.password);
             $('#openai_proxy_preset').val(nonePreset.name);
+            syncProxyPresetSelect();
             return nonePreset.name;
         }
 
         setProxyPreset('None', '', '');
         $('#openai_proxy_preset').val('None');
+        syncProxyPresetSelect();
         return 'None';
     }
 
@@ -9743,6 +9772,7 @@ export function applyProxyProfileEntry({
         ensureProxyPresetOption(effectiveName);
         setProxyPreset(effectiveName, normalizedUrl, normalizedPassword);
         $('#openai_proxy_preset').val(effectiveName);
+        syncProxyPresetSelect();
         return effectiveName;
     }
 
@@ -9835,6 +9865,7 @@ $('#save_proxy').on('click', async function () {
         $('#openai_proxy_preset').append(option);
     }
     $('#openai_proxy_preset').val(presetName);
+    syncProxyPresetSelect();
 });
 
 $('#delete_proxy').on('click', async function () {
@@ -9860,6 +9891,7 @@ $('#delete_proxy').on('click', async function () {
 
         saveSettingsDebounced();
         $('#openai_proxy_preset').val(selected_proxy.name);
+        syncProxyPresetSelect();
         toastr.success(t`Proxy Deleted`);
     } else {
         toastr.error(t`Could not find proxy with name '${presetName}'`);
@@ -10949,52 +10981,77 @@ export function initOpenAI() {
         });
     }
 
-    if (!isMobile()) {
-        $('#model_openrouter_select').select2({
-            placeholder: t`Select a model`,
-            searchInputPlaceholder: t`Search models...`,
-            searchInputCssClass: 'text_pole',
-            width: '100%',
-            templateResult: getOpenRouterModelTemplate,
-            matcher: textValueMatcher,
+    const matchModelTextOrValue = (query, item) => (
+        compareIgnoreCaseAndAccents(item.label, query, (a, b) => a.indexOf(b) > -1)
+        || compareIgnoreCaseAndAccents(item.value, query, (a, b) => a.indexOf(b) > -1)
+    );
+    const adaptModelTemplate = (templateFn) => (item) => {
+        const rendered = templateFn({
+            id: item.value,
+            text: item.label,
+            element: item.element,
         });
-        $('#model_aimlapi_select').select2({
-            placeholder: t`Select a model`,
-            searchInputPlaceholder: t`Search models...`,
-            searchInputCssClass: 'text_pole',
-            width: '100%',
-            templateResult: getAimlapiModelTemplate,
-        });
-        $('#model_electronhub_select').select2({
-            placeholder: t`Select a model`,
-            searchInputPlaceholder: t`Search models...`,
-            searchInputCssClass: 'text_pole',
-            width: '100%',
-            templateResult: getElectronHubModelTemplate,
-            matcher: textValueMatcher,
-        });
-        $('#model_chutes_select').select2({
-            placeholder: t`Select a model`,
-            searchInputPlaceholder: t`Search models...`,
-            searchInputCssClass: 'text_pole',
-            width: '100%',
-            templateResult: getChutesModelTemplate,
-            matcher: textValueMatcher,
-        });
-        $('#model_nanogpt_select').select2({
-            placeholder: t`Select a model`,
-            searchInputPlaceholder: t`Search models...`,
-            searchInputCssClass: 'text_pole',
-            width: '100%',
-            templateResult: getNanoGptModelTemplate,
-            matcher: textValueMatcher,
-        });
-        $('#completion_prompt_manager_popup_entry_form_injection_trigger').select2({
-            placeholder: t`All types (default)`,
-            width: '100%',
-            closeOnSelect: false,
-        });
-    }
+        if (rendered?.jquery) {
+            const nodes = Array.from(rendered).filter(
+                (node) => node.nodeType !== Node.TEXT_NODE || node.textContent?.trim(),
+            );
+            if (nodes.length === 1) {
+                return nodes[0];
+            }
+            if (nodes.length > 1) {
+                const frag = document.createDocumentFragment();
+                frag.append(...nodes);
+                return frag;
+            }
+            return item.label;
+        }
+        return rendered;
+    };
+    const enhanceModelSelect = (id, options) => {
+        const el = document.getElementById(id);
+        if (el instanceof HTMLSelectElement) {
+            enhanceLukerSelect(el, options);
+        }
+    };
+
+    enhanceModelSelect('model_openrouter_select', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        renderOption: adaptModelTemplate(getOpenRouterModelTemplate),
+        matchOption: matchModelTextOrValue,
+    });
+    enhanceModelSelect('model_aimlapi_select', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        renderOption: adaptModelTemplate(getAimlapiModelTemplate),
+    });
+    enhanceModelSelect('model_electronhub_select', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        renderOption: adaptModelTemplate(getElectronHubModelTemplate),
+        matchOption: matchModelTextOrValue,
+    });
+    enhanceModelSelect('model_chutes_select', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        renderOption: adaptModelTemplate(getChutesModelTemplate),
+        matchOption: matchModelTextOrValue,
+    });
+    enhanceModelSelect('model_nanogpt_select', {
+        placeholder: t`Select a model`,
+        searchPlaceholder: t`Search models...`,
+        searchable: true,
+        renderOption: adaptModelTemplate(getNanoGptModelTemplate),
+        matchOption: matchModelTextOrValue,
+    });
+    enhanceModelSelect('completion_prompt_manager_popup_entry_form_injection_trigger', {
+        placeholder: t`All types (default)`,
+        closeOnSelect: false,
+    });
 
     $('#openrouter_providers_chat').on('change', function () {
         const selectedProviders = $(this).val();
@@ -11070,6 +11127,7 @@ export function initOpenAI() {
                 // "selects" an unrelated model. Clear the highlight properly.
                 pickerEl.selectedIndex = -1;
             }
+            syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ (pickerEl));
             saveSettingsDebounced();
         });
         $(select).on('change', onModelChange);

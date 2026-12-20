@@ -130,8 +130,8 @@ import {
     stripInternalThemeFieldsClient,
 } from './theme-manager.js';
 import { createThemeLifecycle } from './theme-lifecycle.js';
-import { initActionableSingleSelect, refreshOpenDropdown } from './select2-actionable-single.js';
-import { buildBulkDeleteConfirmBody } from './select2-multiselect.js';
+import { enhanceLukerSelect, refreshOpenLukerSelect, syncLukerSelect, syncLukerSelectsIn } from './lens-shared/select.js';
+import { buildBulkDeleteConfirmBody } from './lens-shared/select-actions.js';
 import { showUndoToast } from './undo-toast.js';
 import { downloadTextFilesAsZip } from './zip-export.js';
 import { getBackgroundPath, isCustomBackgroundUrl } from './backgrounds.js';
@@ -1577,6 +1577,7 @@ export function syncMessageNotificationUi() {
     $('#message_complete_notification').prop('checked', !!power_user.message_complete_notification);
     $('#message_complete_notification_detail_mode').val(power_user.message_complete_notification_detail_mode);
     $('#message_complete_notification_detail_mode').prop('disabled', !power_user.message_complete_notification);
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('message_complete_notification_detail_mode')));
 }
 
 function syncAutoScrollSettingsUi() {
@@ -2592,6 +2593,7 @@ function applyAvatarStyle() {
     $('body').toggleClass('square-avatars', power_user.avatar_style === avatar_styles.SQUARE);
     $('body').toggleClass('rounded-avatars', power_user.avatar_style === avatar_styles.ROUNDED);
     $('#avatar_style').val(power_user.avatar_style).prop('selected', true);
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('avatar_style')));
 }
 
 function applyChatDisplay() {
@@ -2601,6 +2603,7 @@ function applyChatDisplay() {
     }
     console.debug(`poweruser.chat_display ${power_user.chat_display}`);
     $('#chat_display').val(power_user.chat_display).prop('selected', true);
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('chat_display')));
 
     switch (power_user.chat_display) {
         case 0: {
@@ -2634,6 +2637,7 @@ function applyToastrPosition() {
     fixToastrForDialogs();
     $('#toastr_position').val(power_user.toastr_position);
     $(`#toastr_position option[value="${power_user.toastr_position}"]`).prop('selected', true);
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('toastr_position')));
 }
 
 function shouldForceAndroidFullWidthChatLayout() {
@@ -3039,6 +3043,7 @@ async function applyTheme(name, { source = undefined } = {}) {
             key: 'media_display',
             action: (oldValue, newValue) => {
                 $('#media_display').val(power_user.media_display);
+                syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('media_display')));
                 if (oldValue !== newValue) {
                     showMediaDisplayReloadPrompt();
                 }
@@ -3589,6 +3594,7 @@ export async function loadPowerUserSettings(settings, data) {
         option.selected = movingUIPreset.name == power_user.movingUIPreset;
         $('#movingUIPresets').append(option);
     }
+    syncLukerSelectsIn(document.getElementById('user-settings-block'));
 
 
     $(`#character_sort_order option[data-order="${power_user.sort_order}"][data-field="${power_user.sort_field}"]`).prop('selected', true);
@@ -4231,14 +4237,7 @@ function renderThemeSelectOptions(
     } else {
         $select.val('');
     }
-    if ($select.data('select2')) {
-        const isOpen = $select.next('.select2-container').hasClass('select2-container--open');
-        if (isOpen) {
-            refreshOpenDropdown($select.get(0));
-        } else {
-            $select.trigger('change.select2');
-        }
-    }
+    refreshOpenLukerSelect($select.get(0));
     syncThemeActionControls();
 }
 
@@ -4809,6 +4808,7 @@ async function saveMovingUI() {
             movingUIPresets[movingUIPresetIndex] = movingUIPreset;
             $(`#movingUIPresets option[value="${name}"]`).prop('selected', true);
         }
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('movingUIPresets')));
 
         power_user.movingUIPreset = name;
         saveSettingsDebounced();
@@ -4886,6 +4886,7 @@ async function resetMovablePanels(type) {
     if (type !== 'quiet' && type !== 'resize') {
         power_user.movingUIPreset = 'Default';
         $('#movingUIPresets option[value="Default"]').prop('selected', true);
+        syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('movingUIPresets')));
     }
 
     saveSettingsDebounced();
@@ -5152,7 +5153,8 @@ async function switchThemeWithRollback(themeName, { source = undefined, updateSe
             power_user.theme = appliedName;
             syncThemeSourceSetting(appliedName, appliedSource);
             if (updateSelect || $('#themes').val() !== selectValue) {
-                $('#themes').val(selectValue).trigger('change.select2');
+                $('#themes').val(selectValue);
+                syncLukerSelect(document.getElementById('themes'));
             }
             saveSettingsDebounced();
             return true;
@@ -5161,7 +5163,8 @@ async function switchThemeWithRollback(themeName, { source = undefined, updateSe
         const rollbackSource = themeManager.getActiveTheme()?.source ?? committedSource;
         power_user.theme = rollbackTheme;
         syncThemeSourceSetting(rollbackTheme, rollbackSource);
-        $('#themes').val(themeManager.getThemeKey(rollbackTheme, rollbackSource)).trigger('change.select2');
+        $('#themes').val(themeManager.getThemeKey(rollbackTheme, rollbackSource));
+        syncLukerSelect(document.getElementById('themes'));
         return false;
     } catch (err) {
         console.error('Failed to apply theme:', err);
@@ -5171,7 +5174,8 @@ async function switchThemeWithRollback(themeName, { source = undefined, updateSe
             const rollbackSource = themeManager.getActiveTheme()?.source ?? committedSource;
             power_user.theme = rollbackTheme;
             syncThemeSourceSetting(rollbackTheme, rollbackSource);
-            $('#themes').val(themeManager.getThemeKey(rollbackTheme, rollbackSource)).trigger('change.select2');
+            $('#themes').val(themeManager.getThemeKey(rollbackTheme, rollbackSource));
+            syncLukerSelect(document.getElementById('themes'));
         }
         return false;
     }
@@ -5224,6 +5228,7 @@ async function setmovingUIPreset(_, text) {
     power_user.movingUIPreset = preset.name;
     applyMovingUIPreset(preset.name);
     $('#movingUIPresets').val(preset.name);
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('movingUIPresets')));
     saveSettingsDebounced();
     return '';
 }
@@ -5820,58 +5825,61 @@ jQuery(() => {
         await switchThemeWithRollback(themeSelected, { source });
     });
 
-    initActionableSingleSelect($('#themes'), {
-        searchInputPlaceholder: t`Search...`,
-        deleteButtonTitle: t`Delete a theme`,
-        canDelete: ({ element }) => {
-            const name = element?.dataset?.themeName || '';
-            const source = element?.dataset?.themeSource || '';
-            return source === 'user' && Boolean(name) && themeManager.hasUserTheme(name);
-        },
-        onDelete: async ({ element }) => {
-            const name = element?.dataset?.themeName || '';
-            if (!name) {
-                return;
-            }
-            await deleteThemeInteractive(name);
-        },
-        onBulkDelete: async (items) => {
-            const names = Array.from(new Set(
-                items
-                    .filter((item) => item.element?.dataset?.themeSource === 'user')
-                    .map((item) => item.element?.dataset?.themeName || '')
-                    .filter(Boolean),
-            ));
-            if (!names.length) {
-                return;
-            }
-            await deleteThemesInteractive(names);
-        },
-        bulkDeleteButtonTitle: t`Delete a theme`,
-        onBulkExport: async (items) => {
-            const names = Array.from(new Set(
-                items
-                    .filter((item) => item.element?.dataset?.themeSource === 'user')
-                    .map((item) => item.element?.dataset?.themeName || '')
-                    .filter(Boolean),
-            ));
-            if (!names.length) {
-                return;
-            }
-            try {
-                await exportUserThemesAsZip(names);
-            } catch (error) {
-                console.error('Failed to export themes', error);
-                toastr.error(String(error?.message || error), t`Failed to export themes`);
-            }
-        },
-        bulkExportButtonTitle: t`Export`,
-        selectAllTitle: t`Select all`,
-        selectedLabel: t`Selected`,
-        select2Options: {
-            width: '100%',
-        },
-    });
+    const themesSelectEl = document.getElementById('themes');
+    if (themesSelectEl instanceof HTMLSelectElement) {
+        enhanceLukerSelect(themesSelectEl, {
+            searchPlaceholder: t`Search...`,
+            translate,
+            actions: {
+                deleteButtonTitle: t`Delete a theme`,
+                canDelete: ({ element }) => {
+                    const name = element?.dataset?.themeName || '';
+                    const source = element?.dataset?.themeSource || '';
+                    return source === 'user' && Boolean(name) && themeManager.hasUserTheme(name);
+                },
+                onDelete: async ({ element }) => {
+                    const name = element?.dataset?.themeName || '';
+                    if (!name) {
+                        return;
+                    }
+                    await deleteThemeInteractive(name);
+                },
+                onBulkDelete: async (items) => {
+                    const names = Array.from(new Set(
+                        items
+                            .filter((item) => item.element?.dataset?.themeSource === 'user')
+                            .map((item) => item.element?.dataset?.themeName || '')
+                            .filter(Boolean),
+                    ));
+                    if (!names.length) {
+                        return;
+                    }
+                    await deleteThemesInteractive(names);
+                },
+                bulkDeleteButtonTitle: t`Delete a theme`,
+                onBulkExport: async (items) => {
+                    const names = Array.from(new Set(
+                        items
+                            .filter((item) => item.element?.dataset?.themeSource === 'user')
+                            .map((item) => item.element?.dataset?.themeName || '')
+                            .filter(Boolean),
+                    ));
+                    if (!names.length) {
+                        return;
+                    }
+                    try {
+                        await exportUserThemesAsZip(names);
+                    } catch (error) {
+                        console.error('Failed to export themes', error);
+                        toastr.error(String(error?.message || error), t`Failed to export themes`);
+                    }
+                },
+                bulkExportButtonTitle: t`Export`,
+                selectAllTitle: t`Select all`,
+                selectedLabel: t`Selected`,
+            },
+        });
+    }
 
     $('#movingUIPresets').on('change', async function () {
         console.log('saw MUI preset change');

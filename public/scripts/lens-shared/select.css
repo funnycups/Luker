@@ -551,6 +551,14 @@
     background: rgba(240, 113, 120, 0.14);
 }
 
+/* Hide per-row/group actions and the group toolbar while batch selection is active. */
+.luker-select-panel.is-multiselect-active .luker-select-option__delete,
+.luker-select-panel.is-multiselect-active .luker-select-option__group,
+.luker-select-panel.is-multiselect-active .luker-select-group__actions,
+.luker-select-panel.is-multiselect-active .luker-select-group-toolbar {
+    display: none;
+}
+
 /* ---- Group context menu popover ---- */
 .luker-select-ctx-menu {
     inset: auto;

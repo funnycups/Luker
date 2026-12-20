@@ -3,6 +3,9 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import {
     createLukerSelect,
@@ -393,5 +396,95 @@ describe('lens-shared select engine', () => {
         expect(isLukerSelectActive(host)).toBe(false);
         expect(host.querySelector('.luker-select')).toBeNull();
         expect(host.querySelector('select.luker-select-native')).toBeNull();
+    });
+
+    test('bridges jQuery .val().trigger("change") to sync trigger label and unbinds .lukerSelect on destroy', () => {
+        const __dirname = path.dirname(fileURLToPath(import.meta.url));
+        const jqSource = fs.readFileSync(
+            path.resolve(__dirname, '../../public/lib/jquery-3.5.1.min.js'),
+            'utf8',
+        );
+        const origJQuery = window.jQuery;
+        const origDollar = window.$;
+        const factory = new Function('window', 'document', jqSource);
+        factory.call(window, window, document);
+        try {
+            const select = document.createElement('select');
+            populateOptions(select, [
+                { value: 'a', label: 'Alpha', selected: true },
+                { value: 'b', label: 'Beta' },
+            ]);
+            document.body.appendChild(select);
+
+            const handle = enhanceLukerSelect(select);
+            expect(handle.trigger.querySelector('.luker-select-trigger__label')?.textContent).toBe('Alpha');
+
+            const boundBefore = (window.jQuery._data(select, 'events')?.change || [])
+                .filter((ev) => ev.namespace === 'lukerSelect');
+            expect(boundBefore).toHaveLength(1);
+
+            window.jQuery(select).val('b').trigger('change');
+            expect(handle.trigger.querySelector('.luker-select-trigger__label')?.textContent).toBe('Beta');
+
+            select.value = 'a';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            expect(handle.trigger.querySelector('.luker-select-trigger__label')?.textContent).toBe('Alpha');
+
+            destroyLukerSelect(select);
+            const boundAfter = (window.jQuery._data(select, 'events')?.change || [])
+                .filter((ev) => ev.namespace === 'lukerSelect');
+            expect(boundAfter).toHaveLength(0);
+        } finally {
+            window.jQuery = origJQuery;
+            window.$ = origDollar;
+        }
+    });
+
+    test('readNativeModel omits hidden options from dropdown list while preserving selected trigger label', () => {
+        const flat = document.createElement('select');
+        const hiddenOpt = document.createElement('option');
+        hiddenOpt.value = 'search';
+        hiddenOpt.textContent = 'Search';
+        hiddenOpt.hidden = true;
+        hiddenOpt.selected = true;
+        flat.appendChild(hiddenOpt);
+        const optA = document.createElement('option');
+        optA.value = 'a';
+        optA.textContent = 'Alpha';
+        flat.appendChild(optA);
+        const optB = document.createElement('option');
+        optB.value = 'b';
+        optB.textContent = 'Beta';
+        flat.appendChild(optB);
+        document.body.appendChild(flat);
+
+        const flatHandle = enhanceLukerSelect(flat);
+        expect(flatHandle.trigger.querySelector('.luker-select-trigger__label')?.textContent).toBe('Search');
+        flatHandle.open();
+        expect(Array.from(document.querySelectorAll('.luker-select-option'), (el) => el.dataset.value))
+            .toEqual(['a', 'b']);
+        flatHandle.close();
+
+        const grouped = document.createElement('select');
+        const group = document.createElement('optgroup');
+        group.label = 'Group';
+        const gHidden = document.createElement('option');
+        gHidden.value = 'hidden-g';
+        gHidden.textContent = 'Hidden G';
+        gHidden.hidden = true;
+        const gShown = document.createElement('option');
+        gShown.value = 'shown-g';
+        gShown.textContent = 'Shown G';
+        group.appendChild(gHidden);
+        group.appendChild(gShown);
+        grouped.appendChild(group);
+        document.body.appendChild(grouped);
+
+        const groupedHandle = enhanceLukerSelect(grouped);
+        groupedHandle.open();
+        document.querySelector('.luker-select-group').click();
+        expect(Array.from(document.querySelectorAll('.luker-select-option'), (el) => el.dataset.value))
+            .toEqual(['shown-g']);
+        groupedHandle.close();
     });
 });

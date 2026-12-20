@@ -24,7 +24,7 @@ import {
     this_chid,
 } from '../script.js';
 import { groups, selected_group } from './group-chats.js';
-import { t } from './i18n.js';
+import { t, translate } from './i18n.js';
 import { instruct_presets } from './instruct-mode.js';
 import { ensureKoboldPresetHydrated, kai_settings } from './kai-settings.js';
 import { convertNovelPreset, ensureNovelPresetHydrated } from './nai-settings.js';
@@ -82,8 +82,8 @@ import {
     world_names,
 } from './world-info.js';
 import { showUndoToast } from './undo-toast.js';
-import { initActionableSingleSelect } from './select2-actionable-single.js';
-import { buildBulkDeleteConfirmBody } from './select2-multiselect.js';
+import { enhanceLukerSelect, refreshOpenLukerSelect } from './lens-shared/select.js';
+import { buildBulkDeleteConfirmBody } from './lens-shared/select-actions.js';
 import { downloadTextFilesAsZip } from './zip-export.js';
 
 const presetManagers = {};
@@ -398,55 +398,54 @@ function registerPresetManagers() {
             primaryManager ??= presetManagers[apiId];
         }
 
-        if (primaryManager && e instanceof HTMLSelectElement && !e.dataset.lukerActionableSingleSelectBound) {
-            e.dataset.lukerActionableSingleSelectBound = '1';
-            initActionableSingleSelect($(e), {
-                searchInputPlaceholder: t`Search...`,
-                deleteButtonTitle: primaryManager.isAdvancedFormatting() ? t`Delete template` : t`Delete preset`,
-                canDelete: ({ text, element }) => primaryManager.canDeletePreset(text, element),
-                onDelete: async ({ text, element }) => {
-                    await primaryManager.deletePresetInteractive(text, element);
-                },
-                onBulkDelete: async (items) => {
-                    await primaryManager.deletePresetsInteractive(items.map((item) => item.text));
-                },
-                bulkDeleteButtonTitle: primaryManager.isAdvancedFormatting() ? t`Delete template` : t`Delete preset`,
-                onBulkExport: async (items) => {
-                    try {
-                        await primaryManager.exportPresetsAsZip(items.map((item) => item.text));
-                    } catch (error) {
-                        console.error('Failed to export presets', error);
-                        toastr.error(String(error?.message || error), t`Failed to export presets`);
-                    }
-                },
-                bulkExportButtonTitle: t`Export`,
-                selectAllTitle: t`Select all`,
-                selectedLabel: t`Selected`,
-                select2Options: {
-                    width: '100%',
-                },
-                presetGroupCallbacks: {
-                    getGroups: () => primaryManager.getPresetGroups(),
-                    getGroupForPreset: (name) => primaryManager.getGroupForPreset(name),
-                    getGroupDepth: (groupId) => primaryManager.getGroupDepth(groupId),
-                    rebuild: () => {
-                        primaryManager.rebuildSelectWithGroups();
+        if (primaryManager && e instanceof HTMLSelectElement) {
+            enhanceLukerSelect(e, {
+                searchPlaceholder: t`Search...`,
+                translate,
+                actions: {
+                    deleteButtonTitle: primaryManager.isAdvancedFormatting() ? t`Delete template` : t`Delete preset`,
+                    canDelete: ({ text, element }) => primaryManager.canDeletePreset(text, element),
+                    onDelete: async ({ text, element }) => {
+                        await primaryManager.deletePresetInteractive(text, element);
                     },
-                    createGroup: async (name, parentId) => {
-                        const id = primaryManager.createPresetGroup(name, parentId || null);
-                        return id;
+                    onBulkDelete: async (items) => {
+                        await primaryManager.deletePresetsInteractive(items.map((item) => item.text));
                     },
-                    renameGroup: async (groupId, newName) => {
-                        primaryManager.renamePresetGroup(groupId, newName);
+                    bulkDeleteButtonTitle: primaryManager.isAdvancedFormatting() ? t`Delete template` : t`Delete preset`,
+                    onBulkExport: async (items) => {
+                        try {
+                            await primaryManager.exportPresetsAsZip(items.map((item) => item.text));
+                        } catch (error) {
+                            console.error('Failed to export presets', error);
+                            toastr.error(String(error?.message || error), t`Failed to export presets`);
+                        }
                     },
-                    deleteGroup: async (groupId) => {
-                        primaryManager.deletePresetGroup(groupId);
-                    },
-                    addToGroup: async (presetName, groupId) => {
-                        primaryManager.addPresetToGroup(presetName, groupId);
-                    },
-                    removeFromGroup: async (presetName) => {
-                        primaryManager.removePresetFromGroup(presetName);
+                    bulkExportButtonTitle: t`Export`,
+                    selectAllTitle: t`Select all`,
+                    selectedLabel: t`Selected`,
+                    presetGroupCallbacks: {
+                        getGroups: () => primaryManager.getPresetGroups(),
+                        getGroupForPreset: (name) => primaryManager.getGroupForPreset(name),
+                        getGroupDepth: (groupId) => primaryManager.getGroupDepth(groupId),
+                        rebuild: () => {
+                            primaryManager.rebuildSelectWithGroups();
+                        },
+                        createGroup: async (name, parentId) => {
+                            const id = primaryManager.createPresetGroup(name, parentId || null);
+                            return id;
+                        },
+                        renameGroup: async (groupId, newName) => {
+                            primaryManager.renamePresetGroup(groupId, newName);
+                        },
+                        deleteGroup: async (groupId) => {
+                            primaryManager.deletePresetGroup(groupId);
+                        },
+                        addToGroup: async (presetName, groupId) => {
+                            primaryManager.addPresetToGroup(presetName, groupId);
+                        },
+                        removeFromGroup: async (presetName) => {
+                            primaryManager.removePresetFromGroup(presetName);
+                        },
                     },
                 },
             });
@@ -724,7 +723,6 @@ class PresetManager {
         return Array.from(new Set(
             $(this.select)
                 .find('option')
-                .filter((_, el) => el.dataset?.presetGroupHeader !== 'true')
                 .map((_, el) => String(el.text ?? '').replace(/^[\u00A0]+/, ''))
                 .toArray()
                 .filter(Boolean),
@@ -754,9 +752,6 @@ class PresetManager {
             ? String(origin.avatar || '').trim()
             : '';
         const matchingOptions = $(this.select).find('option').filter(function () {
-            if (this.dataset?.presetGroupHeader === 'true') {
-                return false;
-            }
             const isCardBound = this.getAttribute('data-luker-char-bound') === '1';
             if (originKind === 'global' && isCardBound) {
                 return false;
@@ -859,10 +854,6 @@ class PresetManager {
      * @returns {boolean}
      */
     canDeletePreset(name, optionElement = null) {
-        if (optionElement instanceof HTMLOptionElement && optionElement.dataset?.presetGroupHeader === 'true') {
-            return false;
-        }
-
         const resolvedName = this.resolvePresetName(name);
         if (!resolvedName) {
             return false;
@@ -1125,9 +1116,6 @@ class PresetManager {
             const { preset_names, presets, settings } = this.getPresetListRaw();
             const isAdvanced = this.isAdvancedFormatting();
             const $targetOption = $(this.select).find('option').filter(function () {
-                if (this.dataset?.presetGroupHeader === 'true') {
-                    return false;
-                }
                 if (this.getAttribute('data-luker-char-bound') === '1') {
                     return false;
                 }
@@ -1373,6 +1361,10 @@ class PresetManager {
         } else {
             presets.push(storedPreset);
             const value = presets.length - 1;
+            const selectEl = this.select?.[0] ?? this.select;
+            const prevValue = selectEl instanceof HTMLSelectElement && selectEl.selectedIndex >= 0
+                ? selectEl.value
+                : null;
 
             if (this.isKeyedApi()) {
                 preset_names[value] = name;
@@ -1380,6 +1372,8 @@ class PresetManager {
                 $(this.select).append(option);
                 if (select) {
                     $(this.select).val(name).trigger('change');
+                } else if (prevValue !== null) {
+                    selectEl.value = prevValue;
                 }
             } else {
                 preset_names[name] = value;
@@ -1387,6 +1381,8 @@ class PresetManager {
                 $(this.select).append(option);
                 if (select) {
                     $(this.select).val(value).trigger('change');
+                } else if (prevValue !== null) {
+                    selectEl.value = prevValue;
                 }
             }
         }
@@ -1731,9 +1727,6 @@ class PresetManager {
             markPresetDeleted(this.apiId, nameToDelete);
             if (this.isKeyedApi()) {
                 $(this.select).find('option').filter(function () {
-                    if (this.dataset?.presetGroupHeader === 'true') {
-                        return false;
-                    }
                     return $(this).val() === nameToDelete || $(this).text() === nameToDelete;
                 }).remove();
 
@@ -1759,9 +1752,6 @@ class PresetManager {
                     }
                 } else {
                     $(this.select).find('option').filter(function () {
-                        if (this.dataset?.presetGroupHeader === 'true') {
-                            return false;
-                        }
                         if (this.getAttribute('data-luker-char-bound') === '1') {
                             return false;
                         }
@@ -2574,161 +2564,13 @@ class PresetManager {
     }
 
     /**
-     * Rebuilds the select element with group structure.
-     * Card-bound optgroup stays at the top; ungrouped global presets come next,
-     * followed by each group as a collapsible section.
+     * Refreshes the enhanced preset selector from its current real `<option>`
+     * elements and structured preset group definitions.
      */
     rebuildSelectWithGroups() {
-        const $select = $(this.select);
-        const currentValue = $select.val();
-        const groups = this.getPresetGroups();
-        const hasStaleGroupDom = $select.find('option[data-preset-group-header="true"], option[data-preset-group-member="true"]').length > 0;
-
-        if (!groups.length && !hasStaleGroupDom) {
-            return;
-        }
-
-        const existingCardOptgroup = $select.find('optgroup[data-luker-card-bound="1"]').first();
-        const cardBoundLabel = existingCardOptgroup.length ? existingCardOptgroup.attr('label') : t`Card-bound`;
-        const cardBoundOptions = [];
-        const globalOptions = [];
-
-        $select.find('option').each((_, el) => {
-            if (el.dataset?.presetGroupHeader === 'true') {
-                return;
-            }
-            const cleanText = String(el.textContent ?? '').replace(/^[\u00A0]+/, '');
-            const isCardBound = el.getAttribute('data-luker-char-bound') === '1';
-            const record = {
-                value: el.value,
-                text: cleanText,
-                selected: el.selected,
-                isCardBound,
-            };
-            if (isCardBound) {
-                cardBoundOptions.push(record);
-            } else {
-                globalOptions.push(record);
-            }
-        });
-
-        $select.empty();
-
-        if (cardBoundOptions.length > 0) {
-            const $cardGroup = $('<optgroup></optgroup>')
-                .attr('label', cardBoundLabel || t`Card-bound`)
-                .attr('data-luker-card-bound', '1');
-            for (const opt of cardBoundOptions) {
-                const $option = $('<option></option>')
-                    .val(opt.value)
-                    .text(opt.text)
-                    .attr('data-luker-char-bound', '1');
-                $cardGroup.append($option);
-            }
-            $select.append($cardGroup);
-        }
-
-        if (!groups.length) {
-            for (const opt of globalOptions) {
-                $select.append($('<option></option>').val(opt.value).text(opt.text));
-            }
-            if (currentValue) {
-                $select.val(currentValue);
-            }
-            if ($select.data('select2')) {
-                $select.trigger('change.select2');
-            }
-            return;
-        }
-
-        const groupMap = new Map(groups.map(g => [g.id, g]));
-        const renderedGroups = new Set();
-        const consumedGlobalIndices = new Set();
-
-        const groupedPresets = new Set();
-        for (const group of groups) {
-            for (const presetName of Array.isArray(group.presets) ? group.presets : []) {
-                groupedPresets.add(presetName);
-            }
-        }
-
-        // Add ungrouped global presets first
-        for (let i = 0; i < globalOptions.length; i++) {
-            const opt = globalOptions[i];
-            if (!groupedPresets.has(opt.text)) {
-                consumedGlobalIndices.add(i);
-                $select.append($('<option></option>').val(opt.value).text(opt.text));
-            }
-        }
-
-        const renderGroup = (group, depth, effectiveParentId) => {
-            if (!group || renderedGroups.has(group.id)) {
-                return;
-            }
-            renderedGroups.add(group.id);
-
-            const $header = $('<option></option>')
-                .val(`__group_header__${group.id}`)
-                .text(group.name)
-                .attr('data-preset-group-id', group.id)
-                .attr('data-preset-group-header', 'true')
-                .attr('data-depth', depth);
-            if (effectiveParentId) {
-                $header.attr('data-preset-group-parent-id', effectiveParentId);
-            }
-            $header.prop('disabled', true);
-            $select.append($header);
-
-            for (const presetName of Array.isArray(group.presets) ? group.presets : []) {
-                const optIdx = globalOptions.findIndex((o, idx) => !consumedGlobalIndices.has(idx) && o.text === presetName);
-                if (optIdx !== -1) {
-                    consumedGlobalIndices.add(optIdx);
-                    const opt = globalOptions[optIdx];
-                    const $option = $('<option></option>')
-                        .val(opt.value)
-                        .text(opt.text)
-                        .attr('data-preset-group-id', group.id)
-                        .attr('data-preset-group-member', 'true')
-                        .attr('data-depth', depth);
-                    $select.append($option);
-                }
-            }
-
-            const childGroups = this.getGroupChildren(group.id);
-            for (const child of childGroups) {
-                renderGroup(child, depth + 1, group.id);
-            }
-        };
-
-        // Top-level groups plus orphaned groups (whose parentId does not exist)
-        const rootGroups = groups.filter(g => !g.parentId || !groupMap.has(g.parentId));
-        for (const group of rootGroups) {
-            renderGroup(group, 0, null);
-        }
-
-        // Pure cycle components whose members all point to each other
-        for (const group of groups) {
-            if (!renderedGroups.has(group.id)) {
-                renderGroup(group, 0, null);
-            }
-        }
-
-        // Safety net: any remaining unconsumed global option stays visible
-        for (let i = 0; i < globalOptions.length; i++) {
-            if (!consumedGlobalIndices.has(i)) {
-                const opt = globalOptions[i];
-                $select.append($('<option></option>').val(opt.value).text(opt.text));
-            }
-        }
-
-        // Restore selection
-        if (currentValue) {
-            $select.val(currentValue);
-        }
-
-        // Refresh select2 if initialized
-        if ($select.data('select2')) {
-            $select.trigger('change.select2');
+        const selectEl = this.select?.[0] ?? this.select;
+        if (selectEl instanceof HTMLSelectElement) {
+            refreshOpenLukerSelect(selectEl);
         }
     }
 

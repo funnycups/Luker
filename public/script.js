@@ -316,6 +316,7 @@ import { hideLoader, isLoaderVisible, showLoader } from './scripts/loader.js';
 import { loader } from './scripts/action-loader.js';
 import { BulkEditOverlay } from './scripts/BulkEditOverlay.js';
 import { initTextGenModels, initTextGenModelSelects } from './scripts/textgen-models.js';
+import { enhanceContainerSelects, syncLukerSelect } from './scripts/lens-shared/select.js';
 import { appendFileContent, hasPendingFileAttachment, populateFileAttachment, decodeStyleTags, encodeStyleTags, hideChatMessageRange, isExternalMediaAllowed, preserveNeutralChat, restoreNeutralChat, formatCreatorNotes, initChatUtilities, addDOMPurifyHooks } from './scripts/chats.js';
 import { wireEntryPoints as wireChatMergeSplit } from './scripts/chat-merge-split.js';
 import { autoSelectPreset, getPresetManager, initPresetManager } from './scripts/preset-manager.js';
@@ -740,6 +741,7 @@ function syncUpdateCenterControls() {
             placeholderOption.hidden = Boolean(ringValue);
         }
         ringSelect.value = ringValue;
+        syncLukerSelect(ringSelect);
     }
 }
 
@@ -1317,6 +1319,18 @@ async function firstLoadInit() {
         { name: 'initInputMarkdown', run: () => initInputMarkdown() },
         { name: 'initServerHistory', run: () => initServerHistory() },
         { name: 'initUserSettingsUi', run: () => initUserSettingsUi() },
+        {
+            name: 'enhanceHighFrequencyPanelSelects',
+            run: () => {
+                enhanceContainerSelects(document.getElementById('user-settings-block'), {
+                    options: { translate },
+                });
+                enhanceContainerSelects(document.getElementById('rm_api_block'), {
+                    excludeSelector: '#featherless_model',
+                    options: { translate },
+                });
+            },
+        },
         { name: 'initSettingsSearch', run: () => initSettingsSearch() },
         { name: 'initBulkEdit', run: () => initBulkEdit() },
         { name: 'initReasoning', run: () => initReasoning() },

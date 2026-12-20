@@ -178,7 +178,7 @@ function defaultIsGroupableItem(item) {
  *   getMountTarget: () => HTMLElement,
  *   onGroupDeleted?: (groupId: string) => void,
  *   onSelectionChange?: () => void,
- *   onContextMenuDismissed?: () => void,
+ *   close?: () => void,
  * }} ctx
  */
 export function createActionableExtensions(ctx) {
@@ -192,6 +192,7 @@ export function createActionableExtensions(ctx) {
         getMountTarget,
         onGroupDeleted = null,
         onSelectionChange = null,
+        close = null,
     } = ctx;
 
     const doc = selectEl.ownerDocument || document;
@@ -691,6 +692,7 @@ export function createActionableExtensions(ctx) {
                     event.preventDefault();
                     event.stopPropagation();
                     if (!canDelete(itemData)) return;
+                    close?.();
                     await onDelete(itemData);
                 },
             }, actionIcon(doc, 'trash', 13));
@@ -833,6 +835,7 @@ export function createActionableExtensions(ctx) {
                     event.stopPropagation();
                     const items = getSelectedItems();
                     if (!items.length) return;
+                    close?.();
                     await onBulkExport(items);
                 },
             }, makeEl(doc, 'span', { text: bulkExportTitle }))
@@ -849,6 +852,7 @@ export function createActionableExtensions(ctx) {
                     event.stopPropagation();
                     const items = getSelectedItems();
                     if (!items.length) return;
+                    close?.();
                     await onBulkDelete(items);
                 },
             }, makeEl(doc, 'span', { text: bulkDeleteTitle }))

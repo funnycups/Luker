@@ -117,11 +117,11 @@ function readNativeModel(selectEl, actionExt = null) {
     if (actionExt?.hasGroups) {
         const flatOptions = [];
         for (const child of children) {
-            if (child.tagName === 'OPTION') {
+            if (child.tagName === 'OPTION' && !child.hidden) {
                 flatOptions.push(optionToItem(child));
             } else if (child.tagName === 'OPTGROUP') {
                 for (const opt of child.children) {
-                    if (opt.tagName === 'OPTION') {
+                    if (opt.tagName === 'OPTION' && !opt.hidden) {
                         flatOptions.push(optionToItem(opt, Boolean(child.disabled)));
                     }
                 }
@@ -132,7 +132,7 @@ function readNativeModel(selectEl, actionExt = null) {
 
     if (!hasOptgroups) {
         const ungrouped = children
-            .filter((el) => el.tagName === 'OPTION')
+            .filter((el) => el.tagName === 'OPTION' && !el.hidden)
             .map((opt) => optionToItem(opt));
         return {
             pinned: [],
@@ -150,7 +150,7 @@ function readNativeModel(selectEl, actionExt = null) {
     let groupSeq = 0;
 
     for (const child of children) {
-        if (child.tagName === 'OPTION') {
+        if (child.tagName === 'OPTION' && !child.hidden) {
             const item = optionToItem(child);
             ungrouped.push(item);
             flatOptions.push(item);
@@ -159,7 +159,7 @@ function readNativeModel(selectEl, actionExt = null) {
             const groupDisabled = Boolean(child.disabled);
             const items = [];
             for (const opt of child.children) {
-                if (opt.tagName !== 'OPTION') continue;
+                if (opt.tagName !== 'OPTION' || opt.hidden) continue;
                 const item = optionToItem(opt, groupDisabled);
                 items.push(item);
                 flatOptions.push(item);
@@ -541,6 +541,7 @@ export function enhanceLukerSelect(selectEl, options = {}) {
                 syncBulkToolbar();
                 positionPanel();
             },
+            close: () => close({ restoreFocus: false }),
         });
     };
 
@@ -1042,6 +1043,9 @@ export function enhanceLukerSelect(selectEl, options = {}) {
                 contentEl.textContent = String(item.label ?? '');
             }
 
+            const hasInteractiveContent = Boolean(contentEl.querySelector('a[href], button'));
+            const useDivRowTag = useActionRowTag || hasInteractiveContent;
+
             const checkEl = !checkbox
                 ? h('span', { class: cls(compat, 'luker-select-option__check'), 'aria-hidden': 'true' },
                     isSelected ? sharedIcon('check', { size: 13 }) : null)
@@ -1071,6 +1075,12 @@ export function enhanceLukerSelect(selectEl, options = {}) {
                 },
                 onClick: (event) => {
                     if (item.disabled) return;
+                    const interactiveTarget = event.target instanceof Element
+                        ? event.target.closest('a[href], button')
+                        : null;
+                    if (interactiveTarget && interactiveTarget !== row) {
+                        return;
+                    }
                     if (actionExt?.isBatchActive() && actionExt.canSelectItemForBulk(item)) {
                         event.preventDefault();
                         event.stopPropagation();
@@ -1087,7 +1097,7 @@ export function enhanceLukerSelect(selectEl, options = {}) {
                 },
             };
 
-            if (!useActionRowTag) {
+            if (!useDivRowTag) {
                 rowProps.type = 'button';
                 rowProps.disabled = Boolean(item.disabled);
             } else if (item.disabled) {
@@ -1095,7 +1105,7 @@ export function enhanceLukerSelect(selectEl, options = {}) {
             }
 
             const row = h(
-                useActionRowTag ? 'div' : 'button',
+                useDivRowTag ? 'div' : 'button',
                 rowProps,
                 checkbox,
                 contentEl,
@@ -1483,6 +1493,12 @@ export function enhanceLukerSelect(selectEl, options = {}) {
         destroyed = true;
         actionExt?.destroy?.();
         persistentAbort.abort();
+        if (hostJQuery) {
+            const jqSelect = hostJQuery(selectEl);
+            if (typeof jqSelect?.off === 'function') {
+                jqSelect.off('change.lukerSelect', onJQueryChange);
+            }
+        }
         observer.disconnect();
         CONTROLLERS.delete(selectEl);
 
@@ -1558,6 +1574,19 @@ export function enhanceLukerSelect(selectEl, options = {}) {
 
     selectEl.addEventListener('change', onNativeValueEvent, { signal: persistentAbort.signal });
     selectEl.addEventListener('input', onNativeValueEvent, { signal: persistentAbort.signal });
+
+    const hostWin = doc.defaultView || globalThis.window;
+    const hostJQuery = typeof hostWin?.jQuery === 'function' ? hostWin.jQuery : null;
+    const onJQueryChange = (event) => {
+        if (event?.originalEvent) return;
+        onNativeValueEvent();
+    };
+    if (hostJQuery) {
+        const jqSelect = hostJQuery(selectEl);
+        if (typeof jqSelect?.on === 'function') {
+            jqSelect.on('change.lukerSelect', onJQueryChange);
+        }
+    }
 
     const observer = new MutationObserver(() => {
         if (!destroyed) {
@@ -1843,6 +1872,44 @@ export function syncLukerSelect(selectEl, nextValue) {
     const ctrl = CONTROLLERS.get(selectEl);
     if (ctrl) {
         ctrl.sync(nextValue);
+    }
+}
+
+/**
+ * Progressively enhance all unenhanced `<select>` descendants inside `container`.
+ * Skips controls that are already managed by `luker-select`, marked with
+ * `[data-luker-select-skip]`, or matched by `excludeSelector`.
+ *
+ * @param {Element | Document | null | undefined} container
+ * @param {{
+ *   excludeSelector?: string,
+ *   options?: object,
+ *   getOptions?: ((selectEl: HTMLSelectElement) => object) | null,
+ * }} [config]
+ * @returns {Array<ReturnType<typeof enhanceLukerSelect>>}
+ */
+export function enhanceContainerSelects(container, { excludeSelector = '', options = {}, getOptions = null } = {}) {
+    if (!container || typeof container.querySelectorAll !== 'function') return [];
+    const handles = [];
+    for (const selectEl of container.querySelectorAll('select')) {
+        if (!(selectEl instanceof HTMLSelectElement)) continue;
+        if (CONTROLLERS.has(selectEl) || selectEl.classList.contains('luker-select-native')) continue;
+        if (selectEl.matches('[data-luker-select-skip]')) continue;
+        if (excludeSelector && selectEl.matches(excludeSelector)) continue;
+        const resolvedOptions = typeof getOptions === 'function' ? (getOptions(selectEl) ?? {}) : options;
+        handles.push(enhanceLukerSelect(selectEl, resolvedOptions));
+    }
+    return handles;
+}
+
+/**
+ * Re-sync all enhanced `luker-select` controls inside `rootEl` without emitting `change` events.
+ * @param {Element | Document | null | undefined} rootEl
+ */
+export function syncLukerSelectsIn(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+    for (const selectEl of rootEl.querySelectorAll('select.luker-select-native')) {
+        syncLukerSelect(/** @type {HTMLSelectElement} */ (selectEl));
     }
 }
 

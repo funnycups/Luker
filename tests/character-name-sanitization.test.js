@@ -240,11 +240,6 @@ jest.unstable_mockModule('../public/scripts/personas.js', () => ({
     setPersonaDescription: jest.fn(),
     user_avatar: '',
 }));
-jest.unstable_mockModule('../public/scripts/select2-actionable-single.js', () => ({
-    initActionableSingleSelect: jest.fn(),
-    refreshOpenDropdown: jest.fn(),
-}));
-jest.unstable_mockModule('../public/scripts/select2-multiselect.js', () => ({ buildBulkDeleteConfirmBody: jest.fn() }));
 jest.unstable_mockModule('../public/scripts/zip-export.js', () => ({ downloadTextFilesAsZip: jest.fn() }));
 jest.unstable_mockModule('../public/scripts/undo-toast.js', () => ({ showUndoToast: jest.fn() }));
 jest.unstable_mockModule('../public/scripts/named-resource-read.js', () => ({ readWorldInfoDocument: jest.fn(async () => null) }));

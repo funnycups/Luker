@@ -190,12 +190,6 @@ jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
     updateReverseProxyConflictWarning: jest.fn(),
     whenChatCompletionModelListReady: jest.fn(async () => {}),
 }));
-jest.unstable_mockModule('../../public/scripts/select2-actionable-single.js', () => ({
-    initActionableSingleSelect: jest.fn(),
-}));
-jest.unstable_mockModule('../../public/scripts/select2-multiselect.js', () => ({
-    buildBulkDeleteConfirmBody: () => '',
-}));
 jest.unstable_mockModule('../../public/scripts/undo-toast.js', () => ({
     showUndoToast: jest.fn(),
 }));
@@ -473,6 +467,7 @@ describe('profile switch secret and header isolation (1.1)', () => {
             },
         );
 
+        document.getElementById('rm_api_block').innerHTML = '';
         await init();
         const selectEl = document.getElementById('connection_profiles');
 

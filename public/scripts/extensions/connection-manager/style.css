@@ -12,7 +12,7 @@
 }
 
 #rm_api_block .connection_profile_picker #connection_profiles,
-#rm_api_block .connection_profile_picker .select2-container {
+#rm_api_block .connection_profile_picker .luker-select {
     width: 100% !important;
 }
 

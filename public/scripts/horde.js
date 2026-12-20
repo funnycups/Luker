@@ -10,7 +10,7 @@ import {
 } from '../script.js';
 import { SECRET_KEYS, writeSecret } from './secrets.js';
 import { delay } from './utils.js';
-import { isMobile } from './RossAscends-mods.js';
+import { enhanceLukerSelect, syncLukerSelect } from './lens-shared/select.js';
 import { autoSelectInstructPreset } from './instruct-mode.js';
 import { t } from './i18n.js';
 import { callGenericPopup, POPUP_TYPE } from './popup.js';
@@ -346,6 +346,7 @@ export async function getHordeModels(force) {
         horde_settings.models = [];
     }
 
+    syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('horde_model')));
     setContextSizePreview();
 }
 
@@ -496,18 +497,35 @@ export function initHorde() {
     $('#horde_refresh').on('click', () => getHordeModels(true));
     $('#horde_kudos').on('click', showKudos);
 
-    // Not needed on mobile
-    if (!isMobile()) {
-        $('#horde_model').select2({
-            width: '100%',
+    const hordeModelSelect = document.getElementById('horde_model');
+    if (hordeModelSelect instanceof HTMLSelectElement) {
+        enhanceLukerSelect(hordeModelSelect, {
             placeholder: t`Select Horde models`,
             allowClear: true,
             closeOnSelect: false,
-            templateSelection: function (data) {
-                // Customize the pillbox text by shortening the full text
-                return data.id;
+            renderSelection: (item) => item?.value ?? '',
+            renderOption: (item) => {
+                const rendered = getHordeModelTemplate({
+                    id: item.value,
+                    text: item.label,
+                    element: item.element,
+                });
+                if (rendered?.jquery) {
+                    const nodes = Array.from(rendered).filter(
+                        (node) => node.nodeType !== Node.TEXT_NODE || node.textContent?.trim(),
+                    );
+                    if (nodes.length === 1) {
+                        return nodes[0];
+                    }
+                    if (nodes.length > 1) {
+                        const frag = document.createDocumentFragment();
+                        frag.append(...nodes);
+                        return frag;
+                    }
+                    return item.label;
+                }
+                return rendered;
             },
-            templateResult: getHordeModelTemplate,
         });
     }
 }

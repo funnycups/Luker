@@ -19,11 +19,11 @@ import { FILTER_TYPES, FILTER_STATES, DEFAULT_FILTER_STATE, isFilterState, Filte
 
 import { groupCandidatesFilter, groupMembersFilter, groups, selected_group } from './group-chats.js';
 import { download, onlyUnique, parseJsonFile, uuidv4, getSortableDelay, flashHighlight, equalsIgnoreCaseAndAccents, includesIgnoreCaseAndAccents, removeFromArray, getFreeName, debounce, findChar, escapeHtml } from './utils.js';
+import { destroyLukerSelect, enhanceLukerSelect, syncLukerSelect } from './lens-shared/select.js';
 import { power_user } from './power-user.js';
 import { SlashCommandParser } from './slash-commands/SlashCommandParser.js';
 import { SlashCommand } from './slash-commands/SlashCommand.js';
 import { ARGUMENT_TYPE, SlashCommandArgument, SlashCommandNamedArgument } from './slash-commands/SlashCommandArgument.js';
-import { isMobile } from './RossAscends-mods.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup, callGenericPopup } from './popup.js';
 import { debounce_timeout } from './constants.js';
 import { INTERACTABLE_CONTROL_CLASS } from './keyboard.js';
@@ -1078,6 +1078,7 @@ async function showTagImportPopup(character, existingTags, newTags, folderTags) 
             if (!setting) return;
             power_user.tag_import_setting = setting;
             $('#tag_import_setting').val(power_user.tag_import_setting);
+            syncLukerSelect(/** @type {HTMLSelectElement | null} */ (document.getElementById('tag_import_setting')));
             saveSettingsDebounced();
             console.log('Remembered tag import setting:', Object.entries(tag_import_setting).find(x => x[1] === setting)[0], setting);
         }
@@ -2131,23 +2132,45 @@ async function onTagDeleteClick() {
 
     appendTagToList(popupContent.find('#tag_to_delete'), tag);
 
-    // Make the select control more fancy on not mobile
-    if (!isMobile()) {
-        // Delete the empty option in the dropdown, and make the select2 be empty by default
-        popupContent.find('#merge_tag_select option[value=""]').remove();
-        popupContent.find('#merge_tag_select').select2({
-            width: '50%',
-            placeholder: 'Select tag to merge into',
-            allowClear: true,
-        }).val(null).trigger('change');
+    // Delete the empty option in the dropdown, and leave the select unselected by default.
+    // deleteTag.html has no wrapper root, so `#merge_tag_select` is a top-level sibling.
+    const initialSelect = popupContent.filter('#merge_tag_select').add(popupContent.find('#merge_tag_select'))[0];
+    if (initialSelect instanceof HTMLSelectElement) {
+        initialSelect.querySelector('option[value=""]')?.remove();
+        initialSelect.selectedIndex = -1;
     }
 
-    const result = await callGenericPopup(popupContent, POPUP_TYPE.CONFIRM);
+    let mergeTagId = null;
+    const popup = new Popup(popupContent, POPUP_TYPE.CONFIRM, '', {
+        onOpen: (activePopup) => {
+            const mergeTagSelect = activePopup.dlg.querySelector('#merge_tag_select');
+            if (mergeTagSelect instanceof HTMLSelectElement) {
+                const mergeTagHandle = enhanceLukerSelect(mergeTagSelect, {
+                    placeholder: 'Select tag to merge into',
+                    allowClear: true,
+                });
+                mergeTagHandle.el.style.width = '50%';
+            }
+        },
+        onClosing: (activePopup) => {
+            const mergeTagSelect = activePopup.dlg.querySelector('#merge_tag_select');
+            mergeTagId = mergeTagSelect instanceof HTMLSelectElement && mergeTagSelect.value
+                ? String(mergeTagSelect.value)
+                : null;
+            return true;
+        },
+        onClose: (activePopup) => {
+            const mergeTagSelect = activePopup.dlg.querySelector('#merge_tag_select');
+            if (mergeTagSelect instanceof HTMLSelectElement) {
+                destroyLukerSelect(mergeTagSelect);
+            }
+        },
+    });
+
+    const result = await popup.show();
     if (result !== POPUP_RESULT.AFFIRMATIVE) {
         return;
     }
-
-    const mergeTagId = $('#merge_tag_select').val() ? String($('#merge_tag_select').val()) : null;
 
     // Remove the tag from all entities that use it
     // If we have a replacement tag, add that one instead
