@@ -1016,6 +1016,21 @@ describe('addOpenRouterSignatures', () => {
         expect(messages[0].reasoning_details[0].data).toBe('legacysig');
         expect(messages[0].signature).toBeUndefined();
     });
+
+    test('detects OpenAI GPT/o-series and xAI Grok formats case-insensitively', () => {
+        const cases = [
+            ['Google/Gemini-2.5-Pro', 'google-gemini-v1'],
+            ['Anthropic/Claude-Sonnet-4', 'anthropic-claude-v1'],
+            ['OpenAI/GPT-5', 'openai-responses-v1'],
+            ['openai/o3-mini', 'openai-responses-v1'],
+            ['X-AI/Grok-4', 'xai-responses-v1'],
+        ];
+        for (const [model, expectedFormat] of cases) {
+            const messages = [{ role: 'assistant', content: 'hi', signature: 'sig123' }];
+            mod.addOpenRouterSignatures(messages, model);
+            expect(messages[0].reasoning_details[0].format).toBe(expectedFormat);
+        }
+    });
 });
 
 

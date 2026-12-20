@@ -2,16 +2,19 @@
 
 import { beforeAll, afterEach, describe, expect, jest, test } from '@jest/globals';
 
+const mockChat = [];
+const mockSaveChatConditional = jest.fn(async () => {});
+
 jest.unstable_mockModule('../public/script.js', () => ({
     addOneMessage: jest.fn(),
-    chat: [],
-    event_types: {},
-    eventSource: { on: jest.fn(), emit: jest.fn() },
+    chat: mockChat,
+    event_types: { TOOL_CALLS_PERFORMED: 'tool_calls_performed', TOOL_CALLS_RENDERED: 'tool_calls_rendered' },
+    eventSource: { on: jest.fn(), emit: jest.fn(async () => {}) },
     getGeneratingApi: () => 'openai',
     getGeneratingModel: () => 'gpt-4o',
     main_api: 'openai',
-    saveChatConditional: jest.fn(),
-    system_avatar: '',
+    saveChatConditional: mockSaveChatConditional,
+    system_avatar: 'img/five.png',
     systemUserName: 'System',
 }));
 jest.unstable_mockModule('../public/scripts/openai.js', () => ({
@@ -112,5 +115,61 @@ describe('ToolManager.invokeFunctionTool schema validation', () => {
         const res = await ToolManager.invokeFunctionTool('test_schemaless_tool', '{}');
         expect(res).toBe('done');
         expect(action).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('ToolManager.saveFunctionToolInvocations replay persistence', () => {
+    const originalDocument = globalThis.document;
+
+    afterEach(() => {
+        mockChat.length = 0;
+        mockSaveChatConditional.mockClear();
+        globalThis.document = originalDocument;
+    });
+
+    test('persists standalone_tool_turn and all 6 native replay fields alongside lukerGenerationId', async () => {
+        const makeEl = (tag) => ({
+            tag,
+            classList: { add: () => {} },
+            children: [],
+            textContent: '',
+            append(...nodes) { this.children.push(...nodes); },
+            get outerHTML() { return `<${tag}>${this.textContent}</${tag}>`; },
+        });
+        globalThis.document = { createElement: makeEl };
+
+        const replayExtra = {
+            reasoning: 'internal plan',
+            reasoning_type: 'model',
+            reasoning_signature: 'sig-1',
+            reasoning_blocks: [{ type: 'thinking', thinking: 'internal plan', signature: 'sig-b' }],
+            reasoning_details: [{ type: 'reasoning.encrypted', id: 'rd-1', data: 'enc' }],
+            native_parts: [{ functionCall: { name: 'lookup', args: {} }, thoughtSignature: 'g-sig' }],
+            native_content_blocks: [{ type: 'tool_use', id: 'tc1', name: 'lookup', input: {} }],
+            responses_output_items: [{ type: 'function_call', call_id: 'tc1', name: 'lookup', arguments: '{}' }],
+        };
+
+        await ToolManager.saveFunctionToolInvocations(
+            [{ id: 'tc1', name: 'lookup', displayName: 'Lookup', parameters: '{}', result: 'ok' }],
+            {
+                lukerGenerationId: 'gen-42',
+                lukerGenerationIds: ['gen-41', 'gen-42'],
+                standaloneToolTurn: true,
+                originName: 'Alice',
+                replayExtra,
+            },
+        );
+
+        expect(mockChat).toHaveLength(1);
+        expect(mockChat[0].extra).toMatchObject({
+            isSmallSys: true,
+            standalone_tool_turn: true,
+            tool_origin_name: 'Alice',
+            ...replayExtra,
+        });
+        expect(mockSaveChatConditional).toHaveBeenCalledWith({
+            lukerGenerationId: 'gen-42',
+            lukerGenerationIds: ['gen-41', 'gen-42'],
+        });
     });
 });

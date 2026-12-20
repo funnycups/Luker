@@ -15,6 +15,11 @@ import { runIsolatedImpersonate } from '../impersonate.js';
 import { extractCitationsFromData } from '../lib/citations.js';
 import { shouldSkipIntermediaryFinalizeForToolPreview } from '../lib/streaming-tool-reply.js';
 import {
+    applyToolRoundReplayExtra,
+    extractToolRoundReplayExtra,
+    isInvocationSummaryChatItem,
+} from '../lib/tool-turn-replay.js';
+import {
     computeContinuedGenerationStart,
     resolveGenerationOwnership,
     runTakeoverLifecycle,
@@ -719,7 +724,8 @@ export function createGenerationOrchestrator(host) {
             }
 
             let nextExtra = chatItem.extra;
-            if (regexedMessage !== chatItem.mes && nextExtra && (nextExtra.native_parts || nextExtra.native_content_blocks || nextExtra.responses_output_items)) {
+            const isInvocationSummary = isInvocationSummaryChatItem(chatItem);
+            if (!isInvocationSummary && regexedMessage !== chatItem.mes && nextExtra && (nextExtra.native_parts || nextExtra.native_content_blocks || nextExtra.responses_output_items)) {
                 nextExtra = { ...nextExtra };
                 delete nextExtra.native_parts;
                 delete nextExtra.native_content_blocks;
@@ -770,7 +776,10 @@ export function createGenerationOrchestrator(host) {
                         ownerBlank: Boolean(targetMessage && isBlankMessageText(targetMessage.mes) && !hasMessageReasoning(targetMessage)),
                         ownerMergeable: Boolean(targetMessage)
                             && !targetMessage.is_user
-                            && targetMessage?.extra?.type !== host.system_message_types.NARRATOR,
+                            && targetMessage?.extra?.type !== host.system_message_types.NARRATOR
+                            && chatItem?.extra?.standalone_tool_turn !== true
+                            && owner.ownerCoreIndex < chatItem.index
+                            && !(Array.isArray(targetMessage?.extra?.tool_invocations) && targetMessage.extra.tool_invocations.length > 0),
                     });
                     if (action === 'drop') {
                         consumedSummaryIndexes.add(chatItem.index);
@@ -1869,6 +1878,9 @@ export function createGenerationOrchestrator(host) {
                         && !lastMessage?.extra?.reasoning
                         && (['', '...'].includes(streamProcessor.result) || onlyHadPreview);
                     const toolRoundGenIds = hasToolCalls ? collectPendingGenerationIds(genCtx) : [];
+                    const deletedToolRoundReplayExtra = hasToolCalls && shouldDeleteMessage
+                        ? extractToolRoundReplayExtra({ streamProcessor, messageExtra: lastMessage?.extra })
+                        : null;
                     let invocationResult;
                     let shouldContinueAfterTools = false;
                     if (toolRoundGenIds.length > 0) {
@@ -1889,6 +1901,12 @@ export function createGenerationOrchestrator(host) {
                                     'messageChunk': { value: '' },
                                     'fromStream': { value: true },
                                 });
+                            }
+                        } else if (hasToolCalls && !shouldDeleteMessage && onlyHadPreview && lastMessage) {
+                            const previewReplayExtra = extractToolRoundReplayExtra({ streamProcessor, messageExtra: lastMessage.extra });
+                            if (Object.keys(previewReplayExtra).length > 0) {
+                                lastMessage.extra = lastMessage.extra || {};
+                                applyToolRoundReplayExtra(lastMessage.extra, { replayExtra: previewReplayExtra });
                             }
                         }
                         invocationResult = await host.ToolManager.invokeFunctionTools(streamProcessor.toolCalls, {
@@ -1912,11 +1930,19 @@ export function createGenerationOrchestrator(host) {
 
                             clearStreamingProcessorIfOwned();
                             genCtx.depth = genCtx.depth + 1;
-                            if (toolRoundGenIds.length > 0) {
-                                await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations, {
+                            const saveToolOptions = {
+                                ...(toolRoundGenIds.length > 0 ? {
                                     lukerGenerationId: toolRoundGenIds[toolRoundGenIds.length - 1],
                                     lukerGenerationIds: toolRoundGenIds,
-                                });
+                                } : {}),
+                                ...(shouldDeleteMessage ? {
+                                    standaloneToolTurn: true,
+                                    ...(deletedToolRoundReplayExtra && Object.keys(deletedToolRoundReplayExtra).length > 0 ? { replayExtra: deletedToolRoundReplayExtra } : {}),
+                                    ...(host.getName2?.() ? { originName: host.getName2() } : {}),
+                                } : {}),
+                            };
+                            if (Object.keys(saveToolOptions).length > 0) {
+                                await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations, saveToolOptions);
                             } else {
                                 await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
                             }
@@ -2243,6 +2269,22 @@ export function createGenerationOrchestrator(host) {
             const hasToolCalls = host.ToolManager.hasToolCalls(data);
             const shouldDeleteMessage = genCtx.type !== 'swipe' && ['', '...'].includes(getMessage) && !reasoning;
             const toolRoundGenIds = hasToolCalls ? collectPendingGenerationIds(genCtx) : [];
+            const currentChatBeforeToolDelete = host.getChat();
+            const lastMessageBeforeToolDelete = currentChatBeforeToolDelete[currentChatBeforeToolDelete.length - 1];
+            const deletedToolRoundReplayExtra = hasToolCalls && shouldDeleteMessage
+                ? extractToolRoundReplayExtra({
+                    extracted: {
+                        reasoning,
+                        reasoningSignature,
+                        reasoningBlocks,
+                        reasoningDetails,
+                        nativeParts,
+                        nativeContentBlocks,
+                        responsesOutputItems,
+                    },
+                    messageExtra: lastMessageBeforeToolDelete?.extra,
+                })
+                : null;
             let shouldContinueAfterTools = false;
             if (toolRoundGenIds.length > 0) {
                 host.deferGenerationPersist?.(toolRoundGenIds);
@@ -2267,11 +2309,19 @@ export function createGenerationOrchestrator(host) {
                     }
 
                     genCtx.depth = genCtx.depth + 1;
-                    if (toolRoundGenIds.length > 0) {
-                        await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations, {
+                    const saveToolOptions = {
+                        ...(toolRoundGenIds.length > 0 ? {
                             lukerGenerationId: toolRoundGenIds[toolRoundGenIds.length - 1],
                             lukerGenerationIds: toolRoundGenIds,
-                        });
+                        } : {}),
+                        ...(shouldDeleteMessage ? {
+                            standaloneToolTurn: true,
+                            ...(deletedToolRoundReplayExtra && Object.keys(deletedToolRoundReplayExtra).length > 0 ? { replayExtra: deletedToolRoundReplayExtra } : {}),
+                            ...(host.getName2?.() ? { originName: host.getName2() } : {}),
+                        } : {}),
+                    };
+                    if (Object.keys(saveToolOptions).length > 0) {
+                        await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations, saveToolOptions);
                     } else {
                         await host.ToolManager.saveFunctionToolInvocations(invocationResult.invocations);
                     }

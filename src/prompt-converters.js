@@ -1980,16 +1980,17 @@ export function renameAssistantReasoningToReasoningContent(messages) {
  */
 export function addOpenRouterSignatures(messages, model) {
     const getFormatForModel = () => {
-        if (/google\/gemini/.test(model)) {
+        const value = String(model ?? '');
+        if (/google\/gemini/i.test(value)) {
             return 'google-gemini-v1';
         }
-        if (/anthropic\/claude/.test(model)) {
+        if (/anthropic\/claude/i.test(value)) {
             return 'anthropic-claude-v1';
         }
-        if (/openai\/gpt/.test(model)) {
+        if (/openai\/(?:gpt|o\d)/i.test(value)) {
             return 'openai-responses-v1';
         }
-        if (/x-ai\/grok/.test(model)) {
+        if (/x-ai\/grok/i.test(value)) {
             return 'xai-responses-v1';
         }
         return 'unknown';

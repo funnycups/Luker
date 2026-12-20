@@ -13,6 +13,7 @@ import { slashCommandReturnHelper } from './slash-commands/SlashCommandReturnHel
 import { isTrueBoolean } from './utils.js';
 import { resolveModelCapabilities } from './lib/provider-capabilities.js';
 import { validateToolCall } from './lib/tool-call-validation.js';
+import { applyToolRoundReplayExtra } from './lib/tool-turn-replay.js';
 
 /**
  * @typedef {object} ToolInvocation
@@ -1066,26 +1067,29 @@ export class ToolManager {
     }
 
     /**
-     * Saves function tool invocations to the last user chat message extra metadata.
+     * Saves function tool invocations as a compact system message with optional
+     * standalone tool-round replay metadata preserved in `extra`.
      * @param {ToolInvocation[]} invocations Successful tool invocations
-     * @param {{ lukerGenerationId?: string, lukerGenerationIds?: string[] }} [options]
+     * @param {{ lukerGenerationId?: string, lukerGenerationIds?: string[], standaloneToolTurn?: boolean, originName?: string, replayExtra?: Record<string, any> }} [options]
      */
     static async saveFunctionToolInvocations(invocations, options = {}) {
         if (!Array.isArray(invocations) || invocations.length === 0) {
             return;
         }
+        const extra = {
+            isSmallSys: true,
+            tool_invocations: invocations,
+            api: getGeneratingApi(),
+            model: getGeneratingModel(),
+        };
+        applyToolRoundReplayExtra(extra, options);
         const message = {
             name: systemUserName,
             force_avatar: system_avatar,
             is_system: true,
             is_user: false,
             mes: ToolManager.#formatToolInvocationMessage(invocations),
-            extra: {
-                isSmallSys: true,
-                tool_invocations: invocations,
-                api: getGeneratingApi(),
-                model: getGeneratingModel(),
-            },
+            extra,
         };
         chat.push(message);
         await eventSource.emit(event_types.TOOL_CALLS_PERFORMED, invocations);

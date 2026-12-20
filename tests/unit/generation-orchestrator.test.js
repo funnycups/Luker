@@ -905,4 +905,283 @@ describe('createGenerationOrchestrator', () => {
             { source: SWIPE_SOURCE.AUTO_SWIPE, repeated: true, forceMesId: 1 },
         );
     });
+
+    test('streaming pure tool round deletes empty placeholder but preserves all 6 native replay fields and standalone marker', async () => {
+        const nativeEnvelope = {
+            reasoningSignature: 'sig-stream-1',
+            reasoningBlocks: [{ type: 'thinking', thinking: '', signature: 'sig-b1' }],
+            reasoningDetails: [{ type: 'reasoning.encrypted', id: 'rd-1', data: 'enc-1', format: 'anthropic-claude-v1' }],
+            nativeParts: [{ thought: true, thoughtSignature: 'g-sig-1' }, { functionCall: { name: 'lookup', args: {} } }],
+            nativeContentBlocks: [{ type: 'thinking', thinking: '', signature: 'sig-b1' }, { type: 'tool_use', id: 'tc1', name: 'lookup', input: {} }],
+            responsesOutputItems: [{ type: 'reasoning', id: 'rs_1', encrypted_content: 'enc-r1', summary: [] }, { type: 'function_call', call_id: 'tc1', name: 'lookup', arguments: '{}' }],
+        };
+
+        class PureToolStreamingProcessor {
+            constructor() {
+                this.messageId = 1;
+                this.isStopped = false;
+                this.isFinished = true;
+                this.toolCalls = [{ id: 'tc1', function: { name: 'lookup', arguments: '{}' } }];
+                this.result = '';
+                this.showingToolCallPreview = false;
+                this.reasoningHandler = { reasoning: '' };
+                this.recoveredByServerPersistence = false;
+                this.finishReason = 'tool_calls';
+                this.reasoningSignature = nativeEnvelope.reasoningSignature;
+                this.reasoningBlocks = nativeEnvelope.reasoningBlocks;
+                this.reasoningDetails = nativeEnvelope.reasoningDetails;
+                this.nativeParts = nativeEnvelope.nativeParts;
+                this.nativeContentBlocks = nativeEnvelope.nativeContentBlocks;
+                this.responsesOutputItems = nativeEnvelope.responsesOutputItems;
+            }
+            isStaleEpoch() { return false; }
+            async generate() { return ''; }
+            async finalizeIntermediaryMessage() {}
+            async onFinishStreaming() {}
+        }
+
+        const { orchestrator, state, calls } = createHarness({
+            StreamingProcessor: PureToolStreamingProcessor,
+            state: {
+                chat: [
+                    { name: 'User', is_user: true, mes: 'Find the key' },
+                    { name: 'Alice', is_user: false, mes: '', extra: {} },
+                ],
+                ToolManager: {
+                    RECURSE_LIMIT: 5,
+                    isToolCallingSupported: () => true,
+                    canPerformToolCalls: () => true,
+                    hasToolCalls: () => true,
+                    invokeFunctionTools: jest.fn(async () => ({
+                        invocations: [{ id: 'tc1', name: 'lookup', parameters: '{}', result: 'found' }],
+                        stealthCalls: [],
+                        errors: [],
+                    })),
+                    saveFunctionToolInvocations: jest.fn(async () => {}),
+                    showToolCallError: jest.fn(),
+                },
+            },
+            calls: {
+                isStreamingEnabled: jest.fn(() => true),
+                getLastLukerGenerationIdForApi: jest.fn(() => 'gen-stream-pure-1'),
+                deleteLastMessage: jest.fn(async () => { state.chat.pop(); }),
+            },
+        });
+
+        await orchestrator.generateInternal('normal', { depth: 0 }, false);
+
+        expect(calls.deleteLastMessage).toHaveBeenCalledTimes(1);
+        expect(state.ToolManager.saveFunctionToolInvocations).toHaveBeenCalledWith(
+            [{ id: 'tc1', name: 'lookup', parameters: '{}', result: 'found' }],
+            expect.objectContaining({
+                lukerGenerationId: 'gen-stream-pure-1',
+                lukerGenerationIds: ['gen-stream-pure-1'],
+                standaloneToolTurn: true,
+                replayExtra: expect.objectContaining({
+                    reasoning_signature: nativeEnvelope.reasoningSignature,
+                    reasoning_blocks: nativeEnvelope.reasoningBlocks,
+                    reasoning_details: nativeEnvelope.reasoningDetails,
+                    native_parts: nativeEnvelope.nativeParts,
+                    native_content_blocks: nativeEnvelope.nativeContentBlocks,
+                    responses_output_items: nativeEnvelope.responsesOutputItems,
+                }),
+            }),
+        );
+    });
+
+    test('non-streaming pure tool round deletes empty placeholder but preserves all 6 native replay fields and standalone marker', async () => {
+        const nativeEnvelope = {
+            reasoningSignature: 'sig-nonstream-1',
+            reasoningBlocks: [{ type: 'redacted_thinking', data: 'opaque-1' }],
+            reasoningDetails: [{ type: 'reasoning.encrypted', id: 'rd-2', data: 'enc-2', format: 'openai-responses-v1' }],
+            nativeParts: [{ functionCall: { name: 'lookup', args: {} }, thoughtSignature: 'g-sig-2' }],
+            nativeContentBlocks: [{ type: 'redacted_thinking', data: 'opaque-1' }, { type: 'tool_use', id: 'tc2', name: 'lookup', input: {} }],
+            responsesOutputItems: [{ type: 'reasoning', id: 'rs_2', encrypted_content: 'enc-r2', summary: [] }, { type: 'function_call', call_id: 'tc2', name: 'lookup', arguments: '{}' }],
+        };
+
+        const { orchestrator, state, calls } = createHarness({
+            state: {
+                ToolManager: {
+                    RECURSE_LIMIT: 5,
+                    isToolCallingSupported: () => true,
+                    canPerformToolCalls: () => true,
+                    hasToolCalls: () => true,
+                    invokeFunctionTools: jest.fn(async () => ({
+                        invocations: [{ id: 'tc2', name: 'lookup', parameters: '{}', result: 'ok' }],
+                        stealthCalls: [],
+                        errors: [],
+                    })),
+                    saveFunctionToolInvocations: jest.fn(async () => {}),
+                    showToolCallError: jest.fn(),
+                },
+            },
+            calls: {
+                isStreamingEnabled: jest.fn(() => false),
+                getLastLukerGenerationIdForApi: jest.fn(() => 'gen-nonstream-pure-1'),
+                sendGenerationRequest: jest.fn(async () => ({
+                    choices: [{ message: { content: '', tool_calls: [{ id: 'tc2', function: { name: 'lookup', arguments: '{}' } }] }, finish_reason: 'tool_calls' }],
+                })),
+                saveReply: jest.fn(async (args) => {
+                    state.chat.push({
+                        name: state.name2,
+                        is_user: false,
+                        mes: args.getMessage,
+                        extra: {
+                            reasoning_signature: args.reasoningSignature,
+                            reasoning_blocks: args.reasoningBlocks,
+                            reasoning_details: args.reasoningDetails,
+                            native_parts: args.nativeParts,
+                            native_content_blocks: args.nativeContentBlocks,
+                            responses_output_items: args.responsesOutputItems,
+                        },
+                    });
+                    return { type: args.type, getMessage: args.getMessage };
+                }),
+                deleteLastMessage: jest.fn(async () => { state.chat.pop(); }),
+            },
+            host: {
+                extractMessageFromData: jest.fn(() => ''),
+                extractReasoningFromData: jest.fn(() => ''),
+                extractReasoningSignatureFromData: jest.fn(() => nativeEnvelope.reasoningSignature),
+                extractReasoningBlocksFromData: jest.fn(() => nativeEnvelope.reasoningBlocks),
+                extractReasoningDetailsFromData: jest.fn(() => nativeEnvelope.reasoningDetails),
+                extractNativeTurnFromData: jest.fn(() => ({
+                    nativeParts: nativeEnvelope.nativeParts,
+                    nativeContentBlocks: nativeEnvelope.nativeContentBlocks,
+                    responsesOutputItems: nativeEnvelope.responsesOutputItems,
+                })),
+            },
+        });
+
+        await orchestrator.generateInternal('normal', { depth: 0 }, false);
+
+        expect(calls.deleteLastMessage).toHaveBeenCalledTimes(1);
+        expect(state.ToolManager.saveFunctionToolInvocations).toHaveBeenCalledWith(
+            [{ id: 'tc2', name: 'lookup', parameters: '{}', result: 'ok' }],
+            expect.objectContaining({
+                lukerGenerationId: 'gen-nonstream-pure-1',
+                lukerGenerationIds: ['gen-nonstream-pure-1'],
+                standaloneToolTurn: true,
+                replayExtra: expect.objectContaining({
+                    reasoning_signature: nativeEnvelope.reasoningSignature,
+                    reasoning_blocks: nativeEnvelope.reasoningBlocks,
+                    reasoning_details: nativeEnvelope.reasoningDetails,
+                    native_parts: nativeEnvelope.nativeParts,
+                    native_content_blocks: nativeEnvelope.nativeContentBlocks,
+                    responses_output_items: nativeEnvelope.responsesOutputItems,
+                }),
+            }),
+        );
+    });
+
+    test('prompt assembly preserves standalone pure tool turns before final reply without collapsing or stripping native replay on regex edits', async () => {
+        let capturedCoreChat = null;
+        const s1Native = [{ type: 'tool_use', id: 'tc1', name: 'step1', input: {} }];
+        const s2Native = [{ type: 'tool_use', id: 'tc2', name: 'step2', input: {} }];
+
+        const { orchestrator } = createHarness({
+            state: {
+                chat: [
+                    { name: 'User', is_user: true, mes: 'Run two steps' },
+                    {
+                        name: 'System',
+                        is_user: false,
+                        is_system: true,
+                        mes: '<details><summary>Tool calls: step1</summary></details>',
+                        extra: {
+                            isSmallSys: true,
+                            standalone_tool_turn: true,
+                            tool_invocations: [{ id: 'tc1', name: 'step1', parameters: '{}', result: 'r1' }],
+                            native_content_blocks: s1Native,
+                        },
+                    },
+                    {
+                        name: 'System',
+                        is_user: false,
+                        is_system: true,
+                        mes: '<details><summary>Tool calls: step2</summary></details>',
+                        extra: {
+                            isSmallSys: true,
+                            standalone_tool_turn: true,
+                            tool_invocations: [{ id: 'tc2', name: 'step2', parameters: '{}', result: 'r2' }],
+                            native_content_blocks: s2Native,
+                        },
+                    },
+                    { name: 'Alice', is_user: false, mes: 'All done!', extra: { finish_reason: 'stop' } },
+                    { name: 'User', is_user: true, mes: 'Next turn' },
+                ],
+                ToolManager: {
+                    RECURSE_LIMIT: 5,
+                    isToolCallingSupported: () => true,
+                    canPerformToolCalls: () => false,
+                    hasToolCalls: () => false,
+                    invokeFunctionTools: jest.fn(async () => ({ invocations: [], stealthCalls: [], errors: [] })),
+                    saveFunctionToolInvocations: jest.fn(async () => {}),
+                    showToolCallError: jest.fn(),
+                },
+            },
+            host: {
+                // Simulate a prompt-lane AI_OUTPUT regex transforming summary HTML.
+                getRegexedString: jest.fn((text) => String(text).replace('<details>', '<div class="x">')),
+                setOpenAIMessages: jest.fn((coreChat) => {
+                    capturedCoreChat = coreChat;
+                    return [];
+                }),
+            },
+        });
+
+        await orchestrator.generateInternal('normal', {}, true);
+
+        expect(capturedCoreChat).toHaveLength(5);
+        expect(capturedCoreChat[1].extra.tool_invocations).toEqual([{ id: 'tc1', name: 'step1', parameters: '{}', result: 'r1' }]);
+        expect(capturedCoreChat[1].extra.native_content_blocks).toEqual(s1Native);
+        expect(capturedCoreChat[2].extra.tool_invocations).toEqual([{ id: 'tc2', name: 'step2', parameters: '{}', result: 'r2' }]);
+        expect(capturedCoreChat[2].extra.native_content_blocks).toEqual(s2Native);
+        expect(capturedCoreChat[3].mes).toBe('All done!');
+        expect(capturedCoreChat[3].extra.tool_invocations).toBeUndefined();
+    });
+
+    test('prompt assembly still cascades /hide on final reply to drop preceding standalone pure tool turns', async () => {
+        let capturedCoreChat = null;
+
+        const { orchestrator } = createHarness({
+            state: {
+                chat: [
+                    { name: 'User', is_user: true, mes: 'Run two steps' },
+                    {
+                        name: 'System',
+                        is_user: false,
+                        is_system: true,
+                        mes: '<details>Tool calls: step1</details>',
+                        extra: {
+                            isSmallSys: true,
+                            standalone_tool_turn: true,
+                            tool_invocations: [{ id: 'tc1', name: 'step1', parameters: '{}', result: 'r1' }],
+                        },
+                    },
+                    { name: 'Alice', is_user: false, is_system: true, mes: 'Hidden final reply', extra: { finish_reason: 'stop' } },
+                    { name: 'User', is_user: true, mes: 'Next turn' },
+                ],
+                ToolManager: {
+                    RECURSE_LIMIT: 5,
+                    isToolCallingSupported: () => true,
+                    canPerformToolCalls: () => false,
+                    hasToolCalls: () => false,
+                    invokeFunctionTools: jest.fn(async () => ({ invocations: [], stealthCalls: [], errors: [] })),
+                    saveFunctionToolInvocations: jest.fn(async () => {}),
+                    showToolCallError: jest.fn(),
+                },
+            },
+            host: {
+                setOpenAIMessages: jest.fn((coreChat) => {
+                    capturedCoreChat = coreChat;
+                    return [];
+                }),
+            },
+        });
+
+        await orchestrator.generateInternal('normal', {}, true);
+
+        expect(capturedCoreChat.map(m => m.mes)).toEqual(['Run two steps', 'Next turn']);
+    });
 });
