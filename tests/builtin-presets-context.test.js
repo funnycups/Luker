@@ -32,6 +32,10 @@ const mockOpenAiPresetManager = {
         preset_names: Object.fromEntries(state.userPresetNames.map((name, i) => [name, i])),
         presets: state.userPresetNames.map(name => state.userPresetBodies[name]),
     }),
+    getPresetListRaw: () => ({
+        preset_names: Object.fromEntries(state.userPresetNames.map((name, i) => [name, i])),
+        presets: state.userPresetNames.map(name => state.userPresetBodies[name]),
+    }),
     getSelectedPresetName: () => state.openAiSelected,
     getStoredPreset: (name) => {
         state.getStoredPresetCalls.push(name);
@@ -58,6 +62,7 @@ const mockOpenAiPresetManager = {
 const mockKoboldPresetManager = {
     getAllPresets: () => ['KoboldDefault'],
     getPresetList: () => ({ preset_names: { KoboldDefault: 0 }, presets: [{ temp: 0.9 }] }),
+    getPresetListRaw: () => ({ preset_names: { KoboldDefault: 0 }, presets: [{ temp: 0.9 }] }),
     getSelectedPresetName: () => 'KoboldDefault',
     getStoredPreset: () => ({ temp: 0.9 }),
     getPresetSettings: () => ({ temp: 0.9 }),

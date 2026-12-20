@@ -78,6 +78,7 @@ const charactersArray = [character];
 
 const mockPresetManager = {
     getPresetList: () => ({ preset_names: ['Default'] }),
+    getPresetListRaw: () => ({ preset_names: ['Default'] }),
     getSelectedPresetName: () => 'Default',
     getStoredPreset: () => ({}),
     getPresetSettings: () => ({}),

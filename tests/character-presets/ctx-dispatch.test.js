@@ -21,6 +21,7 @@ let currentCharacterId = 0;
 // -------------------------------------------------------------------------
 const mockPresetManager = {
     getPresetList: () => ({ preset_names: ['GlobalA', 'GlobalB'] }),
+    getPresetListRaw: () => ({ preset_names: ['GlobalA', 'GlobalB'] }),
     getSelectedPresetName: () => 'GlobalA',
     getStoredPreset: (name) => ({ temperature: 0.5, __from: `global:${name}` }),
     getPresetSettings: (name) => ({ temperature: 0.5, __from: `live:${name}` }),

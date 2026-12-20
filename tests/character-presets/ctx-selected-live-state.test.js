@@ -25,12 +25,16 @@ const charactersArray = [character];
 let currentCharacterId = 0;
 
 const mockPresetManager = {
-    getPresetList: () => ({ preset_names: ['GlobalA', 'GlobalB'] }),
+    // Deliberately include a synthesized card-only entry in getPresetList() while
+    // keeping getPresetListRaw() strictly global, proving st-context.js never
+    // pollutes global preset refs from ghost synthesis.
+    getPresetList: () => ({ preset_names: ['GlobalA', 'GlobalB', 'SynthesizedCardOnly'] }),
+    getPresetListRaw: () => ({ preset_names: ['GlobalA', 'GlobalB'] }),
     getSelectedPresetName: () => 'GlobalA',
     getStoredPreset: (name) => ({ temperature: 0.5, __from: `global:${name}` }),
     getPresetSettings: (name) => ({ temperature: 0.5, __from: `live:${name}` }),
     getCompletionPresetByName: (name) => name === 'GlobalOnly' ? { temperature: 0.9 } : null,
-    readPresetExtensionField: () => null,
+    readPresetExtensionField: jest.fn(({ name, path, origin }) => ({ __read: `${origin?.kind || 'none'}:${name}:${path}` })),
     writePresetExtensionField: jest.fn(async () => {}),
     updateList: jest.fn(),
     resolvePresetName: (name) => name,
@@ -463,6 +467,9 @@ beforeEach(() => {
     updatePresetState.mockClear();
     deletePresetState.mockClear();
     deleteAllPresetState.mockClear();
+    mockPresetManager.readPresetExtensionField.mockClear();
+    mockPresetManager.writePresetExtensionField.mockClear();
+    mockPresetManager.updateList.mockClear();
 });
 
 // -------------------- getSelected origin (openai only) --------------------
@@ -572,4 +579,74 @@ test('state key round-trips: same character + name always maps to same composite
     const call1 = getPresetState.mock.calls[0][1].target.name;
     const call2 = getPresetState.mock.calls[1][1].target.name;
     expect(call1).toBe(call2);
+});
+
+// -------------------- 2.1 origin isolation in st-context.js --------------------
+
+test('ctx.presets.list reads raw global preset names and ignores ghost-synthesized entries', async () => {
+    const ctx = getContext();
+    const boundChar = ctx.characters[0];
+    await characterPresets.addCharacterBoundPreset(boundChar, 'SynthesizedCardOnly', { temperature: 0.4 });
+
+    const refs = ctx.presets.list('openai');
+    expect(refs.filter(r => r.origin.kind === 'global').map(r => r.name)).toEqual(['GlobalA', 'GlobalB']);
+    expect(refs.filter(r => r.origin.kind === 'character').map(r => r.name)).toEqual(['SynthesizedCardOnly']);
+});
+
+test('ctx.presets.save for global same-name preset does not hijack active card-bound selection', async () => {
+    const ctx = getContext();
+    const boundChar = ctx.characters[0];
+    await characterPresets.addCharacterBoundPreset(boundChar, 'GlobalA', { temperature: 0.2 });
+
+    const select = document.querySelector('#settings_preset_openai');
+    const opt = document.createElement('option');
+    opt.value = encodeCardBoundOptionValue('Aqua.png', 'GlobalA');
+    opt.textContent = 'GlobalA';
+    select.appendChild(opt);
+    select.value = opt.value;
+
+    const result = await ctx.presets.save(
+        { collection: 'openai', name: 'GlobalA', origin: { kind: 'global' } },
+        { temperature: 0.9 },
+    );
+    expect(result.ok).toBe(true);
+    expect(mockPresetManager.updateList).toHaveBeenCalledWith('GlobalA', { temperature: 0.9 }, { select: false });
+});
+
+test('ctx.presets.readExtensions and writeExtensions dispatch strictly by ref.origin', async () => {
+    const ctx = getContext();
+    const boundChar = ctx.characters[0];
+    await characterPresets.addCharacterBoundPreset(boundChar, 'GlobalA', {
+        temperature: 0.3,
+        extensions: { demo: { val: 'card-initial' } },
+    });
+
+    // Select card-bound GlobalA in DOM.
+    const select = document.querySelector('#settings_preset_openai');
+    const opt = document.createElement('option');
+    opt.value = encodeCardBoundOptionValue('Aqua.png', 'GlobalA');
+    opt.textContent = 'GlobalA';
+    select.appendChild(opt);
+    select.value = opt.value;
+
+    // Reading/writing explicit global origin forwards origin:{kind:'global'} to PresetManager.
+    const globalExt = ctx.presets.readExtensions({ collection: 'openai', name: 'GlobalA', origin: { kind: 'global' } }, 'demo.val');
+    expect(globalExt).toEqual({ __read: 'global:GlobalA:demo.val' });
+    await ctx.presets.writeExtensions({ collection: 'openai', name: 'GlobalA', origin: { kind: 'global' } }, 'demo.val', 'global-next');
+    expect(mockPresetManager.writePresetExtensionField).toHaveBeenCalledWith({
+        name: 'GlobalA',
+        path: 'demo.val',
+        value: 'global-next',
+        origin: { kind: 'global' },
+    });
+    // Card slot remains untouched.
+    expect(characterPresets.getCharacterBoundPreset(boundChar, 'GlobalA').preset.extensions.demo.val).toBe('card-initial');
+
+    // Reading/writing character origin reads/mutates the character card directly without touching global PresetManager.
+    mockPresetManager.writePresetExtensionField.mockClear();
+    const cardExt = ctx.presets.readExtensions({ collection: 'openai', name: 'GlobalA', origin: { kind: 'character', avatar: 'Aqua.png' } }, 'demo.val');
+    expect(cardExt).toBe('card-initial');
+    await ctx.presets.writeExtensions({ collection: 'openai', name: 'GlobalA', origin: { kind: 'character', avatar: 'Aqua.png' } }, 'demo.val', 'card-next');
+    expect(mockPresetManager.writePresetExtensionField).not.toHaveBeenCalled();
+    expect(characterPresets.getCharacterBoundPreset(boundChar, 'GlobalA').preset.extensions.demo.val).toBe('card-next');
 });

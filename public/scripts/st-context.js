@@ -457,7 +457,7 @@ function isPlainObject(value) {
 function getStoredPresetNames(collection = '') {
     const normalizedCollection = normalizePresetApi(collection);
     const manager = getPresetManager(normalizedCollection);
-    const presetNames = manager?.getPresetList?.()?.preset_names;
+    const presetNames = manager?.getPresetListRaw?.()?.preset_names;
 
     if (Array.isArray(presetNames)) {
         return [...presetNames];
@@ -466,60 +466,92 @@ function getStoredPresetNames(collection = '') {
     return isPlainObject(presetNames) ? Object.keys(presetNames) : [];
 }
 
+function getSelectedGlobalPresetRef(collection = '') {
+    const normalizedCollection = normalizePresetApi(collection);
+    const manager = getPresetManager(normalizedCollection);
+    const selectedName = cleanText(manager?.getSelectedPresetName?.());
+    const selectedStoredName = findCanonicalNameInList(getStoredPresetNames(normalizedCollection), selectedName) || '';
+    return normalizedCollection && selectedStoredName
+        ? { collection: normalizedCollection, name: selectedStoredName, origin: { kind: 'global' } }
+        : null;
+}
+
+function getSelectedCardBoundPresetRef(collection = '') {
+    const normalizedCollection = normalizePresetApi(collection);
+    if (normalizedCollection !== 'openai') {
+        return null;
+    }
+    const el = typeof document !== 'undefined' ? document.getElementById('settings_preset_openai') : null;
+    const rawValue = el ? String(el.value || '').trim() : '';
+    const decoded = decodeCardBoundOptionValue(rawValue);
+    if (!decoded) {
+        return null;
+    }
+    return {
+        collection: 'openai',
+        name: decoded.name,
+        origin: { kind: 'character', avatar: decoded.avatar },
+    };
+}
+
 function normalizePresetRef(target = null, options = {}) {
     const fallbackCollection = options?.collection || options?.defaultCollection || '';
     const allowMissingName = options?.allowMissingName === true;
 
     if (target && typeof target === 'object') {
         const collection = normalizePresetApi(target.collection || fallbackCollection);
-        const origin = target.origin && typeof target.origin === 'object'
-            ? (target.origin.kind === 'character' && target.origin.avatar
-                ? { kind: 'character', avatar: String(target.origin.avatar) }
-                : { kind: 'global' })
-            : { kind: 'global' };
+        const hasExplicitOrigin = Boolean(target.origin && typeof target.origin === 'object');
 
-        // character-origin ref bypasses PresetManager's canonical-name lookup.
-        // That lookup targets the global preset library; card-bound presets
-        // live in a per-character namespace with no relation to the global
-        // list.  The caller's name string is preserved verbatim (trimmed).
-        if (origin.kind === 'character') {
-            const name = cleanText(target.name);
-            return collection && name
-                ? { collection, name, origin }
+        if (hasExplicitOrigin) {
+            const origin = target.origin.kind === 'character' && target.origin.avatar
+                ? { kind: 'character', avatar: String(target.origin.avatar) }
+                : { kind: 'global' };
+
+            if (origin.kind === 'character') {
+                const name = cleanText(target.name);
+                return collection && name
+                    ? { collection, name, origin }
+                    : null;
+            }
+
+            const presetNames = getStoredPresetNames(collection);
+            const requestedName = cleanText(target.name);
+            const selectedGlobal = getSelectedCardBoundPresetRef(collection)
+                ? null
+                : getSelectedGlobalPresetRef(collection);
+            const resolvedName = requestedName
+                ? (findCanonicalNameInList(presetNames, requestedName) || (allowMissingName ? requestedName : ''))
+                : (selectedGlobal?.name || '');
+
+            return collection && resolvedName
+                ? { collection, name: resolvedName, origin }
                 : null;
         }
 
-        const manager = getPresetManager(collection);
-        const presetNames = getStoredPresetNames(collection);
-        const selectedName = cleanText(manager?.getSelectedPresetName?.());
-        const selectedStoredName = findCanonicalNameInList(presetNames, selectedName) || '';
         const requestedName = cleanText(target.name);
-        const resolvedName = requestedName
-            ? (findCanonicalNameInList(presetNames, requestedName) || (allowMissingName ? requestedName : ''))
-            : selectedStoredName;
+        const selectedRef = getSelectedPresetRef(collection);
+        if (!requestedName) {
+            return selectedRef;
+        }
+        if (selectedRef?.origin?.kind === 'character' && areLookupNamesEqual(selectedRef.name, requestedName)) {
+            return selectedRef;
+        }
 
+        const presetNames = getStoredPresetNames(collection);
+        const resolvedName = findCanonicalNameInList(presetNames, requestedName)
+            || (allowMissingName ? requestedName : '');
         return collection && resolvedName
-            ? { collection, name: resolvedName, origin }
+            ? { collection, name: resolvedName, origin: { kind: 'global' } }
             : null;
     }
 
     if (typeof target === 'string') {
         const collection = normalizePresetApi(target || fallbackCollection);
-        const manager = getPresetManager(collection);
-        const selectedName = cleanText(manager?.getSelectedPresetName?.());
-        const selectedStoredName = findCanonicalNameInList(getStoredPresetNames(collection), selectedName) || '';
-        return collection && selectedStoredName
-            ? { collection, name: selectedStoredName, origin: { kind: 'global' } }
-            : null;
+        return getSelectedPresetRef(collection);
     }
 
     const collection = normalizePresetApi(fallbackCollection);
-    const manager = getPresetManager(collection);
-    const selectedName = cleanText(manager?.getSelectedPresetName?.());
-    const selectedStoredName = findCanonicalNameInList(getStoredPresetNames(collection), selectedName) || '';
-    return collection && selectedStoredName
-        ? { collection, name: selectedStoredName, origin: { kind: 'global' } }
-        : null;
+    return getSelectedPresetRef(collection);
 }
 
 function buildPresetBodySnapshot(collection, name, body, source, { stored = true, selected = false } = {}) {
@@ -597,27 +629,11 @@ function listPresetRefs(collection = '') {
 
 function getSelectedPresetRef(collection = '') {
     const normalizedCollection = normalizePresetApi(collection);
-    if (normalizedCollection === 'openai') {
-        // Ghost `<option value>` prefix from preset-ref-codec.js is the
-        // sentinel that flags the selector value as pointing to a
-        // character-bound preset.
-        // Decode bypasses PresetManager's global-canonical-name lookup —
-        // the encoded name lives in the per-character namespace and has no
-        // relation to the global preset library. `typeof document` guards
-        // Node/SSR test environments where st-context.js is imported
-        // without a DOM.
-        const el = typeof document !== 'undefined' ? document.getElementById('settings_preset_openai') : null;
-        const rawValue = el ? String(el.value || '').trim() : '';
-        const decoded = decodeCardBoundOptionValue(rawValue);
-        if (decoded) {
-            return {
-                collection: 'openai',
-                name: decoded.name,
-                origin: { kind: 'character', avatar: decoded.avatar },
-            };
-        }
+    const cardBoundRef = getSelectedCardBoundPresetRef(normalizedCollection);
+    if (cardBoundRef) {
+        return cardBoundRef;
     }
-    return normalizePresetRef(collection || null);
+    return getSelectedGlobalPresetRef(normalizedCollection);
 }
 
 function getLivePresetBody(collection = '') {
@@ -692,9 +708,15 @@ function getStoredPresetBody(target = null) {
         if (!character) return null;
         const hit = characterPresets.getCharacterBoundPreset(character, ref.name);
         if (!hit) return null;
+        const selectedRef = getSelectedPresetRef(ref.collection);
+        const isSelected = Boolean(
+            selectedRef?.origin?.kind === 'character'
+            && selectedRef.origin.avatar === ref.origin.avatar
+            && areLookupNamesEqual(selectedRef.name, ref.name),
+        );
         const snap = buildPresetBodySnapshot(ref.collection, ref.name, hit.preset, 'character', {
             stored: true,
-            selected: false,
+            selected: isSelected,
         });
         snap.ref = { collection: ref.collection, name: ref.name, origin: ref.origin };
         return snap;
@@ -706,10 +728,14 @@ function getStoredPresetBody(target = null) {
         return null;
     }
 
-    const selectedRef = normalizePresetRef(ref.collection);
+    const selectedRef = getSelectedPresetRef(ref.collection);
     const snap = buildPresetBodySnapshot(ref.collection, ref.name, body, 'stored', {
         stored: true,
-        selected: Boolean(selectedRef && areLookupNamesEqual(selectedRef.name, ref.name)),
+        selected: Boolean(
+            selectedRef
+            && selectedRef.origin?.kind !== 'character'
+            && areLookupNamesEqual(selectedRef.name, ref.name),
+        ),
     });
     snap.ref = { collection: ref.collection, name: ref.name, origin: { kind: 'global' } };
     return snap;
@@ -775,10 +801,14 @@ async function savePresetBody(target, body, options = {}) {
     }
 
     const manager = getPresetManager(ref.collection);
-    const selectedRef = normalizePresetRef(ref.collection);
+    const selectedRef = getSelectedPresetRef(ref.collection);
     const shouldSelect = typeof options?.select === 'boolean'
         ? options.select
-        : Boolean(selectedRef && areLookupNamesEqual(selectedRef.name, ref.name));
+        : Boolean(
+            selectedRef
+            && selectedRef.origin?.kind !== 'character'
+            && areLookupNamesEqual(selectedRef.name, ref.name),
+        );
     const saveResult = await persistPreset({
         apiId: ref.collection,
         name: ref.name,
@@ -809,14 +839,93 @@ async function savePresetBody(target, body, options = {}) {
     };
 }
 
+const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function parseExtensionPathSegments(path) {
+    if (Array.isArray(path)) {
+        return path.map(seg => String(seg)).filter(Boolean);
+    }
+    const cleanPath = cleanText(path);
+    return cleanPath ? cleanPath.split('.').filter(Boolean) : [];
+}
+
+function getExtensionPathValue(extensions, path) {
+    const root = isPlainObject(extensions) ? extensions : {};
+    const segments = parseExtensionPathSegments(path);
+    if (segments.length === 0) {
+        return root;
+    }
+    let current = root;
+    for (const seg of segments) {
+        if (FORBIDDEN_PATH_SEGMENTS.has(seg) || current == null || typeof current !== 'object' || !Object.prototype.hasOwnProperty.call(current, seg)) {
+            return null;
+        }
+        current = current[seg];
+    }
+    return current === undefined ? null : current;
+}
+
+function setExtensionPathValue(extensions, path, value) {
+    const segments = parseExtensionPathSegments(path);
+    if (segments.length === 0) {
+        return safeClone(value, value);
+    }
+    const root = isPlainObject(extensions) ? safeClone(extensions, {}) : {};
+    let current = root;
+    for (let i = 0; i < segments.length - 1; i++) {
+        const seg = segments[i];
+        if (FORBIDDEN_PATH_SEGMENTS.has(seg)) {
+            throw new Error(`Invalid preset extension path segment: ${seg}`);
+        }
+        if (!isPlainObject(current[seg])) {
+            current[seg] = {};
+        }
+        current = current[seg];
+    }
+    const leaf = segments[segments.length - 1];
+    if (FORBIDDEN_PATH_SEGMENTS.has(leaf)) {
+        throw new Error(`Invalid preset extension path segment: ${leaf}`);
+    }
+    current[leaf] = safeClone(value, value);
+    return root;
+}
+
 function readPresetExtensions(target = null, path = '') {
     const ref = normalizePresetRef(target);
     if (!ref) {
         return null;
     }
 
+    if (ref.origin?.kind === 'character') {
+        const character = getContext().characters.find(c => c?.avatar === ref.origin.avatar);
+        if (!character) {
+            return null;
+        }
+        const hit = characterPresets.getCharacterBoundPreset(character, ref.name);
+        if (!hit) {
+            return null;
+        }
+        const selectedRef = getSelectedPresetRef(ref.collection);
+        const isSelected = Boolean(
+            selectedRef?.origin?.kind === 'character'
+            && selectedRef.origin.avatar === ref.origin.avatar
+            && areLookupNamesEqual(selectedRef.name, ref.name),
+        );
+        const sourceExtensions = isSelected && ref.collection === 'openai' && isPlainObject(oai_settings?.extensions)
+            ? oai_settings.extensions
+            : hit.preset?.extensions;
+        const value = getExtensionPathValue(sourceExtensions, path);
+        return value === null || value === undefined
+            ? null
+            : safeClone(value, value);
+    }
+
     const manager = getPresetManager(ref.collection);
-    const value = manager?.readPresetExtensionField?.({ name: ref.name, path: cleanText(path) });
+    const value = manager?.readPresetExtensionField?.({
+        name: ref.name,
+        path: Array.isArray(path) ? path.slice() : cleanText(path),
+        origin: ref.origin,
+    });
     return value === null || value === undefined
         ? null
         : safeClone(value, value);
@@ -828,6 +937,36 @@ async function writePresetExtensions(target = null, path = '', value = null) {
         return false;
     }
 
+    if (ref.origin?.kind === 'character') {
+        const character = getContext().characters.find(c => c?.avatar === ref.origin.avatar);
+        if (!character) {
+            throw new Error(`Character not found for bound preset "${ref.name}" (${ref.origin.avatar})`);
+        }
+        const hit = characterPresets.getCharacterBoundPreset(character, ref.name);
+        if (!hit) {
+            throw new Error(`Character-bound preset "${ref.name}" not found on "${ref.origin.avatar}"`);
+        }
+        const previousBody = safeClone(hit.preset, {});
+        const nextBody = safeClone(hit.preset, {});
+        nextBody.extensions = setExtensionPathValue(nextBody.extensions, path, value);
+        await characterPresets.updateCharacterBoundPreset(character, ref.name, nextBody);
+
+        const selectedRef = getSelectedPresetRef(ref.collection);
+        const isSelected = Boolean(
+            selectedRef?.origin?.kind === 'character'
+            && selectedRef.origin.avatar === ref.origin.avatar
+            && areLookupNamesEqual(selectedRef.name, ref.name),
+        );
+        if (isSelected) {
+            await syncSavedCharacterBoundPreset({
+                name: ref.name,
+                previousBody,
+                body: nextBody,
+            });
+        }
+        return true;
+    }
+
     const manager = getPresetManager(ref.collection);
     if (!manager?.writePresetExtensionField) {
         return false;
@@ -835,8 +974,9 @@ async function writePresetExtensions(target = null, path = '', value = null) {
 
     await manager.writePresetExtensionField({
         name: ref.name,
-        path: cleanText(path),
+        path: Array.isArray(path) ? path.slice() : cleanText(path),
         value: safeClone(value, value),
+        origin: ref.origin,
     });
     return true;
 }
