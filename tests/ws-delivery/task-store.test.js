@@ -23,6 +23,7 @@ import {
     setDeliveryTaskByteBudgetForTest,
     setDeliveryTaskStatus,
     setTaskExternalAckRequired,
+    setTaskSettlePromise,
     subscribeToTask,
 } from '../../src/ws-delivery/task-store.js';
 import {
@@ -238,21 +239,49 @@ describe('Layer 1 delivery task store', () => {
         expect(abortDeliveryTaskForInspector(task, 'again')).toBe(false);
     });
 
-    test('cancelDeliveryTaskForRequest validates id, ownership, and cancels running tasks', () => {
+    test('cancelDeliveryTaskForRequest validates id, ownership, cancels running tasks, and awaits persisting tasks without lying', async () => {
         const req = baseReq();
-        expect(cancelDeliveryTaskForRequest(req, '')).toMatchObject({ ok: false, status: 400 });
-        expect(cancelDeliveryTaskForRequest(req, 'missing-cancel')).toMatchObject({ ok: false, status: 404 });
+        expect(await cancelDeliveryTaskForRequest(req, '')).toMatchObject({ ok: false, status: 400 });
+        expect(await cancelDeliveryTaskForRequest(req, 'missing-cancel')).toMatchObject({ ok: false, status: 404 });
 
         const task = createDeliveryTask(req, { taskId: 'ts-cancel-1', endpoint: 'chat-completions' });
         const ac = new AbortController();
         task.abortController = ac;
-        const res = cancelDeliveryTaskForRequest(req, 'ts-cancel-1', 'User stopped');
+        const res = await cancelDeliveryTaskForRequest(req, 'ts-cancel-1', 'User stopped');
         expect(res).toMatchObject({ ok: true, status: 200, cancelled: true });
         expect(task.status).toBe('cancelled');
         expect(ac.signal.aborted).toBe(true);
 
-        const second = cancelDeliveryTaskForRequest(req, 'ts-cancel-1');
+        const second = await cancelDeliveryTaskForRequest(req, 'ts-cancel-1');
         expect(second).toMatchObject({ ok: true, status: 200, cancelled: false });
+
+        // Persisting mutex fence: external failDeliveryTask cannot clobber persisting,
+        // and cancelDeliveryTaskForRequest waits for settlement and reports accurate truth.
+        const persistingTask = createDeliveryTask(req, { taskId: 'ts-cancel-persisting-1', endpoint: 'chat-completions' });
+        setDeliveryTaskStatus(persistingTask, 'persisting');
+        let releasePersist;
+        setTaskSettlePromise(persistingTask, new Promise((resolve) => { releasePersist = resolve; }));
+
+        failDeliveryTask(persistingTask, 'should be blocked during persisting');
+        expect(persistingTask.status).toBe('persisting');
+
+        const cancelPromise = cancelDeliveryTaskForRequest(req, 'ts-cancel-persisting-1', 'User stopped mid-persist');
+        await new Promise(r => setTimeout(r, 25));
+        expect(persistingTask.status).toBe('persisting');
+
+        markDeliveryTaskPersisted(persistingTask);
+        completeDeliveryTask(persistingTask);
+        releasePersist();
+
+        const cancelOutcome = await cancelPromise;
+        expect(cancelOutcome).toMatchObject({
+            ok: true,
+            status: 200,
+            cancelled: false,
+            persisted: true,
+        });
+        expect(persistingTask.status).toBe('completed');
+        expect(persistingTask.persisted).toBe(true);
     });
 
     test('byte budget evicts oldest terminal tasks (including transient) while protecting active tasks and running onEvict hooks', async () => {

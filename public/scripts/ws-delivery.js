@@ -1186,7 +1186,7 @@ export function installFetchProxy(delivery, options = {}) {
     // Fire-and-forget POST to notify the server that a proxied generation
     // was aborted client-side. The server endpoint may not exist yet; any
     // error (404, network) is swallowed so aborts remain best-effort.
-    function sendAbortNotification(requestId, transientSessionId, attempt = '') {
+    function sendAbortNotification(requestId, transientSessionId, attempt = '', { preAbort = false } = {}) {
         try {
             const p = originalFetch(`/api/generation/${encodeURIComponent(requestId)}/abort`, {
                 method: 'POST',
@@ -1194,6 +1194,7 @@ export function installFetchProxy(delivery, options = {}) {
                     ...getExtraHeaders(),
                     'x-luker-request-id': requestId,
                     ...(attempt ? { 'x-luker-generation-attempt': String(attempt) } : {}),
+                    ...(preAbort ? { 'x-luker-pre-abort': '1' } : {}),
                     ...(transientSessionId ? { [TRANSIENT_SESSION_HEADER]: transientSessionId } : {}),
                 },
             });
@@ -1244,16 +1245,43 @@ export function installFetchProxy(delivery, options = {}) {
             }
         }
         const headers = { ...sanitizedHeaders, [RESPONSE_META_REQUEST_ID_HEADER]: requestId };
-        const httpResp = await originalFetch(url, { ...(init || {}), headers });
-        if (!httpResp.ok) return httpResp;
-        try { await httpResp.clone().json(); } catch { /* body may be empty */ }
+        const callerSignal = init?.signal;
+        if (callerSignal?.aborted) {
+            throw new DOMException('The user aborted a request.', 'AbortError');
+        }
+        let preSubscribeAborted = false;
+        let detachPreSubscribeAbort = null;
+        if (callerSignal && typeof callerSignal.addEventListener === 'function') {
+            const onPreSubscribeAbort = () => {
+                preSubscribeAborted = true;
+                sendAbortNotification(requestId, transientSessionId, '', { preAbort: true });
+            };
+            callerSignal.addEventListener('abort', onPreSubscribeAbort, { once: true });
+            detachPreSubscribeAbort = () => callerSignal.removeEventListener('abort', onPreSubscribeAbort);
+        }
+        let httpResp;
+        try {
+            httpResp = await originalFetch(url, { ...(init || {}), headers });
+            if (!httpResp.ok) return httpResp;
+            try { await httpResp.clone().json(); } catch { /* body may be empty */ }
+        } finally {
+            detachPreSubscribeAbort?.();
+            detachPreSubscribeAbort = null;
+        }
         // Server echoes the actual job id via header — take it as source of
         // truth in case body id / header id / server-mint disagree.
+        const initialRequestId = requestId;
         const serverJobId = httpResp.headers.get('x-luker-generation-id');
         if (serverJobId && serverJobId !== requestId) {
             requestId = serverJobId;
         }
         const serverAttempt = String(httpResp.headers.get('x-luker-generation-attempt') || '').trim();
+        if (preSubscribeAborted || callerSignal?.aborted) {
+            if (!preSubscribeAborted || requestId !== initialRequestId) {
+                sendAbortNotification(requestId, transientSessionId, serverAttempt, { preAbort: !serverAttempt });
+            }
+            throw new DOMException('The user aborted a request.', 'AbortError');
+        }
         const parsedAttempt = Number(serverAttempt);
         const attemptNumber = Number.isInteger(parsedAttempt) && parsedAttempt > 0 ? parsedAttempt : undefined;
         const initialHeaders = {};

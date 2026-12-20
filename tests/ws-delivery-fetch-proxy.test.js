@@ -480,4 +480,81 @@ describe('installFetchProxy', () => {
         });
         await expect(resp.json()).rejects.toMatchObject({ name: 'SyntaxError' });
     });
+
+    test('aborts during in-flight POST before 200 immediately notify server with x-luker-pre-abort and skip subscribe', async () => {
+        const { installFetchProxy } = await import('../public/scripts/ws-delivery.js');
+        const abortCalls = [];
+        let rejectPendingPost;
+        const slowFetch = jest.fn((url, init) => {
+            if (String(url).includes('/abort')) {
+                abortCalls.push({ url, headers: init?.headers });
+                return Promise.resolve(new Response(JSON.stringify({ aborted: true, pending: true }), { status: 202 }));
+            }
+            return new Promise((_resolve, reject) => {
+                rejectPendingPost = reject;
+                init?.signal?.addEventListener('abort', () => {
+                    reject(new DOMException('The user aborted a request.', 'AbortError'));
+                }, { once: true });
+            });
+        });
+
+        installFetchProxy(mockDelivery, {
+            originalFetch: slowFetch,
+            getExtraHeaders: () => ({ 'X-CSRF-Token': 'csrf-123' }),
+        });
+
+        const ac = new AbortController();
+        const pendingFetch = window.fetch(PROXY_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ luker_generation: { job_id: 'pre-abort-job-1' } }),
+            signal: ac.signal,
+        });
+
+        await Promise.resolve();
+        ac.abort();
+        await expect(pendingFetch).rejects.toMatchObject({ name: 'AbortError' });
+        expect(mockDelivery.subscribe).not.toHaveBeenCalled();
+        expect(abortCalls).toHaveLength(1);
+        expect(abortCalls[0].url).toBe('/api/generation/pre-abort-job-1/abort');
+        expect(abortCalls[0].headers['x-luker-pre-abort']).toBe('1');
+        expect(abortCalls[0].headers['X-CSRF-Token']).toBe('csrf-123');
+        expect(rejectPendingPost).toBeDefined();
+    });
+
+    test('detaches pre-subscribe abort listener once 200 arrives so post-subscribe abort notifies server exactly once', async () => {
+        const { installFetchProxy } = await import('../public/scripts/ws-delivery.js');
+        const abortCalls = [];
+        const trackingFetch = jest.fn(async (url, init) => {
+            if (String(url).includes('/abort')) {
+                abortCalls.push({ url, headers: init?.headers });
+                return new Response(JSON.stringify({ aborted: true }), { status: 200 });
+            }
+            return originalFetch(url, init);
+        });
+        let capturedOnAbort = null;
+        mockDelivery.subscribe.mockImplementation((_id, _headers, opts) => {
+            capturedOnAbort = opts.onAbort;
+            opts.signal?.addEventListener('abort', () => opts.onAbort?.(), { once: true });
+            return {
+                stream: new ReadableStream({ start(c) { c.close(); } }),
+                headPromise: Promise.resolve({ status: 200, headers: {} }),
+                unsubscribe: jest.fn(),
+            };
+        });
+
+        installFetchProxy(mockDelivery, { originalFetch: trackingFetch });
+        const ac = new AbortController();
+        await window.fetch(PROXY_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ luker_generation: { job_id: 'post-abort-once-1' } }),
+            signal: ac.signal,
+        });
+        expect(typeof capturedOnAbort).toBe('function');
+
+        ac.abort();
+        expect(abortCalls).toHaveLength(1);
+        expect(abortCalls[0].headers['x-luker-pre-abort']).toBeUndefined();
+    });
 });

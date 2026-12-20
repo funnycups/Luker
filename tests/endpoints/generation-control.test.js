@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, jest } from '@jest/globals';
 import express from 'express';
 import request from 'supertest';
 import {
@@ -6,12 +6,15 @@ import {
     createDeliveryTask,
     getTaskByRequestId,
     markDeliveryTaskPersisted,
+    setDeliveryTaskStatus,
+    setTaskSettlePromise,
 } from '../../src/ws-delivery/task-store.js';
 import {
     attachChatPersistence,
     completePersistedTask,
     getChatPersistenceState,
 } from '../../src/luker-dispatch/chat-persistence.js';
+import { runLukerDispatch } from '../../src/luker-dispatch/runner.js';
 import { generationControlRouter } from '../../src/endpoints/generation-control.js';
 import { startInspection, findEntry } from '../../src/request-inspector.js';
 
@@ -148,6 +151,104 @@ describe('POST /api/generation/:request_id/abort', () => {
         expect(matchingRes.body).toEqual({ aborted: true });
         expect(attempt2Controller.signal.aborted).toBe(true);
         expect(taskAttempt2.status).toBe('failed');
+    });
+
+    test('pre-abort tombstone arriving before /generate prevents upstream dispatch from starting and scopes to owner', async () => {
+        const aliceApp = makeApp('alice');
+        const preRes = await request(aliceApp)
+            .post('/api/generation/pre-tombstone-1/abort')
+            .set('x-luker-pre-abort', '1')
+            .send();
+        expect(preRes.status).toBe(202);
+        expect(preRes.body).toEqual({ aborted: true, pending: true });
+
+        // Another user creating the same id must NOT be affected by alice's tombstone.
+        const bobDispatch = jest.fn(async (ctx) => { ctx.emit.end(); });
+        const bobReq = {
+            headers: { 'x-luker-request-id': 'pre-tombstone-1' },
+            body: {},
+            user: { profile: { handle: 'bob' }, directories: {} },
+        };
+        const makeFakeRes = () => {
+            const state = { statusCode: 200, headers: {}, body: null };
+            return {
+                state,
+                status(c) { state.statusCode = c; return this; },
+                setHeader(k, v) { state.headers[k.toLowerCase()] = v; },
+                json(obj) { state.body = obj; },
+            };
+        };
+        // Use a distinct id for bob to avoid task-id collision with alice's task while verifying owner isolation.
+        const bobPreRes = await request(aliceApp)
+            .post('/api/generation/pre-tombstone-owner-iso/abort')
+            .set('x-luker-pre-abort', '1')
+            .send();
+        expect(bobPreRes.status).toBe(202);
+        const bobIsoReq = {
+            headers: { 'x-luker-request-id': 'pre-tombstone-owner-iso' },
+            body: {},
+            user: { profile: { handle: 'bob' }, directories: {} },
+        };
+        await runLukerDispatch(bobIsoReq, makeFakeRes(), { endpoint: 'test', select: () => bobDispatch });
+        await new Promise(r => setTimeout(r, 20));
+        expect(bobDispatch).toHaveBeenCalledTimes(1);
+
+        // Alice's own /generate hits the tombstone and NEVER invokes upstream dispatch.
+        const aliceDispatch = jest.fn(async (ctx) => { ctx.emit.end(); });
+        const aliceReq = {
+            headers: { 'x-luker-request-id': 'pre-tombstone-1' },
+            body: {},
+            user: { profile: { handle: 'alice' }, directories: {} },
+        };
+        const aliceRes = makeFakeRes();
+        await runLukerDispatch(aliceReq, aliceRes, { endpoint: 'test', select: () => aliceDispatch });
+        await new Promise(r => setTimeout(r, 30));
+
+        expect(aliceRes.state.statusCode).toBe(200);
+        expect(aliceDispatch).not.toHaveBeenCalled();
+        const aliceTask = getTaskByRequestId('pre-tombstone-1', 'alice');
+        expect(aliceTask.status).toBe('cancelled');
+        expect(aliceTask.cancelledByUser).toBe(true);
+        expect(aliceTask.events.some(e => e.data?.kind === 'error' && e.data?.data?.code === 'aborted')).toBe(true);
+        void bobReq;
+    });
+
+    test('abort during persisting waits for disk write to settle and reports accurate persisted truth instead of clobbering status', async () => {
+        const req = makeRequestForOwner('alice');
+        const task = createDeliveryTask(req, { taskId: 'abort-persisting-1' });
+        setDeliveryTaskStatus(task, 'persisting');
+        let resolvePersist;
+        setTaskSettlePromise(task, new Promise((resolve) => { resolvePersist = resolve; }));
+
+        const app = makeApp('alice');
+        // Calling .then() kicks off supertest's lazy HTTP request immediately while status === 'persisting'.
+        let abortSettled = false;
+        const abortPromise = request(app)
+            .post('/api/generation/abort-persisting-1/abort')
+            .send()
+            .then((res) => {
+                abortSettled = true;
+                return res;
+            });
+        await new Promise(r => setTimeout(r, 30));
+
+        // Request must still be waiting on the persisting settle fence and never clobber task status.
+        expect(abortSettled).toBe(false);
+        expect(task.status).toBe('persisting');
+
+        markDeliveryTaskPersisted(task);
+        completeDeliveryTask(task);
+        resolvePersist();
+
+        const res = await abortPromise;
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({
+            aborted: false,
+            persisted: true,
+            status: 'completed',
+        });
+        expect(task.status).toBe('completed');
+        expect(task.persisted).toBe(true);
     });
 });
 

@@ -14,6 +14,7 @@ const deliveryTasks = new Map();
 const taskSubscribers = new Map();
 const taskHooks = new WeakMap();
 const taskSettlePromises = new WeakMap();
+const preAbortTombstones = new Map();
 
 // In-memory delivery task registry bounds: cap retained task snapshots,
 // per-task event replay queues, and total retained payload bytes so multi-MB
@@ -23,10 +24,57 @@ const DELIVERY_TASK_MAX_ITEMS = 128;
 const DELIVERY_TASK_TTL_MS = 2 * 60 * 60 * 1000;
 const DELIVERY_TASK_MAX_EVENTS = 8000;
 const DEFAULT_DELIVERY_TASK_BYTE_BUDGET_BYTES = 64 * 1024 * 1024;
+// Retain unconsumed pre-abort tombstones briefly so an orphaned /abort whose
+// /generate never reaches the server cannot accumulate in V8 heap memory.
+const PRE_ABORT_TOMBSTONE_TTL_MS = 60_000;
 let deliveryTaskByteBudgetBytes = DEFAULT_DELIVERY_TASK_BYTE_BUDGET_BYTES;
 let totalDeliveryTaskBytes = 0;
 
 export const TERMINAL_DELIVERY_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+
+function preAbortTombstoneKey(requestId, owner, transientSessionId = '') {
+    return `${String(owner || '')}\u0000${String(transientSessionId || '')}\u0000${String(requestId || '')}`;
+}
+
+export function recordPreAbortTombstone(requestId, expectedOwner, transientSessionId = undefined, reason = 'aborted by client') {
+    const id = String(requestId || '').trim();
+    const owner = String(expectedOwner || '');
+    if (!id || !owner) {
+        return false;
+    }
+    const session = getTransientSessionForUser(transientSessionId, owner);
+    const key = preAbortTombstoneKey(id, owner, session?.id || '');
+    const previous = preAbortTombstones.get(key);
+    if (previous?.timer) {
+        clearTimeout(previous.timer);
+    }
+    const timer = setTimeout(() => {
+        const current = preAbortTombstones.get(key);
+        if (current && current.timer === timer) {
+            preAbortTombstones.delete(key);
+        }
+    }, PRE_ABORT_TOMBSTONE_TTL_MS);
+    timer.unref?.();
+    preAbortTombstones.set(key, {
+        reason: String(reason || 'aborted by client'),
+        createdAt: Date.now(),
+        timer,
+    });
+    return true;
+}
+
+function consumePreAbortTombstone(requestId, owner, transientSessionId = '') {
+    const key = preAbortTombstoneKey(requestId, owner, transientSessionId);
+    const entry = preAbortTombstones.get(key);
+    if (!entry) {
+        return null;
+    }
+    if (entry.timer) {
+        clearTimeout(entry.timer);
+    }
+    preAbortTombstones.delete(key);
+    return entry;
+}
 
 function estimateEventBytes(rawData) {
     if (typeof rawData === 'string') {
@@ -320,6 +368,15 @@ export function createDeliveryTask(request, options) {
         task.events = [];
     }
 
+    const preAbort = consumePreAbortTombstone(taskId, owner, session?.id || '');
+    if (preAbort) {
+        task.status = 'cancelled';
+        task.cancelledByUser = true;
+        task.error = preAbort.reason;
+        task.finishedAt = now;
+        task.persisted = false;
+    }
+
     deliveryTasks.set(taskId, task);
     if (existing) {
         notifyTaskStatus(task);
@@ -480,11 +537,15 @@ export function completeDeliveryTask(task) {
     return true;
 }
 
-export function failDeliveryTask(task, errorMessage = 'Unknown error occurred') {
+export function failDeliveryTask(task, errorMessage = 'Unknown error occurred', { allowFromPersisting = false } = {}) {
     if (!task) {
         return;
     }
-    if (TERMINAL_DELIVERY_STATUSES.has(String(task.status || ''))) {
+    const currentStatus = String(task.status || '');
+    if (currentStatus === 'persisting' && !allowFromPersisting) {
+        return;
+    }
+    if (TERMINAL_DELIVERY_STATUSES.has(currentStatus)) {
         task.abortController = null;
         invokeTaskHooks(task, 'onTerminal');
         return;
@@ -536,7 +597,7 @@ export function abortDeliveryTaskForInspector(task, reason = 'Aborted from reque
     return true;
 }
 
-export function cancelDeliveryTaskForRequest(request, taskId, reason = 'Cancelled by user') {
+export async function cancelDeliveryTaskForRequest(request, taskId, reason = 'Cancelled by user') {
     pruneDeliveryTasks();
     const id = String(taskId || '').trim();
     if (!id) {
@@ -558,11 +619,28 @@ export function cancelDeliveryTaskForRequest(request, taskId, reason = 'Cancelle
 
     if (task.transientSessionId) {
         const cancelled = withDispatchLogging(true, () => abortDeliveryTaskForInspector(task, reason));
-        return { ok: true, status: 200, cancelled, job: task };
+        return { ok: true, status: 200, cancelled, persisted: false, job: task };
+    }
+
+    if (String(task.status || '') === 'persisting') {
+        await waitForTaskSettle(task);
+        return {
+            ok: true,
+            status: 200,
+            cancelled: false,
+            persisted: Boolean(task.persisted),
+            job: task,
+        };
     }
 
     if (TERMINAL_DELIVERY_STATUSES.has(String(task.status || ''))) {
-        return { ok: true, status: 200, cancelled: false, job: task };
+        return {
+            ok: true,
+            status: 200,
+            cancelled: false,
+            persisted: Boolean(task.persisted),
+            job: task,
+        };
     }
 
     const now = Date.now();
@@ -584,7 +662,7 @@ export function cancelDeliveryTaskForRequest(request, taskId, reason = 'Cancelle
     invokeTaskHooks(task, 'onTerminal');
     notifyTaskStatus(task);
 
-    return { ok: true, status: 200, cancelled: true, job: task };
+    return { ok: true, status: 200, cancelled: true, persisted: false, job: task };
 }
 
 /**

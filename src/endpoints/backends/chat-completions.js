@@ -278,7 +278,7 @@ router.get('/jobs/events-stream', function (request, response) {
 
 router.post('/jobs/cancel', async function (request, response) {
     try {
-        const result = cancelDeliveryTaskForRequest(request, request.body?.id, 'Cancelled by user');
+        const result = await cancelDeliveryTaskForRequest(request, request.body?.id, 'Cancelled by user');
         if (!result.ok) {
             return response.status(result.status).send({ error: { message: result.message } });
         }
@@ -286,6 +286,7 @@ router.post('/jobs/cancel', async function (request, response) {
             id: result.job?.id || '',
             status: result.job?.status || '',
             cancelled: Boolean(result.cancelled),
+            persisted: Boolean(result.job?.persisted),
         });
     } catch (error) {
         console.error(error);

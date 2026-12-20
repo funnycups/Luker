@@ -561,22 +561,22 @@ export async function persistTaskIfUnacked(task) {
         try {
             const persisted = await persistGeneratedReply(task, state, persistableText, task.id, state.modelName);
             state.parsedTurn = null;
-            if (getChatPersistenceState(task) !== state) {
+            if (getChatPersistenceState(task) !== state || task.status === 'cancelled' || task.cancelledByUser) {
                 return false;
             }
             if (persisted) {
                 markDeliveryTaskPersisted(task);
                 completeDeliveryTask(task);
             } else {
-                failDeliveryTask(task, 'Generation could not be persisted on server.');
+                failDeliveryTask(task, 'Generation could not be persisted on server.', { allowFromPersisting: true });
             }
             return Boolean(task.persisted);
         } catch (error) {
             state.parsedTurn = null;
-            if (getChatPersistenceState(task) !== state) {
+            if (getChatPersistenceState(task) !== state || task.status === 'cancelled' || task.cancelledByUser) {
                 return false;
             }
-            failDeliveryTask(task, String(error?.message || 'Generation could not be persisted on server.'));
+            failDeliveryTask(task, String(error?.message || 'Generation could not be persisted on server.'), { allowFromPersisting: true });
             return false;
         } finally {
             state.persistenceInFlight = false;

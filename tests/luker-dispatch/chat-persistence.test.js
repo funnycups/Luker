@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from '@jest/globals';
 import {
     acknowledgeDeliveredTask,
     appendDeliveryEvent,
+    cancelDeliveryTaskForRequest,
     createDeliveryTask,
     failDeliveryTask,
     releaseTransientDeliveryTasks,
@@ -459,6 +460,65 @@ describe('Layer 2 chat-persistence', () => {
             expect(terminalFrame).toMatchObject({ status: 'failed', text: 'Safe prefix ' });
         } finally {
             unsub();
+        }
+    });
+
+    test('persistTaskIfUnacked skips cancelled task before write and cancel during active persist awaits real completion', async () => {
+        const tempRoot = (await currentScopeForResources().directory('cp-cancel-fence')).path;
+        const chatsDir = path.join(tempRoot, 'chats');
+        const groupChatsDir = path.join(tempRoot, 'group_chats');
+        const backupsDir = path.join(tempRoot, 'backups');
+        await fs.mkdir(chatsDir, { recursive: true });
+        await fs.mkdir(groupChatsDir, { recursive: true });
+        await fs.mkdir(backupsDir, { recursive: true });
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: () => ({ root: tempRoot, chats: chatsDir, groupChats: groupChatsDir, backups: backupsDir }),
+        });
+        const groupId = 'grp-cancel-fence';
+        const groupFile = path.join(groupChatsDir, `${groupId}.jsonl`);
+        await fs.writeFile(groupFile, `${JSON.stringify({ chat_metadata: {} })}\n`, 'utf8');
+
+        try {
+            const req = {
+                user: {
+                    profile: { handle: 'cp-fence-alice' },
+                    directories: { root: tempRoot, chats: chatsDir, groupChats: groupChatsDir, backups: backupsDir },
+                },
+                body: { model: 'gpt-4o', chat_completion_source: 'openai' },
+            };
+            const persistTarget = { kind: 'group', id: groupId, char_name: 'Aria' };
+
+            // 1) Cancelled before persist starts -> must never write to disk.
+            const preCancelled = createDeliveryTask(req, { taskId: 'cp-fence-pre-cancel', endpoint: 'chat-completions' });
+            attachChatPersistence(preCancelled, { request: req, persistTarget });
+            await completePersistedTask(preCancelled, { text: 'should not be saved', modelName: 'gpt-4o' });
+            const preCancelRes = await cancelDeliveryTaskForRequest(req, 'cp-fence-pre-cancel');
+            expect(preCancelRes).toMatchObject({ ok: true, cancelled: true, persisted: false });
+            expect(await persistTaskIfUnacked(preCancelled)).toBe(false);
+
+            const afterPreCancel = (await fs.readFile(groupFile, 'utf8')).trim().split('\n');
+            expect(afterPreCancel).toHaveLength(1);
+
+            // 2) Cancel invoked concurrently while persistTaskIfUnacked is already persisting ->
+            // waits for disk write and reports accurate persisted:true, cancelled:false.
+            const midPersist = createDeliveryTask(req, { taskId: 'cp-fence-mid-persist', endpoint: 'chat-completions' });
+            attachChatPersistence(midPersist, { request: req, persistTarget });
+            await completePersistedTask(midPersist, { text: 'committed on disk', modelName: 'gpt-4o' });
+
+            const persistPromise = persistTaskIfUnacked(midPersist);
+            expect(midPersist.status).toBe('persisting');
+            const midCancelRes = await cancelDeliveryTaskForRequest(req, 'cp-fence-mid-persist');
+            expect(await persistPromise).toBe(true);
+
+            expect(midCancelRes).toMatchObject({ ok: true, cancelled: false, persisted: true });
+            expect(midPersist.status).toBe('completed');
+            expect(midPersist.persisted).toBe(true);
+
+            const savedLines = (await fs.readFile(groupFile, 'utf8')).trim().split('\n').map(l => JSON.parse(l));
+            expect(savedLines.at(-1).mes).toBe('committed on disk');
+        } finally {
+            flushChatBackups(backupsDir);
         }
     });
 });

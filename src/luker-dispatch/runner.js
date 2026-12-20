@@ -104,6 +104,21 @@ export async function runLukerDispatch(request, response, { endpoint, select, pi
     const dispatchAttempt = Number(task.attempt || 1);
     const isSupersededAttempt = () => Number(task.attempt || 1) !== dispatchAttempt;
     const abortController = new AbortController();
+
+    if (task.status === 'cancelled' && task.cancelledByUser) {
+        abortController.abort(task.error || 'aborted before dispatch');
+        appendDeliveryEvent(task, {
+            kind: 'error',
+            data: { code: 'aborted', message: task.error || 'Aborted' },
+        });
+        response.status(200);
+        response.setHeader('x-luker-generation-id', requestId);
+        response.setHeader('x-luker-generation-attempt', String(dispatchAttempt));
+        response.setHeader('x-luker-server-persisted', '0');
+        response.json({});
+        return;
+    }
+
     task.abortController = abortController;
 
     const runState = pipeline && typeof pipeline.onTaskCreated === 'function'
