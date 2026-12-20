@@ -51,17 +51,23 @@ function hasNonTextContentParts(content) {
         && content.some((part) => part && typeof part === 'object' && part.type !== 'text' && part.type !== 'input_text' && part.type !== 'output_text');
 }
 
-function applySpeakerPrefix(content, prefix) {
+function applySpeakerPrefix(content, prefix, extraSkipCheck = null) {
     if (!prefix) return content;
     const formattedPrefix = `${prefix}: `;
     if (typeof content === 'string') {
-        return content.startsWith(formattedPrefix) ? content : `${formattedPrefix}${content}`;
+        return (content.startsWith(formattedPrefix) || extraSkipCheck?.(content))
+            ? content
+            : `${formattedPrefix}${content}`;
     }
     if (Array.isArray(content)) {
         const cloned = content.map(part => (part && typeof part === 'object' ? { ...part } : part));
-        const firstText = cloned.find(part => part && typeof part === 'object' && (part.type === 'text' || part.type === 'input_text') && typeof part.text === 'string');
+        const firstText = cloned.find(
+            part => part && typeof part === 'object'
+                && (part.type === 'text' || part.type === 'input_text' || part.type === 'output_text')
+                && typeof part.text === 'string',
+        );
         if (firstText) {
-            if (!firstText.text.startsWith(formattedPrefix)) {
+            if (!firstText.text.startsWith(formattedPrefix) && !extraSkipCheck?.(firstText.text)) {
                 firstText.text = `${formattedPrefix}${firstText.text}`;
             }
         } else {
@@ -72,7 +78,7 @@ function applySpeakerPrefix(content, prefix) {
     return content;
 }
 
-function resolveSystemMessagePrefix(message, names) {
+function resolveMessageSpeakerPrefix(message, names) {
     const rawName = typeof message?.name === 'string' ? message.name.trim() : '';
     if (!rawName) return '';
     if (rawName === 'example_user') return names.userName || '';
@@ -231,9 +237,12 @@ export function buildResponsesRequestBody(body, { applyEncryptedInclude = true }
     let inLeadingSystem = true;
     for (const message of messages) {
         const role = String(message?.role || '');
+        const prefix = resolveMessageSpeakerPrefix(message, names);
+        const skipGroupCheck = message?.name === 'example_assistant'
+            ? (text) => Boolean(names.startsWithGroupName?.(text))
+            : null;
         if (role === 'system' || role === 'developer') {
-            const prefix = resolveSystemMessagePrefix(message, names);
-            const prefixedContent = applySpeakerPrefix(message.content, prefix);
+            const prefixedContent = applySpeakerPrefix(message.content, prefix, skipGroupCheck);
             const canFoldToInstructions = inLeadingSystem && !hasNonTextContentParts(prefixedContent);
             if (canFoldToInstructions) {
                 const text = stringifyMessageContent(prefixedContent);
@@ -263,15 +272,31 @@ export function buildResponsesRequestBody(body, { applyEncryptedInclude = true }
             // Replay exact finalized Responses output items verbatim in original order
             // (preserving reasoning id/summary/encrypted_content, message id/metadata,
             // and function_call items for stateless store:false continuation).
-            for (const item of message.responses_output_items) {
-                if (item && typeof item === 'object') {
-                    input.push(structuredClone(item));
+            const clonedItems = message.responses_output_items
+                .filter(item => item && typeof item === 'object')
+                .map(item => structuredClone(item));
+            if (prefix) {
+                const firstMsgIdx = clonedItems.findIndex(item => item.type === 'message' && Array.isArray(item.content));
+                const hasReasoningAfterFirstMsg = firstMsgIdx !== -1
+                    && clonedItems.slice(firstMsgIdx + 1).some(item => item.type === 'reasoning');
+                if (firstMsgIdx !== -1 && !hasReasoningAfterFirstMsg) {
+                    const textPart = clonedItems[firstMsgIdx].content.find(
+                        part => part && typeof part === 'object'
+                            && (part.type === 'output_text' || part.type === 'text')
+                            && typeof part.text === 'string'
+                            && part.text.trim().length > 0,
+                    );
+                    if (textPart && !textPart.text.startsWith(`${prefix}: `) && !skipGroupCheck?.(textPart.text)) {
+                        textPart.text = `${prefix}: ${textPart.text}`;
+                    }
                 }
             }
+            input.push(...clonedItems);
             continue;
         }
         if (role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
-            const text = stringifyMessageContent(message.content);
+            const rawText = stringifyMessageContent(message.content);
+            const text = rawText ? stringifyMessageContent(applySpeakerPrefix(rawText, prefix, skipGroupCheck)) : '';
             if (text) input.push({ role: 'assistant', content: text });
             for (const toolCall of message.tool_calls) {
                 input.push({
@@ -284,9 +309,10 @@ export function buildResponsesRequestBody(body, { applyEncryptedInclude = true }
             continue;
         }
         const targetRole = role === 'assistant' ? 'assistant' : 'user';
+        const prefixedContent = applySpeakerPrefix(message.content, prefix, skipGroupCheck);
         input.push({
             role: targetRole,
-            content: convertMessageContent(message.content, targetRole),
+            content: convertMessageContent(prefixedContent, targetRole),
         });
     }
 

@@ -15,6 +15,7 @@ import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
 import { normalizeReasoningToken } from './reasoning-params.js';
+import { hoistToolMediaToUserMessages } from './tool-media.js';
 import {
     emitCapabilityConflict,
     handleProviderDispatchError,
@@ -49,7 +50,10 @@ export async function dispatchCohere(ctx) {
     }
 
     try {
-        const convertedHistory = convertCohereMessages(body.messages, getPromptNames({ body }));
+        const convertedHistory = convertCohereMessages(
+            hoistToolMediaToUserMessages(body.messages),
+            getPromptNames({ body }),
+        );
         const tools = [];
 
         if (Array.isArray(body.tools) && body.tools.length > 0) {

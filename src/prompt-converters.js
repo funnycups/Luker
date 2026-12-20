@@ -252,7 +252,55 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
     }
 
     // Now replace all further messages that have the role 'system' with the role 'user'. (or all if we're not using one)
-    const parse = (str) => typeof str === 'string' ? JSON.parse(str) : str;
+    const parseToolInput = (raw) => {
+        let parsed = raw;
+        if (typeof raw === 'string') {
+            const trimmed = raw.trim();
+            if (!trimmed) {
+                return {};
+            }
+            parsed = JSON.parse(trimmed);
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return {};
+        }
+        return parsed;
+    };
+
+    const convertImageUrlPartToClaudeImage = (imageUrlField) => {
+        const rawUrl = typeof imageUrlField === 'string' ? imageUrlField : imageUrlField?.url;
+        if (typeof rawUrl !== 'string') return null;
+        const trimmed = rawUrl.trim();
+        if (!trimmed) return null;
+        if (/^https?:\/\//i.test(trimmed)) {
+            return {
+                type: 'image',
+                source: {
+                    type: 'url',
+                    url: trimmed,
+                },
+            };
+        }
+        if (trimmed.startsWith('data:')) {
+            const commaIdx = trimmed.indexOf(',');
+            if (commaIdx !== -1) {
+                const header = trimmed.slice(5, commaIdx);
+                const mimeType = header.split(';')[0]?.trim();
+                const base64Data = trimmed.slice(commaIdx + 1).trim();
+                if (mimeType && base64Data) {
+                    return {
+                        type: 'image',
+                        source: {
+                            type: 'base64',
+                            media_type: mimeType,
+                            data: base64Data,
+                        },
+                    };
+                }
+            }
+        }
+        return null;
+    };
 
     // Extract and sanitize thinking / redacted_thinking blocks that must be echoed
     // verbatim before tool_use blocks. Anthropic will 400 if the signature is missing
@@ -279,7 +327,7 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
         if (message.role !== 'assistant' || !Array.isArray(message.native_content_blocks) || message.native_content_blocks.length === 0) {
             return false;
         }
-        if (message.name || Array.isArray(message.content)) {
+        if (Array.isArray(message.content)) {
             return false;
         }
         const blocks = message.native_content_blocks.filter(block => block && typeof block === 'object');
@@ -324,9 +372,30 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
             // interleaved thinking/text/citations/tool_use/server_tool_use/
             // web_search_tool_result positions for prefix-bound signatures and
             // pause_turn continuation).
-            message.content = message.native_content_blocks
+            const replayedBlocks = message.native_content_blocks
                 .filter(block => block && typeof block === 'object')
                 .map(block => structuredClone(block));
+            if (message.name) {
+                const speakerPrefix = message.name === 'example_user'
+                    ? names.userName
+                    : (message.name === 'example_assistant' ? names.charName : message.name);
+                const hasServerToolUse = replayedBlocks.some(block => block.type === 'server_tool_use');
+                const firstTextIdx = replayedBlocks.findIndex(
+                    block => block.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0,
+                );
+                const hasThinkingAfterFirstText = firstTextIdx !== -1
+                    && replayedBlocks.slice(firstTextIdx + 1).some(
+                        block => block.type === 'thinking' || block.type === 'redacted_thinking',
+                    );
+                if (speakerPrefix && !hasServerToolUse && firstTextIdx !== -1 && !hasThinkingAfterFirstText) {
+                    const firstTextBlock = replayedBlocks[firstTextIdx];
+                    const skipForGroup = message.name === 'example_assistant' && names.startsWithGroupName?.(firstTextBlock.text);
+                    if (!skipForGroup && !firstTextBlock.text.startsWith(`${speakerPrefix}: `)) {
+                        firstTextBlock.text = `${speakerPrefix}: ${firstTextBlock.text}`;
+                    }
+                }
+            }
+            message.content = replayedBlocks;
             delete message.name;
             delete message.tool_calls;
             delete message.tool_call_id;
@@ -346,8 +415,11 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
 
         if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
             const prefixBlocks = [];
-            if (typeof message.content === 'string' && message.content.trim().length > 0) {
-                prefixBlocks.push({ type: 'text', text: message.name ? `${message.name}: ${message.content}` : message.content });
+            if (typeof message.content === 'string') {
+                if (message.content.trim().length > 0) {
+                    prefixBlocks.push({ type: 'text', text: message.name ? `${message.name}: ${message.content}` : message.content });
+                }
+                delete message.name;
             } else if (Array.isArray(message.content)) {
                 for (const block of message.content) {
                     if (block && typeof block === 'object') {
@@ -359,7 +431,7 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
                 type: 'tool_use',
                 id: tc.id,
                 name: tc.function.name,
-                input: parse(tc.function.arguments),
+                input: parseToolInput(tc.function.arguments),
             }));
             message.content = [...prefixBlocks, ...toolUseBlocks];
         }
@@ -387,18 +459,9 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
                             };
                         }
                         if (part?.type === 'image_url') {
-                            const imageData = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
-                            const mimeType = imageData?.split(';')?.[0]?.split(':')?.[1];
-                            const base64Data = imageData?.split(',')?.[1];
-                            if (mimeType && base64Data) {
-                                return {
-                                    type: 'image',
-                                    source: {
-                                        type: 'base64',
-                                        media_type: mimeType,
-                                        data: base64Data,
-                                    },
-                                };
+                            const converted = convertImageUrlPartToClaudeImage(part.image_url);
+                            if (converted) {
+                                return converted;
                             }
                         }
                         return part;
@@ -431,8 +494,12 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
         } else if (Array.isArray(message.content)) {
             message.content = message.content.map((content) => {
                 if (content.type === 'image_url') {
+                    const converted = convertImageUrlPartToClaudeImage(content?.image_url);
+                    if (converted) {
+                        return converted;
+                    }
                     const imageEntry = content?.image_url;
-                    const imageData = imageEntry?.url;
+                    const imageData = typeof imageEntry === 'string' ? imageEntry : imageEntry?.url;
                     const mimeType = imageData?.split(';')?.[0].split(':')?.[1];
                     const base64Data = imageData?.split(',')?.[1];
 
@@ -509,15 +576,43 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
         });
     }
 
-    // Since the messaging endpoint only supports user assistant roles in turns, we have to merge messages with the same role if they follow eachother
-    // Also handle multi-modality, holy slop.
-    let mergedMessages = [];
-    messages.forEach((message) => {
-        if (mergedMessages.length > 0 && mergedMessages[mergedMessages.length - 1].role === message.role) {
-            mergedMessages[mergedMessages.length - 1].content.push(...message.content);
-        } else {
-            mergedMessages.push(message);
+    const isThinkingBlock = (block) => block?.type === 'thinking' || block?.type === 'redacted_thinking';
+    const canSafelyMergeAssistantContent = (prevContent, nextContent) => {
+        if (!Array.isArray(nextContent) || !nextContent.some(isThinkingBlock)) {
+            return true;
         }
+        // Never append thinking / redacted_thinking after non-thinking content
+        // or splice two signed thinking turns together, as Anthropic requires
+        // thinking blocks to start the assistant turn with intact signatures.
+        if (Array.isArray(prevContent) && prevContent.length > 0) {
+            return false;
+        }
+        return true;
+    };
+
+    const appendOrMergeClaudeMessage = (targetList, role, content) => {
+        const last = targetList[targetList.length - 1];
+        if (last && last.role === role) {
+            if (role === 'assistant' && !canSafelyMergeAssistantContent(last.content, content)) {
+                targetList.push({
+                    role: 'user',
+                    content: [{ type: 'text', text: getPromptPlaceholder() }],
+                });
+                targetList.push({ role, content: [...content] });
+            } else {
+                last.content.push(...content);
+            }
+        } else {
+            targetList.push({ role, content: [...content] });
+        }
+    };
+
+    // Since the messaging endpoint only supports alternating user/assistant turns,
+    // merge consecutive same-role messages except when doing so would place
+    // thinking/redacted_thinking blocks after prior assistant content.
+    const mergedMessages = [];
+    messages.forEach((message) => {
+        appendOrMergeClaudeMessage(mergedMessages, message.role, message.content);
     });
 
     if (!useTools) {
@@ -539,7 +634,8 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
 
     // Anthropic rejects text blocks that are empty or whitespace-only. Drop
     // such blocks, then drop any message left with zero content blocks, then
-    // re-merge adjacent same-role survivors that became neighbours.
+    // re-merge adjacent same-role survivors that became neighbours while
+    // preserving thinking block leading-position invariants.
     const compactedMessages = [];
     for (const message of mergedMessages) {
         const keptContent = message.content.filter((content) => {
@@ -547,15 +643,10 @@ export function convertClaudeMessages(messages, prefillString, useSysPrompt, use
             return typeof content.text === 'string' && content.text.trim() !== '';
         });
         if (keptContent.length === 0) continue;
-        const last = compactedMessages[compactedMessages.length - 1];
-        if (last && last.role === message.role) {
-            last.content.push(...keptContent);
-        } else {
-            // Claude input messages accept only role and content. Chat history may
-            // carry provider-specific metadata such as reasoning, which the
-            // Messages API rejects even when the content itself is valid.
-            compactedMessages.push({ role: message.role, content: keptContent });
-        }
+        // Claude input messages accept only role and content. Chat history may
+        // carry provider-specific metadata such as reasoning, which the
+        // Messages API rejects even when the content itself is valid.
+        appendOrMergeClaudeMessage(compactedMessages, message.role, keptContent);
     }
 
     if (compactedMessages.length === 0) {
@@ -657,16 +748,16 @@ const CHANNEL_OUTBOUND_MESSAGE_KEYS = Object.freeze({
     xai: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
     groq: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
     perplexity: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
-    fireworks: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    fireworks: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
     pollinations: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
-    chutes: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
-    electronhub: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'cache_control']),
-    nanogpt: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
-    aimlapi: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
-    siliconflow: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
-    workers_ai: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    chutes: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
+    electronhub: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content', 'cache_control']),
+    nanogpt: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
+    aimlapi: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
+    siliconflow: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
+    workers_ai: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
     ai21: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
-    custom: new Set(BASE_OPENAI_CHAT_MESSAGE_KEYS),
+    custom: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content']),
     mistralai: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'prefix']),
     cohere: new Set(['role', 'content', 'tool_calls', 'tool_call_id', 'tool_plan']),
     deepseek: new Set([...BASE_OPENAI_CHAT_MESSAGE_KEYS, 'reasoning_content', 'prefix']),
@@ -720,14 +811,18 @@ export function stripNonChatReplayFields(messages) {
  *
  * @param {any} messages
  * @param {string} source Chat completion source key
+ * @param {{ preserveToolCallExtraContent?: boolean, preserveReasoningContent?: boolean }} [options]
  * @returns {any}
  */
-export function serializeOutboundMessagesForSource(messages, source) {
+export function serializeOutboundMessagesForSource(messages, source, options = {}) {
     if (!Array.isArray(messages)) return messages;
     const normalizedSource = typeof source === 'string' ? source.trim().toLowerCase() : '';
-    const allowedMessageKeys = CHANNEL_OUTBOUND_MESSAGE_KEYS[normalizedSource]
+    const baseMessageKeys = CHANNEL_OUTBOUND_MESSAGE_KEYS[normalizedSource]
         ?? CHANNEL_OUTBOUND_MESSAGE_KEYS.openai;
-    const allowedToolCallKeys = PROXY_TOOL_CALL_EXTRA_CONTENT_SOURCES.has(normalizedSource)
+    const allowedMessageKeys = options?.preserveReasoningContent && !baseMessageKeys.has('reasoning_content')
+        ? new Set([...baseMessageKeys, 'reasoning_content'])
+        : baseMessageKeys;
+    const allowedToolCallKeys = (options?.preserveToolCallExtraContent || PROXY_TOOL_CALL_EXTRA_CONTENT_SOURCES.has(normalizedSource))
         ? PROXY_TOOL_CALL_KEYS
         : BASE_OPENAI_TOOL_CALL_KEYS;
 
@@ -961,9 +1056,6 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
             if (message.role !== 'model' || !Array.isArray(message.native_parts) || message.native_parts.length === 0) {
                 return false;
             }
-            if (message.name) {
-                return false;
-            }
             const parts = message.native_parts.filter(part => part && typeof part === 'object');
             if (parts.length === 0) {
                 return false;
@@ -1102,6 +1194,21 @@ export function convertGooglePrompt(messages, model, useSysPrompt, names) {
                     }
                     return cloned;
                 });
+            if (message.name) {
+                const speakerPrefix = message.name === 'example_user'
+                    ? names.userName
+                    : (message.name === 'example_assistant' ? names.charName : message.name);
+                const firstVisibleTextPart = nativeParts.find(
+                    part => !part.thought && typeof part.text === 'string' && part.text.trim().length > 0,
+                );
+                if (speakerPrefix && firstVisibleTextPart) {
+                    const skipForGroup = message.name === 'example_assistant' && names.startsWithGroupName?.(firstVisibleTextPart.text);
+                    if (!skipForGroup && !firstVisibleTextPart.text.startsWith(`${speakerPrefix}: `)) {
+                        firstVisibleTextPart.text = `${speakerPrefix}: ${firstVisibleTextPart.text}`;
+                    }
+                }
+                delete message.name;
+            }
             const fallbackToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
             let nativeCallIdx = 0;
             for (const part of nativeParts) {
@@ -1508,32 +1615,23 @@ export function convertMistralMessages(messages, names) {
         }
     });
 
-    // If user role message immediately follows a tool message, append it to the last user message
-    const fixToolMessages = () => {
-        let rerun = true;
-        while (rerun) {
-            rerun = false;
-            messages.forEach((message, i) => {
-                if (i === messages.length - 1) {
-                    return;
-                }
-                if (message.role === 'tool' && messages[i + 1].role === 'user') {
-                    const lastUserMessage = messages.slice(0, i).findLastIndex(m => m.role === 'user' && m.content);
-                    if (lastUserMessage !== -1) {
-                        appendContentToMessage(messages[lastUserMessage], messages[i + 1].content);
-                        messages.splice(i + 1, 1);
-                        rerun = true;
-                    }
-                }
-            });
-        }
-    };
-    fixToolMessages();
-
-    // If system role message immediately follows an assistant message, change its role to user
+    // Convert system messages immediately following assistant or tool turns to user
     for (let i = 0; i < messages.length - 1; i++) {
-        if (messages[i].role === 'assistant' && messages[i + 1].role === 'system') {
+        if ((messages[i].role === 'assistant' || messages[i].role === 'tool') && messages[i + 1].role === 'system') {
             messages[i + 1].role = 'user';
+        }
+    }
+
+    // Mistral forbids `user` immediately after `tool`. Insert a minimal synthetic
+    // assistant turn so hoisted tool media and post-tool user messages remain
+    // strictly after the tool turn instead of merging backward into prior user turns.
+    for (let i = 0; i < messages.length - 1; i++) {
+        if (messages[i].role === 'tool' && messages[i + 1].role === 'user') {
+            messages.splice(i + 1, 0, {
+                role: 'assistant',
+                content: 'Tool output received.',
+            });
+            i++;
         }
     }
 

@@ -1085,7 +1085,7 @@ describe('serializeOutboundMessagesForSource', () => {
         expect(ms.prefix).toBeUndefined();
         expect(ms.reasoning).toBeUndefined();
 
-        for (const source of ['zai', 'minimax']) {
+        for (const source of ['zai', 'minimax', 'custom', 'siliconflow', 'chutes', 'fireworks', 'electronhub', 'nanogpt', 'aimlapi', 'workers_ai']) {
             const [out] = mod.serializeOutboundMessagesForSource([richAssistantMessage], source);
             expect(out.reasoning_content).toBe('provider-cot');
             expect(out.prefix).toBeUndefined();
@@ -1094,6 +1094,21 @@ describe('serializeOutboundMessagesForSource', () => {
             expect(out.signature).toBeUndefined();
             expect(out.reasoning_details).toBeUndefined();
         }
+    });
+
+    test('preserves tool_calls[].extra_content and reasoning_content on openai custom endpoints when enabled via options', () => {
+        const [official] = mod.serializeOutboundMessagesForSource([richAssistantMessage], 'openai');
+        expect(official.reasoning_content).toBeUndefined();
+        expect(official.tool_calls[0].extra_content).toBeUndefined();
+
+        const [proxied] = mod.serializeOutboundMessagesForSource([richAssistantMessage], 'openai', {
+            preserveToolCallExtraContent: true,
+            preserveReasoningContent: true,
+        });
+        expect(proxied.reasoning_content).toBe('provider-cot');
+        expect(proxied.reasoning).toBeUndefined();
+        expect(proxied.tool_calls[0].extra_content).toEqual({ google: { thought_signature: 'g-sig' } });
+        expect(proxied.tool_calls[0].signature).toBeUndefined();
     });
 
     test('retains reasoning_details and reasoning on openrouter while stripping signature and native envelopes', () => {
@@ -2105,17 +2120,36 @@ describe('convertMistralMessages', () => {
         expect(result[2].role).toBe('user');
     });
 
-    test('merges user message after tool into previous user message', () => {
+    test('bridges user or system message after tool with an assistant turn instead of merging backward or leaving tool->user', () => {
         const messages = [
             { role: 'user', content: 'search cats' },
-            { role: 'assistant', content: 'calling', tool_calls: [{ id: 'tc1', function: { name: 'f' } }] },
+            { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', function: { name: 'f' } }] },
             { role: 'tool', content: 'result', tool_call_id: 'tc1' },
             { role: 'user', content: 'thanks' },
         ];
         const result = mod.convertMistralMessages(messages, names);
-        // The 'thanks' user message should be merged into the first user message
-        expect(result[0].content).toContain('search cats');
-        expect(result[0].content).toContain('thanks');
+        expect(result.map(m => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant', 'user']);
+        expect(result[0].content).toBe('search cats');
+        expect(result[2].content).toBe('result');
+        expect(result[4].content).toBe('thanks');
+
+        // Without any preceding user message, tool -> user still gets bridged cleanly.
+        const noPriorUser = mod.convertMistralMessages([
+            { role: 'assistant', content: '', tool_calls: [{ id: 'tc2', function: { name: 'f' } }] },
+            { role: 'tool', content: 'result-2', tool_call_id: 'tc2' },
+            { role: 'user', content: 'follow-up' },
+        ], names);
+        expect(noPriorUser.map(m => m.role)).toEqual(['assistant', 'tool', 'assistant', 'user']);
+        expect(noPriorUser[3].content).toBe('follow-up');
+
+        // System message following a tool message is converted to user and bridged.
+        const sysAfterTool = mod.convertMistralMessages([
+            { role: 'assistant', content: '', tool_calls: [{ id: 'tc3', function: { name: 'f' } }] },
+            { role: 'tool', content: 'result-3', tool_call_id: 'tc3' },
+            { role: 'system', content: 'depth note' },
+        ], names);
+        expect(sysAfterTool.map(m => m.role)).toEqual(['assistant', 'tool', 'assistant', 'user']);
+        expect(sysAfterTool[3].content).toBe('depth note');
     });
 });
 
@@ -2432,7 +2466,7 @@ describe('multimodal content preservation in prompt converters', () => {
         expect(result.chatHistory[1].name).toBeUndefined();
     });
 
-    test('convertMistralMessages handles named multimodal messages and post-tool user merging safely', () => {
+    test('convertMistralMessages handles named multimodal messages and preserves post-tool media ordering via assistant bridge', () => {
         const names = makeNames('Char', 'User');
         const result = mod.convertMistralMessages([
             {
@@ -2457,10 +2491,101 @@ describe('multimodal content preservation in prompt converters', () => {
             },
         ], names);
 
-        expect(result[0].role).toBe('user');
-        expect(Array.isArray(result[0].content)).toBe(true);
-        expect(result[0].content.filter(p => p.type === 'image_url')).toHaveLength(2);
+        expect(result.map(m => m.role)).toEqual(['user', 'assistant', 'tool', 'assistant', 'user']);
+        expect(result[0].content.filter(p => p.type === 'image_url')).toHaveLength(1);
+        expect(result[4].content).toEqual([
+            { type: 'text', text: 'User:' },
+            sampleImagePart,
+        ]);
         expect(JSON.stringify(result)).not.toContain('[object Object]');
+    });
+
+    test('convertClaudeMessages and convertGooglePrompt preserve native replay blocks when assistant carries message.name (COMPLETION names mode)', () => {
+        const names = makeNames('Alice', 'User');
+
+        // 1. Claude standalone tool turn + pause_turn with message.name
+        const pausedBlocks = [
+            { type: 'thinking', thinking: 'Searching...', signature: 'sig-pause' },
+            { type: 'text', text: 'Let me check.' },
+            { type: 'server_tool_use', id: 'srv_1', name: 'web_search', input: { query: 'news' } },
+            { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [{ type: 'web_search_result', url: 'https://example.com' }] },
+        ];
+        const standaloneToolBlocks = [
+            { type: 'thinking', thinking: 'Call lookup', signature: 'sig-tool' },
+            { type: 'tool_use', id: 'toolu_1', name: 'lookup', input: { q: 'a' } },
+        ];
+        const groupTextBlocks = [
+            { type: 'thinking', thinking: 'Reply as Alice', signature: 'sig-reply' },
+            { type: 'text', text: 'Good morning!' },
+        ];
+        const claudeRes = mod.convertClaudeMessages([
+            { role: 'user', content: 'hi' },
+            {
+                role: 'assistant',
+                name: 'Alice',
+                content: '',
+                native_content_blocks: standaloneToolBlocks,
+                tool_calls: [{ id: 'toolu_1', type: 'function', function: { name: 'lookup', arguments: '{"q":"a"}' } }],
+            },
+            { role: 'tool', tool_call_id: 'toolu_1', content: 'ok' },
+            {
+                role: 'assistant',
+                name: 'Alice',
+                content: 'Good morning!',
+                native_content_blocks: groupTextBlocks,
+            },
+            { role: 'user', content: 'search news' },
+            {
+                role: 'assistant',
+                name: 'Alice',
+                content: 'Let me check.',
+                native_content_blocks: pausedBlocks,
+            },
+        ], '', false, true, names);
+
+        expect(claudeRes.messages[1].content).toEqual(standaloneToolBlocks);
+        expect(claudeRes.messages[3].content).toEqual([
+            { type: 'thinking', thinking: 'Reply as Alice', signature: 'sig-reply' },
+            { type: 'text', text: 'Alice: Good morning!' },
+        ]);
+        expect(claudeRes.messages[5].content).toEqual(pausedBlocks);
+
+        // 2. Gemini standalone tool turn + named model reply with native_parts
+        const geminiToolParts = [
+            { thought: true, text: 'Planning call', thoughtSignature: 'g-sig-1' },
+            { functionCall: { id: 'gem_1', name: 'lookup', args: { q: 'a' } }, thoughtSignature: 'g-sig-2' },
+        ];
+        const geminiReplyParts = [
+            { thought: true, text: 'Thinking reply', thoughtSignature: 'g-sig-3' },
+            { text: 'Good morning!', thoughtSignature: 'g-sig-4' },
+        ];
+        const googleRes = mod.convertGooglePrompt([
+            { role: 'user', content: 'hi' },
+            {
+                role: 'assistant',
+                name: 'Alice',
+                content: '',
+                native_parts: geminiToolParts,
+                tool_calls: [{ id: 'gem_1', type: 'function', function: { name: 'lookup', arguments: '{"q":"a"}' } }],
+            },
+            { role: 'tool', tool_call_id: 'gem_1', content: '{"ok":true}' },
+            {
+                role: 'assistant',
+                name: 'Alice',
+                content: 'Good morning!',
+                native_parts: geminiReplyParts,
+            },
+            { role: 'user', content: 'next' },
+        ], 'gemini-3-pro', false, names);
+
+        expect(googleRes.contents[1].parts).toEqual(geminiToolParts);
+        expect(googleRes.contents[2].parts).toEqual([
+            { functionResponse: { id: 'gem_1', name: 'lookup', response: { name: 'lookup', content: '{"ok":true}' } } },
+        ]);
+        expect(googleRes.contents[3].parts).toEqual([
+            { thought: true, text: 'Thinking reply', thoughtSignature: 'g-sig-3' },
+            { text: 'Alice: Good morning!', thoughtSignature: 'g-sig-4' },
+        ]);
     });
 
     test('convertXAIMessages handles named assistant multimodal messages without throwing or dropping images', () => {
@@ -2728,5 +2853,144 @@ describe('multimodal content preservation in prompt converters', () => {
         ]);
         expect(prompt).toContain('tool: captured');
         expect(prompt).not.toContain('[object Object]');
+    });
+});
+
+describe('convertClaudeMessages protocol invariants', () => {
+    const names = makeNames('Alice', 'Bob');
+
+    test('never merges a thinking assistant turn behind a prior non-thinking assistant turn', () => {
+        const result = mod.convertClaudeMessages([
+            { role: 'user', content: 'hi' },
+            { role: 'assistant', content: 'first reply' },
+            {
+                role: 'assistant',
+                content: 'second reply',
+                reasoning_blocks: [{ type: 'thinking', thinking: 'deep thought', signature: 'sig-1' }],
+            },
+            { role: 'user', content: 'next' },
+        ], '', false, true, names);
+
+        const thinkingAssistant = result.messages.find(
+            m => m.role === 'assistant' && m.content.some(b => b.type === 'thinking'),
+        );
+        expect(thinkingAssistant).toBeDefined();
+        expect(thinkingAssistant.content[0]).toEqual({
+            type: 'thinking',
+            thinking: 'deep thought',
+            signature: 'sig-1',
+        });
+        for (let i = 1; i < result.messages.length; i++) {
+            expect(result.messages[i].role).not.toBe(result.messages[i - 1].role);
+        }
+    });
+
+    test('preserves thinking-first invariant across empty intermediate user compaction', () => {
+        const result = mod.convertClaudeMessages([
+            { role: 'user', content: 'start' },
+            { role: 'assistant', content: 'first reply' },
+            { role: 'user', content: '   ' },
+            {
+                role: 'assistant',
+                content: 'second reply',
+                reasoning_blocks: [{ type: 'redacted_thinking', data: 'opaque-sig-blob' }],
+            },
+        ], '', false, true, names);
+
+        const redactedAssistant = result.messages.find(
+            m => m.role === 'assistant' && m.content.some(b => b.type === 'redacted_thinking'),
+        );
+        expect(redactedAssistant).toBeDefined();
+        expect(redactedAssistant.content[0]).toEqual({
+            type: 'redacted_thinking',
+            data: 'opaque-sig-blob',
+        });
+        for (let i = 1; i < result.messages.length; i++) {
+            expect(result.messages[i].role).not.toBe(result.messages[i - 1].role);
+        }
+    });
+
+    test('does not duplicate speaker name prefix on assistant messages with tool_calls', () => {
+        const result = mod.convertClaudeMessages([
+            { role: 'user', content: 'check weather' },
+            {
+                role: 'assistant',
+                name: 'Alice',
+                content: 'Let me check.',
+                tool_calls: [{
+                    id: 'call_1',
+                    type: 'function',
+                    function: { name: 'get_weather', arguments: '{"city":"Paris"}' },
+                }],
+            },
+            { role: 'tool', tool_call_id: 'call_1', content: 'Sunny' },
+        ], '', false, true, names);
+
+        const assistantMsg = result.messages.find(m => m.role === 'assistant');
+        expect(assistantMsg.content[0]).toEqual({ type: 'text', text: 'Alice: Let me check.' });
+        expect(assistantMsg.content[1]).toEqual({
+            type: 'tool_use',
+            id: 'call_1',
+            name: 'get_weather',
+            input: { city: 'Paris' },
+        });
+    });
+
+    test('normalizes empty, whitespace, and non-object tool_calls arguments to empty object', () => {
+        const result = mod.convertClaudeMessages([
+            { role: 'user', content: 'run tools' },
+            {
+                role: 'assistant',
+                content: '',
+                tool_calls: [
+                    { id: 'tc_empty', type: 'function', function: { name: 'noop', arguments: '' } },
+                    { id: 'tc_ws', type: 'function', function: { name: 'noop_ws', arguments: '   ' } },
+                    { id: 'tc_arr', type: 'function', function: { name: 'noop_arr', arguments: '[1,2]' } },
+                    { id: 'tc_null', type: 'function', function: { name: 'noop_null', arguments: 'null' } },
+                ],
+            },
+            { role: 'tool', tool_call_id: 'tc_empty', content: 'ok' },
+        ], '', false, true, names);
+
+        const assistantMsg = result.messages.find(m => m.role === 'assistant');
+        expect(assistantMsg.content.map(b => b.input)).toEqual([{}, {}, {}, {}]);
+    });
+
+    test('converts HTTP(S) URLs, data URIs, and string image_url values in both regular messages and tool_result', () => {
+        const result = mod.convertClaudeMessages([
+            {
+                role: 'user',
+                content: [
+                    { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+                    { type: 'image_url', image_url: 'http://example.com/b.jpg' },
+                    { type: 'image_url', image_url: 'data:image/png;base64,AAAA' },
+                ],
+            },
+            {
+                role: 'assistant',
+                content: '',
+                tool_calls: [{ id: 'tc_img', type: 'function', function: { name: 'fetch_img', arguments: '{}' } }],
+            },
+            {
+                role: 'tool',
+                tool_call_id: 'tc_img',
+                content: [
+                    { type: 'image_url', image_url: { url: 'https://example.com/tool.webp' } },
+                    { type: 'image_url', image_url: 'data:image/jpeg;base64,BBBB' },
+                ],
+            },
+        ], '', false, true, names);
+
+        expect(result.messages[0].content).toEqual([
+            { type: 'image', source: { type: 'url', url: 'https://example.com/a.png' } },
+            { type: 'image', source: { type: 'url', url: 'http://example.com/b.jpg' } },
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+        ]);
+
+        const toolResultMsg = result.messages.find(m => m.role === 'user' && m.content.some(b => b.type === 'tool_result'));
+        expect(toolResultMsg.content[0].content).toEqual([
+            { type: 'image', source: { type: 'url', url: 'https://example.com/tool.webp' } },
+            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'BBBB' } },
+        ]);
     });
 });

@@ -80,10 +80,36 @@ describe('shapeChatMessagePayload', () => {
         }
     });
 
-    test('drops all internal replay envelopes on standard OpenAI-compatible channels', () => {
-        for (const source of ['openai', 'azure_openai', 'groq', 'xai', 'perplexity', 'chutes', 'aimlapi']) {
+    test('drops all internal replay envelopes on standard OpenAI-compatible channels without tool_calls', () => {
+        for (const source of ['openai', 'azure_openai', 'groq', 'xai', 'perplexity', 'chutes', 'aimlapi', 'custom', 'siliconflow', 'fireworks', 'electronhub', 'nanogpt', 'workers_ai']) {
             const shaped = shapeChatMessagePayload(makeMessage(ALL_REPLAY_FIELDS), source);
             expect(shaped).toEqual({ role: 'assistant', content: 'hello' });
+        }
+    });
+
+    test('preserves reasoning on tool-call assistant messages across custom and aggregator OpenAI-compatible channels', () => {
+        const toolCalls = [{ id: 'tc1', type: 'function', function: { name: 'search', arguments: '{}' } }];
+        for (const source of ['custom', 'siliconflow', 'chutes', 'fireworks', 'electronhub', 'nanogpt', 'aimlapi', 'workers_ai']) {
+            const shaped = shapeChatMessagePayload(makeMessage({
+                ...ALL_REPLAY_FIELDS,
+                tool_calls: toolCalls,
+            }), source);
+            expect(shaped.reasoning).toBe('thought-text');
+            expect(shaped.tool_calls).toBe(toolCalls);
+            expect(shaped.signature).toBeUndefined();
+            expect(shaped.reasoning_details).toBeUndefined();
+            expect(shaped.reasoning_blocks).toBeUndefined();
+            expect(shaped.native_parts).toBeUndefined();
+            expect(shaped.native_content_blocks).toBeUndefined();
+            expect(shaped.responses_output_items).toBeUndefined();
+        }
+
+        for (const strictSource of ['openai', 'azure_openai', 'groq', 'xai', 'perplexity']) {
+            const shaped = shapeChatMessagePayload(makeMessage({
+                ...ALL_REPLAY_FIELDS,
+                tool_calls: toolCalls,
+            }), strictSource);
+            expect(shaped.reasoning).toBeUndefined();
         }
     });
 

@@ -11,6 +11,7 @@ import { convertAI21Messages, getPromptNames } from '../../../prompt-converters.
 import { resolveEffectiveApiKey } from '../../../request-inspector.js';
 import { createDispatchHttpError } from '../../context.js';
 import { applyAdditionalParameters } from './custom-params.js';
+import { hoistToolMediaToUserMessages } from './tool-media.js';
 import { handleProviderDispatchError, relayUpstreamResponse } from './upstream-relay.js';
 
 const API_AI21 = 'https://api.ai21.com/studio/v1';
@@ -38,6 +39,7 @@ export async function dispatchAI21(ctx) {
 
     try {
         const bodyParams = {};
+        const messages = [...hoistToolMediaToUserMessages(body.messages)];
         // Hack to support JSON schema — mirror legacy sendAI21Request behavior:
         // AI21 has no dedicated schema field, so we append a user message
         // carrying the schema and switch response_format to json_object.
@@ -47,10 +49,10 @@ export async function dispatchAI21(ctx) {
                 role: 'user',
                 content: `JSON schema for the response:\n${JSON.stringify(body.json_schema.value, null, 4)}`,
             };
-            body.messages.push(schemaMessage);
+            messages.push(schemaMessage);
         }
 
-        const convertedPrompt = convertAI21Messages(body.messages, getPromptNames({ body }));
+        const convertedPrompt = convertAI21Messages(messages, getPromptNames({ body }));
         const useTools = Array.isArray(body.tools) && body.tools.length > 0;
         // AI21 requires stream=false when tools are present, and n must be 1 when streaming.
         const forceNonStreaming = useTools || Number(body.n) > 1;

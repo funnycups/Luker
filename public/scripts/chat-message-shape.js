@@ -8,6 +8,16 @@
 
 const GOOGLE_SOURCES = new Set(['makersuite', 'vertexai']);
 const REASONING_CONTENT_SOURCES = new Set(['deepseek', 'moonshot', 'zai', 'minimax']);
+const TOOL_CALL_REASONING_CONTENT_SOURCES = new Set([
+    'custom',
+    'siliconflow',
+    'chutes',
+    'fireworks',
+    'electronhub',
+    'nanogpt',
+    'aimlapi',
+    'workers_ai',
+]);
 
 /**
  * Shape a Message-like object into the minimal wire payload needed by the
@@ -26,9 +36,10 @@ export function shapeChatMessagePayload(message, source) {
     const isOpenAIResponses = normalizedSource === 'openai_responses';
     const isOpenRouter = normalizedSource === 'openrouter';
     const usesReasoningContent = REASONING_CONTENT_SOURCES.has(normalizedSource);
+    const usesToolCallReasoningContent = TOOL_CALL_REASONING_CONTENT_SOURCES.has(normalizedSource);
     const hasToolCalls = Array.isArray(message.tool_calls) && message.tool_calls.length > 0;
     const includeSignature = isGoogle || isOpenRouter;
-    const includeReasoning = isOpenRouter || usesReasoningContent || (normalizedSource === 'custom' && hasToolCalls);
+    const includeReasoning = isOpenRouter || usesReasoningContent || (usesToolCallReasoningContent && hasToolCalls);
 
     return {
         role: message.role,
