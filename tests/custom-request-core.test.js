@@ -372,4 +372,209 @@ describe('ChatCompletionService SSE and error handling', () => {
             retryAfter: '2',
         });
     });
+
+    test('presetToGeneratePayload clears main-chat connection fields before createGenerationParameters on cross-source or isolated overrides', async () => {
+        const captured = [];
+        const { ChatCompletionService } = createCompletionServices({
+            getPresetManager: () => null,
+            extractJsonFromData: () => '{}',
+            extractMessageFromData: () => '',
+            getGenerateUrl: (type) => `/api/generate/${type}`,
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            getName1: () => 'User',
+            getName2: () => 'Char',
+            getTextGenServer: () => '',
+            createTextGenGenerationData: () => ({}),
+            getTextGenSettingNames: () => [],
+            getTextGenSettings: () => ({}),
+            extractReasoningFromData: () => '',
+            formatInstructModeChat: (_n, content) => content,
+            formatInstructModePrompt: () => '',
+            getInstructStoppingSequences: () => [],
+            tryParseStreamingError: jest.fn(),
+            createGenerationParameters: async (settings, model) => {
+                captured.push(structuredClone(settings));
+                return {
+                    generate_data: {
+                        model,
+                        chat_completion_source: settings.chat_completion_source,
+                        base_url: settings.base_url,
+                        reverse_proxy: settings.reverse_proxy,
+                        proxy_password: settings.proxy_password,
+                        secret_id: settings.secret_id,
+                        custom_include_headers: settings.custom_include_headers,
+                    },
+                };
+            },
+            isOpenAIConnectionPresetField: () => false,
+            getOpenAISettingsToUpdate: () => ({}),
+            getOpenAISettings: () => ({
+                chat_completion_source: 'openai',
+                base_url: 'https://main-oai-base.example/v1',
+                reverse_proxy: 'https://main-oai-proxy.example/v1',
+                proxy_password: 'main-proxy-secret',
+                secret_id: 'sec-main-oai',
+                custom_include_headers: 'X-Main-Secret: leak',
+            }),
+        });
+
+        // 1. Cross-source request clears all main-chat connection fields before createGenerationParameters
+        const claudePayload = await ChatCompletionService.presetToGeneratePayload({}, {}, {
+            chat_completion_source: 'claude',
+            model: 'claude-sonnet-4-5',
+            messages: [{ role: 'user', content: 'hi' }],
+        });
+        expect(captured[0]).toMatchObject({
+            chat_completion_source: 'claude',
+            base_url: '',
+            reverse_proxy: '',
+            proxy_password: '',
+            custom_include_headers: '',
+        });
+        expect(captured[0].secret_id).toBeUndefined();
+        expect(claudePayload.reverse_proxy).toBe('');
+        expect(claudePayload.proxy_password).toBe('');
+        expect(claudePayload.base_url).toBe('');
+        expect(claudePayload.custom_include_headers).toBe('');
+        expect(claudePayload).not.toHaveProperty('secret_id');
+
+        // 2. Same-source isolated direct profile override clears main proxy/headers and applies only explicit override fields
+        const isolatedPayload = await ChatCompletionService.presetToGeneratePayload({}, {}, {
+            chat_completion_source: 'openai',
+            model: 'gpt-5',
+            messages: [{ role: 'user', content: 'hi' }],
+            base_url: 'https://isolated-profile.example/v1',
+            reverse_proxy: '',
+            proxy_password: '',
+            secret_id: 'sec-isolated',
+        });
+        expect(captured[1]).toMatchObject({
+            chat_completion_source: 'openai',
+            base_url: 'https://isolated-profile.example/v1',
+            reverse_proxy: '',
+            proxy_password: '',
+            secret_id: 'sec-isolated',
+            custom_include_headers: '',
+        });
+        expect(isolatedPayload.base_url).toBe('https://isolated-profile.example/v1');
+        expect(isolatedPayload.secret_id).toBe('sec-isolated');
+        expect(isolatedPayload.reverse_proxy).toBe('');
+        expect(isolatedPayload.proxy_password).toBe('');
+        expect(isolatedPayload.custom_include_headers).toBe('');
+    });
+
+    test('sendRequest integrates luker_plain_text_tools WS metadata for non-streaming and streaming responses and throws on parse_failed', async () => {
+        let metaPayload = null;
+        const { ChatCompletionService } = createCompletionServices({
+            getPresetManager: () => null,
+            extractJsonFromData: (json) => json?.choices?.[0]?.message?.content ?? '{}',
+            extractMessageFromData: (json) => json?.choices?.[0]?.message?.content ?? '',
+            getGenerateUrl: (type) => `/api/generate/${type}`,
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            getName1: () => 'User',
+            getName2: () => 'Char',
+            getTextGenServer: () => '',
+            createTextGenGenerationData: () => ({}),
+            getTextGenSettingNames: () => [],
+            getTextGenSettings: () => ({}),
+            extractReasoningFromData: () => '',
+            formatInstructModeChat: (_n, content) => content,
+            formatInstructModePrompt: () => '',
+            getInstructStoppingSequences: () => [],
+            tryParseStreamingError: jest.fn(),
+            createGenerationParameters: async () => ({ generate_data: {} }),
+            isOpenAIConnectionPresetField: () => false,
+            getOpenAISettingsToUpdate: () => ({}),
+            getOpenAISettings: () => ({}),
+            getLukerResponseMeta: () => metaPayload,
+            onLukerResponseMeta: (_res, listener) => {
+                if (metaPayload) listener(metaPayload);
+                return () => {};
+            },
+        });
+
+        const ptRequest = {
+            chat_completion_source: 'openai',
+            model: 'gpt-5',
+            messages: [{ role: 'user', content: 'lookup weather' }],
+            luker_plain_text_tools: {
+                mode: 'prompt_xml',
+                tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
+            },
+        };
+
+        // 1. Non-streaming parsed tool call returns stripped displayText + toolCalls
+        metaPayload = {
+            plain_text_function_call: {
+                enabled: true,
+                status: 'parsed',
+                displayText: 'Checking weather...',
+                toolCalls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{"city":"Tokyo"}' } }],
+            },
+        };
+        globalThis.fetch = jest.fn(async () => new Response(JSON.stringify({
+            choices: [{ index: 0, message: { role: 'assistant', content: 'Checking weather... <tool_call>raw</tool_call>' }, finish_reason: 'stop' }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } }));
+
+        const nonStreamResult = await ChatCompletionService.sendRequest({ ...ptRequest, stream: false });
+        expect(nonStreamResult.content).toBe('Checking weather...');
+        expect(nonStreamResult.toolCalls).toEqual([
+            { id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{"city":"Tokyo"}' } },
+        ]);
+
+        // 2. Non-streaming parse_failed throws explicitly
+        metaPayload = {
+            plain_text_function_call: {
+                enabled: true,
+                status: 'parse_failed',
+                error: 'Invalid JSON arguments in plain-text tool call',
+            },
+        };
+        await expect(ChatCompletionService.sendRequest({ ...ptRequest, stream: false }))
+            .rejects.toThrow(/Invalid JSON arguments/);
+
+        // 3. Streaming SSE parsed tool call yields stripped displayText + toolCalls
+        metaPayload = {
+            plain_text_function_call: {
+                enabled: true,
+                status: 'parsed',
+                displayText: 'Stream clean text',
+                toolCalls: [{ id: 'call_2', type: 'function', function: { name: 'lookup', arguments: '{"city":"Kyoto"}' } }],
+            },
+        };
+        const sse = [
+            `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'Stream clean text <tool_call>raw</tool_call>' } }] })}\n\n`,
+            `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`,
+            'data: [DONE]\n\n',
+        ].join('');
+        globalThis.fetch = jest.fn(async () => makeRawSseResponse(sse));
+
+        const genFactory = await ChatCompletionService.sendRequest({ ...ptRequest, stream: true });
+        const chunks = [];
+        for await (const chunk of genFactory()) {
+            chunks.push(chunk);
+        }
+        const terminal = chunks.at(-1);
+        expect(terminal.text).toBe('Stream clean text');
+        expect(terminal.toolCalls).toEqual([
+            { id: 'call_2', type: 'function', function: { name: 'lookup', arguments: '{"city":"Kyoto"}' } },
+        ]);
+        expect(terminal.state.finishReason).toBe('tool_calls');
+
+        // 4. Streaming SSE parse_failed throws explicitly
+        metaPayload = {
+            plain_text_function_call: {
+                enabled: true,
+                status: 'parse_failed',
+                error: 'Malformed XML tool block',
+            },
+        };
+        globalThis.fetch = jest.fn(async () => makeRawSseResponse(sse));
+        const badGenFactory = await ChatCompletionService.sendRequest({ ...ptRequest, stream: true });
+        await expect((async () => {
+            for await (const chunk of badGenFactory()) {
+                expect(chunk).toBeDefined();
+            }
+        })()).rejects.toThrow(/Malformed XML tool block/);
+    });
 });

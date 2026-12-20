@@ -1,4 +1,5 @@
 import { getPresetManager } from './preset-manager.js';
+import * as scriptModule from '../script.js';
 import { extractJsonFromData, extractMessageFromData, getGenerateUrl, getRequestHeaders, name1, name2, substituteParams } from '../script.js';
 import { getTextGenServer, createTextGenGenerationData, setting_names, textgenerationwebui_settings } from './textgen-settings.js';
 import { extractReasoningFromData } from './reasoning.js';
@@ -30,6 +31,7 @@ const { TextCompletionService, ChatCompletionService } = createCompletionService
     getOpenAISettingsToUpdate: () => settingsToUpdate,
     getOpenAISettings: () => oai_settings,
     substituteParams: (...args) => substituteParams(...args),
+    flushPendingSettingsSave: (...args) => scriptModule.flushPendingSettingsSave?.(...args),
 });
 
 export { TextCompletionService, ChatCompletionService };

@@ -1,4 +1,6 @@
+/** @jest-environment jsdom */
 import { beforeAll, describe, expect, jest, test } from '@jest/globals';
+import { peekPresetSlot } from '../public/scripts/util/lazy-preset-slots.js';
 
 const jqueryElement = {
     append: jest.fn(function () { return this; }),
@@ -128,7 +130,7 @@ describe('NovelAI settings', () => {
             const hydrated = await ensureNovelPresetHydrated('ColdNovel');
             expect(hydrated).toEqual({ temperature: 1.15, top_p: 0.9 });
             expect(naiModule.novelai_settings[0]).toEqual({ temperature: 1.15, top_p: 0.9 });
-            expect(naiModule.novelai_settings[1]).toBeNull();
+            expect(peekPresetSlot(naiModule.novelai_settings, 1)).toBeNull();
             expect(requestedUrls.filter(url => url.includes('/api/presets/'))).toHaveLength(1);
             expect(requestedUrls.some(url => url.includes('SiblingNovel'))).toBe(false);
         } finally {

@@ -525,17 +525,19 @@ describe('iter-tool-calling and workbench source-luker activity forwarding', () 
 
         const injected = makeInjected({ senders: { sendOpenAIRequest: fakeOpenAI } });
 
+        const mockCtx = {
+            extensionSettings: {},
+            chatCompletionSettings: {},
+            presets: { list: () => [] },
+            getPresetManager: () => null,
+            translate: (s) => s,
+            isStreamingPresetEnabled: () => false,
+            resolveTaskAi: () => ({ apiPresetName: '', llmPresetName: 'luker:builtin:plugin-only' }),
+            generateTask: (opts) => generateTask(opts, { _injected: injected }),
+            generateTaskStream: (opts) => generateTaskStream(opts, { _injected: injected }),
+        };
         globalThis.Luker = {
-            getContext: () => ({
-                extensionSettings: {},
-                chatCompletionSettings: {},
-                presets: { list: () => [] },
-                getPresetManager: () => null,
-                translate: (s) => s,
-                isStreamingPresetEnabled: () => false,
-                generateTask: (opts) => generateTask(opts, { _injected: injected }),
-                generateTaskStream: (opts) => generateTaskStream(opts, { _injected: injected }),
-            }),
+            getContext: () => mockCtx,
         };
 
         try {

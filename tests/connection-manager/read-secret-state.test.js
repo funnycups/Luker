@@ -2,37 +2,76 @@
  * @jest-environment jsdom
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { jest, describe, test, expect, beforeEach } from '@jest/globals';
-import { readFileSync } from 'node:fs';
+import { jest, describe, test, expect, beforeEach, afterEach } from '@jest/globals';
+import { createRequire } from 'node:module';
+import { TextDecoder, TextEncoder } from 'node:util';
+import { SCRIPT_EXPORT_NAMES } from '../bookmarks/_mocks/script-exports.js';
 
-jest.unstable_mockModule('../../public/lib.js', () => ({
-    default: {},
-    lodash: {},
-    Fuse: class {},
-    DOMPurify: { sanitize: (value) => String(value ?? '') },
-    hljs: { highlightElement: () => {}, highlightAuto: () => ({ language: 'plaintext', value: '' }) },
-    localforage: {},
-    Handlebars: {},
-    css: {},
-    Bowser: { parse: () => ({}) },
-    DiffMatchPatch: class {},
-    SVGInject: () => {},
-    showdown: {},
-    moment: () => ({ format: () => '2026-12-10' }),
-    seedrandom: () => () => 0,
-    Popper: {},
-    droll: {},
-    morphdom: () => {},
-    slideToggle: () => {},
-    chalk: {},
-    yaml: {},
-    chevrotain: {},
-    gzipSync: (x) => x,
-    gzip: (x, cb) => cb?.(null, x),
-    sha256: () => '00',
-}));
+Object.assign(globalThis, { TextEncoder, TextDecoder });
+globalThis.CSS ??= { supports: () => false, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') };
+const require = createRequire(import.meta.url);
+jest.unstable_mockModule('fflate', () => require('fflate'));
+
+const EXTRA_SCRIPT_EXPORTS = [
+    'completeOnboardingPrompt',
+    'handleBeforeUnload',
+    'isChatTransitionInProgress',
+    'isRunningInLukerAndroidApp',
+    'isRunningInLukerHarmonyApp',
+    'listPresetDocuments',
+    'maybeApplyCharacterBoundPreset',
+    'readPresetDocument',
+    'registerStartupOnboardingPrompt',
+    'shouldWarnBeforeUnload',
+    'syncAfterBatchLorebooksMutated',
+    'wasFirstRunAtBoot',
+    'whenFirstRunOnboardingDone',
+];
+
+function installJQuery() {
+    function jQuery(target) {
+        if (typeof target === 'function') {
+            return undefined;
+        }
+        const api = {
+            val: () => api,
+            attr: () => api,
+            toggleClass: () => api,
+            addClass: () => api,
+            removeClass: () => api,
+            prop: () => api,
+            empty: () => api,
+            append: () => api,
+            trigger: () => api,
+            on: () => api,
+            off: () => api,
+            show: () => api,
+            hide: () => api,
+            text: () => api,
+            data: () => undefined,
+            each: () => api,
+            filter: () => api,
+            find: () => api,
+            length: 0,
+        };
+        return api;
+    }
+    jQuery.escapeSelector = (value) => String(value ?? '');
+    globalThis.$ = jQuery;
+    globalThis.jQuery = jQuery;
+}
+
+installJQuery();
 
 jest.unstable_mockModule('../../public/script.js', () => ({
+    ...Object.fromEntries([...SCRIPT_EXPORT_NAMES, ...EXTRA_SCRIPT_EXPORTS].map((name) => [name, () => {}])),
+    CONNECT_API_MAP: {},
+    EXTENSIONS_CLIENT_VERSION: 'SillyTavern:1.12.0',
+    animation_duration: 0,
+    characters: [{ avatar: 'Alice.png', data: { extensions: {} } }],
+    this_chid: 0,
+    chat: [],
+    chat_metadata: {},
     event_types: {
         SECRET_WRITTEN: 'secret_written',
         SECRET_DELETED: 'secret_deleted',
@@ -41,114 +80,59 @@ jest.unstable_mockModule('../../public/script.js', () => ({
     },
     eventSource: {
         on: jest.fn(),
+        off: jest.fn(),
+        once: jest.fn(),
         emit: jest.fn(async () => {}),
+        makeFirst: jest.fn(),
     },
+    extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+    extension_prompt_types: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
+    extension_prompts: {},
     getRequestHeaders: jest.fn(() => ({ 'X-CSRF-Token': 'test' })),
     isRunningInLukerAndroidApp: () => false,
     isRunningInLukerHarmonyApp: () => false,
+    main_api: 'openai',
+    max_context: 4096,
+    online_status: 'no_connection',
     saveSettings: jest.fn(async () => ({ ok: true })),
+    saveSettingsDebounced: jest.fn(),
 }));
 
-jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
-    t: (strings, ...values) => String.raw({ raw: strings }, ...values),
-}));
-
-jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
-    chat_completion_sources: { OPENROUTER: 'openrouter' },
-}));
-
-jest.unstable_mockModule('../../public/scripts/popup.js', () => ({
-    callGenericPopup: jest.fn(),
-    Popup: { show: { confirm: jest.fn(), input: jest.fn() } },
-    POPUP_RESULT: { AFFIRMATIVE: 1 },
-    POPUP_TYPE: { TEXT: 1, INPUT: 2 },
-}));
-
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommand.js', () => ({
-    SlashCommand: { fromProps: (props) => props },
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandArgument.js', () => ({
-    ARGUMENT_TYPE: { STRING: 'string' },
-    SlashCommandArgument: { fromProps: (props) => props },
-    SlashCommandNamedArgument: { fromProps: (props) => props },
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandCommonEnumsProvider.js', () => ({
-    enumIcons: {},
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandEnumValue.js', () => ({
-    enumTypes: {},
-    SlashCommandEnumValue: class {},
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandExecutor.js', () => ({
-    SlashCommandExecutor: class {},
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandParser.js', () => ({
-    SlashCommandParser: { addCommandObject: jest.fn() },
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandScope.js', () => ({
-    SlashCommandScope: class {},
-}));
-
-jest.unstable_mockModule('../../public/scripts/templates.js', () => ({
-    renderTemplateAsync: jest.fn(async () => '<div></div>'),
-}));
-
-jest.unstable_mockModule('../../public/scripts/textgen-settings.js', () => ({
-    textgen_types: { OPENROUTER: 'openrouter' },
-}));
-
-jest.unstable_mockModule('../../public/scripts/user.js', () => ({
-    getCurrentUserHandle: () => 'default-user',
-}));
-
-jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
-    copyText: jest.fn(),
-    isTrueBoolean: (val) => val === 'true',
-    uuidv4: () => 'uuid-test',
-}));
-
-jest.unstable_mockModule('../../public/scripts/util/AccountStorage.js', () => ({
-    accountStorage: {
-        getItem: jest.fn(() => null),
-        setItem: jest.fn(),
-        removeItem: jest.fn(),
-    },
-}));
-
-const jQueryStub = () => {
-    const api = {
-        val: () => api,
-        attr: () => api,
-        toggleClass: () => api,
-        addClass: () => api,
-        removeClass: () => api,
-        prop: () => api,
-        empty: () => api,
-        append: () => api,
-        trigger: () => api,
-        on: () => api,
-        show: () => api,
-        hide: () => api,
-        text: () => api,
-        data: () => undefined,
-        each: () => api,
-        filter: () => api,
-        find: () => api,
-        length: 0,
-    };
-    return api;
+const trackedIntervals = [];
+const realSetInterval = globalThis.setInterval;
+globalThis.setInterval = (...args) => {
+    const handle = realSetInterval(...args);
+    trackedIntervals.push(handle);
+    return handle;
 };
-globalThis.$ = jQueryStub;
-globalThis.jQuery = jQueryStub;
 
+await import('../../public/scripts/RossAscends-mods.js');
 const secretsMod = await import('../../public/scripts/secrets.js');
+const runPanelMod = await import('../../public/scripts/run-panel/index.js');
+const { getContext } = await import('../../public/scripts/st-context.js');
+await import('../../public/scripts/lukerContext.js');
+
+globalThis.setInterval = realSetInterval;
+for (const handle of trackedIntervals) {
+    handle?.unref?.();
+    clearInterval(handle);
+}
 
 describe('readSecretState return-status contract', () => {
     let consoleErrorSpy;
+    let consoleWarnSpy;
+    const origFetch = globalThis.fetch;
 
     beforeEach(() => {
         consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
         secretsMod.primeSecretStateSnapshot(null);
+    });
+
+    afterEach(() => {
+        consoleErrorSpy.mockRestore();
+        consoleWarnSpy.mockRestore();
+        globalThis.fetch = origFetch;
     });
 
     test('returns true and applies state when /api/secrets/read succeeds', async () => {
@@ -166,7 +150,6 @@ describe('readSecretState return-status contract', () => {
         expect(secretsMod.secret_state.api_key_openai).toEqual([
             { id: 'sec-1', label: 'Key 1', active: true },
         ]);
-        consoleErrorSpy.mockRestore();
     });
 
     test('returns false and preserves previous secret_state on non-2xx HTTP status', async () => {
@@ -188,7 +171,6 @@ describe('readSecretState return-status contract', () => {
             { id: 'sec-prev', label: 'Prev', active: true },
         ]);
         expect(consoleErrorSpy).toHaveBeenCalled();
-        consoleErrorSpy.mockRestore();
     });
 
     test('returns false when fetch throws a network error', async () => {
@@ -200,7 +182,6 @@ describe('readSecretState return-status contract', () => {
 
         expect(ok).toBe(false);
         expect(consoleErrorSpy).toHaveBeenCalled();
-        consoleErrorSpy.mockRestore();
     });
 
     test('returns false and preserves secret_state when 200 response payload is null or array', async () => {
@@ -221,7 +202,6 @@ describe('readSecretState return-status contract', () => {
                 { id: 'sec-keep', label: 'Keep', active: true },
             ]);
         }
-        consoleErrorSpy.mockRestore();
     });
 
     test('getSecretLabelById masks raw single-line keys and hides JSON credential payloads', async () => {
@@ -244,21 +224,38 @@ describe('readSecretState return-status contract', () => {
         expect(secretsMod.getSecretLabelById('sec-masked')).toBe('Masked Key (*******xyz)');
         expect(secretsMod.getSecretLabelById('sec-raw')).toBe('Exposed Key (*******987)');
         expect(secretsMod.getSecretLabelById('sec-sa')).toBe('Vertex SA');
-        consoleErrorSpy.mockRestore();
     });
 });
 
 describe('run-panel three-layer export parity', () => {
-    test('does not leak internal syncRunPanelMenuItem helper on run-panel/index.js', () => {
-        const runPanelIndexSrc = readFileSync(
-            new URL('../../public/scripts/run-panel/index.js', import.meta.url),
-            'utf8',
-        );
-        const stContextSrc = readFileSync(
-            new URL('../../public/scripts/st-context.js', import.meta.url),
-            'utf8',
-        );
-        expect(runPanelIndexSrc).not.toContain('syncRunPanelMenuItem');
-        expect(stContextSrc).not.toContain('syncRunPanelMenuItem');
+    test('exposes identical public runPanel surface across Layer 1, lukerContext, and getContext() without leaking syncRunPanelMenuItem', () => {
+        const ctx = getContext();
+        const l2 = globalThis.lukerContext;
+
+        expect(Object.hasOwn(runPanelMod, 'syncRunPanelMenuItem')).toBe(false);
+        expect(Object.hasOwn(ctx.runPanel, 'syncRunPanelMenuItem')).toBe(false);
+        expect(Object.hasOwn(l2.runPanel, 'syncRunPanelMenuItem')).toBe(false);
+
+        for (const key of [
+            'createRunStore',
+            'createRunPanel',
+            'PanelRenderer',
+            'DEFAULT_KIND_ICONS',
+            'events',
+            'withRound',
+            'withStreamingSection',
+            'attachDock',
+            'openRunDock',
+            'toggleRunDock',
+            'getRunRecorder',
+            'getRunDockPrefs',
+            'setRunDockPrefs',
+            'resetRunDockPosition',
+            'subscribeRunDockPrefs',
+        ]) {
+            expect(runPanelMod[key]).toBeDefined();
+            expect(ctx.runPanel[key]).toBe(runPanelMod[key]);
+            expect(l2.runPanel[key]).toBe(runPanelMod[key]);
+        }
     });
 });

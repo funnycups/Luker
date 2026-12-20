@@ -376,6 +376,27 @@ describe('connection-manager workbench API facade', () => {
             expect(h.mocks.refreshProfiles).toHaveBeenCalledTimes(1);
         });
 
+        test('does not clobber a concurrently activated third profile when saveSettings fails', async () => {
+            const h = createHarness({
+                profiles: [
+                    { id: 'p1', name: 'One', mode: 'cc', api: 'openai', model: 'gpt-5' },
+                    { id: 'p2', name: 'Two', mode: 'cc', api: 'claude', model: 'claude-sonnet-4-6' },
+                    { id: 'p3', name: 'Three', mode: 'cc', api: 'deepseek', model: 'deepseek-chat' },
+                ],
+                selectedProfile: 'p1',
+            });
+            h.mocks.saveSettings.mockImplementationOnce(async () => {
+                // Concurrent switch to p3 completes while p2's saveSettings is in flight
+                h.state.selectedProfile = 'p3';
+                return { ok: false };
+            });
+
+            const res = await h.api.selectMainProfile('p2');
+            expect(res.ok).toBe(false);
+            expect(h.state.selectedProfile).toBe('p3');
+            expect(h.mocks.applySelectedMainProfile).toHaveBeenCalledTimes(1);
+        });
+
         test('rejects selecting embed or rerank profile as main chat connection', async () => {
             const h = createHarness({
                 profiles: [
@@ -984,6 +1005,85 @@ describe('connection-manager workbench API facade', () => {
             expect(rerankRes.ok).toBe(true);
             expect(rerankRes.profile['secret-id']).toBe('sec-api_key_cohere-1');
             expect(rerankRes.profile['proxy-password']).toBeUndefined();
+
+            // Updating model on an embed/rerank profile that combines api-url + secret-id (without proxy-password) must preserve secret-id
+            const hGateway = createHarness({
+                profiles: [
+                    {
+                        id: 'e-gw',
+                        mode: 'embed',
+                        name: 'Gateway Embed',
+                        source: 'openai',
+                        'api-url': 'https://gw.example/v1',
+                        'secret-id': 'sec-oai-bound',
+                        model: 'text-embedding-3-small',
+                    },
+                ],
+            });
+            const gwRes = await hGateway.api.updateQuickProfile({
+                id: 'e-gw',
+                mode: 'embed',
+                name: 'Gateway Embed',
+                source: 'openai',
+                apiUrl: 'https://gw.example/v1',
+                apiKey: '',
+                model: 'text-embedding-3-large',
+            });
+            expect(gwRes.ok).toBe(true);
+            expect(gwRes.profile.model).toBe('text-embedding-3-large');
+            expect(gwRes.profile['api-url']).toBe('https://gw.example/v1');
+            expect(gwRes.profile['secret-id']).toBe('sec-oai-bound');
+            expect(gwRes.profile['proxy-password']).toBeUndefined();
+        });
+
+        test('preserves concurrent model mutations occurring while writeSecret is awaiting (both on success and saveSettings rollback)', async () => {
+            const h = createHarness({
+                profiles: [
+                    {
+                        ...CC_PROFILE_DEFAULTS,
+                        id: 'p-race',
+                        mode: 'cc',
+                        name: 'Race Profile',
+                        api: 'openai',
+                        model: 'gpt-4o-old',
+                        'secret-id': 'sec-old',
+                    },
+                ],
+            });
+            h.mocks.writeSecret.mockImplementationOnce(async () => {
+                // Concurrent model update occurs while writeSecret is in flight
+                h.state.profiles[0].model = 'gpt-5-concurrent';
+                return 'sec-new-1';
+            });
+
+            const okRes = await h.api.updateQuickProfile({
+                id: 'p-race',
+                mode: 'chat',
+                name: 'Race Profile',
+                source: 'openai',
+                apiKey: 'sk-fresh',
+            });
+            expect(okRes.ok).toBe(true);
+            expect(h.state.profiles[0].model).toBe('gpt-5-concurrent');
+            expect(h.state.profiles[0]['secret-id']).toBe('sec-new-1');
+
+            // Even if saveSettings fails after writeSecret resolves, rollback must not revert the concurrent model update
+            h.mocks.writeSecret.mockImplementationOnce(async () => {
+                h.state.profiles[0].model = 'gpt-5-concurrent-v2';
+                return 'sec-new-2';
+            });
+            h.setSaveResult({ ok: false });
+
+            const failRes = await h.api.updateQuickProfile({
+                id: 'p-race',
+                mode: 'chat',
+                name: 'Renamed Attempt',
+                source: 'openai',
+                apiKey: 'sk-fresh-2',
+            });
+            expect(failRes.ok).toBe(false);
+            expect(h.state.profiles[0].name).toBe('Race Profile');
+            expect(h.state.profiles[0].model).toBe('gpt-5-concurrent-v2');
         });
     });
 
@@ -1463,6 +1563,103 @@ describe('connection-manager workbench API facade', () => {
                 ok: false,
                 code: 'aborted',
                 message: 'The operation was aborted.',
+            });
+        });
+
+        test('preserves saved secret-id for cloud embed and rerank profiles with custom api-url without sending draft_no_auth', async () => {
+            const h = createHarness({
+                profiles: [
+                    {
+                        id: 'emb-cloud-custom',
+                        name: 'Cloud Custom Embed',
+                        mode: 'embed',
+                        source: 'openai',
+                        'api-url': 'https://gateway.example/v1',
+                        'secret-id': 'sec-emb-1',
+                    },
+                    {
+                        id: 'emb-loopback-secret',
+                        name: 'Loopback Gateway Embed',
+                        mode: 'embed',
+                        source: 'openai',
+                        'api-url': 'http://127.0.0.1:4000/v1',
+                        'secret-id': 'sec-emb-loop',
+                    },
+                    {
+                        id: 'emb-proxy-pw',
+                        name: 'Proxy PW Embed',
+                        mode: 'embed',
+                        source: 'openai',
+                        'api-url': 'https://proxy.example/v1',
+                        'proxy-password': 'pw-saved',
+                        'secret-id': 'sec-ignored',
+                    },
+                    {
+                        id: 'rr-cohere-custom',
+                        name: 'Cohere Custom Rerank',
+                        mode: 'rerank',
+                        source: 'cohere',
+                        'api-url': 'https://cohere-gw.example/v1',
+                        'secret-id': 'sec-rr-1',
+                    },
+                ],
+            });
+            h.mocks.listEmbeddingModels.mockResolvedValue([{ id: 'text-embedding-3-small' }]);
+
+            await h.api.listModelsForDraft({
+                profileId: 'emb-cloud-custom',
+                mode: 'embed',
+                source: 'openai',
+                apiUrl: 'https://gateway.example/v1',
+            });
+            expect(h.mocks.listEmbeddingModels.mock.calls.at(-1)[0].profile).toEqual({
+                mode: 'embed',
+                source: 'openai',
+                'api-url': 'https://gateway.example/v1',
+                draft_probe: true,
+                'secret-id': 'sec-emb-1',
+            });
+
+            await h.api.listModelsForDraft({
+                profileId: 'emb-loopback-secret',
+                mode: 'embed',
+                source: 'openai',
+                apiUrl: 'http://127.0.0.1:4000/v1',
+            });
+            expect(h.mocks.listEmbeddingModels.mock.calls.at(-1)[0].profile).toEqual({
+                mode: 'embed',
+                source: 'openai',
+                'api-url': 'http://127.0.0.1:4000/v1',
+                draft_probe: true,
+                'secret-id': 'sec-emb-loop',
+            });
+
+            await h.api.listModelsForDraft({
+                profileId: 'emb-proxy-pw',
+                mode: 'embed',
+                source: 'openai',
+                apiUrl: 'https://proxy.example/v1',
+            });
+            expect(h.mocks.listEmbeddingModels.mock.calls.at(-1)[0].profile).toEqual({
+                mode: 'embed',
+                source: 'openai',
+                'api-url': 'https://proxy.example/v1',
+                draft_probe: true,
+                'proxy-password': 'pw-saved',
+            });
+
+            await h.api.listModelsForDraft({
+                profileId: 'rr-cohere-custom',
+                mode: 'rerank',
+                source: 'cohere',
+                apiUrl: 'https://cohere-gw.example/v1',
+            });
+            expect(h.mocks.listEmbeddingModels.mock.calls.at(-1)[0].profile).toEqual({
+                mode: 'rerank',
+                source: 'cohere',
+                'api-url': 'https://cohere-gw.example/v1',
+                draft_probe: true,
+                'secret-id': 'sec-rr-1',
             });
         });
     });

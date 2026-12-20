@@ -25,14 +25,19 @@ test('getProfileRequestTimeoutMs converts seconds to milliseconds', () => {
     expect(getProfileRequestTimeoutMs(null)).toBe(0);
 });
 
-test('getRequestTimeoutMs resolves exact profile name first, then selected profile', () => {
+test('getRequestTimeoutMs resolves exact profile name without falling back to selectedProfile on miss or incompatible mode', () => {
     settings.connectionManager.profiles = [
-        { id: 'p1', name: 'Fast', 'request-timeout': 2 },
-        { id: 'p2', name: 'Slow', 'request-timeout': 10 },
+        { id: 'p1', mode: 'cc', name: 'Fast', 'request-timeout': 2 },
+        { id: 'p2', mode: 'cc', name: 'Slow', 'request-timeout': 10 },
+        { id: 'e1', mode: 'embed', name: 'EmbedOnly', 'request-timeout': 25 },
     ];
     settings.connectionManager.selectedProfile = 'p1';
     expect(getRequestTimeoutMs('Slow')).toBe(10_000);
+    expect(getRequestTimeoutMs('MissingProfile')).toBe(0);
+    expect(getRequestTimeoutMs('EmbedOnly')).toBe(0);
+    expect(getRequestTimeoutMs('EmbedOnly', { mode: 'embed' })).toBe(25_000);
     expect(getRequestTimeoutMs()).toBe(2000);
+    expect(getRequestTimeoutMs('', { allowActiveFallback: false })).toBe(0);
     settings.connectionManager.selectedProfile = null;
     expect(getRequestTimeoutMs()).toBe(0);
 });

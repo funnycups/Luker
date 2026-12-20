@@ -1,3 +1,4 @@
+import * as scriptModule from '../script.js';
 import {
     abortStatusCheck,
     eventSource,
@@ -498,12 +499,14 @@ function getTokenizerForTokenIds() {
 /**
  * Gets the custom token bans from settings and macros.
  * @param {TextCompletionSettings} settings Text completion settings to use
+ * @param {{ includeMacroBans?: boolean }} [options]
  * @typedef {{banned_tokens: string, banned_strings: string[]}} TokenBanResult
  * @returns {TokenBanResult} String with comma-separated banned token IDs
  */
-function getCustomTokenBans(settings = null) {
+function getCustomTokenBans(settings = null, { includeMacroBans = true } = {}) {
     settings = settings ?? textgenerationwebui_settings;
-    if (!settings.send_banned_tokens || (!settings.banned_tokens && !settings.global_banned_tokens && !textgenerationwebui_banned_in_macros.length)) {
+    const macroBans = includeMacroBans ? textgenerationwebui_banned_in_macros : [];
+    if (!settings.send_banned_tokens || (!settings.banned_tokens && !settings.global_banned_tokens && !macroBans.length)) {
         return {
             banned_tokens: '',
             banned_strings: [],
@@ -516,18 +519,20 @@ function getCustomTokenBans(settings = null) {
     const sequences = []
         .concat(settings.banned_tokens.split('\n'))
         .concat(settings.global_banned_tokens.split('\n'))
-        .concat(textgenerationwebui_banned_in_macros)
+        .concat(macroBans)
         .filter(x => x.length > 0)
         .filter(onlyUnique)
         .map(x => substituteParams(x));
 
     //debug
-    if (textgenerationwebui_banned_in_macros.length) {
+    if (includeMacroBans && textgenerationwebui_banned_in_macros.length) {
         console.log('=== Found banned word sequences in the macros:', textgenerationwebui_banned_in_macros, 'Resulting array of banned sequences (will be used this generation turn):', sequences);
     }
 
     //clean old temporary bans found in macros before, for the next generation turn.
-    textgenerationwebui_banned_in_macros = [];
+    if (includeMacroBans) {
+        textgenerationwebui_banned_in_macros = [];
+    }
 
     for (const line of sequences) {
         // Raw token ids, JSON serialized
@@ -742,6 +747,7 @@ async function getStatusTextgen() {
     }
 
     try {
+        await scriptModule.flushPendingSettingsSave?.();
         const response = await fetch(url, {
             method: 'POST',
             headers: getRequestHeaders(),
@@ -816,6 +822,7 @@ async function getStatusTextgen() {
                 ? textgenerationwebui_settings.llamacpp_model
                 : undefined;
 
+            await scriptModule.flushPendingSettingsSave?.();
             const response = await fetch('/api/backends/text-completions/props', {
                 method: 'POST',
                 headers: getRequestHeaders(),
@@ -1405,6 +1412,7 @@ export async function generateTextGenWithStreaming(generate_data, signal, { onLu
         };
     }
 
+    await scriptModule.flushPendingSettingsSave?.();
     const response = await withProfileRetry(async () => {
         return await fetch('/api/backends/text-completions/generate', {
             headers: {
@@ -1742,13 +1750,17 @@ export function replaceMacrosInList(str) {
  * @param {string} type Request type (impersonate, quiet, continue, etc)
  * @returns {object} Final generation parameters object appropriate for the text completion source
  */
-export function createTextGenGenerationData(settings, model, finalPrompt = null, maxTokens = null, isImpersonate = false, isContinue = false, cfgValues = null, type = 'quiet') {
+export function createTextGenGenerationData(settings, model, finalPrompt = null, maxTokens = null, isImpersonate = false, isContinue = false, cfgValues = null, type = 'quiet', { customStoppingStrings = null } = {}) {
     settings = settings ?? textgenerationwebui_settings;
     model = model ?? getTextGenModel(settings);
 
-    const canMultiSwipe = !isContinue && !isImpersonate && type !== 'quiet';
+    const isQuiet = String(type || '').trim().toLowerCase() === 'quiet';
+    const canMultiSwipe = !isContinue && !isImpersonate && !isQuiet;
     const dynatemp = isDynamicTemperatureSupported(settings);
-    const { banned_tokens, banned_strings } = getCustomTokenBans(settings);
+    const { banned_tokens, banned_strings } = getCustomTokenBans(settings, { includeMacroBans: !isQuiet });
+    const stoppingStrings = Array.isArray(customStoppingStrings)
+        ? customStoppingStrings
+        : (isQuiet ? [] : getStoppingStrings(isImpersonate, isContinue));
     const jsonSchema = isObject(settings.json_schema)
         ? settings.json_schema_allow_empty
             ? settings.json_schema
@@ -1794,8 +1806,8 @@ export function createTextGenGenerationData(settings, model, finalPrompt = null,
         'max_tokens_second': settings.max_tokens_second,
         'sampler_priority': settings.type === OOBA ? settings.sampler_priority : undefined,
         'samplers': settings.type === LLAMACPP ? settings.samplers : undefined,
-        'stopping_strings': getStoppingStrings(isImpersonate, isContinue),
-        'stop': getStoppingStrings(isImpersonate, isContinue),
+        'stopping_strings': stoppingStrings,
+        'stop': stoppingStrings,
         'truncation_length': max_context,
         'ban_eos_token': settings.ban_eos_token,
         'skip_special_tokens': settings.skip_special_tokens,
@@ -1871,7 +1883,7 @@ export function createTextGenGenerationData(settings, model, finalPrompt = null,
         'presence_penalty': settings.presence_pen,
         'repetition_penalty': settings.rep_pen,
         'seed': settings.seed >= 0 ? settings.seed : undefined,
-        'stop': getStoppingStrings(isImpersonate, isContinue),
+        'stop': stoppingStrings,
         'temperature': dynatemp ? (settings.min_temp + settings.max_temp) / 2 : settings.temp,
         'temperature_last': settings.temperature_last,
         'top_p': settings.top_p,
@@ -1999,9 +2011,9 @@ export function createTextGenGenerationData(settings, model, finalPrompt = null,
     return params;
 }
 
-export async function getTextGenGenerationData(finalPrompt, maxTokens, isImpersonate, isContinue, cfgValues, type) {
+export async function getTextGenGenerationData(finalPrompt, maxTokens, isImpersonate, isContinue, cfgValues, type, options = {}) {
     const model = getTextGenModel(textgenerationwebui_settings);
-    const params = createTextGenGenerationData(textgenerationwebui_settings, model, finalPrompt, maxTokens, isImpersonate, isContinue, cfgValues, type);
+    const params = createTextGenGenerationData(textgenerationwebui_settings, model, finalPrompt, maxTokens, isImpersonate, isContinue, cfgValues, type, options);
     await eventSource.emit(event_types.TEXT_COMPLETION_SETTINGS_READY, params);
     return params;
 }

@@ -224,22 +224,52 @@ export function matchesWhitelist(status, entries) {
 }
 
 /**
+ * Check whether a connection profile belongs to an eligible mode.
+ * Defaults to generation profiles (`cc` / `tc` / legacy untyped) so same-named
+ * `embed` or `rerank` profiles are never accidentally matched for chat/text
+ * completion requests.
+ *
+ * @param {any} profile
+ * @param {string | string[]} [mode]
+ * @returns {boolean}
+ */
+function matchesProfileMode(profile, mode) {
+    const profileMode = String(profile?.mode || '').trim();
+    if (Array.isArray(mode)) {
+        if (mode.length === 0) return true;
+        if (!profileMode) {
+            return mode.includes('cc') || mode.includes('tc');
+        }
+        return mode.includes(profileMode);
+    }
+    const normalizedMode = String(mode || '').trim();
+    if (normalizedMode) {
+        if (!profileMode) {
+            return normalizedMode === 'cc' || normalizedMode === 'tc';
+        }
+        return profileMode === normalizedMode;
+    }
+    return profileMode !== 'embed' && profileMode !== 'rerank';
+}
+
+/**
  * Resolve the network-layer retry count from a connection profile.
  *
  * Lookup priority:
  *   1. `profileName` (case-sensitive) — used by `generateTask` callers that
  *      already know which profile they're targeting via `apiPresetName`.
- *      Without this, plugin requests would always read the main-chat
- *      profile's setting instead of the profile they actually dispatched on.
+ *      When non-empty and not found, returns 0 without falling back to the
+ *      active main-chat profile.
  *   2. The active profile (`selectedProfile`) — fallback for main-chat
- *      requests that don't pass a name.
+ *      requests when `profileName` is empty and `allowActiveFallback` is true.
  *
  * Returns 0 when nothing resolves, the field is unset, or out of range.
  * @param {string} [profileName] Optional profile name to look up first.
+ * @param {{ mode?: string | string[], allowActiveFallback?: boolean }} [options]
  * @returns {number}
  */
-export function getMaxRequestRetries(profileName = '') {
-    const profile = resolveProfile(profileName);
+export function getMaxRequestRetries(profileName = '', options = {}) {
+    const profile = resolveProfile(profileName, options);
     return clampMaxRetries(profile?.['max-request-retries']);
 }
 
@@ -255,10 +285,11 @@ export function getMaxRequestRetries(profileName = '') {
  * is emitted once per lookup so the user sees why their old list is gone.
  *
  * @param {string} [profileName] Optional profile name to look up first.
+ * @param {{ mode?: string | string[], allowActiveFallback?: boolean }} [options]
  * @returns {WhitelistEntry[]}
  */
-export function getRetryStatusWhitelist(profileName = '') {
-    const profile = resolveProfile(profileName);
+export function getRetryStatusWhitelist(profileName = '', options = {}) {
+    const profile = resolveProfile(profileName, options);
     if (!profile) return [];
     if (profile['retry-status-blacklist'] && !profile['retry-status-whitelist']) {
         console.warn(
@@ -272,21 +303,32 @@ export function getRetryStatusWhitelist(profileName = '') {
 }
 
 /**
- * @param {string} profileName
+ * Resolve a connection profile by explicit name or active selection.
+ *
+ * When `profileName` is non-empty, lookup is restricted to compatible modes
+ * and returns `null` if no matching profile exists (never silently falling
+ * back to `cmSettings.selectedProfile`).
+ *
+ * @param {string} [profileName]
+ * @param {{ mode?: string | string[], allowActiveFallback?: boolean }} [options]
  * @returns {any|null}
  */
-export function resolveProfile(profileName) {
+export function resolveProfile(profileName = '', { mode, allowActiveFallback = true } = {}) {
     const cmSettings = extension_settings?.connectionManager;
     const profiles = cmSettings?.profiles;
     if (!Array.isArray(profiles) || profiles.length === 0) return null;
 
     const trimmedName = String(profileName || '').trim();
     if (trimmedName) {
-        const named = profiles.find(p => p?.name === trimmedName);
-        if (named) return named;
+        return profiles.find(p => p?.name === trimmedName && matchesProfileMode(p, mode)) || null;
+    }
+
+    if (!allowActiveFallback) {
+        return null;
     }
 
     const activeProfileId = cmSettings?.selectedProfile;
     if (!activeProfileId) return null;
-    return profiles.find(p => p.id === activeProfileId) || null;
+    const active = profiles.find(p => p?.id === activeProfileId) || null;
+    return active && matchesProfileMode(active, mode) ? active : null;
 }

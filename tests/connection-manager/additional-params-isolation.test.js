@@ -193,6 +193,7 @@ describe('resolveChatProfileKnobs and profile-resolver isolation against main-AP
             custom_include_body: '',
             custom_exclude_body: '',
             custom_include_headers: '',
+            secret_id: '',
             reverse_proxy: '',
             proxy_password: '',
         });

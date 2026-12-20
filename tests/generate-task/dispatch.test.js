@@ -120,6 +120,74 @@ describe('dispatchToSender — kobold (non-horde)', () => {
         await expect(dispatchToSender({ requestApi: 'kobold', payload: 'x' }, { senders }))
             .rejects.toMatchObject({ name: 'GenerateTaskError', code: 'network' });
     });
+
+    test('forwards per-request TC snapshot fields, secret_id, and network_proxy for textgenerationwebui and kobold', async () => {
+        const sentBodies = [];
+        const senders = {
+            getTextGenGenerationData: async (prompt) => ({
+                prompt,
+                api_type: 'ooba',
+                api_server: 'http://global-ooba:5000',
+                model: 'global-model',
+                secret_id: 'stale-secret',
+            }),
+            getKoboldGenerationData: (prompt) => ({
+                prompt,
+                api_server: 'http://global-kobold:5001',
+            }),
+            getKoboldRuntime: () => ({
+                kai_settings: { preset_settings: 'Default' },
+                koboldai_settings: { Default: {} },
+                koboldai_setting_names: { Default: 'Default' },
+                amount_gen: 128,
+                max_context: 2048,
+            }),
+            getGenerateUrl: (api) => `http://test/${api}`,
+            getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+            fetchImpl: async (_url, init) => {
+                sentBodies.push(JSON.parse(init.body));
+                return { ok: true, json: async () => ({ choices: [{ text: 'ok' }] }) };
+            },
+        };
+
+        await dispatchToSender({
+            requestApi: 'textgenerationwebui',
+            payload: 'hello tc',
+            apiSettingsOverride: {
+                api_type: 'vllm',
+                api_server: 'http://isolated-vllm:8000',
+                model: 'isolated-model',
+                secret_id: 'sec-vllm-isolated',
+                network_proxy: 'socks5://127.0.0.1:1080',
+            },
+        }, { senders });
+
+        expect(sentBodies[0]).toEqual({
+            prompt: 'hello tc',
+            api_type: 'vllm',
+            api_server: 'http://isolated-vllm:8000',
+            model: 'isolated-model',
+            secret_id: 'sec-vllm-isolated',
+            network_proxy: 'socks5://127.0.0.1:1080',
+        });
+
+        await dispatchToSender({
+            requestApi: 'kobold',
+            payload: 'hello kobold',
+            apiSettingsOverride: {
+                api_server: 'http://isolated-kobold:5002',
+                secret_id: 'sec-kobold-isolated',
+                network_proxy: 'http://127.0.0.1:7890',
+            },
+        }, { senders });
+
+        expect(sentBodies[1]).toEqual({
+            prompt: 'hello kobold',
+            api_server: 'http://isolated-kobold:5002',
+            secret_id: 'sec-kobold-isolated',
+            network_proxy: 'http://127.0.0.1:7890',
+        });
+    });
 });
 
 describe('dispatchToSender — invalid', () => {

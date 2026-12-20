@@ -852,7 +852,8 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
 
         const saveOutcome = await trySaveSettings(saveSettings);
         if (!saveOutcome.ok) {
-            if (prevSelectedId !== (cm.selectedProfile ?? null)) {
+            const expectedSelectedId = nextId || null;
+            if ((cm.selectedProfile ?? null) === expectedSelectedId && prevSelectedId !== expectedSelectedId) {
                 try {
                     await applySelectedMainProfile(prevSelectedId || '', { syncSelect: true, throwOnError: true });
                 } catch {
@@ -1059,8 +1060,6 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
 
         const previousName = String(target.name || '').trim();
         const renamed = previousName !== name;
-        const oldProfile = structuredClone(target);
-        const prevAuxiliary = cm.auxiliaryProfile;
 
         if (mode === 'chat') {
             const entryMode = resolveEntryMode(target);
@@ -1077,7 +1076,10 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 return advancedCheck;
             }
 
-            const model = Object.hasOwn(spec, 'model') ? String(spec.model ?? '').trim() : String(target.model || '').trim();
+            const hasExplicitModel = Object.hasOwn(spec, 'model');
+            const requestedModel = hasExplicitModel ? String(spec.model ?? '').trim() : '';
+            let oldProfile;
+            let prevAuxiliary;
 
             if (isCatalogEditable) {
                 const chatSpec = CHAT_QUICK_PROVIDER_SPECS.find((entry) => entry.id === requestedProvider.id);
@@ -1134,6 +1136,9 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                     }
                 }
 
+                oldProfile = structuredClone(target);
+                prevAuxiliary = cm.auxiliaryProfile;
+
                 for (const [k, v] of Object.entries(CC_PROFILE_DEFAULTS)) {
                     if (target[k] === undefined || target[k] === null) {
                         target[k] = v;
@@ -1144,10 +1149,12 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 target.name = name;
                 target.api = requestedProvider.id;
 
-                if (model) {
-                    target.model = model;
-                } else {
-                    delete target.model;
+                if (hasExplicitModel) {
+                    if (requestedModel) {
+                        target.model = requestedModel;
+                    } else {
+                        delete target.model;
+                    }
                 }
 
                 if (!keepLegacyProxy) {
@@ -1180,6 +1187,8 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 }
                 applyChatAdvancedOptions(target, advancedCheck.value, { isChatCompletion: true });
             } else {
+                oldProfile = structuredClone(target);
+                prevAuxiliary = cm.auxiliaryProfile;
                 // Non-catalog chat source (e.g. vertexai, azure_openai) or tc profile:
                 // safely update name, optional model, and compatible advanced knobs without
                 // disturbing provider-specific endpoint or credential fields.
@@ -1192,9 +1201,9 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
                 }
                 delete target.exclude;
                 target.name = name;
-                if (Object.hasOwn(spec, 'model')) {
-                    if (model) {
-                        target.model = model;
+                if (hasExplicitModel) {
+                    if (requestedModel) {
+                        target.model = requestedModel;
                     } else {
                         delete target.model;
                     }
@@ -1263,14 +1272,20 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         const apiKey = typeof spec.apiKey === 'string'
             ? spec.apiKey.trim()
             : String(spec.apiKey ?? '').trim();
-        const model = Object.hasOwn(spec, 'model')
-            ? String(spec.model ?? '').trim()
-            : String(target.model || '').trim();
+        const hasExplicitModel = Object.hasOwn(spec, 'model');
 
         let nextSecretId = '';
         let nextProxyPassword = '';
         if (apiUrl) {
             nextProxyPassword = apiKey || String(target['proxy-password'] || '').trim();
+            if (
+                !nextProxyPassword
+                && existingProvider?.secretKey
+                && existingProvider.secretKey === provider.secretKey
+                && String(target['secret-id'] || '').trim()
+            ) {
+                nextSecretId = String(target['secret-id']).trim();
+            }
         } else if (apiKey && provider.secretKey) {
             const secretRes = await writeProfileSecret(writeSecret, provider.secretKey, apiKey, name, false);
             if (!secretRes.ok) {
@@ -1284,6 +1299,11 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         ) {
             nextSecretId = String(target['secret-id']).trim();
         }
+
+        const oldProfile = structuredClone(target);
+        const model = hasExplicitModel
+            ? String(spec.model ?? '').trim()
+            : String(target.model || '').trim();
 
         const merged = {
             ...target,
@@ -1594,13 +1614,8 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
             }
         }
 
-        const isGoogleEmbed = mode === EMBED_MODE && (source === 'palm' || source === 'vertexai');
         const useSavedProxyPassword = !apiKey && Boolean(apiUrl && savedProxyPassword);
-        const useSavedSecretId = !apiKey && Boolean(
-            isGoogleEmbed
-                ? (!savedProxyPassword && savedSecretId)
-                : (!apiUrl && savedSecretId),
-        );
+        const useSavedSecretId = !apiKey && !savedProxyPassword && Boolean(savedSecretId);
         const hasSavedVectorCredential = useSavedProxyPassword || useSavedSecretId;
         const siliconflowEndpoint = mode === 'embed' && source === 'siliconflow' && matchedSavedProfile?.['siliconflow-endpoint']
             ? String(matchedSavedProfile['siliconflow-endpoint']).trim()

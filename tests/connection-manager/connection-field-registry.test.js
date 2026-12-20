@@ -3,28 +3,94 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { jest, describe, test, expect, beforeEach } from '@jest/globals';
-import { readFileSync } from 'node:fs';
-import { chat_completion_sources } from '../../public/scripts/lib/openai-streaming-reply.js';
+import { createRequire } from 'node:module';
+import { TextDecoder, TextEncoder } from 'node:util';
+import { SCRIPT_EXPORT_NAMES } from '../bookmarks/_mocks/script-exports.js';
 import { isOpenAIConnectionPresetField, settingsToUpdate } from '../../public/scripts/lib/openai-preset-fields.js';
 import { CC_COMMANDS, normalizeConnectionProfile } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
+import * as registry from '../../public/scripts/lib/connection-field-registry.js';
 
-const settings = { connectionManager: { profiles: [] } };
-const proxies = [];
+Object.assign(globalThis, { TextEncoder, TextDecoder });
+globalThis.CSS ??= { supports: () => false, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') };
+const require = createRequire(import.meta.url);
+jest.unstable_mockModule('fflate', () => require('fflate'));
+
+const EXTRA_SCRIPT_EXPORTS = [
+    'completeOnboardingPrompt',
+    'handleBeforeUnload',
+    'isChatTransitionInProgress',
+    'isRunningInLukerAndroidApp',
+    'isRunningInLukerHarmonyApp',
+    'listPresetDocuments',
+    'maybeApplyCharacterBoundPreset',
+    'readPresetDocument',
+    'registerStartupOnboardingPrompt',
+    'shouldWarnBeforeUnload',
+    'syncAfterBatchLorebooksMutated',
+    'wasFirstRunAtBoot',
+    'whenFirstRunOnboardingDone',
+];
+
+function installDomReadyJQuery() {
+    function jQuery(target) {
+        if (typeof target === 'function') {
+            return undefined;
+        }
+        const wrapper = {
+            length: 0,
+            on() { return wrapper; },
+            off() { return wrapper; },
+        };
+        return wrapper;
+    }
+    jQuery.escapeSelector = (value) => String(value ?? '');
+    globalThis.$ = jQuery;
+    globalThis.jQuery = jQuery;
+}
+
+installDomReadyJQuery();
 
 jest.unstable_mockModule('../../public/script.js', () => ({
+    ...Object.fromEntries([...SCRIPT_EXPORT_NAMES, ...EXTRA_SCRIPT_EXPORTS].map((name) => [name, () => {}])),
     CONNECT_API_MAP: {},
-}));
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings: settings,
-}));
-jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
-    chat_completion_sources,
-    proxies,
+    EXTENSIONS_CLIENT_VERSION: 'SillyTavern:1.12.0',
+    animation_duration: 0,
+    characters: [],
+    chat: [],
+    chat_metadata: {},
+    event_types: {},
+    eventSource: { on: () => {}, off: () => {}, once: () => {}, emit: async () => {}, makeFirst: () => {} },
+    extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+    extension_prompt_types: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
+    extension_prompts: {},
+    getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
+    main_api: 'openai',
+    max_context: 4096,
+    online_status: 'no_connection',
+    saveSettings: async () => ({ ok: true }),
+    saveSettingsDebounced: () => {},
 }));
 
+const trackedIntervals = [];
+const realSetInterval = globalThis.setInterval;
+globalThis.setInterval = (...args) => {
+    const handle = realSetInterval(...args);
+    trackedIntervals.push(handle);
+    return handle;
+};
+
+await import('../../public/scripts/RossAscends-mods.js');
+const { extension_settings } = await import('../../public/scripts/extensions.js');
+const { chat_completion_sources } = await import('../../public/scripts/openai.js');
 const { resolveChatCompletionRequestProfile } = await import(
     '../../public/scripts/extensions/connection-manager/profile-resolver.js'
 );
+
+globalThis.setInterval = realSetInterval;
+for (const handle of trackedIntervals) {
+    handle?.unref?.();
+    clearInterval(handle);
+}
 
 const ISOLATED_8_PROFILE_KEYS = [
     'vertexai-auth-mode',
@@ -39,7 +105,7 @@ const ISOLATED_8_PROFILE_KEYS = [
 
 describe('unified connection field registry and profile resolution (1.2)', () => {
     beforeEach(() => {
-        settings.connectionManager.profiles = [];
+        extension_settings.connectionManager = { profiles: [] };
     });
 
     test('settingsToUpdate covers openai_responses_model and all 8 provider connection fields as connection fields', () => {
@@ -104,7 +170,7 @@ describe('unified connection field registry and profile resolution (1.2)', () =>
     });
 
     test('profile-resolver maps minimax, workers_ai, siliconflow, pollinations, azure, vertexai, and nanogpt fields', () => {
-        settings.connectionManager.profiles = [
+        extension_settings.connectionManager.profiles = [
             {
                 name: 'MiniMax CN',
                 mode: 'cc',
@@ -210,7 +276,7 @@ describe('unified connection field registry and profile resolution (1.2)', () =>
     });
 
     test('official openai_responses profile without api-url resets responses_url and all other provider URLs/fields to canonical defaults', () => {
-        settings.connectionManager.profiles = [
+        extension_settings.connectionManager.profiles = [
             {
                 name: 'Official Responses',
                 mode: 'cc',
@@ -248,7 +314,7 @@ describe('unified connection field registry and profile resolution (1.2)', () =>
     });
 
     test('resolveChatCompletionRequestProfile distinguishes missing profiles from non-cc mode profiles', () => {
-        settings.connectionManager.profiles = [
+        extension_settings.connectionManager.profiles = [
             {
                 name: 'Local Ooba TC',
                 mode: 'tc',
@@ -286,15 +352,21 @@ describe('unified connection field registry and profile resolution (1.2)', () =>
         expect(empty.matchedMode).toBe('');
     });
 
-    test('canonical registry covers every chat_completion_sources member', async () => {
-        const registryPath = new URL('../../public/scripts/lib/connection-field-registry.js', import.meta.url);
-        expect(() => readFileSync(registryPath, 'utf8')).not.toThrow();
-        const registry = await import('../../public/scripts/lib/connection-field-registry.js');
+    test('canonical registry covers every chat_completion_sources member with valid model and override resolvers', () => {
         for (const source of Object.values(chat_completion_sources)) {
             const modelKey = registry.CHAT_SOURCE_MODEL_FIELDS[source];
             expect(typeof modelKey).toBe('string');
             expect(modelKey.length).toBeGreaterThan(0);
             expect(isOpenAIConnectionPresetField(modelKey)).toBe(true);
+
+            const urlOverrides = registry.resolveApiUrlSettingsOverrides(source, '');
+            expect(urlOverrides).toEqual(expect.any(Object));
+            const providerOverrides = registry.resolveProviderConnectionSettingsOverrides({});
+            expect(providerOverrides).toEqual(expect.objectContaining({
+                vertexai_auth_mode: 'express',
+                azure_api_version: '2024-02-15-preview',
+                nanogpt_payg_override: false,
+            }));
         }
     });
 });

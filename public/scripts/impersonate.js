@@ -289,6 +289,7 @@ export async function runIsolatedImpersonate({
     const presetNames = getOpenAIPresetNames(context);
 
     const target = resolveImpersonateTargets({
+        context,
         settings: impersonateSettings,
         mainApi,
         connectionProfiles,

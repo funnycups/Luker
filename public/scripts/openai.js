@@ -60,7 +60,7 @@ import { forceCharacterEditorTokenize, getCustomStoppingStrings, persona_descrip
 import { SECRET_KEYS, secret_state, writeSecret } from './secrets.js';
 import { extension_settings } from './extensions.js';
 import { acquire as acquireRequestSlot } from './extensions/connection-manager/request-throttler.js';
-import { getMaxRequestRetries } from './extensions/connection-manager/max-retries.js';
+import { getMaxRequestRetries, resolveProfile } from './extensions/connection-manager/max-retries.js';
 import { getRequestTimeoutMs } from './extensions/connection-manager/request-timeout.js';
 import { getNetworkProxy } from './extensions/connection-manager/network-proxy.js';
 import { withProfileRetry } from './extensions/connection-manager/profile-retry.js';
@@ -109,7 +109,7 @@ import { invalidateResourceReadsByPrefix } from './resource-read.js';
 import { deletePresetsBatch } from './presets/batch-delete-client.js';
 import { commitTrashToken, restoreTrashToken } from './lib/trash-client.js';
 import { peekPresetSlot, readPresetDocumentSync, setPresetSlotHydrated } from './util/lazy-preset-slots.js';
-import { hydrateIndexedPresetEntries } from './util/preset-hydration.js';
+import { clearPresetDeleted, hydrateIndexedPresetEntries } from './util/preset-hydration.js';
 import { enhanceLukerSelect, refreshOpenLukerSelect, syncLukerSelect, syncLukerSelectsIn } from './lens-shared/select.js';
 import {
     areLookupNamesEqual,
@@ -159,7 +159,7 @@ import {
     PlainTextFunctionCallStreamDetector,
     TOOL_PROTOCOL_STYLE,
     resolveFunctionCallMode,
-} from './extensions/function-call-runtime.js';
+} from './lib/function-call-runtime.js';
 import { syncNanoGptProvidersForModel, syncOpenRouterProvidersForModel, updateNanoGptProvidersWarning, updateOpenRouterProvidersWarning } from './textgen-models.js';
 import { unescapeMacroBracesInRequestData } from './macros/util/escape.js';
 import {
@@ -979,6 +979,7 @@ const default_settings = {
     tool_reasoning_mode: tool_reasoning_modes.DISABLED,
     reverse_proxy: '',
     base_url: '',
+    base_urls_by_source: {},
     chat_completion_source: chat_completion_sources.CUSTOM,
     max_context_unlocked: false,
     show_external_models: false,
@@ -1043,28 +1044,32 @@ export let openai_settings;
 /** @type {import('./PromptManager.js').PromptManager} */
 export let promptManager = null;
 
-async function validateReverseProxy() {
-    if (!oai_settings.reverse_proxy) {
+async function validateReverseProxy(proxyUrl = oai_settings.reverse_proxy, { updateGlobalStatus = true } = {}) {
+    if (!proxyUrl) {
         return;
     }
 
     try {
-        new URL(oai_settings.reverse_proxy);
+        new URL(proxyUrl);
     } catch (err) {
         toastr.error(t`Entered reverse proxy address is not a valid URL`);
-        setOnlineStatus('no_connection');
-        resultCheckStatus();
+        if (updateGlobalStatus) {
+            setOnlineStatus('no_connection');
+            resultCheckStatus();
+        }
         throw err;
     }
-    const rememberKey = `Proxy_SkipConfirm_${getStringHash(oai_settings.reverse_proxy)}`;
+    const rememberKey = `Proxy_SkipConfirm_${getStringHash(proxyUrl)}`;
     const skipConfirm = accountStorage.getItem(rememberKey) === 'true';
 
-    const confirmation = skipConfirm || await Popup.show.confirm(t`Connecting To Proxy`, await renderTemplateAsync('proxyConnectionWarning', { proxyURL: DOMPurify.sanitize(oai_settings.reverse_proxy) }));
+    const confirmation = skipConfirm || await Popup.show.confirm(t`Connecting To Proxy`, await renderTemplateAsync('proxyConnectionWarning', { proxyURL: DOMPurify.sanitize(proxyUrl) }));
 
     if (!confirmation) {
         toastr.error(t`Update or remove your reverse proxy settings.`);
-        setOnlineStatus('no_connection');
-        resultCheckStatus();
+        if (updateGlobalStatus) {
+            setOnlineStatus('no_connection');
+            resultCheckStatus();
+        }
         throw new Error('Proxy connection denied.');
     }
 
@@ -2359,12 +2364,14 @@ export async function prepareOpenAIMessages({
         throw promptError;
     }
 
-    const chat = chatCompletion.getChat();
+    const chat = chatCompletion.getChat(effectiveSettings.chat_completion_source);
 
     const eventData = { chat, dryRun };
     await eventSource.emit(event_types.CHAT_COMPLETION_PROMPT_READY, eventData);
 
-    openai_messages_count = chat.filter(x => !x?.tool_calls && ['user', 'assistant', 'tool'].includes(x?.role)).length || 0;
+    if (!isIsolatedOverride) {
+        openai_messages_count = chat.filter(x => !x?.tool_calls && ['user', 'assistant', 'tool'].includes(x?.role)).length || 0;
+    }
 
     return [chat, activePromptManager.tokenHandler.counts];
 }
@@ -3891,8 +3898,9 @@ export async function createGenerationParameters(settings, model, type, messages
         generate_data.base_url = settings.base_url;
     }
 
+    const isIsolatedRequest = settings !== oai_settings || requestScope === 'extension_internal';
     if (settings.reverse_proxy && proxySupportedSources.includes(settings.chat_completion_source)) {
-        await validateReverseProxy();
+        await validateReverseProxy(settings.reverse_proxy, { updateGlobalStatus: !isIsolatedRequest });
         generate_data.reverse_proxy = settings.reverse_proxy;
         generate_data.proxy_password = settings.proxy_password;
     }
@@ -4043,7 +4051,8 @@ export async function createGenerationParameters(settings, model, type, messages
         if (/deepseek/i.test(model)) {
             generate_data.seed = settings.seed >= 1 ? Number(settings.seed) : undefined;
         } else {
-            generate_data.top_k = settings.top_k_openai > 0 ? Math.min(Number(settings.top_k_openai), 50) : undefined; // Cloudflare Workers AI top_k range is 1-50
+            // downstream-limit(protocol): Cloudflare Workers AI rejects top_k values outside 1-50
+            generate_data.top_k = settings.top_k_openai > 0 ? Math.min(Number(settings.top_k_openai), 50) : undefined;
             generate_data.repetition_penalty = Number(settings.repetition_penalty_openai);
             generate_data.seed = settings.seed >= 1 ? Number(settings.seed) : undefined;
             generate_data.top_p = Math.max(Number(settings.top_p_openai), 0.001);
@@ -4295,19 +4304,21 @@ export function isChatCompletionResponseEmpty(data, chatCompletionSource = null)
 async function postChatCompletionGenerateRequest(requestBody, signal, {
     quietErrors = false,
     apiPresetName = '',
+    allowActiveProfileFallback = true,
     transientSessionId = undefined,
     onPreparedRequest = null,
 } = {}) {
     const sessionHeaders = transientSessionHeaders(transientSessionId);
     const suppressToasts = quietErrors || Boolean(transientSessionId);
     const isStreamRequest = Boolean(requestBody?.stream);
+    const profileLookupOptions = { mode: 'cc', allowActiveFallback: allowActiveProfileFallback };
     // Only peek body for empty-response detection when retries are enabled
     // and this is a non-stream request. Streaming responses have their own
     // consumer and must not have their body pre-read.
-    const shouldDetectEmpty = !isStreamRequest && getMaxRequestRetries(apiPresetName) > 0;
+    const shouldDetectEmpty = !isStreamRequest && getMaxRequestRetries(apiPresetName, profileLookupOptions) > 0;
 
     // Temporary isolated requests must not inherit configured inactivity timeouts.
-    const requestTimeoutMs = transientSessionId ? 0 : getRequestTimeoutMs(apiPresetName);
+    const requestTimeoutMs = transientSessionId ? 0 : getRequestTimeoutMs(apiPresetName, profileLookupOptions);
     const requestBodyWithTimeout = requestTimeoutMs > 0
         ? {
             ...requestBody,
@@ -4318,13 +4329,13 @@ async function postChatCompletionGenerateRequest(requestBody, signal, {
         }
         : requestBody;
 
-    const networkProxy = getNetworkProxy(apiPresetName);
+    const networkProxy = getNetworkProxy(apiPresetName, profileLookupOptions);
     const requestBodyWithProxy = networkProxy
         ? { ...requestBodyWithTimeout, network_proxy: networkProxy }
         : requestBodyWithTimeout;
 
     let activeRequestId = '';
-    const response = await withProfileRetry(async () => {
+    const executeRequest = async () => {
         const preparedPayload = unescapeMacroBracesInRequestData(requestBodyWithProxy);
         if (typeof onPreparedRequest === 'function') {
             onPreparedRequest({ requestApi: 'openai', payload: JSON.parse(JSON.stringify(preparedPayload)) });
@@ -4341,6 +4352,9 @@ async function postChatCompletionGenerateRequest(requestBody, signal, {
                     job_id: correlationRequestId,
                 },
             };
+        if (outboundPayload.custom_url || outboundPayload.base_url || outboundPayload.azure_base_url || outboundPayload.responses_url) {
+            await flushPendingSettingsSave?.();
+        }
         const r = await fetch('/api/backends/chat-completions/generate', {
             method: 'POST',
             body: JSON.stringify(outboundPayload),
@@ -4389,19 +4403,23 @@ async function postChatCompletionGenerateRequest(requestBody, signal, {
             throw err;
         }
         return r;
-    }, {
-        profileName: apiPresetName,
-        signal,
-        label: 'chat-completion',
-        onAttempt: (attempt, _err, _delay, maxRetries) => {
-            if (suppressToasts) return;
-            toastr.info(
-                t`Retrying request… (${attempt}/${maxRetries})`,
-                t`Request failed`,
-                { timeOut: 3000 },
-            );
-        },
-    });
+    };
+
+    const response = allowActiveProfileFallback
+        ? await withProfileRetry(executeRequest, {
+            profileName: apiPresetName,
+            signal,
+            label: 'chat-completion',
+            onAttempt: (attempt, _err, _delay, maxRetries) => {
+                if (suppressToasts) return;
+                toastr.info(
+                    t`Retrying request… (${attempt}/${maxRetries})`,
+                    t`Request failed`,
+                    { timeOut: 3000 },
+                );
+            },
+        })
+        : await executeRequest();
 
     if (!response.ok) {
         const responseBody = await response.text();
@@ -4455,28 +4473,27 @@ async function sendOpenAIRequest(type, messages, signal, {
         signal = new AbortController().signal;
     }
 
-    setLastUsage(null);
+    const shouldUpdateMainChatLastUsage = requestScope !== 'extension_internal'
+        && !transientSessionId
+        && type !== 'quiet';
 
-    // RPM throttle gate. When apiPresetName is provided (typical for
-    // generateTask callers), look the named profile up so plugin requests
-    // get throttled against their own profile's bucket rather than the
-    // main-chat profile's. Falls back to selectedProfile otherwise.
-    // Skipped when no profile is resolved or rpm-limit is unset/zero.
-    const cmSettings = extension_settings?.connectionManager;
-    const cmProfiles = cmSettings?.profiles;
-    let throttleProfile = null;
-    if (Array.isArray(cmProfiles) && cmProfiles.length > 0) {
-        const trimmedName = String(apiPresetName || '').trim();
-        if (trimmedName) {
-            throttleProfile = cmProfiles.find(p => p?.name === trimmedName) || null;
-        }
-        if (!throttleProfile) {
-            const activeProfileId = cmSettings?.selectedProfile;
-            if (activeProfileId) {
-                throttleProfile = cmProfiles.find(p => p.id === activeProfileId) || null;
-            }
-        }
+    if (shouldUpdateMainChatLastUsage) {
+        setLastUsage(null);
     }
+
+    const hasIsolatedApiOverride = Boolean(
+        apiSettingsOverride && typeof apiSettingsOverride === 'object' && Object.keys(apiSettingsOverride).length > 0,
+    );
+    const allowActiveProfileFallback = !(hasIsolatedApiOverride && !String(apiPresetName || '').trim());
+
+    // RPM throttle gate. When apiPresetName is provided, look up only a
+    // compatible cc profile by exact name without falling back to the active
+    // main-chat profile. When an isolated apiSettingsOverride is passed without
+    // apiPresetName, skip the main-chat profile entirely.
+    const throttleProfile = resolveProfile(apiPresetName, {
+        mode: 'cc',
+        allowActiveFallback: allowActiveProfileFallback,
+    });
     if (throttleProfile) {
         const activeRpm = Number(throttleProfile['rpm-limit']) || 0;
         if (activeRpm > 0) {
@@ -4577,9 +4594,20 @@ async function sendOpenAIRequest(type, messages, signal, {
         delete requestBody.tools;
         delete requestBody.tool_choice;
     }
+    const hasExplicitConnectionOverride = Boolean(String(apiPresetName || '').trim())
+        || (apiSettingsOverride && typeof apiSettingsOverride === 'object' && Object.keys(apiSettingsOverride).length > 0);
+    const effectiveChatSource = String(requestBody?.chat_completion_source || requestSettings?.chat_completion_source || '').trim();
+    const isReverseProxyRequest = Boolean(String(requestBody?.reverse_proxy || '').trim());
     const requestSecretId = extractConnectionSecretId(apiSettingsOverride)
-        || extractConnectionSecretId(requestSettings);
-    if (requestSecretId) {
+        || extractConnectionSecretId(requestSettings)
+        || (!hasExplicitConnectionOverride && !isReverseProxyRequest
+            ? resolveActiveConnectionProfileSecretId({
+                connectionManager: extension_settings?.connectionManager,
+                chatCompletionSource: effectiveChatSource,
+                resolveSourceFromAlias: resolveChatSourceFromApiAlias,
+            })
+            : '');
+    if (requestSecretId && !isReverseProxyRequest) {
         requestBody.secret_id = requestSecretId;
     }
     const shouldTrackLukerGenerationState = !transientSessionId && main_api === 'openai' && shouldUseLukerServerPersistence(type, requestSettings.chat_completion_source);
@@ -4608,6 +4636,7 @@ async function sendOpenAIRequest(type, messages, signal, {
     }
     const { response, requestId: responseRequestId } = await postChatCompletionGenerateRequest(requestBody, signal, {
         apiPresetName,
+        allowActiveProfileFallback,
         transientSessionId,
         onPreparedRequest,
     });
@@ -4698,7 +4727,9 @@ async function sendOpenAIRequest(type, messages, signal, {
                     stopSequence: choice?.stop_sequence ?? turn?.stopSequence ?? null,
                     stopDetails: choice?.stop_details ?? turn?.stopDetails ?? null,
                 };
-                setLastUsage(state.usage);
+                if (shouldUpdateMainChatLastUsage) {
+                    setLastUsage(state.usage);
+                }
                 yield {
                     text: String(msg.content ?? turn?.text ?? ''),
                     swipes,
@@ -4947,7 +4978,9 @@ async function sendOpenAIRequest(type, messages, signal, {
                         } else {
                             syncTurnIntoState(streamParser.getSnapshot());
                         }
-                        setLastUsage(state.usage);
+                        if (shouldUpdateMainChatLastUsage) {
+                            setLastUsage(state.usage);
+                        }
                         finishedNormally = true;
                         return;
                     }
@@ -5079,7 +5112,9 @@ async function sendOpenAIRequest(type, messages, signal, {
                 delay(1).then(() => saveLogprobsForActiveMessage(logprobs, null));
             }
 
-            setLastUsage(data?.usage);
+            if (shouldUpdateMainChatLastUsage) {
+                setLastUsage(data?.usage);
+            }
             return data;
         } finally {
             cleanupGenerationMeta();
@@ -5819,10 +5854,11 @@ class MessageCollection {
 
     /**
      * Get chat in the format of {role, name, content, tool_calls}.
+     * @param {string} [chatCompletionSource]
      * @returns {Array} Array of objects with role, name, and content properties.
      */
-    getChat() {
-        const source = oai_settings.chat_completion_source;
+    getChat(chatCompletionSource = oai_settings.chat_completion_source) {
+        const source = chatCompletionSource ?? oai_settings.chat_completion_source;
         return this.collection.reduce((acc, message) => {
             if (message.content || message.tool_calls || hasNativeReplayPayload(message)) {
                 acc.push(shapeChatMessagePayload(message, source));
@@ -6101,17 +6137,18 @@ export class ChatCompletion {
     /**
      * Retrieves the chat as a flattened array of messages.
      *
+     * @param {string} [chatCompletionSource]
      * @returns {Array} The chat messages.
      */
-    getChat() {
+    getChat(chatCompletionSource = oai_settings.chat_completion_source) {
         // The flattened-Message branch must shape payloads identically to
         // MessageCollection.getChat() above; shapeChatMessagePayload is the
         // single source of truth for both paths.
-        const source = oai_settings.chat_completion_source;
+        const source = chatCompletionSource ?? oai_settings.chat_completion_source;
         const chat = [];
         for (let item of this.messages.collection) {
             if (item instanceof MessageCollection) {
-                chat.push(...item.getChat());
+                chat.push(...item.getChat(source));
             } else if (item instanceof Message && (item.content || item.tool_calls || hasNativeReplayPayload(item))) {
                 chat.push(shapeChatMessagePayload(item, source));
             } else {
@@ -6747,6 +6784,7 @@ function removeCharacterBoundRuntimeOptions() {
     $('#settings_preset_openai optgroup[data-luker-card-bound="1"]').remove();
     characterBoundPresetState.runtimeOptions.clear();
     updateCharacterBoundPresetBadge(false);
+    syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ ($('#settings_preset_openai')[0]));
 }
 
 async function triggerOpenAIPresetChangeAndAwait(selectValue = undefined) {
@@ -6767,6 +6805,7 @@ async function restoreOpenAIPresetAfterCharacterBound(preferredName = '') {
 
     if (!targetPresetName) {
         $('#settings_preset_openai').prop('selectedIndex', -1);
+        syncLukerSelect(/** @type {HTMLSelectElement | undefined} */ ($('#settings_preset_openai')[0]));
         oai_settings.preset_settings_openai = '';
         oai_settings.global_preset_settings_openai = '';
         oai_settings.character_bound_preset_active = false;
@@ -7493,6 +7532,9 @@ async function getStatusOpenInner({ preferActiveSecret = false } = {}) {
     }
 
     try {
+        if (data.custom_url || data.base_url || data.azure_base_url || data.responses_url) {
+            await flushPendingSettingsSave?.();
+        }
         const response = await fetch('/api/backends/chat-completions/status', {
             method: 'POST',
             headers: getRequestHeaders(),
@@ -8050,6 +8092,7 @@ async function onDeletePresetClick() {
                     await flushPendingSettingsSave();
                     const restoreResult = await restoreTrashToken(undoToken, { getRequestHeaders });
                     reconcileServerSettingsDelta(restoreResult.settingsDelta?.operations || []);
+                    clearPresetDeleted('openai', nameToDelete);
                     invalidateResourceReadsByPrefix('/api/presets/');
 
                     const restoredDoc = await readPresetDocument('openai', nameToDelete);
@@ -10697,10 +10740,39 @@ export function initOpenAI() {
         saveSettingsDebounced();
     });
 
+    const syncBaseUrlSlotForSource = (source, baseUrl) => {
+        const normalizedSource = String(source || '').trim();
+        if (!normalizedSource) {
+            return;
+        }
+        if (!oai_settings.base_urls_by_source || typeof oai_settings.base_urls_by_source !== 'object' || Array.isArray(oai_settings.base_urls_by_source)) {
+            oai_settings.base_urls_by_source = {};
+        }
+        const trimmedUrl = String(baseUrl || '').trim();
+        if (trimmedUrl) {
+            oai_settings.base_urls_by_source[normalizedSource] = trimmedUrl;
+        } else {
+            delete oai_settings.base_urls_by_source[normalizedSource];
+        }
+    };
+
     $('#chat_completion_source').on('change', function (_e, data) {
         cancelStatusCheck('Chat Completion source changed');
         model_list = [];
-        oai_settings.chat_completion_source = String($(this).find(':selected').val());
+        const previousSource = String(oai_settings.chat_completion_source || '').trim();
+        const nextSource = String($(this).find(':selected').val() || '').trim();
+        oai_settings.chat_completion_source = nextSource;
+        if (previousSource && nextSource && previousSource !== nextSource) {
+            syncBaseUrlSlotForSource(previousSource, oai_settings.base_url);
+            const slotMap = (oai_settings.base_urls_by_source && typeof oai_settings.base_urls_by_source === 'object' && !Array.isArray(oai_settings.base_urls_by_source))
+                ? oai_settings.base_urls_by_source
+                : {};
+            const restoredBaseUrl = String(slotMap[nextSource] || '').trim();
+            oai_settings.base_url = restoredBaseUrl;
+            $('#openai_base_url').val(restoredBaseUrl);
+            $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
+            updateReverseProxyConflictWarning();
+        }
         toggleChatCompletionForms();
         saveSettingsDebounced();
         if (!data?.skipReconnect) {
@@ -10749,6 +10821,7 @@ export function initOpenAI() {
 
     $('#openai_base_url').on('input', function () {
         oai_settings.base_url = String($(this).val()).trim();
+        syncBaseUrlSlotForSource(oai_settings.chat_completion_source, oai_settings.base_url);
         $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy != '' || oai_settings.base_url != '');
         updateReverseProxyConflictWarning();
         updateFeatureSupportFlags();

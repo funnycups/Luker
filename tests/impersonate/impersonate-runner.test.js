@@ -1,8 +1,11 @@
 import { describe, test, expect, beforeEach, jest } from '@jest/globals';
 import {
+    BUILTIN_PRESET_IDS,
     BUILTIN_PRESET_REFS,
     clearBuiltinPresetCache,
     ensureBuiltinPresetLoaded,
+    isCurrentPresetSentinel,
+    resolvePluginPresetRef,
 } from '../../public/scripts/lib/builtin-presets.js';
 import {
     IMPERSONATE_REPLY_TOOL_NAME,
@@ -55,7 +58,28 @@ function createHarness(overrides = {}) {
     const generateTaskStreamCalls = [];
     const pickerCalls = [];
 
+    const resolveTaskAi = jest.fn(({
+        role = 'auxiliary',
+        ownConnection = '',
+        ownPreset = '',
+        defaultBuiltin,
+    } = {}) => {
+        const ownConn = String(ownConnection || '').trim();
+        const ownPre = String(ownPreset || '').trim();
+        const defaultId = String(defaultBuiltin || '').trim() || (role === 'main' ? BUILTIN_PRESET_IDS.agentDirector : BUILTIN_PRESET_IDS.pluginOnly);
+        const llmPresetName = ownPre
+            ? (isCurrentPresetSentinel(ownPre) ? '' : resolvePluginPresetRef(ownPre, { defaultBuiltin: defaultId }))
+            : resolvePluginPresetRef('', { defaultBuiltin: defaultId });
+        return {
+            apiPresetName: ownConn,
+            llmPresetName,
+            connectionSource: ownConn ? 'own' : 'main',
+            presetSource: ownPre ? 'own' : 'builtin',
+        };
+    });
+
     const context = {
+        resolveTaskAi,
         chat: [
             { name: 'Seraphina', is_user: false, mes: 'The lantern flickers near the pier.' },
         ],
@@ -207,6 +231,12 @@ describe('runIsolatedImpersonate', () => {
         const result = await runIsolatedImpersonate(h.args);
 
         expect(h.errors).toEqual([]);
+        expect(h.context.resolveTaskAi).toHaveBeenCalledWith({
+            role: 'main',
+            ownConnection: '',
+            ownPreset: '',
+            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        });
         expect(h.generateTaskStreamCalls).toHaveLength(0);
         expect(h.generateTaskCalls).toHaveLength(1);
         expect(h.pickerCalls).toHaveLength(0);
@@ -421,6 +451,12 @@ describe('runIsolatedImpersonate', () => {
         const result = await runIsolatedImpersonate(h.args);
 
         expect(h.errors).toEqual([]);
+        expect(h.context.resolveTaskAi).toHaveBeenCalledWith({
+            role: 'main',
+            ownConnection: '',
+            ownPreset: 'StreamPreset',
+            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        });
         expect(h.generateTaskStreamCalls).toHaveLength(0);
         expect(h.generateTaskCalls).toHaveLength(1);
         expect(result).toBe('I step closer to the pier.');

@@ -3,7 +3,6 @@
 import {
     BUILTIN_PRESET_IDS,
     isBuiltinPresetRef,
-    resolvePluginPresetRef,
 } from './lib/builtin-presets.js';
 
 export const IMPERSONATE_REPLY_TOOL_NAME = 'submit_impersonate_replies';
@@ -63,24 +62,42 @@ export function serializeImpersonationPromptOverride(rawValue) {
 }
 
 /**
- * Validate Chat Completion preconditions and resolve connection profile + Chat Completion preset targets.
+ * Validate Chat Completion preconditions and resolve connection profile + Chat Completion preset targets
+ * via `context.resolveTaskAi`.
  * @param {object} args
+ * @param {{ resolveTaskAi?: (options: object) => { apiPresetName?: string, llmPresetName?: string } }} args.context
  * @param {unknown} args.settings
  * @param {string} args.mainApi
  * @param {Array<string|{ name?: string }>} [args.connectionProfiles]
  * @param {string[]} [args.presetNames]
- * @param {(rawValue: unknown, opts?: object) => string} [args.resolvePresetRef]
  * @returns {{ ok: true, apiPresetName: string, resolvedPresetRef: string } | { ok: false, code: 'non_cc_api' | 'missing_api_preset' | 'missing_llm_preset', name?: string }}
  */
 export function resolveImpersonateTargets({
+    context,
     settings,
     mainApi = '',
     connectionProfiles = [],
     presetNames = [],
-    resolvePresetRef = resolvePluginPresetRef,
 } = {}) {
+    if (typeof context?.resolveTaskAi !== 'function') {
+        throw new TypeError('resolveImpersonateTargets requires context.resolveTaskAi');
+    }
+
     const normalized = normalizeImpersonateSettings(settings);
-    const apiPresetName = normalized.api_preset;
+    let resolved;
+    try {
+        resolved = context.resolveTaskAi({
+            role: 'main',
+            ownConnection: normalized.api_preset,
+            ownPreset: normalized.llm_preset,
+            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        });
+    } catch {
+        return { ok: false, code: 'missing_llm_preset', name: normalized.llm_preset };
+    }
+
+    const apiPresetName = String(resolved?.apiPresetName || '').trim();
+    let resolvedPresetRef = String(resolved?.llmPresetName ?? '').trim();
 
     if (apiPresetName) {
         const profileNames = new Set(
@@ -94,15 +111,6 @@ export function resolveImpersonateTargets({
         }
     } else if (String(mainApi || '').trim() !== 'openai') {
         return { ok: false, code: 'non_cc_api' };
-    }
-
-    let resolvedPresetRef;
-    try {
-        resolvedPresetRef = resolvePresetRef(normalized.llm_preset, {
-            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
-        });
-    } catch {
-        return { ok: false, code: 'missing_llm_preset', name: normalized.llm_preset };
     }
 
     if (resolvedPresetRef && !isBuiltinPresetRef(resolvedPresetRef)) {

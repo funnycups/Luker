@@ -1,3 +1,4 @@
+import * as scriptModule from '../script.js';
 import {
     getRequestHeaders,
     saveSettingsDebounced,
@@ -219,10 +220,14 @@ function loadKoboldSettingsFromPreset(preset) {
  * @param {string} type Generation type.
  * @returns {object} Kobold generation data.
  */
-export function getKoboldGenerationData(finalPrompt, settings, maxLength, maxContextLength, isHorde, type) {
+export function getKoboldGenerationData(finalPrompt, settings, maxLength, maxContextLength, isHorde, type, { customStoppingStrings = null } = {}) {
     const isImpersonate = type === 'impersonate';
     const isContinue = type === 'continue';
+    const isQuiet = String(type || '').trim().toLowerCase() === 'quiet';
     const sampler_order = kai_settings.sampler_order || settings.sampler_order;
+    const stoppingStrings = Array.isArray(customStoppingStrings)
+        ? customStoppingStrings
+        : (isQuiet ? [] : getStoppingStrings(isImpersonate, isContinue));
 
     let generate_data = {
         prompt: finalPrompt,
@@ -242,7 +247,7 @@ export function getKoboldGenerationData(finalPrompt, settings, maxLength, maxCon
         typical: kai_settings.typical,
         use_world_info: false,
         singleline: false,
-        stop_sequence: (kai_flags.can_use_stop_sequence || isHorde) ? getStoppingStrings(isImpersonate, isContinue) : undefined,
+        stop_sequence: (kai_flags.can_use_stop_sequence || isHorde) ? stoppingStrings : undefined,
         streaming: kai_settings.streaming_kobold && kai_flags.can_use_streaming && type !== 'quiet',
         can_abort: kai_flags.can_use_streaming,
         mirostat: (kai_flags.can_use_mirostat || isHorde) ? kai_settings.mirostat : undefined,
@@ -275,6 +280,7 @@ function tryParseStreamingError(response, decoded) {
 }
 
 export async function generateKoboldWithStreaming(generate_data, signal, { onLukerMeta = null, onLukerMetaDisposer = null } = {}) {
+    await scriptModule.flushPendingSettingsSave?.();
     const response = await withProfileRetry(async () => {
         return await fetch('/api/backends/kobold/generate', {
             headers: getRequestHeaders(),
@@ -498,6 +504,7 @@ export async function getStatusKobold() {
     }
 
     try {
+        await scriptModule.flushPendingSettingsSave?.();
         const response = await fetch('/api/backends/kobold/status', {
             method: 'POST',
             headers: getRequestHeaders(),

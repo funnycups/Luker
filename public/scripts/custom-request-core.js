@@ -13,6 +13,34 @@ import {
     runWithRequestActivityLease,
     wrapStreamFactoryWithActivityLease,
 } from './lib/request-activity-lease.js';
+import { PlainTextFunctionCallStreamDetector } from './lib/function-call-runtime.js';
+import {
+    bindLukerResponseMeta,
+    getLukerResponseMeta as defaultGetLukerResponseMeta,
+    onLukerResponseMeta as defaultOnLukerResponseMeta,
+} from './ws-delivery.js';
+
+function validatePlainTextFunctionCallMeta(ptMeta) {
+    if (!ptMeta?.enabled || ptMeta.status === 'pending') {
+        throw new Error('Plain-text function call evaluation metadata was missing or incomplete.');
+    }
+    if (ptMeta.status === 'aborted') {
+        throw (typeof DOMException === 'function'
+            ? new DOMException(ptMeta.error || 'Aborted', 'AbortError')
+            : Object.assign(new Error(ptMeta.error || 'Aborted'), { name: 'AbortError' }));
+    }
+    if (ptMeta.status === 'parse_failed' || ptMeta.status === 'network_error') {
+        throw new Error(ptMeta.error || 'Plain-text function call parsing failed.');
+    }
+    return ptMeta;
+}
+
+function createCorrelationRequestId() {
+    if (typeof globalThis.crypto?.randomUUID === 'function') {
+        return globalThis.crypto.randomUUID();
+    }
+    return `luker-cc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 function throwIfChatCompletionJsonError(response, json) {
     const isPlainObj = Boolean(json && typeof json === 'object' && !Array.isArray(json));
@@ -85,6 +113,9 @@ export function createCompletionServices({
     getOpenAISettingsToUpdate,
     getOpenAISettings,
     substituteParams = (value) => value,
+    flushPendingSettingsSave = null,
+    getLukerResponseMeta = defaultGetLukerResponseMeta,
+    onLukerResponseMeta = defaultOnLukerResponseMeta,
 }) {
     const applyCustomParamMacroSubstitution = (target) => {
         if (!target || typeof target !== 'object') {
@@ -97,15 +128,18 @@ export function createCompletionServices({
         }
         return target;
     };
-    async function openSseStreamWithLease(url, sanitizedData, signal, leaseOptions, { allowJsonFallback = false } = {}) {
+    async function openSseStreamWithLease(url, sanitizedData, signal, leaseOptions, { allowJsonFallback = false, extraHeaders = null, correlationRequestId = '' } = {}) {
         return await runWithRequestActivityLease(leaseOptions, async () => {
             const response = await fetch(url, {
                 method: 'POST',
-                headers: getRequestHeaders(),
+                headers: extraHeaders ? { ...getRequestHeaders(), ...extraHeaders } : getRequestHeaders(),
                 cache: 'no-cache',
                 body: JSON.stringify(sanitizedData),
                 signal: signal ?? new AbortController().signal,
             });
+            if (correlationRequestId) {
+                bindLukerResponseMeta(response, correlationRequestId);
+            }
 
             if (!response.ok) {
                 const text = await response.text();
@@ -156,6 +190,9 @@ export function createCompletionServices({
 
         static async sendRequest(data, extractData = true, signal = null, requestOptions = {}) {
             const sanitizedData = unescapeMacroBracesInRequestData(data);
+            if (sanitizedData?.api_server) {
+                await flushPendingSettingsSave?.();
+            }
             const leaseOptions = resolveCustomRequestLeaseOptions(requestOptions);
             if (!data.stream) {
                 return await runWithRequestActivityLease(leaseOptions, async () => {
@@ -439,20 +476,67 @@ export function createCompletionServices({
         static async sendRequest(data, extractData = true, signal = null, requestOptions = {}) {
             const sanitizedData = unescapeMacroBracesInRequestData(data);
             const leaseOptions = resolveCustomRequestLeaseOptions(requestOptions);
+            const plainTextActive = Boolean(sanitizedData?.luker_plain_text_tools && typeof sanitizedData.luker_plain_text_tools === 'object');
+            const existingJobId = String(sanitizedData?.luker_generation?.job_id || '').trim();
+            const correlationRequestId = plainTextActive
+                ? (existingJobId || createCorrelationRequestId())
+                : existingJobId;
+            const outboundData = (plainTextActive && !existingJobId)
+                ? {
+                    ...sanitizedData,
+                    luker_generation: {
+                        ...(sanitizedData?.luker_generation || {}),
+                        job_id: correlationRequestId,
+                    },
+                }
+                : sanitizedData;
+            const extraHeaders = correlationRequestId ? { 'x-luker-request-id': correlationRequestId } : null;
+
+            if (outboundData?.custom_url || outboundData?.base_url || outboundData?.azure_base_url || outboundData?.responses_url) {
+                await flushPendingSettingsSave?.();
+            }
+
             if (!data.stream) {
                 return await runWithRequestActivityLease(leaseOptions, async () => {
                     const response = await fetch('/api/backends/chat-completions/generate', {
                         method: 'POST',
-                        headers: getRequestHeaders(),
+                        headers: extraHeaders ? { ...getRequestHeaders(), ...extraHeaders } : getRequestHeaders(),
                         cache: 'no-cache',
-                        body: JSON.stringify(sanitizedData),
+                        body: JSON.stringify(outboundData),
                         signal: signal ?? new AbortController().signal,
                     });
+                    if (correlationRequestId) {
+                        bindLukerResponseMeta(response, correlationRequestId);
+                    }
 
                     const json = await response.json();
                     throwIfChatCompletionJsonError(response, json);
 
+                    const ptMeta = plainTextActive
+                        ? validatePlainTextFunctionCallMeta(
+                            getLukerResponseMeta(response, correlationRequestId)?.plain_text_function_call || null,
+                        )
+                        : null;
+
                     if (!extractData) {
+                        if (ptMeta && (ptMeta.status === 'parsed' || (ptMeta.replacedTurn && typeof ptMeta.replacedTurn === 'object'))) {
+                            const firstChoice = Array.isArray(json?.choices) ? json.choices[0] : null;
+                            if (firstChoice && typeof firstChoice === 'object') {
+                                if (!firstChoice.message || typeof firstChoice.message !== 'object') {
+                                    firstChoice.message = { role: 'assistant', content: '' };
+                                }
+                                firstChoice.message.content = ptMeta.displayText ?? '';
+                                if (ptMeta.status === 'parsed') {
+                                    firstChoice.message.tool_calls = Array.isArray(ptMeta.toolCalls) ? ptMeta.toolCalls : [];
+                                    firstChoice.finish_reason = 'tool_calls';
+                                } else {
+                                    delete firstChoice.message.tool_calls;
+                                }
+                                if (ptMeta.replacedTurn && typeof ptMeta.replacedTurn.reasoning === 'string') {
+                                    firstChoice.message.reasoning_content = ptMeta.replacedTurn.reasoning;
+                                }
+                            }
+                        }
                         return json;
                     }
 
@@ -474,6 +558,17 @@ export function createCompletionServices({
                             }),
                         };
                     }
+                    if (ptMeta) {
+                        if (ptMeta.status === 'parsed') {
+                            result.content = ptMeta.displayText ?? '';
+                            result.toolCalls = Array.isArray(ptMeta.toolCalls) ? ptMeta.toolCalls : [];
+                        } else if (typeof ptMeta.displayText === 'string') {
+                            result.content = ptMeta.displayText;
+                        }
+                        if (ptMeta.replacedTurn && typeof ptMeta.replacedTurn.reasoning === 'string') {
+                            result.reasoning = ptMeta.replacedTurn.reasoning;
+                        }
+                    }
                     if (data.json_schema) {
                         result.content = JSON.parse(
                             extractJsonFromData(json, { mainApi: this.TYPE, chatCompletionSource: data.chat_completion_source }),
@@ -485,16 +580,21 @@ export function createCompletionServices({
 
             const { response, reader, eventStream, isJsonFallback } = await openSseStreamWithLease(
                 '/api/backends/chat-completions/generate',
-                sanitizedData,
+                outboundData,
                 signal,
                 leaseOptions,
-                { allowJsonFallback: true },
+                { allowJsonFallback: true, extraHeaders, correlationRequestId },
             );
             if (isJsonFallback) {
                 const source = data.chat_completion_source || 'openai';
                 return wrapStreamFactoryWithActivityLease(leaseOptions, async function* streamJsonFallback() {
                     const json = await response.json();
                     throwIfChatCompletionJsonError(response, json);
+                    const ptMeta = plainTextActive
+                        ? validatePlainTextFunctionCallMeta(
+                            getLukerResponseMeta(response, correlationRequestId)?.plain_text_function_call || null,
+                        )
+                        : null;
                     const protocol = resolveWireProtocol(source);
                     const turn = protocol
                         ? parseCompatChatCompletionResponse(protocol, json)
@@ -516,15 +616,30 @@ export function createCompletionServices({
                             }
                         }
                     }
+                    const finalText = ptMeta
+                        ? (ptMeta.status === 'parsed'
+                            ? (ptMeta.displayText ?? '')
+                            : (typeof ptMeta.displayText === 'string' ? ptMeta.displayText : (turn.text ?? '')))
+                        : (turn.text ?? '');
+                    const finalReasoning = (ptMeta?.replacedTurn && typeof ptMeta.replacedTurn.reasoning === 'string')
+                        ? ptMeta.replacedTurn.reasoning
+                        : (turn.reasoning ?? '');
+                    const finalFinishReason = ptMeta?.status === 'parsed'
+                        ? 'tool_calls'
+                        : (turn.finishReason ?? null);
+                    const finalToolCalls = ptMeta?.status === 'parsed'
+                        ? (Array.isArray(ptMeta.toolCalls) ? ptMeta.toolCalls : [])
+                        : undefined;
                     yield {
-                        text: turn.text ?? '',
+                        text: finalText,
                         swipes: Array.isArray(turn.swipes) ? turn.swipes : [],
+                        ...(finalToolCalls !== undefined ? { toolCalls: finalToolCalls } : {}),
                         state: {
-                            reasoning: turn.reasoning ?? '',
+                            reasoning: finalReasoning,
                             images: Array.isArray(turn.images) ? turn.images : [],
                             signature: turn.signature || '',
                             toolSignatures,
-                            finishReason: turn.finishReason ?? null,
+                            finishReason: finalFinishReason,
                         },
                     };
                 });
@@ -540,7 +655,33 @@ export function createCompletionServices({
             return wrapStreamFactoryWithActivityLease(leaseOptions, async function* streamData() {
                 let text = '';
                 const swipes = [];
+                let toolCalls;
                 const state = { reasoning: '', images: [], signature: '', toolSignatures: {}, finishReason: null };
+                let streamDisplayMask = null;
+                let latestPlainTextMeta = plainTextActive
+                    ? (getLukerResponseMeta(response, correlationRequestId)?.plain_text_function_call || null)
+                    : null;
+                const ensureDisplayMask = (ptMeta) => {
+                    if (ptMeta && typeof ptMeta === 'object') {
+                        latestPlainTextMeta = ptMeta;
+                        if (!streamDisplayMask && typeof ptMeta.triggerSignal === 'string' && ptMeta.triggerSignal) {
+                            streamDisplayMask = new PlainTextFunctionCallStreamDetector({
+                                triggerSignal: ptMeta.triggerSignal,
+                            });
+                        }
+                    }
+                };
+                if (plainTextActive) {
+                    ensureDisplayMask(latestPlainTextMeta);
+                }
+                const unsubscribePlainTextMeta = plainTextActive
+                    ? onLukerResponseMeta(response, (meta) => {
+                        if (meta?.plain_text_function_call) {
+                            ensureDisplayMask(meta.plain_text_function_call);
+                        }
+                    }, correlationRequestId)
+                    : () => {};
+
                 const syncToolSignatures = (turn) => {
                     if (!turn || typeof turn !== 'object') return false;
                     let changed = false;
@@ -601,13 +742,53 @@ export function createCompletionServices({
                                         throw err;
                                     }
                                 }
+                                const prevText = text;
                                 const prevSig = state.signature;
                                 const prevFinish = state.finishReason;
+                                const prevReasoning = state.reasoning;
                                 state.signature = finalTurn.signature || state.signature;
                                 state.finishReason = finalTurn.finishReason;
                                 const sigsChanged = syncToolSignatures(finalTurn);
-                                if (state.signature !== prevSig || state.finishReason !== prevFinish || sigsChanged) {
-                                    yield { text, swipes, state };
+
+                                let plainTextChanged = false;
+                                if (plainTextActive) {
+                                    const ptMeta = validatePlainTextFunctionCallMeta(
+                                        getLukerResponseMeta(response, correlationRequestId)?.plain_text_function_call || latestPlainTextMeta,
+                                    );
+                                    if (ptMeta.status === 'parsed') {
+                                        text = ptMeta.displayText ?? '';
+                                        toolCalls = Array.isArray(ptMeta.toolCalls) ? ptMeta.toolCalls : [];
+                                        state.finishReason = 'tool_calls';
+                                        if (ptMeta.replacedTurn && typeof ptMeta.replacedTurn.reasoning === 'string') {
+                                            state.reasoning = ptMeta.replacedTurn.reasoning;
+                                        }
+                                        plainTextChanged = true;
+                                    } else {
+                                        if (streamDisplayMask && !ptMeta.replacedTurn) {
+                                            const tail = streamDisplayMask.finalize();
+                                            if (tail.displayDelta) {
+                                                text += tail.displayDelta;
+                                                plainTextChanged = true;
+                                            }
+                                        }
+                                        if (typeof ptMeta.displayText === 'string' && ptMeta.displayText !== text) {
+                                            text = ptMeta.displayText;
+                                            plainTextChanged = true;
+                                        }
+                                        if (ptMeta.replacedTurn && typeof ptMeta.replacedTurn.reasoning === 'string' && ptMeta.replacedTurn.reasoning !== state.reasoning) {
+                                            state.reasoning = ptMeta.replacedTurn.reasoning;
+                                            plainTextChanged = true;
+                                        }
+                                    }
+                                }
+
+                                if (plainTextChanged || text !== prevText || state.reasoning !== prevReasoning || state.signature !== prevSig || state.finishReason !== prevFinish || sigsChanged) {
+                                    yield {
+                                        text,
+                                        swipes,
+                                        ...(toolCalls !== undefined ? { toolCalls } : {}),
+                                        state,
+                                    };
                                 }
                             }
                             finishedNormally = true;
@@ -621,11 +802,22 @@ export function createCompletionServices({
                         }
                         tryParseStreamingError(response, rawData, { quiet: true });
                         const frame = streamParser.feedFrame(rawData, getSseEventName(value));
+                        let visibleDelta = '';
                         if (frame.textDelta) {
                             sawDirectText = true;
-                            text += frame.textDelta;
+                            visibleDelta = frame.textDelta;
                         } else if (!sawDirectText && frame.refusalDelta) {
-                            text += frame.refusalDelta;
+                            visibleDelta = frame.refusalDelta;
+                        }
+                        if (visibleDelta) {
+                            if (plainTextActive && streamDisplayMask) {
+                                const masked = streamDisplayMask.feed(visibleDelta);
+                                if (masked.displayDelta) {
+                                    text += masked.displayDelta;
+                                }
+                            } else {
+                                text += visibleDelta;
+                            }
                         }
                         if (frame.choiceTextDeltas) {
                             for (const [choiceIdxKey, deltaStr] of Object.entries(frame.choiceTextDeltas)) {
@@ -651,6 +843,7 @@ export function createCompletionServices({
                         yield { text, swipes: swipes, state };
                     }
                 } finally {
+                    unsubscribePlainTextMeta();
                     if (!finishedNormally) {
                         try { await reader.cancel(); } catch { /* ignore cancel failure */ }
                     }
@@ -705,39 +898,84 @@ export function createCompletionServices({
                 settings[settingToUpdate[1]] = value;
             }
 
+            const effectiveOverridePayload = { ...overridePayload };
+            const targetSource = String(effectiveOverridePayload.chat_completion_source || '').trim();
+            const mainSource = String(oai_settings?.chat_completion_source || '').trim();
+            const isCrossSourceOverride = Boolean(targetSource && targetSource !== mainSource);
+            const hasIsolatedConnectionOverride = Boolean(
+                Object.hasOwn(effectiveOverridePayload, 'base_url')
+                || Object.hasOwn(effectiveOverridePayload, 'reverse_proxy')
+                || Object.hasOwn(effectiveOverridePayload, 'proxy_password')
+                || Object.hasOwn(effectiveOverridePayload, 'secret_id')
+                || Object.hasOwn(effectiveOverridePayload, 'custom_include_headers'),
+            );
+            const isolateConnectionFields = isCrossSourceOverride || hasIsolatedConnectionOverride;
+
+            if (isolateConnectionFields) {
+                settings.base_url = '';
+                settings.reverse_proxy = '';
+                settings.proxy_password = '';
+                delete settings.secret_id;
+                settings.custom_include_headers = '';
+
+                if (Object.hasOwn(effectiveOverridePayload, 'base_url') && effectiveOverridePayload.base_url !== undefined) {
+                    settings.base_url = String(effectiveOverridePayload.base_url ?? '');
+                }
+                if (Object.hasOwn(effectiveOverridePayload, 'reverse_proxy') && effectiveOverridePayload.reverse_proxy !== undefined) {
+                    settings.reverse_proxy = String(effectiveOverridePayload.reverse_proxy ?? '');
+                }
+                if (Object.hasOwn(effectiveOverridePayload, 'proxy_password') && effectiveOverridePayload.proxy_password !== undefined) {
+                    settings.proxy_password = String(effectiveOverridePayload.proxy_password ?? '');
+                }
+                if (Object.hasOwn(effectiveOverridePayload, 'secret_id')) {
+                    const trimmedSecretId = String(effectiveOverridePayload.secret_id ?? '').trim();
+                    if (trimmedSecretId) {
+                        settings.secret_id = trimmedSecretId;
+                    } else {
+                        delete settings.secret_id;
+                    }
+                }
+                if (Object.hasOwn(effectiveOverridePayload, 'custom_include_headers') && effectiveOverridePayload.custom_include_headers !== undefined) {
+                    settings.custom_include_headers = String(effectiveOverridePayload.custom_include_headers ?? '');
+                }
+            }
+
             for (const field of [...API_URL_SETTING_FIELDS, ...CHAT_PROVIDER_CONNECTION_SETTING_KEYS]) {
-                if (Object.hasOwn(overridePayload, field) && overridePayload[field] !== undefined) {
-                    settings[field] = overridePayload[field];
-                } else {
-                    overridePayload[field] = settings[field] ?? oai_settings[field];
+                if (Object.hasOwn(effectiveOverridePayload, field) && effectiveOverridePayload[field] !== undefined) {
+                    settings[field] = effectiveOverridePayload[field];
+                } else if (!isCrossSourceOverride) {
+                    effectiveOverridePayload[field] = settings[field] ?? oai_settings[field];
                 }
             }
             for (const field of ['custom_include_body', 'custom_exclude_body', 'custom_include_headers']) {
-                if (Object.hasOwn(overridePayload, field) && overridePayload[field] !== undefined) {
-                    settings[field] = overridePayload[field];
+                if (Object.hasOwn(effectiveOverridePayload, field) && effectiveOverridePayload[field] !== undefined) {
+                    settings[field] = effectiveOverridePayload[field];
                 }
             }
-            if (overridePayload.chat_completion_source) {
-                settings.chat_completion_source = overridePayload.chat_completion_source;
+            if (effectiveOverridePayload.chat_completion_source) {
+                settings.chat_completion_source = effectiveOverridePayload.chat_completion_source;
             }
 
-            const data = await createGenerationParameters(settings, overridePayload.model, 'quiet', overridePayload.messages);
+            const data = await createGenerationParameters(settings, effectiveOverridePayload.model, 'quiet', effectiveOverridePayload.messages);
             const payload = data.generate_data;
 
-            const merged = this.createRequestData({ ...payload, ...overridePayload });
+            const merged = this.createRequestData({ ...payload, ...effectiveOverridePayload });
+            if (isolateConnectionFields && !String(effectiveOverridePayload.secret_id ?? '').trim()) {
+                delete merged.secret_id;
+            }
             // Ensure caller override templates are macro-substituted and never overwrite
             // the substituted values computed by createGenerationParameters.
             for (const field of ['custom_include_body', 'custom_exclude_body', 'custom_include_headers']) {
-                if (Object.hasOwn(overridePayload, field) && overridePayload[field] !== undefined) {
+                if (Object.hasOwn(effectiveOverridePayload, field) && effectiveOverridePayload[field] !== undefined) {
                     merged[field] = typeof payload[field] === 'string'
                         ? payload[field]
-                        : substituteParams(String(overridePayload[field]));
+                        : substituteParams(String(effectiveOverridePayload[field]));
                 }
             }
             applyCustomParamMacroSubstitution(merged);
             reconcileGeminiStickyToggles(merged, {
-                reconcileRequestImages: !Object.hasOwn(overridePayload, 'request_images'),
-                reconcileWebSearch: !Object.hasOwn(overridePayload, 'enable_web_search'),
+                reconcileRequestImages: !Object.hasOwn(effectiveOverridePayload, 'request_images'),
+                reconcileWebSearch: !Object.hasOwn(effectiveOverridePayload, 'enable_web_search'),
             });
             return merged;
         }

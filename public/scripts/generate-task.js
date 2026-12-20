@@ -22,6 +22,117 @@ function getDefaultResolver() {
     return ctx?.connectionProfiles?.resolve || null;
 }
 
+function getDefaultConnectionProfiles() {
+    const ctx = typeof globalThis.Luker?.getContext === 'function'
+        ? globalThis.Luker.getContext()
+        : null;
+    const list = ctx?.connectionProfiles?.list?.();
+    return Array.isArray(list) ? list : [];
+}
+
+function getDefaultConnectApiMap() {
+    const ctx = typeof globalThis.Luker?.getContext === 'function'
+        ? globalThis.Luker.getContext()
+        : null;
+    return ctx?.CONNECT_API_MAP || null;
+}
+
+/**
+ * Build an isolated per-request override snapshot for a `mode === 'tc'`
+ * connection profile without mutating global text-completion settings.
+ *
+ * @param {object} profile
+ * @param {Record<string, any> | null} [connectApiMap]
+ * @returns {{ requestApi: string, apiSettingsOverride: Record<string, any> } | null}
+ */
+export function buildTextCompletionOverrideFromProfile(profile, connectApiMap = null) {
+    if (!profile || typeof profile !== 'object' || String(profile.mode || '').trim() !== 'tc') {
+        return null;
+    }
+    const alias = String(profile.api || '').trim().toLowerCase();
+    const mapEntry = connectApiMap && typeof connectApiMap === 'object' ? connectApiMap[alias] : null;
+    let requestApi = String(mapEntry?.selected || '').trim();
+    if (!requestApi) {
+        if (alias === 'koboldhorde') {
+            requestApi = 'koboldhorde';
+        } else if (alias === 'kobold') {
+            requestApi = 'kobold';
+        } else if (alias === 'novel') {
+            requestApi = 'novel';
+        } else if (alias) {
+            requestApi = 'textgenerationwebui';
+        } else {
+            return null;
+        }
+    }
+    if (!SUPPORTED_APIS.has(requestApi) || requestApi === 'openai') {
+        return null;
+    }
+
+    const apiSettingsOverride = {
+        secret_id: String(profile['secret-id'] || '').trim(),
+        network_proxy: String(profile['network-proxy'] || '').trim(),
+    };
+    const apiUrl = String(profile['api-url'] || '').trim();
+    if (apiUrl) {
+        apiSettingsOverride.api_server = apiUrl;
+    }
+    const model = String(profile.model || '').trim();
+    if (model) {
+        apiSettingsOverride.model = model;
+    }
+    if (requestApi === 'textgenerationwebui') {
+        const apiType = String(mapEntry?.type || alias || '').trim();
+        if (apiType) {
+            apiSettingsOverride.api_type = apiType;
+        }
+    }
+    return { requestApi, apiSettingsOverride };
+}
+
+function applyNonOpenAiOverride(body, requestApi, apiSettingsOverride) {
+    if (!body || typeof body !== 'object' || !apiSettingsOverride || typeof apiSettingsOverride !== 'object') {
+        return body;
+    }
+    const next = { ...body };
+    if (requestApi === 'textgenerationwebui') {
+        if (typeof apiSettingsOverride.api_type === 'string' && apiSettingsOverride.api_type.trim()) {
+            next.api_type = apiSettingsOverride.api_type.trim();
+        }
+        if (typeof apiSettingsOverride.api_server === 'string' && apiSettingsOverride.api_server.trim()) {
+            next.api_server = apiSettingsOverride.api_server.trim();
+        }
+        if (typeof apiSettingsOverride.model === 'string' && apiSettingsOverride.model.trim()) {
+            next.model = apiSettingsOverride.model.trim();
+        }
+    } else if (requestApi === 'kobold') {
+        if (typeof apiSettingsOverride.api_server === 'string' && apiSettingsOverride.api_server.trim()) {
+            next.api_server = apiSettingsOverride.api_server.trim();
+        }
+    } else if (requestApi === 'novel') {
+        if (typeof apiSettingsOverride.model === 'string' && apiSettingsOverride.model.trim()) {
+            next.model = apiSettingsOverride.model.trim();
+        }
+    }
+    if (Object.hasOwn(apiSettingsOverride, 'secret_id')) {
+        const secretId = String(apiSettingsOverride.secret_id ?? '').trim();
+        if (secretId) {
+            next.secret_id = secretId;
+        } else {
+            delete next.secret_id;
+        }
+    }
+    if (Object.hasOwn(apiSettingsOverride, 'network_proxy')) {
+        const networkProxy = String(apiSettingsOverride.network_proxy ?? '').trim();
+        if (networkProxy) {
+            next.network_proxy = networkProxy;
+        } else {
+            delete next.network_proxy;
+        }
+    }
+    return next;
+}
+
 const SUPPORTED_APIS = new Set(['openai', 'kobold', 'koboldhorde', 'novel', 'textgenerationwebui']);
 
 function getDefaultRawPromptBuilder() {
@@ -306,14 +417,18 @@ export function resolveProfile(apiPresetName, {
     resolver = null,
     defaultApi = 'openai',
     defaultSource = '',
+    tcProfileLookup = null,
+    connectApiMap = null,
 } = {}) {
-    const effectiveResolver = typeof resolver === 'function' ? resolver : getDefaultResolver();
+    const usedDefaultResolver = typeof resolver !== 'function';
+    const effectiveResolver = usedDefaultResolver ? getDefaultResolver() : resolver;
     if (typeof effectiveResolver !== 'function') {
         throw new GenerateTaskError(
             'unknown',
             'No connection-profile resolver available (Luker.getContext().connectionProfiles.resolve missing). Inject `resolver` or call generateTask after Luker boot.',
         );
     }
+    const effectiveConnectApiMap = connectApiMap ?? getDefaultConnectApiMap();
     const trimmedProfileName = String(apiPresetName || '').trim();
     const resolution = effectiveResolver({
         profileName: trimmedProfileName,
@@ -321,10 +436,33 @@ export function resolveProfile(apiPresetName, {
         defaultSource: String(defaultSource || '').trim(),
     });
     if (trimmedProfileName) {
+        if (resolution?.profile && String(resolution.profile.mode || '').trim() === 'tc') {
+            const tcSnapshot = buildTextCompletionOverrideFromProfile(resolution.profile, effectiveConnectApiMap);
+            if (tcSnapshot) {
+                return {
+                    requestApi: String(resolution.requestApi || tcSnapshot.requestApi),
+                    apiSettingsOverride: {
+                        ...tcSnapshot.apiSettingsOverride,
+                        ...(resolution.apiSettingsOverride && typeof resolution.apiSettingsOverride === 'object'
+                            ? resolution.apiSettingsOverride
+                            : {}),
+                    },
+                };
+            }
+        }
         const missingByReason = Boolean(resolution?.notFoundReason);
         const explicitlyNullProfile = Boolean(resolution && Object.hasOwn(resolution, 'profile') && !resolution.profile);
         const emptyResolution = !resolution || (!resolution.profile && !resolution.apiSettingsOverride);
         if (missingByReason || explicitlyNullProfile || emptyResolution) {
+            if (resolution?.notFoundReason === 'unsupported_mode' && resolution?.matchedMode === 'tc' && (usedDefaultResolver || typeof tcProfileLookup === 'function')) {
+                const tcProfile = typeof tcProfileLookup === 'function'
+                    ? tcProfileLookup(trimmedProfileName)
+                    : getDefaultConnectionProfiles().find(p => p && typeof p === 'object' && String(p.mode || '').trim() === 'tc' && String(p.name || '').trim() === trimmedProfileName);
+                const tcSnapshot = buildTextCompletionOverrideFromProfile(tcProfile, effectiveConnectApiMap);
+                if (tcSnapshot) {
+                    return tcSnapshot;
+                }
+            }
             if (resolution?.notFoundReason === 'unsupported_mode') {
                 const modeLabel = String(resolution.matchedMode || 'non-cc').trim();
                 throw new GenerateTaskError(
@@ -600,7 +738,11 @@ export async function dispatchToSender({
                 ? peekPresetSlot(rt.koboldai_settings, rt.koboldai_setting_names[rt.kai_settings?.preset_settings])
                 : null;
         }
-        const data = s.getKoboldGenerationData(String(payload), settings, rt?.amount_gen, rt?.max_context, true, 'quiet');
+        const data = applyNonOpenAiOverride(
+            s.getKoboldGenerationData(String(payload), settings, rt?.amount_gen, rt?.max_context, true, 'quiet'),
+            'koboldhorde',
+            apiSettingsOverride,
+        );
         const hordeOptions = {};
         if (transientSessionId !== undefined) hordeOptions.transientSessionId = transientSessionId;
         if (typeof onPreparedRequest === 'function') hordeOptions.onPreparedRequest = onPreparedRequest;
@@ -658,6 +800,8 @@ export async function dispatchToSender({
         }
         body = await s.getTextGenGenerationData(payload, undefined, false, false, null, 'quiet');
     }
+
+    body = applyNonOpenAiOverride(body, requestApi, apiSettingsOverride);
 
     if (typeof s.getGenerateUrl !== 'function' || typeof s.getRequestHeaders !== 'function' || typeof s.fetchImpl !== 'function') {
         throw new GenerateTaskError('unknown', `dispatchToSender ${requestApi} path requires senders.getGenerateUrl / getRequestHeaders / fetchImpl`);

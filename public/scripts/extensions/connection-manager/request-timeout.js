@@ -22,11 +22,12 @@ export function getProfileRequestTimeoutMs(profile) {
 }
 
 /**
- * Milliseconds for a profile name (exact match first, then the selected
- * profile). Mirror of getMaxRequestRetries lookup semantics.
+ * Milliseconds for a profile name (exact match when non-empty; selected
+ * profile only when empty and `allowActiveFallback` is true).
  * @param {string} [profileName]
+ * @param {{ mode?: string | string[], allowActiveFallback?: boolean }} [options]
  * @returns {number} milliseconds, 0 when disabled / no profile
  */
-export function getRequestTimeoutMs(profileName = '') {
-    return getProfileRequestTimeoutMs(resolveProfile(profileName));
+export function getRequestTimeoutMs(profileName = '', options = {}) {
+    return getProfileRequestTimeoutMs(resolveProfile(profileName, options));
 }

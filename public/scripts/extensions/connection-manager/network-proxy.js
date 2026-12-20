@@ -15,11 +15,13 @@ export function getProfileNetworkProxy(profile) {
 }
 
 /**
- * Resolve the network proxy by profile name, falling back to the selected
- * profile. An empty result means the request should use the global proxy.
+ * Resolve the network proxy by profile name, or from the selected profile
+ * when `profileName` is empty and `allowActiveFallback` is true. An empty
+ * result means the request should use the global proxy.
  * @param {string} [profileName]
+ * @param {{ mode?: string | string[], allowActiveFallback?: boolean }} [options]
  * @returns {string}
  */
-export function getNetworkProxy(profileName = '') {
-    return getProfileNetworkProxy(resolveProfile(profileName));
+export function getNetworkProxy(profileName = '', options = {}) {
+    return getProfileNetworkProxy(resolveProfile(profileName, options));
 }

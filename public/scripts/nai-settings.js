@@ -565,13 +565,16 @@ function getBadWordPermutations(text) {
     return result.filter(onlyUnique);
 }
 
-export function getNovelGenerationData(finalPrompt, settings, maxLength, isImpersonate, isContinue, _cfgValues, type) {
+export function getNovelGenerationData(finalPrompt, settings, maxLength, isImpersonate, isContinue, _cfgValues, type, { customStoppingStrings = null } = {}) {
     console.debug('NovelAI generation data for', type);
     const isKayra = nai_settings.model_novel.includes('kayra');
     const isErato = nai_settings.model_novel.includes('erato');
+    const isQuiet = String(type || '').trim().toLowerCase() === 'quiet';
 
     const tokenizerType = getTokenizerTypeForModel(nai_settings.model_novel);
-    const stoppingStrings = getStoppingStrings(isImpersonate, isContinue);
+    const stoppingStrings = Array.isArray(customStoppingStrings)
+        ? [...customStoppingStrings]
+        : (isQuiet ? [] : getStoppingStrings(isImpersonate, isContinue));
 
     // Llama 3 tokenizer, huh?
     if (isErato) {

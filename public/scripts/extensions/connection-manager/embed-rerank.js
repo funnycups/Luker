@@ -508,7 +508,7 @@ export function mountInlineProfileEditor(container, mode, profileId, opts = {}) 
                 const elapsed = Math.round(performance.now() - started);
                 setTestStatus('success', t`Connection OK — ${vector.length} dimensions in ${elapsed} ms`);
             } else if (snapshot.source === 'koboldcpp') {
-                const dimensions = await testKoboldCppEmbedding(snapshot['api-url']);
+                const dimensions = await testKoboldCppEmbedding(snapshot['api-url'], snapshot['secret-id']);
                 const elapsed = Math.round(performance.now() - started);
                 setTestStatus('success', t`Connection OK — ${dimensions} dimensions in ${elapsed} ms`);
             } else {
@@ -551,14 +551,19 @@ async function testWebLlmEmbedding(modelId) {
     return vector;
 }
 
-async function testKoboldCppEmbedding(server) {
+async function testKoboldCppEmbedding(server, secretId = '') {
     if (!server) {
         throw new Error('KoboldCpp server URL is required.');
     }
+    const trimmedSecretId = String(secretId || '').trim();
     const response = await fetch('/api/backends/kobold/embed', {
         method: 'POST',
         headers: getRequestHeaders(),
-        body: JSON.stringify({ items: ['test'], server }),
+        body: JSON.stringify({
+            items: ['test'],
+            server,
+            ...(trimmedSecretId ? { secret_id: trimmedSecretId } : {}),
+        }),
     });
     if (!response.ok) {
         throw new Error(`KoboldCpp embedding request failed (${response.status}).`);

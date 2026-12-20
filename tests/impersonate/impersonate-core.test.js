@@ -1,7 +1,10 @@
-import { describe, test, expect } from '@jest/globals';
+import { describe, test, expect, jest } from '@jest/globals';
 import {
+    BUILTIN_PRESET_IDS,
     BUILTIN_PRESET_REFS,
     CURRENT_PRESET_SENTINEL,
+    isCurrentPresetSentinel,
+    resolvePluginPresetRef,
 } from '../../public/scripts/lib/builtin-presets.js';
 import { applyPluginLaneRegex } from '../../public/scripts/lib/plugin-prompt-regex.js';
 import {
@@ -53,9 +56,34 @@ describe('impersonate-core settings & prompt override', () => {
     });
 });
 
+function createTaskAiContext() {
+    const resolveTaskAi = jest.fn(({
+        role = 'auxiliary',
+        ownConnection = '',
+        ownPreset = '',
+        defaultBuiltin,
+    } = {}) => {
+        const ownConn = String(ownConnection || '').trim();
+        const ownPre = String(ownPreset || '').trim();
+        const defaultId = String(defaultBuiltin || '').trim() || (role === 'main' ? BUILTIN_PRESET_IDS.agentDirector : BUILTIN_PRESET_IDS.pluginOnly);
+        const llmPresetName = ownPre
+            ? (isCurrentPresetSentinel(ownPre) ? '' : resolvePluginPresetRef(ownPre, { defaultBuiltin: defaultId }))
+            : resolvePluginPresetRef('', { defaultBuiltin: defaultId });
+        return {
+            apiPresetName: ownConn,
+            llmPresetName,
+            connectionSource: ownConn ? 'own' : 'main',
+            presetSource: ownPre ? 'own' : 'builtin',
+        };
+    });
+    return { context: { resolveTaskAi }, resolveTaskAi };
+}
+
 describe('resolveImpersonateTargets', () => {
-    test('defaults empty preset to built-in plugin-only on Chat Completion main API', () => {
+    test('delegates empty connection and preset to context.resolveTaskAi with main role and plugin-only default', () => {
+        const { context, resolveTaskAi } = createTaskAiContext();
         expect(resolveImpersonateTargets({
+            context,
             settings: { api_preset: '', llm_preset: '', prompt: '' },
             mainApi: 'openai',
             connectionProfiles: [],
@@ -65,10 +93,19 @@ describe('resolveImpersonateTargets', () => {
             apiPresetName: '',
             resolvedPresetRef: BUILTIN_PRESET_REFS.pluginOnly,
         });
+        expect(resolveTaskAi).toHaveBeenCalledTimes(1);
+        expect(resolveTaskAi).toHaveBeenCalledWith({
+            role: 'main',
+            ownConnection: '',
+            ownPreset: '',
+            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        });
     });
 
-    test('resolves explicit current-preset sentinel and existing user preset', () => {
+    test('resolves explicit current-preset sentinel and existing user preset via context.resolveTaskAi', () => {
+        const { context, resolveTaskAi } = createTaskAiContext();
         expect(resolveImpersonateTargets({
+            context,
             settings: { api_preset: '', llm_preset: CURRENT_PRESET_SENTINEL, prompt: '' },
             mainApi: 'openai',
             connectionProfiles: [],
@@ -78,8 +115,15 @@ describe('resolveImpersonateTargets', () => {
             apiPresetName: '',
             resolvedPresetRef: '',
         });
+        expect(resolveTaskAi).toHaveBeenLastCalledWith({
+            role: 'main',
+            ownConnection: '',
+            ownPreset: CURRENT_PRESET_SENTINEL,
+            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        });
 
         expect(resolveImpersonateTargets({
+            context,
             settings: { api_preset: '', llm_preset: 'MyPreset', prompt: '' },
             mainApi: 'openai',
             connectionProfiles: [],
@@ -91,6 +135,7 @@ describe('resolveImpersonateTargets', () => {
         });
 
         expect(resolveImpersonateTargets({
+            context,
             settings: { api_preset: '', llm_preset: 'mypreset', prompt: '' },
             mainApi: 'openai',
             connectionProfiles: [],
@@ -102,8 +147,10 @@ describe('resolveImpersonateTargets', () => {
         });
     });
 
-    test('fails loudly when configured user preset is missing', () => {
+    test('fails loudly when configured user preset or built-in ref is missing', () => {
+        const { context } = createTaskAiContext();
         expect(resolveImpersonateTargets({
+            context,
             settings: { api_preset: '', llm_preset: 'DeletedPreset', prompt: '' },
             mainApi: 'openai',
             connectionProfiles: [],
@@ -113,10 +160,24 @@ describe('resolveImpersonateTargets', () => {
             code: 'missing_llm_preset',
             name: 'DeletedPreset',
         });
+
+        expect(resolveImpersonateTargets({
+            context,
+            settings: { api_preset: '', llm_preset: 'luker:builtin:nonexistent', prompt: '' },
+            mainApi: 'openai',
+            connectionProfiles: [],
+            presetNames: ['Default'],
+        })).toEqual({
+            ok: false,
+            code: 'missing_llm_preset',
+            name: 'luker:builtin:nonexistent',
+        });
     });
 
     test('rejects non-Chat-Completion main API unless an explicit CC connection profile is selected', () => {
+        const { context, resolveTaskAi } = createTaskAiContext();
         expect(resolveImpersonateTargets({
+            context,
             settings: { api_preset: '', llm_preset: '', prompt: '' },
             mainApi: 'kobold',
             connectionProfiles: [{ name: 'MyCC' }],
@@ -127,6 +188,7 @@ describe('resolveImpersonateTargets', () => {
         });
 
         expect(resolveImpersonateTargets({
+            context,
             settings: { api_preset: 'MyCC', llm_preset: '', prompt: '' },
             mainApi: 'kobold',
             connectionProfiles: [{ name: 'MyCC' }],
@@ -136,10 +198,18 @@ describe('resolveImpersonateTargets', () => {
             apiPresetName: 'MyCC',
             resolvedPresetRef: BUILTIN_PRESET_REFS.pluginOnly,
         });
+        expect(resolveTaskAi).toHaveBeenLastCalledWith({
+            role: 'main',
+            ownConnection: 'MyCC',
+            ownPreset: '',
+            defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+        });
     });
 
-    test('fails loudly when configured connection profile is missing', () => {
+    test('fails loudly when configured connection profile is missing or context.resolveTaskAi is absent', () => {
+        const { context } = createTaskAiContext();
         expect(resolveImpersonateTargets({
+            context,
             settings: { api_preset: 'DeletedProfile', llm_preset: '', prompt: '' },
             mainApi: 'openai',
             connectionProfiles: [{ name: 'OtherCC' }],
@@ -149,6 +219,12 @@ describe('resolveImpersonateTargets', () => {
             code: 'missing_api_preset',
             name: 'DeletedProfile',
         });
+
+        expect(() => resolveImpersonateTargets({
+            context: {},
+            settings: { api_preset: '', llm_preset: '', prompt: '' },
+            mainApi: 'openai',
+        })).toThrow(TypeError);
     });
 });
 

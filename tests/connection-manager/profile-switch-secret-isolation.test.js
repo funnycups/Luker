@@ -2,63 +2,161 @@
  * @jest-environment jsdom
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { jest, describe, test, expect, beforeEach } from '@jest/globals';
-import { readFileSync } from 'node:fs';
+import { jest, describe, test, expect, beforeEach, afterAll } from '@jest/globals';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { TextDecoder, TextEncoder } from 'node:util';
+import { SCRIPT_EXPORT_NAMES } from '../bookmarks/_mocks/script-exports.js';
 import { CC_COMMANDS, TC_COMMANDS } from '../../public/scripts/extensions/connection-manager/profile-normalization.js';
 
-const settingsHtml = readFileSync(
-    new URL('../../public/scripts/extensions/connection-manager/settings.html', import.meta.url),
-    'utf8',
-);
+Object.assign(globalThis, { TextEncoder, TextDecoder });
+globalThis.CSS ??= { supports: () => false, escape: (s) => String(s).replace(/([^\w-])/g, '\\$1') };
+const require = createRequire(import.meta.url);
+jest.unstable_mockModule('fflate', () => require('fflate'));
 
-const slashCommands = {};
+const EXTRA_SCRIPT_EXPORTS = [
+    'completeOnboardingPrompt',
+    'handleBeforeUnload',
+    'isChatTransitionInProgress',
+    'isRunningInLukerAndroidApp',
+    'isRunningInLukerHarmonyApp',
+    'listPresetDocuments',
+    'maybeApplyCharacterBoundPreset',
+    'readPresetDocument',
+    'registerStartupOnboardingPrompt',
+    'shouldWarnBeforeUnload',
+    'syncAfterBatchLorebooksMutated',
+    'wasFirstRunAtBoot',
+    'whenFirstRunOnboardingDone',
+];
+
+const PUBLIC_ROOT = new URL('../../public/', import.meta.url);
+const originalXhr = globalThis.XMLHttpRequest;
+
+class LocalStaticXhr {
+    constructor() {
+        this.status = 0;
+        this.statusText = '';
+        this.responseText = '';
+        this.onload = null;
+        this.onerror = null;
+        this._url = '';
+    }
+
+    open(_method, url) {
+        this._url = String(url || '');
+    }
+
+    send() {
+        const cleanPath = this._url.split('?')[0].replace(/^\/+/, '');
+        readFile(new URL(cleanPath, PUBLIC_ROOT), 'utf8').then(
+            (content) => {
+                this.status = 200;
+                this.statusText = 'OK';
+                this.responseText = content;
+                this.onload?.();
+            },
+            (err) => {
+                this.status = 404;
+                this.statusText = String(err?.message || 'Not Found');
+                this.onerror?.();
+            },
+        );
+    }
+}
+globalThis.XMLHttpRequest = LocalStaticXhr;
+
+const changeHandlers = new WeakMap();
+const triggeredEvents = [];
+
+function makeJQueryWrapper(target) {
+    if (typeof target === 'function') {
+        return undefined;
+    }
+    if (typeof target === 'string' && target.trim().startsWith('<')) {
+        const tpl = document.createElement('template');
+        tpl.innerHTML = target.trim();
+        const root = tpl.content.firstElementChild || document.createElement('div');
+        return makeJQueryWrapper(root);
+    }
+    const selector = typeof target === 'string' ? target : '';
+    const el = typeof target === 'string' ? document.querySelector(target) : target;
+    return {
+        0: el || undefined,
+        length: el ? 1 : 0,
+        on(evt, handler) {
+            if (el && evt === 'change') {
+                changeHandlers.set(el, handler);
+            }
+            return this;
+        },
+        off() { return this; },
+        val(v) {
+            if (arguments.length === 0) return el?.value ?? '';
+            if (el) el.value = v;
+            return this;
+        },
+        prop(name, value) {
+            if (arguments.length === 1) return el?.[name];
+            if (el) el[name] = value;
+            return this;
+        },
+        attr(name, value) {
+            if (arguments.length === 1) return el?.getAttribute?.(name);
+            el?.setAttribute?.(name, String(value));
+            return this;
+        },
+        addClass(...cls) { el?.classList?.add(...cls); return this; },
+        removeClass(...cls) { el?.classList?.remove(...cls); return this; },
+        toggleClass(cls, force) { el?.classList?.toggle(cls, force); return this; },
+        hasClass(cls) { return Boolean(el?.classList?.contains(cls)); },
+        toggle() { return this; },
+        show() { return this; },
+        hide() { return this; },
+        empty() { if (el) el.innerHTML = ''; return this; },
+        append() { return this; },
+        text(v) {
+            if (arguments.length === 0) return el?.textContent ?? '';
+            if (el) el.textContent = String(v ?? '');
+            return this;
+        },
+        data() { return undefined; },
+        each() { return this; },
+        filter() { return this; },
+        trigger(evt, extra) {
+            triggeredEvents.push({ selector: selector || (el?.id ? `#${el.id}` : ''), evt, extra });
+            return this;
+        },
+        find() {
+            return {
+                map() { return { get: () => [], toArray: () => [] }; },
+                filter() { return this; },
+                on() { return this; },
+                length: 0,
+            };
+        },
+    };
+}
+makeJQueryWrapper.escapeSelector = (value) => String(value ?? '');
+globalThis.$ = makeJQueryWrapper;
+globalThis.jQuery = makeJQueryWrapper;
+globalThis.toastr = {
+    success: jest.fn(),
+    error: jest.fn(),
+    info: jest.fn(),
+    warning: jest.fn(),
+};
+
 const eventListeners = new Map();
-const extension_settings = {
-    connectionManager: {
-        profiles: [],
-        selectedProfile: null,
-        auxiliaryProfile: '',
-        auxiliaryPreset: '',
-    },
-    disabledExtensions: [],
-};
-const oai_settings = {
-    chat_completion_source: 'custom',
-    reverse_proxy: '',
-    base_url: '',
-    proxy_password: '',
-    custom_include_headers: '',
-};
 let mainApiValue = 'openai';
 
-jest.unstable_mockModule('../../public/lib.js', () => ({
-    default: {},
-    lodash: {},
-    Fuse: class {},
-    DOMPurify: { sanitize: (val) => String(val ?? '') },
-    hljs: { highlightElement: () => {}, highlightAuto: () => ({ language: 'plaintext', value: '' }) },
-    localforage: {},
-    Handlebars: {},
-    css: {},
-    Bowser: { parse: () => ({}) },
-    DiffMatchPatch: class {},
-    SVGInject: () => {},
-    showdown: {},
-    moment: () => ({ format: () => '2026-12-20' }),
-    seedrandom: () => () => 0,
-    Popper: {},
-    droll: {},
-    morphdom: () => {},
-    slideToggle: () => {},
-    chalk: {},
-    yaml: {},
-    chevrotain: {},
-    gzipSync: (x) => x,
-    gzip: (x, cb) => cb?.(null, x),
-    sha256: () => '00',
-}));
-
 jest.unstable_mockModule('../../public/script.js', () => ({
+    ...Object.fromEntries([...SCRIPT_EXPORT_NAMES, ...EXTRA_SCRIPT_EXPORTS].map((name) => [name, () => {}])),
+    EXTENSIONS_CLIENT_VERSION: 'SillyTavern:1.12.0',
+    animation_duration: 0,
+    characters: [],
+    chat: [],
+    chat_metadata: {},
     activateSendButtons: jest.fn(),
     CONNECT_API_MAP: {
         openai: { selected: 'openai', button: '#api_button_openai', source: 'openai' },
@@ -87,181 +185,47 @@ jest.unstable_mockModule('../../public/script.js', () => ({
             if (!eventListeners.has(evt)) eventListeners.set(evt, []);
             eventListeners.get(evt).push(cb);
         }),
+        off: jest.fn(),
         once: jest.fn(),
+        makeFirst: jest.fn(),
         emit: jest.fn(async () => {}),
     },
+    extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+    extension_prompt_types: { NONE: 0, IN_PROMPT: 1, IN_CHAT: 2 },
+    extension_prompts: {},
     getRequestHeaders: jest.fn(() => ({ 'Content-Type': 'application/json' })),
     get main_api() {
         return mainApiValue;
     },
+    max_context: 4096,
     online_status: 'connected',
     saveSettings: jest.fn(async () => ({ ok: true })),
     saveSettingsDebounced: jest.fn(),
 }));
 
-jest.unstable_mockModule('../../public/scripts/extensions.js', () => ({
-    extension_settings,
-    getContext: () => ({
-        extensionSettings: extension_settings,
-        registerExtensionApi: jest.fn(),
-        getExtensionApi: () => null,
-    }),
-    renderExtensionTemplateAsync: jest.fn(async (_mod, tpl) => (tpl === 'settings' ? settingsHtml : '<div></div>')),
-}));
-
-jest.unstable_mockModule('../../public/scripts/popup.js', () => ({
-    callGenericPopup: jest.fn(async () => null),
-    Popup: { show: { confirm: jest.fn(async () => true) } },
-    POPUP_RESULT: { AFFIRMATIVE: 1 },
-    POPUP_TYPE: { INPUT: 2, TEXT: 1 },
-}));
-
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommand.js', () => ({
-    SlashCommand: class { static fromProps(props) { return props; } },
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandAbortController.js', () => ({
-    SlashCommandAbortController: class {},
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandArgument.js', () => ({
-    ARGUMENT_TYPE: { STRING: 'string', BOOLEAN: 'boolean', NUMBER: 'number', CLOSURE: 'closure' },
-    SlashCommandArgument: class { static fromProps(props) { return props; } },
-    SlashCommandNamedArgument: class { static fromProps(props) { return props; } },
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandCommonEnumsProvider.js', () => ({
-    commonEnumProviders: new Proxy({}, { get: () => () => () => [] }),
-    enumIcons: {},
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandDebugController.js', () => ({
-    SlashCommandDebugController: class {},
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandEnumValue.js', () => ({
-    enumTypes: {},
-    SlashCommandEnumValue: class {},
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandClosure.js', () => ({
-    SlashCommandClosure: class {},
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandParser.js', () => ({
-    SlashCommandParser: {
-        commands: slashCommands,
-        addCommandObject: jest.fn((cmd) => {
-            slashCommands[cmd.name] = cmd;
-        }),
-    },
-}));
-jest.unstable_mockModule('../../public/scripts/slash-commands/SlashCommandScope.js', () => ({
-    SlashCommandScope: class {},
-}));
-jest.unstable_mockModule('../../public/scripts/utils.js', () => ({
-    collapseSpaces: (s) => String(s ?? '').trim(),
-    getUniqueName: (name) => name,
-    isFalseBoolean: (v) => v === 'false',
-    isTrueBoolean: (v) => v === 'true',
-    uuidv4: () => 'uuid-mock',
-    waitUntilCondition: jest.fn(async () => {}),
-}));
-jest.unstable_mockModule('../../public/scripts/extensions/connection-manager/embed-rerank.js', () => ({
-    createEmbeddingProfileStub: jest.fn(),
-    deleteEmbeddingProfile: jest.fn(),
-    createRerankProfileStub: jest.fn(),
-    deleteRerankProfile: jest.fn(),
-    listEmbeddingProfiles: () => [],
-    listRerankProfiles: () => [],
-    mountInlineProfileEditor: jest.fn(),
-    renderProfileSelect: jest.fn(),
-    EMBEDDING_MODE_NAME: 'embed',
-    RERANK_MODE_NAME: 'rerank',
-}));
-jest.unstable_mockModule('../../public/scripts/i18n.js', () => ({
-    t: (strings, ...values) => String.raw({ raw: strings }, ...values),
-    translate: (s) => s,
-}));
-jest.unstable_mockModule('../../public/scripts/secrets.js', () => ({
-    getSecretLabelById: () => '',
-    SECRET_KEYS: { OPENAI: 'api_key_openai', CUSTOM: 'api_key_custom' },
-    writeSecret: jest.fn(),
-}));
-jest.unstable_mockModule('../../public/scripts/openai.js', () => ({
-    applyProxyProfileEntry: jest.fn(),
-    chat_completion_sources: { OPENAI: 'openai', CUSTOM: 'custom', CLAUDE: 'claude', OPENROUTER: 'openrouter' },
-    getCurrentProxyProfileEntry: () => ({ name: '', url: '', password: '' }),
-    oai_settings,
-    proxies: [],
-    updateReverseProxyConflictWarning: jest.fn(),
-    whenChatCompletionModelListReady: jest.fn(async () => {}),
-}));
-jest.unstable_mockModule('../../public/scripts/undo-toast.js', () => ({
-    showUndoToast: jest.fn(),
-}));
-jest.unstable_mockModule('/scripts/power-user.js', () => ({
-    performFuzzySearch: () => [],
-}));
-jest.unstable_mockModule('/scripts/streaming-display.js', () => ({
-    StreamingDisplay: class {},
-}));
-jest.unstable_mockModule('../../public/scripts/extensions/shared.js', () => ({
-    ConnectionManagerRequestService: {},
-}));
-jest.unstable_mockModule('/scripts/reasoning.js', () => ({
-    formatReasoning: (v) => v,
-}));
-jest.unstable_mockModule('../../public/scripts/lens-shared/behavior-summary.js', () => ({
-    createExternalFieldFocuser: () => () => {},
-    mountBehaviorSummary: () => ({ refresh: () => {}, destroy: () => {} }),
-}));
-
-const changeHandlers = new WeakMap();
-const triggeredEvents = [];
-
-function makeJQueryWrapper(target) {
-    if (typeof target === 'string' && target.trim().startsWith('<')) {
-        const tpl = document.createElement('template');
-        tpl.innerHTML = target.trim();
-        const root = tpl.content.firstElementChild || document.createElement('div');
-        return makeJQueryWrapper(root);
-    }
-    const selector = typeof target === 'string' ? target : '';
-    const el = typeof target === 'string' ? document.querySelector(target) : target;
-    return {
-        length: el ? 1 : 0,
-        on(evt, handler) {
-            if (el && evt === 'change') {
-                changeHandlers.set(el, handler);
-            }
-            return this;
-        },
-        val(v) {
-            if (arguments.length === 0) return el?.value ?? '';
-            if (el) el.value = v;
-            return this;
-        },
-        prop(name, value) {
-            if (arguments.length === 1) return el?.[name];
-            if (el) el[name] = value;
-            return this;
-        },
-        toggle() { return this; },
-        data() { return undefined; },
-        trigger(evt, extra) {
-            triggeredEvents.push({ selector: selector || (el?.id ? `#${el.id}` : ''), evt, extra });
-            return this;
-        },
-        find() {
-            return { map() { return { get: () => [] }; } };
-        },
-    };
-}
-
-globalThis.$ = makeJQueryWrapper;
-globalThis.jQuery = makeJQueryWrapper;
-globalThis.toastr = {
-    success: jest.fn(),
-    error: jest.fn(),
-    info: jest.fn(),
-    warning: jest.fn(),
+const trackedIntervals = [];
+const realSetInterval = globalThis.setInterval;
+globalThis.setInterval = (...args) => {
+    const handle = realSetInterval(...args);
+    trackedIntervals.push(handle);
+    return handle;
 };
 
+await import('../../public/scripts/RossAscends-mods.js');
+const { extension_settings } = await import('../../public/scripts/extensions.js');
+const { oai_settings } = await import('../../public/scripts/openai.js');
+const { SlashCommandParser } = await import('../../public/scripts/slash-commands/SlashCommandParser.js');
 const { init } = await import('../../public/scripts/extensions/connection-manager/index.js');
+
+globalThis.setInterval = realSetInterval;
+for (const handle of trackedIntervals) {
+    handle?.unref?.();
+    clearInterval(handle);
+}
+
+afterAll(() => {
+    globalThis.XMLHttpRequest = originalXhr;
+});
 
 describe('profile switch secret and header isolation (1.1)', () => {
     beforeEach(async () => {
@@ -276,11 +240,19 @@ describe('profile switch secret and header isolation (1.1)', () => {
         eventListeners.clear();
         mainApiValue = 'openai';
 
-        for (const key of Object.keys(slashCommands)) {
-            delete slashCommands[key];
+        Object.assign(oai_settings, {
+            chat_completion_source: 'custom',
+            reverse_proxy: '',
+            base_url: '',
+            proxy_password: '',
+            custom_include_headers: '',
+        });
+
+        for (const key of Object.keys(SlashCommandParser.commands)) {
+            delete SlashCommandParser.commands[key];
         }
         for (const cmd of new Set([...CC_COMMANDS, ...TC_COMMANDS])) {
-            slashCommands[cmd] = { callback: jest.fn(async () => '') };
+            SlashCommandParser.commands[cmd] = { callback: jest.fn(async () => '') };
         }
 
         extension_settings.connectionManager = {
@@ -334,7 +306,7 @@ describe('profile switch secret and header isolation (1.1)', () => {
     test('switching CC profiles passes connect=false to /api and /api-url and connects once only after headers and secret-id settle', async () => {
         const timeline = [];
         for (const cmd of new Set([...CC_COMMANDS, ...TC_COMMANDS])) {
-            slashCommands[cmd] = {
+            SlashCommandParser.commands[cmd] = {
                 callback: jest.fn(async (args, val) => {
                     timeline.push({ kind: 'cmd', cmd, args: { connect: args?.connect, force: args?.force }, val });
                     return '';
@@ -354,6 +326,7 @@ describe('profile switch secret and header isolation (1.1)', () => {
             };
             return wrapped;
         };
+        globalThis.$.escapeSelector = origTrigger.escapeSelector;
 
         try {
             const selectEl = document.getElementById('connection_profiles');
@@ -388,7 +361,7 @@ describe('profile switch secret and header isolation (1.1)', () => {
     test('switching TC profiles passes connect=false to /api and /api-url and connects once after secret-id', async () => {
         const timeline = [];
         for (const cmd of new Set([...CC_COMMANDS, ...TC_COMMANDS])) {
-            slashCommands[cmd] = {
+            SlashCommandParser.commands[cmd] = {
                 callback: jest.fn(async (args, val) => {
                     timeline.push({ kind: 'cmd', cmd, args: { connect: args?.connect }, val });
                     return '';
@@ -408,6 +381,7 @@ describe('profile switch secret and header isolation (1.1)', () => {
             };
             return wrapped;
         };
+        globalThis.$.escapeSelector = origTrigger.escapeSelector;
 
         try {
             const selectEl = document.getElementById('connection_profiles');
@@ -468,6 +442,11 @@ describe('profile switch secret and header isolation (1.1)', () => {
         );
 
         document.getElementById('rm_api_block').innerHTML = '';
+        for (const key of Object.keys(SlashCommandParser.commands)) {
+            if (!CC_COMMANDS.includes(key) && !TC_COMMANDS.includes(key)) {
+                delete SlashCommandParser.commands[key];
+            }
+        }
         await init();
         const selectEl = document.getElementById('connection_profiles');
 

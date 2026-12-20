@@ -686,6 +686,16 @@ async function applyConnectionProfile(profile) {
             if (command === 'base-url') {
                 const value = String(profile['base-url'] || '').trim();
                 oai_settings.base_url = value;
+                if (targetChatSource) {
+                    if (!oai_settings.base_urls_by_source || typeof oai_settings.base_urls_by_source !== 'object' || Array.isArray(oai_settings.base_urls_by_source)) {
+                        oai_settings.base_urls_by_source = {};
+                    }
+                    if (value) {
+                        oai_settings.base_urls_by_source[targetChatSource] = value;
+                    } else {
+                        delete oai_settings.base_urls_by_source[targetChatSource];
+                    }
+                }
                 $('#openai_base_url').val(value);
                 $('.reverse_proxy_warning').toggle(oai_settings.reverse_proxy !== '' || oai_settings.base_url !== '');
                 updateReverseProxyConflictWarning();
@@ -2403,14 +2413,18 @@ export async function init() {
     subscribeBindingLifecycle(eventSource, event_types, {
         onPresetRenamed: ({ oldName, newName }) => {
             const cm = extension_settings.connectionManager;
-            if (!syncNamedBinding(cm, 'auxiliaryPreset', oldName, newName)) return;
+            const changed = syncNamedBinding(cm, 'auxiliaryPreset', oldName, newName);
+            syncAuxiliaryPresetSelect();
+            if (!changed) return;
             saveSettingsDebounced();
             notifyWorkbench();
             void eventSource.emit(event_types.SETTINGS_UPDATED);
         },
         onPresetDeleted: ({ name }) => {
             const cm = extension_settings.connectionManager;
-            if (!syncNamedBinding(cm, 'auxiliaryPreset', name, '')) return;
+            const changed = syncNamedBinding(cm, 'auxiliaryPreset', name, '');
+            syncAuxiliaryPresetSelect();
+            if (!changed) return;
             saveSettingsDebounced();
             notifyWorkbench();
             void eventSource.emit(event_types.SETTINGS_UPDATED);

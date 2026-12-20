@@ -1,5 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
-import { GenerateTaskError, resolveProfile, resolveWorldInfo, assembleMessages, renderForApi, generateTask, applyMacroSubstitution, resolveOpenAiStreamFlag } from '../../public/scripts/generate-task.js';
+import { GenerateTaskError, buildTextCompletionOverrideFromProfile, resolveProfile, resolveWorldInfo, assembleMessages, renderForApi, generateTask, applyMacroSubstitution, resolveOpenAiStreamFlag } from '../../public/scripts/generate-task.js';
 
 describe('GenerateTaskError', () => {
     test('stores code, message, cause, details', () => {
@@ -86,6 +86,46 @@ describe('resolveProfile', () => {
         } finally {
             Object.assign(globalThis, prev);
         }
+    });
+
+    test('buildTextCompletionOverrideFromProfile and resolveProfile build isolated tc snapshots with secret_id and network_proxy', () => {
+        const tcProfile = {
+            name: 'Local vLLM TC',
+            mode: 'tc',
+            api: 'vllm',
+            'api-url': 'http://127.0.0.1:8000',
+            model: 'qwen-32b',
+            'secret-id': 'sec-vllm-1',
+            'network-proxy': 'http://127.0.0.1:7890',
+        };
+        const connectApiMap = {
+            vllm: { selected: 'textgenerationwebui', type: 'vllm' },
+        };
+
+        const built = buildTextCompletionOverrideFromProfile(tcProfile, connectApiMap);
+        expect(built).toEqual({
+            requestApi: 'textgenerationwebui',
+            apiSettingsOverride: {
+                api_type: 'vllm',
+                api_server: 'http://127.0.0.1:8000',
+                model: 'qwen-32b',
+                secret_id: 'sec-vllm-1',
+                network_proxy: 'http://127.0.0.1:7890',
+            },
+        });
+
+        const resolved = resolveProfile('Local vLLM TC', {
+            resolver: () => ({
+                profile: null,
+                requestApi: 'openai',
+                apiSettingsOverride: null,
+                notFoundReason: 'unsupported_mode',
+                matchedMode: 'tc',
+            }),
+            tcProfileLookup: (name) => (name === 'Local vLLM TC' ? tcProfile : null),
+            connectApiMap,
+        });
+        expect(resolved).toEqual(built);
     });
 });
 

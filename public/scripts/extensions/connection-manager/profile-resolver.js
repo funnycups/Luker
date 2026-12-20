@@ -111,9 +111,7 @@ function buildApiSettingsOverrideFromProfile(profile, fallbackSource = '') {
     overrides.custom_include_headers = knobs.customIncludeHeaders;
 
     const secretId = String(profile['secret-id'] || '').trim();
-    if (secretId) {
-        overrides.secret_id = secretId;
-    }
+    overrides.secret_id = secretId || '';
 
     const legacyProxy = resolveLegacyProxyEntry(profile, proxies);
     overrides.reverse_proxy = legacyProxy.url;
