@@ -18,6 +18,9 @@ import { t, translate } from '../../i18n.js';
 import { getSecretLabelById, SECRET_KEYS, writeSecret } from '../../secrets.js';
 import { applyProxyProfileEntry, getCurrentProxyProfileEntry, oai_settings, proxies, updateReverseProxyConflictWarning, whenChatCompletionModelListReady } from '../../openai.js';
 import { enhanceLukerSelect, syncLukerSelect } from '../../lens-shared/select.js';
+import { enhanceGroupedPresetSelect, syncGroupedPresetSelect } from '../../lens-shared/grouped-preset-select.js';
+import { buildPluginGroupedPresetModel } from '../../lens-shared/preset-selectors.js';
+import { BUILTIN_PRESET_IDS } from '../../lib/builtin-presets.js';
 import { buildBulkDeleteConfirmBody } from '../../lens-shared/select-actions.js';
 import { showUndoToast } from '../../undo-toast.js';
 import { performFuzzySearch } from '/scripts/power-user.js';
@@ -1140,6 +1143,7 @@ export async function init() {
                     }
 
                     renderConnectionProfiles(profiles);
+                    renderAuxiliaryProfileSelect();
                     await renderDetailsContent(detailsContent);
                     toggleProfileSpecificButtons();
 
@@ -1165,6 +1169,7 @@ export async function init() {
 
                     const refreshProfileUi = async () => {
                         renderConnectionProfiles(profiles);
+                        renderAuxiliaryProfileSelect();
                         await renderDetailsContent(detailsContent);
                         toggleProfileSpecificButtons();
                     };
@@ -1879,6 +1884,22 @@ export async function init() {
         eventSource.on(evt, () => {
             applyCacheBlockVisibility();
             syncProfileEditorControls();
+            if (evt === event_types.SETTINGS_UPDATED) {
+                refreshAuxiliaryTabUi();
+            } else if (evt === event_types.OAI_PRESET_CHANGED_AFTER || evt === event_types.PRESET_CHANGED) {
+                syncAuxiliaryPresetSelect();
+            }
+        });
+    });
+
+    [
+        event_types.PRESET_DELETED,
+        event_types.PRESET_RENAMED,
+        event_types.PRESET_GROUPS_CHANGED,
+    ].forEach((evt) => {
+        if (!evt) return;
+        eventSource.on(evt, () => {
+            syncAuxiliaryPresetSelect();
         });
     });
 
@@ -2156,7 +2177,7 @@ export async function init() {
         await renderDetailsContent(detailsContent);
     });
 
-    // ---- Mode tabs (Chat / Embedding / Rerank) ----
+    // ---- Mode tabs (Chat / Embedding / Rerank / Auxiliary) ----
     const tabButtons = Array.from(document.querySelectorAll('#rm_api_block .connection_profile_mode_tab'));
     const tabPanels = Array.from(document.querySelectorAll('#rm_api_block .connection_profile_tab_panel'));
     const rmApiBlock = document.getElementById('rm_api_block');
@@ -2167,14 +2188,114 @@ export async function init() {
             if (matches) panel.removeAttribute('hidden');
             else panel.setAttribute('hidden', '');
         });
-        // Embed/Rerank tabs aren't chat connections — hide the chat API panel
-        // siblings inside #rm_api_block so users don't conflate them with the
-        // currently-edited profile. CSS rule lives in style.css.
+        // Non-chat tabs (Embed / Rerank / Auxiliary) aren't the active chat connection —
+        // hide chat API siblings inside #rm_api_block so users don't conflate them.
         rmApiBlock?.classList.toggle('hide-chat-api', mode !== 'chat');
     }
     tabButtons.forEach(btn => {
         btn.addEventListener('click', () => setActiveMode(btn.dataset.mode));
     });
+
+    // ---- Background auxiliary tab pickers ----
+    /** @type {HTMLSelectElement|null} */
+    // @ts-ignore
+    const auxiliaryProfileSelect = document.getElementById('connection_auxiliary_profile');
+    /** @type {HTMLSelectElement|null} */
+    // @ts-ignore
+    const auxiliaryPresetSelect = document.getElementById('connection_auxiliary_preset');
+
+    function renderAuxiliaryProfileSelect() {
+        if (!(auxiliaryProfileSelect instanceof HTMLSelectElement)) {
+            return;
+        }
+        const currentValue = String(extension_settings.connectionManager.auxiliaryProfile || '').trim();
+        auxiliaryProfileSelect.innerHTML = '';
+
+        const followOption = document.createElement('option');
+        followOption.value = '';
+        followOption.textContent = t`Follow current main chat model`;
+        auxiliaryProfileSelect.appendChild(followOption);
+
+        const chatProfiles = getChatCompletionConnectionProfiles();
+
+        let matched = !currentValue;
+        for (const profile of chatProfiles) {
+            const name = String(profile?.name || '').trim();
+            if (!name) continue;
+            const model = String(profile?.model || '').trim();
+            const option = document.createElement('option');
+            option.value = name;
+            option.textContent = model ? `${name} (${model})` : name;
+            auxiliaryProfileSelect.appendChild(option);
+            if (name === currentValue) {
+                matched = true;
+            }
+        }
+
+        if (currentValue && !matched) {
+            const missingOption = document.createElement('option');
+            missingOption.value = currentValue;
+            missingOption.textContent = `${currentValue} ${t`(missing)`}`;
+            auxiliaryProfileSelect.appendChild(missingOption);
+        }
+
+        auxiliaryProfileSelect.value = currentValue;
+        syncLukerSelect(auxiliaryProfileSelect, currentValue);
+    }
+
+    function syncAuxiliaryPresetSelect() {
+        if (!(auxiliaryPresetSelect instanceof HTMLSelectElement)) {
+            return;
+        }
+        const currentPreset = String(extension_settings.connectionManager.auxiliaryPreset || '').trim();
+        syncGroupedPresetSelect(auxiliaryPresetSelect, currentPreset);
+    }
+
+    function refreshAuxiliaryTabUi() {
+        renderAuxiliaryProfileSelect();
+        syncAuxiliaryPresetSelect();
+    }
+
+    if (auxiliaryProfileSelect instanceof HTMLSelectElement) {
+        renderAuxiliaryProfileSelect();
+        enhanceLukerSelect(auxiliaryProfileSelect, {
+            searchable: true,
+            follow: true,
+            searchPlaceholder: t`Search...`,
+            translate,
+        });
+        auxiliaryProfileSelect.addEventListener('change', () => {
+            extension_settings.connectionManager.auxiliaryProfile = String(auxiliaryProfileSelect.value || '').trim();
+            saveSettingsDebounced();
+            syncLukerSelect(auxiliaryProfileSelect);
+            notifyWorkbench();
+        });
+    }
+
+    if (auxiliaryPresetSelect instanceof HTMLSelectElement) {
+        enhanceGroupedPresetSelect(auxiliaryPresetSelect, {
+            searchable: true,
+            follow: true,
+            syncBackingOptions: true,
+            resolveModel: (val) => buildPluginGroupedPresetModel(getContext(), null, {
+                selectedName: val,
+                mode: 'inherit',
+                defaultBuiltin: BUILTIN_PRESET_IDS.pluginOnly,
+                inheritLabel: t`Official built-in default (Tools: plugin-only · Director: agent-director)`,
+                includeBuiltinOverrides: [BUILTIN_PRESET_IDS.pluginOnly, BUILTIN_PRESET_IDS.agentDirector],
+                translate: (k) => translate(k),
+            }),
+            translate: (k) => translate(k),
+        });
+        syncAuxiliaryPresetSelect();
+        auxiliaryPresetSelect.addEventListener('change', () => {
+            const nextPreset = String(auxiliaryPresetSelect.value || '').trim();
+            extension_settings.connectionManager.auxiliaryPreset = nextPreset;
+            saveSettingsDebounced();
+            syncGroupedPresetSelect(auxiliaryPresetSelect, nextPreset);
+            notifyWorkbench();
+        });
+    }
 
     // ---- Embedding & Rerank tab pickers ----
     // Selection inside these tabs is purely "which profile to edit" — it is
@@ -2274,6 +2395,7 @@ export async function init() {
         eventSource.on(evt, () => {
             if (embedSelect) renderProfileSelect(embedSelect, 'embed', editingEmbedId);
             if (rerankSelect) renderProfileSelect(rerankSelect, 'rerank', editingRerankId);
+            renderAuxiliaryProfileSelect();
             notifyWorkbench();
         });
     });
@@ -2324,7 +2446,7 @@ export async function init() {
     /**
      * 展开顶栏插头抽屉（#rm_api_block）并切到指定页签（默认 Chat 页签），供高级配置直达。
      * 对于 embed / rerank 页签，如提供 profileId 则自动定位到对应配置以便直接编辑。
-     * @param {'chat' | 'embed' | 'rerank'} [mode='chat']
+     * @param {'chat' | 'embed' | 'rerank' | 'auxiliary'} [mode='chat']
      * @param {string} [profileId='']
      */
     function openPlugDrawer(mode = 'chat', profileId = '') {
@@ -2341,7 +2463,7 @@ export async function init() {
                 toggleEl.click();
             }
         }
-        const targetTab = mode === EMBEDDING_MODE_NAME || mode === RERANK_MODE_NAME ? mode : 'chat';
+        const targetTab = mode === EMBEDDING_MODE_NAME || mode === RERANK_MODE_NAME || mode === 'auxiliary' ? mode : 'chat';
         setActiveMode(targetTab);
         const targetId = String(profileId || '').trim();
         if (targetId && targetTab === EMBEDDING_MODE_NAME) {
@@ -2383,11 +2505,13 @@ export async function init() {
         getRequestHeaders,
         refreshProfiles: async () => {
             renderConnectionProfiles(profiles);
+            renderAuxiliaryProfileSelect();
             await renderDetailsContent(detailsContent);
             toggleProfileSpecificButtons();
         },
         refreshEmbedSelect,
         refreshRerankSelect,
+        onAuxiliaryConfigChanged: refreshAuxiliaryTabUi,
         notifyWorkbench,
         getProxyPresets: () => proxies,
     });

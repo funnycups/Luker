@@ -211,6 +211,7 @@
     align-items: stretch;
     border-bottom: 1px solid var(--SmartThemeBorderColor);
     display: flex;
+    flex-wrap: wrap;
     gap: 2px;
     margin: 4px 0 6px;
 }
@@ -226,6 +227,7 @@
     opacity: 0.65;
     padding: 6px 14px;
     transition: opacity 0.15s ease, border-color 0.15s ease;
+    white-space: nowrap;
 }
 
 #rm_api_block .connection_profile_mode_tab:hover {
@@ -239,6 +241,37 @@
 
 #rm_api_block .connection_profile_tab_panel[hidden] {
     display: none;
+}
+
+#rm_api_block .connection_profile_auxiliary_fields {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 6px 0 8px;
+    min-width: 0;
+}
+
+#rm_api_block .connection_profile_auxiliary_field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+#rm_api_block .connection_profile_auxiliary_field > label {
+    font-size: 0.9em;
+    font-weight: 500;
+}
+
+#rm_api_block .connection_profile_auxiliary_field .luker-select,
+#rm_api_block .connection_profile_auxiliary_field select {
+    width: 100% !important;
+}
+
+@media (max-width: 720px) {
+    #rm_api_block .connection_profile_mode_tab {
+        padding: 6px 10px;
+    }
 }
 
 #rm_api_block .connection_profile_inline_editor:not(:empty) {

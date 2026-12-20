@@ -9431,5 +9431,11 @@
     "Persona lorebook is missing on disk.": "目前使用者設定世界書在磁碟上已缺失。",
     "Failed to update persona lorebook: ${0}": "更新使用者設定世界書失敗：${0}",
     "Dedicated persona context is unavailable.": "無法取得專屬使用者設定上下文。",
-    "Group chat metadata could not be saved.": "群聊中繼資料無法儲存。"
+    "Group chat metadata could not be saved.": "群聊中繼資料無法儲存。",
+    "Background auxiliary": "背景輔助",
+    "Global auxiliary model": "全域背景輔助模型",
+    "Global auxiliary feature preset": "全域背景功能預設",
+    "Follow current main chat model": "跟隨目前主聊天模型",
+    "Official built-in default (Tools: plugin-only · Director: agent-director)": "使用官方內建預設（工具類：plugin-only · 編排：agent-director）",
+    "Background tasks such as Memory Graph, Multi-Agent Orchestrator, Web Search, TTS attribution, Image Generation, and Workbench inherit this model and preset when their own slots are left empty.": "記憶圖、多 agent 編排、聯網搜尋、TTS 對話歸屬、圖像生成與工作台等背景任務在自身欄位留空時繼承此模型與預設。"
 }

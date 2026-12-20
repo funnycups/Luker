@@ -18,6 +18,9 @@
         <button type="button" class="connection_profile_mode_tab" data-mode="rerank">
             <span data-i18n="Rerank">Rerank</span>
         </button>
+        <button type="button" class="connection_profile_mode_tab" data-mode="auxiliary">
+            <span data-i18n="Background auxiliary">Background auxiliary</span>
+        </button>
     </div>
     <div class="connection_profile_tab_panel" data-mode="chat">
         <div class="connection_profile_toolbar">
@@ -145,6 +148,21 @@
         <div id="connection_profile_rerank_editor" class="connection_profile_inline_editor"></div>
         <small data-i18n="Rerank profiles are used to re-score candidates after vector retrieval. They are not active chat connections.">
             Rerank profiles are used to re-score candidates after vector retrieval. They are not active chat connections.
+        </small>
+    </div>
+    <div class="connection_profile_tab_panel" data-mode="auxiliary" hidden>
+        <div class="connection_profile_auxiliary_fields">
+            <div class="connection_profile_auxiliary_field">
+                <label for="connection_auxiliary_profile" data-i18n="Global auxiliary model">Global auxiliary model</label>
+                <select class="text_pole flex1" id="connection_auxiliary_profile"></select>
+            </div>
+            <div class="connection_profile_auxiliary_field">
+                <label for="connection_auxiliary_preset" data-i18n="Global auxiliary feature preset">Global auxiliary feature preset</label>
+                <select class="text_pole flex1" id="connection_auxiliary_preset"></select>
+            </div>
+        </div>
+        <small data-i18n="Background tasks such as Memory Graph, Multi-Agent Orchestrator, Web Search, TTS attribution, Image Generation, and Workbench inherit this model and preset when their own slots are left empty.">
+            Background tasks such as Memory Graph, Multi-Agent Orchestrator, Web Search, TTS attribution, Image Generation, and Workbench inherit this model and preset when their own slots are left empty.
         </small>
     </div>
 </div>

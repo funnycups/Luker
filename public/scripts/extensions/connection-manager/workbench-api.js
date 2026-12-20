@@ -804,6 +804,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         refreshProfiles,
         refreshEmbedSelect,
         refreshRerankSelect,
+        onAuxiliaryConfigChanged,
         notifyWorkbench,
         getProxyPresets,
     } = deps;
@@ -895,6 +896,7 @@ export function createConnectionManagerWorkbenchApi(deps = {}) {
         }
 
         await emitEvent(eventSource, event_types.SETTINGS_UPDATED);
+        onAuxiliaryConfigChanged?.();
         notifyWorkbench?.();
         return { ok: true };
     }
