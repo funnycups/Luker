@@ -217,6 +217,19 @@ const ZH_CN = {
     'Unsupported lorebook injection position.': '不支持的世界书注入位置。',
     'Unsupported safe search level "${0}".': '不支持的安全搜索等级「${0}」。',
     'Unsupported search provider "${0}".': '不支持的搜索引擎「${0}」。',
+    'Search before each reply': '每次回复前自动搜索',
+    'A background search agent looks things up before every reply and writes what is useful into a shared lorebook. Costs one extra model call per reply.': '后台搜索 Agent 在每次回复前联网查证，并将有用内容写入共享世界书；每次回复会多消耗一次模型调用。',
+    'Search engine options': '搜索引擎选项',
+    'Default max results': '默认最大结果数',
+    'Max characters read per page': '单页最多读取字数',
+    'Background search agent': '后台搜索 Agent',
+    'View built-in preset': '查看内置预设',
+    'Include world info in agent requests': '在 Agent 请求中包含世界书',
+    'Shared lorebook injection': '共享世界书注入',
+    'Open the run panel automatically': '运行时自动展开运行面板',
+    'Small': '小',
+    'Large': '大',
+    'Show run panel': '打开运行面板',
 };
 
 const ZH_TW = {
@@ -433,6 +446,19 @@ const ZH_TW = {
     'Unsupported lorebook injection position.': '不支援的世界書注入位置。',
     'Unsupported safe search level "${0}".': '不支援的安全搜尋等級「${0}」。',
     'Unsupported search provider "${0}".': '不支援的搜尋引擎「${0}」。',
+    'Search before each reply': '每次回覆前自動搜尋',
+    'A background search agent looks things up before every reply and writes what is useful into a shared lorebook. Costs one extra model call per reply.': '背景搜尋 Agent 在每次回覆前聯網查證，並將有用內容寫入共享世界書；每次回覆會多消耗一次模型呼叫。',
+    'Search engine options': '搜尋引擎選項',
+    'Default max results': '預設最大結果數',
+    'Max characters read per page': '單頁最多讀取字數',
+    'Background search agent': '背景搜尋 Agent',
+    'View built-in preset': '檢視內建預設',
+    'Include world info in agent requests': '在 Agent 請求中包含世界書',
+    'Shared lorebook injection': '共享世界書注入',
+    'Open the run panel automatically': '執行時自動展開執行面板',
+    'Small': '小',
+    'Large': '大',
+    'Show run panel': '開啟執行面板',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });

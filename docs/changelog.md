@@ -26,6 +26,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed redundant startup requests for World Info lists, user avatars, recent chats, and reasoning templates, as well as unintended Quick Reply and settings saves triggered during boot.
 - Fixed server crashes when a generation or upstream request is cancelled before the request is sent.
 - Fixed multi-option segmented controls in Workbench extension settings overflowing narrow mobile containers.
+- Completed missing Simplified and Traditional Chinese translations for Memory Graph, Orchestrator, and Web Search settings in Workbench.
 
 ### Connections & Models
 

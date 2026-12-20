@@ -16,6 +16,7 @@ import {
 import { BUILTIN_PRESET_REFS, CURRENT_PRESET_SENTINEL } from '../public/scripts/lib/builtin-presets.js';
 import { bindImpersonateLifecycleSync } from '../public/scripts/impersonate.js';
 import { activate as activateWorkbench, resetWorkbenchForTest } from '../public/scripts/extensions/workbench/index.js';
+import { TEMPLATES } from '../public/scripts/extensions/memory-graph/lens/schema/templates.js';
 
 let syncLibraryFieldReference;
 
@@ -268,5 +269,23 @@ describe('subsystem autonomous binding sync', () => {
         expect(libs.director.d1.mainAgent).toEqual({ apiPresetName: 'ConnA-New', promptPresetName: 'PreA-New' });
         expect(libs.director.d1.subAgents[0]).toEqual({ id: 's1', apiPresetName: 'ConnA-New', promptPresetName: 'PreA-New' });
         expect(libs.spec.sp1.presets.p1).toEqual({ apiPresetName: 'ConnA-New', promptPresetName: 'PreA-New' });
+    });
+
+    test('Memory Graph TEMPLATES resolves labels lazily when locale becomes available after module import', () => {
+        const simple = TEMPLATES.find(t => t.id === 'simple');
+        expect(simple).toBeTruthy();
+        expect(simple.name).toBe('Streamlined');
+
+        globalThis.Luker = {
+            getContext: () => ({
+                createScopedI18n: (tables) => ({
+                    translate: (key) => tables['zh-cn']?.[key] ?? key,
+                    format: (key) => tables['zh-cn']?.[key] ?? key,
+                    t: (s) => String(s[0] || ''),
+                    has: (key) => Boolean(tables['zh-cn']?.[key]),
+                }),
+            }),
+        };
+        expect(simple.name).toBe('精简');
     });
 });
