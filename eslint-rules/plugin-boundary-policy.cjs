@@ -22,6 +22,7 @@ const BANNED_EXTENSION_PEERS = new Set([
 ]);
 
 const LUKER_PLATFORM_DIRS = new Set([
+    'ai-bridge',
     'iteration-library',
     'lens-shared',
     'run-panel',
@@ -31,6 +32,7 @@ const LUKER_PLATFORM_DIRS = new Set([
 ]);
 
 const PLATFORM_REVERSE_SCAN_DIRS = [
+    'ai-bridge',
     'iteration-library',
     'lens-shared',
     'lib',

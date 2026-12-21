@@ -454,6 +454,7 @@ import { openImpersonateSettingsPopup } from './scripts/impersonate.js';
 // that consume ctx off the global.  Must import AFTER st-context.js so
 // getContext() returns a fully-populated object (character.presets et al).
 import './scripts/lukerContext.js';
+import { connect as connectAiBridge } from './scripts/ai-bridge/client.js';
 import { clearNativeReplayBlocks, ensureAllReasoningTemplatesHydrated, extractNativeTurnFromData, extractReasoningBlocksFromData, extractReasoningDetailsFromData, extractReasoningFromData, extractReasoningSignatureFromData, initReasoning, parseReasoningInSwipes, PromptReasoning, ReasoningHandler, ReasoningType, registerReasoningSlashCommands, removeReasoningFromString, updateReasoningUI } from './scripts/reasoning.js';
 import { mergeCitations, renderMessageCitations } from './scripts/lib/citations.js';
 import { accountStorage } from './scripts/util/AccountStorage.js';
@@ -1350,6 +1351,12 @@ async function firstLoadInit() {
                     if (!apiId || !name) return;
                     await invalidateAllPresetStateRequestCache({ apiId, name });
                 });
+            },
+        },
+        {
+            name: 'bootAiBridgeClient',
+            run: () => {
+                void connectAiBridge();
             },
         },
     ], { diagnostics: startupDiagnostics, onTaskError: onStartupTaskError });

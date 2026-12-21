@@ -50,6 +50,47 @@ export let activeGenerationTypeForStopButton = '';
 /** @type {number} */
 export let autoContinueOnTruncatedCount = 0;
 
+/** @type {Set<() => void>} */
+const generationSettledListeners = new Set();
+
+/**
+ * Returns whether direct send generation, group generation, and active streaming processor have all settled.
+ * @returns {boolean}
+ */
+export function isGenerationRuntimeSettled() {
+    return !is_send_press && !is_group_generating && !streamingProcessor;
+}
+
+function notifyIfGenerationRuntimeSettled(wasSettled) {
+    if (wasSettled || !isGenerationRuntimeSettled() || generationSettledListeners.size === 0) {
+        return;
+    }
+    for (const listener of [...generationSettledListeners]) {
+        try {
+            listener();
+        } catch (err) {
+            console.error('[generation-runtime-store] Generation settled listener failed:', err);
+        }
+    }
+}
+
+/**
+ * Subscribes to transitions where `is_send_press`, `is_group_generating`, and
+ * `streamingProcessor` all settle to idle (`!is_send_press && !is_group_generating && !streamingProcessor`).
+ *
+ * @param {() => void} listener
+ * @returns {() => void} Unsubscribe callback.
+ */
+export function onGenerationRuntimeSettled(listener) {
+    if (typeof listener !== 'function') {
+        throw new TypeError('onGenerationRuntimeSettled: listener must be a function');
+    }
+    generationSettledListeners.add(listener);
+    return () => {
+        generationSettledListeners.delete(listener);
+    };
+}
+
 /**
  * @param {any} client
  * @returns {any}
@@ -64,7 +105,9 @@ export function setDeliveryClient(client) {
  * @returns {any}
  */
 export function setStreamingProcessor(processor) {
+    const wasSettled = isGenerationRuntimeSettled();
     streamingProcessor = processor;
+    notifyIfGenerationRuntimeSettled(wasSettled);
     return streamingProcessor;
 }
 
@@ -100,7 +143,9 @@ export function setOnlineStatusValue(status) {
  * @returns {boolean}
  */
 export function setIsSendPress(flag) {
+    const wasSettled = isGenerationRuntimeSettled();
     is_send_press = Boolean(flag);
+    notifyIfGenerationRuntimeSettled(wasSettled);
     return is_send_press;
 }
 
@@ -109,7 +154,9 @@ export function setIsSendPress(flag) {
  * @returns {boolean}
  */
 export function setIsGroupGenerating(flag) {
+    const wasSettled = isGenerationRuntimeSettled();
     is_group_generating = Boolean(flag);
+    notifyIfGenerationRuntimeSettled(wasSettled);
     return is_group_generating;
 }
 
@@ -280,6 +327,7 @@ export function setAutoContinueOnTruncatedCount(count) {
  * Resets all generation runtime bindings back to their initial boot defaults.
  */
 export function resetGenerationRuntimeStore() {
+    const wasSettled = isGenerationRuntimeSettled();
     deliveryClient = null;
     streamingProcessor = null;
     abortStatusCheck = new AbortController();
@@ -299,6 +347,7 @@ export function resetGenerationRuntimeStore() {
     kobold_horde_model = '';
     activeGenerationTypeForStopButton = '';
     autoContinueOnTruncatedCount = 0;
+    notifyIfGenerationRuntimeSettled(wasSettled);
 }
 
 export const generationRuntimeState = Object.freeze({
