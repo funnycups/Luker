@@ -238,11 +238,7 @@ function applyOrderConfig(context) {
 }
 
 function movePlugin(context, eventName, pluginId, direction) {
-    const entry = getEventOrderEntry(eventName);
-    let order = normalizeOrderList(entry.pluginOrder);
-    if (order.length === 0) {
-        order = getOrderedPluginList(context, eventName);
-    }
+    const order = getOrderedPluginList(context, eventName);
     const index = order.indexOf(pluginId);
     if (index < 0) {
         return false;
@@ -253,7 +249,7 @@ function movePlugin(context, eventName, pluginId, direction) {
     }
     const [item] = order.splice(index, 1);
     order.splice(target, 0, item);
-    entry.pluginOrder = order;
+    getEventOrderEntry(eventName).pluginOrder = order;
     return true;
 }
 

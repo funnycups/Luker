@@ -34,6 +34,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed regular chat saves interrupting active reply recovery, multi-turn auto-continues and long tool calls colliding with background reply saving, and reconnects racing with in-progress saves.
 - Fixed generation cancellations before request dispatch not reaching the server, cancellations during saving disagreeing with disk state, retried jobs receiving stale reply data from prior attempts, and validation errors or evicted jobs triggering retry loops.
 - Fixed linked images in the run panel and chat interface brightening excessively on touch or hover.
+- Fixed newly detected extensions failing to move and the last previously saved extension failing to move down in Hook Order after saving a custom order.
 
 ### Connections & Models
 
