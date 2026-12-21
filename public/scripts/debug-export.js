@@ -21,7 +21,7 @@ function collectClientPayload() {
         online: navigator.onLine,
         connectionType: navigator.connection?.effectiveType ?? 'unknown',
         memoryGB: navigator.deviceMemory ?? 'unknown',
-        frontendLogs: getFrontendLogsSnapshot().entries,
+        frontendLogs: getFrontendLogsSnapshot({ limit: Infinity }).entries,
         startupDiagnostics: getStartupDiagnosticsSnapshot(),
         performanceMarks: performance.getEntriesByType('mark').map(m => ({
             name: m.name,

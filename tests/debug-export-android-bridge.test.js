@@ -80,8 +80,9 @@ describe('debug-export bridge routing and startup diagnostics', () => {
         jest.unstable_mockModule('../public/scripts/i18n.js', () => ({
             t: (strings) => strings[0],
         }));
+        const getFrontendLogsSnapshot = jest.fn(() => ({ entries: [{ id: 1 }, { id: 301 }], latestId: 301 }));
         jest.unstable_mockModule('../public/scripts/frontend-log-manager.js', () => ({
-            getFrontendLogsSnapshot: () => ({ entries: [], latestId: 0 }),
+            getFrontendLogsSnapshot,
         }));
 
         const { startupDiagnostics } = await import('../public/scripts/lib/startup-diagnostics.js');
@@ -91,8 +92,10 @@ describe('debug-export bridge routing and startup diagnostics', () => {
         const mod = await import('../public/scripts/debug-export.js');
         await mod.downloadDebugBundle();
 
+        expect(getFrontendLogsSnapshot).toHaveBeenCalledWith({ limit: Infinity });
         expect(globalThis.fetch).toHaveBeenCalledWith('/api/debug/export', expect.objectContaining({ method: 'POST' }));
         const sentPayload = JSON.parse(globalThis.fetch.mock.calls[0][1].body);
+        expect(sentPayload.frontendLogs).toEqual([{ id: 1 }, { id: 301 }]);
         expect(sentPayload.startupDiagnostics).toEqual(expect.objectContaining({
             schemaVersion: 1,
             currentStage: 'extensions',
