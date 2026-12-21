@@ -457,9 +457,17 @@ label) {
     background: color-mix(in oklab, var(--SmartThemeBodyColor) 8%, transparent);
     border-color: color-mix(in oklab, var(--SmartThemeBodyColor) 22%, transparent);
 }
+.popup .luker_skill_scope_badge_workbench {
+    background: color-mix(in oklab, var(--ls-accent-primary, #5b8def) 14%, transparent);
+    border-color: color-mix(in oklab, var(--ls-accent-primary, #5b8def) 38%, transparent);
+}
 .popup .luker_skill_scope_badge_preset {
     background: color-mix(in oklab, var(--ls-accent-user) 14%, transparent);
     border-color: color-mix(in oklab, var(--ls-accent-user) 38%, transparent);
+}
+.popup .luker_skill_scope_badge_orch-preset {
+    background: color-mix(in oklab, var(--ls-accent-assistant, #9b72f2) 14%, transparent);
+    border-color: color-mix(in oklab, var(--ls-accent-assistant, #9b72f2) 38%, transparent);
 }
 .popup .luker_skill_scope_badge_character {
     background: color-mix(in oklab, var(--ls-accent-system) 14%, transparent);

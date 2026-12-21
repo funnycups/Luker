@@ -194,14 +194,20 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             const repo = getRepository(req);
             const defaultRoot = req.app.get('lukerDefaultRoot');
             if (!defaultRoot) throw new Error('lukerDefaultRoot not configured');
-            const result = await importBundledSkills({ defaultRoot, repository: repo });
+            const { scope = null, name = null } = req.body || {};
+            const result = await importBundledSkills({
+                defaultRoot,
+                repository: repo,
+                scope,
+                name,
+            });
             await invalidateIndex(req);
             res.json(result);
         } catch (e) { handleError(e, res, next); }
     });
 
-    // Manifest of what's available in default/skills/global/, including the
-    // install hash each skill would produce — read-only. The "Browse bundled"
+    // Manifest of what's available in default/skills/{global,workbench}/, including the
+    // install hash and target scope each skill would produce — read-only. The "Browse bundled"
     // tab uses this to mark each row installed_match / installed_differ /
     // not_installed by comparing against the live skill index.
     router.get('/bundled-manifest', async (req, res) => {
@@ -237,8 +243,8 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             if (!scope || typeof scope !== 'object') {
                 return res.status(400).json({ error: 'scope required in body' });
             }
-            if (scope.kind === 'global') {
-                return res.status(400).json({ error: 'cannot rename global scope' });
+            if (scope.kind === 'global' || scope.kind === 'workbench') {
+                return res.status(400).json({ error: `cannot rename ${scope.kind} scope` });
             }
             // Round-trip through encode+decode to reject unknown kinds /
             // invalid orch-preset modes at the endpoint boundary before
@@ -261,8 +267,9 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
             if (!toScope || typeof toScope !== 'object') {
                 return res.status(400).json({ error: 'toScope required in body' });
             }
-            if (fromScope.kind === 'global' || toScope.kind === 'global') {
-                return res.status(400).json({ error: 'cannot copy from/to global scope' });
+            if (fromScope.kind === 'global' || toScope.kind === 'global'
+                || fromScope.kind === 'workbench' || toScope.kind === 'workbench') {
+                return res.status(400).json({ error: 'cannot copy from/to global or workbench scope' });
             }
             parseScope(encodeScopePath(fromScope));
             parseScope(encodeScopePath(toScope));
@@ -474,8 +481,8 @@ export function createSkillsRouter({ getRepository, getMemoryIndex }) {
         try {
             assertWritable();
             const scope = parseScope(req.params.scope);
-            if (scope.kind === 'global') {
-                return res.status(400).json({ error: 'cannot delete global scope' });
+            if (scope.kind === 'global' || scope.kind === 'workbench') {
+                return res.status(400).json({ error: `cannot delete ${scope.kind} scope` });
             }
             const repo = getRepository(req);
             await repo.deleteScope(scope);

@@ -12,7 +12,7 @@ import {
     hydrateMessagesForLlm,
     normalizeImageAttachments,
 } from '../../../lib/multimodal-messages.js';
-import { executeToolTurn } from '../../../lib/iter-tool-calling.js';
+import { buildAssistantTurnMessage, executeToolTurn } from '../../../lib/iter-tool-calling.js';
 import { isToolResult } from '../../../lib/tool-result.js';
 import {
     deleteChatAttachments,
@@ -40,8 +40,142 @@ import { defaultRegistry } from '../registry.js';
 
 export const WORKBENCH_AGENT_REQUEST_SOURCE = 'workbench-agent';
 export const AI_VFS_TURN_UNDO_KIND = 'ai-vfs-turn-v1';
+export const DEFAULT_WORKBENCH_SKILLS = Object.freeze({
+    visible: Object.freeze(['*']),
+    deny: Object.freeze([]),
+});
 
 export const UNIFIED_ASK_TOOL_NAMES = BUILTIN_AGENT_TOOL_NAMES;
+
+/**
+ * Normalizes a `workbench.skills` config into `{ visible: string[], deny: string[] }`.
+ * When `raw` is unset, defaults to `{ visible: ['*'], deny: [] }`.
+ * Explicit empty arrays (e.g. `{ visible: [], deny: [] }`) are preserved faithfully.
+ *
+ * @param {object | null | undefined} raw
+ * @returns {{ visible: string[], deny: string[] }}
+ */
+export function normalizeWorkbenchSkillsConfig(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return { visible: ['*'], deny: [] };
+    }
+    const cleanList = (arr) => {
+        const seen = new Set();
+        const out = [];
+        for (const item of arr) {
+            const name = String(item ?? '').trim();
+            if (!name || seen.has(name)) continue;
+            seen.add(name);
+            out.push(name);
+        }
+        return out;
+    };
+    return {
+        visible: Array.isArray(raw.visible) ? cleanList(raw.visible) : ['*'],
+        deny: Array.isArray(raw.deny) ? cleanList(raw.deny) : [],
+    };
+}
+
+function vfsScopePathForSkill(scope) {
+    if (!scope || typeof scope !== 'object') return 'workbench';
+    switch (scope.kind) {
+        case 'workbench': return 'workbench';
+        case 'global': return 'global';
+        case 'preset': return `preset/${scope.name}`;
+        case 'orch-preset': return `orch-preset/${scope.mode}/${scope.name}`;
+        case 'character': return `character/${scope.characterFile}`;
+        default: return 'workbench';
+    }
+}
+
+/**
+ * Resolves the skills visible to the Workbench Agent from `ctx.skills`:
+ * - Default config when `wbSettings?.skills` is unset: `{ visible: ['*'], deny: [] }`.
+ * - Wildcard `'*'` matches `scope.kind === 'workbench'` skills ONLY (excluding
+ *   `global` Orchestrator / RP skills by default).
+ * - Explicit names in `visible` match both `workbench` and `global` skills, with
+ *   `workbench` winning over `global` on same-name collision.
+ * - `deny` excludes any matching skill name.
+ *
+ * @param {object | null | undefined} ctx
+ * @param {object | null | undefined} [wbSettings]
+ * @returns {Promise<Array<object>>}
+ */
+export async function resolveWorkbenchVisibleSkills(ctx, wbSettings = null) {
+    if (!ctx?.skills || typeof ctx.skills.list !== 'function') {
+        return [];
+    }
+    const rawSettings = wbSettings && typeof wbSettings === 'object'
+        ? wbSettings
+        : (ctx?.extensionSettings?.workbench ?? null);
+    const config = normalizeWorkbenchSkillsConfig(rawSettings?.skills);
+    if (config.visible.length === 0) {
+        return [];
+    }
+
+    const inventory = await ctx.skills.list({ scope: 'all' });
+    const list = Array.isArray(inventory) ? inventory : [];
+
+    const workbenchByName = new Map();
+    const globalByName = new Map();
+    for (const entry of list) {
+        if (!entry || typeof entry.name !== 'string' || !entry.name.trim()) continue;
+        const kind = entry.scope?.kind;
+        if (kind === 'workbench') {
+            workbenchByName.set(entry.name, entry);
+        } else if (kind === 'global') {
+            globalByName.set(entry.name, entry);
+        }
+    }
+
+    const denySet = new Set(config.deny);
+    const selected = new Map();
+
+    if (config.visible.includes('*')) {
+        for (const [name, entry] of workbenchByName.entries()) {
+            if (!denySet.has(name)) {
+                selected.set(name, entry);
+            }
+        }
+    }
+
+    for (const name of config.visible) {
+        if (name === '*' || denySet.has(name)) continue;
+        const match = workbenchByName.get(name) ?? globalByName.get(name);
+        if (match) {
+            selected.set(name, match);
+        }
+    }
+
+    return [...selected.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
+/**
+ * Formats resolved visible Workbench skills into a concise `<available_skills>`
+ * prompt block referencing each skill's VFS `SKILL.md` path.
+ *
+ * @param {Array<object>} visibleSkills
+ * @returns {string}
+ */
+export function buildWorkbenchAvailableSkillsBlock(visibleSkills) {
+    if (!Array.isArray(visibleSkills) || visibleSkills.length === 0) return '';
+    const lines = visibleSkills
+        .filter(s => s && typeof s.name === 'string' && s.name.trim())
+        .map(s => {
+            const scopePath = vfsScopePathForSkill(s.scope);
+            const desc = String(s.description || '').trim();
+            return desc
+                ? `- ${s.name} (/skills/${scopePath}/${s.name}/SKILL.md): ${desc}`
+                : `- ${s.name} (/skills/${scopePath}/${s.name}/SKILL.md)`;
+        });
+    if (lines.length === 0) return '';
+    return [
+        '<available_skills>',
+        ...lines,
+        '</available_skills>',
+        'Read relevant `SKILL.md` (and any `references/*.md`) on demand via `wb_read` or `wb_bash` (`rg`).',
+    ].join('\n');
+}
 
 const PAGE_TOOL_TO_ACTION = Object.freeze({
     wb_prompt_simulate: 'prompt_simulate',
@@ -123,7 +257,7 @@ export function askTools({ acceptsImages = true, customTools = [], extensionTool
             cwd: { type: 'string', description: 'Optional working directory inside LukerVfs (default "/").' },
         }, ['command']),
         fn('wb_read', 'Read a file from LukerVfs with 1-based line numbers. Defaults to offset=1, limit=300 and reports totalLines.', {
-            path: { type: 'string', description: 'Absolute VFS path (e.g. "/env.json", "/skills/system/luker-vfs-and-schemas/SKILL.md").' },
+            path: { type: 'string', description: 'Absolute VFS path (e.g. "/env.json", "/skills/workbench/luker-vfs-and-schemas/SKILL.md").' },
             offset: { type: 'integer', description: '1-based starting line number.' },
             limit: { type: 'integer', description: 'Number of lines to read.' },
         }, ['path']),
@@ -179,7 +313,7 @@ export function askTools({ acceptsImages = true, customTools = [], extensionTool
             root: { type: 'string', description: 'Optional root ref or CSS selector.' },
             value: { type: 'string', description: 'Value for fill or select.' },
             checked: { type: 'boolean', description: 'Target checked state for set_checked.' },
-            direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: 'Scroll direction for scroll.' },
+            direction: { type: 'string', enum: ['up', 'down', 'left', 'right', 'top', 'bottom'], description: 'Scroll direction for scroll.' },
         }, ['action']),
     ];
 
@@ -233,30 +367,28 @@ const DEFAULT_ASK_SYSTEM_PROMPT = [
     '- `/character/` [RW]: `catalog.json` [RO], `current -> by-avatar/<av>`, `card.json`, `aux_worlds.json`, `bound-presets/<name>.json`, `bound-preset-state/<name>/<ns>.json`, `state/<ns>.json`.',
     '- `/preset/` [RW]: `current.json`, `<apiId>/<name>.json`, `state/<apiId>/<name>/<ns>.json`.',
     '- `/worldbooks/` [RW]: `bound.json` [RO], `bound/<book>` symlinks, `all/<book>/{book.json,meta.json,entries/<uid|new>.json}`.',
-    '- `/chat/` [RW]: `metadata.json`, `floors.jsonl` [RO], `floors/<index>.json`, `state/<ns>.json`, `floor-state/<ns>.json`.',
-    '- `/settings/` [RW]: `power_user.json`, `chat_completion.json`, `connections.json`, `global_variables.json`, `quick_replies/<name>.json`, `regex/{allowlist,global,character,preset,plugin}.json`, `extensions/<ext_key>.json`, `global-state/<ns>.json`.',
+    '- `/chat/` [RW]: `metadata.json`, `group.json` (active group chat), `floors.jsonl` [RO], `floors/<index>.json`, `state/<ns>.json`, `floor-state/<ns>.json`.',
+    '- `/settings/` [RW]: `power_user.json`, `chat_completion.json`, `connections.json`, `global_variables.json`, `world_info_char_lore.json`, `comfy-workflows/<name>.json`, `quick_replies/<name>.json`, `regex/{allowlist,global,character,preset,plugin}.json`, `extensions/<ext_key>.json`, `global-state/<ns>.json`.',
     '- `/memory-graph/` [RW]: `overview.json` [RO], `nodes/<id>.json`, `edges.json`.',
-    '- `/skills/` : `system/` [RO] built-in assistant skills; `user/{global,preset,orch-preset,character}/...` [RW].',
+    '- `/skills/` [RW]: `{workbench,global,preset/<name>,orch-preset/<mode>/<name>,character/<avatar>}/<name>/...` (managed via Skill Manager).',
     '- `/runtime/` [RO]: `requests/{index.jsonl,latest,<id>/*}`, `logs/{server.log,frontend.log}`, `prompt/{last-budget.json,world-info-trace.jsonl}`, `docs/`, `code/{scripts,user-extensions}/`.',
     '- `/scratch/` (and `/tmp`) [RW, ephemeral]: per-session scratchpad excluded from Undo.',
-    '',
-    '## Built-in Read-Only Skills (read on demand via `wb_read` or `rg`)',
-    '- `/skills/system/luker-vfs-and-schemas/SKILL.md` — exact VFS mounts, write invariants, and field schemas.',
-    '- `/skills/system/luker-troubleshooting/SKILL.md` — evidence-first diagnostic trees for replies, World Info, regex, variables, memory graph, orchestrator, and extensions.',
-    '- `/skills/system/luker-authoring-playbooks/SKILL.md` — character card, world book, CardApp, preset, skill, and regex authoring playbooks.',
-    '- `/skills/system/luker-ui-and-code-map/SKILL.md` — live UI selectors, DOM lifecycle notes, and `/runtime/code/` navigation.',
 ].join('\n');
 
 /**
  * Returns the custom system prompt override when non-empty, otherwise the live
- * built-in default constant (never shadowed by stale persisted defaults).
+ * built-in default constant (never shadowed by stale persisted defaults),
+ * optionally appended with a dynamically resolved `<available_skills>` index.
  *
  * @param {string} [customOverride='']
+ * @param {Array<object>} [visibleSkills=[]]
  * @returns {string}
  */
-export function askSystemPrompt(customOverride = '') {
+export function askSystemPrompt(customOverride = '', visibleSkills = []) {
     const trimmed = String(customOverride ?? '').trim();
-    return trimmed || DEFAULT_ASK_SYSTEM_PROMPT;
+    const base = trimmed || DEFAULT_ASK_SYSTEM_PROMPT;
+    const skillsBlock = buildWorkbenchAvailableSkillsBlock(visibleSkills);
+    return skillsBlock ? `${base}\n\n${skillsBlock}` : base;
 }
 
 /**
@@ -376,17 +508,52 @@ export async function revertAiVfsTurn({
     };
 }
 
+function extractNativeReasoningMeta(source) {
+    if (!source || typeof source !== 'object') return {};
+    const reasoning = typeof source.reasoning === 'string' && source.reasoning.length > 0 ? source.reasoning : '';
+    const signature = typeof source.signature === 'string' && source.signature.length > 0 ? source.signature : undefined;
+    const reasoningBlocks = Array.isArray(source.reasoningBlocks) && source.reasoningBlocks.length > 0
+        ? source.reasoningBlocks
+        : (Array.isArray(source.reasoning_blocks) && source.reasoning_blocks.length > 0 ? source.reasoning_blocks : undefined);
+    const reasoningDetails = Array.isArray(source.reasoningDetails) && source.reasoningDetails.length > 0
+        ? source.reasoningDetails
+        : (Array.isArray(source.reasoning_details) && source.reasoning_details.length > 0 ? source.reasoning_details : undefined);
+    const nativeParts = Array.isArray(source.nativeParts) && source.nativeParts.length > 0
+        ? source.nativeParts
+        : (Array.isArray(source.native_parts) && source.native_parts.length > 0 ? source.native_parts : undefined);
+    const nativeContentBlocks = Array.isArray(source.nativeContentBlocks) && source.nativeContentBlocks.length > 0
+        ? source.nativeContentBlocks
+        : (Array.isArray(source.native_content_blocks) && source.native_content_blocks.length > 0 ? source.native_content_blocks : undefined);
+    const responsesOutputItems = Array.isArray(source.responsesOutputItems) && source.responsesOutputItems.length > 0
+        ? source.responsesOutputItems
+        : (Array.isArray(source.responses_output_items) && source.responses_output_items.length > 0 ? source.responses_output_items : undefined);
+    return {
+        ...(reasoning ? { reasoning } : {}),
+        ...(signature ? { signature } : {}),
+        ...(reasoningBlocks ? { reasoningBlocks: JSON.parse(JSON.stringify(reasoningBlocks)) } : {}),
+        ...(reasoningDetails ? { reasoningDetails: JSON.parse(JSON.stringify(reasoningDetails)) } : {}),
+        ...(nativeParts ? { nativeParts: JSON.parse(JSON.stringify(nativeParts)) } : {}),
+        ...(nativeContentBlocks ? { nativeContentBlocks: JSON.parse(JSON.stringify(nativeContentBlocks)) } : {}),
+        ...(responsesOutputItems ? { responsesOutputItems: JSON.parse(JSON.stringify(responsesOutputItems)) } : {}),
+    };
+}
+
 /**
  * Builds outbound LLM conversation history from persisted session turns.
  * - Starts from the latest `role: 'compaction'` checkpoint if present so older
  *   raw turns stay visible in the UI without inflating LLM prompts.
  * - Preserves full `assistant(tool_calls) + role: 'tool'` message chains
- *   (including lightweight `wb_app_capture` attachments) across follow-up turns.
+ *   (including lightweight `wb_app_capture` attachments) and final-turn native
+ *   reasoning/replay envelopes across follow-up turns.
  * - Omits failed AI turns with empty answers and their orphaned user prompts.
  *
  * @param {Array<object>} turns
  * @returns {Array<object>}
  */
+function aiTurnText(t) {
+    return String(t?.answer ?? t?.text ?? t?.summary ?? '').trim();
+}
+
 export function buildAskHistory(turns) {
     const list = Array.isArray(turns) ? turns : [];
     let startIdx = 0;
@@ -408,7 +575,7 @@ export function buildAskHistory(turns) {
             const attachments = normalizeImageAttachments(t.attachments);
             if (!text && !attachments.length) continue;
             const next = list[i + 1];
-            if (next && next.role === 'ai' && (next.error || !String(next.answer || '').trim())) {
+            if (next && next.role === 'ai' && (next.error || !aiTurnText(next))) {
                 i += 1;
                 continue;
             }
@@ -419,7 +586,7 @@ export function buildAskHistory(turns) {
                 ...(attachments.length ? { attachments } : {}),
             });
         } else if (t.role === 'ai') {
-            const answer = String(t.answer || '').trim();
+            const answer = aiTurnText(t);
             if (t.error || !answer) continue;
             if (Array.isArray(t.toolMessages) && t.toolMessages.length > 0) {
                 for (const tm of t.toolMessages) {
@@ -428,7 +595,7 @@ export function buildAskHistory(turns) {
                     }
                 }
             }
-            tail.push({ role: 'assistant', content: answer });
+            tail.push(buildAssistantTurnMessage({ ...t, assistantText: answer }, { includeToolCalls: false }));
         }
     }
 
@@ -460,6 +627,7 @@ export async function runAsk({
     tabId = '',
     acceptsImages = true,
     systemPrompt = '',
+    skillsConfig = null,
     maxContext = DEFAULT_CONTEXT_BUDGET,
     maxTokens = DEFAULT_RESPONSE_RESERVE,
     request,
@@ -504,9 +672,14 @@ export async function runAsk({
 
     const currentAttachments = normalizeImageAttachments(attachments);
     const promptQuestion = String(question || '').trim() || (currentAttachments.length ? i18n('[Image]') : '');
+    const skillsContext = context ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+    const wbSkillsSettings = skillsConfig !== null
+        ? { skills: skillsConfig }
+        : (skillsContext?.extensionSettings?.workbench ?? null);
+    const visibleSkills = await resolveWorkbenchVisibleSkills(skillsContext, wbSkillsSettings);
 
     let messages = [
-        { role: 'system', content: askSystemPrompt(systemPrompt) },
+        { role: 'system', content: askSystemPrompt(systemPrompt, visibleSkills) },
         ...(Array.isArray(history) ? history : []),
         {
             role: 'user',
@@ -593,6 +766,7 @@ export async function runAsk({
 
     let loopError = null;
     let finalAnswer = '';
+    let finalReasoningMeta = {};
 
     try {
         while (true) {
@@ -653,6 +827,7 @@ export async function runAsk({
 
             if (!calls.length) {
                 finalAnswer = text.trim() || i18n('(The AI gave no answer)');
+                finalReasoningMeta = extractNativeReasoningMeta(resp);
                 loopSucceeded = true;
                 break;
             }
@@ -874,6 +1049,7 @@ export async function runAsk({
     return {
         turnId: effectiveTurnId,
         answer: finalAnswer,
+        ...finalReasoningMeta,
         changes: finalizedChanges,
         requestIds,
         reads,
@@ -910,8 +1086,12 @@ export function getReadLabels() {
 
 /** "Run command ×2 · Edit file" */
 export function readsSummary(reads, extraLabels = null) {
+    if (!Array.isArray(reads) || reads.length === 0) return '';
     const counts = new Map();
-    for (const r of reads || []) counts.set(r.name, (counts.get(r.name) || 0) + 1);
+    for (const r of reads) {
+        if (!r || typeof r !== 'object' || !r.name) continue;
+        counts.set(r.name, (counts.get(r.name) || 0) + 1);
+    }
     return [...counts.entries()]
         .map(([name, n]) => `${extraLabels?.[name] || readLabel(name)}${n > 1 ? ` ×${n}` : ''}`)
         .join(' · ');

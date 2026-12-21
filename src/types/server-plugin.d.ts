@@ -1460,7 +1460,6 @@ export interface ServerPluginSecretKeys {
     readonly MINIMAX: 'api_key_minimax';
     readonly MINIMAX_GROUP_ID: 'minimax_group_id';
     readonly MOONSHOT: 'api_key_moonshot';
-    readonly COMETAPI: 'api_key_cometapi';
     readonly AZURE_OPENAI: 'api_key_azure_openai';
     readonly ZAI: 'api_key_zai';
     readonly ZAI_SEARCH: 'api_key_zai_search';
@@ -1496,6 +1495,7 @@ export interface ServerPluginSecretsApi {
         secretId?: string | null;
         fallbackKeys?: string[];
         required?: boolean;
+        strictSecretId?: boolean;
     }): string;
     resolveRequestSecret(
         request: Request | { user: { directories: Partial<PluginUserDirectories> & { root: string } }; body?: Record<string, unknown> },
@@ -1504,6 +1504,7 @@ export interface ServerPluginSecretsApi {
             required?: boolean;
             fallbackKeys?: string[];
             secretId?: string | null;
+            strictSecretId?: boolean;
         },
     ): string;
     requireRequestSecret(
@@ -1525,6 +1526,7 @@ export type SkillOrchPresetMode = 'spec' | 'agenda' | 'loop' | 'director';
 
 export type SkillScope =
     | { kind: 'global' }
+    | { kind: 'workbench' }
     | { kind: 'preset'; name: string }
     | { kind: 'orch-preset'; mode: SkillOrchPresetMode; name: string }
     | { kind: 'character'; characterFile: string };
@@ -2824,7 +2826,13 @@ export interface ServerPluginAiApi {
             delete?: boolean;
             signal?: AbortSignal | null;
         },
-    ): Promise<{ ok: boolean; path: string; action: 'written' | 'deleted' }>;
+    ): Promise<{
+        ok: boolean;
+        path: string;
+        action: 'written' | 'deleted';
+        canonicalPath?: string;
+        uid?: number;
+    }>;
     requestPageAction(
         owner: PluginUserOwner,
         params: {
@@ -2839,6 +2847,10 @@ export interface ServerPluginAiApi {
         owner: PluginUserOwner,
         params?: { tabId?: string | null },
     ): Record<string, unknown> | null;
+    deleteSession(
+        owner: PluginUserOwner,
+        params: { sessionId: string },
+    ): { ok: true; deleted: boolean };
 }
 
 /**

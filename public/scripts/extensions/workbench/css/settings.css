@@ -111,6 +111,7 @@
 .wbench .wb-ps-error { color: var(--wb-danger, var(--lw-danger)); font-size: 12px; }
 
 /* Custom tools section & CodeMirror modal editor */
+.wbench .wb-skills-chips-host { padding: 10px 12px; border: 1px solid var(--wb-border); border-radius: var(--wb-r); background: var(--wb-surface-2); }
 .wbench .wb-ct-head-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .wbench .wb-ct-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--wb-border); }
 .wbench .wb-ct-row:first-child { border-top: 0; }

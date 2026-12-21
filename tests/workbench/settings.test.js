@@ -356,4 +356,103 @@ describe('workbench settings page', () => {
         expect(document.querySelector('.luker-select-panel')).toBeNull();
         expect(page.el.querySelector('.luker-select')).toBeNull();
     });
+
+    test('renders Skills section with mountSkillChips persistence and Manage skills... opening Skill Manager filtered to workbench scope', async () => {
+        let liveInventory = [
+            { name: 'luker-vfs-and-schemas', scope: { kind: 'workbench' }, description: 'VFS schemas', fileCount: 6 },
+            { name: 'my-global-skill', scope: { kind: 'global' }, description: 'Custom global', fileCount: 1 },
+        ];
+        let settings = {
+            ai: { default: {} },
+            ask: { systemPrompt: '' },
+            rules: {},
+            dismissed: {},
+            skills: { visible: ['*'], deny: [] },
+        };
+        let resolveManagerPopup = null;
+        const callGenericPopup = jest.fn((html) => {
+            const host = document.createElement('div');
+            host.innerHTML = html;
+            document.body.appendChild(host);
+            return new Promise((resolve) => {
+                resolveManagerPopup = () => {
+                    host.remove();
+                    resolve(1);
+                };
+            });
+        });
+        const saveSettingsFn = jest.fn(async () => ({ ok: true }));
+        const ctx = {
+            extensionSettings: { workbench: settings },
+            saveSettings: saveSettingsFn,
+            callGenericPopup,
+            POPUP_TYPE: { TEXT: 1, CONFIRM: 2, INPUT: 3 },
+            POPUP_RESULT: { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null },
+            skills: {
+                list: jest.fn(async () => liveInventory.slice()),
+            },
+        };
+
+        const app = {
+            settings: () => settings,
+            saveSettings: jest.fn((next) => {
+                settings = next;
+                ctx.extensionSettings.workbench = next;
+            }),
+            toast: jest.fn(),
+            suggestRuleProviders: () => [],
+            source: {
+                getContext: () => ctx,
+                listAiChoices: jest.fn(async () => ({
+                    connections: [],
+                    presets: [],
+                    auxiliary: { connection: '', preset: '' },
+                    errors: {},
+                })),
+                promptInfo: jest.fn(async () => ({ from: 'Workbench built-in', custom: false, text: 'prompt' })),
+            },
+        };
+
+        const page = createSettingsPage(app);
+        document.body.appendChild(page.el);
+        page.show();
+        await flushMicrotasks();
+
+        const skillsSection = page.el.querySelector('[data-wb-skills-section="true"]');
+        expect(skillsSection).not.toBeNull();
+        expect(skillsSection.querySelector('.luker_skill_chips')).not.toBeNull();
+
+        // Add a global skill via the mounted skill chips dropdown and verify persistence
+        const addSelect = skillsSection.querySelector('[data-skill-chip-add-select]');
+        expect(addSelect).not.toBeNull();
+        addSelect.value = 'my-global-skill';
+        addSelect.dispatchEvent(new Event('change'));
+        await flushMicrotasks();
+
+        expect(settings.skills).toEqual({ visible: ['*', 'my-global-skill'], deny: [] });
+        expect(saveSettingsFn).toHaveBeenCalled();
+
+        // Open Skill Manager filtered to workbench scope, add a new skill while open, then close and verify chips refresh
+        const manageBtn = skillsSection.querySelector('[data-wb-manage-skills="true"]');
+        expect(manageBtn).not.toBeNull();
+        manageBtn.click();
+        await flushMicrotasks();
+
+        expect(callGenericPopup).toHaveBeenCalledTimes(1);
+        const managerFilter = document.querySelector('[data-skill-filter]');
+        expect(managerFilter).not.toBeNull();
+        expect(managerFilter.value).toBe('workbench');
+
+        liveInventory = [
+            ...liveInventory,
+            { name: 'newly-added-wb', scope: { kind: 'workbench' }, description: 'New wb skill', fileCount: 1 },
+        ];
+        resolveManagerPopup();
+        await flushMicrotasks();
+
+        const refreshedOptions = Array.from(
+            page.el.querySelectorAll('[data-wb-skills-section="true"] [data-skill-chip-add-select] option'),
+        ).map(o => o.value);
+        expect(refreshedOptions).toContain('newly-added-wb');
+    });
 });

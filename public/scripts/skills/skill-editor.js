@@ -230,6 +230,7 @@ function formatScopeLabel(scope, t = (s) => s) {
     if (!scope || typeof scope !== 'object') return t('unknown');
     switch (scope.kind) {
         case 'global': return t('global');
+        case 'workbench': return t('workbench');
         case 'preset': return `${t('preset')}: ${scope.name}`;
         case 'orch-preset': return `${t('orchestrator preset')} (${scope.mode}): ${scope.name}`;
         case 'character': return `${t('character')}: ${scope.characterFile}`;

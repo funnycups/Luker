@@ -16,7 +16,12 @@ import { subscribeBindingLifecycle, syncNamedBinding } from '../../lib/binding-l
 import { accountLocalStorage } from '../../lens-shared/current-account.js';
 import { normalizeRequestId } from '../../lib/request-inspector-tools.js';
 import { i18n, i18nFormat } from './i18n.js';
-import { WORKBENCH_AGENT_REQUEST_SOURCE, askSystemPrompt } from './model/ask.js';
+import {
+    WORKBENCH_AGENT_REQUEST_SOURCE,
+    askSystemPrompt,
+    normalizeWorkbenchSkillsConfig,
+    resolveWorkbenchVisibleSkills,
+} from './model/ask.js';
 import { DEFAULT_CONTEXT_BUDGET, DEFAULT_RESPONSE_RESERVE, isContextOverflowError } from './model/compaction.js';
 import { sanitizeCustomTools, seedDefaultCustomToolsIfNeeded } from './model/custom-tools.js';
 import { buildBudget } from './model/budget.js';
@@ -122,6 +127,10 @@ export const DEFAULT_SETTINGS = {
     ask: {
         systemPrompt: '',
     },
+    skills: {
+        visible: ['*'],
+        deny: [],
+    },
     customTools: [],
     seededDefaultCustomTools: false,
     hotkey: 'alt+w',
@@ -189,6 +198,7 @@ export function readSettings(ctx = getContext()) {
     }
     const finalRaw = ext[SETTINGS_KEY] ?? effectiveRaw;
     const merged = merge(DEFAULT_SETTINGS, finalRaw);
+    merged.skills = normalizeWorkbenchSkillsConfig(finalRaw?.skills);
     merged.customTools = seededInfo.customTools;
     merged.seededDefaultCustomTools = seededInfo.seededDefaultCustomTools;
     merged.uiMode = resolveUiMode(ctx);
@@ -206,6 +216,7 @@ export function writeSettings(next, ctx = getContext()) {
     if (copy.ask && typeof copy.ask === 'object' && Object.hasOwn(copy.ask, 'allowEdits')) {
         delete copy.ask.allowEdits;
     }
+    copy.skills = normalizeWorkbenchSkillsConfig(copy.skills);
     copy.customTools = sanitizeCustomTools(copy.customTools);
     copy.seededDefaultCustomTools = copy.seededDefaultCustomTools === true || copy.customTools.length > 0;
     copy.uiMode = copy.uiMode === 'simple' ? 'simple' : 'advanced';
@@ -549,15 +560,17 @@ function resolveRoleRunnerSettings(role, ctx, registry = defaultRegistry) {
 
 /** System prompt each role uses, for the settings page: { from, custom, text }. */
 export async function promptInfo(role, registry = defaultRegistry) {
+    const ctx = getContext();
     if (role === 'ask') {
-        const customOverride = String(readSettings().ask?.systemPrompt || '').trim();
+        const settings = readSettings(ctx);
+        const customOverride = String(settings.ask?.systemPrompt || '').trim();
+        const visibleSkills = await resolveWorkbenchVisibleSkills(ctx, settings);
         return {
             from: i18n('Workbench built-in'),
             custom: Boolean(customOverride),
-            text: askSystemPrompt(customOverride),
+            text: askSystemPrompt(customOverride, visibleSkills),
         };
     }
-    const ctx = getContext();
     for (const entry of registry.getAskProviders()) {
         if (entry.id === role && typeof entry.promptInfo === 'function') {
             return entry.promptInfo(ctx);

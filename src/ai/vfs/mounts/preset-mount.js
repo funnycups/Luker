@@ -2,7 +2,7 @@ import {
     isBoundPresetStateKey,
 } from '../../../../public/scripts/lib/bound-preset-state-key.js';
 import {
-    deletePreset,
+    deletePresetsBatch,
     deletePresetState,
     getPreset,
     getPresetState,
@@ -14,6 +14,7 @@ import {
 import { getSettings } from '../../../settings/service.js';
 import { createSkillRepository } from '../../../skills/repository.js';
 import { encodeScopePath } from '../../../skills/scope.js';
+import { isAllowedSkillRelPath } from './skills-runtime-mount.js';
 import {
     cloneJson,
     encodeResourceSeg,
@@ -138,6 +139,7 @@ async function capturePresetScopeSkills(owner, presetName) {
         const auxFiles = [];
         let skillMd = null;
         for (const f of files) {
+            if (!isAllowedSkillRelPath(f.path)) continue;
             const text = f.buffer.toString('utf8');
             if (f.path === 'SKILL.md') skillMd = text;
             else auxFiles.push({ relPath: f.path, content: text });
@@ -175,21 +177,63 @@ export async function deleteGlobalPresetDirect(ctx, apiId, name, { skipLedger = 
     }
     const capturedSkills = await capturePresetScopeSkills(ctx.owner, name);
 
+    const prevSettings = (await getSettings(ctx.owner)) || {};
+    const prevOaiSettings = isPlainObject(prevSettings.oai_settings) ? cloneJson(prevSettings.oai_settings) : {};
+    const prevPowerUser = isPlainObject(prevSettings.power_user) ? cloneJson(prevSettings.power_user) : {};
+
     let result;
     await withVfsPersistentWrite(ctx.owner, async () => {
-        result = await deletePreset(ctx.owner, apiId, name, { syncGate: false });
+        result = await deletePresetsBatch(ctx.owner, {
+            apiId,
+            names: [name],
+            undoable: false,
+            syncGate: false,
+        });
     }, { skipGate });
 
-    // Record order: aux skill files -> SKILL.md -> preset states -> preset doc.
-    // Reverse-order revert: preset doc -> preset states -> SKILL.md (install) -> aux skill files.
-    if (result?.deletedSkills && capturedSkills.length > 0) {
+    const settingsChanged = Array.isArray(result?.settingsDelta?.operations)
+        && result.settingsDelta.operations.length > 0;
+    const deletedSkills = capturedSkills.length > 0
+        && (await capturePresetScopeSkills(ctx.owner, name)).length === 0;
+
+    if (settingsChanged) {
+        const nextSettings = (await getSettings(ctx.owner)) || {};
+        const nextOaiSettings = isPlainObject(nextSettings.oai_settings) ? cloneJson(nextSettings.oai_settings) : {};
+        const nextPowerUser = isPlainObject(nextSettings.power_user) ? cloneJson(nextSettings.power_user) : {};
+        if (JSON.stringify(prevOaiSettings) !== JSON.stringify(nextOaiSettings)) {
+            await recordVfsMutation(ctx, {
+                resourceId: 'settings:chat_completion',
+                path: '/settings/chat_completion.json',
+                label: 'Chat Completion Settings',
+                kind: 'json',
+                beforeSnapshot: { existed: true, kind: 'json', value: prevOaiSettings },
+                afterSnapshot: { existed: true, kind: 'json', value: nextOaiSettings },
+                skipLedger,
+            });
+        }
+        if (JSON.stringify(prevPowerUser) !== JSON.stringify(nextPowerUser)) {
+            await recordVfsMutation(ctx, {
+                resourceId: 'settings:power_user',
+                path: '/settings/power_user.json',
+                label: 'Power User Settings',
+                kind: 'json',
+                beforeSnapshot: { existed: true, kind: 'json', value: prevPowerUser },
+                afterSnapshot: { existed: true, kind: 'json', value: nextPowerUser },
+                skipLedger,
+            });
+        }
+    }
+
+    // Record order: settings ref cleanup -> aux skill files -> SKILL.md -> preset states -> preset doc.
+    // Reverse-order revert: preset doc -> preset states -> SKILL.md (install) -> aux skill files -> settings refs.
+    if (deletedSkills && capturedSkills.length > 0) {
         const scope = { kind: 'preset', name };
         const scopeEncoded = encodeScopePath(scope);
         for (const skill of capturedSkills) {
             for (const aux of skill.auxFiles) {
                 await recordVfsMutation(ctx, {
                     resourceId: `skill:${encodeResourceSeg(scopeEncoded)}:${encodeResourceSeg(skill.skillName)}/${encodeResourceSeg(aux.relPath)}`,
-                    path: `/skills/user/${scopeEncoded}/${skill.skillName}/${aux.relPath}`,
+                    path: `/skills/${scopeEncoded}/${skill.skillName}/${aux.relPath}`,
                     label: `Skill ${skill.skillName}/${aux.relPath}`,
                     kind: 'text',
                     beforeSnapshot: { existed: true, kind: 'text', value: aux.content },
@@ -201,7 +245,7 @@ export async function deleteGlobalPresetDirect(ctx, apiId, name, { skipLedger = 
             if (skill.skillMd !== null) {
                 await recordVfsMutation(ctx, {
                     resourceId: `skill:${encodeResourceSeg(scopeEncoded)}:${encodeResourceSeg(skill.skillName)}/${encodeResourceSeg('SKILL.md')}`,
-                    path: `/skills/user/${scopeEncoded}/${skill.skillName}/SKILL.md`,
+                    path: `/skills/${scopeEncoded}/${skill.skillName}/SKILL.md`,
                     label: `Skill ${skill.skillName}/SKILL.md`,
                     kind: 'text',
                     beforeSnapshot: { existed: true, kind: 'text', value: skill.skillMd },
@@ -237,6 +281,7 @@ export async function deleteGlobalPresetDirect(ctx, apiId, name, { skipLedger = 
             domain: 'preset',
             target: `${apiId}:${name}`,
             action: 'delete',
+            ...(settingsChanged ? { settingsChanged: true } : {}),
         },
         skipLedger,
     });

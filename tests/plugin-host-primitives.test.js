@@ -14,6 +14,7 @@ import {
     evictUserSkillResources,
     invalidateSkillMemoryIndex,
 } from '../src/skills/index-invalidation.js';
+import { setBundledSkillsDefaultRoot } from '../src/skills/bundled.js';
 import {
     setupPrivateEndpoints,
 } from '../src/server/private-endpoints.js';
@@ -220,6 +221,7 @@ describe('invalidateSkillMemoryIndex', () => {
             expect(secondRes.status).toBe(200);
             expect(fs.existsSync(path.join(userRoot, 'skills', 'global', 'starter-skill', 'SKILL.md'))).toBe(true);
         } finally {
+            setBundledSkillsDefaultRoot(null);
             evictUserSkillResources('bob');
             fs.rmSync(tmpRoot, { recursive: true, force: true });
         }

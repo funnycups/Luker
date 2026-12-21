@@ -6,11 +6,13 @@ import path from 'node:path';
 import { Bash, InMemoryFs } from 'just-bash';
 
 import { createLukerVfs } from '../../src/ai/vfs/index.js';
+import { writeVfsFile } from '../../src/ai/file-ops.js';
 import {
     RESERVED_LEDGER_PREFIX,
     createTurnLedgerManager,
 } from '../../src/ai/turn-ledger.js';
 import { createCharacter, getCharacter } from '../../src/characters/service.js';
+import { createGroup, getGroup } from '../../src/groups/service.js';
 import { getChat, getChatState, saveChat } from '../../src/chats/service.js';
 import { getPreset, getPresetState, savePreset } from '../../src/presets/service.js';
 import { getSettings, saveSettings, flushSettingsBackups } from '../../src/settings/service.js';
@@ -18,7 +20,7 @@ import { flushChatBackups } from '../../src/chats/backups.js';
 import { getWorldInfo, saveWorldInfo } from '../../src/worldinfo/service.js';
 import { setSkillMemoryIndexInvalidator } from '../../src/skills/index-invalidation.js';
 import {
-    getNamedDocRepo,
+    getPresetRepo,
     getStorageEngine,
     initStorage,
     setReadOnly,
@@ -49,6 +51,7 @@ function makeOwnerDirs(rootDir, handle) {
         states: path.join(userRoot, 'states'),
         themes: path.join(userRoot, 'themes'),
         quickReplies: path.join(userRoot, 'QuickReplies'),
+        comfyWorkflows: path.join(userRoot, 'user', 'workflows'),
         movingUI: path.join(userRoot, 'movingUI'),
         backups: path.join(userRoot, 'backups'),
         extensions: path.join(userRoot, 'extensions'),
@@ -650,12 +653,8 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         expect(conns.connectionManager).toEqual({ activeProfile: 'MainAPI' });
     });
 
-    test('skills (system RO + user 4 scopes), runtime views, changelog exclusion, traversal guard, and multi-user server.log EACCES', async () => {
-        // Prepare fixture dirs for system skills, docs, scripts, and outside secret file
-        const sysSkillsDir = path.join(fixturesRoot, 'system-skills');
-        fs.mkdirSync(path.join(sysSkillsDir, 'luker-test-skill'), { recursive: true });
-        fs.writeFileSync(path.join(sysSkillsDir, 'luker-test-skill', 'SKILL.md'), '---\nname: luker-test-skill\ndescription: Test built-in skill\n---\nBody\n');
-
+    test('skills (unified 5 scopes RW), runtime views, changelog exclusion, traversal guard, and multi-user server.log EACCES', async () => {
+        // Prepare fixture dirs for docs, scripts, and outside secret file
         const docsDir = path.join(fixturesRoot, 'docs');
         fs.mkdirSync(path.join(docsDir, 'zh-CN'), { recursive: true });
         fs.mkdirSync(path.join(docsDir, 'zh-TW'), { recursive: true });
@@ -715,28 +714,30 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         installLogCapture();
         console.info('vfs-test-server-log-line');
 
-        // Missing systemSkillsDir gracefully returns []
-        const emptySysVfs = createVfs({ systemSkillsDir: path.join(fixturesRoot, 'does-not-exist') });
-        expect(await emptySysVfs.readdir('/skills/system')).toEqual([]);
-
+        // /skills/system and /skills/user are removed; unified /skills/<scope>/ mounts all 5 canonical scopes [RW]
         const vfs = createVfs({
-            systemSkillsDir: sysSkillsDir,
             docsDir,
             scriptsDir,
             enableUserAccounts: true,
         });
 
-        // /skills/system is RO
-        expect(await vfs.readdir('/skills/system')).toEqual(['luker-test-skill']);
-        expect(await vfs.readFile('/skills/system/luker-test-skill/SKILL.md')).toContain('luker-test-skill');
-        await expect(vfs.writeFile('/skills/system/luker-test-skill/SKILL.md', 'nope')).rejects.toThrow(/EROFS/);
+        await expect(vfs.stat('/skills/system')).rejects.toThrow(/ENOENT/);
+        await expect(vfs.stat('/skills/user')).rejects.toThrow(/ENOENT/);
+        expect((await vfs.readdir('/skills')).sort()).toEqual([
+            'character',
+            'global',
+            'orch-preset',
+            'preset',
+            'workbench',
+        ]);
 
-        // /skills/user across all 4 scopes
+        // /skills across all 5 canonical scopes
         const skillTargets = [
-            '/skills/user/global/my-global/SKILL.md',
-            '/skills/user/preset/SharedPreset/my-preset-skill/SKILL.md',
-            '/skills/user/orch-preset/spec/SharedPreset/my-orch-skill/SKILL.md',
-            `/skills/user/character/${avatarName}/my-char-skill/SKILL.md`,
+            '/skills/workbench/my-workbench-skill/SKILL.md',
+            '/skills/global/my-global/SKILL.md',
+            '/skills/preset/SharedPreset/my-preset-skill/SKILL.md',
+            '/skills/orch-preset/spec/SharedPreset/my-orch-skill/SKILL.md',
+            `/skills/character/${avatarName}/my-char-skill/SKILL.md`,
         ];
         for (const skillPath of skillTargets) {
             const skillName = path.basename(path.dirname(skillPath));
@@ -747,9 +748,9 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
             await vfs.writeFile(skillPath, updatedMd);
             expect(await vfs.readFile(skillPath)).toBe(updatedMd);
         }
-        expect(skillInvalidations.length).toBeGreaterThanOrEqual(4);
-        await vfs.rm('/skills/user/global/my-global/SKILL.md');
-        expect(await vfs.exists('/skills/user/global/my-global/SKILL.md')).toBe(false);
+        expect(skillInvalidations.length).toBeGreaterThanOrEqual(5);
+        await vfs.rm('/skills/global/my-global/SKILL.md');
+        expect(await vfs.exists('/skills/global/my-global/SKILL.md')).toBe(false);
 
         // /runtime/requests/latest skips workbench-agent
         expect(await vfs.readlink('/runtime/requests/latest')).toBe(`./${normalId}`);
@@ -817,7 +818,7 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
 
         await vfs.writeFile('/settings/extensions/temp_ext.json', JSON.stringify({ flag: true }));
         await vfs.writeFile('/chat/floor-state/quest.json', JSON.stringify({ step: 1 }));
-        await vfs.writeFile('/skills/user/global/revert-me/SKILL.md', '---\nname: revert-me\ndescription: Temporary skill\n---\nHello\n');
+        await vfs.writeFile('/skills/global/revert-me/SKILL.md', '---\nname: revert-me\ndescription: Temporary skill\n---\nHello\n');
 
         const summary = await ledger.finalizeTurn(owner, { sessionId: 'sess-1', turnId: 'turn-guard' });
         expect(summary.changes.length).toBeGreaterThanOrEqual(4);
@@ -833,7 +834,7 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         expect((await getPreset(owner, 'openai', 'SharedPreset')).temperature).toBe(0.7);
         expect((await getSettings(owner)).extension_settings.temp_ext).toBeUndefined();
         expect(await getChatState(owner, { isGroup: false, avatarUrl: avatarName, fileName: 'chat-1' }, 'quest__floor_log')).toBeNull();
-        expect(await vfs.exists('/skills/user/global/revert-me/SKILL.md')).toBe(false);
+        expect(await vfs.exists('/skills/global/revert-me/SKILL.md')).toBe(false);
     });
 
     test('review fixes: root card edits, existing entry snake_case aliases, preset lorebook bound view, dual-view decomposition, and # in ResourceIds', async () => {
@@ -966,15 +967,15 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
 
         await vfsSetup.writeFile('/preset/openai/DisposablePreset.json', JSON.stringify({ temperature: 0.5 }));
         await vfsSetup.writeFile('/preset/state/openai/DisposablePreset/memo.json', JSON.stringify({ note: 'keep-me' }));
-        await vfsSetup.writeFile('/skills/user/preset/DisposablePreset/preset-skill/SKILL.md', '---\nname: preset-skill\ndescription: Preset skill\n---\nMain\n');
-        await vfsSetup.writeFile('/skills/user/preset/DisposablePreset/preset-skill/refs/guide.md', 'Aux guide content\n');
+        await vfsSetup.writeFile('/skills/preset/DisposablePreset/preset-skill/SKILL.md', '---\nname: preset-skill\ndescription: Preset skill\n---\nMain\n');
+        await vfsSetup.writeFile('/skills/preset/DisposablePreset/preset-skill/refs/guide.md', 'Aux guide content\n');
 
         await vfsSetup.writeFile('/memory-graph/nodes/n_1.json', JSON.stringify({ id: 'n_1', type: 'fact', title: 'Node 1', seqTo: 1, fields: {} }));
         await vfsSetup.writeFile('/memory-graph/nodes/n_2.json', JSON.stringify({ id: 'n_2', type: 'fact', title: 'Node 2', seqTo: 2, fields: {} }));
         await vfsSetup.writeFile('/memory-graph/edges.json', JSON.stringify([{ from: 'n_1', to: 'n_2', type: 'links' }]));
 
-        await vfsSetup.writeFile('/skills/user/global/multi-skill/SKILL.md', '---\nname: multi-skill\ndescription: Multi-file skill\n---\nRoot\n');
-        await vfsSetup.writeFile('/skills/user/global/multi-skill/references/extra.md', 'Extra reference text\n');
+        await vfsSetup.writeFile('/skills/global/multi-skill/SKILL.md', '---\nname: multi-skill\ndescription: Multi-file skill\n---\nRoot\n');
+        await vfsSetup.writeFile('/skills/global/multi-skill/references/extra.md', 'Extra reference text\n');
 
         // Run all 5 cascaded mutations inside one turn
         ledger.beginTurn(owner, { sessionId: 'sess-1', turnId: 'turn-cascade', tabId: 'tab-1' });
@@ -984,16 +985,16 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         await vfs.rm('/character/current/bound-presets/Beta.json');
         await vfs.rm('/preset/openai/DisposablePreset.json');
         await vfs.rm('/memory-graph/nodes/n_1.json');
-        await vfs.rm('/skills/user/global/multi-skill/SKILL.md');
+        await vfs.rm('/skills/global/multi-skill/SKILL.md');
 
         // Confirm all cascaded side-effects happened live
         expect(await vfs.exists('/character/current/bound-presets/AlphaRenamed.json')).toBe(true);
         expect(await vfs.exists('/character/current/bound-preset-state/AlphaRenamed/tracker.json')).toBe(true);
         expect(await vfs.exists('/character/current/bound-preset-state/Beta/tracker.json')).toBe(false);
         expect(await vfs.exists('/preset/state/openai/DisposablePreset/memo.json')).toBe(false);
-        expect(await vfs.exists('/skills/user/preset/DisposablePreset/preset-skill/SKILL.md')).toBe(false);
+        expect(await vfs.exists('/skills/preset/DisposablePreset/preset-skill/SKILL.md')).toBe(false);
         expect(JSON.parse(await vfs.readFile('/memory-graph/edges.json'))).toEqual([]);
-        expect(await vfs.exists('/skills/user/global/multi-skill/references/extra.md')).toBe(false);
+        expect(await vfs.exists('/skills/global/multi-skill/references/extra.md')).toBe(false);
 
         await ledger.finalizeTurn(owner, { sessionId: 'sess-1', turnId: 'turn-cascade' });
 
@@ -1019,16 +1020,16 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         // 3. Global preset delete + state + preset-scoped skill + aux file reverted
         expect((await getPreset(owner, 'openai', 'DisposablePreset')).temperature).toBe(0.5);
         expect(JSON.parse(await vfs.readFile('/preset/state/openai/DisposablePreset/memo.json'))).toEqual({ note: 'keep-me' });
-        expect(await vfs.readFile('/skills/user/preset/DisposablePreset/preset-skill/SKILL.md')).toContain('Preset skill');
-        expect(await vfs.readFile('/skills/user/preset/DisposablePreset/preset-skill/refs/guide.md')).toBe('Aux guide content\n');
+        expect(await vfs.readFile('/skills/preset/DisposablePreset/preset-skill/SKILL.md')).toContain('Preset skill');
+        expect(await vfs.readFile('/skills/preset/DisposablePreset/preset-skill/refs/guide.md')).toBe('Aux guide content\n');
 
         // 4. Memory Graph node delete + incident edge reverted
         expect(JSON.parse(await vfs.readFile('/memory-graph/nodes/n_1.json')).title).toBe('Node 1');
         expect(JSON.parse(await vfs.readFile('/memory-graph/edges.json'))).toEqual([{ from: 'n_1', to: 'n_2', type: 'links' }]);
 
         // 5. Multi-file skill delete + auxiliary file reverted
-        expect(await vfs.readFile('/skills/user/global/multi-skill/SKILL.md')).toContain('Multi-file skill');
-        expect(await vfs.readFile('/skills/user/global/multi-skill/references/extra.md')).toBe('Extra reference text\n');
+        expect(await vfs.readFile('/skills/global/multi-skill/SKILL.md')).toContain('Multi-file skill');
+        expect(await vfs.readFile('/skills/global/multi-skill/references/extra.md')).toBe('Extra reference text\n');
     });
 
     test('review fix round 2: bound-preset mv overwrite + self-rename no-op + container revert-delete guards against surviving children', async () => {
@@ -1091,8 +1092,8 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         }));
         await createVfsInst.writeFile('/preset/openai/GuardedPreset.json', JSON.stringify({ temperature: 0.7 }));
         await createVfsInst.writeFile('/preset/state/openai/GuardedPreset/memo.json', JSON.stringify({ v: 1 }));
-        await createVfsInst.writeFile('/skills/user/global/guarded-skill/SKILL.md', '---\nname: guarded-skill\ndescription: Guarded\n---\nRoot\n');
-        await createVfsInst.writeFile('/skills/user/global/guarded-skill/helper.md', 'initial helper\n');
+        await createVfsInst.writeFile('/skills/global/guarded-skill/SKILL.md', '---\nname: guarded-skill\ndescription: Guarded\n---\nRoot\n');
+        await createVfsInst.writeFile('/skills/global/guarded-skill/helper.md', 'initial helper\n');
         await createVfsInst.writeFile('/character/current/bound-presets/GuardedBound.json', JSON.stringify({ temperature: 0.5 }));
         await createVfsInst.writeFile('/character/current/bound-preset-state/GuardedBound/state1.json', JSON.stringify({ step: 1 }));
         await createVfsInst.writeFile('/chat/floors/2.json', JSON.stringify({ name: 'Alice', is_user: false, is_system: false, mes: 'Floor 2', extra: {} }));
@@ -1103,16 +1104,18 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         const postVfs = createVfs();
         await postVfs.writeFile('/worldbooks/all/GuardedBook/entries/0.json', JSON.stringify({ uid: 0, key: ['k'], content: 'post-turn edited entry', disable: false }));
         await postVfs.writeFile('/preset/state/openai/GuardedPreset/memo.json', JSON.stringify({ v: 2 }));
-        await postVfs.writeFile('/skills/user/global/guarded-skill/helper.md', 'post-turn edited helper\n');
+        await postVfs.writeFile('/skills/global/guarded-skill/helper.md', 'post-turn edited helper\n');
         await postVfs.writeFile('/character/current/bound-preset-state/GuardedBound/state1.json', JSON.stringify({ step: 2 }));
         await postVfs.writeFile('/chat/floors/3.json', JSON.stringify({ name: 'User', is_user: true, is_system: false, mes: 'Floor 3', extra: {} }));
 
         const guardedRevert = await ledger.revertTurn(owner, {
             turnId: 'turn-guarded-create',
             readResourceState: (r) => postVfs.readResourceState(r),
+            preflightResourceState: (p) => postVfs.preflightResourceState(p),
             applyResourceState: (p) => postVfs.applyResourceState(p),
         });
         expect(guardedRevert.ok).toBe(false);
+        expect(guardedRevert.reverted).toEqual([]);
 
         const conflictIds = guardedRevert.conflicts.map(c => c.resourceId);
         expect(conflictIds).toContain('wb_meta:GuardedBook');
@@ -1127,8 +1130,433 @@ describe.each(['fs', 'sqlite'])('src/ai/vfs LukerVfs (%s engine)', (storageMode)
         // Verify all surviving post-turn child data remains 100% intact on disk!
         expect((await getWorldInfo(owner, 'GuardedBook')).entries['0'].content).toBe('post-turn edited entry');
         expect(JSON.parse(await postVfs.readFile('/preset/state/openai/GuardedPreset/memo.json'))).toEqual({ v: 2 });
-        expect(await postVfs.readFile('/skills/user/global/guarded-skill/helper.md')).toBe('post-turn edited helper\n');
+        expect(await postVfs.readFile('/skills/global/guarded-skill/helper.md')).toBe('post-turn edited helper\n');
         expect(JSON.parse(await postVfs.readFile('/character/current/bound-preset-state/GuardedBound/state1.json'))).toEqual({ step: 2 });
         expect((await getChat(owner, { isGroup: false, avatarUrl: avatarName, fileName: 'chat-1' })).body).toHaveLength(4);
+    });
+
+    test('readdir /settings/regex/{character,preset} returns [] on ENOENT and rethrows storage/corruption errors', async () => {
+        // ENOENT (no active solo character / no active preset) returns []
+        const emptyCtxVfs = createVfs({
+            activeTabContext: {
+                tabId: 'tab-empty',
+                characterAvatar: '',
+                groupId: null,
+                isGroup: false,
+                chatId: 'chat-1',
+                presetRef: null,
+            },
+        });
+        expect(await emptyCtxVfs.readdir('/settings/regex/character')).toEqual([]);
+        expect(await emptyCtxVfs.readdir('/settings/regex/preset')).toEqual([]);
+
+        const vfs = createVfs();
+
+        // Non-ENOENT error on /settings/regex/preset surfaces instead of returning []
+        const presetReadSpy = jest.spyOn(getPresetRepo(), 'read').mockRejectedValueOnce(
+            new Error('corrupted preset storage record'),
+        );
+        try {
+            await expect(vfs.readdir('/settings/regex/preset')).rejects.toThrow('corrupted preset storage record');
+        } finally {
+            presetReadSpy.mockRestore();
+        }
+
+        // Non-ENOENT error on /settings/regex/character surfaces instead of returning []
+        let charDirReads = 0;
+        const failingCharDirs = {
+            ...owner.directories,
+            get characters() {
+                charDirReads += 1;
+                if (charDirReads > 1) {
+                    throw new Error('character storage I/O failure');
+                }
+                return owner.directories.characters;
+            },
+        };
+        const brokenCharVfs = createVfs({
+            owner: { handle: owner.handle, directories: failingCharDirs, isAdmin: true },
+        });
+        await expect(brokenCharVfs.readdir('/settings/regex/character')).rejects.toThrow('character storage I/O failure');
+    });
+
+    test('runtime mount blocks .git metadata, dotfiles, and non-markdown docs while surfacing skill IO errors', async () => {
+        const extDir = path.join(owner.directories.extensions, 'ext-with-git');
+        fs.mkdirSync(path.join(extDir, '.git'), { recursive: true });
+        fs.writeFileSync(path.join(extDir, '.git', 'config'), '[remote "origin"]\nurl = https://token:secret@example.com/repo.git\n');
+        fs.writeFileSync(path.join(extDir, '.env'), 'SECRET_TOKEN=topsecret\n');
+        fs.writeFileSync(path.join(extDir, 'index.js'), 'export const ok = true;\n');
+
+        const docsDir = path.join(fixturesRoot, 'docs');
+        fs.mkdirSync(path.join(docsDir, 'guide'), { recursive: true });
+        fs.mkdirSync(path.join(docsDir, '.hidden'), { recursive: true });
+        fs.writeFileSync(path.join(docsDir, 'guide', 'intro.md'), '# Intro\n');
+        fs.writeFileSync(path.join(docsDir, 'guide', 'script.js'), 'console.log("no");\n');
+        fs.writeFileSync(path.join(docsDir, '.hidden', 'secret.md'), '# Hidden\n');
+
+        const vfs = createVfs({ docsDir });
+
+        const extEntries = await vfs.readdir('/runtime/code/user-extensions/ext-with-git');
+        expect(extEntries).toEqual(['index.js']);
+        await expect(vfs.readFile('/runtime/code/user-extensions/ext-with-git/.git/config')).rejects.toThrow(/ENOENT/);
+        await expect(vfs.lstat('/runtime/code/user-extensions/ext-with-git/.git')).rejects.toThrow(/ENOENT/);
+        await expect(vfs.readFile('/runtime/code/user-extensions/ext-with-git/.env')).rejects.toThrow(/ENOENT/);
+        expect(await vfs.readFile('/runtime/code/user-extensions/ext-with-git/index.js')).toContain('ok = true');
+
+        const docGuideEntries = await vfs.readdir('/runtime/docs/guide');
+        expect(docGuideEntries).toEqual(['intro.md']);
+        await expect(vfs.readFile('/runtime/docs/guide/script.js')).rejects.toThrow(/ENOENT/);
+        await expect(vfs.lstat('/runtime/docs/guide/script.js')).rejects.toThrow(/ENOENT/);
+        await expect(vfs.readFile('/runtime/docs/.hidden/secret.md')).rejects.toThrow(/ENOENT/);
+        expect(await vfs.readFile('/runtime/docs/guide/intro.md')).toContain('# Intro');
+
+        // Real filesystem I/O errors in skill snapshot reads must propagate instead of fabricating existed:false
+        await vfs.writeFile('/skills/global/io-check/SKILL.md', '---\nname: io-check\ndescription: IO check\n---\nBody\n');
+        const skillFilePath = path.join(owner.directories.root, 'skills', 'global', 'io-check', 'SKILL.md');
+        const eaccesErr = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        const readSpy = jest.spyOn(fs.promises, 'readFile').mockImplementation(async (targetPath, ...rest) => {
+            if (String(targetPath) === fs.realpathSync(skillFilePath)) {
+                throw eaccesErr;
+            }
+            return readSpy.getMockImplementation ? fs.readFileSync(targetPath, ...rest) : '';
+        });
+        try {
+            await expect(vfs.readResourceState({ resourceId: 'skill:global:io-check/SKILL.md' })).rejects.toThrow('permission denied');
+        } finally {
+            readSpy.mockRestore();
+        }
+    });
+
+    test('mounts world_info_char_lore, comfy-workflows, group.json, canonicalPath on new worldbook entry, and filtered env.json', async () => {
+        const ledger = createTurnLedgerManager();
+
+        // 1. /env.json filters metadata keys, disabledExtensions, and retired extensions
+        await saveSettings(owner, {
+            main_api: 'openai',
+            extension_settings: {
+                disabledExtensions: ['memory-graph', 'third-party/disabled-ext'],
+                notifyUpdates: true,
+                character_allowed_regex: ['a.png'],
+                preset_allowed_regex: {},
+                character_editor_assistant: { legacy: true },
+                completion_preset_assistant: { legacy: true },
+                memory_graph: { enabled: false },
+                workbench: { uiMode: 'pro' },
+                regex: [],
+            },
+        });
+        const envVfs = createVfs();
+        const envDoc = JSON.parse(await envVfs.readFile('/env.json'));
+        expect(envDoc.disabledExtensions).toEqual(['memory-graph', 'third-party/disabled-ext']);
+        expect(envDoc.enabledExtensions).toEqual(['regex', 'workbench']);
+        expect(envDoc.enabledExtensions).not.toContain('disabledExtensions');
+        expect(envDoc.enabledExtensions).not.toContain('notifyUpdates');
+        expect(envDoc.enabledExtensions).not.toContain('character_editor_assistant');
+        expect(envDoc.enabledExtensions).not.toContain('memory_graph');
+
+        // 2. /settings/world_info_char_lore.json is readable & writable without 404
+        ledger.beginTurn(owner, { sessionId: 'sess-carriers', turnId: 'turn-carriers-1' });
+        const vfs = createVfs({ turnLedger: ledger, turnId: 'turn-carriers-1' });
+        expect(await vfs.readdir('/settings')).toContain('world_info_char_lore.json');
+        expect(await vfs.readdir('/settings')).toContain('comfy-workflows');
+
+        await vfs.writeFile('/character/current/aux_worlds.json', JSON.stringify({ extraBooks: ['AuxBook1'] }));
+        const charLoreFromSettings = JSON.parse(await vfs.readFile('/settings/world_info_char_lore.json'));
+        expect(charLoreFromSettings).toEqual([{ name: avatarName.replace(/\.png$/i, ''), extraBooks: ['AuxBook1'] }]);
+
+        // 3. /worldbooks/all/<book>/entries/new.json returns canonicalPath & uid
+        const newEntryRes = await writeVfsFile(vfs, {
+            path: '/worldbooks/all/NewEntryBook/entries/new.json',
+            content: JSON.stringify({ key: ['hero'], content: 'Hero bio', enabled: true }),
+        });
+        expect(newEntryRes).toEqual({
+            ok: true,
+            path: '/worldbooks/all/NewEntryBook/entries/new.json',
+            action: 'written',
+            canonicalPath: '/worldbooks/all/NewEntryBook/entries/0.json',
+            uid: 0,
+        });
+
+        // 4. /settings/comfy-workflows/<name>.json CRUD + Undo
+        await vfs.writeFile('/settings/comfy-workflows/portrait.json', JSON.stringify({ nodes: { '1': { class_type: 'KSampler' } } }));
+        expect(await vfs.readdir('/settings/comfy-workflows')).toEqual(['portrait.json']);
+        expect(JSON.parse(await vfs.readFile('/settings/comfy-workflows/portrait.json')).nodes['1'].class_type).toBe('KSampler');
+
+        // 5. /chat/group.json read/write + Undo
+        const group = await createGroup(owner, { name: 'Guild Party', members: [avatarName], activation_strategy: 0 });
+        const groupVfs = createVfs({
+            turnLedger: ledger,
+            turnId: 'turn-carriers-1',
+            activeTabContext: {
+                tabId: 'tab-group',
+                characterAvatar: null,
+                groupId: group.id,
+                isGroup: true,
+                chatId: null,
+                presetRef: null,
+            },
+        });
+        expect(await groupVfs.readdir('/chat')).toContain('group.json');
+        const groupDoc = JSON.parse(await groupVfs.readFile('/chat/group.json'));
+        expect(groupDoc.name).toBe('Guild Party');
+        groupDoc.name = 'Updated Guild Party';
+        await groupVfs.writeFile('/chat/group.json', JSON.stringify(groupDoc));
+        expect((await getGroup(owner, group.id)).name).toBe('Updated Guild Party');
+
+        const fin = await ledger.finalizeTurn(owner, { sessionId: 'sess-carriers', turnId: 'turn-carriers-1' });
+        expect(fin.changes.some(c => c.path === '/settings/comfy-workflows/portrait.json')).toBe(true);
+        expect(fin.changes.some(c => c.path === '/chat/group.json')).toBe(true);
+
+        const rev = await ledger.revertTurn(owner, {
+            turnId: 'turn-carriers-1',
+            readResourceState: (r) => vfs.readResourceState(r),
+            applyResourceState: (p) => vfs.applyResourceState(p),
+        });
+        expect(rev.ok).toBe(true);
+        expect(await vfs.exists('/settings/comfy-workflows/portrait.json')).toBe(false);
+        expect((await getGroup(owner, group.id)).name).toBe('Guild Party');
+    });
+
+    test('concurrent card.json and bound-presets writes serialize via character file locks without clobbering', async () => {
+        const vfs = createVfs();
+        const card = JSON.parse(await vfs.readFile('/character/current/card.json'));
+        card.data.description = 'Updated concurrently';
+
+        await Promise.all([
+            vfs.writeFile('/character/current/bound-presets/ConcurrentPreset.json', JSON.stringify({ temperature: 0.77 })),
+            vfs.writeFile('/character/current/card.json', JSON.stringify(card)),
+        ]);
+
+        const finalCard = JSON.parse(await vfs.readFile('/character/current/card.json'));
+        expect(finalCard.data.description).toBe('Updated concurrently');
+        const finalBound = JSON.parse(await vfs.readFile('/character/current/bound-presets/ConcurrentPreset.json'));
+        expect(finalBound.temperature).toBe(0.77);
+    });
+
+    test('blocks dotfile and hidden segments under /skills with EINVAL without touching disk or TurnLedger', async () => {
+        const ledger = createTurnLedgerManager();
+        ledger.beginTurn(owner, { sessionId: 'sess-dotfile', turnId: 'turn-dotfile' });
+        const vfs = createVfs({ turnLedger: ledger, turnId: 'turn-dotfile' });
+
+        await vfs.writeFile('/skills/global/demo/SKILL.md', '---\nname: demo\ndescription: Demo skill\n---\nBody\n');
+
+        await expect(vfs.writeFile('/skills/global/demo/.env', 'SECRET=1\n')).rejects.toThrow(/EINVAL/);
+        await expect(vfs.writeFile('/skills/global/demo/.git/config', '[core]\n')).rejects.toThrow(/EINVAL/);
+        await expect(vfs.writeFile('/skills/global/.hidden/SKILL.md', '---\nname: .hidden\ndescription: x\n---\n')).rejects.toThrow(/EINVAL/);
+        await expect(vfs.writeFile('/skills/preset/.evil/demo/SKILL.md', '---\nname: demo\ndescription: x\n---\n')).rejects.toThrow(/EINVAL/);
+
+        const demoDir = path.join(owner.directories.root, 'skills', 'global', 'demo');
+        expect(fs.existsSync(path.join(demoDir, '.env'))).toBe(false);
+        expect(fs.existsSync(path.join(demoDir, '.git'))).toBe(false);
+
+        const fin = await ledger.finalizeTurn(owner, { sessionId: 'sess-dotfile', turnId: 'turn-dotfile' });
+        expect(fin.changes.map(c => c.path)).toEqual(['/skills/global/demo/SKILL.md']);
+    });
+
+    test('reverts same-turn child-before-parent creation atomically in dependency order (preset state written before preset)', async () => {
+        const ledger = createTurnLedgerManager();
+        ledger.beginTurn(owner, { sessionId: 'sess-child-first', turnId: 'turn-child-first' });
+        const vfs = createVfs({ turnLedger: ledger, turnId: 'turn-child-first' });
+
+        // Deliberately write child preset state BEFORE creating parent preset in the same turn
+        await vfs.writeFile('/preset/state/openai/NewP/ns.json', JSON.stringify({ step: 1 }));
+        await vfs.writeFile('/preset/openai/NewP.json', JSON.stringify({ temperature: 0.85 }));
+
+        const fin = await ledger.finalizeTurn(owner, { sessionId: 'sess-child-first', turnId: 'turn-child-first' });
+        expect(fin.changes.map(c => c.path)).toEqual([
+            '/preset/state/openai/NewP/ns.json',
+            '/preset/openai/NewP.json',
+        ]);
+
+        const applyOrder = [];
+        const rev = await ledger.revertTurn(owner, {
+            turnId: 'turn-child-first',
+            readResourceState: (r) => vfs.readResourceState(r),
+            preflightResourceState: (p) => vfs.preflightResourceState(p),
+            applyResourceState: async (p) => {
+                applyOrder.push(`${p.action}:${p.resourceId}`);
+                return await vfs.applyResourceState(p);
+            },
+        });
+
+        expect(rev.ok).toBe(true);
+        expect(rev.conflicts).toEqual([]);
+        expect(applyOrder).toEqual([
+            'delete:state:preset:openai:NewP#ns',
+            'delete:preset:openai:NewP',
+        ]);
+        expect(await vfs.exists('/preset/state/openai/NewP/ns.json')).toBe(false);
+        expect(await vfs.exists('/preset/openai/NewP.json')).toBe(false);
+    });
+
+    test('ignores host .DS_Store dotfiles inside skill directories during both new-skill revert deletion and deleted-skill revert restoration', async () => {
+        const ledger = createTurnLedgerManager();
+
+        // 1. Create a new skill (+ auxiliary file), drop host .DS_Store files on disk, then Undo (revertTurn -> delete)
+        ledger.beginTurn(owner, { sessionId: 'sess-dsstore', turnId: 'turn-skill-create-ds' });
+        const vfsCreate = createVfs({ turnLedger: ledger, turnId: 'turn-skill-create-ds' });
+        await vfsCreate.writeFile('/skills/global/ds-create/SKILL.md', '---\nname: ds-create\ndescription: Created skill\n---\nCreated body\n');
+        await vfsCreate.writeFile('/skills/global/ds-create/references/notes.md', '# Notes\n');
+        await ledger.finalizeTurn(owner, { sessionId: 'sess-dsstore', turnId: 'turn-skill-create-ds' });
+
+        const createdSkillDir = path.join(owner.directories.root, 'skills', 'global', 'ds-create');
+        fs.writeFileSync(path.join(createdSkillDir, '.DS_Store'), 'macos-finder-noise');
+        fs.writeFileSync(path.join(createdSkillDir, 'references', '.DS_Store'), 'nested-finder-noise');
+
+        const revCreate = await ledger.revertTurn(owner, {
+            turnId: 'turn-skill-create-ds',
+            readResourceState: (r) => vfsCreate.readResourceState(r),
+            preflightResourceState: (p) => vfsCreate.preflightResourceState(p),
+            applyResourceState: (p) => vfsCreate.applyResourceState(p),
+        });
+        expect(revCreate.ok).toBe(true);
+        expect(revCreate.conflicts).toEqual([]);
+        expect(fs.existsSync(createdSkillDir)).toBe(false);
+
+        // 2. Existing skill on disk has root & nested .DS_Store -> delete skill via VFS -> Undo (revertTurn -> restore)
+        const preVfs = createVfs();
+        await preVfs.writeFile('/skills/global/ds-restore/SKILL.md', '---\nname: ds-restore\ndescription: Restorable skill\n---\nRestore body\n');
+        await preVfs.writeFile('/skills/global/ds-restore/references/guide.md', 'Guide text\n');
+        const restoreSkillDir = path.join(owner.directories.root, 'skills', 'global', 'ds-restore');
+        fs.writeFileSync(path.join(restoreSkillDir, '.DS_Store'), 'macos-finder-noise');
+        fs.writeFileSync(path.join(restoreSkillDir, 'references', '.DS_Store'), 'nested-finder-noise');
+
+        ledger.beginTurn(owner, { sessionId: 'sess-dsstore', turnId: 'turn-skill-delete-ds' });
+        const vfsDelete = createVfs({ turnLedger: ledger, turnId: 'turn-skill-delete-ds' });
+        await vfsDelete.rm('/skills/global/ds-restore', { recursive: true });
+        const finDelete = await ledger.finalizeTurn(owner, { sessionId: 'sess-dsstore', turnId: 'turn-skill-delete-ds' });
+
+        // TurnLedger must never record .DS_Store paths
+        expect(finDelete.changes.map(c => c.path)).toEqual([
+            '/skills/global/ds-restore/references/guide.md',
+            '/skills/global/ds-restore/SKILL.md',
+        ]);
+        expect(fs.existsSync(restoreSkillDir)).toBe(false);
+
+        const revDelete = await ledger.revertTurn(owner, {
+            turnId: 'turn-skill-delete-ds',
+            readResourceState: (r) => vfsDelete.readResourceState(r),
+            preflightResourceState: (p) => vfsDelete.preflightResourceState(p),
+            applyResourceState: (p) => vfsDelete.applyResourceState(p),
+        });
+        expect(revDelete.ok).toBe(true);
+        expect(revDelete.conflicts).toEqual([]);
+        expect(await preVfs.readFile('/skills/global/ds-restore/SKILL.md')).toContain('Restore body');
+        expect(await preVfs.readFile('/skills/global/ds-restore/references/guide.md')).toBe('Guide text\n');
+        expect(fs.existsSync(path.join(restoreSkillDir, '.DS_Store'))).toBe(false);
+
+        // 3. Preset deletion cascading preset-scoped skill with .DS_Store also omits .DS_Store and reverts atomically
+        await preVfs.writeFile('/preset/openai/DsPreset.json', JSON.stringify({ temperature: 0.6 }));
+        await preVfs.writeFile('/skills/preset/DsPreset/pskill/SKILL.md', '---\nname: pskill\ndescription: Preset skill\n---\nPreset skill body\n');
+        await preVfs.writeFile('/skills/preset/DsPreset/pskill/extra.md', 'Extra content\n');
+        const presetSkillDir = path.join(owner.directories.root, 'skills', 'preset', 'DsPreset', 'pskill');
+        fs.writeFileSync(path.join(presetSkillDir, '.DS_Store'), 'preset-finder-noise');
+
+        ledger.beginTurn(owner, { sessionId: 'sess-dsstore', turnId: 'turn-preset-delete-ds' });
+        const vfsPresetDel = createVfs({ turnLedger: ledger, turnId: 'turn-preset-delete-ds' });
+        await vfsPresetDel.rm('/preset/openai/DsPreset.json');
+        const finPresetDel = await ledger.finalizeTurn(owner, { sessionId: 'sess-dsstore', turnId: 'turn-preset-delete-ds' });
+        expect(finPresetDel.changes.some(c => c.path.includes('.DS_Store'))).toBe(false);
+
+        const revPresetDel = await ledger.revertTurn(owner, {
+            turnId: 'turn-preset-delete-ds',
+            readResourceState: (r) => vfsPresetDel.readResourceState(r),
+            preflightResourceState: (p) => vfsPresetDel.preflightResourceState(p),
+            applyResourceState: (p) => vfsPresetDel.applyResourceState(p),
+        });
+        expect(revPresetDel.ok).toBe(true);
+        expect(revPresetDel.conflicts).toEqual([]);
+        expect(await preVfs.readFile('/skills/preset/DsPreset/pskill/extra.md')).toBe('Extra content\n');
+    });
+
+    test('branched or switched group chat (tab.chatId !== tab.groupId) targets active chatId file across /chat, /worldbooks/bound.json, and Undo without touching <groupId>.jsonl', async () => {
+        const group = await createGroup(owner, { name: 'Branched Guild', members: [avatarName], activation_strategy: 0 });
+        await saveWorldInfo(owner, 'InitialGroupLore', {
+            entries: { 0: { uid: 0, key: ['init'], content: 'Initial lore', disable: false } },
+        }, { syncGate: false });
+        await saveWorldInfo(owner, 'BranchedGroupLore', {
+            entries: { 0: { uid: 0, key: ['branch'], content: 'Branch lore', disable: false } },
+        }, { syncGate: false });
+
+        // Seed BOTH <group.id>.jsonl (initial group chat) and branch-chat-2.jsonl (active branched group chat)
+        await saveChat(owner, { isGroup: true, id: group.id, parentGroupId: group.id }, {
+            chatData: [
+                { chat_metadata: { world_info: 'InitialGroupLore', topic: 'initial-only' } },
+                { name: 'User', is_user: true, is_system: false, mes: 'Initial group message', extra: {} },
+            ],
+            force: true,
+            checkIntegrity: false,
+            syncGate: false,
+        });
+        await saveChat(owner, { isGroup: true, id: 'branch-chat-2', parentGroupId: group.id }, {
+            chatData: [
+                { chat_metadata: { world_info: 'BranchedGroupLore', topic: 'active-branch' } },
+                { name: 'User', is_user: true, is_system: false, mes: 'Branch floor 0', extra: {} },
+            ],
+            force: true,
+            checkIntegrity: false,
+            syncGate: false,
+        });
+
+        const ledger = createTurnLedgerManager();
+        ledger.beginTurn(owner, { sessionId: 'sess-grp-branch', turnId: 'turn-grp-branch' });
+        const branchVfs = createVfs({
+            turnLedger: ledger,
+            turnId: 'turn-grp-branch',
+            activeTabContext: {
+                tabId: 'tab-grp-branch',
+                characterAvatar: null,
+                groupId: group.id,
+                isGroup: true,
+                chatId: 'branch-chat-2',
+                presetRef: null,
+            },
+        });
+
+        // 1. /chat/metadata.json, /chat/floors/0.json, and /worldbooks/bound.json read from branch-chat-2.jsonl
+        expect(JSON.parse(await branchVfs.readFile('/chat/metadata.json')).topic).toBe('active-branch');
+        expect(JSON.parse(await branchVfs.readFile('/chat/floors/0.json')).mes).toBe('Branch floor 0');
+        expect(JSON.parse(await branchVfs.readFile('/worldbooks/bound.json')).chat).toBe('BranchedGroupLore');
+
+        // 2. Writes to /chat/floors/0.json, /chat/metadata.json, and /chat/state/quest.json mutate branch-chat-2.jsonl ONLY
+        await branchVfs.writeFile('/chat/floors/0.json', JSON.stringify({
+            name: 'User',
+            is_user: true,
+            is_system: false,
+            mes: 'Edited branch floor 0',
+            extra: {},
+        }));
+        await branchVfs.writeFile('/chat/metadata.json', JSON.stringify({
+            world_info: 'BranchedGroupLore',
+            topic: 'edited-branch-topic',
+        }));
+        await branchVfs.writeFile('/chat/state/quest.json', JSON.stringify({ stage: 'branch-2' }));
+
+        const untouchedInitial = await getChat(owner, { isGroup: true, id: group.id, parentGroupId: group.id });
+        expect(untouchedInitial.header.chat_metadata.topic).toBe('initial-only');
+        expect(untouchedInitial.body[0].mes).toBe('Initial group message');
+        expect(await getChatState(owner, { isGroup: true, id: group.id, parentGroupId: group.id }, 'quest')).toBeNull();
+
+        const mutatedBranch = await getChat(owner, { isGroup: true, id: 'branch-chat-2', parentGroupId: group.id });
+        expect(mutatedBranch.header.chat_metadata.topic).toBe('edited-branch-topic');
+        expect(mutatedBranch.body[0].mes).toBe('Edited branch floor 0');
+        expect(await getChatState(owner, { isGroup: true, id: 'branch-chat-2', parentGroupId: group.id }, 'quest')).toEqual({ stage: 'branch-2' });
+
+        // 3. Undo via parseChatKey resourceIds reverts branch-chat-2.jsonl cleanly without touching <group.id>.jsonl
+        await ledger.finalizeTurn(owner, { sessionId: 'sess-grp-branch', turnId: 'turn-grp-branch' });
+        const rev = await ledger.revertTurn(owner, {
+            turnId: 'turn-grp-branch',
+            readResourceState: (r) => branchVfs.readResourceState(r),
+            preflightResourceState: (p) => branchVfs.preflightResourceState(p),
+            applyResourceState: (p) => branchVfs.applyResourceState(p),
+        });
+        expect(rev.ok).toBe(true);
+        expect(rev.conflicts).toEqual([]);
+
+        const revertedBranch = await getChat(owner, { isGroup: true, id: 'branch-chat-2', parentGroupId: group.id });
+        expect(revertedBranch.header.chat_metadata.topic).toBe('active-branch');
+        expect(revertedBranch.body[0].mes).toBe('Branch floor 0');
+        expect(await getChatState(owner, { isGroup: true, id: 'branch-chat-2', parentGroupId: group.id }, 'quest')).toBeNull();
+        expect((await getChat(owner, { isGroup: true, id: group.id, parentGroupId: group.id })).body[0].mes).toBe('Initial group message');
     });
 });

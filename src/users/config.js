@@ -86,6 +86,7 @@ export const QUOTA_ENFORCED_PATH_PREFIXES = Object.freeze([
     '/api/skills/import-from-url',
     '/api/skills/copy-scope',
     '/api/skills/global',
+    '/api/skills/workbench',
     '/api/skills/character',
     '/api/skills/preset',
     '/api/skills/orch-preset',

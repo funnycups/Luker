@@ -104,7 +104,7 @@ describe('src/ai/diff-revert', () => {
 
         test('renders additions and deletions across non-existent boundaries', () => {
             const addPatch = buildResourceUnifiedDiff({
-                path: '/skills/user/global/demo/SKILL.md',
+                path: '/skills/global/demo/SKILL.md',
                 beforeSnapshot: { existed: false, kind: 'text', value: null },
                 afterSnapshot: { existed: true, kind: 'text', value: '# Demo\nBody\n' },
             });
@@ -112,7 +112,7 @@ describe('src/ai/diff-revert', () => {
             expect(addPatch).toContain('+Body');
 
             const deletePatch = buildResourceUnifiedDiff({
-                path: '/skills/user/global/demo/SKILL.md',
+                path: '/skills/global/demo/SKILL.md',
                 beforeSnapshot: { existed: true, kind: 'text', value: '# Demo\nBody\n' },
                 afterSnapshot: { existed: false, kind: 'text', value: null },
             });
@@ -353,6 +353,128 @@ describe('src/ai/diff-revert', () => {
                 expected: ['line 2 A'],
                 target: ['line 2'],
             });
+        });
+
+        test('reports conflict instead of grafting deleted keyed array item fields onto a newly added item', () => {
+            const t0 = {
+                scripts: [
+                    { id: 'script-a', name: 'Alpha', disabled: false, findRegex: '/a/g' },
+                    { id: 'script-b', name: 'Beta', disabled: false, findRegex: '/b/g' },
+                ],
+            };
+            // Turn modified script-b.disabled -> true
+            const t1 = {
+                scripts: [
+                    { id: 'script-a', name: 'Alpha', disabled: false, findRegex: '/a/g' },
+                    { id: 'script-b', name: 'Beta', disabled: true, findRegex: '/b/g' },
+                ],
+            };
+            // User subsequently deleted script-b and added script-c
+            const tNow = {
+                scripts: [
+                    { id: 'script-a', name: 'Alpha', disabled: false, findRegex: '/a/g' },
+                    { id: 'script-c', name: 'Gamma', disabled: true, findRegex: '/c/g' },
+                ],
+            };
+
+            const result = computeThreeWayRevert({
+                currentSnapshot: { existed: true, kind: 'json', value: tNow },
+                turnBeforeSnapshot: { existed: true, kind: 'json', value: t0 },
+                turnAfterSnapshot: { existed: true, kind: 'json', value: t1 },
+            });
+
+            expect(result.status).toBe('conflict');
+            expect(result.nextValue).toBeUndefined();
+        });
+
+        test('merges non-overlapping fields within the same keyed array item and rejects concurrent edits on unkeyed arrays', () => {
+            const t0 = {
+                prompts: [
+                    { identifier: 'main', role: 'system', content: 'Original content' },
+                ],
+            };
+            const t1 = {
+                prompts: [
+                    { identifier: 'main', role: 'assistant', content: 'Original content' },
+                ],
+            };
+            const tNow = {
+                prompts: [
+                    { identifier: 'main', role: 'assistant', content: 'User refined content' },
+                ],
+            };
+
+            const merged = computeThreeWayRevert({
+                currentSnapshot: { existed: true, kind: 'json', value: tNow },
+                turnBeforeSnapshot: { existed: true, kind: 'json', value: t0 },
+                turnAfterSnapshot: { existed: true, kind: 'json', value: t1 },
+            });
+            expect(merged).toEqual({
+                status: 'write',
+                nextValue: {
+                    prompts: [
+                        { identifier: 'main', role: 'system', content: 'User refined content' },
+                    ],
+                },
+            });
+
+            // Scalar / unkeyed arrays conflict when both sides edited them differently
+            const unkeyedConflict = computeThreeWayRevert({
+                currentSnapshot: { existed: true, kind: 'json', value: { tags: ['x', 'b', 'c', 'user'] } },
+                turnBeforeSnapshot: { existed: true, kind: 'json', value: { tags: ['a', 'b'] } },
+                turnAfterSnapshot: { existed: true, kind: 'json', value: { tags: ['a', 'b', 'c'] } },
+            });
+            expect(unkeyedConflict.status).toBe('conflict');
+        });
+
+        test('reverts Turn 1 keyed-array insertion cleanly when user later inserts adjacent item at tail, head, or middle, while still flagging conflicting surviving order', () => {
+            const a = { id: 'a', v: 1 };
+            const b = { id: 'b', v: 2 };
+            const c = { id: 'c', v: 3 };
+            const x = { id: 'x', v: 10 };
+            const y = { id: 'y', v: 20 };
+
+            // Tail insertion: T0=[a] -> T1=[a,x] -> Now=[a,x,y] => Undo removes x, keeps [a,y]
+            const tailRes = computeThreeWayRevert({
+                currentSnapshot: { existed: true, kind: 'json', value: { items: [a, x, y] } },
+                turnBeforeSnapshot: { existed: true, kind: 'json', value: { items: [a] } },
+                turnAfterSnapshot: { existed: true, kind: 'json', value: { items: [a, x] } },
+            });
+            expect(tailRes).toEqual({
+                status: 'write',
+                nextValue: { items: [a, y] },
+            });
+
+            // Head insertion: T0=[a] -> T1=[x,a] -> Now=[y,x,a] => Undo removes x, keeps [y,a]
+            const headRes = computeThreeWayRevert({
+                currentSnapshot: { existed: true, kind: 'json', value: { items: [y, x, a] } },
+                turnBeforeSnapshot: { existed: true, kind: 'json', value: { items: [a] } },
+                turnAfterSnapshot: { existed: true, kind: 'json', value: { items: [x, a] } },
+            });
+            expect(headRes).toEqual({
+                status: 'write',
+                nextValue: { items: [y, a] },
+            });
+
+            // Middle insertion: T0=[a,b] -> T1=[a,x,b] -> Now=[a,x,y,b] => Undo removes x, keeps [a,y,b]
+            const midRes = computeThreeWayRevert({
+                currentSnapshot: { existed: true, kind: 'json', value: { items: [a, x, y, b] } },
+                turnBeforeSnapshot: { existed: true, kind: 'json', value: { items: [a, b] } },
+                turnAfterSnapshot: { existed: true, kind: 'json', value: { items: [a, x, b] } },
+            });
+            expect(midRes).toEqual({
+                status: 'write',
+                nextValue: { items: [a, y, b] },
+            });
+
+            // Concurrent conflicting reordering of surviving elements still reports conflict
+            const reorderConflict = computeThreeWayRevert({
+                currentSnapshot: { existed: true, kind: 'json', value: { items: [c, b, a] } },
+                turnBeforeSnapshot: { existed: true, kind: 'json', value: { items: [a, b, c] } },
+                turnAfterSnapshot: { existed: true, kind: 'json', value: { items: [b, a, c] } },
+            });
+            expect(reorderConflict.status).toBe('conflict');
+            expect(reorderConflict.reason).toMatch(/ordering conflict/i);
         });
     });
 });

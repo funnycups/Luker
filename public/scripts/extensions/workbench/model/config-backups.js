@@ -76,6 +76,30 @@ function readWorkbenchDefaultPreset(ctx) {
     return String(ctx?.extensionSettings?.workbench?.ai?.default?.preset || '');
 }
 
+function sanitizeWorkbenchSkills(raw) {
+    if (!isPlainObject(raw)) return null;
+    const cleanList = (arr) => {
+        if (!Array.isArray(arr)) return null;
+        const seen = new Set();
+        const out = [];
+        for (const item of arr) {
+            if (typeof item !== 'string') continue;
+            const name = item.trim();
+            if (!name || seen.has(name)) continue;
+            seen.add(name);
+            out.push(name);
+        }
+        return out;
+    };
+    const visible = cleanList(raw.visible);
+    const deny = cleanList(raw.deny);
+    if (visible === null && deny === null) return null;
+    return {
+        visible: visible ?? ['*'],
+        deny: deny ?? [],
+    };
+}
+
 const ACTIVE_AI_TARGET_KEYS = new Set(['ask', 'card-app-studio']);
 
 function readWorkbenchTargetPresets(ctx) {
@@ -226,6 +250,7 @@ export async function buildBackupPayload(ctx, {
     }
     const wbDefaultPreset = sanitizeFeaturePresetRef(readWorkbenchDefaultPreset(ctx));
     const wbTargetPresets = readWorkbenchTargetPresets(ctx);
+    const wbSkills = sanitizeWorkbenchSkills(ctx?.extensionSettings?.workbench?.skills);
     const auxPreset = sanitizeFeaturePresetRef(controls.auxiliaryPreset);
     if (wbDefaultPreset) refCollector.add(wbDefaultPreset);
     for (const ref of Object.values(wbTargetPresets)) refCollector.add(ref);
@@ -238,6 +263,7 @@ export async function buildBackupPayload(ctx, {
             ...(ctx?.extensionSettings?.workbench?.uiMode ? { uiMode: String(ctx.extensionSettings.workbench.uiMode) } : {}),
             ...(wbDefaultPreset ? { aiDefaultPreset: wbDefaultPreset } : {}),
             aiTargetPresets: wbTargetPresets,
+            ...(wbSkills ? { skills: wbSkills } : {}),
         },
         ...(auxPreset ? { auxiliaryPreset: auxPreset } : {}),
         core: {
@@ -328,6 +354,10 @@ function sanitizeAndNormalizePayload(rawPayload, { registry = defaultRegistry, e
             // Untrusted backups must never inject executable customTools or reset seeding hygiene.
             if (noToolsPayload.workbench.seededDefaultCustomTools === true || customToolPaths.some(p => p.startsWith('payload.workbench.'))) {
                 wb.seededDefaultCustomTools = true;
+            }
+            const cleanWbSkills = sanitizeWorkbenchSkills(noToolsPayload.workbench.skills);
+            if (cleanWbSkills) {
+                wb.skills = cleanWbSkills;
             }
         }
         if (isPlainObject(noToolsPayload.workbench?.aiTargetPresets)) {
@@ -502,6 +532,9 @@ export async function applyBackupPayload(ctx, rawPayload, { registry = defaultRe
     let wbSeededMutated = false;
     const prevHadSeededFlag = Boolean(prevWbSection && Object.hasOwn(prevWbSection, 'seededDefaultCustomTools'));
     const prevSeededFlag = prevHadSeededFlag ? prevWbSection.seededDefaultCustomTools : undefined;
+    let wbSkillsMutated = false;
+    const prevHadWbSkills = Boolean(prevWbSection && Object.hasOwn(prevWbSection, 'skills'));
+    const prevWbSkills = prevHadWbSkills ? JSON.parse(JSON.stringify(prevWbSection.skills)) : undefined;
     let uiModeMutated = false;
     let installedPresets = { remap: {}, createdNames: [], reused: [], installed: [] };
 
@@ -589,6 +622,15 @@ export async function applyBackupPayload(ctx, rawPayload, { registry = defaultRe
             }
         }
 
+        if (isPlainObject(payload.workbench?.skills) && ctx?.extensionSettings && typeof ctx.extensionSettings === 'object') {
+            if (!isPlainObject(ctx.extensionSettings.workbench)) ctx.extensionSettings.workbench = {};
+            ctx.extensionSettings.workbench.skills = {
+                visible: [...payload.workbench.skills.visible],
+                deny: [...payload.workbench.skills.deny],
+            };
+            wbSkillsMutated = true;
+        }
+
         await saveSettingsChecked(ctx);
 
         const nextUiMode = payload.workbench?.uiMode === 'simple' || payload.workbench?.uiMode === 'advanced'
@@ -646,7 +688,14 @@ export async function applyBackupPayload(ctx, rawPayload, { registry = defaultRe
         if (wbSeededMutated && isPlainObject(ctx?.extensionSettings?.workbench)) {
             if (prevHadSeededFlag) ctx.extensionSettings.workbench.seededDefaultCustomTools = prevSeededFlag;
             else delete ctx.extensionSettings.workbench.seededDefaultCustomTools;
-            if (!prevHadWbSection && !wbPresetMutated && !wbTargetPresetsMutated && !uiModeMutated && Object.keys(ctx.extensionSettings.workbench).length === 0) {
+            if (!prevHadWbSection && !wbPresetMutated && !wbTargetPresetsMutated && !wbSkillsMutated && !uiModeMutated && Object.keys(ctx.extensionSettings.workbench).length === 0) {
+                delete ctx.extensionSettings.workbench;
+            }
+        }
+        if (wbSkillsMutated && isPlainObject(ctx?.extensionSettings?.workbench)) {
+            if (prevHadWbSkills) ctx.extensionSettings.workbench.skills = prevWbSkills;
+            else delete ctx.extensionSettings.workbench.skills;
+            if (!prevHadWbSection && !wbPresetMutated && !wbTargetPresetsMutated && !wbSeededMutated && !uiModeMutated && Object.keys(ctx.extensionSettings.workbench).length === 0) {
                 delete ctx.extensionSettings.workbench;
             }
         }

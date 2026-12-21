@@ -81,12 +81,36 @@ export function wsName(id) {
 }
 
 function scopeKey(scope) {
-    if (!scope || scope.scope !== 'chat') return 'global';
-    const t = scope.target;
-    if (!t) return 'chat:active';
-    return t.is_group
-        ? `chat:group:${String(t.id || '')}`
-        : `chat:${String(t.avatar_url || '')}:${String(t.file_name || '')}`;
+    const kind = String(scope?.scope || 'global').trim().toLowerCase();
+    if (kind === 'character') {
+        return `character:${String(scope?.avatar || '').trim()}`;
+    }
+    if (kind === 'preset') {
+        const ref = scope?.target ?? null;
+        if (ref && typeof ref === 'object') {
+            const origin = ref.origin && typeof ref.origin === 'object'
+                ? `${String(ref.origin.kind || '')}:${String(ref.origin.avatar || '')}`
+                : '';
+            return `preset:${String(ref.collection || 'openai')}:${String(ref.name || '')}:${origin}`;
+        }
+        return `preset:${String(scope?.collection || 'openai')}`;
+    }
+    if (kind === 'chat') {
+        const t = scope?.target;
+        if (!t) return 'chat:active';
+        return t.is_group
+            ? `chat:group:${String(t.id || '')}`
+            : `chat:${String(t.avatar_url || '')}:${String(t.file_name || '')}`;
+    }
+    return 'global';
+}
+
+function isHiddenUserTurn(t) {
+    return Boolean(t?.role === 'user' && (t.hiddenFromUi || t.hidden));
+}
+
+function aiDisplayText(t) {
+    return String(t?.answer ?? t?.text ?? t?.summary ?? '');
 }
 
 function renderUnifiedDiffPre(diffText) {
@@ -253,10 +277,68 @@ export function createAskPage(app) {
         return hasChatId ? { scope: 'chat' } : { scope: 'global' };
     }
 
-    let activeScopeKey = scopeKey(currentScope());
+    function currentCharAvatar() {
+        const ctx = globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+        if (ctx) {
+            if (ctx.groupId) return '';
+            const fromCtx = String(ctx.characters?.[ctx.characterId]?.avatar || '').trim();
+            if (fromCtx) return fromCtx;
+        }
+        const snap = app.snapshot?.();
+        if (snap?.chat?.target?.is_group) return '';
+        return String(snap?.chat?.character?.avatar || snap?.card?.avatar || '').trim();
+    }
+
+    function currentPresetRef() {
+        const ctx = globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+        if (ctx?.presets?.getSelected) {
+            const selected = ctx.presets.getSelected('openai');
+            if (selected?.name) return JSON.parse(JSON.stringify(selected));
+        }
+        const snap = app.snapshot?.();
+        if (snap?.preset?.ref?.name) return JSON.parse(JSON.stringify(snap.preset.ref));
+        if (snap?.preset?.name) return { collection: 'openai', name: String(snap.preset.name) };
+        return null;
+    }
+
+    function relatedLegacyIterateScopes(primaryScope = currentScope()) {
+        const seen = new Set([scopeKey(primaryScope)]);
+        const extras = [];
+        const addIfNew = (candidate) => {
+            if (!candidate) return;
+            const k = scopeKey(candidate);
+            if (!seen.has(k)) {
+                seen.add(k);
+                extras.push(candidate);
+            }
+        };
+        const avatar = currentCharAvatar();
+        if (avatar) addIfNew({ scope: 'character', avatar });
+        const ref = currentPresetRef();
+        if (ref) addIfNew({ scope: 'preset', target: ref });
+        addIfNew({ scope: 'global' });
+        return extras;
+    }
+
+    function allActiveContextScopes() {
+        const primary = currentScope();
+        return [primary, ...relatedLegacyIterateScopes(primary)];
+    }
+
+    function activeContextKey() {
+        return allActiveContextScopes().map(scopeKey).join('|');
+    }
+
+    function isScopeInCurrentContext(sOpts) {
+        const targetKey = scopeKey(sOpts);
+        return allActiveContextScopes().some(s => scopeKey(s) === targetKey);
+    }
+
+    let activeScopeKey = activeContextKey();
 
     function scopeOf(s) {
-        return (s?.id && sessionScopes.get(s.id)) || currentScope();
+        const entry = s?.id ? sessionScopes.get(s.id) : null;
+        return entry?.scopeOpts || currentScope();
     }
 
     function activeRunForSession(sessionId) {
@@ -296,15 +378,20 @@ export function createAskPage(app) {
             }
         }
         const userIndices = [];
+        const standaloneAiIndices = [];
         for (let idx = startIdx; idx < list.length; idx += 1) {
             const t = list[idx];
-            if (t?.role !== 'user') continue;
-            const next = list[idx + 1];
-            if (next && next.role === 'ai' && !next.error && String(next.answer || '').trim()) {
-                userIndices.push(idx);
+            if (t?.role === 'user') {
+                const next = list[idx + 1];
+                if (next && next.role === 'ai' && !next.error && aiDisplayText(next).trim()) {
+                    userIndices.push(idx);
+                    idx += 1;
+                }
+            } else if (t?.role === 'ai' && !t.error && aiDisplayText(t).trim()) {
+                standaloneAiIndices.push(idx);
             }
         }
-        return { startIdx, userIndices };
+        return { startIdx, userIndices, standaloneAiIndices };
     }
 
     function getCurrentContextStats() {
@@ -331,10 +418,14 @@ export function createAskPage(app) {
         }
         // downstream-limit(ui-layout): context-usage ring percentage display spans 0-100 percent of threshold
         const pct = threshold > 0 ? Math.min(100, Math.round((usedTokens / threshold) * 100)) : 0;
-        const { userIndices } = findCompactableUserTurnIndices(turns);
+        const { userIndices, standaloneAiIndices } = findCompactableUserTurnIndices(turns);
         const canCompact = !currentBusy()
             && Boolean(session?.id)
-            && (userIndices.length >= 2 || (userIndices.length === 1 && groupExchangeBlocks(buildAskHistory(turns)).length >= 2));
+            && (
+                userIndices.length >= 2
+                || (userIndices.length === 1 && groupExchangeBlocks(buildAskHistory(turns)).length >= 2)
+                || (standaloneAiIndices.length >= 1 && buildAskHistory(turns).length > 0)
+            );
         return { usedTokens, threshold, pct, canCompact };
     }
 
@@ -426,18 +517,57 @@ export function createAskPage(app) {
     }
 
     async function refreshRecent() {
-        const scope = currentScope();
-        const key = scopeKey(scope);
+        const primaryScope = currentScope();
+        const extraScopes = relatedLegacyIterateScopes(primaryScope);
+        const key = activeContextKey();
         const ver = ++refreshVersion;
         if (!store) {
             recentSessions = [];
             return;
         }
         try {
-            const list = await store.list('ask', scope);
+            const [primaryRes, ...extraResults] = await Promise.allSettled([
+                store.list(null, primaryScope),
+                ...extraScopes.map(sOpts => store.list('iterate', sOpts)),
+            ]);
             if (ver !== refreshVersion || key !== activeScopeKey) return;
-            for (const s of list) sessionScopes.set(s.id, scope);
-            recentSessions = list;
+            if (primaryRes.status === 'rejected') {
+                throw primaryRes.reason;
+            }
+            const merged = [];
+            const seenIds = new Set();
+
+            const primaryList = (Array.isArray(primaryRes.value) ? primaryRes.value : [])
+                .filter(s => s && s.id && (!s.kind || s.kind === 'ask' || s.kind === 'iterate'));
+            for (const s of primaryList) {
+                if (seenIds.has(s.id)) continue;
+                seenIds.add(s.id);
+                sessionScopes.set(s.id, { kind: s.kind || 'ask', scopeOpts: primaryScope });
+                merged.push(s);
+            }
+
+            for (let i = 0; i < extraResults.length; i += 1) {
+                const res = extraResults[i];
+                const extraScope = extraScopes[i];
+                if (res.status === 'rejected') {
+                    const err = res.reason;
+                    if (err?.code !== 'unsupported' && err?.code !== 'unavailable') {
+                        console.error(`[workbench/ask] Failed to list legacy iterate sessions for scope "${scopeKey(extraScope)}":`, err);
+                    }
+                    continue;
+                }
+                const list = (Array.isArray(res.value) ? res.value : [])
+                    .filter(s => s && s.id && s.kind === 'iterate');
+                for (const s of list) {
+                    if (seenIds.has(s.id)) continue;
+                    seenIds.add(s.id);
+                    sessionScopes.set(s.id, { kind: 'iterate', scopeOpts: extraScope });
+                    merged.push(s);
+                }
+            }
+
+            merged.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+            recentSessions = merged;
         } catch (err) {
             if (ver === refreshVersion) app.toast(String(err?.message || err), { error: true });
         }
@@ -505,6 +635,7 @@ export function createAskPage(app) {
             const checkpointTurn = {
                 role: 'compaction',
                 reason: 'manual',
+                placement: 'manual',
                 beforeTokens,
                 afterTokens: compacted.afterTokens,
                 summaryText: compacted.summaryText,
@@ -587,6 +718,7 @@ export function createAskPage(app) {
             }) : null,
             button(i18n('New conversation'), () => {
                 selectionVersion++;
+                pendingSessionId = '';
                 session = null;
                 paintHead();
                 paintBody({ scroll: 'bottom' });
@@ -630,14 +762,21 @@ export function createAskPage(app) {
     }
 
     function historyMenu(recent) {
+        const formatHistoryLabel = (s) => {
+            const wsTag = s.kind === 'iterate' ? wsName(s.ws) : '';
+            const baseTitle = s.title || i18n('New conversation');
+            const title = wsTag ? `[${wsTag}] ${baseTitle}` : baseTitle;
+            return `${title} · ${relativeTime(s.updatedAt)}`;
+        };
         const sel = select(
             [
                 { value: '', label: i18n('Earlier chats') },
-                ...recent.map(s => ({ value: s.id, label: `${s.title} · ${relativeTime(s.updatedAt)}` })),
+                ...recent.map(s => ({ value: s.id, label: formatHistoryLabel(s) })),
             ],
             session?.id || '',
             async (pickedId) => {
                 const version = ++selectionVersion;
+                pendingSessionId = '';
                 if (!pickedId) {
                     session = null;
                     paintHead();
@@ -651,7 +790,8 @@ export function createAskPage(app) {
                 }
                 if (!store) return;
                 try {
-                    const loaded = await store.get(pickedId, sessionScopes.get(pickedId) || currentScope());
+                    const targetScope = sessionScopes.get(pickedId)?.scopeOpts || currentScope();
+                    const loaded = await store.get(pickedId, targetScope);
                     if (version !== selectionVersion) return;
                     session = loaded || (Array.isArray(cached?.turns) ? cached : null);
                     paintHead();
@@ -679,7 +819,7 @@ export function createAskPage(app) {
         const busy = currentBusy();
         const run = session?.id ? activeRunForSession(session.id) : null;
         const turns = session?.turns || [];
-        const visibleTurns = turns.filter(t => !(t?.role === 'user' && t.hiddenFromUi));
+        const visibleTurns = turns.filter(t => !isHiddenUserTurn(t));
         bodyScroll.paint(() => {
             clear(body);
             if (!visibleTurns.length && !busy) {
@@ -693,7 +833,7 @@ export function createAskPage(app) {
                 if (t?.role === 'compaction') {
                     put(body, renderCompactionDivider(t));
                 } else if (t?.role === 'user') {
-                    if (!t.hiddenFromUi) put(body, userBlock(t, i, busy));
+                    if (!isHiddenUserTurn(t)) put(body, userBlock(t, i, busy));
                 } else {
                     put(body, answerBlock(t, i, busy));
                 }
@@ -725,7 +865,7 @@ export function createAskPage(app) {
     }
 
     function answerText(t) {
-        return String(t?.error || t?.answer || '').trim();
+        return String(t?.error || aiDisplayText(t)).trim();
     }
 
     async function undoTurnDiff(turnObj) {
@@ -846,7 +986,7 @@ export function createAskPage(app) {
     async function forkAt(upto) {
         if (!store || !session) return null;
         const src = session;
-        const scope = scopeOf(src);
+        const targetScope = currentScope();
         const rawTurns = src.turns.slice(0, upto).map(t => JSON.parse(JSON.stringify(t)));
         const ctx = getCtx();
         const sourcePaths = collectAttachmentPathsFromRecords(rawTurns, { filter: isAiAttachmentPath });
@@ -872,8 +1012,8 @@ export function createAskPage(app) {
                 }
                 return next;
             });
-            const created = await store.create({ kind: 'ask', title: i18nFormat('${0} (branch)', src.title), forkedFrom: src.title, turns }, scope);
-            sessionScopes.set(created.id, scope);
+            const created = await store.create({ kind: 'ask', title: i18nFormat('${0} (branch)', src.title), forkedFrom: src.title, turns }, targetScope);
+            sessionScopes.set(created.id, { kind: created.kind || 'ask', scopeOpts: targetScope });
             selectionVersion++;
             session = created;
             await refreshRecent();
@@ -919,11 +1059,16 @@ export function createAskPage(app) {
         const targetId = session.id;
         const turns = Array.isArray(session.turns) ? session.turns : [];
         if (currentBusy() || turns.length < 2) return;
+        if (turns[turns.length - 1]?.role !== 'ai') return;
 
         let userIdx = -1;
         for (let idx = turns.length - 1; idx >= 0; idx -= 1) {
             if (turns[idx]?.role === 'user') {
                 userIdx = idx;
+                break;
+            }
+            if (turns[idx]?.role === 'compaction' && turns[idx]?.placement === 'manual') {
+                // Do not strip past a manual compaction checkpoint that already folded earlier user turns.
                 break;
             }
         }
@@ -953,7 +1098,7 @@ export function createAskPage(app) {
         let sentResult = null;
         if (readyToSend) {
             input.value = q.text || '';
-            sentResult = await send({ reuseAttachments, hideSeedFromUi: Boolean(q.hiddenFromUi) });
+            sentResult = await send({ reuseAttachments, hideSeedFromUi: Boolean(q.hiddenFromUi || q.hidden) });
         }
         if (strippedPersisted && sentResult?.persisted) {
             const removedAiTurns = removedSlice.filter(t => t?.role === 'ai');
@@ -1000,7 +1145,7 @@ export function createAskPage(app) {
     }
 
     function answerBlock(t, i, busy) {
-        const reads = readsSummary(t.reads || []);
+        const reads = readsSummary(t.reads);
         const acts = msgActions([
             { iconName: 'copy', label: i18n('Copy'), done: i18n('Copied'), disabled: !answerText(t), onClick: () => copyText(answerText(t)) },
             isLast(i) ? { iconName: 'refresh', label: i18n('Answer again'), disabled: busy, onClick: () => regenerate() } : null,
@@ -1030,7 +1175,7 @@ export function createAskPage(app) {
 
         return h('div', { class: 'wb-msg-ai' },
             reads ? h('div', { class: 'wb-reads' }, icon('eye', { size: 12 }), h('span', { text: i18nFormat('Used ${0}', reads) })) : null,
-            t.error ? h('div', { class: 'wb-msg-error', text: t.error }) : renderMarkdown(t.answer),
+            t.error ? h('div', { class: 'wb-msg-error', text: t.error }) : renderMarkdown(aiDisplayText(t)),
             reqIds.length ? h('div', { class: 'wb-req-links' },
                 reqIds.map(id => h('button', {
                     type: 'button',
@@ -1126,7 +1271,7 @@ export function createAskPage(app) {
             }, ownerScope);
             ownerId = owner.id;
             pendingSessions.add(ownerId);
-            sessionScopes.set(ownerId, ownerScope);
+            sessionScopes.set(ownerId, { kind: owner.kind || 'ask', scopeOpts: ownerScope });
             if (pendingNewSelection === selection) pendingNewSelection = -1;
             if (!startingSession && stillViewingStart()) session = owner;
 
@@ -1136,7 +1281,7 @@ export function createAskPage(app) {
                 const updated = await store.update(ownerId, patch, ownerScope);
                 if (updated) {
                     if (session?.id === ownerId) session = updated;
-                    if (scopeKey(ownerScope) === activeScopeKey) {
+                    if (isScopeInCurrentContext(ownerScope)) {
                         const summary = toSessionSummary(updated);
                         const idx = recentSessions.findIndex(r => r.id === ownerId);
                         if (idx >= 0) recentSessions[idx] = summary;
@@ -1200,6 +1345,7 @@ export function createAskPage(app) {
                     maxContext: budget.maxContext,
                     maxTokens: budget.maxTokens,
                     systemPrompt: customPrompt,
+                    skillsConfig: app.settings?.()?.skills ?? null,
                     customTools: app.settings?.()?.customTools,
                     ...(typeof app.agentTools === 'function' ? { extensionTools: app.agentTools() } : {}),
                     context: ctx,
@@ -1227,6 +1373,7 @@ export function createAskPage(app) {
                         const cTurn = {
                             role: 'compaction',
                             reason: ev.reason || 'auto',
+                            placement: ev.placement || 'before-user',
                             beforeTokens: ev.beforeTokens,
                             afterTokens: ev.afterTokens,
                             summaryText: ev.summaryText,
@@ -1245,6 +1392,13 @@ export function createAskPage(app) {
                     role: 'ai',
                     turnId: result.turnId,
                     answer: result.answer,
+                    ...(result.reasoning ? { reasoning: result.reasoning } : {}),
+                    ...(result.signature ? { signature: result.signature } : {}),
+                    ...(result.reasoningBlocks ? { reasoningBlocks: result.reasoningBlocks } : {}),
+                    ...(result.reasoningDetails ? { reasoningDetails: result.reasoningDetails } : {}),
+                    ...(result.nativeParts ? { nativeParts: result.nativeParts } : {}),
+                    ...(result.nativeContentBlocks ? { nativeContentBlocks: result.nativeContentBlocks } : {}),
+                    ...(result.responsesOutputItems ? { responsesOutputItems: result.responsesOutputItems } : {}),
                     changes: result.changes,
                     ...(historyId ? { historyId } : {}),
                     requestIds: result.requestIds,
@@ -1338,12 +1492,11 @@ export function createAskPage(app) {
     }) || (() => {});
 
     async function syncScopeChange({ fetchRecent = true } = {}) {
-        const nextScope = currentScope();
-        const nextKey = scopeKey(nextScope);
+        const nextKey = activeContextKey();
         if (nextKey === activeScopeKey) return;
         activeScopeKey = nextKey;
         selectionVersion++;
-        if (session && scopeKey(scopeOf(session)) !== nextKey) {
+        if (session && !isScopeInCurrentContext(scopeOf(session))) {
             session = null;
         }
         recentSessions = [];
@@ -1354,14 +1507,42 @@ export function createAskPage(app) {
         if (activeScopeKey === nextKey) paintHead();
     }
 
+    async function loadSessionAcrossContext(requestedId) {
+        if (!store) return null;
+        const candidates = [];
+        const seen = new Set();
+        const add = (sOpts) => {
+            if (!sOpts) return;
+            const k = scopeKey(sOpts);
+            if (!seen.has(k)) {
+                seen.add(k);
+                candidates.push(sOpts);
+            }
+        };
+        add(sessionScopes.get(requestedId)?.scopeOpts);
+        for (const sOpts of allActiveContextScopes()) add(sOpts);
+        for (const sOpts of candidates) {
+            try {
+                const found = await store.get(requestedId, sOpts);
+                if (found) {
+                    sessionScopes.set(found.id, { kind: found.kind || 'ask', scopeOpts: sOpts });
+                    return found;
+                }
+            } catch {
+                // Continue checking remaining candidate scopes
+            }
+        }
+        return null;
+    }
+
     return {
         el,
         flush: true,
         async show(o = {}) {
             const prevKey = activeScopeKey;
-            const nextKey = scopeKey(currentScope());
+            const nextKey = activeContextKey();
             activeScopeKey = nextKey;
-            if ((prevKey && prevKey !== nextKey) || (session && scopeKey(scopeOf(session)) !== nextKey)) {
+            if ((prevKey && prevKey !== nextKey) || (session && !isScopeInCurrentContext(scopeOf(session)))) {
                 selectionVersion++;
                 session = null;
                 pendingSessionId = '';
@@ -1373,7 +1554,7 @@ export function createAskPage(app) {
                 pendingSessionId = typeof o.sessionId === 'string' ? o.sessionId.trim() : '';
             } else if (typeof o.sessionId === 'string' && o.sessionId.trim()) {
                 const requestedId = o.sessionId.trim();
-                const loaded = store ? await store.get(requestedId, currentScope()).catch(() => null) : null;
+                const loaded = await loadSessionAcrossContext(requestedId);
                 if (loaded) {
                     selectionVersion++;
                     session = loaded;

@@ -21,7 +21,7 @@ Check `data.extensions.card_app.enabled` on `/character/current/card.json` befor
 - When `data.extensions.card_app.enabled === true`:
   - **NEVER** write to `system_prompt` ("Main Prompt") or `post_history_instructions` on `card.json`.
   - Keep all AI-facing instructions, state schemas, and behavioral rules in worldbooks bound via `data.extensions.world` (or `aux_worlds.json`).
-  - Use WorldBook `position` cleanly: `0` (before char), `1` (after char), `4` (`atDepth` with `depth` and `role`), `7` (`outlet` with `outletName`).
+  - Use WorldBook `position` cleanly: `0` (before char), `1` (after char), `4` (`atDepth` with `depth` and `role`), `7` (`outlet` with `outletName`). Follow the CardApp state injection convention `position: 4, depth: 4, role: 0` (`depth: 0` is reserved for tone/style refresh), and ensure non-`constant` entries specify a non-empty `key` array.
   - Runtime frontend code for CardApps belongs in CardApp Studio (`public/scripts/extensions/card-app/studio/`), not in `card.json` prose fields.
 
 ## 3. Post-Replace WorldBook Merge Playbook
@@ -41,7 +41,7 @@ When a character card replacement stages snapshots at `/scratch/post-replace/pre
 - Inspect `/preset/current.json` (check symlink target first to know whether you are editing a global preset or a character-bound preset under `/character/by-avatar/<avatar>/bound-presets/<name>.json`).
 - Keep `prompts[]` modular: separate roleplay core rules, formatting constraints, and optional toggles into distinct entries with clear `name`, `role`, `injection_position` (`0` relative, `1` in-chat at `injection_depth` + `injection_order`, `2` attach existing), and explicit `enabled` state in `prompt_order` (`character_id: 100001`).
 - Never remove or corrupt built-in marker identifiers (`main`, `worldInfoBefore`, `personaDescription`, `charDescription`, `charPersonality`, `scenario`, `enhanceDefinitions`, `nsfw`, `worldInfoAfter`, `dialogueExamples`, `chatHistory`, `jailbreak`).
-- **Extract long procedural rules into Skills**: when a preset or orchestrator agent prompt grows bloated with domain playbooks or reference tables, move that reference material into `/skills/user/<scope>/<skill_name>/SKILL.md` (with optional `references/*.md`) so runtime agents load it on demand instead of paying constant prompt-token overhead on every turn.
+- **Extract long procedural rules into Skills**: when a preset or orchestrator agent prompt grows bloated with domain playbooks or reference tables, move that reference material into `/skills/<scope>/<skill_name>/SKILL.md` (with optional `references/*.md`) so runtime agents load it on demand instead of paying constant prompt-token overhead on every turn.
 - Keep `wb_prompt_simulate` as the verification step after structural preset or worldbook changes to verify final message ordering and token budget.
 
 ## 5. Regex Authoring & Mandatory Verification

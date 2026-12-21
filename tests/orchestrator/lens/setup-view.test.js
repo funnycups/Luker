@@ -171,7 +171,7 @@ describe('orchestrator/lens/views/setup-view.js', () => {
         await Promise.resolve();
         expect(inventoryFn).toHaveBeenCalledTimes(1);
 
-        const manageBtn = [...view.el.querySelectorAll('button')].find(b => b.textContent.includes('管理 Skills') || b.textContent.includes('Manage skills'));
+        const manageBtn = [...view.el.querySelectorAll('button')].find(b => b.textContent.includes('管理技能') || b.textContent.includes('管理 Skills') || b.textContent.includes('Manage skills'));
         expect(manageBtn).toBeTruthy();
         manageBtn.click();
         await new Promise(r => setTimeout(r, 10));

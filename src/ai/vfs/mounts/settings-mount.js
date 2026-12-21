@@ -1,10 +1,16 @@
+import { promises as fsPromises } from 'node:fs';
+import writeFileAtomic from 'write-file-atomic';
+
 import { RESERVED_LEDGER_PREFIX } from '../../turn-ledger.js';
 import { getSettings, loadOrInitializeSettings, saveSettings } from '../../../settings/service.js';
 import { getNamedDocRepo } from '../../../storage/index.js';
+import { isGitMetadataSegment, resolvePathWithinParent } from '../../../util.js';
 import {
     readBoundPresetSnapshot,
+    readCharLoreSnapshot,
     readCharacterCardSnapshot,
     writeBoundPresetDirect,
+    writeCharLoreDirect,
     writeCharacterCardDirect,
 } from './character-mount.js';
 import {
@@ -107,6 +113,8 @@ export async function readSettingsSliceSnapshot(owner, sliceName) {
             return { existed: true, kind: 'json', value: readRegexAllowlist(settings) };
         case 'regex_global':
             return { existed: true, kind: 'json', value: cloneJson(Array.isArray(settings.extension_settings?.regex) ? settings.extension_settings.regex : []) };
+        case 'world_info_global_select':
+            return { existed: true, kind: 'json', value: cloneJson(Array.isArray(settings.world_info_settings?.world_info?.globalSelect) ? settings.world_info_settings.world_info.globalSelect : []) };
         default:
             return { existed: false, kind: 'json', value: null };
     }
@@ -327,6 +335,25 @@ export async function writeSettingsSliceDirect(ctx, sliceName, nextValue, { skip
                 eventDomain: 'regex:global',
             });
             return;
+        case 'world_info_global_select':
+            if (!Array.isArray(nextValue)) throw vfsError('EINVAL', 'world_info_global_select must be a JSON array');
+            await updateSettingsSection(ctx, {
+                resourceId: 'settings:world_info_global_select',
+                path: '/settings/world_info_global_select.json',
+                label: 'Global Worldbook Selection',
+                domain: 'settings',
+                target: 'world_info_global_select',
+                readSlice: s => (Array.isArray(s.world_info_settings?.world_info?.globalSelect) ? s.world_info_settings.world_info.globalSelect : []),
+                applySlice: (s, v) => {
+                    if (!isPlainObject(s.world_info_settings)) s.world_info_settings = {};
+                    if (!isPlainObject(s.world_info_settings.world_info)) s.world_info_settings.world_info = {};
+                    s.world_info_settings.world_info.globalSelect = v;
+                },
+                nextValue,
+                skipLedger,
+                skipGate,
+            });
+            return;
         default:
             throw vfsError('ENOENT', `Unknown settings slice: ${sliceName}`);
     }
@@ -423,7 +450,7 @@ export async function writeGlobalStateDirect(ctx, namespace, nextValue, { skipLe
         kind: 'json',
         beforeSnapshot,
         afterSnapshot,
-        event: { domain: 'settings', target: `global-state:${namespace}`, action: beforeSnapshot.existed ? 'write' : 'create' },
+        event: { domain: 'global_state', target: namespace, action: beforeSnapshot.existed ? 'write' : 'create' },
         skipLedger,
     });
 }
@@ -446,7 +473,7 @@ export async function deleteGlobalStateDirect(ctx, namespace, { skipLedger = fal
         kind: 'json',
         beforeSnapshot,
         afterSnapshot: { existed: false, kind: 'json', value: null },
-        event: { domain: 'settings', target: `global-state:${namespace}`, action: 'delete' },
+        event: { domain: 'global_state', target: namespace, action: 'delete' },
         skipLedger,
     });
 }
@@ -473,7 +500,7 @@ export async function writeQuickReplyDirect(ctx, name, nextValue, { skipLedger =
         kind: 'json',
         beforeSnapshot,
         afterSnapshot,
-        event: { domain: 'settings', target: `quick_replies:${name}`, action: beforeSnapshot.existed ? 'write' : 'create' },
+        event: { domain: 'quick_reply', target: name, action: beforeSnapshot.existed ? 'write' : 'create' },
         skipLedger,
     });
 }
@@ -493,9 +520,148 @@ export async function deleteQuickReplyDirect(ctx, name, { skipLedger = false, sk
         kind: 'json',
         beforeSnapshot,
         afterSnapshot: { existed: false, kind: 'json', value: null },
-        event: { domain: 'settings', target: `quick_replies:${name}`, action: 'delete' },
+        event: { domain: 'quick_reply', target: name, action: 'delete' },
         skipLedger,
     });
+}
+
+// ────────────────────────── ComfyUI Workflows ──────────────────────────
+
+function isSafeComfyWorkflowStem(stem) {
+    if (typeof stem !== 'string' || !stem.trim()) return false;
+    if (stem.startsWith('.') || isGitMetadataSegment(stem)) return false;
+    if (/[/\\\0]/.test(stem) || stem === '..') return false;
+    return true;
+}
+
+function resolveComfyWorkflowFilePath(owner, stem) {
+    const dir = owner?.directories?.comfyWorkflows;
+    if (typeof dir !== 'string' || !dir.trim()) {
+        return null;
+    }
+    if (!isSafeComfyWorkflowStem(stem)) {
+        throw vfsError('EINVAL', `Invalid ComfyUI workflow name: ${stem}`);
+    }
+    const filePath = resolvePathWithinParent(dir, `${stem}.json`);
+    if (!filePath) {
+        throw vfsError('EINVAL', `Invalid ComfyUI workflow path: ${stem}`);
+    }
+    return filePath;
+}
+
+export async function readComfyWorkflowSnapshot(owner, name) {
+    const filePath = resolveComfyWorkflowFilePath(owner, name);
+    if (!filePath) {
+        return { existed: false, kind: 'json', value: null };
+    }
+    let raw;
+    try {
+        raw = await fsPromises.readFile(filePath, 'utf8');
+    } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+            return { existed: false, kind: 'json', value: null };
+        }
+        throw err;
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(raw);
+    } catch (err) {
+        throw vfsError('EINVAL', `ComfyUI workflow "${name}.json" is not valid JSON: ${err.message}`);
+    }
+    return { existed: true, kind: 'json', value: cloneJson(parsed) };
+}
+
+export async function writeComfyWorkflowDirect(ctx, name, nextValue, { skipLedger = false, skipGate = false } = {}) {
+    if (!isPlainObject(nextValue)) {
+        throw vfsError('EINVAL', `ComfyUI workflow must be a JSON object: /settings/comfy-workflows/${name}.json`);
+    }
+    const dir = ctx.owner?.directories?.comfyWorkflows;
+    if (typeof dir !== 'string' || !dir.trim()) {
+        throw vfsError('EINVAL', 'ComfyUI workflows directory is unavailable');
+    }
+    const filePath = resolveComfyWorkflowFilePath(ctx.owner, name);
+    const beforeSnapshot = await readComfyWorkflowSnapshot(ctx.owner, name);
+    const serialized = formatJson(nextValue);
+
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        await fsPromises.mkdir(dir, { recursive: true });
+        await writeFileAtomic(filePath, serialized, { encoding: 'utf8' });
+    }, { skipGate });
+
+    const afterSnapshot = await readComfyWorkflowSnapshot(ctx.owner, name);
+    await recordVfsMutation(ctx, {
+        resourceId: `comfy_workflow:${encodeResourceSeg(name)}`,
+        path: `/settings/comfy-workflows/${name}.json`,
+        label: `ComfyUI Workflow ${name}`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot,
+        event: {
+            domain: 'comfy_workflow',
+            target: name,
+            action: beforeSnapshot.existed ? 'write' : 'create',
+        },
+        skipLedger,
+    });
+}
+
+export async function deleteComfyWorkflowDirect(ctx, name, { skipLedger = false, skipGate = false } = {}) {
+    const filePath = resolveComfyWorkflowFilePath(ctx.owner, name);
+    if (!filePath) {
+        throw vfsError('ENOENT', `ComfyUI workflow not found: /settings/comfy-workflows/${name}.json`);
+    }
+    const beforeSnapshot = await readComfyWorkflowSnapshot(ctx.owner, name);
+    if (!beforeSnapshot.existed) {
+        throw vfsError('ENOENT', `ComfyUI workflow not found: /settings/comfy-workflows/${name}.json`);
+    }
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        try {
+            await fsPromises.unlink(filePath);
+        } catch (err) {
+            if (err?.code !== 'ENOENT') throw err;
+        }
+    }, { skipGate });
+
+    await recordVfsMutation(ctx, {
+        resourceId: `comfy_workflow:${encodeResourceSeg(name)}`,
+        path: `/settings/comfy-workflows/${name}.json`,
+        label: `ComfyUI Workflow ${name}`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot: { existed: false, kind: 'json', value: null },
+        event: {
+            domain: 'comfy_workflow',
+            target: name,
+            action: 'delete',
+        },
+        skipLedger,
+    });
+}
+
+async function listComfyWorkflowStems(owner) {
+    const dir = owner?.directories?.comfyWorkflows;
+    if (typeof dir !== 'string' || !dir.trim()) {
+        return [];
+    }
+    let entries;
+    try {
+        entries = await fsPromises.readdir(dir, { withFileTypes: true });
+    } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+            return [];
+        }
+        throw err;
+    }
+    const stems = [];
+    for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        if (entry.name.startsWith('.') || isGitMetadataSegment(entry.name)) continue;
+        const stem = stripJsonSuffix(entry.name);
+        if (!stem || !isSafeComfyWorkflowStem(stem)) continue;
+        stems.push(stem);
+    }
+    return stems.sort((a, b) => a.localeCompare(b));
 }
 
 // ────────────────────────── Scoped Regex Helpers ──────────────────────────
@@ -607,10 +773,30 @@ export function createSettingsMount(ctx) {
                     const snap = await readSettingsSliceSnapshot(ctx.owner, TOP_LEVEL_FILES[segs[0]]);
                     return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
                 }
-                if (segs[0] === 'quick_replies' || segs[0] === 'regex' || segs[0] === 'extensions' || segs[0] === 'global-state') {
+                if (segs[0] === 'world_info_char_lore.json') {
+                    const snap = await readCharLoreSnapshot(ctx.owner);
+                    return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+                }
+                if (
+                    segs[0] === 'quick_replies'
+                    || segs[0] === 'regex'
+                    || segs[0] === 'extensions'
+                    || segs[0] === 'global-state'
+                    || segs[0] === 'comfy-workflows'
+                ) {
                     return makeDirStat();
                 }
                 throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+            }
+
+            if (segs[0] === 'comfy-workflows' && segs.length === 2) {
+                const name = stripJsonSuffix(segs[1]);
+                if (!name || !isSafeComfyWorkflowStem(name)) {
+                    throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                }
+                const snap = await readComfyWorkflowSnapshot(ctx.owner, name);
+                if (!snap.existed) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
             }
 
             if (segs[0] === 'quick_replies' && segs.length === 2) {
@@ -689,11 +875,17 @@ export function createSettingsMount(ctx) {
                     makeDirent('chat_completion.json', 'file'),
                     makeDirent('connections.json', 'file'),
                     makeDirent('global_variables.json', 'file'),
+                    makeDirent('world_info_char_lore.json', 'file'),
                     makeDirent('quick_replies', 'directory'),
                     makeDirent('regex', 'directory'),
                     makeDirent('extensions', 'directory'),
                     makeDirent('global-state', 'directory'),
+                    makeDirent('comfy-workflows', 'directory'),
                 ];
+            }
+            if (segs.length === 1 && segs[0] === 'comfy-workflows') {
+                const stems = await listComfyWorkflowStems(ctx.owner);
+                return stems.map(name => makeDirent(`${name}.json`, 'file'));
             }
             if (segs.length === 1 && segs[0] === 'quick_replies') {
                 const list = await getNamedDocRepo().list(ctx.owner.handle, QUICK_REPLIES_BUCKET);
@@ -739,16 +931,18 @@ export function createSettingsMount(ctx) {
                     try {
                         const { scripts } = await readCharacterRegexScripts(ctx);
                         return scripts.filter(s => s?.id).map(s => makeDirent(`${s.id}.json`, 'file'));
-                    } catch {
-                        return [];
+                    } catch (err) {
+                        if (err?.code === 'ENOENT') return [];
+                        throw err;
                     }
                 }
                 if (segs.length === 2 && segs[1] === 'preset') {
                     try {
                         const { scripts } = await readActivePresetRegexScripts(ctx);
                         return scripts.filter(s => s?.id).map(s => makeDirent(`${s.id}.json`, 'file'));
-                    } catch {
-                        return [];
+                    } catch (err) {
+                        if (err?.code === 'ENOENT') return [];
+                        throw err;
                     }
                 }
             }
@@ -759,6 +953,17 @@ export function createSettingsMount(ctx) {
             const fullPath = `/settings/${segs.join('/')}`;
             if (segs.length === 1 && Object.prototype.hasOwnProperty.call(TOP_LEVEL_FILES, segs[0])) {
                 const snap = await readSettingsSliceSnapshot(ctx.owner, TOP_LEVEL_FILES[segs[0]]);
+                return formatJson(snap.value);
+            }
+            if (segs.length === 1 && segs[0] === 'world_info_char_lore.json') {
+                const snap = await readCharLoreSnapshot(ctx.owner);
+                return formatJson(snap.value);
+            }
+            if (segs[0] === 'comfy-workflows' && segs.length === 2) {
+                const name = stripJsonSuffix(segs[1]);
+                if (!name || !isSafeComfyWorkflowStem(name)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                const snap = await readComfyWorkflowSnapshot(ctx.owner, name);
+                if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
                 return formatJson(snap.value);
             }
             if (segs[0] === 'quick_replies' && segs.length === 2) {
@@ -824,6 +1029,18 @@ export function createSettingsMount(ctx) {
             if (segs.length === 1 && Object.prototype.hasOwnProperty.call(TOP_LEVEL_FILES, segs[0])) {
                 const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
                 await writeSettingsSliceDirect(ctx, TOP_LEVEL_FILES[segs[0]], parsed);
+                return;
+            }
+            if (segs.length === 1 && segs[0] === 'world_info_char_lore.json') {
+                const parsed = parseJsonWrite(content, fullPath, { expectArray: true });
+                await writeCharLoreDirect(ctx, parsed);
+                return;
+            }
+            if (segs[0] === 'comfy-workflows' && segs.length === 2) {
+                const name = stripJsonSuffix(segs[1]);
+                if (!name) throw vfsError('EINVAL', `ComfyUI workflow filename must end in .json: ${fullPath}`);
+                const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+                await writeComfyWorkflowDirect(ctx, name, parsed);
                 return;
             }
             if (segs[0] === 'quick_replies' && segs.length === 2) {
@@ -900,6 +1117,12 @@ export function createSettingsMount(ctx) {
 
         async rm(segs) {
             const fullPath = `/settings/${segs.join('/')}`;
+            if (segs[0] === 'comfy-workflows' && segs.length === 2) {
+                const name = stripJsonSuffix(segs[1]);
+                if (!name) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                await deleteComfyWorkflowDirect(ctx, name);
+                return;
+            }
             if (segs[0] === 'quick_replies' && segs.length === 2) {
                 const name = stripJsonSuffix(segs[1]);
                 if (!name) throw vfsError('ENOENT', `Not found: ${fullPath}`);

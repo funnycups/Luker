@@ -66,7 +66,7 @@ Preset-library modes (`ORCH_PRESET_MODES`): `spec`, `agenda`, `loop`, `director`
 ## 4. Workbench (`workbench`)
 
 ### VFS Path
-- `/settings/extensions/workbench.json` [RW]: Workbench settings (`extension_settings.workbench`), including AI slot assignments (`ai`), custom Ask system prompt override (`ask.systemPrompt`), and user-authored Agent custom tools (`customTools[]`).
+- `/settings/extensions/workbench.json` [RW]: Workbench settings (`extension_settings.workbench`), including AI slot assignments (`ai`), custom Ask system prompt override (`ask.systemPrompt`), visible/denied skills config (`skills`: `{ visible: string[], deny: string[] }`, default `{ visible: ['*'], deny: [] }`), and user-authored Agent custom tools (`customTools[]`).
 
 ### Custom Tools Schema (`extension_settings.workbench.customTools[]`)
 - `seededDefaultCustomTools` (`boolean`): tracks one-time seeding of built-in example tools (`web_search`) so user deletions are never overwritten on reload.

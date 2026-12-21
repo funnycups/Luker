@@ -240,6 +240,7 @@ export function createSkillRepository(dataRoot) {
         if (scope === 'all') {
             const all = [];
             all.push(...(await listScope({ kind: 'global' })));
+            all.push(...(await listScope({ kind: 'workbench' })));
             const presetRoot = join(skillsRoot, 'preset');
             const presetNames = await readdirIfExists(presetRoot);
             for (const name of presetNames) {

@@ -60,13 +60,15 @@ import { router as docsRouter } from '../endpoints/docs.js';
 import { createSkillsRouter } from '../endpoints/skills.js';
 import { createSkillRepository } from '../skills/repository.js';
 import { createMemoryIndex } from '../skills/memory-index.js';
-import { ensureFreshInstallPopulate } from '../skills/bundled.js';
-import { runGatedWrite } from '../sync/in-progress-gate.js';
+import {
+    resetBundledSkillPopulateState,
+    setBundledSkillsDefaultRoot,
+    tryEnsureBundledSkillsPopulated,
+} from '../skills/bundled.js';
 import { wsTicketRouter } from '../ws-ticket-router.js';
 import { generationControlRouter } from '../endpoints/generation-control.js';
 import { router as trashRouter } from '../endpoints/trash.js';
 import { setSkillMemoryIndexInvalidator, setSkillUserResourceEvictor } from '../skills/index-invalidation.js';
-import { isReadOnly } from '../storage/read-only-mode.js';
 
 /**
  * The skillResourcesByUser cache stores one { repository, memoryIndex }
@@ -74,14 +76,6 @@ import { isReadOnly } from '../storage/read-only-mode.js';
  * @type {Map<string, { repository: ReturnType<typeof createSkillRepository>, memoryIndex: ReturnType<typeof createMemoryIndex> }>}
  */
 const skillResourcesByUser = new Map();
-
-/**
- * Tracks user handles that have already run `ensureFreshInstallPopulate` in
- * this server process so bundled skills are only seeded once per user unless
- * their runtime resources are evicted (e.g. account delete/reset/overwrite).
- * @type {Set<string>}
- */
-const populatedUsers = new Set();
 
 setSkillMemoryIndexInvalidator((handle) => {
     const pending = skillResourcesByUser.get(handle)?.memoryIndex?.invalidate?.();
@@ -94,7 +88,7 @@ setSkillMemoryIndexInvalidator((handle) => {
 
 setSkillUserResourceEvictor((handle) => {
     skillResourcesByUser.delete(handle);
-    populatedUsers.delete(handle);
+    resetBundledSkillPopulateState(handle);
 });
 
 /**
@@ -208,24 +202,21 @@ export function setupPrivateEndpoints(app) {
         return entry;
     }
 
+    const configuredDefaultRoot = app.get('lukerDefaultRoot');
+    if (configuredDefaultRoot) {
+        setBundledSkillsDefaultRoot(configuredDefaultRoot);
+    }
+
     app.use('/api/skills', async (req, res, next) => {
-        try {
-            const handle = req.user?.profile?.handle;
-            if (!isReadOnly() && handle && !populatedUsers.has(handle)) {
-                populatedUsers.add(handle);
-                const defaultRoot = app.get('lukerDefaultRoot');
-                if (defaultRoot && req.user?.directories?.root) {
-                    const userRoot = req.user.directories.root;
-                    await runGatedWrite({ handle, userRoot }, () => ensureFreshInstallPopulate({
-                        defaultRoot,
-                        userRoot,
-                    }));
-                }
-            }
-        } catch (e) {
-            // Don't block the request on populate failure; bundled skills are
-            // a convenience, not a correctness requirement.
-            console.warn('[skills] ensureFreshInstallPopulate failed:', e?.message ?? e);
+        const handle = req.user?.profile?.handle;
+        const userRoot = req.user?.directories?.root;
+        const defaultRoot = app.get('lukerDefaultRoot');
+        if (handle && userRoot && defaultRoot) {
+            await tryEnsureBundledSkillsPopulated({
+                handle,
+                userRoot,
+                defaultRoot,
+            });
         }
         next();
     }, createSkillsRouter({

@@ -285,6 +285,7 @@ export function buildScopePickerHtml({
     <div class="luker_skill_scope_picker_title">${esc(title)}</div>
     <div class="luker_skill_scope_picker_kinds">
         ${kindRadio('global', 'Global')}
+        ${kindRadio('workbench', 'Workbench')}
         ${kindRadio('preset', 'Preset')}
         ${kindRadio('orch-preset', 'Orchestrator preset')}
         ${kindRadio('character', 'Character')}
@@ -375,6 +376,10 @@ export async function pickTargetScope(context, t = (s) => s, title = '', suggest
             const kind = dlg.querySelector('input[name="luker_skill_scope_kind"]:checked')?.value || 'global';
             if (kind === 'global') {
                 chosen = { kind: 'global' };
+                return true;
+            }
+            if (kind === 'workbench') {
+                chosen = { kind: 'workbench' };
                 return true;
             }
             if (kind === 'preset') {

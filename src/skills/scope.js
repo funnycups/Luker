@@ -39,6 +39,8 @@ export function encodeScopePath(scope) {
     switch (scope.kind) {
         case 'global':
             return 'global';
+        case 'workbench':
+            return 'workbench';
         case 'preset':
             // Preset scope is keyed by preset name alone. The earlier
             // (apiId, name) shape forced users to bind skills to a specific
@@ -68,6 +70,9 @@ export function decodeScopePath(path) {
         case 'global':
             if (parts.length !== 1) throw new Error('global scope has no sub-path');
             return { kind: 'global' };
+        case 'workbench':
+            if (parts.length !== 1) throw new Error('workbench scope has no sub-path');
+            return { kind: 'workbench' };
         case 'preset':
             if (parts.length !== 2) throw new Error('preset scope path: preset/<name>');
             return { kind: 'preset', name: parts[1] };
@@ -100,6 +105,7 @@ export function scopeLabel(scope) {
     if (!scope || typeof scope !== 'object') return 'unknown';
     switch (scope.kind) {
         case 'global': return 'global';
+        case 'workbench': return 'workbench';
         case 'preset': return `preset:${scope.name}`;
         case 'orch-preset': return `orch:${scope.mode}/${scope.name}`;
         case 'character': return `character:${scope.characterFile}`;

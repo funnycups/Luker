@@ -22,7 +22,7 @@ All main drawers live inside `#top-settings-holder`.
 | Extensions | `#extensions-settings-button` | `.drawer-icon` | `#rm_extensions_block` (`#extensions_settings`, `#extensions_settings2`) |
 | Persona Management | `#persona-management-button` | `.drawer-icon` | `#PersonaManagement` |
 | Character Management | `#rightNavHolder` | `#rightNavDrawerIcon` | `#right-nav-panel` (`#rm_button_characters`, `#rm_button_create`, `#rm_button_group_chats`, `#character_popup`) |
-| Workbench Entry | `#workbench_topbar_holder` | `#workbench_topbar_drawer` | Extension wand item `#luker_workbench_wand_item`; native AI triggers `#workbench_card_ai_btn`, `#workbench_world_ai_btn` |
+| Workbench Entry | `#workbench_topbar_holder` | `#workbench_topbar_drawer` | Extension wand item `#luker_workbench_wand_item`; native AI triggers `#workbench_card_ai_btn`, `#workbench_world_ai_btn`, `#workbench_preset_ai_btn` |
 
 Core chat & overlay containers:
 - Chat viewport & composer: `#sheld`, `#chat`, `#form_sheld`, `#send_form`, `#send_textarea`

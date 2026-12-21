@@ -242,7 +242,7 @@ describe.each(['fs', 'sqlite'])('src/ai/turn-ledger (%s engine)', (storageMode) 
             ledger.recordMutation(owner, {
                 turnId: id,
                 resourceId: `skill:global:${id}/SKILL.md`,
-                path: `/skills/user/global/${id}/SKILL.md`,
+                path: `/skills/global/${id}/SKILL.md`,
                 label: id,
                 kind: 'text',
                 readBefore: { existed: false, value: null },
@@ -259,7 +259,7 @@ describe.each(['fs', 'sqlite'])('src/ai/turn-ledger (%s engine)', (storageMode) 
         expect(indexDoc.turns.map(t => t.turnId)).toEqual(['turn-2', 'turn-3']);
     });
 
-    test('reports conflicts without mutating conflicting resource while reverting clean resources and skipping no-ops', async () => {
+    test('aborts atomically with zero disk writes when any resource conflicts during revertTurn preflight', async () => {
         const ledger = createTurnLedgerManager();
         ledger.beginTurn(owner, { sessionId: 'sess-mix', turnId: 'turn-mix', tabId: null });
 
@@ -314,7 +314,7 @@ describe.each(['fs', 'sqlite'])('src/ai/turn-ledger (%s engine)', (storageMode) 
         });
 
         expect(result.ok).toBe(false);
-        expect(result.reverted).toEqual(['res-clean']);
+        expect(result.reverted).toEqual([]);
         expect(result.skippedNoop).toEqual(['res-noop']);
         expect(result.conflicts).toHaveLength(1);
         expect(result.conflicts[0]).toEqual(expect.objectContaining({
@@ -323,7 +323,8 @@ describe.each(['fs', 'sqlite'])('src/ai/turn-ledger (%s engine)', (storageMode) 
             label: 'Preset A',
             reason: expect.any(String),
         }));
-        expect(applied).toEqual([{ resourceId: 'res-clean', action: 'delete', nextValue: undefined }]);
+        expect(applied).toEqual([]);
+        expect(liveState.get('res-clean')).toEqual({ existed: true, kind: 'json', value: { created: true } });
         expect(liveState.get('res-conflict').value).toEqual({ temperature: 1.2 });
     });
 

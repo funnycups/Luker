@@ -86,17 +86,23 @@ describe('Unified Workbench Agent loop, tools, turn lifecycle, and inline diff/u
         expect(textOnlyNames).not.toContain('wb_app_capture');
     });
 
-    test('askSystemPrompt provides concise action-oriented VFS & skills prompt and honors non-empty custom override', () => {
+    test('askSystemPrompt provides concise action-oriented VFS prompt, dynamic <available_skills>, and honors non-empty custom override', () => {
         const def = askSystemPrompt();
-        expect(def).toContain('/skills/system/luker-vfs-and-schemas/SKILL.md');
-        expect(def).toContain('/skills/system/luker-troubleshooting/SKILL.md');
-        expect(def).toContain('/skills/system/luker-authoring-playbooks/SKILL.md');
-        expect(def).toContain('/skills/system/luker-ui-and-code-map/SKILL.md');
+        expect(def).toContain('/skills/');
+        expect(def).not.toContain('/skills/system/');
         expect(def).toContain('wb_bash');
         expect(def).toContain('/scratch');
         expect(askSystemPrompt('')).toBe(def);
         expect(askSystemPrompt('   ')).toBe(def);
         expect(askSystemPrompt('Custom override prompt')).toBe('Custom override prompt');
+
+        const withSkills = askSystemPrompt('', [
+            { name: 'luker-vfs-and-schemas', scope: { kind: 'workbench' }, description: 'VFS schemas' },
+            { name: 'luker-troubleshooting', scope: { kind: 'workbench' }, description: 'Troubleshooting' },
+        ]);
+        expect(withSkills).toContain('<available_skills>');
+        expect(withSkills).toContain('/skills/workbench/luker-vfs-and-schemas/SKILL.md');
+        expect(withSkills).toContain('/skills/workbench/luker-troubleshooting/SKILL.md');
     });
 
     test('runAsk runs flushPendingWrites -> turns/begin -> vfs/page tools -> turns/finalize and completes on plain text', async () => {

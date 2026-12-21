@@ -152,6 +152,7 @@ import {
     restoreSettingsSnapshot,
     saveSettings,
 } from './settings/service.js';
+import { tryEnsureBundledSkillsPopulated } from './skills/bundled.js';
 import { invalidateSkillMemoryIndex } from './skills/index-invalidation.js';
 import { SKILL_REFUSAL_CODES, createSkillRepository } from './skills/repository.js';
 import {
@@ -968,7 +969,10 @@ export function createPluginContext({ host, pluginInfo, pluginDir = null, regist
             const wrapped = {};
 
             for (const method of SKILL_READ_METHODS) {
-                wrapped[method] = (...args) => repo[method](...args);
+                wrapped[method] = async (...args) => {
+                    await tryEnsureBundledSkillsPopulated({ handle, userRoot });
+                    return await repo[method](...args);
+                };
             }
 
             for (const method of SKILL_WRITE_METHODS) {

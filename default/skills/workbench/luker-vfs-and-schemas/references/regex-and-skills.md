@@ -49,18 +49,17 @@
 - **ReDoS auto-pause**: every regex run is timed; a script taking `>= 500ms` (`REGEX_HARD_THRESHOLD_MS`) on a single run is paused for the remainder of the session unless fixed or explicitly marked `allowSlow: true`.
 - Always verify patterns via `wb_regex_test` (runs inside Luker's isolated WebWorker sandbox with `AbortSignal`).
 
-## User Skills VFS Paths & Canonical Scopes
+## Skills VFS Paths & Canonical Scopes
 
-Matches `src/skills/scope.js` (`encodeScopePath` / `decodeScopePath`) exactly:
+Matches `src/skills/scope.js` (`encodeScopePath` / `decodeScopePath`) and `<userRoot>/skills/` 1:1 (all 5 scopes are `[RW]`):
 
 | Scope Kind | VFS Path | Notes |
 |---|---|---|
-| `global` | `/skills/user/global/<skill_name>/...` | Available across all sessions |
-| `preset` | `/skills/user/preset/<preset_name>/<skill_name>/...` | Keyed by `<preset_name>` only (no `apiId` segment) |
-| `orch-preset` | `/skills/user/orch-preset/<mode>/<preset>/<skill_name>/...` | `<mode>` must be `spec`, `agenda`, `loop`, or `director` |
-| `character` | `/skills/user/character/<avatar>/<skill_name>/...` | Scoped to a specific character avatar file |
-
-System skills live at `/skills/system/<skill_name>/...` and are strictly read-only (`EROFS`).
+| `workbench` | `/skills/workbench/<skill_name>/...` | Workbench Agent skills (auto-seeded from `default/skills/workbench/`, isolated from Orchestrator RP and main RP chat) |
+| `global` | `/skills/global/<skill_name>/...` | Shared across all sessions |
+| `preset` | `/skills/preset/<preset_name>/<skill_name>/...` | Keyed by `<preset_name>` only (no `apiId` segment) |
+| `orch-preset` | `/skills/orch-preset/<mode>/<preset>/<skill_name>/...` | `<mode>` must be `spec`, `agenda`, `loop`, or `director` |
+| `character` | `/skills/character/<avatar>/<skill_name>/...` | Scoped to a specific character avatar file |
 
 ### Skill Package & Frontmatter Rules (`src/skills/frontmatter-parser.js`)
 

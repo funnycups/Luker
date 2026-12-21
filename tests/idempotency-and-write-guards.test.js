@@ -1184,6 +1184,8 @@ describe('GATED_ROUTES and QUOTA_ENFORCED_PATH_PREFIXES coverage', () => {
             '/api/sd/comfy/save-workflow',
             '/api/vector/insert',
             '/api/secrets/write',
+            '/api/skills/workbench',
+            '/api/skills/workbench/my-skill/file/write',
             '/api/skills/orch-preset',
             '/api/skills/orch-preset%2Fspec%2FMyPreset',
             '/api/skills/orch-preset%2Fspec%2FMyPreset/my-skill/file/write',

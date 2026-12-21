@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { InMemoryFs } from 'just-bash';
 
+import { encodeScopePath } from '../../skills/scope.js';
 import { getChat } from '../../chats/service.js';
 import { getSettings } from '../../settings/service.js';
 import { getStorageEngine } from '../../storage/index.js';
@@ -35,12 +36,14 @@ import {
     readChatFloorSnapshot,
     readChatMetadataSnapshot,
     readFloorStateSnapshotForVfs,
+    readGroupMetadataSnapshot,
     readMgEdgesSnapshot,
     readMgNodeSnapshot,
     readPlainChatStateSnapshot,
     writeChatFloorDirect,
     writeChatMetadataDirect,
     writeFloorStateDirect,
+    writeGroupMetadataDirect,
     writeMgEdgesDirect,
     writeMgNodeDirect,
     writePlainChatStateDirect,
@@ -57,13 +60,16 @@ import {
 } from './mounts/preset-mount.js';
 import {
     createSettingsMount,
+    deleteComfyWorkflowDirect,
     deleteExtensionSettingsDirect,
     deleteGlobalStateDirect,
     deleteQuickReplyDirect,
+    readComfyWorkflowSnapshot,
     readExtensionSettingsSnapshot,
     readGlobalStateSnapshot,
     readQuickReplySnapshot,
     readSettingsSliceSnapshot,
+    writeComfyWorkflowDirect,
     writeExtensionSettingsDirect,
     writeGlobalStateDirect,
     writeQuickReplyDirect,
@@ -91,6 +97,7 @@ import {
 import {
     decodeResourceSeg,
     dirnameVfs,
+    encodeResourceSeg,
     formatJson,
     makeDirStat,
     makeDirent,
@@ -161,6 +168,26 @@ function splitThreeEncoded(tail, delimiter, resourceId) {
     return parts.map(decodeResourceSeg);
 }
 
+const ENV_NON_EXTENSION_KEYS = new Set([
+    'disabledExtensions',
+    'notifyUpdates',
+    'character_allowed_regex',
+    'preset_allowed_regex',
+    'regex_presets',
+    'regex_perf_detection',
+    'expressionOverrides',
+    'character_editor_assistant',
+    'completion_preset_assistant',
+]);
+
+function normalizeExtKeyForMatch(name) {
+    return String(name || '')
+        .trim()
+        .replace(/^third-party\//i, '')
+        .toLowerCase()
+        .replace(/[-_]+/g, '');
+}
+
 async function buildEnvDoc(ctx) {
     const settings = (await getSettings(ctx.owner)) || {};
     let storageEngine = 'unknown';
@@ -169,12 +196,23 @@ async function buildEnvDoc(ctx) {
     } catch {
         // Storage may not be initialized in edge cases
     }
+    const extSettings = settings.extension_settings && typeof settings.extension_settings === 'object'
+        ? settings.extension_settings
+        : {};
+    const disabledExtensions = Array.isArray(extSettings.disabledExtensions)
+        ? [...new Set(extSettings.disabledExtensions.map(v => String(v || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+        : [];
+    const disabledMatchSet = new Set(disabledExtensions.map(normalizeExtKeyForMatch));
+    const enabledExtensions = Object.keys(extSettings)
+        .filter((key) => !ENV_NON_EXTENSION_KEYS.has(key) && !disabledMatchSet.has(normalizeExtKeyForMatch(key)))
+        .sort((a, b) => a.localeCompare(b));
     return {
         sessionId: ctx.sessionId,
         turnId: ctx.turnId,
         activeTabContext: ctx.activeTabContext || null,
         mainApi: settings.main_api || 'openai',
-        enabledExtensions: Object.keys(settings.extension_settings || {}).sort((a, b) => a.localeCompare(b)),
+        enabledExtensions,
+        disabledExtensions,
         storageEngine,
         pageConnected: typeof ctx.pageRpc === 'function',
     };
@@ -194,7 +232,6 @@ async function buildEnvDoc(ctx) {
  *   pageRpc?: ((action: string, payload?: any) => Promise<any>) | null,
  *   onMutated?: ((event: any) => Promise<void> | void) | null,
  *   repoRoot?: string,
- *   systemSkillsDir?: string,
  *   docsDir?: string,
  *   scriptsDir?: string,
  *   thirdPartyExtensionsDir?: string,
@@ -211,7 +248,7 @@ export function createLukerVfs({
     pageRpc = null,
     onMutated = null,
     repoRoot = DEFAULT_REPO_ROOT,
-    systemSkillsDir = path.join(repoRoot, 'src', 'ai', 'skills'),
+    defaultRoot = null,
     docsDir = path.join(repoRoot, 'docs'),
     scriptsDir = path.join(repoRoot, 'public', 'scripts'),
     thirdPartyExtensionsDir = path.join(repoRoot, 'public', 'scripts', 'extensions', 'third-party'),
@@ -231,7 +268,7 @@ export function createLukerVfs({
         turnLedger: turnLedger ?? null,
         pageRpc: pageRpc ?? null,
         onMutated: onMutated ?? null,
-        systemSkillsDir,
+        defaultRoot,
         docsDir,
         scriptsDir,
         thirdPartyExtensionsDir,
@@ -397,6 +434,12 @@ export function createLukerVfs({
             const target = parseChatKey(decodeResourceSeg(resourceId.slice('chat_meta:'.length)));
             return await readChatMetadataSnapshot(owner, target);
         }
+        if (resourceId.startsWith('group:')) {
+            return await readGroupMetadataSnapshot(owner, decodeResourceSeg(resourceId.slice('group:'.length)));
+        }
+        if (resourceId.startsWith('comfy_workflow:')) {
+            return await readComfyWorkflowSnapshot(owner, decodeResourceSeg(resourceId.slice('comfy_workflow:'.length)));
+        }
         if (resourceId.startsWith('chat_floor:')) {
             const [chatKey, idxStr] = splitTwoEncoded(resourceId.slice('chat_floor:'.length), '#', resourceId);
             return await readChatFloorSnapshot(owner, parseChatKey(chatKey), Number(idxStr));
@@ -434,6 +477,103 @@ export function createLukerVfs({
             return await readUserSkillFileSnapshot(owner, scope, skillName, relPath);
         }
         throw vfsError('EINVAL', `Unsupported resourceId for readResourceState: ${resourceId}`);
+    }
+
+    async function preflightResourceState({ resourceId, action, plannedDeletes = new Set() } = {}) {
+        const id = String(resourceId || '');
+        if (action !== 'delete') return;
+
+        if (id.startsWith('card:')) {
+            return { status: 'conflict', reason: `Cannot revert-delete character card via VFS: ${id}` };
+        }
+        if (id.startsWith('group:')) {
+            return { status: 'conflict', reason: `Cannot revert-delete group via VFS: ${id}` };
+        }
+        if (id.startsWith('bound_preset:')) {
+            const [avatar, presetName] = splitTwoEncoded(id.slice('bound_preset:'.length), '#', id);
+            const allStates = await listBoundPresetStateNamespacesForAvatar(owner, avatar, presetName);
+            const survivingStates = allStates.filter(ns =>
+                !plannedDeletes.has(`bound_preset_state:${encodeResourceSeg(avatar)}#${encodeResourceSeg(presetName)}#${encodeResourceSeg(ns)}`),
+            );
+            if (survivingStates.length > 0) {
+                return {
+                    status: 'conflict',
+                    reason: `Refusing to revert-delete bound preset "${presetName}" on ${avatar} because surviving state namespaces remain: ${survivingStates.join(', ')}`,
+                };
+            }
+            return;
+        }
+        if (id.startsWith('preset:')) {
+            const [apiId, name] = splitTwoEncoded(id.slice('preset:'.length), ':', id);
+            const { stateNamespaces, skillNames } = await inspectGlobalPresetSurvivingChildren(owner, apiId, name);
+            const survivingStates = stateNamespaces.filter(ns =>
+                !plannedDeletes.has(`state:preset:${encodeResourceSeg(apiId)}:${encodeResourceSeg(name)}#${encodeResourceSeg(ns)}`),
+            );
+            const scopeEncoded = encodeScopePath({ kind: 'preset', name });
+            const survivingSkills = skillNames.filter(skillName =>
+                !plannedDeletes.has(`skill:${encodeResourceSeg(scopeEncoded)}:${encodeResourceSeg(skillName)}/${encodeResourceSeg('SKILL.md')}`),
+            );
+            if (survivingStates.length > 0 || survivingSkills.length > 0) {
+                return {
+                    status: 'conflict',
+                    reason: `Refusing to revert-delete preset ${apiId}/${name} because surviving child resources remain`,
+                };
+            }
+            return;
+        }
+        if (id.startsWith('wb_meta:')) {
+            const bookName = decodeResourceSeg(id.slice('wb_meta:'.length));
+            const allEntryIds = await listWorldBookEntryIds(owner, bookName);
+            const survivingEntryIds = allEntryIds.filter(uidKey =>
+                !plannedDeletes.has(`wb_entry:${encodeResourceSeg(bookName)}#${uidKey}`),
+            );
+            if (survivingEntryIds.length > 0) {
+                return {
+                    status: 'conflict',
+                    reason: `Refusing to revert-delete worldbook "${bookName}" because surviving entries remain: ${survivingEntryIds.join(', ')}`,
+                };
+            }
+            return;
+        }
+        if (id.startsWith('chat_floor:')) {
+            const [chatKey, idxStr] = splitTwoEncoded(id.slice('chat_floor:'.length), '#', id);
+            const idx = Number(idxStr);
+            const target = parseChatKey(chatKey);
+            const liveChat = await getChat(owner, target);
+            const liveLen = Array.isArray(liveChat?.body) ? liveChat.body.length : 0;
+            if (!Number.isInteger(idx) || idx < 0 || idx >= liveLen) {
+                return {
+                    status: 'conflict',
+                    reason: `Refusing to revert-delete chat floor #${idx} outside live chat length ${liveLen}`,
+                };
+            }
+            const encodedChatKey = encodeResourceSeg(chatKey);
+            for (let later = idx + 1; later < liveLen; later += 1) {
+                if (!plannedDeletes.has(`chat_floor:${encodedChatKey}#${later}`)) {
+                    return {
+                        status: 'conflict',
+                        reason: `Refusing to revert-delete non-tail chat floor #${idx} because later floors exist (chat length ${liveLen})`,
+                    };
+                }
+            }
+            return;
+        }
+        if (id.startsWith('skill:')) {
+            const { scope, skillName, relPath } = parseSkillResourceId(id);
+            if (relPath === 'SKILL.md') {
+                const auxFiles = await listUserSkillAuxFiles(owner, scope, skillName);
+                const scopeEncoded = encodeScopePath(scope);
+                const survivingAux = auxFiles.filter(aux =>
+                    !plannedDeletes.has(`skill:${encodeResourceSeg(scopeEncoded)}:${encodeResourceSeg(skillName)}/${encodeResourceSeg(aux)}`),
+                );
+                if (survivingAux.length > 0) {
+                    return {
+                        status: 'conflict',
+                        reason: `Refusing to revert-delete skill "${skillName}" because surviving auxiliary files remain: ${survivingAux.join(', ')}`,
+                    };
+                }
+            }
+        }
     }
 
     async function applyResourceState({ resourceId, action, nextValue } = {}) {
@@ -530,6 +670,17 @@ export function createLukerVfs({
         if (id.startsWith('chat_meta:')) {
             const chatKey = decodeResourceSeg(id.slice('chat_meta:'.length));
             await writeChatMetadataDirect(ctx, parseChatKey(chatKey), chatKey, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('group:')) {
+            if (isDelete) throw vfsError('EINVAL', `Cannot revert-delete group via VFS: ${id}`);
+            await writeGroupMetadataDirect(ctx, decodeResourceSeg(id.slice('group:'.length)), nextValue, opts);
+            return;
+        }
+        if (id.startsWith('comfy_workflow:')) {
+            const name = decodeResourceSeg(id.slice('comfy_workflow:'.length));
+            if (isDelete) await deleteComfyWorkflowDirect(ctx, name, opts);
+            else await writeComfyWorkflowDirect(ctx, name, nextValue, opts);
             return;
         }
         if (id.startsWith('chat_floor:')) {
@@ -694,7 +845,7 @@ export function createLukerVfs({
             }
             const mount = mounts[segs[0]];
             if (!mount) throw vfsError('EROFS', `Cannot write outside mounted roots: ${resolved}`);
-            await mount.writeFile(segs.slice(1), content, options);
+            return await mount.writeFile(segs.slice(1), content, options);
         },
 
         async appendFile(p, content, options) {
@@ -884,6 +1035,7 @@ export function createLukerVfs({
         // ────────────────────────── TurnLedger Helpers ──────────────────────────
 
         readResourceState,
+        preflightResourceState,
         applyResourceState,
         async applyRevertedResource(resourceDescriptor, status, nextValue) {
             const resourceId = typeof resourceDescriptor === 'string'

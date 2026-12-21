@@ -9,6 +9,7 @@
  *
  * Scope shapes:
  *   { kind: 'global' }
+ *   { kind: 'workbench' }
  *   { kind: 'preset', name: string }
  *   { kind: 'orch-preset', mode: 'spec'|'agenda'|'loop'|'director', name: string }
  *   { kind: 'character', characterFile: string }
@@ -33,6 +34,7 @@
 function scopeToUrl(scope) {
     if (scope === 'all' || !scope) return 'all';
     if (scope.kind === 'global') return 'global';
+    if (scope.kind === 'workbench') return 'workbench';
     if (scope.kind === 'preset') {
         return `preset/${scope.name}`;
     }
@@ -200,8 +202,19 @@ export function createSkillsApi({ getRequestHeaders }) {
             });
         },
 
-        importBundled() {
-            return jsonFetch('/api/skills/import-bundled', { method: 'POST' });
+        importBundled(opts = null) {
+            const hasScope = Boolean(opts && typeof opts === 'object' && opts.scope !== undefined && opts.scope !== null);
+            const hasName = Boolean(opts && typeof opts === 'object' && opts.name !== undefined && opts.name !== null);
+            if (!hasScope && !hasName) {
+                return jsonFetch('/api/skills/import-bundled', { method: 'POST' });
+            }
+            const payload = {};
+            if (hasScope) payload.scope = opts.scope;
+            if (hasName) payload.name = opts.name;
+            return jsonFetch('/api/skills/import-bundled', {
+                method: 'POST',
+                body: JSON.stringify(payload),
+            });
         },
 
         listBundledManifest() {

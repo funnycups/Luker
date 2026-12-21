@@ -78,29 +78,35 @@ export function describeBundledImportResult(result, t = (s) => s) {
 /**
  * Compute per-row install state for the bundled browser.
  *
- * For each bundled manifest entry, look for a same-named GLOBAL-scope skill in
- * `installedSkills`. If found and `installedHash` matches → installed_match;
- * if found but differs → installed_differ; otherwise → not_installed.
+ * For each bundled manifest entry, match against `installedSkills` by
+ * `(scope.kind, name)` (defaulting bundled entries without `scope` to
+ * `{ kind: 'global' }`). If found and `installedHash` matches →
+ * installed_match; if found but differs → installed_differ; otherwise →
+ * not_installed.
  *
- * @param {Array<{name:string, installedHash:string, fileCount:number, totalBytes:number, description:string}>} bundled
+ * @param {Array<{name:string, scope?:{kind:string}, installedHash:string, fileCount:number, totalBytes:number, description:string}>} bundled
  * @param {Array<{name:string, scope:object, installedHash:string}>} installedSkills
- * @returns {Array<{name:string, state:'installed_match'|'installed_differ'|'not_installed', description:string, fileCount:number, totalBytes:number, installedHash:string, localHash?:string}>}
+ * @returns {Array<{name:string, scope:{kind:string}, state:'installed_match'|'installed_differ'|'not_installed', description:string, fileCount:number, totalBytes:number, installedHash:string, localHash?:string}>}
  */
 export function computeInstallStates(bundled, installedSkills) {
     if (!Array.isArray(bundled)) return [];
-    // Build a name → local hash map, restricted to global scope. We use Map
-    // for stable lookup and to avoid silently shadowing entries via Object
-    // prototype keys when bundle authors choose an unfortunate name.
-    const localByName = new Map();
+    // Build a `<scopeKind>\0<name>` → local hash map for bundled scopes
+    // (`global` and `workbench`) so same-named skills across scopes never mask
+    // one another.
+    const localByScopeAndName = new Map();
     for (const s of Array.isArray(installedSkills) ? installedSkills : []) {
         if (!s || typeof s !== 'object') continue;
-        if (!s.scope || s.scope.kind !== 'global') continue;
-        localByName.set(String(s.name), String(s.installedHash || ''));
+        const kind = s.scope?.kind;
+        if (kind !== 'global' && kind !== 'workbench') continue;
+        localByScopeAndName.set(`${kind}\0${String(s.name)}`, String(s.installedHash || ''));
     }
     const out = [];
     for (const entry of bundled) {
         if (!entry || !entry.name) continue;
-        const local = localByName.get(String(entry.name));
+        const scope = entry.scope && typeof entry.scope === 'object' && entry.scope.kind
+            ? { kind: String(entry.scope.kind) }
+            : { kind: 'global' };
+        const local = localByScopeAndName.get(`${scope.kind}\0${String(entry.name)}`);
         let state;
         let localHash;
         if (local === undefined) {
@@ -113,6 +119,7 @@ export function computeInstallStates(bundled, installedSkills) {
         }
         const row = {
             name: String(entry.name),
+            scope,
             state,
             description: String(entry.description || ''),
             fileCount: Number(entry.fileCount || 0),
@@ -164,8 +171,15 @@ export function buildBundledTableHtml(rows, t, esc) {
         }
         return `<span class="luker_bundled_state luker_bundled_state_new">${esc(t('Not installed'))}</span>`;
     };
+    const scopeBadge = (scope) => {
+        const kind = scope?.kind === 'workbench' ? 'workbench' : 'global';
+        const label = kind === 'workbench' ? t('Workbench') : t('Global');
+        return `<span class="luker_skill_scope_badge luker_skill_scope_badge_${esc(kind)}"><span class="luker_skill_scope_badge_kind">${esc(label)}</span></span>`;
+    };
     const renderRow = (row) => {
         const safeName = esc(row.name);
+        const scopeKind = row.scope?.kind === 'workbench' ? 'workbench' : 'global';
+        const safeScope = esc(scopeKind);
         const sizeKb = (row.totalBytes / 1024).toFixed(1);
         // installed_match rows hide the per-row install button — the bundled
         // copy is already on disk. The "Install all" toolbar action still
@@ -173,10 +187,11 @@ export function buildBundledTableHtml(rows, t, esc) {
         // user truly wants to force a re-install.
         const action = row.state === 'installed_match'
             ? ''
-            : `<div class="menu_button menu_button_small" data-bundled-action="install" data-bundled-name="${safeName}">${esc(t('Install this'))}</div>`;
+            : `<div class="menu_button menu_button_small" data-bundled-action="install" data-bundled-name="${safeName}" data-bundled-scope="${safeScope}">${esc(t('Install this'))}</div>`;
         return `
-            <tr class="luker_bundled_row" data-bundled-row data-bundled-name="${safeName}" data-bundled-state="${esc(row.state)}">
+            <tr class="luker_bundled_row" data-bundled-row data-bundled-name="${safeName}" data-bundled-scope="${safeScope}" data-bundled-state="${esc(row.state)}">
                 <td class="luker_bundled_col_name">${safeName}</td>
+                <td class="luker_bundled_col_scope">${scopeBadge(row.scope)}</td>
                 <td class="luker_bundled_col_state">${stateBadge(row.state)}</td>
                 <td class="luker_bundled_col_desc">${esc(row.description || t('(no description)'))}</td>
                 <td class="luker_bundled_col_meta">${esc(t('${0} files, ${1} KB').replace('${0}', String(row.fileCount)).replace('${1}', sizeKb))}</td>
@@ -191,6 +206,7 @@ export function buildBundledTableHtml(rows, t, esc) {
             <thead>
                 <tr>
                     <th>${esc(t('Name'))}</th>
+                    <th>${esc(t('Scope'))}</th>
                     <th>${esc(t('State'))}</th>
                     <th>${esc(t('Description'))}</th>
                     <th>${esc(t('Size'))}</th>
@@ -203,7 +219,7 @@ export function buildBundledTableHtml(rows, t, esc) {
     return `
 <div class="luker_bundled_browser">
     <div class="luker_bundled_browser_toolbar">
-        <div class="luker_bundled_browser_hint">${esc(t('Skills shipped with the server. Install any to add them under the Global scope.'))}</div>
+        <div class="luker_bundled_browser_hint">${esc(t('Skills shipped with the server. Install any to add or restore them in their target scope.'))}</div>
         <div class="luker_bundled_browser_actions">
             <div class="menu_button menu_button_small" data-bundled-toolbar="install-all">${esc(t('Install all bundled'))}</div>
             <div class="menu_button menu_button_small" data-bundled-toolbar="refresh">${esc(t('Refresh'))}</div>
@@ -247,7 +263,7 @@ export async function renderBundledBrowser({ context, mount, t = (s) => s } = {}
             toast(t('Failed to load bundled manifest: ${0}').replace('${0}', e?.message || String(e)), 'error');
         }
         try {
-            installed = await context.skills.list({ scope: { kind: 'global' } });
+            installed = await context.skills.list({ scope: 'all' });
         } catch (e) {
             installed = [];
             toast(t('Failed to list installed skills: ${0}').replace('${0}', e?.message || String(e)), 'error');
@@ -273,7 +289,8 @@ export async function renderBundledBrowser({ context, mount, t = (s) => s } = {}
             el.addEventListener('click', async (ev) => {
                 ev.preventDefault();
                 const name = el.getAttribute('data-bundled-name');
-                await handleInstallOne(name);
+                const scopeKind = el.getAttribute('data-bundled-scope') || 'global';
+                await handleInstallOne(name, scopeKind);
             });
         });
     }
@@ -293,16 +310,10 @@ export async function renderBundledBrowser({ context, mount, t = (s) => s } = {}
         }
     }
 
-    async function handleInstallOne(name) {
-        // The bundled mirror is the only install path that knows how to read
-        // default/skills/global/<name>/. There's no server route to install
-        // just one bundled skill today; the bundled importer is idempotent
-        // (already-installed entries report `replaced=0,installed=0`), so
-        // reusing it for the per-row case keeps the install path single. The
-        // success toast surfaces totals so the user understands the side
-        // effect of the click.
+    async function handleInstallOne(name, scopeKind = 'global') {
         try {
-            const result = await context.skills.importBundled();
+            const scope = { kind: scopeKind === 'workbench' ? 'workbench' : 'global' };
+            const result = await context.skills.importBundled({ scope, name });
             const summary = describeImportResult(result);
             const prefix = t('Install target: ${0}.').replace('${0}', String(name || '')) + ' ';
             toast(prefix + summary.text, summary.level);

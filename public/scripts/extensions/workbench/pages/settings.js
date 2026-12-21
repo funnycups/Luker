@@ -19,8 +19,11 @@ import { openBuiltinPresetViewer, openPresetDerivation } from '../../../lens-sha
 import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
 import { getRunDockPrefs, setRunDockPrefs, resetRunDockPosition, subscribeRunDockPrefs } from '../../../run-panel/index.js';
 import { restoreDefaultCustomTools, sanitizeCustomTools } from '../model/custom-tools.js';
+import { normalizeWorkbenchSkillsConfig } from '../model/ask.js';
 import { openCustomToolEditor } from '../ui/custom-tool-editor.js';
 import { defaultRegistry } from '../registry.js';
+import { mountSkillChips } from '../../../skills/skill-chips.js';
+import { openSkillManagerPanel } from '../../../skills/skill-manager-panel.js';
 
 function fieldKey(key, node) {
     if (node instanceof Element) node.dataset.fieldKey = key;
@@ -40,6 +43,8 @@ export function createSettingsPage(app) {
     let testing = '';
     let prompts = null;
     let promptsVersion = 0;
+    let availableSkills = null;
+    let skillsVersion = 0;
     let targetsOpen = false;
     let liveSettings = null;
     const currentSettings = () => liveSettings ?? app.settings() ?? {};
@@ -132,6 +137,108 @@ export function createSettingsPage(app) {
         liveSettings = next;
         app.saveSettings(next);
         summary?.update();
+    }
+
+    async function loadAvailableSkills({ force = false } = {}) {
+        if (!force && availableSkills !== null) return;
+        const ver = ++skillsVersion;
+        const ctx = app.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+        if (!ctx?.skills || typeof ctx.skills.list !== 'function') {
+            if (ver !== skillsVersion) return;
+            availableSkills = [];
+            return;
+        }
+        try {
+            const list = await ctx.skills.list({ scope: 'all' });
+            if (ver !== skillsVersion) return;
+            const byName = new Map();
+            for (const entry of Array.isArray(list) ? list : []) {
+                if (!entry || typeof entry.name !== 'string' || !entry.name.trim()) continue;
+                const kind = entry.scope?.kind;
+                if (kind === 'workbench') {
+                    byName.set(entry.name, { name: entry.name, description: String(entry.description || '') });
+                } else if (kind === 'global' && !byName.has(entry.name)) {
+                    byName.set(entry.name, { name: entry.name, description: String(entry.description || '') });
+                }
+            }
+            availableSkills = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+        } catch (err) {
+            if (ver !== skillsVersion) return;
+            availableSkills = [];
+            app.toast?.(String(err?.message || err), { error: true, duration: 5000 });
+        }
+        if (el.isConnected) paint();
+    }
+
+    async function persistSkillsEdit(nextValue) {
+        const prev = JSON.parse(JSON.stringify(currentSettings()));
+        const next = JSON.parse(JSON.stringify(prev));
+        next.skills = normalizeWorkbenchSkillsConfig(nextValue);
+        liveSettings = next;
+        app.saveSettings(next);
+        const ctx = app.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+        if (typeof ctx?.saveSettings === 'function') {
+            try {
+                await saveSettingsChecked(ctx);
+            } catch (err) {
+                liveSettings = prev;
+                app.saveSettings(prev);
+                paint();
+                app.toast?.(String(err?.message || err), { error: true, duration: 5000 });
+                return false;
+            }
+        }
+        prompts = null;
+        void loadPrompts();
+        return true;
+    }
+
+    function skillsSection() {
+        const s = currentSettings();
+        const skillsValue = normalizeWorkbenchSkillsConfig(s.skills);
+        const manageBtn = button(i18n('Manage skills...'), async () => {
+            const ctx = app.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+            if (!ctx?.skills) {
+                app.toast?.(i18n('Skill manager is unavailable.'), { error: true });
+                return;
+            }
+            try {
+                await openSkillManagerPanel({
+                    context: ctx,
+                    initialScope: { kind: 'workbench' },
+                    t: i18n,
+                });
+            } catch (err) {
+                app.toast?.(String(err?.message || err), { error: true, duration: 5000 });
+                return;
+            }
+            await loadAvailableSkills({ force: true });
+            prompts = null;
+            void loadPrompts();
+        }, { ghost: true, small: true });
+        manageBtn.dataset.wbManageSkills = 'true';
+
+        const chipsHost = h('div', { class: 'wb-skills-chips-host', dataset: { wbSkillsChips: 'true' } });
+        const chipInventory = [
+            { name: '*', description: i18n('All workbench-scoped skills') },
+            ...(Array.isArray(availableSkills) ? availableSkills : []),
+        ];
+        mountSkillChips(chipsHost, {
+            value: skillsValue,
+            availableSkills: chipInventory,
+            t: i18n,
+            onChange: (nextVal) => {
+                void persistSkillsEdit(nextVal);
+            },
+        });
+
+        return h('section', { class: 'wb-skills-section', dataset: { wbSkillsSection: 'true' } },
+            sectionTitle(i18n('Skills'), manageBtn),
+            h('p', {
+                class: 'wb-sub wb-rules-intro',
+                text: i18n('Wildcard "*" loads all workbench-scoped skills by default. Add global skills explicitly or click a chip to deny it.'),
+            }),
+            chipsHost);
     }
 
     async function persistCustomToolsEdit(mutate, { toastMessage = '' } = {}) {
@@ -602,6 +709,7 @@ export function createSettingsPage(app) {
             aiSec,
             promptSection(),
             qaSec,
+            skillsSection(),
             customToolsSection(),
             h('section', null,
                 sectionTitle(i18n('Window')),
@@ -675,7 +783,8 @@ export function createSettingsPage(app) {
             liveSettings = null;
             paint();
             ensureChoices();
-            if (!prompts) loadPrompts();
+            void loadAvailableSkills({ force: true });
+            void loadPrompts();
             if (opts.scrollTo === 'rules') {
                 requestAnimationFrame(() => {
                     scrollChildIntoView(el.closest('.wb-main'), el.querySelector('#wb-rules'), {
@@ -703,10 +812,13 @@ export function createSettingsPage(app) {
             liveSettings = null;
             promptsVersion++;
             choicesVersion++;
+            skillsVersion++;
             prompts = null;
             choices = null;
+            availableSkills = null;
             if (el.isConnected) {
                 ensureChoices();
+                void loadAvailableSkills();
                 loadPrompts();
                 paint();
             }

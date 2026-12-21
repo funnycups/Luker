@@ -40,6 +40,7 @@ export function formatScopeLabel(scope, t = (s) => s) {
     if (!scope || typeof scope !== 'object') return t('unknown');
     switch (scope.kind) {
         case 'global': return t('global');
+        case 'workbench': return t('workbench');
         case 'preset': return `${t('preset')}: ${scope.name}`;
         case 'orch-preset': return `${t('orchestrator preset')} (${scope.mode}): ${scope.name}`;
         case 'character': return `${t('character')}: ${scope.characterFile}`;
@@ -58,6 +59,7 @@ export function scopesEqual(a, b) {
     if (!a || !b) return false;
     if (a.kind !== b.kind) return false;
     if (a.kind === 'global') return true;
+    if (a.kind === 'workbench') return true;
     if (a.kind === 'preset') return a.name === b.name;
     if (a.kind === 'orch-preset') return a.mode === b.mode && a.name === b.name;
     if (a.kind === 'character') return a.characterFile === b.characterFile;
@@ -74,6 +76,7 @@ export function scopeKey(scope) {
     if (!scope || typeof scope !== 'object') return '';
     switch (scope.kind) {
         case 'global': return 'global';
+        case 'workbench': return 'workbench';
         case 'preset': return `preset/${scope.name}`;
         case 'orch-preset': return `orch-preset/${scope.mode}/${scope.name}`;
         case 'character': return `character/${scope.characterFile}`;
@@ -109,7 +112,7 @@ export function groupSkillsByScope(skills) {
     // resolver precedence (specialized last) reversed for reading order:
     // global (shared) → preset (chat-completion) → orch-preset
     // (orchestrator preset) → character (card-bound).
-    const kindOrder = { global: 0, preset: 1, 'orch-preset': 2, character: 3 };
+    const kindOrder = { global: 0, workbench: 1, preset: 2, 'orch-preset': 3, character: 4 };
     return Array.from(groups.values()).sort((a, b) => {
         const ka = kindOrder[a.scope.kind] ?? 99;
         const kb = kindOrder[b.scope.kind] ?? 99;
@@ -298,10 +301,11 @@ export function buildPanelHtml(groups, allScopes, selectedFilterKey, activeTab, 
         const kindClass = `luker_skill_scope_badge_${esc(kind)}`;
         const kindName = esc(
             kind === 'global' ? t('Global')
-                : kind === 'preset' ? t('Preset')
-                    : kind === 'orch-preset' ? t('Orchestrator preset')
-                        : kind === 'character' ? t('Character')
-                            : t('unknown'),
+                : kind === 'workbench' ? t('Workbench')
+                    : kind === 'preset' ? t('Preset')
+                        : kind === 'orch-preset' ? t('Orchestrator preset')
+                            : kind === 'character' ? t('Character')
+                                : t('unknown'),
         );
         // For preset / orch-preset / character scopes the second segment
         // carries the identifying detail (preset name, mode+name, or

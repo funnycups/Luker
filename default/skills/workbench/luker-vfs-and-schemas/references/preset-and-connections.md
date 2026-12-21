@@ -54,7 +54,7 @@ Built-in marker identifiers: `main`, `worldInfoBefore`, `personaDescription`, `c
 Raw credentials in `secrets.json` are never mounted or exposed.
 
 - `main_api`: active top-level backend (`openai`, `textgenerationwebui`, `kobold`, `novel`, etc.).
-- `chat_completion_source` (within `oai_settings`): provider enum including `openai`, `claude`, `makersuite`, `vertexai`, `openrouter`, `custom`, `openai_responses`, `deepseek`, `xai`, `mistralai`, `groq`, `cohere`, `perplexity`, `moonshot`, `fireworks`, `azure_openai`, `siliconflow`, `minimax`, `chutes`, `electronhub`, `nanogpt`, `aimlapi`, `pollinations`, `cometapi`, `zai`, `workers_ai`, `ai21`.
+- `chat_completion_source` (within `oai_settings`): provider enum including `openai`, `claude`, `makersuite`, `vertexai`, `openrouter`, `custom`, `openai_responses`, `deepseek`, `xai`, `mistralai`, `groq`, `cohere`, `perplexity`, `moonshot`, `fireworks`, `azure_openai`, `siliconflow`, `minimax`, `chutes`, `electronhub`, `nanogpt`, `aimlapi`, `pollinations`, `zai`, `workers_ai`, `ai21`.
 - `extension_settings.connectionManager`:
   - `profiles[]`: unified profile list covering chat completion, embedding (`mode: 'embed'`), and rerank (`mode: 'rerank'`) profiles (each has `id`, `name`, provider/api metadata, model, endpoint/proxy/retry settings; no raw API keys).
   - `selectedProfile`: active main chat connection profile **ID** (`profile.id`).

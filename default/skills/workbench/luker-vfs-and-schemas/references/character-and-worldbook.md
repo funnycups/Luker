@@ -5,7 +5,7 @@
 - `/character/catalog.json` [RO]: compact character list (`avatar`, `name`, `tags`, `creator`, `character_version`, `date_added`).
 - `/character/current` -> `/character/by-avatar/<avatar>` (symlink when a solo character is open).
 - `/character/by-avatar/<avatar>/card.json` [RW]: full hydrated V2 character card.
-- `/character/by-avatar/<avatar>/aux_worlds.json` [RW]: auxiliary worldbook bindings stored in `settings.world_info_settings.world_info.charLore[<nameWithoutPng>]`.
+- `/character/by-avatar/<avatar>/aux_worlds.json` [RW]: auxiliary worldbook bindings shaped as `{ "extraBooks": string[] }`, backed by `settings.world_info_settings.world_info.charLore` (`Array<{ name, extraBooks }>`).
 - `/character/by-avatar/<avatar>/bound-presets/<name>.json` [RW]: character-bound OpenAI preset stored under `data.extensions.luker.chat_completion_preset.presets[]`. Deleting or renaming cascades to `__lc__.*` preset-state cleanup.
 - `/character/by-avatar/<avatar>/bound-preset-state/<name>/<namespace>.json` [RW]: Preset State bound to character preset `<name>`.
 - `/character/by-avatar/<avatar>/state/<namespace>.json` [RW]: Character State per namespace.

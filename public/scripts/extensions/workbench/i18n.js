@@ -1071,6 +1071,11 @@ export const ZH_CN = {
     'Imported replacement world book · ${0}': '导入替换世界书 · ${0}',
     'Primary world book: ${0} → ${1}': '主世界书：${0} → ${1}',
     'Card replacement': '角色卡替换',
+    'Skills': 'Skills',
+    'Manage skills...': '管理技能…',
+    'Skill manager is unavailable.': '技能管理器暂不可用。',
+    'All workbench-scoped skills': '全部工作台作用域技能',
+    'Wildcard "*" loads all workbench-scoped skills by default. Add global skills explicitly or click a chip to deny it.': '通配符「*」默认加载全部工作台作用域技能。可手动添加全局技能，或点击标签屏蔽单个技能。',
 };
 
 export const ZH_TW = {
@@ -1222,7 +1227,7 @@ export const ZH_TW = {
     'Q&A': '問問',
     'AI iteration': 'AI 迭代',
     'Change history': '改動記錄',
-    'Workbench': '工作台',
+    'Workbench': '工作臺',
     'Workbench default size': '工作台預設大小',
     'Window position restored': '已恢復預設位置',
     'Prompt ': '提示詞 ',
@@ -2138,6 +2143,11 @@ export const ZH_TW = {
     'Imported replacement world book · ${0}': '匯入替換世界書 · ${0}',
     'Primary world book: ${0} → ${1}': '主世界書：${0} → ${1}',
     'Card replacement': '角色卡替換',
+    'Skills': 'Skills',
+    'Manage skills...': '管理技能…',
+    'Skill manager is unavailable.': '技能管理器暫不可用。',
+    'All workbench-scoped skills': '全部工作臺作用域技能',
+    'Wildcard "*" loads all workbench-scoped skills by default. Add global skills explicitly or click a chip to deny it.': '萬用字元「*」預設載入全部工作臺作用域技能。可手動新增全域技能，或點擊標籤停用單一技能。',
 };
 
 const PLUGIN_I18N = createPluginI18n({ 'zh-cn': ZH_CN, 'zh-tw': ZH_TW });
