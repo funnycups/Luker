@@ -1622,7 +1622,7 @@ async function populateChatHistory(messages, prompts, chatCompletion, type = nul
         if (isLatestUserMessage && skippedLatestUserMedia && !dryRun) {
             const warning = !settings.media_inlining
                 ? t`Attached media was not sent because "Send inline media" is disabled in the current preset.`
-                : t`Attached media was not sent because the current model or API source does not support inline media for this attachment type.`;
+                : t`Attached media was not sent because the current API source does not support inline media for this attachment type.`;
             toastr.warning(warning, '', { preventDuplicates: true });
             skippedLatestUserMedia = false;
         }
@@ -9839,40 +9839,38 @@ async function onCustomizeParametersClick() {
 }
 
 /**
- * Check if the model supports image inlining
- * @returns {boolean} True if the model supports image inlining
+ * Check if the current API source supports image inlining.
+ * @param {ChatCompletionSettings} [settings=oai_settings]
+ * @returns {boolean} True if image inlining is allowed
  */
 export function isImageInliningSupported(settings = oai_settings) {
     return isImageInliningAllowed({
         mainApi: main_api,
         settings,
-        modelList: model_list,
     });
 }
 
 /**
- * Check if the model supports video inlining
+ * Check if the current API source supports video inlining.
  * @param {ChatCompletionSettings} [settings=oai_settings]
- * @returns {boolean} True if the model supports video inlining
+ * @returns {boolean} True if video inlining is allowed
  */
 export function isVideoInliningSupported(settings = oai_settings) {
     return isVideoInliningAllowed({
         mainApi: main_api,
         settings,
-        modelList: model_list,
     });
 }
 
 /**
- * Check if the model supports audio inlining
+ * Check if the current API source supports audio inlining.
  * @param {ChatCompletionSettings} [settings=oai_settings]
- * @returns {boolean} True if the model supports audio inlining
+ * @returns {boolean} True if audio inlining is allowed
  */
 export function isAudioInliningSupported(settings = oai_settings) {
     return isAudioInliningAllowed({
         mainApi: main_api,
         settings,
-        modelList: model_list,
     });
 }
 
