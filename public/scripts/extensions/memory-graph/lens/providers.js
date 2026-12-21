@@ -3,7 +3,7 @@
 // Workbench AskProvider & SuggestRuleProvider definitions for Memory Graph.
 
 import { formatTokens } from '../../../lens-shared/util.js';
-import { dateLocale, i18n, i18nFormat } from './i18n.js';
+import { i18n, i18nFormat } from './i18n.js';
 import { readEntries } from './token-stats.js';
 import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
 
@@ -25,32 +25,6 @@ function activeChatId(ctx) {
     if (!ctx) return '';
     const id = typeof ctx.getCurrentChatId === 'function' ? ctx.getCurrentChatId() : ctx.chatId;
     return id ? String(id) : '';
-}
-
-function serializeFieldMap(record) {
-    if (!record || typeof record !== 'object') return {};
-    const out = {};
-    for (const [k, v] of Object.entries(record)) {
-        if (v === null || v === undefined) continue;
-        if (typeof v === 'string') {
-            out[k] = v;
-        } else {
-            try {
-                out[k] = JSON.stringify(v);
-            } catch {
-                out[k] = String(v);
-            }
-        }
-    }
-    return out;
-}
-
-function nodeRecencyKey(node) {
-    const end = node?.floor_range?.end;
-    if (typeof end === 'number' && Number.isFinite(end)) return end;
-    const seq = node?.seq_to;
-    if (typeof seq === 'number' && Number.isFinite(seq)) return seq;
-    return -1;
 }
 
 export async function buildMemorySnapshot(ctx, deps = {}) {
@@ -195,126 +169,6 @@ export function createMemoryAskProvider(getCtx, deps = {}) {
                 ],
             };
         },
-        tools: [{
-            type: 'function',
-            function: {
-                name: 'wb_read_memory',
-                description: 'Memory graph: inspect summary & counts per type, last injected core/focus text, schema definitions, or search/list memory nodes by keyword or type to diagnose forgotten facts.',
-                parameters: {
-                    type: 'object',
-                    properties: {
-                        part: {
-                            type: 'string',
-                            enum: ['summary', 'core', 'focus', 'search', 'nodes', 'schema'],
-                            description: 'Default summary. Use search/nodes to find specific memory entries or schema to inspect memory types and compression rules.',
-                        },
-                        query: { type: 'string', description: 'Keyword to match against node id, type, title, or fields (used with search/nodes).' },
-                        type: { type: 'string', description: 'Optional node type id filter (used with search, nodes, or schema).' },
-                        include_archived: { type: 'boolean', description: 'Include archived nodes when searching/listing (default true).' },
-                        limit: { type: 'integer', description: 'Optional max number of nodes to return.' },
-                    },
-                    additionalProperties: false,
-                },
-            },
-        }],
-        readers: {
-            wb_read_memory: async ({ part = 'summary', query = '', type = '', include_archived = true, limit = null } = {}, ctx) => {
-                const c = ctx || getCtx();
-                const mg = c?.getExtensionApi?.('memory-graph');
-                if (!mg) return { error: i18n('No memory graph') };
-                if (part === 'core' || part === 'focus') {
-                    const proj = await mg.getLastRecallProjection?.(c);
-                    return part === 'core'
-                        ? String(proj?.blocks?.corePacket || i18n('(empty)'))
-                        : String(proj?.blocks?.focusPacket || i18n('(empty)'));
-                }
-                if (part === 'schema') {
-                    const settings = typeof deps.getSettings === 'function' ? deps.getSettings() : {};
-                    const schemaInfo = mg.getSchemaScopeInfo?.(c, settings);
-                    const rawSchema = Array.isArray(schemaInfo?.schema)
-                        ? schemaInfo.schema
-                        : (typeof deps.getEffectiveNodeTypeSchema === 'function' ? deps.getEffectiveNodeTypeSchema(c, settings) : []);
-                    const schemaList = Array.isArray(rawSchema) ? rawSchema : [];
-                    const typeNeedle = String(type || '').trim().toLowerCase();
-                    const filtered = typeNeedle
-                        ? schemaList.filter(t => String(t?.id || '').toLowerCase() === typeNeedle)
-                        : schemaList;
-                    return {
-                        scope: schemaInfo?.scope || 'global',
-                        types: filtered.map(t => ({
-                            id: t?.id,
-                            label: t?.label || t?.name || t?.id,
-                            extractHint: String(t?.extractHint || ''),
-                            extractionInstructions: String(t?.extractionInstructions || ''),
-                            alwaysInject: Boolean(t?.alwaysInject ?? t?.persistent),
-                            tableColumns: Array.isArray(t?.tableColumns) ? t.tableColumns.filter(Boolean).map(String) : [],
-                            columnHints: t?.columnHints && typeof t.columnHints === 'object' ? { ...t.columnHints } : {},
-                            compression: t?.compression && typeof t.compression === 'object'
-                                ? { ...t.compression }
-                                : null,
-                        })),
-                    };
-                }
-                if (part === 'search' || part === 'nodes') {
-                    if (!activeChatId(c) || typeof deps.ensureMemoryStoreLoaded !== 'function' || typeof deps.getMemoryGraphReadApi !== 'function') {
-                        return { error: 'No open chat or memory store is unreadable', nodes: [] };
-                    }
-                    const store = await deps.ensureMemoryStoreLoaded(c);
-                    const read = store ? deps.getMemoryGraphReadApi(store, c) : null;
-                    const allNodes = read?.listNodes?.({ activeOnly: !include_archived }) || [];
-                    const needle = String(query || '').trim().toLowerCase();
-                    const typeNeedle = String(type || '').trim().toLowerCase();
-                    const maxItems = (limit !== null && limit !== undefined && limit !== '' && typeof limit !== 'boolean' && Number.isFinite(Number(limit)) && Number(limit) > 0)
-                        ? Math.floor(Number(limit))
-                        : Infinity;
-                    const matched = allNodes.filter(node => {
-                        if (!node || typeof node !== 'object') return false;
-                        if (typeNeedle && String(node.type || '').toLowerCase() !== typeNeedle) return false;
-                        if (!needle) return true;
-                        let fieldsText = '';
-                        if (node.fields && typeof node.fields === 'object') {
-                            try { fieldsText = JSON.stringify(node.fields); } catch { fieldsText = ''; }
-                        }
-                        const hay = [
-                            node.id,
-                            node.type,
-                            node.title,
-                            fieldsText,
-                        ].filter(Boolean).join(' ').toLowerCase();
-                        return hay.includes(needle);
-                    });
-                    // Sort descending by floor range end / node seq watermark so newest nodes appear first.
-                    matched.sort((a, b) => nodeRecencyKey(b) - nodeRecencyKey(a));
-                    const picked = Number.isFinite(maxItems) ? matched.slice(0, maxItems) : matched;
-                    return {
-                        totalInGraph: allNodes.length,
-                        matched: matched.length,
-                        nodes: picked.map(n => {
-                            const fields = serializeFieldMap(n.fields);
-                            const rawSummary = n?.fields?.summary ?? n?.fields?.note ?? '';
-                            const summary = typeof rawSummary === 'string' ? rawSummary : String(rawSummary);
-                            return {
-                                id: n.id,
-                                type: n.type,
-                                level: n.level || 'episodic',
-                                title: n.title || '',
-                                fields,
-                                summary,
-                                seqTo: (Number.isFinite(n.seq_to) && n.seq_to >= 0) ? n.seq_to : null,
-                                floorRange: n.floor_range || null,
-                                archived: Boolean(n.archived),
-                                parentId: n.parent_id || null,
-                                depth: Number(n.semantic_depth || 0),
-                                semanticRollup: Boolean(n.semantic_rollup),
-                            };
-                        }),
-                    };
-                }
-                const proj = await mg.getLastRecallProjection?.(c);
-                const snap = await buildMemorySnapshot(c, deps);
-                return { ...snap, lastRecall: proj?.at ? new Date(proj.at).toLocaleString(dateLocale(c)) : i18n('Not recalled yet') };
-            },
-        },
     };
 }
 
@@ -422,7 +276,7 @@ export function createMemorySuggestRuleProvider(getCtx = () => globalThis.Luker?
                         why,
                         source: i18n('Based on memory graph data and structure'),
                         sig: `${Math.round(m.unmerged / 20)}`,
-                        actions: [{ kind: 'ai', ws: 'memory', label: i18n('Have the AI look'), prompt: i18nFormat('${0} events are not merged and always-on injection is high. Check how the merge settings and description of "Event" should be adjusted.', m.unmerged) }],
+                        actions: [{ kind: 'ask', label: i18n('Have the AI look'), question: i18nFormat('${0} events are not merged and always-on injection is high. Check how the merge settings and description of "Event" should be adjusted.', m.unmerged) }],
                     };
                 },
             },

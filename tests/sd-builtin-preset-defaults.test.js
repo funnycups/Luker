@@ -86,8 +86,7 @@ const { captureIllustrationInput } = await import('../public/scripts/extensions/
 const { runExplorationAgent } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
 const { runCharacterBuilderTurn } = await import('../public/scripts/extensions/stable-diffusion/exploration/dialog-agent.js');
 const { createCharacterDraft } = await import('../public/scripts/extensions/stable-diffusion/exploration/dialog-draft.js');
-const { createSandboxProfileStore } = await import('../public/scripts/extensions/stable-diffusion/lens/simulation-sandbox.js');
-const { simulateSdExploration } = await import('../public/scripts/extensions/stable-diffusion/lens/simulate.js');
+const { createSandboxProfileStore } = await import('./util/sd-sandbox-store.js');
 const { initSettingsUi } = await import('../public/scripts/extensions/stable-diffusion/illustration/settings-ui.js');
 const { initIllustration } = await import('../public/scripts/extensions/stable-diffusion/illustration/index.js');
 const { resolveIllustrationLlmPreset } = await import('../public/scripts/extensions/stable-diffusion/preset-ref.js');
@@ -403,10 +402,9 @@ describe('SD built-in plugin-only preset defaults', () => {
         ]);
     });
 
-    test('exploration agent, dialog agent, and simulateSdExploration resolve empty preset to luker:builtin:plugin-only and sentinel to empty string', async () => {
+    test('exploration agent and dialog agent resolve empty preset to luker:builtin:plugin-only and sentinel to empty string', async () => {
         const agentSeen = [];
         const dialogSeen = [];
-        const simCaptured = [];
 
         const context = makeUiContext({
             async generateTask(opts) {
@@ -416,10 +414,6 @@ describe('SD built-in plugin-only preset defaults', () => {
                     dialogSeen.push(opts.llmPresetName);
                 }
                 return { toolCalls: [], assistantText: 'Done.' };
-            },
-            async captureTaskPromptContext(opts) {
-                simCaptured.push(opts.llmPresetName);
-                return { scope: opts.scope, envelope: { version: 1 }, runtimeWorldInfo: {}, macroEnv: { names: { user: '', char: '' } } };
             },
         });
 
@@ -452,36 +446,8 @@ describe('SD built-in plugin-only preset defaults', () => {
             },
         });
 
-        await simulateSdExploration({
-            context,
-            live: {
-                presets: [{
-                    id: 'p1',
-                    name: 'Default',
-                    explorationPrompt: 'Inspect profiles.',
-                    llm: { apiPresetName: 'ConnA', llmPresetName: 'MainPreset' },
-                    explorationLlm: { apiPresetName: 'ConnB', llmPresetName: '' },
-                }],
-                currentPresetId: 'p1',
-                characters: [],
-            },
-            args: {
-                mode: 'background',
-                targets: ['Iris'],
-                source: { kind: 'none' },
-            },
-            openReview: async () => ({ toolResultText: 'ok' }),
-            createTracker: () => ({
-                sessionId: 'sess_sim',
-                ready: async () => {},
-                waitForIdle: async () => {},
-                cleanup: async () => {},
-            }),
-        });
-
-        expect(agentSeen).toEqual([BUILTIN_PRESET_REFS.pluginOnly, BUILTIN_PRESET_REFS.pluginOnly]);
+        expect(agentSeen).toEqual([BUILTIN_PRESET_REFS.pluginOnly]);
         expect(dialogSeen).toEqual(['']);
-        expect(simCaptured).toEqual([BUILTIN_PRESET_REFS.pluginOnly]);
     });
 
     test('settings UI renders root and inherit selectors, view/derive buttons, and propagates live missing warnings', async () => {

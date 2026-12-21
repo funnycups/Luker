@@ -19,23 +19,11 @@ const SCOPES = new Set(['target', 'shared', 'auxiliary', 'builtin', 'current']);
 export const TASK_AI_TARGET_LABELS = Object.freeze({
     ask: 'AI Assistant',
     'card-app-studio': 'CardApp Studio',
-    memory: 'Memory graph config',
-    memory_graph: 'Memory graph content',
-    orch: 'Orchestration',
-    preset: 'Preset',
-    card: 'Character card',
-    world: 'World book',
-    sd: 'Image Generation',
 });
 
 export const EXTENSION_TASK_AI_TARGETS = Object.freeze({
-    'memory-graph': Object.freeze(['memory', 'memory_graph']),
-    'memory_graph': Object.freeze(['memory', 'memory_graph']),
-    'orchestrator': Object.freeze(['orch']),
     'card-app': Object.freeze(['card-app-studio']),
     'card_app': Object.freeze(['card-app-studio']),
-    'stable-diffusion': Object.freeze(['sd']),
-    'sd': Object.freeze(['sd']),
 });
 
 const defaultContext = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
@@ -221,9 +209,9 @@ export function resolveTaskAiOptions(rawOptions = {}, ctx = null) {
 }
 
 /**
- * Reads a task AI assignment (`'memory'`, `'memory_graph'`, `'orch'`, `'card'`,
- * `'world'`, `'preset'`, `'sd'`, `'ask'`, or `'default'`) directly from
- * `ctx.extensionSettings.workbench.ai`, running idempotent legacy migration first.
+ * Reads a task AI assignment (`'ask'`, `'card-app-studio'`, or `'default'`)
+ * directly from `ctx.extensionSettings.workbench.ai`, running idempotent
+ * legacy migration first.
  *
  * @param {string} taskId
  * @param {object|null} [ctx]

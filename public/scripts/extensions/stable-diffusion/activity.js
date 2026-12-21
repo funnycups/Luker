@@ -283,7 +283,7 @@ export function attachImageActivityDock(store, context = globalThis.Luker?.getCo
                 const wb = getWorkbenchApi(context);
                 if (typeof wb?.open !== 'function') return;
                 const draft = buildSdDiagnoseDraft(runKey, context);
-                void wb.open({ page: 'ai', ws: 'sd', draft });
+                void wb.open({ page: 'ask', ws: 'sd', draft });
             }
             : null,
     });

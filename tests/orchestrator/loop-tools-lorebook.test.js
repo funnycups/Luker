@@ -707,50 +707,6 @@ describe('sanitizeAgentToolFlags lorebook shape', () => {
     });
 });
 
-describe('applyLoopProfilePatchArgs lorebook merge', () => {
-    test('merges world_book_list and list from partial patch', async () => {
-        const { applyLoopProfilePatchArgs } = await import(
-            '../../public/scripts/extensions/orchestrator/loop-iteration.js'
-        );
-        const { sanitizeLoopProfile } = await import(
-            '../../public/scripts/extensions/orchestrator/persistence.js'
-        );
-        const current = sanitizeLoopProfile({});
-        const patched = applyLoopProfilePatchArgs(current, {
-            tools: { lorebook: { world_book_list: false, list: false } },
-        });
-        expect(patched.tools.lorebook).toEqual({
-            world_book_list: false,
-            list: false,
-            search: true,
-            get: true,
-            force_activate: true,
-        });
-    });
-
-    test('omitted lorebook flags inherit from current profile', async () => {
-        const { applyLoopProfilePatchArgs } = await import(
-            '../../public/scripts/extensions/orchestrator/loop-iteration.js'
-        );
-        const { sanitizeLoopProfile } = await import(
-            '../../public/scripts/extensions/orchestrator/persistence.js'
-        );
-        const current = sanitizeLoopProfile({
-            tools: { lorebook: { list: false } },
-        });
-        const patched = applyLoopProfilePatchArgs(current, {
-            tools: { lorebook: { get: false } },
-        });
-        expect(patched.tools.lorebook).toEqual({
-            world_book_list: true,
-            list: false,
-            search: true,
-            get: false,
-            force_activate: true,
-        });
-    });
-});
-
 describe('disabled entries (entry.disable === true) are invisible to all four discovery tools', () => {
     // Main-flow WI skips entry.disable during activation (world-info.js:8971).
     // The orchestrator's discovery tools must match: user-disabled entries

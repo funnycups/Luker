@@ -4,7 +4,7 @@
 // separately, a shared block plus per-target overrides with resolved sources),
 // Ask sources, window, and suggestions rules (core + SuggestRuleProviders).
 
-import { i18n, i18nFormat } from '../i18n.js';
+import { i18n, i18nFormat, translate } from '../i18n.js';
 import { h, put, clear, prefersReducedMotion, scrollChildIntoView } from '../../../lens-shared/util.js';
 import { createBehaviorSummary } from '../../../lens-shared/behavior-summary.js';
 import { button, link, dot, checkRow, segmented, select, sectionTitle, loading } from '../ui/components.js';
@@ -29,27 +29,9 @@ function fieldKey(key, node) {
 
 export function knownRoles() {
     return [
-        { key: 'ask', label: i18n('Q&A'), tone: 'other' },
-        { key: 'memory', label: i18n('Memory graph config'), tone: 'memory' },
-        { key: 'memory_graph', label: i18n('Memory graph content'), tone: 'memory' },
-        { key: 'orch', label: i18n('Orchestration'), tone: 'orch' },
-        { key: 'preset', label: i18n('Preset'), tone: 'preset' },
-        { key: 'card', label: i18n('Character card'), tone: 'card' },
-        { key: 'world', label: i18n('World book'), tone: 'world' },
-        { key: 'sd', label: i18n('Image Generation'), tone: 'sd' },
+        { key: 'ask', label: translate('AI Assistant', 'wb_ai_assistant'), tone: 'other' },
     ];
 }
-
-const AI_ROLE_LABELS = {
-    ask: 'Q&A',
-    memory: 'Edit memory graph config',
-    memory_graph: 'Edit memory graph content',
-    orch: 'Edit orchestration settings',
-    preset: 'Edit preset',
-    card: 'Edit character card',
-    world: 'Edit world book',
-    sd: 'Generate images',
-};
 
 export function createSettingsPage(app) {
     const el = h('div', { class: 'wb-page' });
@@ -73,16 +55,7 @@ export function createSettingsPage(app) {
     });
 
     function activeRows() {
-        const targets = app.iterateTargets?.() || [];
-        if (!targets.length) return knownRoles();
-        const rows = [{ key: 'ask', label: i18n('Q&A'), tone: 'other' }];
-        const seen = new Set(['ask']);
-        for (const t of targets) {
-            if (!t?.id || seen.has(t.id)) continue;
-            seen.add(t.id);
-            rows.push({ key: t.id, label: typeof t.label === 'function' ? t.label() : (t.label || t.id), tone: t.tone || t.id });
-        }
-        return rows;
+        return knownRoles();
     }
 
     const aiSummary = createBehaviorSummary({
@@ -117,7 +90,6 @@ export function createSettingsPage(app) {
                 sharedConnection,
                 sharedPreset,
                 userPresets: choices ? (choices.presets || []) : null,
-                reviewChanges: s.reviewChanges !== false,
                 targetOverrideCount,
             });
         },
@@ -320,7 +292,8 @@ export function createSettingsPage(app) {
     }
 
     function aiLabel(row) {
-        return i18n(AI_ROLE_LABELS[row.key] || row.label || row.key);
+        if (row.key === 'ask') return translate('AI Assistant', 'wb_ai_assistant');
+        return i18n(row.label || row.key);
     }
 
     function inheritLabelFor(field, isShared) {
@@ -506,9 +479,7 @@ export function createSettingsPage(app) {
             errs.length ? h('p', { class: 'wb-msg-error', text: errs.join(' · ') }) : null,
             !choices
                 ? loading(i18n('Reading connection profiles…'))
-                : h('div', null, auxiliaryCard(), sharedBlock(), targetsBlock()),
-            h('div', { class: 'wb-checks' },
-                fieldKey('reviewChanges', checkRow({ checked: currentSettings().reviewChanges !== false, label: i18n('Show me the changes first — do not apply them directly'), onChange: (v) => edit(n => { n.reviewChanges = v; }, aiSummary) }))));
+                : h('div', null, auxiliaryCard(), sharedBlock(), targetsBlock()));
     }
 
     async function test() {
@@ -545,7 +516,7 @@ export function createSettingsPage(app) {
         });
         promptInput.value = customPrompt;
         return h('section', null,
-            sectionTitle(i18n('Q&A')),
+            sectionTitle(translate('AI Assistant', 'wb_ai_assistant')),
             qaSummary.el,
             h('div', { class: 'wb-list' },
                 fieldKey('qaSystemPrompt', setRow(
@@ -680,7 +651,6 @@ export function createSettingsPage(app) {
     }
 
     function promptSection() {
-        const s = app.settings();
         const rows = activeRows().map(r => {
             const p = prompts?.[r.key];
             return h('details', { class: 'wb-prompt' },
@@ -692,10 +662,7 @@ export function createSettingsPage(app) {
         });
         return h('section', null,
             sectionTitle(i18n('Prompts')),
-            h('p', { class: 'wb-sub wb-rules-intro', text: i18n('Ask uses the workbench\'s built-in prompt, while the workbenches use Luker\'s own iteration prompts (your edited versions if you changed them in the extension settings). Open one to read it in full.') }),
-            h('div', { class: 'wb-list' }, rows),
-            h('div', { class: 'wb-checks' },
-                checkRow({ checked: s.builtinPrompt !== false, label: i18n('Add workbench instructions in front'), note: i18n('Tells the AI that edits go to a list first, to reply in short sentences in your language, and that this is editing, not storytelling. Luker\'s own prompts are not affected'), onChange: (v) => edit(n => { n.builtinPrompt = v; }) })));
+            h('div', { class: 'wb-list' }, rows));
     }
 
     function setRow(name, note, control) {

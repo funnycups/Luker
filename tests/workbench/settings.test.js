@@ -70,10 +70,9 @@ afterEach(() => {
 
 describe('workbench settings page', () => {
     test('onRegistryUpdate invalidates choices alongside prompts and drops stale async promptInfo results', async () => {
-        let resolveFirstMemoryPrompt;
+        let resolveFirstAskPrompt;
         let promptCallCount = 0;
         let choicesCallCount = 0;
-        let currentTargets = [{ id: 'memory', label: 'Memory graph', tone: 'memory' }];
         let currentChoices = {
             connections: ['OldConn'],
             presets: [],
@@ -85,7 +84,6 @@ describe('workbench settings page', () => {
             settings: () => ({ ai: {}, ask: { sources: {} }, rules: {}, dismissed: {} }),
             saveSettings: jest.fn(),
             toast: jest.fn(),
-            iterateTargets: () => currentTargets,
             suggestRuleProviders: () => [],
             source: {
                 listAiChoices: jest.fn(async () => {
@@ -94,8 +92,8 @@ describe('workbench settings page', () => {
                 }),
                 promptInfo: jest.fn(async (key) => {
                     promptCallCount++;
-                    if (key === 'memory' && promptCallCount === 2) {
-                        return new Promise((resolve) => { resolveFirstMemoryPrompt = resolve; });
+                    if (key === 'ask' && promptCallCount === 1) {
+                        return new Promise((resolve) => { resolveFirstAskPrompt = resolve; });
                     }
                     return { from: `fresh:${key}:${promptCallCount}`, custom: false, text: `text:${key}:${promptCallCount}` };
                 }),
@@ -124,9 +122,9 @@ describe('workbench settings page', () => {
         expect(page.el.textContent).not.toContain('OldAuxConn');
 
         const freshText = page.el.textContent;
-        expect(freshText).toContain('fresh:memory:');
+        expect(freshText).toContain('fresh:ask:');
 
-        resolveFirstMemoryPrompt({ from: 'STALE_SOURCE', custom: true, text: 'STALE_PROMPT_TEXT' });
+        resolveFirstAskPrompt({ from: 'STALE_SOURCE', custom: true, text: 'STALE_PROMPT_TEXT' });
         await flushMicrotasks();
 
         expect(page.el.textContent).not.toContain('STALE_SOURCE');
@@ -192,20 +190,16 @@ describe('workbench settings page', () => {
         actionLinks[1].click();
         await flushMicrotasks();
         expect(workbenchOpen).toHaveBeenCalledWith({
-            page: 'ai',
+            page: 'ask',
             ws: 'preset',
-            launch: {
-                presetMode: 'jailbreak-only',
-                referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
-            },
+            draft: expect.stringContaining(BUILTIN_PRESET_REFS.pluginOnly),
         });
 
         const targetRows = [...page.el.querySelectorAll('.wb-api-targets tbody tr')];
-        expect(targetRows).toHaveLength(3);
+        expect(targetRows).toHaveLength(1);
         const rowLabels = targetRows.map(tr => tr.querySelector('td:first-child')?.textContent?.trim() || '');
         expect(rowLabels.every(Boolean)).toBe(true);
-        expect(new Set(rowLabels).size).toBe(3);
-        expect(page.el.querySelector('.wb-ai-targets-summary')?.textContent).toContain('3');
+        expect(page.el.querySelector('.wb-ai-targets-summary')?.textContent).toContain('1');
 
         for (const tr of targetRows) {
             const [connSelect, presetSelect] = tr.querySelectorAll('select');
@@ -225,7 +219,7 @@ describe('workbench settings page', () => {
             settings: () => ({
                 ai: {
                     default: { connection: 'SharedConn', preset: '' },
-                    memory: { connection: 'OwnConn', preset: '' },
+                    ask: { connection: 'OwnConn', preset: '' },
                 },
                 ask: { sources: {} },
                 rules: {},
@@ -233,9 +227,6 @@ describe('workbench settings page', () => {
             }),
             saveSettings: jest.fn(),
             toast: jest.fn(),
-            iterateTargets: () => [
-                { id: 'memory', label: 'Memory graph config', tone: 'memory' },
-            ],
             suggestRuleProviders: () => [],
             source: {
                 listAiChoices: jest.fn(async () => ({
@@ -252,11 +243,9 @@ describe('workbench settings page', () => {
         page.show();
         await flushMicrotasks();
 
-        const [askRow, memRow] = [...page.el.querySelectorAll('.wb-api-targets tbody tr')];
-        expect(askRow.querySelector('.wb-api-source')?.textContent).toContain('Shared settings · SharedConn');
+        const [askRow] = [...page.el.querySelectorAll('.wb-api-targets tbody tr')];
+        expect(askRow.querySelector('.wb-api-source')?.textContent).toContain('Set for this target · OwnConn');
         expect(askRow.querySelector('.wb-api-source')?.textContent).toContain('Global auxiliary model · AuxPreset');
-        expect(memRow.querySelector('.wb-api-source')?.textContent).toContain('Set for this target · OwnConn');
-        expect(memRow.querySelector('.wb-api-source')?.textContent).toContain('Global auxiliary model · AuxPreset');
     });
 
     test('clicking View built-in plugin-only opens the viewer and copy updates shared preset after refreshing choices', async () => {

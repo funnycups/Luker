@@ -71,12 +71,6 @@ const {
     commitApprovedSkillProposal,
 } = await import('../../public/scripts/iteration-library/tools/skill-iter-studio.js');
 
-const skillPromptMod = await import('../../public/scripts/extensions/orchestrator/skill-iter-studio-prompt.js');
-const {
-    augmentIterStudioPromptWithSkills,
-    formatSkillsAugmentation,
-} = skillPromptMod;
-
 beforeEach(() => {
     for (const fn of Object.values(mockSkillsApi)) fn.mockReset();
     mockResolve.mockReset();
@@ -819,82 +813,7 @@ describe('applyFrontmatterPatch', () => {
     });
 });
 
-// ── System prompt augmentation ──────────────────────────────────────────
-
-describe('listAgentSystemPrompts', () => {
-    test('lists all non-empty agent systemPrompts across modes without character-count threshold', () => {
-        expect(skillPromptMod.LONG_PROMPT_HEURISTIC_CHARS).toBeUndefined();
-        expect(typeof skillPromptMod.listAgentSystemPrompts).toBe('function');
-
-        const profile = {
-            mainAgent: { systemPrompt: 'short main prompt' },
-            subAgents: [
-                { id: 'sub_one', systemPrompt: 'tiny' },
-                { id: 'empty_sub', systemPrompt: '   ' },
-            ],
-            agents: { worker: { systemPrompt: 'worker prompt' } },
-            presets: { specPreset: { systemPrompt: 'spec prompt' } },
-            system_prompt: 'loop prompt',
-        };
-        const out = skillPromptMod.listAgentSystemPrompts(profile);
-        expect(out.map(x => x.agentId).sort()).toEqual(['loop', 'main', 'specPreset', 'sub_one', 'worker']);
-    });
-});
-
-describe('formatSkillsAugmentation', () => {
-    test('includes agentId and character length for any non-empty agent prompt', () => {
-        const text = formatSkillsAugmentation(
-            [{ name: 'alpha', description: 'a' }],
-            [{ agentId: 'main', length: 120 }],
-        );
-        expect(text).toContain('alpha');
-        expect(text).toContain('main');
-        expect(text).toContain('120');
-    });
-
-    test('includes visible skill names and descriptions in the augmentation block', () => {
-        const text = formatSkillsAugmentation(
-            [{ name: 'alpha', description: 'desc-A' }, { name: 'beta', description: 'desc-B' }],
-            [],
-        );
-        expect(text).toContain('alpha');
-        expect(text).toContain('desc-A');
-        expect(text).toContain('beta');
-        expect(text).toContain('desc-B');
-    });
-});
-
-describe('augmentIterStudioPromptWithSkills', () => {
-    test('passes through base prompt only when profile has no non-empty agent systemPrompts and no visible skills', async () => {
-        mockResolve.mockResolvedValue([]);
-        const base = 'BASE PROMPT';
-        const out = await augmentIterStudioPromptWithSkills(base, { mainAgent: { systemPrompt: '' } }, {});
-        expect(out).toBe(base);
-    });
-
-    test('appends augmentation for any non-empty agent systemPrompt regardless of length', async () => {
-        mockResolve.mockResolvedValue([]);
-        const out = await augmentIterStudioPromptWithSkills('BASE', { mainAgent: { systemPrompt: 'short rule block' } }, {});
-        expect(out.startsWith('BASE')).toBe(true);
-        expect(out.length).toBeGreaterThan('BASE'.length);
-        expect(out).toContain('main');
-        expect(out).toContain('16');
-    });
-
-    test('appends augmentation when visible skills present even if agent prompts are empty', async () => {
-        mockResolve.mockResolvedValue([{ name: 'foo', description: 'd' }]);
-        const out = await augmentIterStudioPromptWithSkills('BASE', { mainAgent: { systemPrompt: '' } }, {});
-        expect(out).toContain('foo');
-    });
-
-    test('resolver failure falls back to empty catalog (does not throw)', async () => {
-        mockResolve.mockRejectedValue(new Error('inventory down'));
-        const out = await augmentIterStudioPromptWithSkills('BASE', { mainAgent: { systemPrompt: 'non-empty' } }, {});
-        expect(out.startsWith('BASE')).toBe(true);
-        expect(out.length).toBeGreaterThan('BASE'.length);
-        expect(out).toContain('main');
-    });
-
+describe('runSkillIterStudioTool — scope validation', () => {
     test('rejects invalid string or malformed scope values instead of coercing them to global', async () => {
         for (const badScope of ['character', 'preset', 'orch-preset', 'all', 'typo', '', 42, []]) {
             const out = await runSkillIterStudioTool(
@@ -905,18 +824,6 @@ describe('augmentIterStudioPromptWithSkills', () => {
             expect(out.reason).toBe('VALIDATION_ARGS');
             expect(out.error).toContain('invalid scope');
         }
-    });
-
-    test('uses opts.resolveVisibleSkills when provided (test seam)', async () => {
-        const customResolve = jest.fn(async () => [{ name: 'custom', description: 'd' }]);
-        const out = await augmentIterStudioPromptWithSkills(
-            'BASE',
-            { mainAgent: { systemPrompt: 'short' } },
-            {},
-            { resolveVisibleSkills: customResolve },
-        );
-        expect(customResolve).toHaveBeenCalled();
-        expect(out).toContain('custom');
     });
 });
 

@@ -13,7 +13,6 @@ import {
     listExtensionTools,
     bridgeSillyTavernTool,
 } from '../../public/scripts/extensions/orchestrator/register-custom-tool.js';
-import { exportLoopPayload } from '../../public/scripts/extensions/orchestrator/simulation-payload-adapter.js';
 
 function clearExtensionTools() {
     for (const tool of listExtensionTools()) {
@@ -163,33 +162,5 @@ describe('loop-runtime tags tool_call trace entries with source', () => {
         const stCall = toolCallEvents.find(e => e.name === 'st_demo_st_tool');
         expect(stCall).toBeTruthy();
         expect(stCall.source).toBe('st-bridge');
-    });
-});
-
-describe('simulation-payload-adapter forwards source to renderers', () => {
-    beforeEach(() => { clearExtensionTools(); });
-
-    test('exportLoopPayload preserves source on each tool call', async () => {
-        const sendLlm = async (opts) => {
-            if (opts.round === 1) {
-                return {
-                    toolCalls: [{ id: 'tc1', name: 'my_weather', args: {} }],
-                    assistantText: '',
-                    reasoning: '',
-                };
-            }
-            return { toolCalls: [{ id: 'tc2', name: 'finalize', args: { capsule_text: 'done' } }], assistantText: '', reasoning: '' };
-        };
-        const profile = makeProfile([
-            { name: 'my_weather', description: 'd', parameters: {}, mode: 'read', body: 'return {};', simulateBody: '' },
-        ]);
-        const result = await runLoopOrchestration({}, {}, profile, { sendLlm });
-        const payload = exportLoopPayload(result.runtimeTrace);
-
-        expect(payload.rounds.length).toBeGreaterThan(0);
-        const allCalls = payload.rounds.flatMap(r => r.toolCalls);
-        const weatherCall = allCalls.find(c => c.name === 'my_weather');
-        expect(weatherCall).toBeTruthy();
-        expect(weatherCall.source).toBe('profile');
     });
 });

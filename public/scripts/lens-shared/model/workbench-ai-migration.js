@@ -1,28 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Idempotent one-time migration from legacy per-plugin iteration AI fields
-// into `extension_settings.workbench.ai`. Safe to call from both Workbench and
-// plugin `ensureSettings()` regardless of loading order or whether Workbench
-// is enabled. Never touches `extension_settings.sd` (its `preset.llm` belongs
-// to background illustration prompting).
+// and legacy `workbench.ai.card` into `extension_settings.workbench.ai['card-app-studio']`,
+// while deleting retired legacy plugin iteration AI keys in place. Safe to call
+// from both Workbench and plugin `ensureSettings()` regardless of loading order
+// or whether Workbench is enabled. Never touches `extension_settings.sd` (its
+// `preset.llm` belongs to background illustration prompting).
 
 const LEGACY_MIGRATION_RULES = [
     {
         pluginKey: 'memory_graph',
-        connectionKeys: ['requestApiPresetName', 'schemaIterationApiPresetName'],
-        presetKeys: ['requestLlmPresetName', 'schemaIterationPresetName'],
+        connectionKeys: [],
+        presetKeys: [],
         deleteKeys: [
             'requestApiPresetName',
             'requestLlmPresetName',
             'schemaIterationApiPresetName',
             'schemaIterationPresetName',
         ],
-        targets: ['memory', 'memory_graph'],
+        targets: [],
     },
     {
         pluginKey: 'orchestrator',
-        connectionKeys: ['requestApiPresetName', 'aiSuggestApiPresetName'],
-        presetKeys: ['requestLlmPresetName', 'aiSuggestPresetName', 'aiSuggestPromptPresetName'],
+        connectionKeys: [],
+        presetKeys: [],
         deleteKeys: [
             'requestApiPresetName',
             'requestLlmPresetName',
@@ -30,37 +31,30 @@ const LEGACY_MIGRATION_RULES = [
             'aiSuggestPresetName',
             'aiSuggestPromptPresetName',
         ],
-        targets: ['orch'],
+        targets: [],
     },
     {
         pluginKey: 'character_editor_assistant',
         connectionKeys: ['requestApiPresetName'],
         presetKeys: ['requestLlmPresetName'],
-        deleteKeys: [],
-        targets: ['card'],
-    },
-    {
-        pluginKey: 'character_editor_assistant',
-        connectionKeys: ['lorebookSyncApiPresetName', 'requestApiPresetName'],
-        presetKeys: ['lorebookSyncLlmPresetName', 'requestLlmPresetName'],
         deleteKeys: [
             'requestApiPresetName',
             'requestLlmPresetName',
             'lorebookSyncApiPresetName',
             'lorebookSyncLlmPresetName',
         ],
-        targets: ['world'],
+        targets: ['card-app-studio'],
     },
     {
         pluginKey: 'completion_preset_assistant',
-        connectionKeys: ['requestApiProfileName', 'requestApiPresetName'],
-        presetKeys: ['requestLlmPresetName'],
+        connectionKeys: [],
+        presetKeys: [],
         deleteKeys: [
             'requestApiProfileName',
             'requestApiPresetName',
             'requestLlmPresetName',
         ],
-        targets: ['preset'],
+        targets: [],
     },
 ];
 
@@ -81,9 +75,9 @@ function firstNonEmpty(source, keys) {
 }
 
 /**
- * Migrates legacy iteration AI keys from plugin settings into
- * `extensionSettings.workbench.ai` (only filling empty target fields) and
- * deletes all legacy keys in place.
+ * Migrates legacy CardApp Studio AI assignment from `workbench.ai.card` and
+ * `character_editor_assistant.request*` into `extensionSettings.workbench.ai['card-app-studio']`
+ * (only filling empty target fields) and deletes retired legacy iteration AI keys in place.
  *
  * @param {any} extensionSettings
  * @returns {{ mutated: boolean, migratedTargets: string[] }}
@@ -115,6 +109,37 @@ export function migrateLegacyPluginIterationAi(extensionSettings) {
             : (isPlainObject(extensionSettings.luker_workbench) ? extensionSettings.luker_workbench : null)
     );
 
+    const fillTarget = (targetKey, connection, preset) => {
+        if (!connection && !preset) return;
+        const currentWb = existingWorkbench();
+        const currentTarget = isPlainObject(currentWb?.ai) && isPlainObject(currentWb.ai[targetKey])
+            ? currentWb.ai[targetKey]
+            : null;
+        const writeConnection = Boolean(connection) && !trimString(currentTarget?.connection);
+        const writePreset = Boolean(preset) && !trimString(currentTarget?.preset);
+        if (!writeConnection && !writePreset) return;
+
+        const wbAi = ensureWorkbenchAi();
+        if (!isPlainObject(wbAi[targetKey])) {
+            wbAi[targetKey] = {};
+        }
+        if (writeConnection) wbAi[targetKey].connection = connection;
+        if (writePreset) wbAi[targetKey].preset = preset;
+        mutated = true;
+        if (!migratedSet.has(targetKey)) {
+            migratedSet.add(targetKey);
+            migratedTargets.push(targetKey);
+        }
+    };
+
+    // 1. Prefer legacy workbench.ai.card (newer slot) over older character_editor_assistant.request*
+    const currentWb = existingWorkbench();
+    const legacyWbCard = isPlainObject(currentWb?.ai?.card) ? currentWb.ai.card : null;
+    if (legacyWbCard) {
+        fillTarget('card-app-studio', trimString(legacyWbCard.connection), trimString(legacyWbCard.preset));
+    }
+
+    // 2. Migrate remaining legacy plugin keys and delete retired fields in place
     for (const rule of LEGACY_MIGRATION_RULES) {
         const pluginSettings = extensionSettings[rule.pluginKey];
         if (!isPlainObject(pluginSettings)) continue;
@@ -124,25 +149,7 @@ export function migrateLegacyPluginIterationAi(extensionSettings) {
 
         if (connection || preset) {
             for (const targetKey of rule.targets) {
-                const currentWb = existingWorkbench();
-                const currentTarget = isPlainObject(currentWb?.ai) && isPlainObject(currentWb.ai[targetKey])
-                    ? currentWb.ai[targetKey]
-                    : null;
-                const writeConnection = Boolean(connection) && !trimString(currentTarget?.connection);
-                const writePreset = Boolean(preset) && !trimString(currentTarget?.preset);
-                if (!writeConnection && !writePreset) continue;
-
-                const wbAi = ensureWorkbenchAi();
-                if (!isPlainObject(wbAi[targetKey])) {
-                    wbAi[targetKey] = {};
-                }
-                if (writeConnection) wbAi[targetKey].connection = connection;
-                if (writePreset) wbAi[targetKey].preset = preset;
-                mutated = true;
-                if (!migratedSet.has(targetKey)) {
-                    migratedSet.add(targetKey);
-                    migratedTargets.push(targetKey);
-                }
+                fillTarget(targetKey, connection, preset);
             }
         }
 

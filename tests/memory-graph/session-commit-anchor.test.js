@@ -184,20 +184,20 @@ describe('graph-iteration commit surface', () => {
         await expect(mod.commitGraphUiMutation({}, '', { afterStore: { nodes: {} } })).rejects.toThrow();
     });
 
-    test('openMemoryConfigStudio and openMemoryGraphStudio navigate to Workbench AI iteration', async () => {
+    test('openMemoryConfigStudio and openMemoryGraphStudio navigate to Workbench AI Assistant', async () => {
         const mod = await import(
             '../../public/scripts/extensions/memory-graph/main.js'
         );
         const open = jest.fn(async () => {});
         const globalCtx = attachWorkbench({ workbench: { open }, characters: [], characterId: -1 });
         await mod.openMemoryConfigStudio(globalCtx);
-        expect(open).toHaveBeenCalledWith({ page: 'ai', ws: 'memory', scope: 'global' });
+        expect(open).toHaveBeenCalledWith({ page: 'ask', ws: 'memory' });
 
         const charCtx = attachWorkbench({ workbench: { open }, characters: [{ avatar: 'alice.png', name: 'Alice' }], characterId: 0 });
         await mod.openMemoryConfigStudio(charCtx);
-        expect(open).toHaveBeenCalledWith({ page: 'ai', ws: 'memory', scope: 'character' });
+        expect(open).toHaveBeenCalledWith({ page: 'ask', ws: 'memory' });
 
         await mod.openMemoryGraphStudio(charCtx);
-        expect(open).toHaveBeenCalledWith({ page: 'ai', ws: 'memory_graph', scope: 'chat' });
+        expect(open).toHaveBeenCalledWith({ page: 'ask', ws: 'memory_graph' });
     });
 });

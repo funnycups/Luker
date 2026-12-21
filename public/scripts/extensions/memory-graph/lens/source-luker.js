@@ -254,8 +254,8 @@ function createFilterAiAccess(resolveApi) {
         async diagnoseFilter(sample) {
             const { ctx } = resolveApi();
             const settings = getSettings();
-            // Resolve via platform task AI assignment -> shared default -> auxiliary helper -> built-in plugin-only.
-            const { apiPresetName, llmPresetName } = resolveTaskAiForRole('memory', {}, ctx);
+            // Resolve via shared Workbench default -> global auxiliary model -> built-in plugin-only.
+            const { apiPresetName, llmPresetName } = resolveTaskAiForRole('default', {}, ctx);
             const maxRetries = normalizeToolCallRetryMax(settings?.toolCallRetryMax, 0);
             const activeMessages = [
                 { role: 'system', content: diagnoseSystemPrompt() },

@@ -101,8 +101,6 @@ export function createHomePage(app) {
         if (coreLabels[tone]) return coreLabels[tone];
         const ws = (app.workspaces?.() || []).find(w => w.id === tone || w.tone === tone);
         if (ws?.title) return ws.title;
-        const target = (app.iterateTargets?.() || []).find(t => t.id === tone || t.tone === tone);
-        if (target?.label) return typeof target.label === 'function' ? target.label() : target.label;
         return fallbackName || tone;
     }
 
@@ -111,12 +109,12 @@ export function createHomePage(app) {
             h('summary', null, icon('info', { size: 12 }), h('span', { text: i18n('Why this suggestion') })),
             h('div', { class: 'wb-why-body' }, h('div', { text: s.why }), h('span', { class: 'wb-why-src', text: i18nFormat('Rule check · ${0}. No AI was called', s.source) })));
         const acts = (s.actions || []).map(a => button(a.label, () => runAction(s, a), { className: a.primary ? 'is-primary' : '' }));
-        if (s.id !== 'card.pending') acts.push(button(i18n('Ignore'), () => dismiss(s), { className: 'is-ghost' }));
+        acts.push(button(i18n('Ignore'), () => dismiss(s), { className: 'is-ghost' }));
         return h('div', { class: 'wb-tip', style: { '--tone': `var(--wb-t-${s.tone || 'other'})` } },
             dot(s.tone || 'other'),
             h('div', { class: 'wb-tip-main' },
                 h('div', { text: s.text }),
-                h('div', { class: 'wb-tip-meta', text: `${resolveDomainLabel(s.tone, s.name)} · ${s.id === 'card.pending' ? i18n('Waiting for you') : i18n('Suggestions')}` }),
+                h('div', { class: 'wb-tip-meta', text: `${resolveDomainLabel(s.tone, s.name)} · ${i18n('Suggestions')}` }),
                 why),
             h('div', { class: 'wb-tip-acts' }, acts));
     }
@@ -138,8 +136,8 @@ export function createHomePage(app) {
     }
 
     async function runAction(_s, a) {
-        if (a.kind === 'session') { app.go('ai', { sessionId: a.sessionId }); return; }
-        if (a.kind === 'ai') { app.go('ai', { ws: a.ws, draft: a.prompt }); return; }
+        if (a.kind === 'session') { app.go('ask', { sessionId: a.sessionId }); return; }
+        if (a.kind === 'ai') { app.go('ask', { ws: a.ws, draft: a.prompt }); return; }
         if (a.kind === 'ask') { app.go('ask', { draft: a.question }); return; }
         if (typeof a.run === 'function') {
             try {
@@ -156,7 +154,7 @@ export function createHomePage(app) {
         const wb = [...new Set([...(snap.world?.character || []), ...(snap.world?.global || [])])];
         const warn = (id) => app.suggestions().some(s => s.tone === id);
         const status = (id, installed) => !installed ? pillTag(i18n('Not installed'), '') : warn(id) ? pillTag(i18n('Has suggestions'), 'warn') : pillTag(i18n('All good'), 'ok');
-        const askBtn = (ws) => button(i18n('Ask AI'), () => app.go('ai', { ws }), { iconName: 'spark' });
+        const askBtn = (ws) => button(i18n('Ask AI'), () => app.go('ask', { ws }), { iconName: 'spark' });
         const wsBtn = (ws) => button(i18nFormat('Open the ${0}', ws.title || ws.id), () => app.open({ ws: ws.id }), { iconName: 'lens', className: 'is-ghost' });
 
         const card = (tone, iconName, name, by, pill, stats, acts) => h('article', { class: 'wb-card', style: { '--tone': `var(--wb-t-${tone})` } },

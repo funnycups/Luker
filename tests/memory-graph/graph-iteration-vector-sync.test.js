@@ -11,7 +11,7 @@ let syncGraphVectorsAfterMutation;
 
 beforeAll(async () => {
     const mod = await import(
-        '../../public/scripts/extensions/memory-graph/graph-iteration/vector-sync.js'
+        '../../public/scripts/extensions/memory-graph/vector-sync.js'
     );
     resolveGraphVectorProfile = mod.resolveGraphVectorProfile;
     syncGraphVectorsAfterMutation = mod.syncGraphVectorsAfterMutation;

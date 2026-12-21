@@ -231,6 +231,10 @@ describe('workbench AI source resolution (3-tier chain)', () => {
         const saveSettingsDebounced = jest.fn();
         const ctx = {
             extensionSettings: {
+                character_editor_assistant: {
+                    requestApiPresetName: 'LegacyCeaConn',
+                    requestLlmPresetName: 'LegacyCeaPreset',
+                },
                 memory_graph: {
                     requestApiPresetName: 'LegacyMgConn',
                     requestLlmPresetName: 'LegacyMgPreset',
@@ -240,13 +244,13 @@ describe('workbench AI source resolution (3-tier chain)', () => {
         };
 
         const first = readSettings(ctx);
-        expect(first.ai.memory).toEqual({ connection: 'LegacyMgConn', preset: 'LegacyMgPreset' });
-        expect(first.ai.memory_graph).toEqual({ connection: 'LegacyMgConn', preset: 'LegacyMgPreset' });
+        expect(first.ai['card-app-studio']).toEqual({ connection: 'LegacyCeaConn', preset: 'LegacyCeaPreset' });
+        expect(ctx.extensionSettings.character_editor_assistant).toEqual({});
         expect(ctx.extensionSettings.memory_graph).toEqual({});
         expect(saveSettingsDebounced).toHaveBeenCalledTimes(1);
 
         const second = readSettings(ctx);
-        expect(second.ai.memory).toEqual({ connection: 'LegacyMgConn', preset: 'LegacyMgPreset' });
+        expect(second.ai['card-app-studio']).toEqual({ connection: 'LegacyCeaConn', preset: 'LegacyCeaPreset' });
         expect(saveSettingsDebounced).toHaveBeenCalledTimes(1);
     });
 

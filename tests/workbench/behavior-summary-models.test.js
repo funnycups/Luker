@@ -145,11 +145,10 @@ afterEach(() => {
 });
 
 describe('buildWorkbenchAiSummary', () => {
-    test('distinguishes reviewChanges modes, explicit vs fallback selections, and override counts structurally', () => {
+    test('distinguishes explicit vs fallback selections and override counts structurally', () => {
         const previewModel = buildWorkbenchAiSummary({
             sharedConnection: 'OpenAI Main',
             sharedPreset: 'plugin-only',
-            reviewChanges: true,
             targetOverrideCount: 0,
         });
         expect(previewModel.tone).toBe('active');
@@ -161,13 +160,11 @@ describe('buildWorkbenchAiSummary', () => {
             'sharedConnection',
             'sharedPreset',
             'targetOverrides',
-            'reviewChanges',
         ]));
 
         const directModel = buildWorkbenchAiSummary({
             sharedConnection: '',
             sharedPreset: '',
-            reviewChanges: false,
             targetOverrideCount: 2,
         });
         expect(directModel.tone).toBe('active');
@@ -176,7 +173,6 @@ describe('buildWorkbenchAiSummary', () => {
         expect(directRendered.fullText).toContain('Default (Built-in plugin-only)');
         expect(directRendered.fullText).not.toContain('OpenAI Main');
         expect(directRendered.fullText).not.toBe(previewRendered.fullText);
-        expect(findTokenByField(directModel, 'reviewChanges')?.text).not.toBe(findTokenByField(previewModel, 'reviewChanges')?.text);
     });
 
     test('displays Default (Built-in plugin-only) when empty and Follow active main preset for luker:current-preset without missing warnings', () => {
@@ -396,16 +392,6 @@ describe('workbench settings page behavioral summary wiring', () => {
         connSelect.value = 'ConnA';
         connSelect.dispatchEvent(new Event('change'));
         expect(aiCard.textContent).toContain('ConnA');
-
-        // Toggling reviewChanges checkbox updates AI summary live without losing focus
-        const reviewCheck = page.el.querySelector('[data-field-key="reviewChanges"]');
-        expect(reviewCheck).toBeTruthy();
-        const beforeReviewToggle = aiCard.textContent;
-        reviewCheck.focus();
-        reviewCheck.click();
-        expect(document.activeElement).toBe(reviewCheck);
-        expect(aiCard.textContent).not.toBe(beforeReviewToggle);
-        expect(getSettings().reviewChanges).toBe(false);
 
         // Clicking targetOverrides token opens the targets <details> block
         const targetsDetails = page.el.querySelector('details[data-field-key="targetOverrides"]');

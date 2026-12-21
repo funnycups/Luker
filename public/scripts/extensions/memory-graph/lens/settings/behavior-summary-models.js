@@ -6,7 +6,7 @@
 import { i18n, i18nFormat, listSeparator } from '../i18n.js';
 import { BUILTIN_PRESET_IDS } from '../../../../lib/builtin-presets.js';
 import { formatPluginPresetDisplayName } from '../../../../lens-shared/preset-selectors.js';
-import { CONFIG_FIELDS } from '../../config-iteration/fields.js';
+import { CONFIG_FIELDS } from '../../settings-fields.js';
 import { detectVisibilityGap } from './settings-model.js';
 
 const IDENTITY_CANDIDATES = ['title', 'name', 'aliases'];

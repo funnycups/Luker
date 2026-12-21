@@ -17,7 +17,7 @@ import {
 
 const NAME_KEYS = {
     simple: 'Quick Setup',
-    ask: 'Q&A',
+    ask: 'AI Assistant',
     'preset-pack': 'Preset Packs',
     memory: 'Memory graph config',
     memory_graph: 'Memory graph content',
@@ -38,10 +38,14 @@ const TONE_FALLBACK = {
 };
 
 export function nameMap() {
-    return Object.fromEntries(Object.entries(NAME_KEYS).map(([k, v]) => [k, i18n(v)]));
+    return Object.fromEntries(Object.entries(NAME_KEYS).map(([k, v]) => [
+        k,
+        k === 'ask' ? translate('AI Assistant', 'wb_ai_assistant') : i18n(v),
+    ]));
 }
 
 export function formatChangeName(ws) {
+    if (ws === 'ask') return translate('AI Assistant', 'wb_ai_assistant');
     const key = NAME_KEYS[ws];
     return key ? i18n(key) : '';
 }
@@ -332,11 +336,10 @@ export function createHistoryPage(app) {
     }
 
     function buildFilterEntries(allRecords) {
-        const allTargets = app.iterateTargets?.({ enabledOnly: false }) || [];
-        const enabledTargets = app.iterateTargets?.({ enabledOnly: true }) || [];
+        const workspaces = app.workspaces?.() || [];
         const labelById = new Map();
-        for (const t of allTargets) {
-            if (t?.id) labelById.set(t.id, typeof t.label === 'function' ? t.label() : (t.label || t.id));
+        for (const ws of workspaces) {
+            if (ws?.id) labelById.set(ws.id, ws.title || ws.id);
         }
         const orderedIds = [];
         const seen = new Set();
@@ -346,7 +349,7 @@ export function createHistoryPage(app) {
             seen.add(key);
             orderedIds.push(key);
         };
-        for (const t of enabledTargets) addId(t?.id);
+        for (const ws of workspaces) addId(ws?.id);
         for (const rec of allRecords) addId(rec?.ws);
         if (!orderedIds.length) {
             for (const key of Object.keys(NAME_KEYS)) addId(key);
@@ -355,8 +358,8 @@ export function createHistoryPage(app) {
     }
 
     function resolveChangeLabel(ws) {
-        const hit = (app.iterateTargets?.({ enabledOnly: false }) || []).find(t => t?.id === ws);
-        if (hit?.label) return typeof hit.label === 'function' ? hit.label() : String(hit.label);
+        const hit = (app.workspaces?.() || []).find(w => w?.id === ws);
+        if (hit?.title) return String(hit.title);
         return formatChangeName(ws) || String(ws || '');
     }
 
@@ -447,10 +450,10 @@ export function createHistoryPage(app) {
                         class: 'wb-note',
                         text: filter
                             ? i18n('No changes for this workbench yet.')
-                            : i18n('No changes yet. Changes applied in AI iteration or through a suggestion button are recorded here.'),
+                            : i18n('No changes yet. Changes applied in AI Assistant or through a suggestion button are recorded here.'),
                     })
                     : (() => {
-                        const toneOf = (ws) => (app.iterateTargets?.({ enabledOnly: false }) || []).find(t => t.id === ws)?.tone || TONE_FALLBACK[ws] || ws;
+                        const toneOf = (ws) => (app.workspaces?.() || []).find(w => w.id === ws)?.tone || TONE_FALLBACK[ws] || ws;
                         return h('div', { class: 'wb-hist' }, list.map(e => h('div', {
                             class: `wb-hist-item ${e.undone ? 'is-undone' : ''}`,
                             style: { '--tone': `var(--wb-t-${toneOf(e.ws)})` },

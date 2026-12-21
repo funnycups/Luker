@@ -254,7 +254,7 @@ beforeAll(async () => {
     }
     persistenceMod = await import('../../public/scripts/extensions/memory-graph/persistence.js');
     overridesMod = await import('../../public/scripts/extensions/memory-graph/character-overrides.js');
-    advancedMod = await import('../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js');
+    advancedMod = await import('../../public/scripts/extensions/memory-graph/advanced-settings.js');
     mainMod = await import('../../public/scripts/extensions/memory-graph/main.js');
     sourceLukerMod = await import('../../public/scripts/extensions/memory-graph/lens/source-luker.js');
 });
@@ -546,7 +546,7 @@ describe('Memory Graph runtime preset resolution', () => {
         ]);
     });
 
-    test('diagnoseFilter in lens/source-luker resolves workbench memory -> default -> resolveTaskAi auxiliary across enabled and disabled Workbench', async () => {
+    test('diagnoseFilter in lens/source-luker resolves shared workbench default -> resolveTaskAi auxiliary -> pluginOnly', async () => {
         const source = sourceLukerMod.createLukerSource();
         generateTaskImpl = async () => ({
             toolCalls: [{ name: 'submit_filter', args: { body: 'bare', black: ['think'], white: [], reason: 'strip thoughts' } }],
@@ -578,23 +578,6 @@ describe('Memory Graph runtime preset resolution', () => {
             extensionSettingsMock.workbench = {
                 ai: {
                     default: { connection: 'SharedConn', preset: 'SharedPreset' },
-                    memory: { connection: 'MemConn', preset: 'MemPreset' },
-                },
-            };
-            await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
-
-            extensionSettingsMock.workbench = {
-                ai: {
-                    default: { connection: 'SharedConn', preset: 'SharedPreset' },
-                    memory: { connection: '', preset: '' },
-                },
-            };
-            await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
-
-            extensionSettingsMock.workbench = {
-                ai: {
-                    default: { connection: 'DisabledWbSharedConn', preset: 'DisabledWbSharedPreset' },
-                    memory: { connection: 'DisabledWbMemConn', preset: 'DisabledWbMemPreset' },
                 },
             };
             await source.ai.diagnoseFilter('<think>plan</think>Lantern gate opens.');
@@ -610,16 +593,12 @@ describe('Memory Graph runtime preset resolution', () => {
         }
 
         expect(resolveCalls).toEqual([
-            expect.objectContaining({ role: 'auxiliary', ownConnection: 'MemConn', ownPreset: 'MemPreset', fallbackConnection: 'SharedConn', fallbackPreset: 'SharedPreset' }),
-            expect.objectContaining({ role: 'auxiliary', ownConnection: '', ownPreset: '', fallbackConnection: 'SharedConn', fallbackPreset: 'SharedPreset' }),
-            expect.objectContaining({ role: 'auxiliary', ownConnection: 'DisabledWbMemConn', ownPreset: 'DisabledWbMemPreset', fallbackConnection: 'DisabledWbSharedConn', fallbackPreset: 'DisabledWbSharedPreset' }),
+            expect.objectContaining({ role: 'auxiliary', ownConnection: 'SharedConn', ownPreset: 'SharedPreset', fallbackConnection: 'SharedConn', fallbackPreset: 'SharedPreset' }),
             expect.objectContaining({ role: 'auxiliary', ownConnection: '', ownPreset: '', fallbackConnection: '', fallbackPreset: '' }),
             expect.objectContaining({ role: 'auxiliary', ownConnection: '', ownPreset: '', fallbackConnection: '', fallbackPreset: '' }),
         ]);
         expect(generateTaskCalls.map(c => c.llmPresetName)).toEqual([
-            'MemPreset',
             'SharedPreset',
-            'DisabledWbMemPreset',
             'AuxPreset',
             BUILTIN_PRESET_REFS.pluginOnly,
         ]);
@@ -747,12 +726,9 @@ describe('Memory Graph settings view built-in preset UI', () => {
         expect(deriveBtn).toBeTruthy();
         deriveBtn.click();
         expect(runtimeCtx.workbench.open).toHaveBeenCalledWith({
-            page: 'ai',
+            page: 'ask',
             ws: 'preset',
-            launch: {
-                presetMode: 'jailbreak-only',
-                referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
-            },
+            draft: expect.stringContaining(BUILTIN_PRESET_REFS.pluginOnly),
         });
         expect(setCalls).toEqual([]);
         view.destroy();

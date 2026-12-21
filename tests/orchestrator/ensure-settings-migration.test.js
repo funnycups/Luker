@@ -259,9 +259,6 @@ jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/custom-to
 jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/bridge-st-tool-picker.js', () => ({
     openBridgeStToolPicker: async () => null,
 }));
-jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/studio-prompt-augment.js', () => ({
-    augmentStudioPromptWithCustomTools: (v) => v,
-}));
 jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/character-import-tools-review.js', () => ({
     reviewIncomingCustomTools: async () => null,
 }));
@@ -337,27 +334,10 @@ jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/editor-pe
     setCharacterLoopOverrideEnabled: async () => {},
     setCharacterSpecOverrideEnabled: async () => {},
 }));
-jest.unstable_mockModule('../../public/scripts/iteration-library/simulation-review/index.js', () => ({
-    openSimulationReview: async () => null,
-}));
-jest.unstable_mockModule('../../public/scripts/iteration-library/simulation-review/i18n/index.js', () => ({
-    ensureSimulationReviewLocaleData: () => {},
-}));
-jest.unstable_mockModule('../../public/scripts/iteration-library/simulation-review/dry-run-capture.js', () => ({
-    captureDryRunPayload: () => null,
-}));
-jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/simulation-payload-adapter.js', () => ({
-    exportSpecPayload: () => null,
-    exportAgendaPayload: () => null,
-    exportLoopPayload: () => null,
-    exportDirectorPayload: () => null,
-}));
 
 let main;
-let routingTool;
 beforeAll(async () => {
     main = await import('../../public/scripts/extensions/orchestrator/main.js');
-    routingTool = await import('../../public/scripts/extensions/orchestrator/preset-routing-tool.js');
 });
 
 beforeEach(() => {
@@ -395,78 +375,5 @@ describe('orchestrator extension api — card preset surface', () => {
         expect(typeof api.setCharacterActivePresetForSavedMode).toBe('function');
         expect(api).not.toHaveProperty('getCharacterPresetLibrary');
         expect(api).not.toHaveProperty('setActivePresetId');
-    });
-});
-
-describe('iteration studio — preset routing read tool', () => {
-    test.each(['spec', 'agenda', 'loop', 'director'])('the %s catalog offers the routing tool once', (mode) => {
-        extensionSettings.orchestrator = {};
-        main.ensureSettings();
-        const names = main.buildAiIterationToolSet({ mode }).map((def) => def?.function?.name);
-        expect(names.filter((name) => name === routingTool.PRESET_ROUTING_TOOL_NAME)).toHaveLength(1);
-    });
-
-    test('tool definition documents built-in presets and luker:current-preset sentinel', () => {
-        expect(routingTool.PRESET_ROUTING_TOOL_DEF.function.name).toBe(routingTool.PRESET_ROUTING_TOOL_NAME);
-        expect(routingTool.PRESET_ROUTING_TOOL_DEF.function.parameters).toEqual({ type: 'object', properties: {}, additionalProperties: false });
-        expect(routingTool.PRESET_ROUTING_TOOL_DEF.function.description).toContain('available_builtin_chat_completion_presets');
-        expect(routingTool.PRESET_ROUTING_TOOL_DEF.function.description).toContain('current_preset_sentinel');
-        expect(routingTool.isPresetRoutingTool(routingTool.PRESET_ROUTING_TOOL_NAME)).toBe(true);
-        expect(routingTool.isPresetRoutingTool('luker_orch_read_spec_fields')).toBe(false);
-    });
-});
-
-describe('ensureSettings — persisted preset routing prompt lines', () => {
-    const FIELDS = ['requestSystemPrompt', 'iterModePromptLoop', 'iterModePromptDirector', 'iterModePromptAgenda', 'iterModePromptSpec'];
-
-    function seededDefaults() {
-        extensionSettings.orchestrator = {};
-        main.ensureSettings();
-        return Object.fromEntries(FIELDS.map((key) => [key, extensionSettings.orchestrator[key]]));
-    }
-
-    test('stored v1 and v2 routing lines across all 5 seeded prompts migrate cleanly to v3 defaults in one pass', () => {
-        const defaults = seededDefaults();
-        for (const key of FIELDS) {
-            expect(defaults[key]).toContain('available_builtin_chat_completion_presets');
-            expect(defaults[key]).toContain('luker:current-preset');
-        }
-        expect(defaults.requestSystemPrompt).toContain('luker:builtin:agent-director');
-        expect(defaults.requestSystemPrompt).toContain('luker:builtin:plugin-only');
-        expect(defaults.iterModePromptDirector).toContain('luker:builtin:agent-director');
-
-        // Build exact maps from current v3 line -> v1 (first entry per target) and -> v2 (latest entry per target).
-        const toFirstReplaced = new Map();
-        const toLatestReplaced = new Map();
-        for (const [replaced, current] of routingTool.PRESET_ROUTING_PROMPT_LINE_MIGRATIONS) {
-            if (!toFirstReplaced.has(current)) toFirstReplaced.set(current, replaced);
-            toLatestReplaced.set(current, replaced);
-        }
-
-        // Every v3 target line in PRESET_ROUTING_PROMPT_LINE_MIGRATIONS must appear in at least one seeded default.
-        const allSeededLines = new Set(FIELDS.flatMap((key) => defaults[key].split('\n')));
-        for (const [, current] of routingTool.PRESET_ROUTING_PROMPT_LINE_MIGRATIONS) {
-            expect(allSeededLines.has(current)).toBe(true);
-        }
-
-        for (const variantMap of [toFirstReplaced, toLatestReplaced]) {
-            const stored = Object.fromEntries(FIELDS.map((key) => [
-                key,
-                defaults[key].split('\n').map((line) => variantMap.get(line) ?? line).join('\n'),
-            ]));
-            for (const key of FIELDS) expect(stored[key]).not.toBe(defaults[key]);
-
-            extensionSettings.orchestrator = { ...stored };
-            main.ensureSettings();
-            for (const key of FIELDS) expect(extensionSettings.orchestrator[key]).toBe(defaults[key]);
-        }
-    });
-
-    test('a routing line the user edited stays as written', () => {
-        const [legacy] = routingTool.PRESET_ROUTING_PROMPT_LINE_MIGRATIONS[0];
-        const custom = `The keeper routes every agent through the lighthouse relay.\n${legacy} Ask before touching it.`;
-        extensionSettings.orchestrator = { requestSystemPrompt: custom };
-        main.ensureSettings();
-        expect(extensionSettings.orchestrator.requestSystemPrompt).toBe(custom);
     });
 });

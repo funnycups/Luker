@@ -196,8 +196,9 @@ describe('v2.11.0-beta.1 legacy iteration preset preservation on backup and pres
         jest.restoreAllMocks();
     });
 
-    test('restores legacy requestLlmPresetName from beta.1 config backup into workbench.ai target slots with remapping', async () => {
+    test('migrates legacy CEA preset into card-app-studio and drops retired memory/orch iteration slots on beta.1 config backup restore', async () => {
         const { ctx, registry, presetStore } = createBeta1Harness();
+        presetStore.set('Beta1 CEA Iter', { temperature: 0.99, prompts: [{ identifier: 'local', content: 'local-cea-conflict' }] });
 
         const beta1Envelope = {
             format: BACKUP_FILE_FORMAT,
@@ -227,10 +228,16 @@ describe('v2.11.0-beta.1 legacy iteration preset preservation on backup and pres
                             requestLlmPresetName: 'Beta1 Orch Iter',
                         },
                     },
+                    'character-editor-assistant': {
+                        character_editor_assistant: {
+                            requestLlmPresetName: 'Beta1 CEA Iter',
+                        },
+                    },
                 },
                 featurePresets: {
                     'Beta1 Mem Iter': { temperature: 0.15, prompts: [{ identifier: 'bm', content: 'beta1-mem-iter' }] },
                     'Beta1 Orch Iter': { temperature: 0.25, prompts: [{ identifier: 'bo', content: 'beta1-orch-iter' }] },
+                    'Beta1 CEA Iter': { temperature: 0.35, prompts: [{ identifier: 'bc', content: 'beta1-cea-iter' }] },
                 },
             },
         };
@@ -238,9 +245,7 @@ describe('v2.11.0-beta.1 legacy iteration preset preservation on backup and pres
         const validated = validateBackupEnvelope(beta1Envelope, { registry });
         expect(validated.ok).toBe(true);
         expect(validated.snapshot.payload.workbench.aiTargetPresets).toEqual({
-            memory: 'Beta1 Mem Iter',
-            memory_graph: 'Beta1 Mem Iter',
-            orch: 'Beta1 Orch Iter',
+            'card-app-studio': 'Beta1 CEA Iter',
         });
         expect(validated.snapshot.payload.extensions['memory-graph'].memory_graph.requestLlmPresetName).toBeUndefined();
         expect(validated.snapshot.payload.extensions.orchestrator.orchestrator.requestLlmPresetName).toBeUndefined();
@@ -248,22 +253,16 @@ describe('v2.11.0-beta.1 legacy iteration preset preservation on backup and pres
         const outcome = await applyBackupPayload(ctx, beta1Envelope.payload, { registry });
         expect(outcome.ok).toBe(true);
 
-        // Beta1 Mem Iter conflicted with local preset -> remapped to new installed preset name
-        const memPreset = ctx.extensionSettings.workbench.ai.memory.preset;
-        expect(memPreset).toBeTruthy();
-        expect(memPreset).not.toBe('Beta1 Mem Iter');
-        expect(presetStore.get(memPreset)?.temperature).toBe(0.15);
-        expect(ctx.extensionSettings.workbench.ai.memory_graph.preset).toBe(memPreset);
+        // Beta1 CEA Iter conflicted with local preset -> remapped to new installed preset name on card-app-studio
+        const studioPreset = ctx.extensionSettings.workbench.ai['card-app-studio'].preset;
+        expect(studioPreset).toBeTruthy();
+        expect(studioPreset).not.toBe('Beta1 CEA Iter');
+        expect(presetStore.get(studioPreset)?.temperature).toBe(0.35);
 
-        // Beta1 Orch Iter installed directly
-        expect(ctx.extensionSettings.workbench.ai.orch.preset).toBe('Beta1 Orch Iter');
-        expect(presetStore.get('Beta1 Orch Iter')?.temperature).toBe(0.25);
-
-        // Unmentioned target slot in legacy backup (which had no explicit workbench.aiTargetPresets) stays intact
-        expect(ctx.extensionSettings.workbench.ai.card).toEqual({
-            connection: 'CardConn',
-            preset: 'ExistingCardPreset',
-        });
+        // Retired slots are not created from beta.1 backups
+        expect(ctx.extensionSettings.workbench.ai.memory).toBeUndefined();
+        expect(ctx.extensionSettings.workbench.ai.memory_graph).toBeUndefined();
+        expect(ctx.extensionSettings.workbench.ai.orch).toBeUndefined();
 
         // Legacy keys are not written back onto plugin settings
         expect(ctx.extensionSettings.memory_graph.requestLlmPresetName).toBeUndefined();

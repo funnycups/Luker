@@ -8,8 +8,6 @@ const path = require('node:path');
 
 const LUKER_PLUGIN_DIRS = new Set([
     'card-app',
-    'character-editor-assistant',
-    'completion-preset-assistant',
     'memory-graph',
     'orchestrator',
     'search-tools',

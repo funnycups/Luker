@@ -13,7 +13,6 @@ import {
     DEFAULT_SINGLE_AGENT_SYSTEM_PROMPT,
     DEFAULT_SINGLE_AGENT_USER_PROMPT_TEMPLATE,
     ORCH_EXECUTION_MODES,
-    getDefaultRequestSystemPrompt,
 } from './defaults.js';
 import {
     getCharacterActivePresetId,
@@ -398,8 +397,6 @@ export const ORCHESTRATOR_SETTINGS_DEF = Object.freeze({
                 { type: 'button', label: T('Reset to default'), visibleWhen: s => s.executionMode === 'single', run: ({ store }) => store.set('singleAgentSystemPrompt', DEFAULT_SINGLE_AGENT_SYSTEM_PROMPT) },
                 { key: 'singleAgentUserPromptTemplate', type: 'textarea', rows: 4, label: T('Single assistant user prompt template'), visibleWhen: s => s.executionMode === 'single' },
                 { type: 'button', label: T('Reset to default'), visibleWhen: s => s.executionMode === 'single', run: ({ store }) => store.set('singleAgentUserPromptTemplate', DEFAULT_SINGLE_AGENT_USER_PROMPT_TEMPLATE) },
-                { key: 'requestSystemPrompt', type: 'textarea', rows: 6, label: T('Assistant system prompt') },
-                { type: 'button', label: T('Reset to default'), run: ({ store }) => store.set('requestSystemPrompt', getDefaultRequestSystemPrompt()) },
             ],
         },
     ],

@@ -919,8 +919,6 @@ export const PROMPT_DEFAULTS = Object.freeze({
 export const defaultSettings = Object.freeze({
     toolCallRetryMax: 2,
     autoApprove: false,
-    studioApiPresetName: '',
-    studioLlmPresetName: '',
     ...PROMPT_DEFAULTS,
 });
 
@@ -934,8 +932,9 @@ function trimString(value) {
 
 /**
  * Idempotently migrates legacy CardApp Studio settings from
- * extensionSettings.character_editor_assistant and extensionSettings.workbench.ai.card
- * into extensionSettings.card_app.
+ * extensionSettings.character_editor_assistant, extensionSettings.workbench.ai.card,
+ * and any deprecated card_app.studioApiPresetName / studioLlmPresetName keys into
+ * extensionSettings.card_app and extensionSettings.workbench.ai['card-app-studio'].
  *
  * @param {any} extensionSettings
  * @returns {{ mutated: boolean }}
@@ -950,6 +949,55 @@ export function migrateLegacyCardAppSettings(extensionSettings) {
         mutated = true;
     }
     const target = extensionSettings[MODULE_NAME];
+
+    const ensureWorkbenchStudioSlot = () => {
+        if (!isPlainObject(extensionSettings.workbench)) {
+            extensionSettings.workbench = isPlainObject(extensionSettings.luker_workbench)
+                ? JSON.parse(JSON.stringify(extensionSettings.luker_workbench))
+                : {};
+        }
+        if (!isPlainObject(extensionSettings.workbench.ai)) {
+            extensionSettings.workbench.ai = {};
+        }
+        if (!isPlainObject(extensionSettings.workbench.ai['card-app-studio'])) {
+            extensionSettings.workbench.ai['card-app-studio'] = {};
+        }
+        return extensionSettings.workbench.ai['card-app-studio'];
+    };
+
+    const existingStudioSlot = () => {
+        const wb = isPlainObject(extensionSettings.workbench)
+            ? extensionSettings.workbench
+            : (isPlainObject(extensionSettings.luker_workbench) ? extensionSettings.luker_workbench : null);
+        return isPlainObject(wb?.ai) && isPlainObject(wb.ai['card-app-studio']) ? wb.ai['card-app-studio'] : null;
+    };
+
+    const fillStudioSlot = (conn, preset) => {
+        const current = existingStudioSlot();
+        const writeConn = Boolean(conn) && !trimString(current?.connection);
+        const writePreset = Boolean(preset) && !trimString(current?.preset);
+        if (!writeConn && !writePreset) return;
+        const slot = ensureWorkbenchStudioSlot();
+        if (writeConn) slot.connection = conn;
+        if (writePreset) slot.preset = preset;
+        mutated = true;
+    };
+
+    // Always consolidate and drop any deprecated duplicate keys on card_app itself
+    const legacyCardAppConn = trimString(target.studioApiPresetName);
+    const legacyCardAppPreset = trimString(target.studioLlmPresetName);
+    if (legacyCardAppConn || legacyCardAppPreset) {
+        fillStudioSlot(legacyCardAppConn, legacyCardAppPreset);
+    }
+    if (Object.hasOwn(target, 'studioApiPresetName')) {
+        delete target.studioApiPresetName;
+        mutated = true;
+    }
+    if (Object.hasOwn(target, 'studioLlmPresetName')) {
+        delete target.studioLlmPresetName;
+        mutated = true;
+    }
+
     if (target.migratedFromLegacyCea === true) {
         return { mutated };
     }
@@ -987,13 +1035,8 @@ export function migrateLegacyCardAppSettings(extensionSettings) {
     // Prefer workbench.ai.card (newer slot) over legacy character_editor_assistant.request*
     const migratedConn = trimString(legacyWbCard?.connection) || trimString(legacyCea?.requestApiPresetName);
     const migratedPreset = trimString(legacyWbCard?.preset) || trimString(legacyCea?.requestLlmPresetName);
-    if (migratedConn && !trimString(target.studioApiPresetName)) {
-        target.studioApiPresetName = migratedConn;
-        mutated = true;
-    }
-    if (migratedPreset && !trimString(target.studioLlmPresetName)) {
-        target.studioLlmPresetName = migratedPreset;
-        mutated = true;
+    if (migratedConn || migratedPreset) {
+        fillStudioSlot(migratedConn, migratedPreset);
     }
 
     if (legacyCea || legacyWbCard) {
@@ -1021,14 +1064,6 @@ export function ensureCardAppSettings(ctx = globalThis.Luker?.getContext?.() ?? 
     }
     if (typeof settings.autoApprove !== 'boolean') {
         settings.autoApprove = Boolean(defaultSettings.autoApprove);
-        mutated = true;
-    }
-    if (typeof settings.studioApiPresetName !== 'string') {
-        settings.studioApiPresetName = '';
-        mutated = true;
-    }
-    if (typeof settings.studioLlmPresetName !== 'string') {
-        settings.studioLlmPresetName = '';
         mutated = true;
     }
     if (initializePromptDefaults(settings, PROMPT_DEFAULTS)) {

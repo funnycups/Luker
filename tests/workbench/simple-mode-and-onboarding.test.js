@@ -136,7 +136,6 @@ const activeCtx = {
                     apiVersion: 1,
                     registerSettings: (def) => activeWbRegistry.registerSettings(def),
                     registerWorkspace: (def) => activeWbRegistry.registerWorkspace(def),
-                    registerIterateTarget: (def) => activeWbRegistry.registerIterateTarget(def),
                     registerAskProvider: (def) => activeWbRegistry.registerAskProvider(def),
                     registerSuggestRuleProvider: (def) => activeWbRegistry.registerSuggestRuleProvider(def),
                     notify: () => activeWbRegistry.notify(),
@@ -197,7 +196,7 @@ const {
 const { createQuickSetupPrompt } = await import(`${WORKBENCH_MOD}model/quick-setup-modal.js`);
 
 const mgMainMod = await import(`${EXT}memory-graph/main.js`);
-const mgAdvMod = await import(`${EXT}memory-graph/config-iteration/advanced-settings.js`);
+const mgAdvMod = await import(`${EXT}memory-graph/advanced-settings.js`);
 const mgOverridesMod = await import(`${EXT}memory-graph/character-overrides.js`);
 const mgSettingsDefMod = await import(`${EXT}memory-graph/settings-def.js`);
 const orchDefaultsMod = await import(`${EXT}orchestrator/defaults.js`);

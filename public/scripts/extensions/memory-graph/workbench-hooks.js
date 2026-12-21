@@ -17,7 +17,7 @@ import {
     remapPresetRef,
     sanitizeFeaturePresetRef,
 } from '../../lens-shared/model/preset-refs.js';
-import { CONFIG_FIELDS } from './config-iteration/fields.js';
+import { CONFIG_FIELDS } from './settings-fields.js';
 import { defaultSettings } from './defaults.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { FILTER_CHANGED_EVENT, readFilterSettings } from './lens/filter/filter-runtime.js';
@@ -48,8 +48,6 @@ const PROMPT_KEYS = Object.freeze([
     'recallRouteSystemPrompt',
     'recallFinalizeSystemPrompt',
     'ragRewriteSystemPrompt',
-    'graphIterSystemPrompt',
-    'configIterSystemPrompt',
 ]);
 const PRESET_BINDING_MAP = Object.freeze({
     extract: 'extractPresetName',

@@ -162,13 +162,13 @@ describe('schema-view fixes & Workbench AI navigation', () => {
         const aiBtn = view.el.querySelector('.ml-schema-aibtn');
         expect(aiBtn).toBeTruthy();
         aiBtn.click();
-        expect(openSpy).toHaveBeenCalledWith(expect.objectContaining({ page: 'ai', ws: 'memory' }));
+        expect(openSpy).toHaveBeenCalledWith(expect.objectContaining({ page: 'ask', ws: 'memory' }));
 
         const typeAiBtn = view.el.querySelector('.ml-schema-suggest');
         expect(typeAiBtn).toBeTruthy();
         typeAiBtn.click();
         expect(openSpy).toHaveBeenCalledTimes(2);
-        expect(openSpy.mock.calls[1][0]).toEqual(expect.objectContaining({ page: 'ai', ws: 'memory' }));
+        expect(openSpy.mock.calls[1][0]).toEqual(expect.objectContaining({ page: 'ask', ws: 'memory' }));
     });
 
     test('disables extractEveryN when forceUpdate is checked and reflects primaryKeyColumns fallback immediately when latestOnly is true', async () => {

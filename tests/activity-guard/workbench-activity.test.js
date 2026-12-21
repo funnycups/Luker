@@ -9,10 +9,8 @@ import {
     hasUnloadGuard,
     hasChatSwitchGuard,
     hasKeepAliveHold,
-    cancelChatSwitchActivities,
     withActivityLease,
 } from '../../public/scripts/activity-guard.js';
-import { createIteratePage } from '../../public/scripts/extensions/workbench/pages/iterate.js';
 import { createAskPage } from '../../public/scripts/extensions/workbench/pages/ask.js';
 
 function deferred() {
@@ -120,233 +118,105 @@ afterEach(() => {
     }
 });
 
-describe('Workbench iterate & ask activity guard leases', () => {
-    function makeIterateTarget() {
-        return {
-            id: 'world',
-            label: () => 'World book',
-            isEnabled: () => true,
-            scopes: async () => ({ global: true, character: true, chat: true }),
-            load: async (scope) => ({ live: { entries: [] }, target: { scope }, title: `Target (${scope})` }),
-            prompt: async () => 'system prompt',
-            tools: async () => [{ type: 'function', function: { name: 'noop', parameters: { type: 'object', properties: {} } } }],
-            isRead: () => false,
-            runRead: async () => ({}),
-            runEdit: async (_call, live) => live,
-            units: () => new Map(),
-            rebuild: (base) => base,
-            commit: async () => ({ applied: [], skipped: [], failure: '', undo: async () => {} }),
-        };
-    }
-
-    function makeIterateApp(aiRequestImpl) {
-        const sessions = createMemorySessionStore();
-        const target = makeIterateTarget();
-        return {
-            sessions,
-            iterateTargets: () => [target],
-            snapshot: () => ({
-                chat: {
-                    chatId: 'chat-wb-1.jsonl',
-                    label: 'Chat 1',
-                    floors: 4,
-                    character: { avatar: 'alice.png', name: 'Alice' },
-                    target: { is_group: false, avatar_url: 'alice.png', file_name: 'chat-wb-1.jsonl' },
-                },
-                card: { name: 'Alice', avatar: 'alice.png', books: [] },
-                preset: { name: 'Main', ref: { collection: 'openai', name: 'Main' } },
-            }),
-            settings: () => ({ builtinPrompt: true, reviewChanges: true }),
-            history: { record: jest.fn(() => 'h1'), canUndo: () => false, undo: jest.fn() },
-            toast: jest.fn(),
-            reload: jest.fn(),
-            refreshBadges: jest.fn(),
-            source: {
-                aiRequest: aiRequestImpl,
-            },
-        };
-    }
-
-    test('iterate acquires global lease for global/character scope and releases on completion and error', async () => {
-        const aiGate = deferred();
-        const aiStarted = deferred();
-        const app = makeIterateApp(jest.fn(() => {
-            aiStarted.resolve();
-            return aiGate.promise;
-        }));
-
-        const page = createIteratePage(app);
-        document.body.appendChild(page.el);
-        await page.show({ ws: 'world', scope: 'global' });
-
-        const textarea = page.el.querySelector('textarea.wb-input');
-        const sendBtn = page.el.querySelector('button.wb-send');
-        textarea.value = 'Tighten rules';
-        sendBtn.click();
-
-        await aiStarted.promise;
-
-        expect(getActiveActivities()).toEqual([
-            expect.objectContaining({
-                source: 'workbench:iterate',
-                label: expect.stringMatching(/\S/),
-                scope: 'global',
-                guardUnload: true,
-                guardChatSwitch: false,
-                keepAlive: true,
-            }),
-        ]);
-        expect(hasUnloadGuard()).toBe(true);
-        expect(hasKeepAliveHold()).toBe(true);
-        expect(hasChatSwitchGuard()).toBe(false);
-
-        aiGate.resolve({ text: 'Done', calls: [] });
-        await flushMicrotasks(12);
-
-        expect(getActiveActivities()).toEqual([]);
-
-        // Error path also releases the lease cleanly
-        const failStarted = deferred();
-        const failGate = deferred();
-        app.source.aiRequest.mockImplementationOnce(() => {
-            failStarted.resolve();
-            return failGate.promise;
-        });
-
-        textarea.value = 'Trigger failure';
-        sendBtn.click();
-        await failStarted.promise;
-        expect(getActiveActivities()).toHaveLength(1);
-
-        failGate.reject(new Error('network boom'));
-        await flushMicrotasks(12);
-        expect(getActiveActivities()).toEqual([]);
-    });
-
-    test('iterate acquires chat-scoped lease when runScope is "chat" and aborts via onCancel', async () => {
-        const aiStarted = deferred();
-        let capturedSignal = null;
-        const app = makeIterateApp(jest.fn((_ws, { signal }) => {
-            capturedSignal = signal;
-            aiStarted.resolve();
-            return new Promise((_resolve, reject) => {
-                signal.addEventListener('abort', () => reject(new Error('aborted')));
-            });
-        }));
-
-        const page = createIteratePage(app);
-        document.body.appendChild(page.el);
-        await page.show({ ws: 'world', scope: 'chat' });
-
-        const textarea = page.el.querySelector('textarea.wb-input');
-        const sendBtn = page.el.querySelector('button.wb-send');
-        textarea.value = 'Edit chat lorebook';
-        sendBtn.click();
-
-        await aiStarted.promise;
-
-        expect(getActiveActivities()).toEqual([
-            expect.objectContaining({
-                source: 'workbench:iterate',
-                label: expect.stringMatching(/\S/),
-                scope: 'chat',
-                guardUnload: true,
-                guardChatSwitch: true,
-                keepAlive: true,
-            }),
-        ]);
-        expect(hasChatSwitchGuard()).toBe(true);
-        expect(capturedSignal.aborted).toBe(false);
-
-        cancelChatSwitchActivities();
-        expect(capturedSignal.aborted).toBe(true);
-
-        await flushMicrotasks(12);
-        expect(getActiveActivities()).toEqual([]);
-    });
-
+describe('Workbench ask activity guard leases', () => {
     test('ask acquires global lease across multi-round runAsk and releases on completion and error', async () => {
-        const round1Started = deferred();
-        const round1Gate = deferred();
-        const round2Started = deferred();
-        const round2Gate = deferred();
-        let callCount = 0;
-
-        const app = {
-            sessions: createMemorySessionStore(),
-            snapshot: () => ({ chat: { chatId: 'c1', label: 'Chat 1', floors: 2 }, card: { name: 'Alice', books: [] }, preset: { name: 'Main' }, connection: 'OpenAI' }),
-            settings: () => ({ ask: { sources: { inspector: true, frontLogs: true, serverLogs: true, content: true, plugins: true }, floors: 2, previewBeforeSend: false, redact: true } }),
-            suggestions: () => [],
-            saveSettings: jest.fn(),
-            go: jest.fn(),
-            toast: jest.fn(),
-            source: {
-                listRequests: async () => [],
-                frontendLogCount: async () => 0,
-                debugLoggingOn: () => true,
-                askOverview: async () => ({ chat: 'Chat 1' }),
-                askReaders: () => ({ wb_list_requests: async () => [{ id: 'req-1' }] }),
-                aiRequest: jest.fn(() => {
-                    callCount += 1;
-                    if (callCount === 1) {
-                        round1Started.resolve();
-                        return round1Gate.promise;
-                    }
-                    round2Started.resolve();
-                    return round2Gate.promise;
-                }),
-            },
-        };
-
-        const page = createAskPage(app);
-        document.body.appendChild(page.el);
-        await page.show();
-
-        const textarea = page.el.querySelector('textarea.wb-input');
-        const sendBtn = page.el.querySelector('button.wb-send');
-        textarea.value = 'Why did this happen?';
-        sendBtn.click();
-
-        await round1Started.promise;
-
-        expect(getActiveActivities()).toEqual([
-            expect.objectContaining({
-                source: 'workbench:ask',
-                label: expect.stringMatching(/\S/),
-                scope: 'global',
-                guardUnload: true,
-                guardChatSwitch: false,
-                keepAlive: true,
-            }),
-        ]);
-
-        round1Gate.resolve({ text: '', calls: [{ id: 'c1', name: 'wb_list_requests', args: {} }] });
-        await round2Started.promise;
-
-        // Same lease remains active through the second LLM round
-        expect(getActiveActivities()).toHaveLength(1);
-        expect(getActiveActivities()[0].source).toBe('workbench:ask');
-
-        round2Gate.resolve({ text: '', calls: [{ id: 'c2', name: 'wb_answer', args: { text: 'Answer' } }] });
-        await flushMicrotasks(12);
-
-        expect(getActiveActivities()).toEqual([]);
-
-        // Error path releases the lease
-        const errStarted = deferred();
-        const errGate = deferred();
-        app.source.aiRequest.mockImplementationOnce(() => {
-            errStarted.resolve();
-            return errGate.promise;
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const body = init.body ? JSON.parse(init.body) : {};
+            if (url === '/api/ai/turns/begin') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId }) };
+            if (url === '/api/ai/turns/finalize') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId, changes: [] }) };
+            if (url === '/api/ai/vfs/bash') return { ok: true, status: 200, json: async () => ({ exitCode: 0, stdout: 'req-1\n', stderr: '', totalBytes: 6, totalLines: 1 }) };
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
         });
 
-        textarea.value = 'Trigger failure';
-        sendBtn.click();
-        await errStarted.promise;
-        expect(getActiveActivities()).toHaveLength(1);
+        try {
+            const round1Started = deferred();
+            const round1Gate = deferred();
+            const round2Started = deferred();
+            const round2Gate = deferred();
+            let callCount = 0;
 
-        errGate.reject(new Error('ask failed'));
-        await flushMicrotasks(12);
-        expect(getActiveActivities()).toEqual([]);
+            const app = {
+                sessions: createMemorySessionStore(),
+                snapshot: () => ({ chat: { chatId: 'c1', label: 'Chat 1', floors: 2 }, card: { name: 'Alice', books: [] }, preset: { name: 'Main' }, connection: 'OpenAI' }),
+                settings: () => ({ ask: { sources: { inspector: true, frontLogs: true, serverLogs: true, content: true, plugins: true }, floors: 2, previewBeforeSend: false, redact: true } }),
+                suggestions: () => [],
+                saveSettings: jest.fn(),
+                go: jest.fn(),
+                toast: jest.fn(),
+                source: {
+                    listRequests: async () => [],
+                    frontendLogCount: async () => 0,
+                    debugLoggingOn: () => true,
+                    askOverview: async () => ({ chat: 'Chat 1' }),
+                    askReaders: () => ({}),
+                    aiRequest: jest.fn(() => {
+                        callCount += 1;
+                        if (callCount === 1) {
+                            round1Started.resolve();
+                            return round1Gate.promise;
+                        }
+                        round2Started.resolve();
+                        return round2Gate.promise;
+                    }),
+                },
+            };
+
+            const page = createAskPage(app);
+            document.body.appendChild(page.el);
+            await page.show();
+
+            const textarea = page.el.querySelector('textarea.wb-input');
+            const sendBtn = page.el.querySelector('button.wb-send');
+            textarea.value = 'Why did this happen?';
+            sendBtn.click();
+
+            await round1Started.promise;
+
+            expect(getActiveActivities()).toEqual([
+                expect.objectContaining({
+                    source: 'workbench:ask',
+                    label: expect.stringMatching(/\S/),
+                    scope: 'global',
+                    guardUnload: true,
+                    guardChatSwitch: false,
+                    keepAlive: true,
+                }),
+            ]);
+            expect(hasUnloadGuard()).toBe(true);
+            expect(hasKeepAliveHold()).toBe(true);
+            expect(hasChatSwitchGuard()).toBe(false);
+
+            round1Gate.resolve({ text: '', calls: [{ id: 'c1', name: 'wb_bash', args: { command: 'ls /runtime/requests' } }] });
+            await round2Started.promise;
+
+            // Same lease remains active through the second LLM round
+            expect(getActiveActivities()).toHaveLength(1);
+            expect(getActiveActivities()[0].source).toBe('workbench:ask');
+
+            round2Gate.resolve({ text: 'Answer', calls: [] });
+            await flushMicrotasks(12);
+
+            expect(getActiveActivities()).toEqual([]);
+
+            // Error path releases the lease
+            const errStarted = deferred();
+            const errGate = deferred();
+            app.source.aiRequest.mockImplementationOnce(() => {
+                errStarted.resolve();
+                return errGate.promise;
+            });
+
+            textarea.value = 'Trigger failure';
+            sendBtn.click();
+            await errStarted.promise;
+            expect(getActiveActivities()).toHaveLength(1);
+
+            errGate.reject(new Error('ask failed'));
+            await flushMicrotasks(12);
+            expect(getActiveActivities()).toEqual([]);
+        } finally {
+            globalThis.fetch = origFetch;
+        }
     });
 });

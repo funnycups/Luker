@@ -4,7 +4,6 @@ import { registerLensSharedLocaleData } from '../../../lens-shared/locale-data.j
 import { getImageActivityStore } from '../activity.js';
 import { i18n } from './i18n.js';
 import { mountSdLens } from './app.js';
-import { createSdIterateTarget } from './iterate-target.js';
 import { createSdAskProvider, createSdSuggestRuleProvider } from './providers.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 import { getSdSettingsStore } from '../settings-store.js';
@@ -33,8 +32,6 @@ export function initSdLens({
     getContext = () => globalThis.Luker?.getContext?.(),
     imageService = null,
     getRunStore = null,
-    comfyBridge = null,
-    onPresetsCommitted = null,
 } = {}) {
     const ctx = getContext?.();
     const { addLocaleData } = ctx || {};
@@ -146,14 +143,6 @@ export function initSdLens({
     if (workbench) {
         if (typeof workbench.registerWorkspace === 'function') {
             activeUnregisters.push(workbench.registerWorkspace(workspace));
-        }
-        if (typeof workbench.registerIterateTarget === 'function') {
-            // 使用 Object.assign 附加 isEnabled，保留原对象上的动态 getter 描述符
-            const target = Object.assign(
-                createSdIterateTarget(getContext, { comfyBridge, onPresetsCommitted }),
-                { isEnabled: resolveSdEnabled },
-            );
-            activeUnregisters.push(workbench.registerIterateTarget(target));
         }
         if (typeof workbench.registerAskProvider === 'function') {
             const askProvider = Object.assign(

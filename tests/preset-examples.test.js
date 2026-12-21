@@ -126,12 +126,9 @@ describe('preset examples and built-in actions', () => {
         })).resolves.toEqual({ id: 'handle' });
 
         expect(open).toHaveBeenCalledWith({
-            page: 'ai',
+            page: 'ask',
             ws: 'preset',
-            launch: {
-                presetMode: 'jailbreak-only',
-                referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
-            },
+            draft: expect.stringContaining(BUILTIN_PRESET_REFS.pluginOnly),
         });
 
         open.mockClear();
@@ -140,9 +137,9 @@ describe('preset examples and built-in actions', () => {
         })).resolves.toEqual({ id: 'handle' });
 
         expect(open).toHaveBeenCalledWith({
-            page: 'ai',
+            page: 'ask',
             ws: 'preset',
-            launch: { presetMode: 'orchestrator-optimize' },
+            draft: expect.stringContaining('orchestrator-optimize'),
         });
     });
 

@@ -54,16 +54,16 @@ describe('platform task AI assignment and native drawer controls without Workben
 
         expect(getWorkbenchApi(ctx)).toBeNull();
 
-        const cardAssign = readTaskAiAssignment('card', ctx);
-        expect(cardAssign).toEqual({
+        const studioAssign = readTaskAiAssignment('card-app-studio', ctx);
+        expect(studioAssign).toEqual({
             connection: 'LegacyCardConn',
             preset: 'LegacyCardPreset',
             defaultConnection: '',
             defaultPreset: '',
         });
-        expect(getTaskAiAssignment('world', ctx)).toEqual({
-            connection: 'LegacyWorldConn',
-            preset: 'LegacyWorldPreset',
+        expect(getTaskAiAssignment('card-app-studio', ctx)).toEqual({
+            connection: 'LegacyCardConn',
+            preset: 'LegacyCardPreset',
             defaultConnection: '',
             defaultPreset: '',
         });
@@ -71,45 +71,44 @@ describe('platform task AI assignment and native drawer controls without Workben
         expect(saveSettingsDebounced).toHaveBeenCalledTimes(1);
 
         writeTaskAiAssignment('default', { connection: 'SharedConn', preset: 'SharedPreset' }, ctx);
-        writeTaskAiAssignment('memory', { connection: 'MemConn' }, ctx);
+        writeTaskAiAssignment('ask', { connection: 'AskConn' }, ctx);
 
-        expect(readTaskAiAssignment('memory', ctx)).toEqual({
-            connection: 'MemConn',
+        expect(readTaskAiAssignment('ask', ctx)).toEqual({
+            connection: 'AskConn',
             preset: '',
             defaultConnection: 'SharedConn',
             defaultPreset: 'SharedPreset',
         });
 
-        const resolvedMemory = resolveTaskAiForRole('memory', {}, ctx);
-        expect(resolvedMemory).toMatchObject({
-            apiPresetName: 'MemConn',
+        const resolvedAsk = resolveTaskAiForRole('ask', {}, ctx);
+        expect(resolvedAsk).toMatchObject({
+            apiPresetName: 'AskConn',
             llmPresetName: 'SharedPreset',
         });
 
         writeTaskAiAssignment('default', { connection: '', preset: '' }, ctx);
-        const resolvedOrch = resolveTaskAiForRole('orch', {}, ctx);
-        expect(resolvedOrch).toMatchObject({
+        const resolvedDefault = resolveTaskAiForRole('default', {}, ctx);
+        expect(resolvedDefault).toMatchObject({
             apiPresetName: 'GlobalAuxConn',
             llmPresetName: 'GlobalAuxPreset',
         });
 
         ctx.extensionSettings.connectionManager = {};
-        const resolvedBuiltin = resolveTaskAiForRole('preset', {}, ctx);
+        const resolvedBuiltin = resolveTaskAiForRole('default', {}, ctx);
         expect(resolvedBuiltin).toMatchObject({
             apiPresetName: '',
             llmPresetName: BUILTIN_PRESET_REFS.pluginOnly,
         });
     });
 
-    test('renders task AI connection and preset dropdowns in native extension settings when Workbench is disabled', () => {
+    test('renders card-app-studio dropdowns in native CardApp settings and omits retired iteration slots on other plugins', () => {
         const saveSettingsDebounced = jest.fn();
         const ctx = {
             extensionSettings: {
                 workbench: {
                     ai: {
                         default: { connection: 'SharedConn', preset: '' },
-                        memory: { connection: 'ConnAlpha', preset: 'PresetOne' },
-                        memory_graph: { connection: '', preset: '' },
+                        'card-app-studio': { connection: 'ConnAlpha', preset: 'PresetOne' },
                     },
                 },
             },
@@ -124,11 +123,11 @@ describe('platform task AI assignment and native drawer controls without Workben
         };
         globalThis.Luker = { getContext: () => ctx };
 
-        const def = {
+        const cardAppDef = {
             apiVersion: 1,
-            id: 'memory-graph',
-            extension: 'memory-graph',
-            title: 'Memory Graph',
+            id: 'card-app',
+            extension: 'card-app',
+            title: 'CardApp',
             store: {
                 get: () => true,
                 set: () => {},
@@ -140,37 +139,46 @@ describe('platform task AI assignment and native drawer controls without Workben
             }],
         };
 
-        const mounted = mountExtensionSettings(def, { host: '#extensions_settings2', id: 'mg_native_test', ctx });
+        const mounted = mountExtensionSettings(cardAppDef, { host: '#extensions_settings2', id: 'ca_native_test', ctx });
         expect(mounted.mode).toBe('native');
 
-        const host = document.querySelector('#mg_native_test');
-        const memConnSelect = host.querySelector('select[data-task-ai-target="memory"][data-task-ai-field="connection"]');
-        const memPresetSelect = host.querySelector('select[data-task-ai-target="memory"][data-task-ai-field="preset"]');
-        const graphConnSelect = host.querySelector('select[data-task-ai-target="memory_graph"][data-task-ai-field="connection"]');
-        const graphPresetSelect = host.querySelector('select[data-task-ai-target="memory_graph"][data-task-ai-field="preset"]');
+        const host = document.querySelector('#ca_native_test');
+        expect(host.querySelector('[data-group-id="task_ai_assignment"] .lns-group-title')?.textContent).toBe('CardApp Studio');
+        const studioConnSelect = host.querySelector('select[data-task-ai-target="card-app-studio"][data-task-ai-field="connection"]');
+        const studioPresetSelect = host.querySelector('select[data-task-ai-target="card-app-studio"][data-task-ai-field="preset"]');
 
-        expect(memConnSelect).not.toBeNull();
-        expect(memPresetSelect).not.toBeNull();
-        expect(graphConnSelect).not.toBeNull();
-        expect(graphPresetSelect).not.toBeNull();
+        expect(studioConnSelect).not.toBeNull();
+        expect(studioPresetSelect).not.toBeNull();
+        expect(studioConnSelect.value).toBe('ConnAlpha');
+        expect(studioPresetSelect.value).toBe('PresetOne');
+        expect(studioConnSelect.parentElement.querySelector('.luker-select-trigger')).not.toBeNull();
+        expect(studioPresetSelect.parentElement.querySelector('.luker-gpselect-trigger')).not.toBeNull();
 
-        expect(memConnSelect.value).toBe('ConnAlpha');
-        expect(memPresetSelect.value).toBe('PresetOne');
-        expect(memConnSelect.parentElement.querySelector('.luker-select-trigger')).not.toBeNull();
-        expect(memPresetSelect.parentElement.querySelector('.luker-gpselect-trigger')).not.toBeNull();
+        studioConnSelect.value = 'ConnBeta';
+        studioConnSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        studioPresetSelect.value = 'PresetTwo';
+        studioPresetSelect.dispatchEvent(new Event('change', { bubbles: true }));
 
-        graphConnSelect.value = 'ConnBeta';
-        graphConnSelect.dispatchEvent(new Event('change', { bubbles: true }));
-        graphPresetSelect.value = 'PresetTwo';
-        graphPresetSelect.dispatchEvent(new Event('change', { bubbles: true }));
-
-        expect(ctx.extensionSettings.workbench.ai.memory_graph).toEqual({
+        expect(ctx.extensionSettings.workbench.ai['card-app-studio']).toEqual({
             connection: 'ConnBeta',
             preset: 'PresetTwo',
         });
         expect(saveSettingsDebounced).toHaveBeenCalled();
 
         mounted.destroy();
+
+        for (const extId of ['memory-graph', 'orchestrator', 'stable-diffusion']) {
+            const retiredView = renderNativeSettings({
+                apiVersion: 1,
+                id: extId,
+                extension: extId,
+                title: extId,
+                store: { get: () => true, set: () => {} },
+                groups: [{ id: 'g', title: 'G', fields: [{ key: 'on', type: 'toggle', label: 'On' }] }],
+            }, '#extensions_settings2', { id: `retired_${extId}`, open: true });
+            expect(retiredView.el.querySelector('[data-group-id="task_ai_assignment"]')).toBeNull();
+            retiredView.destroy();
+        }
     });
 
     test('supports explicit def.aiTargets declaration and def.aiTargets = false opt-out in renderNativeSettings', () => {
@@ -187,20 +195,21 @@ describe('platform task AI assignment and native drawer controls without Workben
             apiVersion: 1,
             id: 'custom_ext',
             title: 'Custom',
-            aiTargets: ['card', { id: 'world', label: 'Lorebook AI' }],
+            aiTargets: ['ask', { id: 'card-app-studio', label: 'Studio AI' }],
             store: { get: () => false, set: () => {} },
             groups: [{ id: 'g', title: 'G', fields: [{ key: 'on', type: 'toggle', label: 'On' }] }],
         };
         const view = renderNativeSettings(customDef, '#extensions_settings2', { id: 'custom_ai_block', open: true });
-        expect(view.el.querySelector('select[data-task-ai-target="card"][data-task-ai-field="connection"]')).not.toBeNull();
-        expect(view.el.querySelector('select[data-task-ai-target="world"][data-task-ai-field="preset"]')).not.toBeNull();
-        expect(view.el.textContent).toContain('Lorebook AI');
+        expect(view.el.querySelector('[data-group-id="task_ai_assignment"] .lns-group-title')?.textContent).toBe('AI model & preset');
+        expect(view.el.querySelector('select[data-task-ai-target="ask"][data-task-ai-field="connection"]')).not.toBeNull();
+        expect(view.el.querySelector('select[data-task-ai-target="card-app-studio"][data-task-ai-field="preset"]')).not.toBeNull();
+        expect(view.el.textContent).toContain('Studio AI');
         view.destroy();
 
         const optOutDef = {
             ...customDef,
-            id: 'orchestrator',
-            extension: 'orchestrator',
+            id: 'card-app',
+            extension: 'card-app',
             aiTargets: false,
         };
         const optOutView = renderNativeSettings(optOutDef, '#extensions_settings2', { id: 'optout_block', open: true });
@@ -208,14 +217,14 @@ describe('platform task AI assignment and native drawer controls without Workben
         optOutView.destroy();
     });
 
-    test('filters workbench-only AI slots when Workbench is disabled and exposes shared default reset action', () => {
+    test('keeps card-app-studio native controls and exposes shared default reset action when Workbench is disabled', () => {
         const saveSettingsDebounced = jest.fn();
         const ctx = {
             extensionSettings: {
                 workbench: {
                     ai: {
                         default: { connection: 'LegacySharedConn', preset: 'LegacySharedPreset' },
-                        card: { connection: '', preset: '' },
+                        'card-app-studio': { connection: '', preset: '' },
                     },
                 },
             },
@@ -226,20 +235,6 @@ describe('platform task AI assignment and native drawer controls without Workben
         };
         globalThis.Luker = { getContext: () => ctx };
 
-        // Pure workbench-only extension (orchestrator -> orch) renders no task AI group when Workbench is disabled
-        const orchDef = {
-            apiVersion: 1,
-            id: 'orchestrator',
-            extension: 'orchestrator',
-            title: 'Orchestrator',
-            store: { get: () => false, set: () => {} },
-            groups: [{ id: 'g', title: 'G', fields: [{ key: 'on', type: 'toggle', label: 'On' }] }],
-        };
-        const orchView = renderNativeSettings(orchDef, '#extensions_settings2', { id: 'orch_native_block', open: true });
-        expect(orchView.el.querySelector('[data-group-id="task_ai_assignment"]')).toBeNull();
-        orchView.destroy();
-
-        // CardApp keeps card-app-studio when Workbench is disabled and surfaces shared default reset
         const cardAppDef = {
             apiVersion: 1,
             id: 'card-app',

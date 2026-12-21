@@ -13,7 +13,7 @@ import {
     getEffectiveSettings,
     persistCharacterAdvancedOverridePatch,
 } from './character-overrides.js';
-import { normalizeAdvancedSettings } from './config-iteration/advanced-settings.js';
+import { normalizeAdvancedSettings } from './advanced-settings.js';
 import { defaultSettings } from './defaults.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { FILTER_CHANGED_EVENT } from './lens/filter/filter-runtime.js';

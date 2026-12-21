@@ -123,7 +123,6 @@ describe('lens index registration & source-luker fixes', () => {
     let registeredWorkspaces;
     let registeredAsk;
     let registeredSuggest;
-    let registeredIterate;
     let toastrWarnSpy;
     let toastrErrorSpy;
 
@@ -146,7 +145,6 @@ describe('lens index registration & source-luker fixes', () => {
         registeredWorkspaces = [];
         registeredAsk = [];
         registeredSuggest = [];
-        registeredIterate = [];
         toastrWarnSpy = jest.fn();
         toastrErrorSpy = jest.fn();
         globalThis.toastr = { warning: toastrWarnSpy, error: toastrErrorSpy };
@@ -182,18 +180,16 @@ describe('lens index registration & source-luker fixes', () => {
                     registerWorkspace: (def) => { registeredWorkspaces.push(def); return () => {}; },
                     registerAskProvider: (def) => { registeredAsk.push(def); return () => {}; },
                     registerSuggestRuleProvider: (def) => { registeredSuggest.push(def); return () => {}; },
-                    registerIterateTarget: (def) => { registeredIterate.push(def); return () => {}; },
                 },
             })),
         };
     });
 
-    test('initMemoryLens registers workspace, AskProvider, SuggestRuleProvider, IterateTargets and starts background tasks', () => {
+    test('initMemoryLens registers workspace, AskProvider, SuggestRuleProvider and starts background tasks', () => {
         initMemoryLens();
         expect(registeredWorkspaces.map(w => w.id)).toEqual(['memory']);
         expect(registeredAsk.map(a => a.id)).toEqual(['memory']);
         expect(registeredSuggest.map(s => s.id)).toEqual(['memory']);
-        expect(registeredIterate.map(t => t.id)).toEqual(['memory', 'memory_graph']);
         expect(startTagFilterMock).toHaveBeenCalledTimes(1);
         expect(startRecorderMock).toHaveBeenCalledTimes(1);
         expect(toastrWarnSpy).not.toHaveBeenCalled();

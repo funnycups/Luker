@@ -13,7 +13,7 @@ describe('migrateLegacyPluginIterationAi', () => {
         }
     });
 
-    test('does not create workbench or workbench.ai when no non-empty legacy values exist', () => {
+    test('does not create workbench or workbench.ai when no non-empty legacy values exist, while cleaning empty legacy keys', () => {
         const emptyExt = {};
         expect(migrateLegacyPluginIterationAi(emptyExt)).toEqual({
             mutated: false,
@@ -33,6 +33,7 @@ describe('migrateLegacyPluginIterationAi', () => {
                 aiSuggestPromptPresetName: '  ',
             },
             character_editor_assistant: {
+                requestApiPresetName: ' ',
                 lorebookSyncApiPresetName: '',
                 lorebookSyncLlmPresetName: ' ',
             },
@@ -53,7 +54,7 @@ describe('migrateLegacyPluginIterationAi', () => {
         });
     });
 
-    test('migrates request* generation keys across all three plugins, deletes legacy keys, creates workbench.ai when absent, and stays idempotent', () => {
+    test('migrates legacy character_editor_assistant.request* to card-app-studio, deletes retired legacy keys, and does not seed retired iteration slots', () => {
         const ext = {
             memory_graph: {
                 enabled: true,
@@ -72,10 +73,16 @@ describe('migrateLegacyPluginIterationAi', () => {
             },
             character_editor_assistant: {
                 enabled: true,
-                requestApiPresetName: 'CeaConn',
-                requestLlmPresetName: 'CeaPreset',
+                requestApiPresetName: ' CeaConn ',
+                requestLlmPresetName: ' CeaPreset ',
                 lorebookSyncApiPresetName: 'OldCeaConn',
                 lorebookSyncLlmPresetName: 'OldCeaPreset',
+            },
+            completion_preset_assistant: {
+                requestApiProfileName: 'CpaConnProfile',
+                requestApiPresetName: 'CpaConnLegacy',
+                requestLlmPresetName: 'CpaPreset',
+                iterBaseSystemPrompt: 'Keep prompt',
             },
             sd: {
                 presets: [{ name: 'Default', llm: { apiPresetName: 'SdConn', llmPresetName: 'SdPreset' } }],
@@ -83,21 +90,20 @@ describe('migrateLegacyPluginIterationAi', () => {
         };
 
         const first = migrateLegacyPluginIterationAi(ext);
-        expect(first.mutated).toBe(true);
-        expect(first.migratedTargets).toEqual(['memory', 'memory_graph', 'orch', 'card', 'world']);
+        expect(first).toEqual({
+            mutated: true,
+            migratedTargets: ['card-app-studio'],
+        });
 
         expect(ext.workbench.ai).toEqual({
-            memory: { connection: 'MgConn', preset: 'MgPreset' },
-            memory_graph: { connection: 'MgConn', preset: 'MgPreset' },
-            orch: { connection: 'OrchConn', preset: 'OrchPreset' },
-            card: { connection: 'CeaConn', preset: 'CeaPreset' },
-            world: { connection: 'OldCeaConn', preset: 'OldCeaPreset' },
+            'card-app-studio': { connection: 'CeaConn', preset: 'CeaPreset' },
         });
 
         // Legacy keys are physically deleted while unrelated plugin fields remain
         expect(ext.memory_graph).toEqual({ enabled: true });
         expect(ext.orchestrator).toEqual({ enabled: true });
         expect(ext.character_editor_assistant).toEqual({ enabled: true });
+        expect(ext.completion_preset_assistant).toEqual({ iterBaseSystemPrompt: 'Keep prompt' });
 
         // SD settings are never touched
         expect(ext.sd).toEqual({
@@ -111,96 +117,14 @@ describe('migrateLegacyPluginIterationAi', () => {
         });
     });
 
-    test('migrates older generation keys (schemaIteration*, aiSuggest*, lorebookSync*) when newer request* keys are empty or absent', () => {
-        const ext = {
-            memory_graph: {
-                schemaIterationApiPresetName: 'OldMgConn',
-                schemaIterationPresetName: 'OldMgPreset',
-            },
-            orchestrator: {
-                requestApiPresetName: ' ',
-                aiSuggestApiPresetName: 'OldOrchConn',
-                aiSuggestPresetName: '',
-                aiSuggestPromptPresetName: 'VeryOldOrchPreset',
-            },
-            character_editor_assistant: {
-                lorebookSyncApiPresetName: 'OldCeaConn',
-                lorebookSyncLlmPresetName: 'OldCeaPreset',
-            },
-        };
-
-        const result = migrateLegacyPluginIterationAi(ext);
-        expect(result).toEqual({
-            mutated: true,
-            migratedTargets: ['memory', 'memory_graph', 'orch', 'world'],
-        });
-        expect(ext.workbench.ai).toEqual({
-            memory: { connection: 'OldMgConn', preset: 'OldMgPreset' },
-            memory_graph: { connection: 'OldMgConn', preset: 'OldMgPreset' },
-            orch: { connection: 'OldOrchConn', preset: 'VeryOldOrchPreset' },
-            world: { connection: 'OldCeaConn', preset: 'OldCeaPreset' },
-        });
-        expect(ext.memory_graph).toEqual({});
-        expect(ext.orchestrator).toEqual({});
-        expect(ext.character_editor_assistant).toEqual({});
-    });
-
-    test('falls back world target to request* keys when lorebookSync* keys are empty in character_editor_assistant', () => {
-        const ext = {
-            character_editor_assistant: {
-                requestApiPresetName: 'SharedCeaConn',
-                requestLlmPresetName: 'SharedCeaPreset',
-                lorebookSyncApiPresetName: '  ',
-                lorebookSyncLlmPresetName: '',
-            },
-        };
-        const result = migrateLegacyPluginIterationAi(ext);
-        expect(result).toEqual({
-            mutated: true,
-            migratedTargets: ['card', 'world'],
-        });
-        expect(ext.workbench.ai).toEqual({
-            card: { connection: 'SharedCeaConn', preset: 'SharedCeaPreset' },
-            world: { connection: 'SharedCeaConn', preset: 'SharedCeaPreset' },
-        });
-        expect(ext.character_editor_assistant).toEqual({});
-    });
-
-    test('prefers aiSuggestPresetName over aiSuggestPromptPresetName for orchestrator', () => {
-        const ext = {
-            orchestrator: {
-                aiSuggestPresetName: 'MidOrchPreset',
-                aiSuggestPromptPresetName: 'OldestOrchPreset',
-            },
-        };
-        expect(migrateLegacyPluginIterationAi(ext)).toEqual({
-            mutated: true,
-            migratedTargets: ['orch'],
-        });
-        expect(ext.workbench.ai.orch).toEqual({ preset: 'MidOrchPreset' });
-        expect(ext.orchestrator).toEqual({});
-    });
-
-    test('never overwrites existing non-empty workbench.ai target fields and fills only empty fields', () => {
+    test('prefers workbench.ai.card over older character_editor_assistant.request* and never overwrites existing card-app-studio fields', () => {
         const ext = {
             workbench: {
                 uiMode: 'simple',
                 ai: {
                     default: { connection: 'SharedConn', preset: 'SharedPreset' },
-                    memory: { connection: 'KeepMemConn', preset: '' },
-                    memory_graph: { connection: '', preset: 'KeepGraphPreset' },
-                    orch: { connection: 'KeepOrchConn', preset: 'KeepOrchPreset' },
-                    card: { connection: 'KeepCardConn', preset: '' },
-                    world: { connection: '', preset: '' },
+                    card: { connection: 'WbCardConn', preset: 'WbCardPreset' },
                 },
-            },
-            memory_graph: {
-                requestApiPresetName: 'LegacyMgConn',
-                requestLlmPresetName: 'LegacyMgPreset',
-            },
-            orchestrator: {
-                requestApiPresetName: 'LegacyOrchConn',
-                requestLlmPresetName: 'LegacyOrchPreset',
             },
             character_editor_assistant: {
                 requestApiPresetName: 'LegacyCeaConn',
@@ -208,51 +132,63 @@ describe('migrateLegacyPluginIterationAi', () => {
             },
         };
 
-        const result = migrateLegacyPluginIterationAi(ext);
-        expect(result).toEqual({
+        expect(migrateLegacyPluginIterationAi(ext)).toEqual({
             mutated: true,
-            migratedTargets: ['memory', 'memory_graph', 'card', 'world'],
+            migratedTargets: ['card-app-studio'],
         });
         expect(ext.workbench.uiMode).toBe('simple');
-        expect(ext.workbench.ai.default).toEqual({ connection: 'SharedConn', preset: 'SharedPreset' });
-        expect(ext.workbench.ai.memory).toEqual({ connection: 'KeepMemConn', preset: 'LegacyMgPreset' });
-        expect(ext.workbench.ai.memory_graph).toEqual({ connection: 'LegacyMgConn', preset: 'KeepGraphPreset' });
-        expect(ext.workbench.ai.orch).toEqual({ connection: 'KeepOrchConn', preset: 'KeepOrchPreset' });
-        expect(ext.workbench.ai.card).toEqual({ connection: 'KeepCardConn', preset: 'LegacyCeaPreset' });
-        expect(ext.workbench.ai.world).toEqual({ connection: 'LegacyCeaConn', preset: 'LegacyCeaPreset' });
-        expect(ext.memory_graph).toEqual({});
-        expect(ext.orchestrator).toEqual({});
+        expect(ext.workbench.ai['card-app-studio']).toEqual({
+            connection: 'WbCardConn',
+            preset: 'WbCardPreset',
+        });
         expect(ext.character_editor_assistant).toEqual({});
+
+        // Never overwrites existing non-empty fields in workbench.ai['card-app-studio']
+        const extPartial = {
+            workbench: {
+                ai: {
+                    card: { connection: 'CardConn', preset: 'CardPreset' },
+                    'card-app-studio': { connection: 'KeepStudioConn', preset: '' },
+                },
+            },
+        };
+        expect(migrateLegacyPluginIterationAi(extPartial)).toEqual({
+            mutated: true,
+            migratedTargets: ['card-app-studio'],
+        });
+        expect(extPartial.workbench.ai['card-app-studio']).toEqual({
+            connection: 'KeepStudioConn',
+            preset: 'CardPreset',
+        });
+        expect(migrateLegacyPluginIterationAi(extPartial)).toEqual({
+            mutated: false,
+            migratedTargets: [],
+        });
     });
 
-    test('preserves luker_workbench settings when creating workbench.ai during migration', () => {
+    test('preserves luker_workbench settings when materializing workbench.ai["card-app-studio"]', () => {
         const ext = {
             luker_workbench: {
                 uiMode: 'simple',
                 hotkey: '',
                 ai: {
                     default: { connection: 'LegacyShared', preset: 'LegacySharedPreset' },
-                    memory: { connection: 'ExistingMemConn', preset: '' },
+                    card: { connection: 'LegacyCardConn', preset: 'LegacyCardPreset' },
                 },
-            },
-            memory_graph: {
-                requestApiPresetName: 'OldMgConn',
-                requestLlmPresetName: 'OldMgPreset',
             },
         };
 
-        const result = migrateLegacyPluginIterationAi(ext);
-        expect(result).toEqual({
+        expect(migrateLegacyPluginIterationAi(ext)).toEqual({
             mutated: true,
-            migratedTargets: ['memory', 'memory_graph'],
+            migratedTargets: ['card-app-studio'],
         });
         expect(ext.workbench).toEqual({
             uiMode: 'simple',
             hotkey: '',
             ai: {
                 default: { connection: 'LegacyShared', preset: 'LegacySharedPreset' },
-                memory: { connection: 'ExistingMemConn', preset: 'OldMgPreset' },
-                memory_graph: { connection: 'OldMgConn', preset: 'OldMgPreset' },
+                card: { connection: 'LegacyCardConn', preset: 'LegacyCardPreset' },
+                'card-app-studio': { connection: 'LegacyCardConn', preset: 'LegacyCardPreset' },
             },
         });
     });
@@ -267,58 +203,5 @@ describe('migrateLegacyPluginIterationAi', () => {
         expect(ext.workbench).toBeUndefined();
         expect(ext.luker_workbench).toEqual({ uiMode: 'simple' });
         expect(ext.memory_graph).toEqual({});
-    });
-
-    test('migrates legacy completion_preset_assistant keys into workbench.ai.preset idempotently without overwriting new config', () => {
-        const ext = {
-            completion_preset_assistant: {
-                requestApiProfileName: 'CpaConnProfile',
-                requestApiPresetName: 'CpaConnLegacy',
-                requestLlmPresetName: 'CpaPreset',
-                iterBaseSystemPrompt: 'Keep prompt',
-            },
-        };
-
-        const first = migrateLegacyPluginIterationAi(ext);
-        expect(first).toEqual({
-            mutated: true,
-            migratedTargets: ['preset'],
-        });
-        expect(ext.workbench.ai.preset).toEqual({
-            connection: 'CpaConnProfile',
-            preset: 'CpaPreset',
-        });
-        expect(ext.completion_preset_assistant).toEqual({
-            iterBaseSystemPrompt: 'Keep prompt',
-        });
-
-        // Idempotent second run
-        expect(migrateLegacyPluginIterationAi(ext)).toEqual({
-            mutated: false,
-            migratedTargets: [],
-        });
-
-        // Falls back to requestApiPresetName when requestApiProfileName is empty, and never overwrites non-empty target fields
-        const extWithExisting = {
-            workbench: {
-                ai: {
-                    preset: { connection: '', preset: 'UserNewPreset' },
-                },
-            },
-            completion_preset_assistant: {
-                requestApiPresetName: 'OldCpaConn',
-                requestLlmPresetName: 'OldCpaPreset',
-            },
-        };
-        const second = migrateLegacyPluginIterationAi(extWithExisting);
-        expect(second).toEqual({
-            mutated: true,
-            migratedTargets: ['preset'],
-        });
-        expect(extWithExisting.workbench.ai.preset).toEqual({
-            connection: 'OldCpaConn',
-            preset: 'UserNewPreset',
-        });
-        expect(extWithExisting.completion_preset_assistant).toEqual({});
     });
 });

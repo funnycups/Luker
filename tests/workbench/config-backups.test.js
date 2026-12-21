@@ -668,24 +668,27 @@ describe('Config Snapshot Backups & Transactional In-Place Restore (config-backu
         }
     });
 
-    test('8. exports, bundles, remaps, restores, clears, and rolls back workbench.aiTargetPresets while keeping v1 backwards compatibility', async () => {
+    test('8. exports, bundles, remaps, restores, clears, rolls back, and migrates legacy card/CEA presets into active workbench.aiTargetPresets', async () => {
         const h = createBackupHarness();
-        h.presetStore.set('Target Mem Preset', { temperature: 0.1, prompts: [{ identifier: 'tm', content: 'target-mem' }] });
-        h.presetStore.set('Target Orch Preset', { temperature: 0.2, prompts: [{ identifier: 'to', content: 'target-orch' }] });
+        h.presetStore.set('Target Ask Preset', { temperature: 0.1, prompts: [{ identifier: 'ta', content: 'target-ask' }] });
+        h.presetStore.set('Target Studio Preset', { temperature: 0.2, prompts: [{ identifier: 'ts', content: 'target-studio' }] });
         h.ctx.extensionSettings.workbench.ai = {
             default: { connection: 'Local Default Conn', preset: 'WB Preset' },
-            memory: { connection: 'Local Mem Target Conn', preset: 'Target Mem Preset' },
-            orch: { connection: 'Local Orch Target Conn', preset: 'Target Orch Preset' },
-            card: { connection: 'Local Card Conn', preset: '' },
+            ask: { connection: 'Local Ask Conn', preset: 'Target Ask Preset' },
+            'card-app-studio': { connection: 'Local Studio Conn', preset: 'Target Studio Preset' },
+            // Retired slots must not be exported
+            memory: { connection: 'Retired Mem Conn', preset: 'Retired Mem Preset' },
+            orch: { connection: 'Retired Orch Conn', preset: 'Retired Orch Preset' },
         };
 
         const built = await buildBackupPayload(h.ctx, { includeFeaturePresets: true, registry: h.registry });
         expect(built.payload.workbench.aiTargetPresets).toEqual({
-            memory: 'Target Mem Preset',
-            orch: 'Target Orch Preset',
+            ask: 'Target Ask Preset',
+            'card-app-studio': 'Target Studio Preset',
         });
-        expect(built.payload.featurePresets['Target Mem Preset']).toBeDefined();
-        expect(built.payload.featurePresets['Target Orch Preset']).toBeDefined();
+        expect(built.payload.featurePresets['Target Ask Preset']).toBeDefined();
+        expect(built.payload.featurePresets['Target Studio Preset']).toBeDefined();
+        expect(built.payload.featurePresets['Retired Mem Preset']).toBeUndefined();
 
         // Older v1 backup without workbench.aiTargetPresets leaves existing target presets intact
         await applyBackupPayload(h.ctx, {
@@ -693,24 +696,69 @@ describe('Config Snapshot Backups & Transactional In-Place Restore (config-backu
             workbench: { uiMode: 'advanced' },
             extensions: {},
         }, { registry: h.registry });
-        expect(h.ctx.extensionSettings.workbench.ai.memory.preset).toBe('Target Mem Preset');
-        expect(h.ctx.extensionSettings.workbench.ai.orch.preset).toBe('Target Orch Preset');
+        expect(h.ctx.extensionSettings.workbench.ai.ask.preset).toBe('Target Ask Preset');
+        expect(h.ctx.extensionSettings.workbench.ai['card-app-studio'].preset).toBe('Target Studio Preset');
 
         // Restoring into a conflicting preset environment remaps installed preset names,
         // preserves local connection bindings, and clears target presets absent from the snapshot
-        h.presetStore.set('Target Mem Preset', { temperature: 0.99, prompts: [{ identifier: 'conflict', content: 'different' }] });
-        h.ctx.extensionSettings.workbench.ai.memory.connection = 'My New Mem Conn';
+        h.presetStore.set('Target Ask Preset', { temperature: 0.99, prompts: [{ identifier: 'conflict', content: 'different' }] });
+        h.ctx.extensionSettings.workbench.ai.ask.connection = 'My New Ask Conn';
         h.ctx.extensionSettings.workbench.ai.sd = { connection: 'My SD Conn', preset: 'Extra SD Preset' };
 
         const restoreRes = await applyBackupPayload(h.ctx, built.payload, { registry: h.registry });
         expect(restoreRes.ok).toBe(true);
-        const remappedMem = h.ctx.extensionSettings.workbench.ai.memory.preset;
-        expect(remappedMem).not.toBe('Target Mem Preset');
-        expect(h.presetStore.has(remappedMem)).toBe(true);
-        expect(h.ctx.extensionSettings.workbench.ai.memory.connection).toBe('My New Mem Conn');
-        expect(h.ctx.extensionSettings.workbench.ai.orch.preset).toBe('Target Orch Preset');
-        expect(h.ctx.extensionSettings.workbench.ai.orch.connection).toBe('Local Orch Target Conn');
+        const remappedAsk = h.ctx.extensionSettings.workbench.ai.ask.preset;
+        expect(remappedAsk).not.toBe('Target Ask Preset');
+        expect(h.presetStore.has(remappedAsk)).toBe(true);
+        expect(h.ctx.extensionSettings.workbench.ai.ask.connection).toBe('My New Ask Conn');
+        expect(h.ctx.extensionSettings.workbench.ai['card-app-studio'].preset).toBe('Target Studio Preset');
+        expect(h.ctx.extensionSettings.workbench.ai['card-app-studio'].connection).toBe('Local Studio Conn');
         expect(h.ctx.extensionSettings.workbench.ai.sd).toEqual({ connection: 'My SD Conn', preset: '' });
+
+        // Legacy backup migration: retired keys are dropped; aiTargetPresets.card takes precedence over legacy CEA extension
+        const legacyCardValidated = validateBackupEnvelope({
+            format: BACKUP_FILE_FORMAT,
+            schemaVersion: BACKUP_SCHEMA_VERSION,
+            payload: {
+                version: 1,
+                workbench: {
+                    aiTargetPresets: {
+                        card: 'LegacyCardPreset',
+                        memory: 'RetiredMemPreset',
+                        orch: 'RetiredOrchPreset',
+                        preset: 'RetiredPresetSlot',
+                        world: 'RetiredWorldSlot',
+                        sd: 'RetiredSdSlot',
+                    },
+                },
+                extensions: {
+                    'character-editor-assistant': {
+                        character_editor_assistant: { requestLlmPresetName: 'OlderCeaPreset' },
+                    },
+                },
+            },
+        }, { registry: h.registry });
+        expect(legacyCardValidated.ok).toBe(true);
+        expect(legacyCardValidated.snapshot.payload.workbench.aiTargetPresets).toEqual({
+            'card-app-studio': 'LegacyCardPreset',
+        });
+
+        // Legacy backup with only extensions.character_editor_assistant migrates requestLlmPresetName to card-app-studio
+        const legacyCeaOnlyValidated = validateBackupEnvelope({
+            format: BACKUP_FILE_FORMAT,
+            schemaVersion: BACKUP_SCHEMA_VERSION,
+            payload: {
+                version: 1,
+                workbench: { uiMode: 'advanced' },
+                extensions: {
+                    character_editor_assistant: { requestLlmPresetName: 'LegacyCeaOnlyPreset' },
+                },
+            },
+        }, { registry: h.registry });
+        expect(legacyCeaOnlyValidated.ok).toBe(true);
+        expect(legacyCeaOnlyValidated.snapshot.payload.workbench.aiTargetPresets).toEqual({
+            'card-app-studio': 'LegacyCeaOnlyPreset',
+        });
 
         // Explicitly empty aiTargetPresets clears existing target presets while preserving connections
         const emptyTargetSnap = await buildBackupPayload({
@@ -725,16 +773,16 @@ describe('Config Snapshot Backups & Transactional In-Place Restore (config-backu
         }, { includeFeaturePresets: false, registry: h.registry });
         expect(emptyTargetSnap.payload.workbench.aiTargetPresets).toEqual({});
         await applyBackupPayload(h.ctx, emptyTargetSnap.payload, { registry: h.registry });
-        expect(h.ctx.extensionSettings.workbench.ai.memory).toEqual({ connection: 'My New Mem Conn', preset: '' });
-        expect(h.ctx.extensionSettings.workbench.ai.orch).toEqual({ connection: 'Local Orch Target Conn', preset: '' });
+        expect(h.ctx.extensionSettings.workbench.ai.ask).toEqual({ connection: 'My New Ask Conn', preset: '' });
+        expect(h.ctx.extensionSettings.workbench.ai['card-app-studio']).toEqual({ connection: 'Local Studio Conn', preset: '' });
 
         // Rollback on failure restores previous target presets, deletes newly created target entries,
         // and preserves connections
         const failing = createBackupHarness({ failSecondExtensionImport: false });
         failing.ctx.extensionSettings.workbench.ai = {
             default: { connection: 'DefaultConn', preset: 'WB Preset' },
-            memory: { connection: 'KeepMemConn', preset: 'OldMem' },
-            card: { connection: 'KeepCardConn' },
+            ask: { connection: 'KeepAskConn', preset: 'OldAsk' },
+            'card-app-studio': { connection: 'KeepStudioConn' },
         };
         failing.ctx.saveSettings = jest.fn(async () => ({ ok: false, status: 'failed', error: 'disk error' }));
 
@@ -742,17 +790,16 @@ describe('Config Snapshot Backups & Transactional In-Place Restore (config-backu
             version: 1,
             workbench: {
                 aiTargetPresets: {
-                    card: 'NewCardPreset',
-                    world: 'NewWorldPreset',
+                    ask: 'NewAskPreset',
+                    'card-app-studio': 'NewStudioPreset',
                 },
             },
             extensions: {},
         }, { registry: failing.registry })).rejects.toThrow(/disk error|Failed to save/i);
 
-        expect(failing.ctx.extensionSettings.workbench.ai.memory).toEqual({ connection: 'KeepMemConn', preset: 'OldMem' });
-        expect(failing.ctx.extensionSettings.workbench.ai.card).toEqual({ connection: 'KeepCardConn' });
-        expect(Object.hasOwn(failing.ctx.extensionSettings.workbench.ai.card, 'preset')).toBe(false);
-        expect(Object.hasOwn(failing.ctx.extensionSettings.workbench.ai, 'world')).toBe(false);
+        expect(failing.ctx.extensionSettings.workbench.ai.ask).toEqual({ connection: 'KeepAskConn', preset: 'OldAsk' });
+        expect(failing.ctx.extensionSettings.workbench.ai['card-app-studio']).toEqual({ connection: 'KeepStudioConn' });
+        expect(Object.hasOwn(failing.ctx.extensionSettings.workbench.ai['card-app-studio'], 'preset')).toBe(false);
 
         // When extensionSettings.workbench did not exist before restore, failure removes created workbench/ai/target
         const emptyWb = createBackupHarness();
@@ -760,7 +807,7 @@ describe('Config Snapshot Backups & Transactional In-Place Restore (config-backu
         emptyWb.ctx.saveSettings = jest.fn(async () => ({ ok: false, status: 'failed', error: 'disk error' }));
         await expect(applyBackupPayload(emptyWb.ctx, {
             version: 1,
-            workbench: { aiTargetPresets: { card: 'NewCardPreset' } },
+            workbench: { aiTargetPresets: { 'card-app-studio': 'NewStudioPreset' } },
             extensions: {},
         }, { registry: emptyWb.registry })).rejects.toThrow(/disk error|Failed to save/i);
         expect(Object.hasOwn(emptyWb.ctx.extensionSettings, 'workbench')).toBe(false);

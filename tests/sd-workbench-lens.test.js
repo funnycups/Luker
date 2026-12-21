@@ -7,20 +7,17 @@ import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globa
 import { attachWorkbench } from './_wb-ctx.js';
 import { icon } from '../public/scripts/extensions/workbench/icons.js';
 import { toneLabel } from '../public/scripts/extensions/workbench/ui/components.js';
-import { knownRoles } from '../public/scripts/extensions/workbench/pages/settings.js';
 import { createWorkbenchRegistry } from '../public/scripts/extensions/workbench/registry.js';
 import { createRunStore } from '../public/scripts/run-panel/store.js';
 import { createRecorder, createMemoryStorage } from '../public/scripts/run-panel/recorder.js';
 import { createCharacterProfileStore } from '../public/scripts/extensions/stable-diffusion/character-archive/store.js';
 import { DEFAULT_EXPLORATION_PROMPT } from '../public/scripts/extensions/stable-diffusion/exploration/prompts.js';
-import { getDefaultPromptValues } from '../public/scripts/extensions/stable-diffusion/illustration/presets.js';
 import { migrateIllustrationPromptSettings } from '../public/scripts/extensions/stable-diffusion/illustration/settings.js';
 import { openLegacyCharacterDesignMigrationDialog } from '../public/scripts/extensions/stable-diffusion/illustration/legacy-migration-dialog.js';
 import { initSdLens, getSdWorkspace } from '../public/scripts/extensions/stable-diffusion/lens/index.js';
 import { mountSdLens } from '../public/scripts/extensions/stable-diffusion/lens/app.js';
 import { createStudioSessionStore, normalizeStudioSession } from '../public/scripts/extensions/stable-diffusion/lens/studio-store.js';
 import { buildSdDiagnoseDraft } from '../public/scripts/extensions/stable-diffusion/activity.js';
-import { askTools, readLabel } from '../public/scripts/extensions/workbench/model/ask.js';
 import { wsName } from '../public/scripts/extensions/workbench/pages/ask.js';
 import {
     applyQuickTier,
@@ -174,7 +171,6 @@ describe('workbench sd tone and image icon contracts', () => {
 
         globalThis.Luker = { getContext: () => ({ translate: s => s, getCurrentLocale: () => 'en' }) };
         expect(toneLabel('sd')).toBe('Image Generation');
-        expect(knownRoles().some(r => r.key === 'sd' && r.tone === 'sd')).toBe(true);
     });
 });
 
@@ -260,7 +256,7 @@ describe('embedded ws:sd workspace, characters archive view, and run view', () =
         await new Promise(r => setTimeout(r, 10));
 
         expect(openedCalls).toContainEqual(expect.objectContaining({
-            page: 'ai',
+            page: 'ask',
             ws: 'sd',
             draft: expect.stringContaining(`sd:${runId}`),
         }));
@@ -681,284 +677,8 @@ describe('workbench sd studio separation, legacy migration, and free drawing', (
     });
 });
 
-describe('workbench sd IterateTarget, AskProvider, and SuggestRuleProvider', () => {
-    test('IterateTarget supports read tools, selective rebuild, commit, and reversible undo across presets and character profiles', async () => {
-        const { ctx, reg, rec, sdSettings } = createHarnessContext();
-        let saveCount = 0;
-        ctx.saveSettings = async (_delay, opts) => {
-            saveCount += 1;
-            opts?.onSaved?.();
-        };
-        sdSettings.illustration.presets[0].llm = {
-            apiPresetName: 'Claude Connection',
-            llmPresetName: 'Plugin Preset',
-        };
-
-        const runStore = createRunStore();
-        rec.attach(runStore, 'sd');
-        const rId = runStore.startRun({ mode: 'image', chatKey: 'chat_lens_1' });
-        runStore.appendRound({ runId: rId, round: { id: 'rd_1', label: 'Message #1' } });
-        runStore.setRoundStatus({ runId: rId, roundId: 'rd_1', status: 'done' });
-        runStore.finishRun({ runId: rId, status: 'committed' });
-
-        const originalFetch = globalThis.fetch;
-        globalThis.fetch = async (url) => {
-            if (url === '/api/sd/comfy/workflows') {
-                return { ok: true, status: 200, json: async () => [] };
-            }
-            throw new Error(`Unexpected fetch URL: ${url}`);
-        };
-        globalThis.Luker = { getContext: () => ctx };
-        const cleanup = initSdLens({ getContext: () => ctx });
-
-        try {
-            const target = reg.getIterateTargets().find(t => t.id === 'sd');
-            expect(target).toBeDefined();
-            expect(await target.scopes(ctx)).toEqual({ global: true });
-            const pInfo = await target.promptInfo(ctx);
-            expect(typeof pInfo.text).toBe('string');
-            expect(pInfo.text.length).toBeGreaterThan(20);
-
-            const loaded = await target.load('global', ctx);
-            const base = JSON.parse(JSON.stringify(loaded.live));
-
-            // Read run tool
-            expect(target.isRead('sd_read_run')).toBe(true);
-            const runReadOut = await target.runRead({ name: 'sd_read_run', args: {} }, loaded.live);
-            expect(runReadOut.runId).toBe(rId);
-
-            // Draft edits: modify preset_1 (no retired character_design_prompt) AND add a character profile
-            const toolDefs = await target.tools();
-            const updateTool = toolDefs.find(t => t.function.name === 'sd_update_preset');
-            expect(Object.hasOwn(updateTool.function.parameters.properties, 'character_design_prompt')).toBe(false);
-
-            let draft = await target.runEdit({
-                name: 'sd_update_preset',
-                args: {
-                    preset_id: 'preset_1',
-                    illustration_prompt: 'Updated illustration instructions',
-                    exploration_prompt: 'Updated exploration instructions',
-                },
-            }, JSON.parse(JSON.stringify(base)));
-            draft = await target.runEdit({
-                name: 'sd_upsert_character',
-                args: {
-                    id: 'char_iter_1',
-                    name: 'Seren',
-                    description: 'Emerald eyes, wearing a green cloak.',
-                },
-            }, draft);
-
-            const baseUnits = target.units(base);
-            const draftUnits = target.units(draft);
-            expect(baseUnits.has('preset:preset_1')).toBe(true);
-            expect(draftUnits.has('character:char_iter_1')).toBe(true);
-            expect(Object.hasOwn(draftUnits.get('preset:preset_1').fields, 'characterDesignPrompt')).toBe(false);
-            expect(draftUnits.get('preset:preset_1').fields.explorationPrompt).toBe('Updated exploration instructions');
-
-            // Newly synthesized presets in rebuild use stored defaults rather than blank strings.
-            const withAddedPreset = JSON.parse(JSON.stringify(draft));
-            withAddedPreset.presets.push({ id: 'preset_new', name: 'Added Preset' });
-            const rebuiltAdded = target.rebuild(base, withAddedPreset, ['preset:preset_new']);
-            const addedPreset = rebuiltAdded.presets.find(p => p.id === 'preset_new');
-            expect(addedPreset.promptDefaultsInitialized).toBe(true);
-            expect(addedPreset.illustrationPrompt).toBe(getDefaultPromptValues('tag').illustrationPrompt);
-            expect(addedPreset.studioPrompt).toBe(getDefaultPromptValues('tag').studioPrompt);
-            expect(addedPreset.explorationPrompt).toBe(getDefaultPromptValues('tag').explorationPrompt);
-            expect(Object.hasOwn(addedPreset, 'characterDesignPrompt')).toBe(false);
-
-            // Selective rebuild: accept BOTH units, commit, verify persistence, then undo!
-            const selectedKeys = ['preset:preset_1', 'character:char_iter_1'];
-            const rebuilt = target.rebuild(base, draft, selectedKeys);
-            const committed = await target.commit(loaded.target, base, rebuilt, selectedKeys);
-
-            expect(committed.applied).toEqual(expect.arrayContaining(selectedKeys));
-            expect(saveCount).toBeGreaterThanOrEqual(1);
-            expect(sdSettings.illustration.presets[0].illustrationPrompt).toBe('Updated illustration instructions');
-            expect(sdSettings.illustration.presets[0].explorationPrompt).toBe('Updated exploration instructions');
-            expect(Object.hasOwn(sdSettings.illustration.presets[0], 'characterDesignPrompt')).toBe(false);
-
-            const profileStore = createCharacterProfileStore(ctx);
-            expect((await profileStore.getProfile('char_iter_1'))?.name).toBe('Seren');
-
-            // Undo reverts both preset and character archive!
-            await committed.undo();
-            expect(sdSettings.illustration.presets[0].illustrationPrompt).toBe('Prompt instructions');
-            expect(sdSettings.illustration.presets[0].explorationPrompt).toBe(DEFAULT_EXPLORATION_PROMPT);
-            expect(await profileStore.getProfile('char_iter_1')).toBeNull();
-        } finally {
-            globalThis.fetch = originalFetch;
-            cleanup();
-        }
-    });
-
-    test('IterateTarget supports sd_create_preset, sd_update_preset, sd_delete_preset, UI refresh callback, and undo', async () => {
-        const { ctx, reg, sdSettings } = createHarnessContext();
-        let saveCount = 0;
-        ctx.saveSettings = async (_delay, opts) => {
-            saveCount += 1;
-            opts?.onSaved?.();
-        };
-        sdSettings.illustration.presets[0].llm = {
-            apiPresetName: 'Claude Connection',
-            llmPresetName: 'Plugin Preset',
-        };
-        sdSettings.illustration.presets[0].explorationLlm = {
-            apiPresetName: 'Explore Connection',
-            llmPresetName: 'Explore Preset',
-        };
-
-        const onPresetsCommitted = jest.fn();
-        const originalFetch = globalThis.fetch;
-        globalThis.fetch = async (url) => {
-            if (url === '/api/sd/comfy/workflows') {
-                return { ok: true, status: 200, json: async () => [] };
-            }
-            throw new Error(`Unexpected fetch URL: ${url}`);
-        };
-        globalThis.Luker = { getContext: () => ctx };
-        const cleanup = initSdLens({ getContext: () => ctx, onPresetsCommitted });
-
-        try {
-            const target = reg.getIterateTargets().find(t => t.id === 'sd');
-            const toolNames = (await target.tools()).map(t => t.function.name);
-            expect(toolNames).toEqual(expect.arrayContaining([
-                'sd_list_presets',
-                'sd_read_preset',
-                'sd_create_preset',
-                'sd_update_preset',
-                'sd_delete_preset',
-            ]));
-
-            const loaded = await target.load('global', ctx);
-            const base = JSON.parse(JSON.stringify(loaded.live));
-
-            // Cannot delete the last remaining preset.
-            await expect(target.runEdit({
-                name: 'sd_delete_preset',
-                args: { preset_id: 'preset_1' },
-            }, JSON.parse(JSON.stringify(base)))).rejects.toThrow(/last remaining/i);
-
-            // Validation rejects empty name, missing clone_from, and duplicate preset_id.
-            await expect(target.runEdit({
-                name: 'sd_create_preset',
-                args: { name: '   ' },
-            }, JSON.parse(JSON.stringify(base)))).rejects.toThrow(/non-empty string/i);
-            await expect(target.runEdit({
-                name: 'sd_create_preset',
-                args: { name: 'Missing Clone', clone_from: 'preset_missing' },
-            }, JSON.parse(JSON.stringify(base)))).rejects.toThrow(/not found/i);
-            await expect(target.runEdit({
-                name: 'sd_create_preset',
-                args: { name: 'Dup', preset_id: 'preset_1' },
-            }, JSON.parse(JSON.stringify(base)))).rejects.toThrow(/already exists/i);
-
-            // Create a fresh preset and a cloned preset with overrides.
-            let draft = await target.runEdit({
-                name: 'sd_create_preset',
-                args: {
-                    preset_id: 'preset_natural_custom',
-                    name: 'Watercolor Natural',
-                    illustration_prompt: 'Describe scenes as watercolor paintings.',
-                    visual_inspection: true,
-                },
-            }, JSON.parse(JSON.stringify(base)));
-
-            const createdNatural = draft.presets.find(p => p.id === 'preset_natural_custom');
-            expect(createdNatural).toMatchObject({
-                id: 'preset_natural_custom',
-                name: 'Watercolor Natural',
-                illustrationPrompt: 'Describe scenes as watercolor paintings.',
-                studioPrompt: getDefaultPromptValues('tag').studioPrompt,
-                explorationPrompt: getDefaultPromptValues('tag').explorationPrompt,
-                visualInspection: true,
-                llm: { apiPresetName: 'Claude Connection', llmPresetName: 'Plugin Preset' },
-                explorationLlm: { apiPresetName: 'Explore Connection', llmPresetName: 'Explore Preset' },
-            });
-
-            draft = await target.runEdit({
-                name: 'sd_create_preset',
-                args: {
-                    preset_id: 'preset_cloned',
-                    name: 'Cloned Style',
-                    clone_from: 'preset_natural_custom',
-                    studio_prompt: 'Custom cloned studio instructions.',
-                },
-            }, draft);
-            expect(draft.presets.find(p => p.id === 'preset_cloned')).toMatchObject({
-                illustrationPrompt: 'Describe scenes as watercolor paintings.',
-                studioPrompt: 'Custom cloned studio instructions.',
-                visualInspection: true,
-            });
-
-            // sd_list_presets surfaces draft presets.
-            const listed = await target.runRead({ name: 'sd_list_presets', args: {} }, draft);
-            expect(listed.find(p => p.id === 'preset_natural_custom')).toMatchObject({
-                name: 'Watercolor Natural',
-                visualInspection: true,
-            });
-
-            // Update preset_1 name and delete the cloned preset before commit.
-            draft = await target.runEdit({
-                name: 'sd_update_preset',
-                args: { preset_id: 'preset_1', name: 'Renamed Tag Preset' },
-            }, draft);
-            draft = await target.runEdit({
-                name: 'sd_delete_preset',
-                args: { preset_id: 'preset_cloned' },
-            }, draft);
-            expect(draft.presets.map(p => p.id)).toEqual(['preset_1', 'preset_natural_custom']);
-
-            // Commit creation + update, verify persistence, inherited llm, and onPresetsCommitted callback.
-            const keys = ['preset:preset_1', 'preset:preset_natural_custom'];
-            const rebuilt = target.rebuild(base, draft, keys);
-            const committed = await target.commit(loaded.target, base, rebuilt, keys);
-            expect(committed.applied).toEqual(expect.arrayContaining(keys));
-            expect(saveCount).toBeGreaterThanOrEqual(1);
-            expect(onPresetsCommitted).toHaveBeenCalledTimes(1);
-
-            const persistedNew = sdSettings.illustration.presets.find(p => p.id === 'preset_natural_custom');
-            expect(persistedNew).toMatchObject({
-                name: 'Watercolor Natural',
-                illustrationPrompt: 'Describe scenes as watercolor paintings.',
-                studioPrompt: getDefaultPromptValues('tag').studioPrompt,
-                visualInspection: true,
-                llm: { apiPresetName: 'Claude Connection', llmPresetName: 'Plugin Preset' },
-                explorationLlm: { apiPresetName: 'Explore Connection', llmPresetName: 'Explore Preset' },
-            });
-            expect(sdSettings.illustration.presets.find(p => p.id === 'preset_1')?.name).toBe('Renamed Tag Preset');
-
-            // Delete the active preset (preset_1) via commit -> currentPresetId falls back to remaining preset.
-            const baseAfterCreate = JSON.parse(JSON.stringify((await target.load('global', ctx)).live));
-            const draftAfterDelete = await target.runEdit({
-                name: 'sd_delete_preset',
-                args: { preset_id: 'preset_1' },
-            }, JSON.parse(JSON.stringify(baseAfterCreate)));
-            const delKeys = ['preset:preset_1'];
-            const deleteCommit = await target.commit(
-                loaded.target,
-                baseAfterCreate,
-                target.rebuild(baseAfterCreate, draftAfterDelete, delKeys),
-                delKeys,
-            );
-            expect(sdSettings.illustration.presets.map(p => p.id)).toEqual(['preset_natural_custom']);
-            expect(sdSettings.illustration.currentPresetId).toBe('preset_natural_custom');
-            expect(onPresetsCommitted).toHaveBeenCalledTimes(2);
-
-            // Undo delete restores preset_1; undo create removes preset_natural_custom and restores preset_1 name.
-            await deleteCommit.undo();
-            expect(sdSettings.illustration.presets.map(p => p.id)).toEqual(expect.arrayContaining(['preset_1', 'preset_natural_custom']));
-            await committed.undo();
-            expect(sdSettings.illustration.presets.map(p => p.id)).toEqual(['preset_1']);
-            expect(sdSettings.illustration.presets[0].name).toBe('Tag style');
-            expect(onPresetsCommitted).toHaveBeenCalledTimes(4);
-        } finally {
-            globalThis.fetch = originalFetch;
-            cleanup();
-        }
-    });
-
-    test('AskProvider wb_read_sd strips credentials and private endpoint URLs while SuggestRuleProvider detects broken profile and failed run', async () => {
+describe('workbench sd AskProvider and SuggestRuleProvider', () => {
+    test('AskProvider snapshot and SuggestRuleProvider detect broken profile, failed run, and reference conflicts', async () => {
         const { ctx, reg, rec, sdSettings } = createHarnessContext();
         Object.assign(sdSettings, {
             connection_profile: '',
@@ -1002,18 +722,6 @@ describe('workbench sd IterateTarget, AskProvider, and SuggestRuleProvider', () 
             const askProvider = reg.getAskProviders().find(p => p.id === 'sd');
             expect(askProvider).toBeDefined();
 
-            for (const part of ['summary', 'capabilities', 'presets', 'characters', 'workflows', 'last_run']) {
-                const payload = await askProvider.readers.wb_read_sd({ part }, ctx);
-                const serialized = JSON.stringify(payload);
-                expect(serialized).not.toContain('supersecretpassword');
-                expect(serialized).not.toContain('topsecret');
-                expect(serialized).not.toContain('sk-live-secret-999999');
-                expect(serialized).not.toContain('192.168.1.55');
-                expect(serialized).not.toContain('10.0.0.9');
-                expect(serialized).not.toContain('private-nai-proxy');
-                expect(serialized).not.toContain('relay.private.example');
-            }
-
             const snap = await askProvider.getSnapshot(ctx);
             const suggestProvider = reg.getSuggestRuleProviders().find(p => p.id === 'sd');
             expect(suggestProvider).toBeDefined();
@@ -1050,10 +758,6 @@ describe('workbench sd IterateTarget, AskProvider, and SuggestRuleProvider', () 
             const conflictHit = conflictRule.check({ providers: { sd: conflictSnap } });
             expect(conflictHit).not.toBeNull();
             expect(conflictHit.sig).toContain('google_model_no_image_input');
-
-            const capPayload = await askProvider.readers.wb_read_sd({ part: 'capabilities' }, ctx);
-            expect(capPayload.supportsSourceImage).toBe(true);
-            expect(capPayload.warnings.map(w => w.code)).toContain('google_model_no_image_input');
         } finally {
             globalThis.fetch = originalFetch;
             cleanup();
@@ -1257,13 +961,9 @@ describe('workbench sd IterateTarget, AskProvider, and SuggestRuleProvider', () 
         expect(diagMissing).toContain('sd_read_run');
         expect(diagMissing).not.toContain('wb_read_sd');
 
-        // Important 5: Workbench Ask suggest enum, readLabel, and wsName include 'sd' / 'wb_read_sd'
+        // Important 5: Workbench Ask wsName includes 'sd'
         globalThis.Luker = { getContext: () => ctx };
         const cleanup = initSdLens({ getContext: () => ctx });
-        // the Ask page offers the registered iterate targets as jump targets
-        const answerTool = askTools({}, [], reg.getIterateTargets()).find(t => t.function.name === 'wb_answer');
-        expect(answerTool.function.parameters.properties.suggest.enum).toContain('sd');
-        expect(readLabel('wb_read_sd')).toBe('Image Generation');
         expect(wsName('sd')).toBe('Image Generation');
 
         // Important 4: Studio regeneration reconstructs references and zh-cn characters view localizes labels cleanly
@@ -2079,21 +1779,23 @@ describe('workbench sd top-bar settings status pill and direct jump', () => {
         }
     });
 
-    test('clicking the status pill in standalone mode without Extensions drawer does not throw', () => {
+    test('clicking the status pill in standalone mode collapses hostApp popup without throwing when Extensions drawer is absent', () => {
         const { ctx, reg } = createHarnessContext();
         globalThis.Luker = { getContext: () => ctx };
         const cleanup = initSdLens({ getContext: () => ctx });
         const ws = reg.getWorkspaces().find(w => w.id === 'sd');
         const container = document.createElement('div');
         document.body.appendChild(container);
+        const hostCollapse = jest.fn();
         const handle = ws.mount(container, {
-            app: { toast: jest.fn(), isCompact: () => false },
+            app: { toast: jest.fn(), isCompact: () => false, collapse: hostCollapse },
         });
 
         try {
             const pill = container.querySelector('[data-sd-role="settings-shortcut"]');
             expect(pill).not.toBeNull();
             expect(() => pill.click()).not.toThrow();
+            expect(hostCollapse).toHaveBeenCalledTimes(1);
         } finally {
             handle.destroy();
             cleanup();

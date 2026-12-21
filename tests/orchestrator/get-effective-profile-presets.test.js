@@ -244,9 +244,6 @@ jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/custom-to
 jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/bridge-st-tool-picker.js', () => ({
     openBridgeStToolPicker: async () => null,
 }));
-jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/studio-prompt-augment.js', () => ({
-    augmentStudioPromptWithCustomTools: (v) => v,
-}));
 jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/character-import-tools-review.js', () => ({
     reviewIncomingCustomTools: async () => null,
 }));
@@ -321,21 +318,6 @@ jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/editor-pe
     setCharacterDirectorOverrideEnabled: async () => {},
     setCharacterLoopOverrideEnabled: async () => {},
     setCharacterSpecOverrideEnabled: async () => {},
-}));
-jest.unstable_mockModule('../../public/scripts/iteration-library/simulation-review/index.js', () => ({
-    openSimulationReview: async () => null,
-}));
-jest.unstable_mockModule('../../public/scripts/iteration-library/simulation-review/i18n/index.js', () => ({
-    ensureSimulationReviewLocaleData: () => {},
-}));
-jest.unstable_mockModule('../../public/scripts/iteration-library/simulation-review/dry-run-capture.js', () => ({
-    captureDryRunPayload: () => null,
-}));
-jest.unstable_mockModule('../../public/scripts/extensions/orchestrator/simulation-payload-adapter.js', () => ({
-    exportSpecPayload: () => null,
-    exportAgendaPayload: () => null,
-    exportLoopPayload: () => null,
-    exportDirectorPayload: () => null,
 }));
 
 let main;

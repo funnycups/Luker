@@ -9,7 +9,7 @@ globalThis.Luker = {
 };
 
 const { ADVANCED_SETTING_DEFAULTS, normalizeAdvancedSettings } =
-    await import('../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js');
+    await import('../../public/scripts/extensions/memory-graph/advanced-settings.js');
 const {
     configure,
     persistCharacterSchemaOverride,

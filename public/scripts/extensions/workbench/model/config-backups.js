@@ -76,12 +76,14 @@ function readWorkbenchDefaultPreset(ctx) {
     return String(ctx?.extensionSettings?.workbench?.ai?.default?.preset || '');
 }
 
+const ACTIVE_AI_TARGET_KEYS = new Set(['ask', 'card-app-studio']);
+
 function readWorkbenchTargetPresets(ctx) {
     const ai = ctx?.extensionSettings?.workbench?.ai;
     if (!isPlainObject(ai)) return {};
     const out = {};
     for (const key of Object.keys(ai).sort()) {
-        if (key === 'default' || PROTOTYPE_POLLUTION_KEYS.has(key)) continue;
+        if (!ACTIVE_AI_TARGET_KEYS.has(key) || PROTOTYPE_POLLUTION_KEYS.has(key)) continue;
         const entry = ai[key];
         if (!isPlainObject(entry)) continue;
         const preset = sanitizeFeaturePresetRef(entry.preset);
@@ -95,10 +97,14 @@ function sanitizeAiTargetPresets(raw) {
     const out = {};
     for (const rawKey of Object.keys(raw).sort()) {
         const key = String(rawKey || '').trim();
-        if (!key || key === 'default' || PROTOTYPE_POLLUTION_KEYS.has(key)) continue;
+        if (!ACTIVE_AI_TARGET_KEYS.has(key) || PROTOTYPE_POLLUTION_KEYS.has(key)) continue;
         if (typeof raw[rawKey] !== 'string') continue;
         const clean = sanitizeFeaturePresetRef(raw[rawKey]);
         if (clean) out[key] = clean;
+    }
+    if (!out['card-app-studio'] && typeof raw.card === 'string') {
+        const legacyCard = sanitizeFeaturePresetRef(raw.card);
+        if (legacyCard) out['card-app-studio'] = legacyCard;
     }
     return out;
 }
@@ -117,27 +123,12 @@ function extractLegacyBackupAiTargetPresets(rawExtensions) {
     if (!isPlainObject(rawExtensions)) return {};
     const out = {};
 
-    const rawMgExt = rawExtensions['memory-graph'] ?? rawExtensions.memory_graph;
-    const mgSec = isPlainObject(rawMgExt?.memory_graph) ? rawMgExt.memory_graph : rawMgExt;
-    const mgIter = firstCleanLegacyPresetRef(mgSec, ['requestLlmPresetName', 'schemaIterationPresetName']);
-    if (mgIter) {
-        out.memory = mgIter;
-        out.memory_graph = mgIter;
-    }
-
-    const rawOrchExt = rawExtensions.orchestrator;
-    const orchSec = isPlainObject(rawOrchExt?.orchestrator) ? rawOrchExt.orchestrator : rawOrchExt;
-    const orchIter = firstCleanLegacyPresetRef(orchSec, ['requestLlmPresetName', 'aiSuggestPresetName', 'aiSuggestPromptPresetName']);
-    if (orchIter) {
-        out.orch = orchIter;
-    }
-
     const rawCeaExt = rawExtensions['character-editor-assistant'] ?? rawExtensions.character_editor_assistant;
     const ceaSec = isPlainObject(rawCeaExt?.character_editor_assistant) ? rawCeaExt.character_editor_assistant : rawCeaExt;
-    const ceaCardIter = firstCleanLegacyPresetRef(ceaSec, ['requestLlmPresetName']);
-    const ceaWorldIter = firstCleanLegacyPresetRef(ceaSec, ['lorebookSyncLlmPresetName', 'requestLlmPresetName']);
-    if (ceaCardIter) out.card = ceaCardIter;
-    if (ceaWorldIter) out.world = ceaWorldIter;
+    const ceaPreset = firstCleanLegacyPresetRef(ceaSec, ['requestLlmPresetName']);
+    if (ceaPreset) {
+        out['card-app-studio'] = ceaPreset;
+    }
 
     return out;
 }

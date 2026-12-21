@@ -423,9 +423,6 @@ jest.unstable_mockModule('../public/scripts/extensions/connection-manager/profil
 jest.unstable_mockModule('../public/scripts/skills/skill-manager-panel.js', () => ({
     openSkillManagerPanel: async () => {},
 }));
-jest.unstable_mockModule('../public/scripts/iteration-library/simulation-review/i18n/index.js', () => ({
-    ensureSimulationReviewLocaleData: () => {},
-}));
 jest.unstable_mockModule('../public/scripts/extensions/orchestrator/lens/index.js', () => ({
     createOrchWorkspace: () => ({ id: 'orch', title: 'Orchestration', mount: () => ({ destroy() {} }) }),
 }));
@@ -436,7 +433,6 @@ jest.unstable_mockModule('../public/scripts/extensions/stable-diffusion/lens/ind
     getSdWorkspace: () => null,
 }));
 
-let renderNativeSettings;
 let renderWorkbenchSettings;
 let orchDefMod;
 let orchDefaultsMod;
@@ -453,9 +449,7 @@ let sdUiMod;
 let sdDefaultsMod;
 
 beforeAll(async () => {
-    const schemaNative = await import('../public/scripts/lens-shared/settings-schema/native.js');
     const schemaWorkbench = await import('../public/scripts/lens-shared/settings-schema/workbench.js');
-    renderNativeSettings = schemaNative.renderNativeSettings;
     renderWorkbenchSettings = schemaWorkbench.renderWorkbenchSettings;
 
     orchDefaultsMod = await import('../public/scripts/extensions/orchestrator/defaults.js');
@@ -463,20 +457,14 @@ beforeAll(async () => {
     orchCharOverridesMod = await import('../public/scripts/extensions/orchestrator/character-overrides.js');
     orchDefMod = await import('../public/scripts/extensions/orchestrator/settings-def.js');
 
-    mgFieldsMod = await import('../public/scripts/extensions/memory-graph/config-iteration/fields.js');
+    mgFieldsMod = await import('../public/scripts/extensions/memory-graph/settings-fields.js');
     mgDefMod = await import('../public/scripts/extensions/memory-graph/settings-def.js');
 
     searchUiMod = await import('../public/scripts/extensions/search-tools/settings-ui.js');
     searchProvidersMod = await import('../public/scripts/extensions/search-tools/providers.js');
 
-    ceaSettingsMod = await import('../public/scripts/extensions/character-editor-assistant/settings.js');
-    ceaUiMod = await import('../public/scripts/extensions/character-editor-assistant/editor-ui.js');
-
-    // Load CPA main so its jQuery ready callback registers; only capture CPA's ready callbacks
-    cpaReadyCallbacks.length = 0;
-    await import('../public/scripts/extensions/completion-preset-assistant/main.js');
-    const capturedCpaCallbacks = cpaReadyCallbacks.splice(0);
-    cpaReadyCallbacks.push(...capturedCpaCallbacks);
+    ceaSettingsMod = await import('../public/scripts/extensions/card-app/defaults.js');
+    ceaUiMod = await import('../public/scripts/extensions/card-app/settings-ui.js');
 
     ttsUiMod = await import('../public/scripts/extensions/tts/settings-ui.js');
 
@@ -580,10 +568,6 @@ describe('1. orchestrator/settings-def.js regressions', () => {
         await def.store.set('capsuleCustomInstruction', 'CUSTOM CAPSULE');
         await clickResetAfter('capsuleCustomInstruction');
         expect(def.store.get('capsuleCustomInstruction')).toBe(orchDefaultsMod.DEFAULT_CAPSULE_CUSTOM_INSTRUCTION);
-
-        await def.store.set('requestSystemPrompt', 'CUSTOM REQ');
-        await clickResetAfter('requestSystemPrompt');
-        expect(def.store.get('requestSystemPrompt')).toBe(orchDefaultsMod.getDefaultRequestSystemPrompt());
 
         await def.store.set('executionMode', 'single');
         await def.store.set('singleAgentSystemPrompt', 'CUSTOM SINGLE SYS');
@@ -807,9 +791,9 @@ describe('3. search-tools/settings-ui.js regressions', () => {
         deriveBtn.click();
         await flush();
         expect(workbenchOpenCalls).toContainEqual({
-            page: 'ai',
+            page: 'ask',
             ws: 'preset',
-            launch: { presetMode: 'jailbreak-only', referencePreset: BUILTIN_PRESET_REFS.pluginOnly },
+            draft: expect.stringContaining(BUILTIN_PRESET_REFS.pluginOnly),
         });
 
         // Reset agent prompt shows success toast
@@ -862,96 +846,58 @@ describe('3. search-tools/settings-ui.js regressions', () => {
     });
 });
 
-describe('4. CEA & CPA BehaviorSummary card regressions', () => {
-    test('character-editor-assistant mounts inline BehaviorSummary at top and locates fields on token click', async () => {
-        activeCtx.extensionSettings.character_editor_assistant = {
+describe('4. CardApp Studio BehaviorSummary card regressions', () => {
+    test('card-app mounts inline BehaviorSummary at top and locates fields on token click', async () => {
+        activeCtx.extensionSettings.card_app = {
             toolCallRetryMax: 2,
-            editorIterationSystemPrompt: 'Ed',
+            autoApprove: false,
             cardAppStudioSystemPrompt: 'Studio',
+            migratedFromLegacyCea: true,
         };
         document.body.innerHTML = '<div id="extensions_settings2"></div>';
         // Force native mount by making workbench unavailable
         const origGetApi = activeCtx.getExtensionApi;
         activeCtx.getExtensionApi = () => null;
 
-        const ui = ceaUiMod.createCharacterEditorUi({
-            UI_BLOCK_ID: 'character_editor_assistant_settings',
-            defaultSettings: ceaSettingsMod.defaultSettings,
+        const ui = ceaUiMod.createCardAppSettingsUi({
+            UI_BLOCK_ID: 'card_app_settings',
             getContext: () => activeCtx,
-            getSettings: ceaSettingsMod.getSettings,
+            getSettings: () => ceaSettingsMod.ensureCardAppSettings(activeCtx),
             i18n: (s) => String(s ?? ''),
-            openCharacterEditorPopup: async () => {},
             saveSettingsDebounced: activeCtx.saveSettingsDebounced,
         });
         ui.ensureUi();
 
-        const ceaRoot = document.getElementById('character_editor_assistant_settings');
-        const summaryEl = ceaRoot.querySelector('[data-bsum-id="cea-settings-summary"]');
+        const cardAppRoot = document.getElementById('card_app_settings');
+        const summaryEl = cardAppRoot.querySelector('[data-bsum-id="card-app-settings-summary"]');
         expect(summaryEl).not.toBeNull();
-        expect(summaryEl.textContent).toContain('Workbench → Settings');
+        expect(summaryEl.textContent).toContain('Workbench → API & Feature Presets');
 
         const retryTok = [...summaryEl.querySelectorAll('button.luker-bsum-tok')].find(b => b.dataset.bsumFields === 'toolCallRetryMax');
         expect(retryTok).toBeTruthy();
         retryTok.click();
-        const retryInput = ceaRoot.querySelector('[data-field-key="toolCallRetryMax"] input');
+        const retryInput = cardAppRoot.querySelector('[data-field-key="toolCallRetryMax"] input');
         expect(document.activeElement).toBe(retryInput);
+        ui.destroy();
 
         // Also verify Workbench rendering on a fresh instance
         activeCtx.getExtensionApi = origGetApi;
-        const wbUi = ceaUiMod.createCharacterEditorUi({
-            UI_BLOCK_ID: 'character_editor_assistant_settings_wb',
-            defaultSettings: ceaSettingsMod.defaultSettings,
+        const wbUi = ceaUiMod.createCardAppSettingsUi({
+            UI_BLOCK_ID: 'card_app_settings_wb',
             getContext: () => activeCtx,
-            getSettings: ceaSettingsMod.getSettings,
+            getSettings: () => ceaSettingsMod.ensureCardAppSettings(activeCtx),
             i18n: (s) => String(s ?? ''),
-            openCharacterEditorPopup: async () => {},
             saveSettingsDebounced: activeCtx.saveSettingsDebounced,
         });
         wbUi.ensureUi();
-        const wbDef = registeredDefs.get('character-editor-assistant');
+        const wbDef = registeredDefs.get('card-app');
         expect(wbDef).toBeTruthy();
         const wbHost = document.createElement('div');
         document.body.appendChild(wbHost);
         const wbView = renderWorkbenchSettings(wbDef, wbHost, { toast: () => {} });
-        expect(wbHost.querySelector('[data-bsum-id="cea-settings-summary"]')).not.toBeNull();
+        expect(wbHost.querySelector('[data-bsum-id="card-app-settings-summary"]')).not.toBeNull();
         wbView.destroy();
-    });
-
-    test('completion-preset-assistant mounts visible inline BehaviorSummary at top and expands collapsed prompts on token click', async () => {
-        document.body.innerHTML = '<div id="extensions_settings2"></div>';
-        for (const cb of cpaReadyCallbacks) await cb();
-
-        const cpaDef = registeredDefs.get('completion-preset-assistant');
-        expect(cpaDef).toBeTruthy();
-
-        const wbHost = document.createElement('div');
-        document.body.appendChild(wbHost);
-        const wbView = renderWorkbenchSettings(cpaDef, wbHost, { toast: () => {} });
-
-        const summaryEl = wbHost.querySelector('[data-bsum-id="cpa-settings-summary"]');
-        expect(summaryEl).not.toBeNull();
-        // Summary card is visible at top (not trapped inside collapsed prompts group)
-        expect(summaryEl.closest('details[data-group-id="prompts"]')).toBeNull();
-        expect(summaryEl.textContent).toContain('All 3 iteration prompts');
-
-        const promptsDetails = wbHost.querySelector('details[data-group-id="prompts"]');
-        expect(promptsDetails.open).toBe(false);
-        const promptTok = summaryEl.querySelector('button.luker-bsum-tok');
-        expect(promptTok).toBeTruthy();
-        promptTok.click();
-        expect(promptsDetails.open).toBe(true);
-        const firstTextarea = promptsDetails.querySelector('[data-field-key="iterBaseSystemPrompt"] textarea');
-        expect(document.activeElement).toBe(firstTextarea);
-
-        wbView.destroy();
-
-        const nativeHost = document.createElement('div');
-        document.body.appendChild(nativeHost);
-        const nativeView = renderNativeSettings(cpaDef, nativeHost, { open: true });
-        const nativeSummary = nativeHost.querySelector('[data-bsum-id="cpa-settings-summary"]');
-        expect(nativeSummary).not.toBeNull();
-        expect(nativeSummary.closest('[data-group-id="prompts"]')).toBeNull();
-        nativeView.destroy();
+        wbUi.destroy();
     });
 });
 

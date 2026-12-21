@@ -8,7 +8,6 @@ import { i18n, i18nFormat } from '../i18n.js';
 export function baseRules() {
     return [
         { id: 'preset.dup', tone: 'preset', name: i18n('Duplicate preset entries'), when: i18n('Two enabled entries are over 80% the same'), defaultOn: false },
-        { id: 'card.pending', tone: 'card', name: i18n('Unconfirmed character card changes'), when: i18n('An AI chat has changes neither applied nor discarded'), defaultOn: true },
     ];
 }
 
@@ -24,23 +23,12 @@ const CHECKS = {
                         why: i18nFormat('Both are on and ${0}% the same, so the model reads it twice.', Math.round(sim * 100)),
                         source: i18nFormat('Based on preset "${0}"', snap.preset.name),
                         sig: `${prompts[i].id}|${prompts[j].id}`,
-                        actions: [{ kind: 'ai', ws: 'preset', label: i18n('Have the AI look'), prompt: i18nFormat('Preset entries "${0}" and "${1}" are nearly the same. Merge them or remove the duplicate parts.', prompts[i].name, prompts[j].name) }],
+                        actions: [{ kind: 'ask', label: i18n('Have the AI look'), question: i18nFormat('Preset entries "${0}" and "${1}" are nearly the same. Merge them or remove the duplicate parts.', prompts[i].name, prompts[j].name) }],
                     };
                 }
             }
         }
         return null;
-    },
-    'card.pending'(snap) {
-        const c = snap.card;
-        if (!c || !(c.pending > 0)) return null;
-        return {
-            text: i18nFormat('${0} character card changes are waiting for you', c.pending),
-            why: i18nFormat('"${0}" has ${1} changes neither applied nor discarded.', c.sessionTitle || i18n('AI chat'), c.pending),
-            source: i18n('Based on workbench AI chats'),
-            sig: `${c.pending}`,
-            actions: [{ kind: 'session', sessionId: c.sessionId, label: i18n('Go review'), primary: true }],
-        };
     },
 };
 
@@ -136,6 +124,5 @@ export function runRules(snap, { enabled = {}, dismissed = {}, providers = [] } 
         }
     }
 
-    // Things waiting on the user first.
-    return out.sort((a, b) => Number(b.id === 'card.pending') - Number(a.id === 'card.pending'));
+    return out;
 }

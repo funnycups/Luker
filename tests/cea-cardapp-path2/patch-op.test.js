@@ -1,8 +1,8 @@
 import { describe, test, expect } from '@jest/globals';
 import lodash from 'lodash';
 import { createEngine } from '../../public/scripts/lib/edits/engine.js';
-import { createCardAppPatchFileOp } from '../../public/scripts/extensions/character-editor-assistant/studio/cardapp-patch-op.js';
-import { createCardAppRenameFileOp } from '../../public/scripts/extensions/character-editor-assistant/studio/cardapp-rename-op.js';
+import { createCardAppPatchFileOp } from '../../public/scripts/extensions/card-app/studio/cardapp-patch-op.js';
+import { createCardAppRenameFileOp } from '../../public/scripts/extensions/card-app/studio/cardapp-rename-op.js';
 
 const deps = {
     get: lodash.get,

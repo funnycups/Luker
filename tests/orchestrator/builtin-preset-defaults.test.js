@@ -297,7 +297,6 @@ let settingsViewMod;
 let inspectorMod;
 let flowViewMod;
 let draftsMod;
-let iterateTargetMod;
 let clearCurrentRun;
 
 beforeAll(async () => {
@@ -317,7 +316,6 @@ beforeAll(async () => {
     inspectorMod = await import('../../public/scripts/extensions/orchestrator/lens/panels/inspector.js');
     flowViewMod = await import('../../public/scripts/extensions/orchestrator/lens/views/flow-view.js');
     draftsMod = await import('../../public/scripts/extensions/orchestrator/lens/model/drafts.js');
-    iterateTargetMod = await import('../../public/scripts/extensions/orchestrator/lens/iterate-target.js');
     await import('../../public/scripts/extensions/workbench/source-luker.js');
     ({ clearCurrentRun } = await import('../../public/scripts/extensions/orchestrator/run-state/store.js'));
 });
@@ -893,9 +891,9 @@ describe('behavior summary models & Lens UI surfaces', () => {
         deriveButtons[0].click();
         await Promise.resolve();
         expect(ctxState.workbench.open).toHaveBeenCalledWith({
-            page: 'ai',
+            page: 'ask',
             ws: 'preset',
-            launch: { presetMode: 'orchestrator-optimize', referencePreset: BUILTIN_PRESET_REFS.agentDirector },
+            draft: expect.stringContaining(BUILTIN_PRESET_REFS.agentDirector),
         });
 
         view.destroy();
@@ -925,9 +923,9 @@ describe('behavior summary models & Lens UI surfaces', () => {
         deriveBtn.click();
         await Promise.resolve();
         expect(ctxState.workbench.open).toHaveBeenCalledWith({
-            page: 'ai',
+            page: 'ask',
             ws: 'preset',
-            launch: { presetMode: 'orchestrator-optimize', referencePreset: BUILTIN_PRESET_REFS.agentDirector },
+            draft: expect.stringContaining(BUILTIN_PRESET_REFS.agentDirector),
         });
 
         // Read-only / single mode inspector formatting (no raw luker:* leaks)
@@ -990,40 +988,6 @@ describe('behavior summary models & Lens UI surfaces', () => {
         const connSelect = view.el.querySelector('[data-field-key="llmNodeApiPresetName"] select');
         expect(connSelect.options[0]?.textContent).toBe('Follow Background Helper API');
         view.destroy();
-    });
-
-    test('iterate-target Spec and Loop preview panes format built-in and current-preset tokens without leaking raw IDs', () => {
-        const target = iterateTargetMod.createOrchIterateTarget(() => ctxState);
-        const specPreview = target.renderPreview({
-            base: {
-                spec: { stages: [{ id: 's1', mode: 'serial', nodes: ['distiller'] }] },
-                presets: {
-                    distiller: { promptPresetName: BUILTIN_PRESET_REFS.pluginOnly, apiPresetName: 'MainAPI' },
-                    reviewer: { promptPresetName: CURRENT_PRESET_SENTINEL, apiPresetName: '' },
-                },
-            },
-            ai: null,
-            target: { mode: 'spec', scope: 'global', presetId: 'default' },
-        });
-        expect(specPreview.textContent).toContain('Built-in · plugin-only / MainAPI');
-        expect(specPreview.textContent).toContain('Follow active main preset');
-        expect(specPreview.textContent).not.toContain(BUILTIN_PRESET_REFS.pluginOnly);
-        expect(specPreview.textContent).not.toContain(CURRENT_PRESET_SENTINEL);
-
-        const loopPreview = target.renderPreview({
-            base: {
-                mode: 'loop',
-                promptPresetName: BUILTIN_PRESET_REFS.agentDirector,
-                apiPresetName: 'MainAPI',
-                max_rounds: 6,
-                wall_clock_budget_ms: 120000,
-                system_prompt: 'Research',
-            },
-            ai: null,
-            target: { mode: 'loop', scope: 'global', presetId: 'default' },
-        });
-        expect(loopPreview.textContent).toContain('Built-in · agent-director / MainAPI');
-        expect(loopPreview.textContent).not.toContain(BUILTIN_PRESET_REFS.agentDirector);
     });
 });
 

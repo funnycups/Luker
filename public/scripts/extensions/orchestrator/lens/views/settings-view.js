@@ -27,13 +27,6 @@ import {
 } from '../model/behavior-summary-models.js';
 import { renderMemoryConflictCard } from './conflict-guard.js';
 
-const PROMPTS = [
-    ['iterModePromptSpec', 'Spec mode iteration prompt', 'spec'],
-    ['iterModePromptLoop', 'Loop mode iteration prompt', 'loop'],
-    ['iterModePromptDirector', 'Director mode iteration prompt', 'director'],
-    ['iterModePromptAgenda', 'Agenda mode iteration prompt', 'agenda'],
-];
-
 const intAtLeast = (min, fallback) => (value) => Math.max(min, Math.floor(Number(value) || fallback));
 const PREVIEW_RULES = {
     nodeIterationMaxRounds: intAtLeast(1, 40),
@@ -330,18 +323,13 @@ export function createSettingsView(app) {
 
         put(el,
             conflictCard,
-            h('p', { class: 'ol-setup-note', text: i18n('The AI Workbench uses to edit these settings is selected in Workbench → Settings.') }),
             defaultModelSec,
             runPanelSec,
             runtimeLimitsSec,
             crossModeSec,
             capsuleSec,
             app.source.editLastResult ? section('Latest Orchestration Result',
-                button(i18n('Edit latest orchestration result text.'), async () => { if (await app.source.editLastResult()) await app.reload(); }, { iconName: 'pen' })) : null,
-            section('AI Iteration Studio configuration',
-                formRow(i18n('Iteration AI base system prompt'), textArea(values.requestSystemPrompt, set('requestSystemPrompt'), { rows: 6 })),
-                reset('requestSystemPrompt', defaults.request),
-                PROMPTS.map(([key, label, id]) => [formRow(i18n(label), textArea(values[key], set(key), { rows: 6 })), reset(key, defaults[id])])));
+                button(i18n('Edit latest orchestration result text.'), async () => { if (await app.source.editLastResult()) await app.reload(); }, { iconName: 'pen' })) : null);
 
         defaultModelSummary.bindScope(defaultModelSec);
         defaultModelSummary.update();

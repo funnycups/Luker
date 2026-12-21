@@ -32,7 +32,6 @@ import { getMemoryGraphReadApi } from '../read-api.js';
 import { getMemoryGraphWriteApi } from '../write-api.js';
 import { startTagFilter } from './filter/filter-runtime.js';
 import { i18n } from './i18n.js';
-import { createMemoryConfigTarget, createMemoryGraphTarget } from './iterate-targets.js';
 import { createMemoryAskProvider, createMemorySuggestRuleProvider } from './providers.js';
 import { startRecorder } from './token-stats.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
@@ -141,19 +140,13 @@ export function initMemoryLens() {
     if (workbench) {
         const askProvider = createMemoryAskProvider(getContext, deps);
         const suggestProvider = createMemorySuggestRuleProvider(getContext, deps);
-        const configTarget = createMemoryConfigTarget(getContext, deps);
-        const graphTarget = createMemoryGraphTarget(getContext, deps);
         // 直接挂载 isEnabled 属性，保留原对象上的 getter（如多语言动态 label）
         askProvider.isEnabled = isMemoryEnabled;
         suggestProvider.isEnabled = isMemoryEnabled;
-        configTarget.isEnabled = isMemoryEnabled;
-        graphTarget.isEnabled = isMemoryEnabled;
         unregisters.push(
             workbench.registerWorkspace(createMemoryWorkspace({ isEnabled: isMemoryEnabled })),
             workbench.registerAskProvider(askProvider),
             workbench.registerSuggestRuleProvider(suggestProvider),
-            workbench.registerIterateTarget?.(configTarget),
-            workbench.registerIterateTarget?.(graphTarget),
         );
     }
 

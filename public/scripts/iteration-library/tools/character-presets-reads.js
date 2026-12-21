@@ -2,9 +2,8 @@
 // Copyright (C) 2026 FunnyCups
 
 /**
- * Character-bound preset read tools shared by iter popups (orchestrator
- * iter-studio, character-editor-assistant editor, and any future iter
- * popup that lets an AI shape a card-bound artifact).
+ * Character-bound preset read tools shared by studio tool catalogs that
+ * inspect presets embedded on the active character card.
  *
  * Why shared: each popup's AI benefits from being able to inspect the
  * presets already embedded on the active card. An orchestrator agent

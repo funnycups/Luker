@@ -156,8 +156,6 @@ function reportError(err) {
     globalThis.toastr?.error?.(String(err?.message || err));
 }
 
-const WORKBENCH_ONLY_AI_TARGETS = new Set(['preset', 'sd', 'orch', 'world']);
-
 function resolveNativeAiTargets(def) {
     if (!def || def.aiTargets === false) return [];
     let rawTargets = null;
@@ -168,7 +166,6 @@ function resolveNativeAiTargets(def) {
         rawTargets = EXTENSION_TASK_AI_TARGETS[extKey] || null;
     }
     if (!Array.isArray(rawTargets) || rawTargets.length === 0) return [];
-    const hasWorkbench = Boolean(getWorkbenchApi(getCtx())?.open);
     const seen = new Set();
     const out = [];
     for (const item of rawTargets) {
@@ -176,7 +173,6 @@ function resolveNativeAiTargets(def) {
             ? item.trim()
             : (item && typeof item === 'object' && typeof item.id === 'string' ? item.id.trim() : '');
         if (!id || seen.has(id)) continue;
-        if (!hasWorkbench && WORKBENCH_ONLY_AI_TARGETS.has(id)) continue;
         seen.add(id);
         const label = item && typeof item === 'object' && item.label !== undefined
             ? item.label
@@ -341,9 +337,13 @@ function buildNativeTaskAiGroup(targets, { isDestroyed, onCommitted }) {
         }
     };
 
+    const groupTitle = targets.length === 1 && targets[0].id === 'card-app-studio'
+        ? resolveText(targets[0].label)
+        : t('AI model & preset');
+
     const node = el('div', { class: 'lns-group', dataset: { groupId: 'task_ai_assignment' } },
         el('div', { class: 'lns-group-head' },
-            el('span', { class: 'lns-group-title', text: t('AI iteration') })),
+            el('span', { class: 'lns-group-title', text: groupTitle })),
         el('div', { class: 'lns-group-body' }, rows));
 
     return {

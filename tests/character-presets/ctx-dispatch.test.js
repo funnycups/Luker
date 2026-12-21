@@ -460,6 +460,7 @@ jest.unstable_mockModule('../../public/scripts/messages.js', () => ({
 }));
 jest.unstable_mockModule('../../public/scripts/floor-state.js', () => ({
     createFloorState: () => ({}),
+    invalidateFloorStateCache: () => {},
 }));
 jest.unstable_mockModule('../../public/scripts/generate-task.js', () => ({
     generateTask: () => Promise.resolve({}), generateTaskStream: () => Promise.resolve({}),

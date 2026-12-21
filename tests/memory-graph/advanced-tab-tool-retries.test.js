@@ -11,7 +11,7 @@ import {
     installDomReadyJQuery,
     loadStateErrorsApi,
 } from '../util/browser-module-context.js';
-import { normalizeAdvancedSettings } from '../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js';
+import { normalizeAdvancedSettings } from '../../public/scripts/extensions/memory-graph/advanced-settings.js';
 import { TECHNICAL_FIELDS } from '../../public/scripts/extensions/memory-graph/lens/settings/settings-model.js';
 
 installDomReadyJQuery();

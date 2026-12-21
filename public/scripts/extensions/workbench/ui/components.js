@@ -2,7 +2,7 @@
 //
 // Small building blocks shared by workbench pages, built on top of lens-shared/ui.js.
 
-import { i18n } from '../i18n.js';
+import { i18n, translate } from '../i18n.js';
 import { h } from '../../../lens-shared/util.js';
 import { openNativePopupDialog } from '../../../lib/popup-dialog.js';
 import {
@@ -154,7 +154,7 @@ export function select(options, value, onChange, {
 export function simpleNavBar({ activeTab = 'simple', onSelectTab, onSwitchAdvanced }) {
     const tabs = [
         { id: 'simple', label: i18n('Quick Setup'), iconName: 'home' },
-        { id: 'ask', label: i18n('Q&A'), iconName: 'ask' },
+        { id: 'ask', label: translate('AI Assistant', 'wb_ai_assistant'), iconName: 'ask' },
         { id: 'hist', label: i18n('Change history'), shortLabel: i18n('History'), iconName: 'history' },
         { id: 'api', label: i18n('API & Presets'), shortLabel: i18n('API'), iconName: 'plug' },
     ];

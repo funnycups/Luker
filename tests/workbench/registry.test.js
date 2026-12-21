@@ -8,13 +8,11 @@ import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '
 import {
     createWorkbenchRegistry,
     registerWorkspace,
-    registerIterateTarget,
     registerAskProvider,
     registerSuggestRuleProvider,
     open as openWorkbench,
     setOpenHandler,
     getWorkspaces,
-    getIterateTargets,
     getAskProviders,
     getSuggestRuleProviders,
     subscribe as subscribeRegistry,
@@ -118,16 +116,13 @@ describe('workbench registry (order-independent)', () => {
                 };
             },
         });
-        const unregTargetBefore = reg.registerIterateTarget({ id: 'memory', label: 'Memory graph', order: 1 });
-
         expect(reg.getWorkspaces().map(w => w.id)).toEqual(['memory']);
-        expect(reg.getIterateTargets().map(t => t.id)).toEqual(['memory']);
 
         const wb = mountWorkbench({
             registry: reg,
             startCollapsed: false,
             pages: {
-                ai: () => {
+                ask: () => {
                     const el = document.createElement('div');
                     el.className = 'test-ai-page';
                     return { el, show: (opts) => aiShowOpts.push(opts) };
@@ -204,7 +199,7 @@ describe('workbench registry (order-independent)', () => {
         expect(document.querySelector('.test-mem-ws')).toBeNull();
         expect(document.querySelector('.test-mem-ws-v2')).not.toBeNull();
 
-        // Open core page with target options -> pageFactories.ai.show receives exact opts
+        // Open core page with target options -> page: 'ai' routes to unified ask page and forwards opts
         wb.open({ page: 'ai', ws: 'memory', scope: 'character' });
         expect(aiShowOpts).toEqual([{ page: 'ai', ws: 'memory', scope: 'character' }]);
 
@@ -220,13 +215,11 @@ describe('workbench registry (order-independent)', () => {
         unregOrchNew();
         unregMem();
         unregMemV2();
-        unregTargetBefore();
         unregAsk();
         unregSuggest();
         unsub();
 
         expect(reg.getWorkspaces()).toEqual([]);
-        expect(reg.getIterateTargets()).toEqual([]);
         expect(reg.getAskProviders()).toEqual([]);
         expect(reg.getSuggestRuleProviders()).toEqual([]);
         expect(tabLabels()).not.toContain('Orchestra V2');
@@ -286,46 +279,36 @@ describe('workbench registry (order-independent)', () => {
             icon: 'memory',
             mount: () => {},
         });
-        const u2 = reg.registerIterateTarget({
-            id: 'memory',
-            get label() { return dict[lang].label; },
-        });
         const u3 = reg.registerAskProvider({
             id: 'memory-ask',
             get label() { return dict[lang].ask; },
         });
 
         const wsBefore = reg.getWorkspaces()[0];
-        const targetBefore = reg.getIterateTargets()[0];
         const askBefore = reg.getAskProviders()[0];
         expect(wsBefore.title).toBe('Memory graph');
-        expect(targetBefore.label).toBe('Memory graph');
         expect(askBefore.label).toBe('Memory search');
 
         lang = 'zh';
         expect(wsBefore.title).toBe('记忆图');
-        expect(targetBefore.label).toBe('记忆图');
         expect(askBefore.label).toBe('记忆检索');
         expect(reg.getWorkspaces()[0].title).toBe('记忆图');
-        expect(reg.getIterateTargets()[0].label).toBe('记忆图');
         expect(reg.getAskProviders()[0].label).toBe('记忆检索');
 
-        u1(); u2(); u3();
+        u1(); u3();
     });
 
     test('singleton exports match registry contract', () => {
         const u1 = registerWorkspace({ id: 'singleton-test', title: 'S', icon: 'home', mount: () => {} });
-        const u2 = registerIterateTarget({ id: 't1' });
         const u3 = registerAskProvider({ id: 'a1' });
         const u4 = registerSuggestRuleProvider({ id: 's1' });
         const u5 = subscribeRegistry(() => {});
         expect(getWorkspaces().some(w => w.id === 'singleton-test')).toBe(true);
-        expect(getIterateTargets().some(t => t.id === 't1')).toBe(true);
         expect(getAskProviders().some(p => p.id === 'a1')).toBe(true);
         expect(getSuggestRuleProviders().some(r => r.id === 's1')).toBe(true);
         expect(typeof openWorkbench).toBe('function');
         expect(typeof setOpenHandler).toBe('function');
-        u1(); u2(); u3(); u4(); u5();
+        u1(); u3(); u4(); u5();
     });
 });
 
@@ -372,7 +355,7 @@ describe('workbench index bootstrap', () => {
         });
         await openWorkbench({ page: 'ai', ws: 'memory', scope: 'character' });
         expect(document.querySelector('.wbench .wb-win').hidden).toBe(false);
-        expect(document.querySelector('.wb-tab[aria-selected="true"]').textContent).toContain('AI iteration');
+        expect(document.querySelector('.wb-tab[aria-selected="true"]').textContent).toContain('AI Assistant');
         expect(memoryMountedOpts).toEqual([]);
 
         // openWorkbench({ ws: 'memory', subview: 'nodes', focusId: 'n1' }) mounts the workspace directly with opts

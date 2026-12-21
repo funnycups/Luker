@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Request-inspector entries -> who probably sent them, secret redaction, and
-// overview privacy gating. Pure.
+// Request-inspector entries -> who sent them, generation grouping, and concise
+// request summaries. Pure.
 
 export const REQUEST_SOURCE_HEADER = 'X-Luker-Request-Source';
 
@@ -132,102 +132,4 @@ export function describeRequest(e, attr = attribute(e)) {
         messages: e.messageCount ?? null,
         finish: e.finishReason || '',
     };
-}
-
-/** Removes things that look like secrets before text goes to the model. */
-export function redact(text) {
-    return String(text ?? '')
-        .replace(/\b(sk|pk|rk|ak)-[A-Za-z0-9_-]{12,}\b/g, '$1-***')
-        .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, 'AIza***')
-        .replace(/\bhf_[A-Za-z0-9]{10,}\b/g, 'hf_***')
-        .replace(/\bghp_[A-Za-z0-9]{10,}\b/g, 'ghp_***')
-        .replace(/\bgithub_pat_[A-Za-z0-9_]{10,}\b/g, 'github_pat_***')
-        .replace(/\bgsk_[A-Za-z0-9]{10,}\b/g, 'gsk_***')
-        .replace(/\bxai-[A-Za-z0-9-]{10,}\b/g, 'xai-***')
-        .replace(/\bAKIA[0-9A-Z]{16}\b/g, 'AKIA***')
-        .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer ***')
-        .replace(/\b(authorization(?:\s*(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?|\s+))Basic\s+[^\s"'\\,;}{]+/gi, '$1Basic ***')
-        .replace(/\bBasic\s+(?:[A-Za-z0-9+/]{8,}={0,2}|[A-Za-z0-9+/=]*[=0-9+/][A-Za-z0-9+/=]*)/g, 'Basic ***')
-        .replace(/\b([A-Za-z0-9_-]*(?:api[_-]?key|token|secret|password|authorization|cookie))((?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)(?!(?:Bearer|Basic)\s+\*\*\*)([^"'\\\s,;}{]{4,})/gi, '$1$2***')
-        .replace(/\b(?:https?|wss?):\/\/[^\s"'\\<>]+/gi, (url) => {
-            try {
-                const u = new URL(url);
-                return `${u.protocol}//${u.hostname.replace(/^[^.]+(?=\.[^.]+\.)/, '*')}/…`;
-            } catch {
-                return '[地址]';
-            }
-        });
-}
-
-const SECRET_KEY = /(?:^|[_-]|[a-z])(?:api[_-]?key|token|secret|password|authorization|cookie)$/i;
-
-function parseJsonText(text) {
-    if (!/^\s*[[{]/.test(text)) return null;
-    try {
-        const v = JSON.parse(text);
-        return v && typeof v === 'object' ? v : null;
-    } catch {
-        return null;
-    }
-}
-
-/**
- * `redact` applied value by value, so the result keeps its shape. A string
- * that is itself JSON is cleaned as data and stays valid JSON.
- */
-export function redactValue(value) {
-    if (typeof value === 'string') {
-        const nested = parseJsonText(value);
-        return nested ? JSON.stringify(redactValue(nested)) : redact(value);
-    }
-    if (Array.isArray(value)) return value.map(redactValue);
-    if (value && typeof value === 'object') {
-        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === 'string' && v && SECRET_KEY.test(k) ? '***' : redactValue(v)]));
-    }
-    return value;
-}
-
-/** Wraps every reader so what it hands the model passes through the same redaction. */
-export function redactReaders(readers, enabled) {
-    if (!enabled) return readers;
-    return Object.fromEntries(Object.entries(readers).map(([name, read]) => [name, async (args) => {
-        const value = await read(args);
-        return value === undefined ? value : redactValue(JSON.parse(JSON.stringify(value)));
-    }]));
-}
-
-const CONTENT_OVERVIEW_KEYS = ['聊天', '角色卡', '预设', '连接', '提示词', '世界书', '变量', '正则', 'chat', 'character', 'preset', 'connection', 'promptBudget', 'worldBooks', 'variables', 'regex'];
-const INSPECTOR_OVERVIEW_KEYS = ['最近的请求', 'requests'];
-const FRONT_LOGS_OVERVIEW_KEYS = ['调试日志开关', 'frontendLogs', 'debugLogging'];
-const PLUGIN_OVERVIEW_KEYS = ['记忆图', '编排', '图像生成', '扩展', '环境', 'extensions', 'plugins', 'environment'];
-
-/** Applies the Ask settings (sources + redaction) to an overview before sending. */
-export function finishOverview(overview, {
-    sources = null,
-    inspector,
-    frontLogs,
-    content,
-    plugins,
-    pluginKeys = [],
-    redactText = true,
-} = {}) {
-    const out = overview && typeof overview === 'object' ? { ...overview } : {};
-    const src = sources && typeof sources === 'object' ? sources : {};
-    const allow = (key, explicit) => (explicit !== undefined ? explicit !== false : src[key] !== false);
-
-    if (!allow('inspector', inspector)) {
-        for (const k of INSPECTOR_OVERVIEW_KEYS) delete out[k];
-    }
-    if (!allow('frontLogs', frontLogs)) {
-        for (const k of FRONT_LOGS_OVERVIEW_KEYS) delete out[k];
-    }
-    if (!allow('content', content)) {
-        for (const k of CONTENT_OVERVIEW_KEYS) delete out[k];
-    }
-    if (!allow('plugins', plugins)) {
-        for (const k of [...PLUGIN_OVERVIEW_KEYS, ...(Array.isArray(pluginKeys) ? pluginKeys : [])]) {
-            delete out[k];
-        }
-    }
-    return redactText ? redactValue(out) : out;
 }

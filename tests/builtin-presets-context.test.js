@@ -433,7 +433,7 @@ jest.unstable_mockModule('../public/scripts/extensions/regex/engine.js', () => (
 jest.unstable_mockModule('../public/scripts/messages.js', () => ({
     addMessages: () => {}, updateMessages: () => {}, deleteMessages: () => {}, getMessage: () => null, getMessageCount: () => 0,
 }));
-jest.unstable_mockModule('../public/scripts/floor-state.js', () => ({ createFloorState: () => ({}) }));
+jest.unstable_mockModule('../public/scripts/floor-state.js', () => ({ createFloorState: () => ({}), invalidateFloorStateCache: () => {} }));
 jest.unstable_mockModule('../public/scripts/message-takeover.js', () => ({ createMessageEditorHandle: () => null, TakeoverError: class extends Error {} }));
 jest.unstable_mockModule('../public/scripts/horde.js', () => ({ generateHorde: () => Promise.resolve('') }));
 jest.unstable_mockModule('../public/scripts/kai-settings.js', () => ({

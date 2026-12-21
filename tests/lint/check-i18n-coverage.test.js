@@ -270,8 +270,8 @@ describe('check-i18n-coverage', () => {
         expect(inv.sharedCalls.has('k.p')).toBe(false);
     });
 
-    test('simulation-review tables resolve default imports and own sim keys', () => {
-        const dir = 'public/scripts/iteration-library/simulation-review';
+    test('non-allowlisted core addLocaleData tables are flagged as core-table violations', () => {
+        const dir = 'public/scripts/iteration-library/legacy-helper';
         const root = makeTree({
             [`${dir}/i18n/index.js`]: [
                 'import { addLocaleData } from \'../../../i18n.js\';',
@@ -281,15 +281,12 @@ describe('check-i18n-coverage', () => {
                 'addLocaleData(\'zh-tw\', tw);',
                 '',
             ].join('\n'),
-            [`${dir}/i18n/zh-cn.js`]: 'export default { \'sim.a\': \'a\' };\n',
-            [`${dir}/i18n/zh-tw.js`]: 'export default { \'sim.a\': \'a\', \'k.bad\': \'b\' };\n',
-            [`${dir}/popup.js`]: 'translate(\'sim.a\');\ntranslate(\'sim.b\');\n',
+            [`${dir}/i18n/zh-cn.js`]: 'export default { \'k.bad\': \'a\' };\n',
+            [`${dir}/i18n/zh-tw.js`]: 'export default { \'k.bad\': \'b\' };\n',
         });
         const inv = collectInventory(root);
-        expect(inv.tables.map(t => t.owner)).toEqual(['core:iteration-library/simulation-review', 'core:iteration-library/simulation-review']);
         const checks = runChecks(inv).map(v => v.check);
-        expect(checks.filter(c => c === 'shared-sim-missing')).toHaveLength(2);
-        expect(checks.filter(c => c === 'core-table')).toHaveLength(1);
+        expect(checks.filter(c => c === 'core-table')).toHaveLength(2);
     });
 
     test('json duplicates and table duplicates are reported', () => {
@@ -362,11 +359,11 @@ describe('check-i18n-coverage', () => {
         expect(inv.unresolvedSharedCalls.map(u => u.site)).toEqual(['public/scripts/lib/a.js:3']);
     });
 
-    test('sim keys reached through a const lookup table are cross-checked', () => {
+    test('shared keys reached through a const lookup table are cross-checked', () => {
         const root = makeTree({
-            'public/scripts/iteration-library/simulation-review/popup.js': 'const TITLES = { a: \'sim.x\', b: \'sim.y\' };\nexport const f = kind => translate(TITLES[kind]);\n',
+            'public/scripts/lib/titles.js': 'const TITLES = { a: \'shared.x\', b: \'shared.y\' };\nexport const f = kind => translate(TITLES[kind]);\n',
         });
-        expect(checksOf(root).filter(c => c === 'shared-sim-missing')).toHaveLength(4);
+        expect(checksOf(root).filter(c => c === 'shared-missing')).toHaveLength(4);
     });
 
     test('an unparsable plugin file is a parse violation', () => {

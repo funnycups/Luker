@@ -31,8 +31,6 @@ export const TECHNICAL_FIELDS = [
     { key: 'recallRouteSystemPrompt', label: 'Recall Routing Prompt', kind: 'text', when: isLlm },
     { key: 'recallFinalizeSystemPrompt', label: 'Recall Selection Prompt', kind: 'text', when: isLlm },
     { key: 'ragRewriteSystemPrompt', label: 'Query rewrite system prompt', kind: 'text', when: rewrites },
-    { key: 'configIterSystemPrompt', label: 'Configuration Iteration Prompt (configuration-editor AI)', kind: 'text' },
-    { key: 'graphIterSystemPrompt', label: 'Graph Revision Prompt (graph-editor AI)', kind: 'text' },
 ];
 
 export const CADENCE_PRESETS = Object.freeze([

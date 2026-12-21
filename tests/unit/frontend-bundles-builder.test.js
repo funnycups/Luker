@@ -533,9 +533,9 @@ describe('dual-stage frontend bundle builder', () => {
         expect(appCoreCode).toContain(manifest.bundles.libOptional);
         expect(appCoreCode).not.toContain('./scripts/st-context.js');
 
-        // All 21 built-in extensions present as single chunks matching EventEmitter stack regex
+        // All 19 built-in extensions present as single chunks matching EventEmitter stack regex
         const extNames = Object.keys(manifest.bundles.extensions).sort();
-        expect(extNames).toHaveLength(21);
+        expect(extNames).toHaveLength(19);
         for (const extName of extNames) {
             const extUrl = manifest.bundles.extensions[extName];
             expect(extUrl.match(BUNDLED_EXTENSION_FRAME_RE)?.[1]).toBe(extName);

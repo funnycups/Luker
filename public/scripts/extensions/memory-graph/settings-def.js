@@ -12,7 +12,7 @@
 import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
 import { openWorkspaceInPopup } from '../../lens-shared/workspace-popup.js';
 import { getWorkbenchApi } from '../../lens-shared/workbench-api.js';
-import { CONFIG_FIELDS } from './config-iteration/fields.js';
+import { CONFIG_FIELDS } from './settings-fields.js';
 import { getAdvancedScopeInfo, getSchemaScopeInfo, persistCharacterSchemaOverride, removeCharacterSchemaOverride } from './character-overrides.js';
 import { i18n, i18nFormat } from './i18n.js';
 import {

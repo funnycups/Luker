@@ -176,6 +176,7 @@ describe('subsystem autonomous binding sync', () => {
         globalThis.Luker = { getContext: () => ctx };
 
         activateWorkbench();
+        saveSettingsDebounced.mockClear();
 
         await eventSource.emit(
             eventTypes.CONNECTION_PROFILE_UPDATED,
@@ -191,6 +192,7 @@ describe('subsystem autonomous binding sync', () => {
             default: { connection: 'Helper API Renamed', preset: 'Helper Preset Renamed' },
             ask: { connection: 'Helper API Renamed', preset: 'Helper Preset Renamed' },
             card: { connection: 'Helper API Renamed', preset: 'Helper Preset Renamed' },
+            'card-app-studio': { connection: 'Helper API Renamed', preset: 'Helper Preset Renamed' },
             targets: { world: { connection: 'Helper API Renamed', preset: 'Helper Preset Renamed' } },
         });
         // Workbench must not touch memory_graph settings

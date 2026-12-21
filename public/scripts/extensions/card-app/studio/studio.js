@@ -1157,6 +1157,7 @@ export async function openCardAppStudio(charId) {
     currentCharId = charId;
     // Cache the character matching charId for character state storage and tool binding
     const context = getContext();
+    context?.getExtensionApi?.('workbench')?.collapse?.();
     currentCharacter = resolveStudioCharacter(context, charId);
     currentAvatar = String(currentCharacter?.avatar || '').trim();
     isStudioOpen = true;
@@ -1801,10 +1802,7 @@ async function handleAISend() {
         const {
             apiPresetName: apiProfileName,
             llmPresetName,
-        } = resolveTaskAiForRole('card-app-studio', {
-            ownConnection: cardAppSettings.studioApiPresetName,
-            ownPreset: cardAppSettings.studioLlmPresetName,
-        }, ctx);
+        } = resolveTaskAiForRole('card-app-studio', {}, ctx);
         const liveCharacter = syncCurrentCharacter();
         const result = await sendAIMessage(turnCharId, turnMessages, userText, {
             abortSignal: controller.signal,

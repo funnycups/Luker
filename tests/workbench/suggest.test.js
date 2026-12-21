@@ -14,7 +14,7 @@ describe('workbench suggest rules & SuggestRuleProvider registry integration', (
         })).toEqual([]);
     });
 
-    test('core preset.dup is off by default and card.pending sorts first', () => {
+    test('core preset.dup is off by default and fires when enabled', () => {
         const text = 'Write vivid prose focusing on sensory details and avoid modern slang.';
         const snap = {
             preset: {
@@ -24,14 +24,13 @@ describe('workbench suggest rules & SuggestRuleProvider registry integration', (
                     { id: 2, name: 'Style 2', text: `${text} Keep it brief.`, enabled: true },
                 ],
             },
-            card: { pending: 3, sessionTitle: 'Tighten prose', sessionId: 's1' },
         };
 
-        expect(ids(runRules(snap))).toEqual(['card.pending']);
-        expect(ids(runRules(snap, { enabled: { 'preset.dup': true } }))).toEqual(['card.pending', 'preset.dup']);
+        expect(ids(runRules(snap))).toEqual([]);
+        expect(ids(runRules(snap, { enabled: { 'preset.dup': true } }))).toEqual(['preset.dup']);
         expect(similarity(text, text)).toBeGreaterThan(0.99);
         expect(similarity(text, 'A completely unrelated sentence about astrophysics and telescopes.')).toBeLessThan(0.3);
-        expect(baseRules().length).toBeGreaterThanOrEqual(2);
+        expect(baseRules().map(r => r.id)).toEqual(['preset.dup']);
     });
 
     test('integrates SuggestRuleProvider rules and respects enabled/dismissed state', () => {
@@ -60,10 +59,10 @@ describe('workbench suggest rules & SuggestRuleProvider registry integration', (
         const allRules = listRules([provider]);
         expect(allRules.map(r => r.id)).toContain('ext.highLoad');
 
-        const snap = { ext: { load: 160 }, card: { pending: 1, sessionId: 's1' } };
-        expect(ids(runRules(snap, { providers: [provider] }))).toEqual(['card.pending', 'ext.highLoad']);
-        expect(ids(runRules(snap, { enabled: { 'ext.highLoad': false }, providers: [provider] }))).toEqual(['card.pending']);
-        expect(ids(runRules(snap, { dismissed: { 'ext.highLoad': '3' }, providers: [provider] }))).toEqual(['card.pending']);
+        const snap = { ext: { load: 160 } };
+        expect(ids(runRules(snap, { providers: [provider] }))).toEqual(['ext.highLoad']);
+        expect(ids(runRules(snap, { enabled: { 'ext.highLoad': false }, providers: [provider] }))).toEqual([]);
+        expect(ids(runRules(snap, { dismissed: { 'ext.highLoad': '3' }, providers: [provider] }))).toEqual([]);
         expect(ids(runRules({ ext: { load: 260 } }, { dismissed: { 'ext.highLoad': '3' }, providers: [provider] }))).toEqual(['ext.highLoad']);
     });
 });

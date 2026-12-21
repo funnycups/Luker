@@ -50,7 +50,6 @@ function installMockLukerContext() {
 installMockLukerContext();
 
 const { createSettingsPage } = await import('../../public/scripts/extensions/workbench/pages/settings.js');
-const { createPresetTarget } = await import('../../public/scripts/extensions/workbench/targets/preset.js');
 const { createSettingsView: createOrchSettingsView } = await import('../../public/scripts/extensions/orchestrator/lens/views/settings-view.js');
 const { isEditing: isOrchEditing } = await import('../../public/scripts/extensions/orchestrator/lens/views/setup-view.js');
 const { createInspector: createOrchInspector } = await import('../../public/scripts/extensions/orchestrator/lens/panels/inspector.js');
@@ -160,29 +159,6 @@ describe('Workbench and Lens grouped preset selectors', () => {
         const optValues = Array.from(page.el.querySelectorAll('[data-field-key="sharedPreset"] select option')).map(o => o.value);
         expect(optValues).toContain('BrandNewPreset');
         page.destroy();
-    });
-
-    test('Workbench Preset Target renders grouped reference selector preserving [data-wb-preset-control="reference"]', () => {
-        const onReload = jest.fn();
-        const target = createPresetTarget();
-        const surface = document.createElement('div');
-        surface.className = 'wbench';
-        const controls = target.renderControls({ onReload });
-        surface.appendChild(controls);
-        document.body.appendChild(surface);
-
-        const refSelect = controls.querySelector('[data-wb-preset-control="reference"]');
-        expect(refSelect.tagName).toBe('SELECT');
-        expect(refSelect.classList.contains('luker-gpselect-native')).toBe(true);
-
-        const trigger = refSelect.closest('.luker-gpselect').querySelector('.luker-gpselect-trigger');
-        trigger.click();
-        surface.querySelector('.luker-gpselect-group[data-group-id="g-top"]').click();
-        surface.querySelector('.luker-gpselect-group[data-group-id="g-sub"]').click();
-        surface.querySelector('.luker-gpselect-option[data-value="GroupedPreset"]').click();
-
-        expect(refSelect.value).toBe('GroupedPreset');
-        expect(onReload).toHaveBeenCalledTimes(1);
     });
 
     test('Orchestrator Lens Settings and Inspector render grouped preset pickers and guard isEditing', () => {

@@ -71,7 +71,6 @@ const RUNTIME_STRING_KEYS = Object.freeze([
     'capsuleCustomInstruction',
     'singleAgentSystemPrompt',
     'singleAgentUserPromptTemplate',
-    'requestSystemPrompt',
 ]);
 
 const ctx = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;

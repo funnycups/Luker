@@ -7,8 +7,6 @@ import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globa
 
 import { createSessionStore, titleFrom } from '../../public/scripts/extensions/workbench/model/sessions.js';
 import { buildAskHistory, runAsk } from '../../public/scripts/extensions/workbench/model/ask.js';
-import { trimMessages } from '../../public/scripts/extensions/workbench/model/iterate.js';
-import { createIteratePage } from '../../public/scripts/extensions/workbench/pages/iterate.js';
 import { createAskPage } from '../../public/scripts/extensions/workbench/pages/ask.js';
 
 function flushMicrotasks() {
@@ -112,7 +110,7 @@ function createMemoryGlobalCtx() {
     };
 }
 
-describe('Workbench AI image attachments (sessions, Ask, Iterate)', () => {
+describe('Workbench AI image attachments (sessions, Ask)', () => {
     let origFetch;
     let origLuker;
     let origCreateObjectUrl;
@@ -166,7 +164,7 @@ describe('Workbench AI image attachments (sessions, Ask, Iterate)', () => {
         expect(fakeImg.files.has('/user/images/_ai_attachments/s2.png')).toBe(false);
     });
 
-    test('runAsk and buildAskHistory replay historical and current images losslessly and trimMessages handles multimodal arrays', async () => {
+    test('runAsk and buildAskHistory replay historical and current images losslessly', async () => {
         const b1 = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
         const b2 = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 9, 8, 7]);
         fakeImg.files.set('/user/images/_ai_attachments/t1.png', { bytes: Buffer.from(b1), mime: 'image/png' });
@@ -206,111 +204,6 @@ describe('Workbench AI image attachments (sessions, Ask, Iterate)', () => {
             type: 'image_url',
             image_url: { url: `data:image/png;base64,${Buffer.from(b2).toString('base64')}` },
         });
-
-        // trimMessages handles array content without throwing or stringifying [object Object]
-        const trimmed = trimMessages([
-            { role: 'system', content: 'sys' },
-            { role: 'user', content: [{ type: 'text', text: 'hello' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAA' } }] },
-        ], 100);
-        expect(trimmed).toHaveLength(2);
-    });
-
-    test('Iterate page sends multi-turn images, copies attachments on fork, and deletes only original files when deleting original session', async () => {
-        const ctx = createMemoryGlobalCtx();
-        globalThis.Luker = { getContext: () => ctx };
-        const store = createSessionStore(ctx);
-        const sentBatches = [];
-
-        const target = {
-            id: 'preset',
-            label: 'Preset',
-            scopes: () => ({ global: true }),
-            load: async () => ({ live: { prompt: 'base' }, target: { name: 'p1' }, title: 'p1' }),
-            prompt: () => 'system prompt',
-            tools: () => [{ type: 'function', function: { name: 'read_p', parameters: { type: 'object', properties: {} } } }],
-            isRead: () => true,
-            runRead: async () => 'ok',
-            runEdit: async (_c, live) => live,
-            units: () => [],
-        };
-
-        const app = {
-            sessions: store,
-            iterateTargets: () => [target],
-            settings: () => ({ builtinPrompt: false }),
-            snapshot: () => ({}),
-            source: {
-                aiRequest: jest.fn(async (_ws, { messages }) => {
-                    sentBatches.push(JSON.parse(JSON.stringify(messages)));
-                    return { text: `seen ${sentBatches.length}`, calls: [] };
-                }),
-                lastReply: async () => '',
-            },
-            toast: jest.fn(),
-            refreshBadges: jest.fn(),
-            isOpen: () => true,
-        };
-
-        const page = createIteratePage(app);
-        document.body.appendChild(page.el);
-        await page.show({ ws: 'preset' });
-        await flushMicrotasks();
-
-        // Turn 1: attach an image and send
-        const fileInput = page.el.querySelector('[data-lw-role="att-file-input"]');
-        const imgBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 42, 43, 44]);
-        const file = new File([imgBytes], 'mockup.png', { type: 'image/png' });
-        Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
-        fileInput.dispatchEvent(new Event('change'));
-
-        const input = page.el.querySelector('.wb-input');
-        input.value = 'Fix spacing based on screenshot';
-        page.el.querySelector('.wb-send').click();
-        await waitFor(() => sentBatches.length === 1 && !page.el.querySelector('.wb-reads.is-live'));
-
-        expect(sentBatches).toHaveLength(1);
-        const turn1User = sentBatches[0].find(m => m.role === 'user');
-        expect(Array.isArray(turn1User.content)).toBe(true);
-        const expectedDataUrl = `data:image/png;base64,${Buffer.from(imgBytes).toString('base64')}`;
-        expect(turn1User.content.some(p => p.type === 'image_url' && p.image_url.url === expectedDataUrl)).toBe(true);
-
-        // Turn 2: follow-up text only — Turn 1 image MUST still be replayed!
-        input.value = 'Also check header';
-        page.el.querySelector('.wb-send').click();
-        await waitFor(() => sentBatches.length === 2 && !page.el.querySelector('.wb-reads.is-live'));
-
-        expect(sentBatches).toHaveLength(2);
-        const turn2FirstUser = sentBatches[1].filter(m => m.role === 'user')[0];
-        expect(Array.isArray(turn2FirstUser.content)).toBe(true);
-        expect(turn2FirstUser.content.some(p => p.type === 'image_url' && p.image_url.url === expectedDataUrl)).toBe(true);
-
-        // Persisted session body must contain ONLY lightweight paths, zero data: URLs
-        const listBeforeFork = await store.list('iterate', { scope: 'global' });
-        const origSession = await store.get(listBeforeFork[0].id, { scope: 'global' });
-        const serializedOrig = JSON.stringify(origSession);
-        expect(serializedOrig).not.toContain('data:image/');
-        const origPath = origSession.turns[0].attachments[0].path;
-        expect(fakeImg.files.has(origPath)).toBe(true);
-
-        // Branch from turn 1 AI answer -> copies attachment to a distinct path
-        const forkBtns = [...page.el.querySelectorAll('.wb-msg-act')].filter(b => b.textContent.includes('Branch'));
-        forkBtns[0].click();
-        await waitFor(async () => (await store.list('iterate', { scope: 'global' })).length === 2);
-
-        const listAfterFork = await store.list('iterate', { scope: 'global' });
-        expect(listAfterFork).toHaveLength(2);
-        const forkedMeta = listAfterFork.find(s => s.id !== origSession.id);
-        const forkedSession = await store.get(forkedMeta.id, { scope: 'global' });
-        const forkedPath = forkedSession.turns[0].attachments[0].path;
-        expect(forkedPath).not.toBe(origPath);
-        expect(fakeImg.files.has(forkedPath)).toBe(true);
-
-        // Deleting original session removes origPath while leaving forkedPath intact
-        await store.remove(origSession.id, { scope: 'global' });
-        expect(fakeImg.files.has(origPath)).toBe(false);
-        expect(fakeImg.files.has(forkedPath)).toBe(true);
-
-        page.destroy();
     });
 
     test('Ask page supports image-only send, preserves attachments on regenerate, and propagates non-vision model errors', async () => {

@@ -157,11 +157,9 @@ let liveCtx = {
                 apiVersion: 1,
                 registerSettings: (def) => reg.registerSettings(def),
                 registerWorkspace: (def) => reg.registerWorkspace(def),
-                registerIterateTarget: (def) => reg.registerIterateTarget(def),
                 registerAskProvider: (def) => reg.registerAskProvider(def),
                 registerSuggestRuleProvider: (def) => reg.registerSuggestRuleProvider(def),
                 getWorkspaces: (opts) => reg.getWorkspaces(opts),
-                getIterateTargets: (opts) => reg.getIterateTargets(opts),
                 getUiMode: () => reg.getUiMode(liveCtx),
                 notify: () => reg.notify(),
                 open: (opts) => reg.open(opts),
@@ -308,7 +306,6 @@ jest.unstable_mockModule('../../public/scripts/image-generation/registry.js', ()
 
 const { createWorkbenchRegistry } = await import('../../public/scripts/extensions/workbench/registry.js');
 const { mountWorkbench } = await import('../../public/scripts/extensions/workbench/app.js');
-const { createIteratePage } = await import('../../public/scripts/extensions/workbench/pages/iterate.js');
 const { openWorkspaceInPopup, closeAllWorkspacePopups } = await import('../../public/scripts/lens-shared/workspace-popup.js');
 const { initSdLens, getSdWorkspace } = await import('../../public/scripts/extensions/stable-diffusion/lens/index.js');
 const { createSdSuggestRuleProvider } = await import('../../public/scripts/extensions/stable-diffusion/lens/providers.js');
@@ -412,8 +409,14 @@ describe('Workbench regression sweep: deep links, iterate cross-target guards, S
             expect(layer.classList.contains('is-focused')).toBe(false);
             expect(layer.querySelector('.wb-sh-home')).not.toBeNull();
 
-            // Non-simple core pages (ai / plugins / settings) without explicit chrome in simple mode auto-enter focused chrome
-            for (const opts of [{ page: 'ai', ws: 'sd' }, { page: 'plugins' }, { page: 'settings' }]) {
+            // Legacy page: 'ai' normalizes to unified 'ask' (a top-level simple nav tab)
+            await wb.open({ page: 'ai', ws: 'sd' });
+            await flush();
+            expect(layer.classList.contains('is-focused')).toBe(false);
+            expect(layer.querySelector('.wb-sh-nav-bar').hidden).toBe(false);
+
+            // Non-simple core pages (plugins / settings) without explicit chrome in simple mode auto-enter focused chrome
+            for (const opts of [{ page: 'plugins' }, { page: 'settings' }]) {
                 await wb.open(opts);
                 await flush();
                 expect(layer.classList.contains('is-focused')).toBe(true);
@@ -453,105 +456,6 @@ describe('Workbench regression sweep: deep links, iterate cross-target guards, S
             liveCtx.runPanel = prevRunPanel;
             wb.close();
             cleanupSd();
-        }
-    });
-
-    test('2. iterate.js pins registered disabled targets on explicit o.ws and blocks unknown target draft/autoSend leakage', async () => {
-        const reg = createWorkbenchRegistry();
-        let sdEnabled = false;
-        const aiRequestSpy = jest.fn(async () => ({ text: 'ok', calls: [] }));
-
-        reg.registerIterateTarget({
-            id: 'preset',
-            label: 'Preset',
-            tone: 'preset',
-            scopes: async () => ({ global: true }),
-            load: async () => ({ live: { name: 'Default' }, target: { scope: 'global' }, title: 'Preset' }),
-            prompt: async () => 'sys',
-            tools: async () => [],
-            isRead: () => false,
-            runRead: async () => ({}),
-            runEdit: async (_c, l) => l,
-            units: () => new Map(),
-            rebuild: (_b, a) => a,
-            commit: async () => ({ applied: [], skipped: [], failure: '' }),
-        });
-        reg.registerIterateTarget({
-            id: 'sd',
-            label: 'Image Generation',
-            tone: 'sd',
-            isEnabled: () => sdEnabled,
-            scopes: async () => ({ global: true }),
-            load: async () => ({ live: { source: 'google' }, target: { scope: 'global' }, title: 'SD' }),
-            prompt: async () => 'sd sys',
-            tools: async () => [],
-            isRead: () => false,
-            runRead: async () => ({}),
-            runEdit: async (_c, l) => l,
-            units: () => new Map(),
-            rebuild: (_b, a) => a,
-            commit: async () => ({ applied: [], skipped: [], failure: '' }),
-        });
-
-        const toasts = [];
-        const app = {
-            sessions: { list: async () => [], get: async () => null, create: async (d) => ({ id: 's1', ...d }), update: async (_id, p) => p },
-            history: { canUndo: () => false, record: () => 'h1' },
-            snapshot: () => ({ chat: { label: 'Chat 1' }, preset: { name: 'Default', ref: { collection: 'openai', name: 'Default' } } }),
-            settings: () => ({ builtinPrompt: false, reviewChanges: true }),
-            saveSettings: jest.fn(),
-            iterateTargets: (opts = {}) => reg.getIterateTargets({ enabledOnly: true, ...opts }),
-            allIterateTargets: () => reg.getIterateTargets({ enabledOnly: false }),
-            isOpen: () => true,
-            isCompact: () => false,
-            uiMode: () => 'simple',
-            refreshBadges: jest.fn(),
-            toast: (msg, opts) => toasts.push({ msg, opts }),
-            reload: jest.fn(),
-            source: { lastReply: async () => '', aiRequest: aiRequestSpy },
-        };
-
-        const page = createIteratePage(app);
-        document.body.appendChild(page.el);
-
-        try {
-            // 2A: Explicit disabled registered target 'sd' -> pinned, selected, composer visible, draft filled to 'sd'
-            await page.show({ page: 'ai', ws: 'sd', scope: 'global', draft: 'Diagnose SD failure sd:run_9' });
-            await flush();
-
-            const segBtns = [...page.el.querySelectorAll('.wb-ws-seg .lw-seg-btn')];
-            const selectedBtn = segBtns.find(b => b.getAttribute('aria-pressed') === 'true');
-            expect(selectedBtn?.textContent).toContain('Image Generation');
-            const textarea = page.el.querySelector('textarea.wb-input');
-            expect(page.el.querySelector('.wb-composer').hidden).toBe(false);
-            expect(textarea.value).toBe('Diagnose SD failure sd:run_9');
-            expect(page.el.textContent).not.toContain('This workbench is unavailable');
-
-            // User manually switches to 'preset' -> disabled 'sd' unpins from target segmented control
-            const presetBtn = segBtns.find(b => b.textContent.includes('Preset'));
-            presetBtn.click();
-            await flush();
-            expect([...page.el.querySelectorAll('.wb-ws-seg .lw-seg-btn')].map(b => b.textContent)).not.toContain('Image Generation');
-
-            // 2B: Completely unknown target 'missing_ext' -> NEVER leaks draft or autoSend seed into 'preset'!
-            textarea.value = 'Existing preset note';
-            await page.show({
-                page: 'ai',
-                ws: 'missing_ext',
-                draft: 'SENSITIVE MISSING DRAFT',
-                seedPrompt: 'AUTO SEND LEAK',
-                autoSend: true,
-            });
-            await flush();
-
-            expect(textarea.value).toBe('Existing preset note');
-            expect(textarea.value).not.toContain('SENSITIVE MISSING DRAFT');
-            expect(textarea.value).not.toContain('AUTO SEND LEAK');
-            expect(aiRequestSpy).not.toHaveBeenCalled();
-            expect(toasts.some(t => t.opts?.error === true)).toBe(true);
-        } finally {
-            page.destroy();
-            page.el.remove();
         }
     });
 
@@ -652,11 +556,9 @@ describe('Workbench regression sweep: deep links, iterate cross-target guards, S
             hostState.activeWbRegistry = {
                 registerSettings: jest.fn(() => () => {}),
                 registerWorkspace: jest.fn(() => () => {}),
-                registerIterateTarget: jest.fn(() => () => {}),
                 registerAskProvider: jest.fn(() => () => {}),
                 registerSuggestRuleProvider: jest.fn(() => () => {}),
                 getWorkspaces: () => [],
-                getIterateTargets: () => [],
                 getUiMode: () => 'simple',
                 notify: jest.fn(),
                 open: openSpy,

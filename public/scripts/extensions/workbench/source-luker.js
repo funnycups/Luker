@@ -17,7 +17,7 @@ import { accountLocalStorage } from '../../lens-shared/current-account.js';
 import { normalizeRequestId } from '../../lib/request-inspector-tools.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { WORKBENCH_AGENT_REQUEST_SOURCE, askSystemPrompt } from './model/ask.js';
-import { DEFAULT_CONTEXT_BUDGET, DEFAULT_RESPONSE_RESERVE } from './model/compaction.js';
+import { DEFAULT_CONTEXT_BUDGET, DEFAULT_RESPONSE_RESERVE, isContextOverflowError } from './model/compaction.js';
 import { sanitizeCustomTools, seedDefaultCustomToolsIfNeeded } from './model/custom-tools.js';
 import { buildBudget } from './model/budget.js';
 import { SourceError } from '../../lens-shared/model/errors.js';
@@ -117,8 +117,6 @@ export const DEFAULT_SETTINGS = {
         default: { connection: '', preset: '' },
         ask: { connection: '', preset: '' },
     },
-    builtinPrompt: true,
-    reviewChanges: true,
     rules: {},
     dismissed: {},
     ask: {
@@ -516,9 +514,7 @@ const ROLE_SETTINGS_LOOKUP = Object.freeze({
     memory: Object.freeze({ defId: 'memory-graph', extKey: 'memory_graph' }),
     memory_graph: Object.freeze({ defId: 'memory-graph', extKey: 'memory_graph' }),
     orch: Object.freeze({ defId: 'orchestrator', extKey: 'orchestrator' }),
-    card: Object.freeze({ defId: 'character-editor-assistant', extKey: 'character_editor_assistant' }),
-    world: Object.freeze({ defId: 'character-editor-assistant', extKey: 'character_editor_assistant' }),
-    preset: Object.freeze({ defId: 'completion-preset-assistant', extKey: 'completion_preset_assistant' }),
+    'card-app-studio': Object.freeze({ defId: 'card-app', extKey: 'card_app' }),
     sd: Object.freeze({ defId: 'stable-diffusion', extKey: 'sd' }),
 });
 
@@ -562,7 +558,7 @@ export async function promptInfo(role, registry = defaultRegistry) {
         };
     }
     const ctx = getContext();
-    for (const entry of [...registry.getIterateTargets(), ...registry.getAskProviders()]) {
+    for (const entry of registry.getAskProviders()) {
         if (entry.id === role && typeof entry.promptInfo === 'function') {
             return entry.promptInfo(ctx);
         }
@@ -671,7 +667,7 @@ export async function aiRequest(role, { messages, tools = [], signal = null, act
         ...aiTarget(role),
         tools,
         abortSignal: signal,
-        ...(isAsk ? { includeCharacterCard: false } : {}),
+        ...(isAsk ? { includeCharacterCard: false, isNonRetryableError: isContextOverflowError } : {}),
         ...(effectiveSource !== undefined ? { requestSource: effectiveSource } : {}),
         ...(activity !== undefined ? { activity } : {}),
     });

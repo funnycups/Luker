@@ -11,7 +11,7 @@
 
 import { DEFAULT_EVENT_COMPRESS_INSTRUCTION } from './default-prompts.js';
 import { DEFAULT_PER_TYPE_INSTRUCTIONS } from './extraction-schedule.js';
-import { ADVANCED_SETTING_DEFAULTS } from './config-iteration/advanced-settings.js';
+import { ADVANCED_SETTING_DEFAULTS } from './advanced-settings.js';
 import { LEVEL } from './primitives.js';
 
 const __ctx = Luker.getContext();

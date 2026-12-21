@@ -39,7 +39,6 @@ import {
     getCharacterAdvancedOverrideByAvatar,
     getEffectiveSettings,
     getEffectiveNodeTypeSchema,
-    getSchemaScopeInfo,
     getAdvancedScopeInfo,
     persistCharacterAdvancedOverride,
     persistCharacterAdvancedOverridePatch,
@@ -52,7 +51,6 @@ import {
     clearImportedStoreTransientState,
     bindImportedStoreToAssistantFloor,
 } from './import-export.js';
-import { migrateConfigIterationPrompt } from './config-iteration/prompt-migration.js';
 import {
     MODULE_NAME,
     RECALL_INJECT_POSITION_SCHEMA_VERSION,
@@ -74,7 +72,7 @@ import {
     normalizeExtractExcludeRecentTurns,
     normalizeExtractMaxContinuations,
     sanitizeRecallQueryMessages,
-} from './config-iteration/advanced-settings.js';
+} from './advanced-settings.js';
 export {
     applyAdvancedSettings,
     normalizeAdvancedSettings,
@@ -107,7 +105,7 @@ import {
     buildCollectionId,
     purgeVectorCollection,
 } from './vector-index.js';
-import { resolveGraphVectorProfile, syncGraphVectorsAfterMutation as runGraphVectorSync } from './graph-iteration/vector-sync.js';
+import { resolveGraphVectorProfile, syncGraphVectorsAfterMutation as runGraphVectorSync } from './vector-sync.js';
 import {
     getFloorStateInstance,
     resetFloorStateInstance,
@@ -527,7 +525,6 @@ export function ensureSettings() {
         'recallInjectPositionSchemaVersion',
     );
 
-    migrateConfigIterationPrompt(extension_settings[MODULE_NAME]);
     migrateLegacyWorldInfoToggle(extension_settings[MODULE_NAME]);
     for (const [key, value] of Object.entries(defaultSettings)) {
         if (extension_settings[MODULE_NAME][key] === undefined) {
@@ -864,7 +861,7 @@ async function deleteMemoryStoreByTarget(context, target) {
     }
     // The singleton is now dead; clear the cache so the next mutation gets
     // a fresh instance bound to the (now-empty) namespace.
-    resetFloorStateInstance();
+    await resetFloorStateInstance();
     try {
         const metaResult = await context.deleteChatState(META_NAMESPACE, { target });
         if (metaResult && metaResult.ok === false) {
@@ -1536,8 +1533,17 @@ export async function reloadActiveStore(contextOverride = null) {
         return { ok: false, chatKey: '', nodeCount: 0 };
     }
     const chatKey = getChatKey(context, target);
-    resetFloorStateInstance();
+    await resetFloorStateInstance();
     context?.invalidateFloorStateCache?.(CHAT_STATE_NAMESPACE);
+    await context?.invalidateChatStateCache?.({
+        target,
+        namespaces: [
+            CHAT_STATE_NAMESPACE,
+            `${CHAT_STATE_NAMESPACE}__floor_log`,
+            META_NAMESPACE,
+            `${CHAT_STATE_NAMESPACE}__orphans`,
+        ],
+    });
     memoryLoadTasks.delete(chatKey);
     memoryStoreCache.delete(chatKey);
     clearCachedMeta(chatKey);
@@ -9657,14 +9663,14 @@ export function getRebuildableLatestSeq(context, settings = getSettings()) {
     return getRebuildableRange(context, settings).latestSeq;
 }
 
-/** Routes to Workbench AI iteration for the chat memory graph. */
+/** Routes to Workbench AI Assistant for the chat memory graph. */
 export function openMemoryGraphStudio(context = getContext()) {
     const wb = getWorkbenchApi(context);
     if (typeof wb?.open !== 'function') {
         notifyError(i18n('Workbench is unavailable.'));
         return Promise.resolve(null);
     }
-    return wb.open({ page: 'ai', ws: 'memory_graph', scope: 'chat' });
+    return wb.open({ page: 'ask', ws: 'memory_graph' });
 }
 
 const clampInt = (value, min, max, fallback) => Math.max(min, Math.min(max, Math.floor(Number(value) || fallback)));
@@ -10364,16 +10370,14 @@ export async function runFillGraph(context, settings = getSettings()) {
     });
 }
 
-/** Routes to Workbench AI iteration for Memory Graph configuration. */
+/** Routes to Workbench AI Assistant for Memory Graph configuration. */
 export function openMemoryConfigStudio(context = getContext(), _settings = getSettings()) {
     const wb = getWorkbenchApi(context);
     if (typeof wb?.open !== 'function') {
         notifyError(i18n('Workbench is unavailable.'));
         return Promise.resolve(null);
     }
-    const info = getSchemaScopeInfo(context, getSettings());
-    const scope = info?.hasAvatar && !context?.groupId ? 'character' : 'global';
-    return wb.open({ page: 'ai', ws: 'memory', scope });
+    return wb.open({ page: 'ask', ws: 'memory' });
 }
 
 /** Runs manual compression with already-collected options. */

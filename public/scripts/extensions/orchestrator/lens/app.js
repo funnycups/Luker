@@ -143,9 +143,9 @@ export function mountOrchestraLens({ source, container = document.body, hostApp 
     }
 
     const openWorkbenchAi = (draft = '') => {
-        const nav = { page: 'ai', ws: 'orch', ...(draft ? { draft } : {}) };
+        const nav = { page: 'ask', ws: 'orch', ...(draft ? { draft } : {}) };
         if (typeof hostApp?.go === 'function') {
-            hostApp.go('ai', { ws: 'orch', ...(draft ? { draft } : {}) });
+            hostApp.go('ask', { ws: 'orch', ...(draft ? { draft } : {}) });
             return true;
         }
         const wb = getWorkbenchApi(ctxRef());

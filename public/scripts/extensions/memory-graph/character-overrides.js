@@ -32,7 +32,7 @@
  *   - `getSettings`               accessor for the current global settings
  */
 
-import { migrateLegacyWorldInfoToggle } from './config-iteration/advanced-settings.js';
+import { migrateLegacyWorldInfoToggle } from './advanced-settings.js';
 
 const getContext = Luker.getContext;
 

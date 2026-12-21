@@ -82,7 +82,7 @@ describe('CardApp Studio AI chat image attachments', () => {
         };
         globalThis.Luker = { getContext: () => ctx };
 
-        const { sendAIMessage } = await import('../../public/scripts/extensions/character-editor-assistant/studio/ai-chat.js');
+        const { sendAIMessage } = await import('../../public/scripts/extensions/card-app/studio/ai-chat.js');
 
         const history = [];
         await sendAIMessage('char_1', history, 'Match this mockup', {

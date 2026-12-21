@@ -574,7 +574,7 @@ export async function resolveWorldInfo({
  * Output is always [{role, content}, ...]; non-openai families fold this later via renderForApi.
  *
  * Rule: when `llmPresetName` is set, force envelope api='openai' (regardless of requestApi),
- * matching existing extension behavior (memory-graph / completion-preset-assistant).
+ * matching existing extension behavior (memory-graph / orchestrator).
  *
  * @param {object} args
  * @param {Array} args.taskMessages

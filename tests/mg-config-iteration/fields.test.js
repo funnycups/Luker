@@ -18,13 +18,12 @@ import {
     getDefaultSettingsView,
     buildConfigFieldCatalog,
     validateFieldValue,
-} from '../../public/scripts/extensions/memory-graph/config-iteration/fields.js';
-import { DEFAULT_EXTRACT_TEMPLATE } from '../../public/scripts/extensions/memory-graph/default-prompts.js';
-import { DEFAULT_CONFIG_ITER_SYSTEM_PROMPT } from '../../public/scripts/extensions/memory-graph/config-iteration/system-prompt.js';
+} from '../../public/scripts/extensions/memory-graph/settings-fields.js';
+import { DEFAULT_EXTRACT_TEMPLATE, DEFAULT_RECALL_ROUTE_SYSTEM_PROMPT } from '../../public/scripts/extensions/memory-graph/default-prompts.js';
 
 describe('CONFIG_FIELDS registry', () => {
-    test('registers exactly 26 fields', () => {
-        expect(Object.keys(CONFIG_FIELDS)).toHaveLength(26);
+    test('registers exactly 24 fields', () => {
+        expect(Object.keys(CONFIG_FIELDS)).toHaveLength(24);
         expect(CONFIG_FIELDS['settings.includeWorldInfoWithPreset']).toBeUndefined();
         expect(CONFIG_FIELDS['settings.extractIncludeWorldInfo']).toMatchObject({
             key: 'extractIncludeWorldInfo',
@@ -81,7 +80,7 @@ describe('CONFIG_FIELDS registry', () => {
 
     test('text fields carry the code default, not an empty slot', () => {
         expect(CONFIG_FIELDS['settings.extractTemplate'].defaultValue).toBe(DEFAULT_EXTRACT_TEMPLATE);
-        expect(CONFIG_FIELDS['settings.configIterSystemPrompt'].defaultValue).toBe(DEFAULT_CONFIG_ITER_SYSTEM_PROMPT);
+        expect(CONFIG_FIELDS['settings.recallRouteSystemPrompt'].defaultValue).toBe(DEFAULT_RECALL_ROUTE_SYSTEM_PROMPT);
     });
 
     test('getFieldDef resolves registered paths only', () => {
@@ -151,8 +150,7 @@ describe('resolveSettingsForView', () => {
     test('fills empty text slots with the code default', () => {
         const view = resolveSettingsForView({});
         expect(view.extractTemplate).toBe(DEFAULT_EXTRACT_TEMPLATE);
-        expect(view.configIterSystemPrompt).toBe(DEFAULT_CONFIG_ITER_SYSTEM_PROMPT);
-        expect(view.graphIterSystemPrompt.length).toBeGreaterThan(0);
+        expect(view.recallRouteSystemPrompt).toBe(DEFAULT_RECALL_ROUTE_SYSTEM_PROMPT);
     });
 
     test('keeps bool and int defaults', () => {
@@ -188,9 +186,9 @@ describe('resolveSettingsForView', () => {
 });
 
 describe('getDefaultSettingsView', () => {
-    test('returns the 26 code defaults', () => {
+    test('returns the 24 code defaults', () => {
         const view = getDefaultSettingsView();
-        expect(Object.keys(view)).toHaveLength(26);
+        expect(Object.keys(view)).toHaveLength(24);
         expect(view.extractTemplate).toBe(DEFAULT_EXTRACT_TEMPLATE);
         expect(view.extractMode).toBe('oneshot');
         expect(view.extractMaxContinuations).toBe(3);
@@ -200,8 +198,8 @@ describe('getDefaultSettingsView', () => {
 describe('buildConfigFieldCatalog', () => {
     test('lists groups, fields, schema indices, and schema text fields', () => {
         const catalog = buildConfigFieldCatalog({ schema: [{ id: 'event', label: 'Event' }] });
-        expect(catalog.groups.map(group => group.id)).toEqual(['extraction', 'recall', 'query_rewrite', 'iteration', 'runtime']);
-        expect(catalog.fields).toHaveLength(26);
+        expect(catalog.groups.map(group => group.id)).toEqual(['extraction', 'recall', 'query_rewrite', 'runtime']);
+        expect(catalog.fields).toHaveLength(24);
         expect(catalog.schema_index).toEqual([{ index: 0, id: 'event', label: 'Event' }]);
         expect(catalog.schema_text_fields).toEqual([
             { field: 'extractionInstructions', kind: 'text', summary: 'Per-type detailed extraction instructions.' },
@@ -232,10 +230,10 @@ describe('buildConfigFieldCatalog', () => {
         expect(catalog.schema_index).toEqual([]);
     });
 
-    test('an absent group lists all 26 fields', () => {
+    test('an absent group lists all 24 fields', () => {
         const catalog = buildConfigFieldCatalog({ schema: [] });
-        expect(catalog.fields).toHaveLength(26);
-        expect(catalog.groups).toHaveLength(5);
+        expect(catalog.fields).toHaveLength(24);
+        expect(catalog.groups).toHaveLength(4);
     });
 
     test('a group filters the fields and keeps the full group index and schema metadata', () => {
@@ -245,22 +243,22 @@ describe('buildConfigFieldCatalog', () => {
         });
         expect(catalog.fields).toHaveLength(7);
         expect(new Set(catalog.fields.map(field => field.group))).toEqual(new Set(['recall']));
-        expect(catalog.groups.map(group => group.id)).toEqual(['extraction', 'recall', 'query_rewrite', 'iteration', 'runtime']);
+        expect(catalog.groups.map(group => group.id)).toEqual(['extraction', 'recall', 'query_rewrite', 'runtime']);
         expect(catalog.schema_index).toEqual([{ index: 0, id: 'event', label: 'Event' }]);
         expect(catalog.schema_text_fields).toHaveLength(4);
     });
 
     test('trims a group id and treats a blank one as no filter', () => {
         expect(buildConfigFieldCatalog({ group: '  recall  ' }).fields).toHaveLength(7);
-        expect(buildConfigFieldCatalog({ group: '' }).fields).toHaveLength(26);
-        expect(buildConfigFieldCatalog({ group: '   ' }).fields).toHaveLength(26);
-        expect(buildConfigFieldCatalog({ group: null }).fields).toHaveLength(26);
+        expect(buildConfigFieldCatalog({ group: '' }).fields).toHaveLength(24);
+        expect(buildConfigFieldCatalog({ group: '   ' }).fields).toHaveLength(24);
+        expect(buildConfigFieldCatalog({ group: null }).fields).toHaveLength(24);
     });
 
     test('an unknown group is invalid_args and lists the available groups', () => {
         expect(() => buildConfigFieldCatalog({ group: 'bogus' })).toThrow(/invalid_args/);
         expect(() => buildConfigFieldCatalog({ group: 'bogus' })).toThrow(/"bogus"/);
-        expect(() => buildConfigFieldCatalog({ group: 'bogus' })).toThrow(/extraction, recall, query_rewrite, iteration, runtime/);
+        expect(() => buildConfigFieldCatalog({ group: 'bogus' })).toThrow(/extraction, recall, query_rewrite, runtime/);
     });
 
     test('a non-string group is invalid_args', () => {

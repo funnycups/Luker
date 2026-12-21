@@ -106,7 +106,7 @@ const activeCtx = {
 installBrowserModuleContext(() => activeCtx);
 
 const mainMod = await import('../../public/scripts/extensions/memory-graph/main.js');
-const advMod = await import('../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js');
+const advMod = await import('../../public/scripts/extensions/memory-graph/advanced-settings.js');
 const overridesMod = await import('../../public/scripts/extensions/memory-graph/character-overrides.js');
 const eventsMod = await import('../../public/scripts/extensions/memory-graph/settings-events.js');
 const quickTiersMod = await import('../../public/scripts/extensions/memory-graph/quick-tiers.js');

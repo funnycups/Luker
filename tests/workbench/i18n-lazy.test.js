@@ -15,7 +15,6 @@ const { chips, wsName } = await import('../../public/scripts/extensions/workbenc
 const { nameMap, formatChangeName } = await import('../../public/scripts/extensions/workbench/pages/history.js');
 const { knownRoles } = await import('../../public/scripts/extensions/workbench/pages/settings.js');
 const { toneLabel, getTones } = await import('../../public/scripts/extensions/workbench/ui/components.js');
-const { cardUnits } = await import('../../public/scripts/extensions/workbench/model/adapters.js');
 const { ZH_CN: WB_ZH_CN, ZH_TW: WB_ZH_TW, translate: wbTranslate } = await import('../../public/scripts/extensions/workbench/i18n.js');
 
 describe('lazy createPluginI18n evaluation after Luker context attachment', () => {
@@ -68,19 +67,11 @@ describe('lazy createPluginI18n evaluation after Luker context attachment', () =
         expect(formatChangeName('memory')).toBe(wsName('memory'));
         expect(formatChangeName('memory_graph')).toBe(wsName('memory_graph'));
 
-        expect(knownRoles().find(r => r.key === 'memory')?.label).toBe(wsName('memory'));
-        expect(knownRoles().find(r => r.key === 'memory_graph')?.label).toBe(wsName('memory_graph'));
+        expect(knownRoles().find(r => r.key === 'ask')?.label).toMatch(/^TR:/);
 
         expect(toneLabel('memory')).toMatch(/^TR:/);
         expect(getTones().orch).toMatch(/^TR:/);
 
-        const units = cardUnits({
-            character: { name: 'A', description: 'D', system_prompt: 'S', creator_notes: 'N' },
-        });
-        expect(units.get('card:name')?.label).toMatch(/^TR:/);
-        expect(units.get('card:description')?.label).toMatch(/^TR:/);
-        expect(units.get('card:system_prompt')?.label).toMatch(/^TR:/);
-        expect(units.get('card:creator_notes')?.label).toMatch(/^TR:/);
         expect(Object.keys(tables['zh-cn'] || {}).length).toBeGreaterThan(0);
         expect(translatedCalls.length).toBeGreaterThan(10);
         expect(wbTranslate('Applied', 'wb_applied')).toBe('TR:已应用');

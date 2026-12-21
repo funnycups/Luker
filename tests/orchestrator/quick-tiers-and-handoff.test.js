@@ -153,7 +153,7 @@ const activeCtx = {
 installBrowserModuleContext(() => activeCtx);
 
 const mgMainMod = await import('../../public/scripts/extensions/memory-graph/main.js');
-const mgAdvMod = await import('../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js');
+const mgAdvMod = await import('../../public/scripts/extensions/memory-graph/advanced-settings.js');
 const mgOverridesMod = await import('../../public/scripts/extensions/memory-graph/character-overrides.js');
 const mgSettingsDefMod = await import('../../public/scripts/extensions/memory-graph/settings-def.js');
 

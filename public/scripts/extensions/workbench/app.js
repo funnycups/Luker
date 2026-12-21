@@ -5,7 +5,7 @@
 
 import { resolvePublicAssetUrl } from '../../lib/asset-url.js';
 import { cleanupPopupChildOverlays, hasOpenPopupChildOverlay } from '../../lib/popup-dialog.js';
-import { i18n, i18nFormat } from './i18n.js';
+import { i18n, i18nFormat, translate } from './i18n.js';
 import { h, put, clear, debounce, formatTokens, scrollChildIntoView } from '../../lens-shared/util.js';
 import { emptyState } from '../../lens-shared/ui.js';
 import { icon } from './icons.js';
@@ -25,7 +25,6 @@ import { createLukerSource } from './source-luker.js';
 import { createHomePage } from './pages/home.js';
 import { createSimpleHomePage } from './pages/simple-home.js';
 import { createAskPage } from './pages/ask.js';
-import { createIteratePage } from './pages/iterate.js';
 import { createHistoryPage } from './pages/history.js';
 import { createApiSettingsPage } from './pages/api-settings.js';
 import { createSettingsPage } from './pages/settings.js';
@@ -39,10 +38,6 @@ import {
     createWorkbenchModulesUndoHandler,
     formatModuleChangeLines,
 } from './simple-presets.js';
-import {
-    ASK_ACTIONS_UNDO_KIND,
-    undoAskProposals,
-} from './model/ask-executors.js';
 
 const WORKBENCH_CSS_ID = 'luker-workbench-style-css';
 
@@ -51,8 +46,7 @@ const SIMPLE_NAV_TABS = new Set(['simple', 'ask', 'hist', 'api']);
 
 const CORE_PAGES = [
     { id: 'home', label: () => i18n('Overview'), iconName: 'home' },
-    { id: 'ask', label: () => i18n('Q&A'), iconName: 'ask' },
-    { id: 'ai', label: () => i18n('AI iteration'), iconName: 'spark' },
+    { id: 'ask', label: () => translate('AI Assistant', 'wb_ai_assistant'), iconName: 'ask' },
     { id: 'hist', label: () => i18n('Change history'), iconName: 'history' },
 ];
 
@@ -83,7 +77,6 @@ const DEFAULT_PAGE_FACTORIES = {
     simple: createSimpleHomePage,
     home: createHomePage,
     ask: createAskPage,
-    ai: createIteratePage,
     hist: createHistoryPage,
     api: createApiSettingsPage,
     settings: createSettingsPage,
@@ -113,7 +106,8 @@ export function mountWorkbench({
     const prefs = loadPrefs();
     let theme = prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : detectTheme();
     const isKnownCore = (id) => id === SIMPLE_PAGE.id || id === API_PAGE.id || id === PLUGINS_PAGE.id || CORE_PAGES.some(p => p.id === id) || id === FOOTER_PAGE.id;
-    let lastAdvancedTab = prefs.page && prefs.page !== SIMPLE_PAGE.id && isKnownCore(prefs.page) ? prefs.page : 'home';
+    const normalizedPrefPage = prefs.page === 'ai' ? 'ask' : prefs.page;
+    let lastAdvancedTab = normalizedPrefPage && normalizedPrefPage !== SIMPLE_PAGE.id && isKnownCore(normalizedPrefPage) ? normalizedPrefPage : 'home';
     let activeTab = registry.getUiMode() === 'simple' ? SIMPLE_PAGE.id : lastAdvancedTab;
     let snapshot = null;
     let settings = activeSource.readSettings?.() || {};
@@ -332,11 +326,6 @@ export function mountWorkbench({
                 getRegistry: () => registry,
                 onRestored: () => refreshSurface({ reload: false }),
             }),
-            [ASK_ACTIONS_UNDO_KIND]: async (undoData) => {
-                const liveCtx = activeSource.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
-                await undoAskProposals(undoData, { ctx: liveCtx, registry });
-                refreshSurface({ reload: true });
-            },
             [AI_VFS_TURN_UNDO_KIND]: createAiVfsTurnUndoHandler({
                 getContext: liveContext,
                 onReverted: () => refreshSurface({ reload: true }),
@@ -619,13 +608,12 @@ export function mountWorkbench({
         }),
         hasPage: (id) => Boolean(corePages[id]),
         workspaces: (opts = {}) => registry.getWorkspaces({ enabledOnly: true, ...opts }),
-        iterateTargets: (opts = {}) => registry.getIterateTargets({ enabledOnly: true, ...opts }),
-        allIterateTargets: () => registry.getIterateTargets({ enabledOnly: false }),
         askProviders: (opts = {}) => registry.getAskProviders({ enabledOnly: true, ...opts }),
         suggestRuleProviders: (opts = {}) => registry.getSuggestRuleProviders({ enabledOnly: true, ...opts }),
         agentTools: () => registry.getAgentTools?.() || [],
         listAgentTools: () => registry.listAgentTools?.() || [],
-        go(id, opts = {}) {
+        go(rawId, opts = {}) {
+            const id = rawId === 'ai' ? 'ask' : rawId;
             const keepRet = preserveReturnToOnce;
             preserveReturnToOnce = false;
             const prevTab = activeTab;
@@ -634,7 +622,7 @@ export function mountWorkbench({
                 if (id !== `ws:${explicitDisabledWs}`) {
                     explicitDisabledWs = '';
                 }
-                if (chrome === 'focused' && !id.startsWith('ws:') && id !== 'ai') {
+                if (chrome === 'focused' && !id.startsWith('ws:') && id !== 'ask') {
                     chrome = 'full';
                     focusedExplicitWs = '';
                 }
@@ -685,7 +673,11 @@ export function mountWorkbench({
                 win.expand();
             }
             preserveReturnToOnce = true;
-            return app.go(target, opts);
+            const res = app.go(target, opts);
+            if (res && typeof res.then === 'function') {
+                return res.then(value => value ?? { opened: true });
+            }
+            return res ?? { opened: true };
         },
         saveSettings(next) {
             const prevUiMode = registry.getUiMode();
@@ -722,15 +714,15 @@ export function mountWorkbench({
         simple: buildCorePage(SIMPLE_PAGE),
         home: buildCorePage(CORE_PAGES[0]),
         ask: buildCorePage(CORE_PAGES[1]),
-        ai: buildCorePage(CORE_PAGES[2]),
-        hist: buildCorePage(CORE_PAGES[3]),
+        hist: buildCorePage(CORE_PAGES[2]),
         api: buildCorePage(API_PAGE),
         settings: buildCorePage(FOOTER_PAGE),
         plugins: buildCorePage(PLUGINS_PAGE),
     };
 
     function resolveNavigationTarget(opts = {}) {
-        const reqPage = opts?.page ? String(opts.page) : '';
+        const rawPage = opts?.page ? String(opts.page) : '';
+        const reqPage = rawPage === 'ai' ? 'ask' : rawPage;
         const reqWs = opts?.ws ? String(opts.ws) : '';
         if (reqPage && isKnownCore(reqPage)) return reqPage;
         if (reqPage && reqPage.startsWith('ws:')) return reqPage;
@@ -740,21 +732,13 @@ export function mountWorkbench({
         return activeTab;
     }
 
-    function findIterateTargetForWorkspace(wsId) {
-        if (!wsId) return null;
-        const enabledTargets = registry.getIterateTargets({ enabledOnly: true });
-        return enabledTargets.find(t => t.id === wsId)
-            || enabledTargets.find(t => t.workspace === wsId)
-            || null;
-    }
-
     function paintSimpleNav() {
         const mode = registry.getUiMode();
         const show = mode === 'simple' && chrome === 'full';
         const nextHidden = !show;
         if (simpleNavHost.hidden !== nextHidden) simpleNavHost.hidden = nextHidden;
         if (!show) return;
-        const sig = `${activeTab}\0${i18n('Quick Setup')}\0${i18n('Q&A')}\0${i18n('Change history')}\0${i18n('API & Presets')}\0${i18n('Advanced mode')}`;
+        const sig = `${activeTab}\0${i18n('Quick Setup')}\0${translate('AI Assistant', 'wb_ai_assistant')}\0${i18n('Change history')}\0${i18n('API & Presets')}\0${i18n('Advanced mode')}`;
         if (sig === lastSimpleNavSignature && simpleNavHost.childNodes.length > 0) return;
         clear(simpleNavHost);
         put(simpleNavHost, simpleNavBar({
@@ -803,14 +787,12 @@ export function mountWorkbench({
             const wsId = activeTab.slice(3);
             const wsDef = registry.getWorkspaces({ enabledOnly: false }).find(w => w.id === wsId);
             win.setTitle(wsDef?.title || wsId);
-            const matchTarget = findIterateTargetForWorkspace(wsId);
-            const acts = [];
-            if (matchTarget) {
-                const aiLabel = i18n('AI iteration');
-                acts.push(button(aiLabel, () => {
+            const aiLabel = translate('AI Assistant', 'wb_ai_assistant');
+            const acts = [
+                button(aiLabel, () => {
                     void app.open({
-                        page: 'ai',
-                        ws: matchTarget.id,
+                        page: 'ask',
+                        ws: wsId,
                         chrome: 'focused',
                         returnTo: returnTo || {
                             label: i18nFormat('Back to ${0}', wsDef?.title || wsId),
@@ -822,16 +804,23 @@ export function mountWorkbench({
                     className: 'is-ghost is-sm wb-focused-btn',
                     title: aiLabel,
                     ariaLabel: aiLabel,
-                }));
-            }
+                }),
+            ];
             if (mode !== 'simple') acts.push(expandBtn);
             win.setFocusedActions(acts);
             return;
         }
-        if (activeTab === 'ai') {
-            const targetDef = registry.getIterateTargets({ enabledOnly: false }).find(t => t.id === focusedWsHint);
-            const label = targetDef ? (typeof targetDef.label === 'function' ? targetDef.label() : targetDef.label) : '';
-            win.setTitle(label ? i18nFormat('AI edit · ${0}', label) : i18n('AI iteration'));
+        if (activeTab === 'ask') {
+            const wsDef = focusedWsHint
+                ? registry.getWorkspaces({ enabledOnly: false }).find(w => w.id === focusedWsHint)
+                : null;
+            const hintLabels = {
+                card: i18n('Character card'),
+                world: i18n('World book'),
+                preset: i18n('Preset'),
+            };
+            const label = wsDef?.title || hintLabels[focusedWsHint] || '';
+            win.setTitle(label ? i18nFormat('AI Assistant · ${0}', label) : translate('AI Assistant', 'wb_ai_assistant'));
             win.setFocusedActions(mode === 'simple' ? null : [expandBtn]);
             return;
         }
@@ -840,17 +829,12 @@ export function mountWorkbench({
         win.setFocusedActions(mode === 'simple' ? null : [expandBtn]);
     }
 
-    function pendingCount() {
-        return corePages.ai?.pendingCount?.() || 0;
-    }
-
     function computeSuggestions() {
         if (typeof activeSource.runRules !== 'function') {
             suggestions = [];
             return;
         }
-        const snap = snapshot ? { ...snapshot, card: { ...snapshot.card, ...(corePages.ai?.pendingInfo?.() || {}) } } : {};
-        suggestions = activeSource.runRules(snap, {
+        suggestions = activeSource.runRules(snapshot || {}, {
             enabled: settings.rules,
             dismissed: settings.dismissed,
             providers: registry.getSuggestRuleProviders({ enabledOnly: true }),
@@ -896,10 +880,8 @@ export function mountWorkbench({
     function paintRail({ scrollActive = false } = {}) {
         const enabledWorkspaces = registry.getWorkspaces({ enabledOnly: true });
         const quickFeatures = app.quickFeatures();
-        const aiPending = pendingCount();
         const railSignature = [
             activeTab,
-            String(aiPending),
             ...CORE_PAGES.map(p => `${p.id}\0${p.label()}`),
             `${API_PAGE.id}\0${API_PAGE.label()}`,
             `${PLUGINS_PAGE.id}\0${PLUGINS_PAGE.label()}`,
@@ -923,8 +905,7 @@ export function mountWorkbench({
                 onClick: () => app.go(def.id),
             },
             icon(def.iconName),
-            h('span', { class: 'wb-tab-label', text: def.label() }),
-            def.id === 'ai' && aiPending ? h('span', { class: 'wb-tab-count', text: String(aiPending) }) : null);
+            h('span', { class: 'wb-tab-label', text: def.label() }));
 
             const wsTab = (ws) => {
                 const tabId = `ws:${ws.id}`;

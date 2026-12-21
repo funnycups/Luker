@@ -12,13 +12,14 @@ import { defaultRegistry, getEntryMode, markFirstRunSimpleDefault, scheduleNotif
 import { ensureWorkbenchStyles, mountWorkbench } from './app.js';
 import { createQuickSetupPrompt } from './model/quick-setup-modal.js';
 import { historyStorage, readSettings, subscribeWorkbenchBindingLifecycle } from './source-luker.js';
-import { registerBuiltinTargets } from './targets/index.js';
+import { registerPostReplaceMergeAction } from './post-replace/merge-action.js';
 
 const MENU_ID = 'luker_workbench_wand_item';
 const TOPBAR_HOLDER_ID = 'workbench_topbar_holder';
 const TOPBAR_DRAWER_ID = 'workbench_topbar_drawer';
 const CARD_AI_BTN_ID = 'workbench_card_ai_btn';
 const WORLD_AI_BTN_ID = 'workbench_world_ai_btn';
+const PRESET_AI_BTN_ID = 'workbench_preset_ai_btn';
 
 const getContext = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
 
@@ -27,10 +28,10 @@ let initialized = false;
 let boundCtx = null;
 let boundAppReady = null;
 let boundSettingsUpdated = null;
+let boundPresetRefresh = null;
 let unsubRegistry = null;
 let unsubBindings = null;
 let keydownBound = false;
-let unregisterBuiltinTargets = null;
 let unregisterQuickSetupPrompt = null;
 let syncingEntry = false;
 
@@ -59,8 +60,10 @@ async function open(opts = null) {
     const instance = handle || mount({ collapsed: false });
     if (!instance) return null;
     if (opts && typeof opts === 'object' && Object.keys(opts).length > 0) {
-        await instance.open(opts);
-    } else if (instance.isCollapsed()) {
+        const res = await instance.open(opts);
+        return res ?? { opened: true };
+    }
+    if (instance.isCollapsed()) {
         instance.expand();
     } else {
         instance.focus?.();
@@ -163,7 +166,7 @@ function readSelectedWorldBookName() {
     return String(opt?.textContent || '').trim();
 }
 
-/** 在原生角色卡与世界书工具栏安全注入「AI 帮改」直达按钮（幂等，不修改 index.html）。 */
+/** 在原生角色卡、世界书与 OpenAI 预设工具栏安全注入「AI 帮改」直达按钮（幂等，不修改 index.html）。 */
 function addNativeAiButtons() {
     if (typeof document === 'undefined') return;
     const cardBar = document.querySelector('#form_create .form_create_bottom_buttons_block');
@@ -172,9 +175,8 @@ function addNativeAiButtons() {
             CARD_AI_BTN_ID,
             i18n('Edit character card with AI'),
             () => open({
-                page: 'ai',
+                page: 'ask',
                 ws: 'card',
-                scope: 'character',
                 chrome: 'focused',
                 returnTo: {
                     label: i18n('Back to character card'),
@@ -192,9 +194,9 @@ function addNativeAiButtons() {
             () => {
                 const bookName = readSelectedWorldBookName();
                 return open({
-                    page: 'ai',
+                    page: 'ask',
                     ws: 'world',
-                    ...(bookName ? { scope: 'global', launch: { bookName } } : {}),
+                    ...(bookName ? { draft: i18nFormat('Inspect world book "${0}" and help me edit it: ', bookName) } : {}),
                     chrome: 'focused',
                     returnTo: {
                         label: i18n('Back to world book'),
@@ -202,6 +204,23 @@ function addNativeAiButtons() {
                     },
                 });
             },
+        ));
+    }
+
+    const presetBar = document.querySelector('#openai_api-presets .preset_manager_select_actions');
+    if (presetBar && !document.getElementById(PRESET_AI_BTN_ID)) {
+        presetBar.appendChild(createNativeAiButton(
+            PRESET_AI_BTN_ID,
+            i18n('Edit preset with AI'),
+            () => open({
+                page: 'ask',
+                ws: 'preset',
+                chrome: 'focused',
+                returnTo: {
+                    label: i18n('Back to preset'),
+                    drawerIconId: 'ai-config-button',
+                },
+            }),
         ));
     }
 }
@@ -260,8 +279,10 @@ export function activate() {
     ctx.registerExtensionApi?.('workbench', createWorkbenchApi(defaultRegistry));
 
     initialized = true;
-    unregisterBuiltinTargets?.();
-    unregisterBuiltinTargets = registerBuiltinTargets();
+    registerPostReplaceMergeAction(ctx, {
+        getContext,
+        recordHistory: (entry) => (handle || mount({ collapsed: true }))?.history?.record?.(entry),
+    });
     unregisterQuickSetupPrompt?.();
     unregisterQuickSetupPrompt = typeof ctx.registerStartupOnboardingPrompt === 'function'
         ? ctx.registerStartupOnboardingPrompt(createQuickSetupPrompt({
@@ -317,6 +338,12 @@ export function activate() {
         };
         eventSource.on(eventTypes.SETTINGS_UPDATED, boundSettingsUpdated);
     }
+    if (eventSource) {
+        boundPresetRefresh = () => addNativeAiButtons();
+        for (const evt of [eventTypes?.PRESET_CHANGED, eventTypes?.PRESET_RENAMED, eventTypes?.PRESET_DELETED]) {
+            if (evt) eventSource.on(evt, boundPresetRefresh);
+        }
+    }
     return deactivate;
 }
 
@@ -330,6 +357,12 @@ export function deactivate() {
         ctx.eventSource.off?.(ctx.eventTypes.SETTINGS_UPDATED, boundSettingsUpdated);
     }
     boundSettingsUpdated = null;
+    if (boundPresetRefresh && ctx?.eventSource) {
+        for (const evt of [ctx?.eventTypes?.PRESET_CHANGED, ctx?.eventTypes?.PRESET_RENAMED, ctx?.eventTypes?.PRESET_DELETED]) {
+            if (evt) ctx.eventSource.off?.(evt, boundPresetRefresh);
+        }
+    }
+    boundPresetRefresh = null;
     boundCtx = null;
     unsubRegistry?.();
     unsubRegistry = null;
@@ -344,12 +377,11 @@ export function deactivate() {
         removeTopbarButton();
         document.getElementById(CARD_AI_BTN_ID)?.remove();
         document.getElementById(WORLD_AI_BTN_ID)?.remove();
+        document.getElementById(PRESET_AI_BTN_ID)?.remove();
     }
     setOpenHandler(null);
     setPresetPackModalHandler(null);
     setCollapseHandler(null);
-    unregisterBuiltinTargets?.();
-    unregisterBuiltinTargets = null;
     unregisterQuickSetupPrompt?.();
     unregisterQuickSetupPrompt = null;
     handle?.close?.();

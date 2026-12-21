@@ -165,7 +165,7 @@ describe('character visual exploration agent', () => {
 
     test('routes media, promptContext, transientSessionId, and onTrace while preserving savedProfiles/finalText contract', async () => {
         const { runExplorationAgent } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
-        const { createSandboxProfileStore } = await import('../public/scripts/extensions/stable-diffusion/lens/simulation-sandbox.js');
+        const { createSandboxProfileStore } = await import('./util/sd-sandbox-store.js');
 
         const sandbox = createSandboxProfileStore();
         const mediaFetchCalls = [];
@@ -261,7 +261,7 @@ describe('character visual exploration agent', () => {
 
     test('rejects empty explorationPrompt without hidden default fallback', async () => {
         const { runExplorationAgent } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
-        const { createSandboxProfileStore } = await import('../public/scripts/extensions/stable-diffusion/lens/simulation-sandbox.js');
+        const { createSandboxProfileStore } = await import('./util/sd-sandbox-store.js');
 
         await expect(runExplorationAgent({
             context: {},
@@ -274,7 +274,7 @@ describe('character visual exploration agent', () => {
 
     test('preserves provider-native replay fields and call signatures across exploration tool rounds', async () => {
         const { runExplorationAgent } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
-        const { createSandboxProfileStore } = await import('../public/scripts/extensions/stable-diffusion/lens/simulation-sandbox.js');
+        const { createSandboxProfileStore } = await import('./util/sd-sandbox-store.js');
 
         const capturedRounds = [];
         const nativeParts = [{ functionCall: { name: 'list_character_profiles', args: {} }, thoughtSignature: 'sig-exp-g' }];
@@ -329,7 +329,7 @@ describe('character visual exploration agent', () => {
 
     test('validates tool calls per-call: runs valid sibling and returns schema error for malformed call without aborting', async () => {
         const { runExplorationAgent } = await import('../public/scripts/extensions/stable-diffusion/exploration/agent.js');
-        const { createSandboxProfileStore } = await import('../public/scripts/extensions/stable-diffusion/lens/simulation-sandbox.js');
+        const { createSandboxProfileStore } = await import('./util/sd-sandbox-store.js');
 
         const capturedRounds = [];
         const context = {
@@ -398,5 +398,87 @@ describe('character visual exploration agent', () => {
             globalThis.createImageBitmap = prevCreateImageBitmap;
             globalThis.document = prevDocument;
         }
+    });
+
+    test('runCharacterBuilderTurn injects <backend_capabilities> and resolves character_refs for generate_image', async () => {
+        const { runCharacterBuilderTurn } = await import('../public/scripts/extensions/stable-diffusion/exploration/dialog-agent.js');
+        const { createCharacterDraft } = await import('../public/scripts/extensions/stable-diffusion/exploration/dialog-draft.js');
+        const { createSandboxProfileStore } = await import('./util/sd-sandbox-store.js');
+
+        const profileStore = createSandboxProfileStore();
+        const saved = await profileStore.upsertProfile({
+            name: 'Aria',
+            description: 'Silver hair, emerald cloak.',
+            referenceImages: [{ path: '/user/images/_references/aria_ref.png', label: 'Default' }],
+        });
+        const draft = createCharacterDraft({ name: 'Aria' });
+
+        const capturedSystems = [];
+        const generatedCalls = [];
+        let callCount = 0;
+        const context = {
+            async generateTask(opts) {
+                callCount += 1;
+                capturedSystems.push(opts.taskMessages[0].content);
+                if (callCount === 1) {
+                    return {
+                        assistantText: '',
+                        toolCalls: [{
+                            id: 'gen_1',
+                            name: 'generate_image',
+                            args: {
+                                prompt: 'Aria standing in a sunlit courtyard',
+                                aspect_ratio: '21:9',
+                                character_refs: [{ profile_id: saved.id }],
+                            },
+                        }],
+                    };
+                }
+                return { assistantText: 'Portrait generated.', toolCalls: [] };
+            },
+        };
+
+        const media = {
+            async getCapabilities() {
+                return {
+                    source: 'google',
+                    model: 'gemini-3-pro-image',
+                    characterReferenceEnabled: true,
+                    characterReferenceMode: 'text_and_image',
+                    supportsCharacterReference: true,
+                    maxCharacterReferences: null,
+                    supportsDynamicAspectRatio: true,
+                    supportsNegativePrompt: true,
+                    sizingProfile: {
+                        sizingMode: 'resolution_tier',
+                        supportedAspectRatios: ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'],
+                    },
+                    availableLoras: { names: [], includeWeight: false },
+                };
+            },
+            async generate(prompt, opts) {
+                generatedCalls.push({ prompt, opts });
+                return '/user/images/_studio/aria_gen.png';
+            },
+        };
+
+        const result = await runCharacterBuilderTurn({
+            context,
+            preset: { explorationPrompt: 'Build character portrait.' },
+            messages: [{ role: 'user', content: 'Generate a widescreen portrait of Aria.' }],
+            draft,
+            sourcePolicy: { kind: 'none' },
+            profileStore,
+            media,
+        });
+
+        expect(result.finalText).toBe('Portrait generated.');
+        expect(capturedSystems[0]).toContain('<backend_capabilities>');
+        expect(capturedSystems[0]).toContain('supported_aspect_ratios: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9');
+        expect(generatedCalls).toHaveLength(1);
+        expect(generatedCalls[0].opts.aspectRatio).toBe('21:9');
+        expect(generatedCalls[0].opts.references).toEqual([
+            { imagePath: '/user/images/_references/aria_ref.png', role: 'character', label: 'Aria — Default' },
+        ]);
     });
 });

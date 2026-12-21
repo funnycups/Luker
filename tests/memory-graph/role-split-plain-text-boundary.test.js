@@ -45,7 +45,7 @@ beforeAll(async () => {
     const overrides = await import('../../public/scripts/extensions/memory-graph/character-overrides.js');
     configureOverrides = overrides.configure;
 
-    const adv = await import('../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js');
+    const adv = await import('../../public/scripts/extensions/memory-graph/advanced-settings.js');
     normalizeAdvancedSettings = adv.normalizeAdvancedSettings;
 
     const main = await import('../../public/scripts/extensions/memory-graph/main.js');

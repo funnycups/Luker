@@ -169,6 +169,7 @@ export async function requestToolTurn(context, settings, {
     onFirstChunk = null,
     onUsage = null,
     onRetry = null,
+    isNonRetryableError = null,
     reservedToolCallIds = null,
     toolChoice = 'auto',
     requiredFunctionName = '',
@@ -298,7 +299,9 @@ export async function requestToolTurn(context, settings, {
                 usage: result?.usage && typeof result.usage === 'object' ? result.usage : null,
             };
         } catch (error) {
-            if (isAbortError(error, abortSignal) || isNonRetryableToolError(error)) {
+            if (isAbortError(error, abortSignal)
+                || isNonRetryableToolError(error)
+                || (typeof isNonRetryableError === 'function' && isNonRetryableError(error))) {
                 throw error;
             }
             lastError = error;
@@ -539,6 +542,7 @@ export async function requestToolCallsWithRetry(context, settings, {
     onControlCall = null,
     onUsage = null,
     onRetry = null,
+    isNonRetryableError = null,
     isControlCall = null,
     includeCharacterCard = true,
     promptContext = null,
@@ -679,7 +683,9 @@ export async function requestToolCallsWithRetry(context, settings, {
 
             return returnValue;
         } catch (error) {
-            if (isAbortError(error, abortSignal) || isNonRetryableToolError(error)) {
+            if (isAbortError(error, abortSignal)
+                || isNonRetryableToolError(error)
+                || (typeof isNonRetryableError === 'function' && isNonRetryableError(error))) {
                 throw error;
             }
             lastError = error;

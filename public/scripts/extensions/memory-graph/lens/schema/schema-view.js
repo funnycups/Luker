@@ -161,9 +161,8 @@ export function createSchemaView(app, source, { onDirtyChange = null } = {}) {
         const wb = getWorkbenchApi();
         if (typeof wb?.open !== 'function') return;
         wb.open({
-            page: 'ai',
+            page: 'ask',
             ws: 'memory',
-            scope: scopeCharacter ? 'character' : 'global',
             ...extra,
         });
     };

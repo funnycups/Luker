@@ -8,45 +8,11 @@ import { buildRunView, displayStatus, formatDuration } from './model/run.js';
 
 // Suggestion rule threshold matching the "took more than 25 seconds" rule.
 const SLOW_RUN_MS = 25000;
-const NOTES_NAMESPACE = 'luker_orch_loop_notes';
 
 function activeChatId(ctx) {
     if (!ctx) return '';
     const id = typeof ctx.getCurrentChatId === 'function' ? ctx.getCurrentChatId() : ctx.chatId;
     return id ? String(id).trim() : '';
-}
-
-function serializeSectionValue(value) {
-    if (value == null) return '';
-    if (typeof value === 'string') return value.trim();
-    try {
-        return JSON.stringify(value);
-    } catch {
-        return String(value);
-    }
-}
-
-function sectionContent(sec) {
-    if (!sec || typeof sec !== 'object') return '';
-    const body = typeof sec.body === 'string' ? sec.body.trim() : '';
-    const meta = sec.meta && typeof sec.meta === 'object' ? sec.meta : null;
-    const err = meta?.err ? String(meta.err).trim() : '';
-    const code = meta?.code ? String(meta.code).trim() : '';
-    const formattedErr = err ? (code ? `[${code}] ${err}` : err) : '';
-    if (body) {
-        if (formattedErr && !body.includes(err)) {
-            return `${formattedErr}: ${body}`;
-        }
-        return body;
-    }
-    if (formattedErr) return formattedErr;
-    if (meta?.output !== undefined && meta?.output !== null) {
-        return serializeSectionValue(meta.output);
-    }
-    if (meta?.args !== undefined && meta?.args !== null) {
-        return serializeSectionValue(meta.args);
-    }
-    return '';
 }
 
 function findLatestOrchRun(ctx) {
@@ -58,27 +24,6 @@ function findLatestOrchRun(ctx) {
         && !r.quiet
         && (!chatId || !r.chatId || r.chatId === chatId),
     ) || null;
-}
-
-function normalizeReadOnlyNotes(rawEntries) {
-    if (!Array.isArray(rawEntries)) return [];
-    const out = [];
-    for (const entry of rawEntries) {
-        if (typeof entry === 'string') {
-            out.push({ id: '', status: 'open', text: entry });
-        } else if (entry && typeof entry === 'object' && typeof entry.text === 'string') {
-            const normalized = {
-                id: typeof entry.id === 'string' ? entry.id : '',
-                status: typeof entry.status === 'string' && entry.status ? entry.status : 'open',
-                text: entry.text,
-            };
-            if (typeof entry.closure_reason === 'string' && entry.closure_reason) {
-                normalized.closure_reason = entry.closure_reason;
-            }
-            out.push(normalized);
-        }
-    }
-    return out;
 }
 
 function resolveMode(settings) {
@@ -200,96 +145,6 @@ export function createOrchAskProvider(getCtx = () => globalThis.Luker?.getContex
                 ],
             };
         },
-        tools: [{
-            type: 'function',
-            function: {
-                name: 'wb_read_orch',
-                description: 'Orchestrator: current execution mode, active profile summary, latest injected capsule, latest run timeline with per-agent output/errors, or current chat plot notes.',
-                parameters: {
-                    type: 'object',
-                    properties: {
-                        part: { type: 'string', enum: ['summary', 'profile', 'capsule', 'last_run', 'notes'], description: 'Default summary.' },
-                    },
-                    additionalProperties: false,
-                },
-            },
-        }],
-        readers: {
-            wb_read_orch: async ({ part = 'summary' } = {}, ctx) => {
-                const c = ctx || getCtx();
-                const settings = deps.getSettings?.() || c?.extensionSettings?.orchestrator;
-                if (!settings) return { error: i18n('Orchestrator is not installed') };
-                if (part === 'capsule') {
-                    const entry = deps.getLatestOrchestrationEntry?.(c);
-                    return entry ? { floor: entry.anchorFloor, text: entry.injectedText } : { empty: true };
-                }
-                if (part === 'profile') {
-                    return resolveProfileSummary(c, settings, deps);
-                }
-                if (part === 'notes') {
-                    if (!activeChatId(c) || typeof c?.readFloorStateSnapshot !== 'function') {
-                        return { available: false, notes: [] };
-                    }
-                    try {
-                        const snap = await c.readFloorStateSnapshot({ namespace: NOTES_NAMESPACE });
-                        if (!snap || snap.ok === false) {
-                            return {
-                                available: false,
-                                ...(snap?.reason ? { reason: snap.reason } : {}),
-                                ...(snap?.hint ? { error: snap.hint } : {}),
-                                notes: [],
-                            };
-                        }
-                        const list = normalizeReadOnlyNotes(snap.state?.entries);
-                        return {
-                            total: list.length,
-                            openCount: list.filter(n => n.status !== 'closed').length,
-                            notes: list.map(n => ({
-                                id: n.id,
-                                status: n.status,
-                                text: n.text,
-                                ...(n.closure_reason ? { closureReason: n.closure_reason } : {}),
-                            })),
-                        };
-                    } catch (err) {
-                        return { available: false, error: String(err?.message || err), notes: [] };
-                    }
-                }
-                if (part === 'last_run') {
-                    const latest = findLatestOrchRun(c);
-                    if (!latest) return { empty: true };
-                    const { mode, scope, presetName, profile } = resolveProfileSummary(c, settings, deps);
-                    const flow = buildFlow(profile, { mode, source: scope, presetName, settings });
-                    const knownAgentIds = Object.keys(flow?.agents || {});
-                    const view = buildRunView(latest, knownAgentIds);
-                    return {
-                        runId: view.runId,
-                        mode: view.mode,
-                        floor: view.floor,
-                        status: view.status,
-                        duration: view.duration,
-                        tokens: view.tokens,
-                        error: view.error,
-                        lanes: view.lanes.map(l => ({
-                            agentId: l.agentId,
-                            segments: l.segments.map(s => ({
-                                key: s.key,
-                                status: s.status,
-                                duration: s.duration,
-                                sections: (s.sections || []).map(sec => ({
-                                    kind: sec?.kind || '',
-                                    title: sec?.title || '',
-                                    status: sec?.status || '',
-                                    content: sectionContent(sec),
-                                })),
-                            })),
-                        })),
-                        finalText: view.finalText,
-                    };
-                }
-                return buildOrchSnapshot(c, deps);
-            },
-        },
     };
 }
 
@@ -313,7 +168,7 @@ export function createOrchSuggestRuleProvider() {
                         why: o.lastRun.error || i18n('One or more agents errored during the run.'),
                         source: i18n('Based on orchestrator run records'),
                         sig: String(o.lastRun.runId || 'failed'),
-                        actions: [{ kind: 'ai', ws: 'orch', label: i18n('Have the AI look'), prompt: i18nFormat('Diagnose why orchestration run ${0} failed and fix the problem.', o.lastRun.runId) }],
+                        actions: [{ kind: 'ask', label: i18n('Have the AI look'), question: i18nFormat('Diagnose why orchestration run ${0} failed and fix the problem.', o.lastRun.runId) }],
                     };
                 },
             },
@@ -331,7 +186,7 @@ export function createOrchSuggestRuleProvider() {
                         why: i18n('Consider checking which agent took the longest or switching slower agents to a faster connection.'),
                         source: i18n('Based on orchestrator run records'),
                         sig: String(Math.round(o.lastRun.duration / 5000)),
-                        actions: [{ kind: 'ai', ws: 'orch', label: i18n('Have the AI look'), prompt: i18nFormat('Orchestration run ${0} took ${1}. Inspect which agent was slow and suggest optimizations.', o.lastRun.runId, formatDuration(o.lastRun.duration)) }],
+                        actions: [{ kind: 'ask', label: i18n('Have the AI look'), question: i18nFormat('Orchestration run ${0} took ${1}. Inspect which agent was slow and suggest optimizations.', o.lastRun.runId, formatDuration(o.lastRun.duration)) }],
                     };
                 },
             },

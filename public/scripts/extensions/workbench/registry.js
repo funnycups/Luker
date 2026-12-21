@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Order-independent registry behind the Workbench public API: workspaces,
-// iterate targets, Ask providers, Suggest rule providers, extension settings
-// declarations, and deferred/live open() routing. Safe to use before DOM ready
-// or APP_READY.
+// Ask providers, Suggest rule providers, extension agent tools, extension
+// settings declarations, and deferred/live open() routing. Safe to use before
+// DOM ready or APP_READY.
 
 import { accountLocalStorage } from '../../lens-shared/current-account.js';
 import { createSettingsRegistry } from './model/settings-registry.js';
@@ -125,7 +125,6 @@ export function isWorkspaceEnabled(ws, opts = {}) {
 
 export function createWorkbenchRegistry() {
     const workspaces = new Map();
-    const iterateTargets = new Map();
     const askProviders = new Map();
     const suggestRuleProviders = new Map();
     const agentTools = new Map();
@@ -296,10 +295,6 @@ export function createWorkbenchRegistry() {
         return registerInMap(workspaces, workspaceDef, 'registerWorkspace');
     }
 
-    function registerIterateTarget(targetDef) {
-        return registerInMap(iterateTargets, targetDef, 'registerIterateTarget');
-    }
-
     function registerAskProvider(providerDef) {
         return registerInMap(askProviders, providerDef, 'registerAskProvider');
     }
@@ -368,10 +363,6 @@ export function createWorkbenchRegistry() {
 
     function getWorkspaces(opts = {}) {
         return filterIfNeeded(sortEntries(workspaces.values()), opts);
-    }
-
-    function getIterateTargets(opts = {}) {
-        return filterIfNeeded(sortEntries(iterateTargets.values()), opts);
     }
 
     function getAskProviders(opts = {}) {
@@ -467,7 +458,6 @@ export function createWorkbenchRegistry() {
 
     function reset() {
         workspaces.clear();
-        iterateTargets.clear();
         askProviders.clear();
         suggestRuleProviders.clear();
         agentTools.clear();
@@ -487,7 +477,6 @@ export function createWorkbenchRegistry() {
 
     return {
         registerWorkspace,
-        registerIterateTarget,
         registerAskProvider,
         registerSuggestRuleProvider,
         registerAgentTool,
@@ -504,7 +493,6 @@ export function createWorkbenchRegistry() {
         openPresetPackModal,
         setPresetPackModalHandler,
         getWorkspaces,
-        getIterateTargets,
         getAskProviders,
         getSuggestRuleProviders,
         getUiMode,
@@ -522,7 +510,6 @@ export function createWorkbenchRegistry() {
 export const defaultRegistry = createWorkbenchRegistry();
 
 export const registerWorkspace = (...args) => defaultRegistry.registerWorkspace(...args);
-export const registerIterateTarget = (...args) => defaultRegistry.registerIterateTarget(...args);
 export const registerAskProvider = (...args) => defaultRegistry.registerAskProvider(...args);
 export const registerSuggestRuleProvider = (...args) => defaultRegistry.registerSuggestRuleProvider(...args);
 export const registerAgentTool = (...args) => defaultRegistry.registerAgentTool(...args);
@@ -539,7 +526,6 @@ export const setCollapseHandler = (...args) => defaultRegistry.setCollapseHandle
 export const openPresetPackModal = (...args) => defaultRegistry.openPresetPackModal(...args);
 export const setPresetPackModalHandler = (...args) => defaultRegistry.setPresetPackModalHandler(...args);
 export const getWorkspaces = (...args) => defaultRegistry.getWorkspaces(...args);
-export const getIterateTargets = (...args) => defaultRegistry.getIterateTargets(...args);
 export const getAskProviders = (...args) => defaultRegistry.getAskProviders(...args);
 export const getSuggestRuleProviders = (...args) => defaultRegistry.getSuggestRuleProviders(...args);
 export const getUiMode = (...args) => defaultRegistry.getUiMode(...args);

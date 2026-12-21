@@ -3,11 +3,11 @@ import { describe, test, expect } from '@jest/globals';
 import {
     normalizeAdvancedSettings,
     normalizeCrawlCandidateLimit,
-} from '../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js';
+} from '../../public/scripts/extensions/memory-graph/advanced-settings.js';
 import {
     CONFIG_FIELDS,
     validateFieldValue,
-} from '../../public/scripts/extensions/memory-graph/config-iteration/fields.js';
+} from '../../public/scripts/extensions/memory-graph/settings-fields.js';
 
 const FIELD = CONFIG_FIELDS['settings.extractCrawlCandidateLimit'];
 

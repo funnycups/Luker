@@ -9,18 +9,16 @@ import { formatPluginPresetDisplayName } from '../../../lens-shared/preset-selec
 /**
  * 3A. Workbench AI & editing behavior summary.
  * Explicitly states Workbench AI never alters main chat replies or automatic
- * plugin tasks, and distinguishes preview-first vs direct apply.
+ * plugin tasks.
  */
 export function buildWorkbenchAiSummary({
     sharedConnection = '',
     sharedPreset = '',
     userPresets = null,
-    reviewChanges = true,
     targetOverrideCount = 0,
 } = {}) {
     const conn = String(sharedConnection || '').trim();
     const preset = String(sharedPreset || '').trim();
-    const review = reviewChanges !== false;
     const overrides = Math.max(0, Math.floor(Number(targetOverrideCount) || 0));
     const presetDisplay = formatPluginPresetDisplayName(preset, {
         defaultBuiltin: 'plugin-only',
@@ -56,23 +54,9 @@ export function buildWorkbenchAiSummary({
         },
     };
 
-    const applyRow = {
-        role: i18n('Apply mode'),
-        template: review
-            ? i18n('${reviewChanges} — edits wait in a review list for your confirmation before saving.')
-            : i18n('${reviewChanges} — AI edits save immediately without confirmation (undoable in Change history).'),
-        tokens: {
-            reviewChanges: {
-                field: 'reviewChanges',
-                text: review ? i18n('Preview before applying') : i18n('Direct apply'),
-                tone: review ? 'active' : 'warn',
-            },
-        },
-    };
-
     return {
         tone: 'active',
-        rows: [scopeRow, applyRow],
+        rows: [scopeRow],
         warnings: [],
         dormantFields: [],
     };

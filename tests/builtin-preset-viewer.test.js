@@ -225,12 +225,9 @@ describe('openBuiltinPresetViewer modal flow', () => {
         });
 
         expect(workbenchOpen).toHaveBeenCalledWith({
-            page: 'ai',
+            page: 'ask',
             ws: 'preset',
-            launch: {
-                presetMode: 'jailbreak-only',
-                referencePreset: BUILTIN_PRESET_REFS.pluginOnly,
-            },
+            draft: expect.stringContaining(BUILTIN_PRESET_REFS.pluginOnly),
         });
     });
 

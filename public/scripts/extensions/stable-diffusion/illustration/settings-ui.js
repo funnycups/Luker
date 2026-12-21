@@ -544,7 +544,7 @@ export async function initSettingsUi({
                         type: 'button',
                         label: T('Iterate prompts with AI'),
                         visibleWhen: hasWorkbench,
-                        run: () => getWorkbenchApi(context)?.open?.({ page: 'ai', ws: 'sd' }),
+                        run: () => getWorkbenchApi(context)?.open?.({ page: 'ask', ws: 'sd' }),
                     },
                 ],
             },

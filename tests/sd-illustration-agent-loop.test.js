@@ -11,7 +11,7 @@ import {
 import { migrateIllustrationPromptSettings, normalizeIllustrationSettings } from '../public/scripts/extensions/stable-diffusion/illustration/settings.js';
 import { createIllustrationPipeline } from '../public/scripts/extensions/stable-diffusion/illustration/pipeline.js';
 import { runIllustrationAgent } from '../public/scripts/extensions/stable-diffusion/illustration/agent.js';
-import { createSandboxProfileStore } from '../public/scripts/extensions/stable-diffusion/lens/simulation-sandbox.js';
+import { createSandboxProfileStore } from './util/sd-sandbox-store.js';
 import { attachImageActivityDock } from '../public/scripts/extensions/stable-diffusion/activity.js';
 import { attachWorkbench } from './_wb-ctx.js';
 
@@ -1030,7 +1030,7 @@ describe('attachImageActivityDock shared Run Dock integration', () => {
 
         opts.onDiagnose('sd:run_1');
         expect(openWorkbench).toHaveBeenCalledWith(expect.objectContaining({
-            page: 'ai',
+            page: 'ask',
             ws: 'sd',
             draft: expect.stringContaining('sd:run_1'),
         }));

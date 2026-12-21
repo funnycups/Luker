@@ -1,14 +1,13 @@
 import { describe, expect, test } from '@jest/globals';
 import { installBrowserModuleContext } from '../util/browser-module-context.js';
-import * as advancedSettings from '../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js';
+import * as advancedSettings from '../../public/scripts/extensions/memory-graph/advanced-settings.js';
 const {
     ADVANCED_SETTING_DEFAULTS,
     normalizeAdvancedSettings,
     migrateAdvancedPromptSettings,
 } = advancedSettings;
-import { CONFIG_FIELDS, resolveSettingsForView } from '../../public/scripts/extensions/memory-graph/config-iteration/fields.js';
+import { CONFIG_FIELDS, resolveSettingsForView } from '../../public/scripts/extensions/memory-graph/settings-fields.js';
 import { resolveExtractionTemplate } from '../../public/scripts/extensions/memory-graph/prompt-units.js';
-import { buildGraphIterSystemPrompt } from '../../public/scripts/extensions/memory-graph/graph-iteration/system-prompt.js';
 
 const promptFields = Object.values(CONFIG_FIELDS).filter(field => field.kind === 'text');
 
@@ -60,10 +59,6 @@ describe('stored advanced prompts', () => {
 
     test('rejects cleared edge instructions at execution', () => {
         expect(() => resolveExtractionTemplate({ extractTemplate: '{{nodes}} {{edges}}', extractEdgeRules: '' })).toThrow();
-    });
-
-    test('rejects a cleared graph iteration prompt at execution', () => {
-        expect(() => buildGraphIterSystemPrompt({ graphIterSystemPrompt: '' })).toThrow();
     });
 
     test('internal defaults module owns defaultSettings matching advanced defaults', async () => {

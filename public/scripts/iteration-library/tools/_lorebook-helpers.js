@@ -6,10 +6,9 @@
  * tools. Owns the parsing, normalization, range/limit logic, and content
  * search used by `lorebook-reads.js` and `lorebook-writes.js`.
  *
- * Originated in `character-editor-assistant/main.js`. Lifted here so any
- * iter popup (orchestrator, memory-graph schema, CEA editor, CPA — present
- * or future) can run lorebook tools without `getExtensionApi('character-
- * editor-assistant')` and without re-implementing the parse/match logic.
+ * Shared lorebook helpers lifted here so studios and tool modules can
+ * run lorebook operations consistently without re-implementing parsing or
+ * matching logic.
  */
 
 import { STATE_ERROR_REASONS } from '../../lib/state-errors.js';

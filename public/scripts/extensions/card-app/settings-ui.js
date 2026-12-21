@@ -7,6 +7,7 @@
 
 import { normalizeToolCallRetryMax } from '../../lib/iter-tool-calling.js';
 import { createBehaviorSummary, summaryModelToLines } from '../../lens-shared/behavior-summary.js';
+import { readTaskAiAssignment, writeTaskAiAssignment } from '../../lens-shared/model/task-ai-assignment.js';
 import { createEmitter } from '../../lens-shared/settings-schema/core.js';
 import { mountExtensionSettings } from '../../lens-shared/settings-schema/index.js';
 import { buildCardAppSummaryModel } from './behavior-summary-model.js';
@@ -44,12 +45,30 @@ export function createCardAppSettingsDef(deps = {}) {
 
     const store = Object.freeze({
         get(path) {
+            if (path === 'studioApiPresetName') {
+                return readTaskAiAssignment(CARD_APP_STUDIO_AI_SLOT_ID, getContext()).connection;
+            }
+            if (path === 'studioLlmPresetName') {
+                return readTaskAiAssignment(CARD_APP_STUDIO_AI_SLOT_ID, getContext()).preset;
+            }
             const settings = getSettings();
             if (path === 'toolCallRetryMax') return settings.toolCallRetryMax ?? defaultSettings.toolCallRetryMax;
             if (path === 'autoApprove') return Boolean(settings.autoApprove);
             return settings[path];
         },
         set(path, value) {
+            const ctx = getContext();
+            if (path === 'studioApiPresetName' || path === 'studioLlmPresetName') {
+                const patch = path === 'studioApiPresetName'
+                    ? { connection: String(value ?? '').trim() }
+                    : { preset: String(value ?? '').trim() };
+                writeTaskAiAssignment(CARD_APP_STUDIO_AI_SLOT_ID, patch, ctx);
+                if (typeof deps.saveSettingsDebounced === 'function' && deps.saveSettingsDebounced !== ctx?.saveSettingsDebounced) {
+                    deps.saveSettingsDebounced();
+                }
+                emitter.emit();
+                return;
+            }
             const settings = getSettings();
             if (path === 'cardAppStudioSystemPrompt') {
                 settings.cardAppStudioSystemPrompt = String(value ?? '');
@@ -57,12 +76,9 @@ export function createCardAppSettingsDef(deps = {}) {
                 settings.toolCallRetryMax = normalizeToolCallRetryMax(value, 0);
             } else if (path === 'autoApprove') {
                 settings.autoApprove = Boolean(value);
-            } else if (path === 'studioApiPresetName' || path === 'studioLlmPresetName') {
-                settings[path] = String(value ?? '').trim();
             } else {
                 return;
             }
-            const ctx = getContext();
             if (typeof deps.saveSettingsDebounced === 'function') {
                 deps.saveSettingsDebounced();
             } else {
@@ -131,6 +147,7 @@ export function createCardAppSettingsDef(deps = {}) {
             globalThis.toastr?.warning?.(i18n('No character selected or character has no avatar.'));
             return;
         }
+        ctx?.getExtensionApi?.('workbench')?.collapse?.();
         const { openCardAppStudio: open } = await import('./studio/studio.js');
         await open(charId);
     }

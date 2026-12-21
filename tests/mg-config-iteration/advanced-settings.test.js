@@ -19,15 +19,14 @@ import {
     normalizeExtractExcludeRecentTurns,
     normalizeExtractMaxContinuations,
     sanitizeRecallQueryMessages,
-} from '../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js';
+} from '../../public/scripts/extensions/memory-graph/advanced-settings.js';
 import {
     DEFAULT_CRAWL_SYSTEM_PROMPT,
     DEFAULT_EXTRACT_TEMPLATE,
     DEFAULT_RECALL_FINALIZE_SYSTEM_PROMPT,
     DEFAULT_RECALL_ROUTE_SYSTEM_PROMPT,
 } from '../../public/scripts/extensions/memory-graph/default-prompts.js';
-import { DEFAULT_CONFIG_ITER_SYSTEM_PROMPT } from '../../public/scripts/extensions/memory-graph/config-iteration/system-prompt.js';
-import { CONFIG_FIELDS } from '../../public/scripts/extensions/memory-graph/config-iteration/fields.js';
+import { CONFIG_FIELDS } from '../../public/scripts/extensions/memory-graph/settings-fields.js';
 
 describe('ADVANCED_SETTING_DEFAULTS', () => {
     test('seeds the registered defaults except the inherited concurrency field', () => {
@@ -46,9 +45,9 @@ describe('ADVANCED_SETTING_DEFAULTS', () => {
 });
 
 describe('normalizeAdvancedSettings', () => {
-    test('returns the 26 registered keys with defaults when both sources are empty', () => {
+    test('returns the 24 registered keys with defaults when both sources are empty', () => {
         const normalized = normalizeAdvancedSettings({}, {});
-        expect(Object.keys(normalized)).toHaveLength(26);
+        expect(Object.keys(normalized)).toHaveLength(24);
         expect(normalized).toMatchObject({
             extractMode: 'oneshot',
             extractContextTurns: 2,
@@ -56,7 +55,6 @@ describe('normalizeAdvancedSettings', () => {
             extractIncludeWorldInfo: true,
             recallIncludeWorldInfo: true,
             extractTemplate: DEFAULT_EXTRACT_TEMPLATE,
-            configIterSystemPrompt: DEFAULT_CONFIG_ITER_SYSTEM_PROMPT,
             recallRouteSystemPrompt: DEFAULT_RECALL_ROUTE_SYSTEM_PROMPT,
         });
         expect(normalized).not.toHaveProperty('includeWorldInfoWithPreset');
@@ -106,28 +104,17 @@ describe('normalizeAdvancedSettings', () => {
         expect(normalizeAdvancedSettings({}, { recallRouteSystemPrompt: 'base route' }).recallRouteSystemPrompt).toBe('base route');
         expect(normalizeAdvancedSettings({}, {}).recallFinalizeSystemPrompt).toBe(DEFAULT_RECALL_FINALIZE_SYSTEM_PROMPT);
     });
-
-    test('keeps default and custom configuration prompts in storage', () => {
-        expect(normalizeAdvancedSettings({ configIterSystemPrompt: DEFAULT_CONFIG_ITER_SYSTEM_PROMPT }, {}).configIterSystemPrompt).toBe(DEFAULT_CONFIG_ITER_SYSTEM_PROMPT);
-        expect(normalizeAdvancedSettings({ configIterSystemPrompt: 'custom config prompt' }, {}).configIterSystemPrompt).toBe('custom config prompt');
-    });
-
-    test('inherits configIterSystemPrompt from the fallback source', () => {
-        const normalized = normalizeAdvancedSettings({}, { configIterSystemPrompt: 'inherited config prompt' });
-        expect(normalized.configIterSystemPrompt).toBe('inherited config prompt');
-    });
 });
 
 describe('applyAdvancedSettings', () => {
-    test('writes all 26 keys so the old whole-object semantics hold', () => {
+    test('writes all 24 keys so the old whole-object semantics hold', () => {
         const target = {};
         applyAdvancedSettings(target, { extractMode: 'crawl', extractIncludeWorldInfo: false, recallIncludeWorldInfo: false });
         expect(target.extractMode).toBe('crawl');
         expect(target.extractIncludeWorldInfo).toBe(false);
         expect(target.recallIncludeWorldInfo).toBe(false);
-        expect(target.configIterSystemPrompt).toBe(DEFAULT_CONFIG_ITER_SYSTEM_PROMPT);
         expect(target.extractTemplate).toBe(DEFAULT_EXTRACT_TEMPLATE);
-        expect(Object.keys(target)).toHaveLength(26);
+        expect(Object.keys(target)).toHaveLength(24);
     });
 
     test('reads the existing target as the fallback source', () => {

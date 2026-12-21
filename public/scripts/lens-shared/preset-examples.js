@@ -98,8 +98,10 @@ export async function openPresetDerivation(mode, {
     if (typeof workbench?.open !== 'function') throw new Error(i18n('Workbench is unavailable.'));
     const presetMode = String(mode || '').trim();
     const ref = String(referencePreset || '').trim();
-    const launch = ref ? { presetMode, referencePreset: ref } : { presetMode };
-    const handle = await workbench.open({ page: 'ai', ws: 'preset', launch });
+    const draft = ref
+        ? `Help me derive a new chat completion preset (mode: ${presetMode || 'custom'}) based on "${ref}".`
+        : `Help me derive a new chat completion preset (mode: ${presetMode || 'custom'}).`;
+    const handle = await workbench.open({ page: 'ask', ws: 'preset', draft });
     if (!handle) throw new Error(i18n('The preset workbench is unavailable.'));
     return handle;
 }

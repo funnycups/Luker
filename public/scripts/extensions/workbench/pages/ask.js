@@ -158,7 +158,7 @@ export function createAskPage(app) {
         class: 'wb-input',
         rows: 1,
         placeholder: i18n('Ask anything, for example: why did she suddenly forget yesterday?'),
-        'aria-label': i18n('Q&A'),
+        'aria-label': translate('AI Assistant', 'wb_ai_assistant'),
     });
     const sendBtn = button(i18n('Send'), () => send(), { iconName: 'send', className: 'is-primary wb-send' });
     const chipsRow = h('div', { class: 'wb-chips' });
@@ -201,6 +201,7 @@ export function createAskPage(app) {
     paintChips();
 
     let session = null;
+    let pendingSessionId = '';
     let recentSessions = [];
     const sessionScopes = new Map();
     let selectionVersion = 0;
@@ -529,12 +530,33 @@ export function createAskPage(app) {
         }
     }
 
-    function paintHead() {
+    let lastHeadSig = '';
+
+    function computeHeadSig(recent, stats) {
+        const recentSig = recent.map(s => `${s.id}:${s.title || ''}:${s.updatedAt || 0}`).join('|');
+        return [
+            translate('AI Assistant', 'wb_ai_assistant'),
+            session?.id || '',
+            Boolean(store),
+            compacting,
+            deleting,
+            stats.usedTokens,
+            stats.threshold,
+            stats.pct,
+            stats.canCompact,
+            recentSig,
+        ].join('\0');
+    }
+
+    function paintHead({ force = false } = {}) {
+        const recent = recentSessions;
+        const stats = getCurrentContextStats();
+        const sig = computeHeadSig(recent, stats);
+        if (!force && sig === lastHeadSig && chatHead.childElementCount > 0) return;
+        lastHeadSig = sig;
         historySelectControl?.destroy?.();
         historySelectControl = null;
         clear(chatHead);
-        const recent = recentSessions;
-        const stats = getCurrentContextStats();
         const ringTone = stats.pct >= 85 ? 'is-danger' : stats.pct >= 70 ? 'is-warn' : '';
         const ctxRing = h('div', {
             class: `wb-ctx-ring ${ringTone}`.trim(),
@@ -553,7 +575,7 @@ export function createAskPage(app) {
 
         put(chatHead,
             iconButton('list', i18n('Workspace context'), () => { sideOpen = true; paintSide(); }, { className: 'wb-src-toggle' }),
-            h('span', { class: 'wb-chat-title', text: i18n('Q&A') }),
+            h('span', { class: 'wb-chat-title', text: translate('AI Assistant', 'wb_ai_assistant') }),
             ctxRing,
             compactBtn,
             h('span', { class: 'wb-spacer' }),
@@ -1036,12 +1058,12 @@ export function createAskPage(app) {
         const firstLabel = String(changes[0]?.label || changes[0]?.path || changes[0]?.resourceId || '');
         const title = changes.length === 1
             ? firstLabel
-            : i18nFormat('Q&A edits · ${0} changes', changes.length);
+            : i18nFormat('AI Assistant edits · ${0} changes', changes.length);
         return app.history.record({
             ws: 'ask',
             title,
             lines: changes.map(formatChangeLine),
-            from: i18n('Q&A'),
+            from: translate('AI Assistant', 'wb_ai_assistant'),
             undoKind: AI_VFS_TURN_UNDO_KIND,
             undoData: { turnId },
             changes,
@@ -1095,7 +1117,13 @@ export function createAskPage(app) {
                 );
             }
 
-            const owner = startingSession || await store.create({ kind: 'ask', title: titleFrom(question, attachments) }, ownerScope);
+            const explicitSessionId = !startingSession && pendingSessionId ? pendingSessionId : '';
+            if (explicitSessionId) pendingSessionId = '';
+            const owner = startingSession || await store.create({
+                ...(explicitSessionId ? { id: explicitSessionId } : {}),
+                kind: 'ask',
+                title: titleFrom(question, attachments),
+            }, ownerScope);
             ownerId = owner.id;
             pendingSessions.add(ownerId);
             sessionScopes.set(ownerId, ownerScope);
@@ -1336,7 +1364,25 @@ export function createAskPage(app) {
             if ((prevKey && prevKey !== nextKey) || (session && scopeKey(scopeOf(session)) !== nextKey)) {
                 selectionVersion++;
                 session = null;
+                pendingSessionId = '';
                 recentSessions = [];
+            }
+            if (o.newSession) {
+                selectionVersion++;
+                session = null;
+                pendingSessionId = typeof o.sessionId === 'string' ? o.sessionId.trim() : '';
+            } else if (typeof o.sessionId === 'string' && o.sessionId.trim()) {
+                const requestedId = o.sessionId.trim();
+                const loaded = store ? await store.get(requestedId, currentScope()).catch(() => null) : null;
+                if (loaded) {
+                    selectionVersion++;
+                    session = loaded;
+                    pendingSessionId = '';
+                } else {
+                    selectionVersion++;
+                    session = null;
+                    pendingSessionId = requestedId;
+                }
             }
             syncInputPlaceholder();
             paintChips();
@@ -1377,7 +1423,6 @@ export function createAskPage(app) {
             paintChips();
             paintSide();
             paintHead();
-            paintBody({ scroll: 'preserve' });
         },
         onUiModeChange() {
             if (!isVisible()) return;
@@ -1394,6 +1439,7 @@ export function createAskPage(app) {
             return false;
         },
         destroy() {
+            lastHeadSig = '';
             historySelectControl?.destroy?.();
             historySelectControl = null;
             unsubHistory();

@@ -47,7 +47,7 @@ export function createRunView(app) {
     function diagnoseRun(run) {
         const ctx = app.getContext();
         const draft = buildSdDiagnoseDraft(run.runKey, ctx);
-        void getWorkbenchApi(ctx)?.open?.({ page: 'ai', ws: 'sd', draft });
+        void getWorkbenchApi(ctx)?.open?.({ page: 'ask', ws: 'sd', draft });
     }
 
     function statusBadgeKind(status) {

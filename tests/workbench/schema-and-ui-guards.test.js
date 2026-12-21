@@ -6,7 +6,6 @@
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { switchControl, confirmDialog, promptDialog } from '../../public/scripts/lens-shared/ui.js';
 import { summaryModelToLines } from '../../public/scripts/lens-shared/behavior-summary.js';
-import { createWorldBookIo, getLocalCardApplyEdits } from '../../public/scripts/lens-shared/targets/card-world.js';
 import { createJsonStateDiffPatcher } from '../../public/scripts/lib/json-state-journal.js';
 import { createEmitter, writeField } from '../../public/scripts/lens-shared/settings-schema/core.js';
 import { renderNativeSettings } from '../../public/scripts/lens-shared/settings-schema/native.js';
@@ -16,7 +15,6 @@ import { activate, deactivate } from '../../public/scripts/extensions/workbench/
 import { createSettingsPage } from '../../public/scripts/extensions/workbench/pages/settings.js';
 import { createAskPage } from '../../public/scripts/extensions/workbench/pages/ask.js';
 import { captureModules } from '../../public/scripts/extensions/workbench/model/modules.js';
-import { createWorldTarget } from '../../public/scripts/extensions/workbench/targets/world.js';
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -255,22 +253,13 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         nativeView.destroy();
     });
 
-    test('writeField re-clamps after integer rounding, card-world uses real lodash with cyclic reference support, and dialogs and summaries behave safely', async () => {
+    test('writeField re-clamps after integer rounding, and dialogs and summaries behave safely', async () => {
         let written = null;
         const store = { get: () => written, set: (_k, v) => { written = v; } };
         await writeField({ key: 'n', type: 'number', label: 'N', min: 0.4, max: 2.6, step: 1 }, store, 3);
         expect(written).toBe(2.6);
         await writeField({ key: 'n', type: 'number', label: 'N', min: 0.4, max: 2.6, step: 1 }, store, 0);
         expect(written).toBe(0.4);
-
-        const applyEdits = getLocalCardApplyEdits({});
-        const cyclic = { name: 'CyclicEntry' };
-        cyclic.self = cyclic;
-        const cyclicOutcome = applyEdits([
-            { op: 'set', path: 'entry', oldValue: undefined, newValue: cyclic },
-        ], {});
-        expect(cyclicOutcome.clean).toHaveLength(1);
-        expect(cyclicOutcome.newLive.entry.self).toBe(cyclicOutcome.newLive.entry);
         expect(typeof createJsonStateDiffPatcher).toBe('function');
 
         // summaryModelToLines handles plain-text row.text
@@ -309,13 +298,9 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         expect(toastrError).toHaveBeenCalledWith('Backend exploded');
         buttons[0].click();
         await expect(cPromise).resolves.toBe(false);
-
-        // createWorldBookIo saveBook error uses "Could not save..."
-        const io = createWorldBookIo(() => ({}));
-        await expect(io.saveBook('Chronicles', {})).rejects.toThrow('Could not save "Chronicles", so nothing was changed');
     });
 
-    test('workbench registry reset, settings page, Ask prompt and untruncated items, hot-enable topbar, modules capture, and world target launch reset', async () => {
+    test('workbench registry reset, settings page, Ask prompt and untruncated items, hot-enable topbar, and modules capture', async () => {
         // registry.reset() keeps advanced fallback
         const reg = createWorkbenchRegistry();
         reg.setUiMode('simple', {});
@@ -465,20 +450,6 @@ describe('settings-schema, lens-shared UI, and workbench lifecycle guards', () =
         expect(subCount).toBe(1);
         unsub();
         delete globalThis.__testWbApi;
-
-        // worldTarget resets launchBookName when applyLaunch({}) is called or non-global scope loads
-        const wt = createWorldTarget({
-            getContext: () => ({
-                characters: [{ avatar: 'a.png', name: 'Alice', data: { extensions: { world: 'CharBook' } } }],
-                characterId: 0,
-                chatWorldInfo: { globalSelection: [] },
-                loadWorldInfo: async (name) => ({ entries: { 0: { uid: 0, comment: name } } }),
-            }),
-        });
-        wt.applyLaunch({ bookName: 'TempLaunchBook' });
-        expect((await wt.scopes()).global).toBe(true);
-        wt.applyLaunch({});
-        expect((await wt.scopes()).global).toBe(false);
 
         // dock.js syncRunPanelMenuItem lazily subscribes to Workbench API and unsubscribes when replaced or disabled
         const { syncRunPanelMenuItem } = await import('../../public/scripts/run-panel/dock.js');

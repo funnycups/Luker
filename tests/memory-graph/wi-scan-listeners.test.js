@@ -163,7 +163,7 @@ beforeAll(async () => {
     }
     await new Promise(resolve => setTimeout(resolve, 10));
     const overrides = await import('../../public/scripts/extensions/memory-graph/character-overrides.js');
-    const adv = await import('../../public/scripts/extensions/memory-graph/config-iteration/advanced-settings.js');
+    const adv = await import('../../public/scripts/extensions/memory-graph/advanced-settings.js');
     ensureMemoryStoreLoaded = main.ensureMemoryStoreLoaded;
     runRebuildGraph = main.runRebuildGraph;
     defaultSettings = main.defaultSettings;

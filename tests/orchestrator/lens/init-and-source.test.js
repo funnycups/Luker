@@ -16,11 +16,6 @@ jest.unstable_mockModule('../../../public/scripts/extensions/connection-manager/
 
 jest.unstable_mockModule('../../../public/scripts/extensions/orchestrator/main.js', () => ({
     getSettings: () => globalThis.Luker.getContext().extensionSettings.orchestrator,
-    getDefaultRequestSystemPrompt: () => 'Default base',
-    ITERATION_MODE_PROMPT_DEFAULTS: { spec: '', loop: '', director: '', agenda: '' },
-    buildAiIterationToolSet: () => [],
-    buildAiIterationSystemPrompt: () => 'sys',
-    executeAiIterationToolCalls: async () => ({ toolResults: [] }),
 }));
 
 const { createLukerSource } = await import('../../../public/scripts/extensions/orchestrator/lens/source-luker.js');
@@ -31,7 +26,6 @@ function makeContext({ settings = {}, characters = [], chat = [] } = {}) {
     const workspaces = [];
     const askProviders = [];
     const suggestProviders = [];
-    const iterateTargets = [];
     const attachDockMock = jest.fn();
     const openWorkbenchMock = jest.fn();
 
@@ -73,7 +67,6 @@ function makeContext({ settings = {}, characters = [], chat = [] } = {}) {
             registerWorkspace: (def) => { workspaces.push(def); return () => {}; },
             registerAskProvider: (def) => { askProviders.push(def); return () => {}; },
             registerSuggestRuleProvider: (def) => { suggestProviders.push(def); return () => {}; },
-            registerIterateTarget: (def) => { iterateTargets.push(def); return () => {}; },
             open: openWorkbenchMock,
         },
         runPanel: {
@@ -96,7 +89,7 @@ function makeContext({ settings = {}, characters = [], chat = [] } = {}) {
             }),
         },
     });
-    return { ctx, workspaces, askProviders, suggestProviders, iterateTargets, attachDockMock, openWorkbenchMock };
+    return { ctx, workspaces, askProviders, suggestProviders, attachDockMock, openWorkbenchMock };
 }
 
 beforeEach(() => {
@@ -105,7 +98,7 @@ beforeEach(() => {
 });
 
 describe('orchestrator/lens/index.js & source-luker.js', () => {
-    test('initOrchestraLens registers workspace, providers, iterateTarget, and attaches dock', () => {
+    test('initOrchestraLens registers workspace, providers, and attaches dock', () => {
         const harness = makeContext();
         globalThis.Luker.getContext = () => harness.ctx;
 
@@ -114,14 +107,13 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
         expect(harness.workspaces.map(w => w.id)).toEqual(['orch']);
         expect(harness.askProviders.map(p => p.id)).toEqual(['orch']);
         expect(harness.suggestProviders.map(p => p.id)).toEqual(['orch']);
-        expect(harness.iterateTargets.map(t => t.id)).toEqual(['orch']);
         expect(harness.attachDockMock).toHaveBeenCalledTimes(1);
         expect(harness.attachDockMock.mock.calls[0][1].source).toBe('orchestrator');
 
-        // Diagnose from dock opens Workbench AI page on orch workspace
+        // Diagnose from dock opens Workbench AI Assistant on orch workspace
         harness.attachDockMock.mock.calls[0][1].onDiagnose('orchestrator:run_fail');
         expect(harness.openWorkbenchMock).toHaveBeenCalledWith(expect.objectContaining({
-            page: 'ai',
+            page: 'ask',
             ws: 'orch',
             draft: expect.stringContaining('orchestrator:run_fail'),
         }));
@@ -211,9 +203,7 @@ describe('orchestrator/lens/index.js & source-luker.js', () => {
             Scope: 'global',
         });
         const uninstalledAsk = createOrchAskProvider(() => ({ extensionSettings: {} }), {});
-        expect(await uninstalledAsk.readers.wb_read_orch({ part: 'summary' })).toEqual({
-            error: 'Orchestrator is not installed',
-        });
+        expect(await uninstalledAsk.getSnapshot({ extensionSettings: {} })).toBeNull();
 
         const suggest = createOrchSuggestRuleProvider();
         const failedRule = suggest.rules.find(r => r.id === 'orch.failedRun');

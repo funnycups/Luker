@@ -9,7 +9,7 @@ import {
     runCharacterBuilderTurn,
 } from '../public/scripts/extensions/stable-diffusion/exploration/dialog-agent.js';
 import { CHARACTER_PROFILES_NAMESPACE, profileVersion } from '../public/scripts/extensions/stable-diffusion/character-archive/store.js';
-import { createSandboxProfileStore } from '../public/scripts/extensions/stable-diffusion/lens/simulation-sandbox.js';
+import { createSandboxProfileStore } from './util/sd-sandbox-store.js';
 
 function makeInitialProfile(overrides = {}) {
     return {

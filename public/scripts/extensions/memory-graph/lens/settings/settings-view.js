@@ -11,7 +11,7 @@ import { escapeHtml } from '../../../../lib/html-escape.js';
 import { createCodeEditor } from '../../../../lib/code-editor.js';
 import { renderFieldHelpButtonElement } from '../../../../lib/field-help-button.js';
 import { createBehaviorSummary, createExternalFieldFocuser } from '../../../../lens-shared/behavior-summary.js';
-import { CONFIG_FIELDS } from '../../config-iteration/fields.js';
+import { CONFIG_FIELDS } from '../../settings-fields.js';
 import { resolveStartSeqFromFloor } from '../../primitives.js';
 import { i18n, i18nFormat } from '../i18n.js';
 import { button, checkRow, sectionTitle, segmented, switchControl } from '../ui/components.js';
@@ -166,6 +166,19 @@ export function createSettingsView(app, source, { onDirtyChange = null } = {}) {
         needsReload = true;
         if (!el.isConnected || editingHere() || busy) return;
         if (dirtyCount() === 0) {
+            if (view) {
+                try {
+                    const latest = source.settings.read();
+                    if (JSON.stringify(latest?.values) === JSON.stringify(view.values)
+                        && JSON.stringify(latest?.advanced?.values) === JSON.stringify(savedAdvanced)
+                        && JSON.stringify(latest?.options) === JSON.stringify(view.options)) {
+                        needsReload = false;
+                        return;
+                    }
+                } catch {
+                    // Fall through to reload() so surfaceError renders the failure state.
+                }
+            }
             reload();
         } else {
             refreshOptionsOnly();
