@@ -88,6 +88,11 @@ import { inspectReferenceSlots } from './reference/workflow.js';
 import { compileComfyWorkflowPromptPayload } from './comfy-workflow-graph.js';
 import { parseAspectRatio } from './aspect-ratio.js';
 import {
+    isAimlapiSdLikeModel,
+    isOpenAiGptImageModel,
+    resolveProviderSizingPayload,
+} from './size-policy.js';
+import {
     computeImageCapabilities,
     computeReferenceConfigWarnings,
     prepareGenerationExtraOptions,
@@ -4650,6 +4655,7 @@ function generationRequestHeaders(extraOptions) {
  * @returns {Promise<{format: string, data: string}>} - A promise that resolves when the image generation and processing are complete.
  */
 async function generateTogetherAIImage(prompt, negativePrompt, signal, extraOptions = {}) {
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
     const result = await fetch('/api/sd/together/generate', {
         method: 'POST',
         headers: generationRequestHeaders(extraOptions),
@@ -4659,9 +4665,9 @@ async function generateTogetherAIImage(prompt, negativePrompt, signal, extraOpti
             negative_prompt: negativePrompt,
             model: extension_settings.sd.model,
             steps: extension_settings.sd.steps,
-            width: extension_settings.sd.width,
-            height: extension_settings.sd.height,
-            seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
+            width: sizing.width,
+            height: sizing.height,
+            seed: extraOptions.seed ?? (extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined),
         }),
     });
 
@@ -4873,6 +4879,7 @@ async function getClosestSize(width, height, sizes = []) {
 async function generateStabilityImage(prompt, negativePrompt, signal, extraOptions = {}) {
     const IMAGE_FORMAT = 'png';
     const PROMPT_LIMIT = 10000;
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
 
     try {
         const response = await fetch('/api/sd/stability/generate', {
@@ -4884,8 +4891,8 @@ async function generateStabilityImage(prompt, negativePrompt, signal, extraOptio
                 payload: {
                     prompt: prompt.slice(0, PROMPT_LIMIT),
                     negative_prompt: negativePrompt.slice(0, PROMPT_LIMIT),
-                    aspect_ratio: getClosestAspectRatio(extension_settings.sd.width, extension_settings.sd.height, 'stability'),
-                    seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
+                    aspect_ratio: sizing.aspectRatio || getClosestAspectRatio(sizing.width, sizing.height, 'stability'),
+                    seed: extraOptions.seed ?? (extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined),
                     style_preset: extension_settings.sd.stability_style_preset,
                     output_format: IMAGE_FORMAT,
                 },
@@ -4917,6 +4924,7 @@ async function generateStabilityImage(prompt, negativePrompt, signal, extraOptio
  * @returns {Promise<{format: string, data: string}>} - A promise that resolves when the image generation and processing are complete.
  */
 async function generateHordeImage(prompt, negativePrompt, signal, extraOptions = {}) {
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
     const result = await fetch('/api/horde/generate-image', {
         method: 'POST',
         headers: generationRequestHeaders(extraOptions),
@@ -4926,8 +4934,8 @@ async function generateHordeImage(prompt, negativePrompt, signal, extraOptions =
             sampler: extension_settings.sd.sampler,
             steps: extension_settings.sd.steps,
             scale: extension_settings.sd.scale,
-            width: extension_settings.sd.width,
-            height: extension_settings.sd.height,
+            width: sizing.width,
+            height: sizing.height,
             negative_prompt: negativePrompt,
             model: extension_settings.sd.model,
             nsfw: extension_settings.sd.horde_nsfw,
@@ -4935,7 +4943,7 @@ async function generateHordeImage(prompt, negativePrompt, signal, extraOptions =
             enable_hr: !!extension_settings.sd.enable_hr,
             sanitize: !!extension_settings.sd.horde_sanitize,
             clip_skip: extension_settings.sd.clip_skip,
-            seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
+            seed: extraOptions.seed ?? (extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined),
         }),
     });
 
@@ -5033,6 +5041,7 @@ async function generateAutoImage(prompt, negativePrompt, signal, extraOptions = 
  * @returns {Promise<{format: string, data: string}>} - A promise that resolves when the image generation and processing are complete.
  */
 async function generateSdcppImage(prompt, negativePrompt, signal, extraOptions = {}) {
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
     const payload = {
         url: extension_settings.sd.sdcpp_url,
         model: extension_settings.sd.model || undefined,
@@ -5040,10 +5049,10 @@ async function generateSdcppImage(prompt, negativePrompt, signal, extraOptions =
         negative_prompt: negativePrompt,
         steps: extension_settings.sd.steps,
         cfg_scale: extension_settings.sd.scale,
-        width: extension_settings.sd.width,
-        height: extension_settings.sd.height,
+        width: sizing.width,
+        height: sizing.height,
         batch_size: 1,
-        seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
+        seed: extraOptions.seed ?? (extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined),
     };
 
     if (extension_settings.sd.sampler && extension_settings.sd.sampler !== 'N/A') {
@@ -5083,6 +5092,7 @@ async function generateSdcppImage(prompt, negativePrompt, signal, extraOptions =
  * @returns {Promise<{format: string, data: string}>} - A promise that resolves when the image generation and processing are complete.
  */
 async function generateDrawthingsImage(prompt, negativePrompt, signal, extraOptions = {}) {
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
     const result = await fetch('/api/sd/drawthings/generate', {
         method: 'POST',
         headers: generationRequestHeaders(extraOptions),
@@ -5094,14 +5104,14 @@ async function generateDrawthingsImage(prompt, negativePrompt, signal, extraOpti
             sampler_name: extension_settings.sd.sampler,
             steps: extension_settings.sd.steps,
             cfg_scale: extension_settings.sd.scale,
-            width: extension_settings.sd.width,
-            height: extension_settings.sd.height,
+            width: sizing.width,
+            height: sizing.height,
             restore_faces: !!extension_settings.sd.restore_faces,
             enable_hr: !!extension_settings.sd.enable_hr,
             denoising_strength: extension_settings.sd.denoising_strength,
             clip_skip: extension_settings.sd.clip_skip,
             upscaler_scale: extension_settings.sd.hr_scale,
-            seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
+            seed: extraOptions.seed ?? (extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined),
             // TODO: advanced API parameters: hr, upscaler
         }),
     });
@@ -5247,7 +5257,7 @@ async function generateOpenAiImage(prompt, signal, extraOptions = {}) {
 
     const isDalle2 = /dall-e-2/.test(extension_settings.sd.model);
     const isDalle3 = /dall-e-3/.test(extension_settings.sd.model);
-    const isGptImg = /gpt-image-(1|2|latest)/.test(extension_settings.sd.model);
+    const isGptImg = isOpenAiGptImageModel(extension_settings.sd.model);
     const isSora2 = /sora-2/.test(extension_settings.sd.model);
 
     if (isDalle2 && prompt.length > dalle2PromptLimit) {
@@ -5262,37 +5272,11 @@ async function generateOpenAiImage(prompt, signal, extraOptions = {}) {
         prompt = prompt.substring(0, gptImgPromptLimit);
     }
 
-    const baseWidth = extraOptions.width ?? extension_settings.sd.width;
-    const baseHeight = extraOptions.height ?? extension_settings.sd.height;
-    let width = 1024;
-    let height = 1024;
-    let aspectRatio = baseWidth / baseHeight;
-
-    if (isDalle3 && aspectRatio < 1) {
-        height = 1792;
-    }
-
-    if (isDalle3 && aspectRatio > 1) {
-        width = 1792;
-    }
-
-    if (isGptImg && aspectRatio < 1) {
-        height = 1536;
-    }
-
-    if (isGptImg && aspectRatio > 1) {
-        width = 1536;
-    }
-
-    if (isDalle2 && (baseWidth <= 512 && baseHeight <= 512)) {
-        width = 512;
-        height = 512;
-    }
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
+    const width = sizing.width;
+    const height = sizing.height;
 
     if (isSora2) {
-        width = aspectRatio >= 1 ? 1280 : 720;
-        height = aspectRatio >= 1 ? 720 : 1280;
-
         const videoResult = await fetch('/api/openai/generate-video', {
             method: 'POST',
             headers: generationRequestHeaders(extraOptions),
@@ -5300,7 +5284,7 @@ async function generateOpenAiImage(prompt, signal, extraOptions = {}) {
             body: JSON.stringify({
                 prompt: prompt,
                 model: extension_settings.sd.model,
-                size: `${width}x${height}`,
+                size: sizing.openaiSize,
                 seconds: extension_settings.sd.openai_duration,
                 ...transport,
             }),
@@ -5351,14 +5335,9 @@ async function generateOpenAiImage(prompt, signal, extraOptions = {}) {
 async function generateAimlapiImage(prompt, signal, extraOptions = {}) {
     const transport = getProfileTransportFields();
     const model = extension_settings.sd.model.toLowerCase();
-    const isSdLike =
-        model.startsWith('flux/') ||
-        model.startsWith('stable') ||
-        model === 'recraft-v3' ||
-        model === 'triposr';
+    const isSdLike = isAimlapiSdLikeModel(model);
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
 
-    const targetWidth = extraOptions.width ?? extension_settings.sd.width;
-    const targetHeight = extraOptions.height ?? extension_settings.sd.height;
     const body = {
         prompt,
         model,
@@ -5368,13 +5347,13 @@ async function generateAimlapiImage(prompt, signal, extraOptions = {}) {
     if (isSdLike) {
         body.steps = clamp(extension_settings.sd.steps, 1, 50);
         body.guidance = clamp(extension_settings.sd.scale, 1.5, 5);
-        body.width = clamp(targetWidth, 256, 1440);
-        body.height = clamp(targetHeight, 256, 1440);
+        body.width = sizing.width;
+        body.height = sizing.height;
         const seed = extraOptions.seed ?? extension_settings.sd.seed;
         if (seed >= 0) body.seed = seed;
     } else {
         body.n = 1;
-        body.size = `${targetWidth}x${targetHeight}`;
+        body.size = `${sizing.width}x${sizing.height}`;
         body.quality = extension_settings.sd.openai_quality;
         body.style = extension_settings.sd.openai_style;
     }
@@ -5720,6 +5699,8 @@ async function generateNanoGPTImage(prompt, negativePrompt, signal, extraOptions
  * @returns {Promise<{format: string, data: string}>} - A promise that resolves when the image generation and processing are complete.
  */
 async function generateBflImage(prompt, signal, extraOptions = {}) {
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
+    const seed = extraOptions.seed ?? extension_settings.sd.seed;
     const result = await fetch('/api/sd/bfl/generate', {
         method: 'POST',
         headers: generationRequestHeaders(extraOptions),
@@ -5729,10 +5710,11 @@ async function generateBflImage(prompt, signal, extraOptions = {}) {
             model: extension_settings.sd.model,
             steps: clamp(extension_settings.sd.steps, 1, 50),
             guidance: clamp(extension_settings.sd.scale, 1.5, 5),
-            width: clamp(extension_settings.sd.width, 256, 1440),
-            height: clamp(extension_settings.sd.height, 256, 1440),
+            width: sizing.width,
+            height: sizing.height,
+            aspect_ratio: String(extension_settings.sd.model || '').endsWith('-ultra') ? (sizing.aspectRatio || undefined) : undefined,
             prompt_upsampling: !!extension_settings.sd.bfl_upsampling,
-            seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
+            seed: seed >= 0 ? seed : undefined,
         }),
     });
 
@@ -5752,13 +5734,12 @@ async function generateBflImage(prompt, signal, extraOptions = {}) {
  * @returns {Promise<{format: string, data: string}>} - A promise that resolves with the generated image.
  */
 async function generateMinimaxImage(prompt, signal, extraOptions = {}) {
-    const targetWidth = extraOptions.width ?? extension_settings.sd.width;
-    const targetHeight = extraOptions.height ?? extension_settings.sd.height;
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
     const seed = extraOptions.seed ?? extension_settings.sd.seed;
     const body = {
         prompt: prompt,
         model: extension_settings.sd.model,
-        aspect_ratio: extraOptions.aspectRatio || getClosestAspectRatio(targetWidth, targetHeight, 'minimax'),
+        aspect_ratio: sizing.aspectRatio || getClosestAspectRatio(sizing.width, sizing.height, 'minimax'),
         prompt_optimizer: !!extension_settings.sd.minimax_optimizer,
         minimax_endpoint: extension_settings.sd.minimax_endpoint,
     };
@@ -5796,17 +5777,10 @@ async function generateMinimaxImage(prompt, signal, extraOptions = {}) {
  */
 async function generateXAIImage(prompt, _negativePrompt, signal, extraOptions = {}) {
     const transport = getProfileTransportFields();
-    let aspectRatio = extraOptions.aspectRatio;
-    let resolution;
-    const targetWidth = extraOptions.width ?? extension_settings.sd.width;
-    const targetHeight = extraOptions.height ?? extension_settings.sd.height;
-
-    if (/grok-imagine/.test(extension_settings.sd.model)) {
-        const resolutionThreshold = 1296 * 864;
-        const use2kResolution = (targetWidth * targetHeight) > resolutionThreshold;
-        aspectRatio = aspectRatio || getClosestAspectRatio(targetWidth, targetHeight, 'xai');
-        resolution = use2kResolution ? '2k' : '1k';
-    }
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
+    const isGrokImagine = /grok-imagine/i.test(String(extension_settings.sd.model || ''));
+    const aspectRatio = isGrokImagine ? (sizing.aspectRatio || getClosestAspectRatio(sizing.width, sizing.height, 'xai')) : undefined;
+    const resolution = isGrokImagine ? (sizing.xaiResolution || undefined) : undefined;
 
     const result = await fetch('/api/sd/xai/generate', {
         method: 'POST',
@@ -5839,6 +5813,8 @@ async function generateXAIImage(prompt, _negativePrompt, signal, extraOptions = 
  * @returns {Promise<{format: string, data: string}>} - A promise that resolves when the image generation and processing are complete.
  */
 async function generateFalaiImage(prompt, negativePrompt, signal, extraOptions = {}) {
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
+    const seed = extraOptions.seed ?? extension_settings.sd.seed;
     const result = await fetch('/api/sd/falai/generate', {
         method: 'POST',
         headers: generationRequestHeaders(extraOptions),
@@ -5849,9 +5825,9 @@ async function generateFalaiImage(prompt, negativePrompt, signal, extraOptions =
             model: extension_settings.sd.model,
             steps: clamp(extension_settings.sd.steps, 1, 50),
             guidance: clamp(extension_settings.sd.scale, 1.5, 5),
-            width: clamp(extension_settings.sd.width, 256, 1440),
-            height: clamp(extension_settings.sd.height, 256, 1440),
-            seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
+            width: sizing.width,
+            height: sizing.height,
+            seed: seed >= 0 ? seed : undefined,
         }),
     });
 
@@ -5876,17 +5852,18 @@ async function generateGoogleImage(prompt, negativePrompt, signal, extraOptions 
     const binding = resolveSdConnectionBinding(extension_settings.sd, context);
     const vertexAiFields = resolveSdVertexAiFields(extension_settings.sd, context, oai_settings);
     const effectiveGoogleApi = binding.googleApi || extension_settings.sd.google_api || 'makersuite';
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions, { effectiveGoogleApi });
+    const seed = extraOptions.seed ?? extension_settings.sd.seed;
     const isVeo = /^veo-/.test(extension_settings.sd.model);
 
     if (isVeo) {
-        const aspectRatio = extension_settings.sd.width / extension_settings.sd.height;
         const videoResult = await fetch('/api/google/generate-video', {
             method: 'POST',
             headers: generationRequestHeaders(extraOptions),
             signal: signal,
             body: JSON.stringify({
                 prompt: prompt,
-                aspect_ratio: extraOptions.aspectRatio || (aspectRatio >= 1 ? '16:9' : '9:16'),
+                aspect_ratio: sizing.aspectRatio || (sizing.width >= sizing.height ? '16:9' : '9:16'),
                 seconds: extension_settings.sd.google_duration,
                 negative_prompt: negativePrompt,
                 model: extension_settings.sd.model,
@@ -5896,7 +5873,7 @@ async function generateGoogleImage(prompt, negativePrompt, signal, extraOptions 
                 proxy_password: binding.reverseProxy ? binding.proxyPassword : undefined,
                 secret_id: binding.secretId || undefined,
                 network_proxy: binding.networkProxy || undefined,
-                seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
+                seed: seed >= 0 ? seed : undefined,
                 ...vertexAiFields,
             }),
         });
@@ -5916,7 +5893,8 @@ async function generateGoogleImage(prompt, negativePrompt, signal, extraOptions 
         signal: signal,
         body: JSON.stringify({
             prompt: prompt,
-            aspect_ratio: extraOptions.aspectRatio || getClosestAspectRatio(extension_settings.sd.width, extension_settings.sd.height, 'google'),
+            aspect_ratio: sizing.aspectRatio || getClosestAspectRatio(sizing.width, sizing.height, 'google'),
+            image_size: sizing.imageSize || undefined,
             negative_prompt: negativePrompt,
             model: extension_settings.sd.model,
             enhance: extension_settings.sd.google_enhance,
@@ -5927,7 +5905,7 @@ async function generateGoogleImage(prompt, negativePrompt, signal, extraOptions 
             secret_id: binding.secretId || undefined,
             network_proxy: binding.networkProxy || undefined,
             references: Array.isArray(extraOptions.references) && extraOptions.references.length > 0 ? extraOptions.references : undefined,
-            seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
+            seed: seed >= 0 ? seed : undefined,
             ...vertexAiFields,
         }),
     });
@@ -5943,6 +5921,7 @@ async function generateGoogleImage(prompt, negativePrompt, signal, extraOptions 
 
 async function generateChatImage(prompt, negativePrompt, signal, extraOptions = {}) {
     const binding = resolveSdConnectionBinding(extension_settings.sd, getContext());
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
     const apiUrl = binding.mode === 'profile'
         ? (binding.reverseProxy || binding.apiUrl)
         : String(extension_settings.sd.chat_image_url || '').trim();
@@ -5959,7 +5938,7 @@ async function generateChatImage(prompt, negativePrompt, signal, extraOptions = 
             proxy_password: binding.reverseProxy ? binding.proxyPassword : undefined,
             secret_id: binding.secretId || undefined,
             network_proxy: binding.networkProxy || undefined,
-            aspect_ratio: extraOptions.aspectRatio || undefined,
+            aspect_ratio: sizing.aspectRatio || undefined,
             references: Array.isArray(extraOptions.references) && extraOptions.references.length > 0 ? extraOptions.references : undefined,
         }),
     });
@@ -5978,8 +5957,9 @@ async function generateChatImage(prompt, negativePrompt, signal, extraOptions = 
  */
 async function generateZaiImage(prompt, signal, extraOptions = {}) {
     const transport = getProfileTransportFields();
-    const targetWidth = extraOptions.width ?? extension_settings.sd.width;
-    const targetHeight = extraOptions.height ?? extension_settings.sd.height;
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
+    const targetWidth = sizing.width;
+    const targetHeight = sizing.height;
     // Video generation models (CogVideoX, Viduq1)
     if (/(cogvideox|vidu)/.test(extension_settings.sd.model)) {
         const videoParams = {};
@@ -5989,7 +5969,7 @@ async function generateZaiImage(prompt, signal, extraOptions = {}) {
             videoParams.size = await getClosestSize(targetWidth, targetHeight, cogVideoSizes);
         }
         if (/vidu/.test(extension_settings.sd.model)) {
-            videoParams.aspect_ratio = extraOptions.aspectRatio || getClosestAspectRatio(targetWidth, targetHeight, 'zai');
+            videoParams.aspect_ratio = sizing.aspectRatio || getClosestAspectRatio(targetWidth, targetHeight, 'zai');
         }
 
         const videoResult = await fetch('/api/sd/zai/generate-video', {
@@ -6012,26 +5992,6 @@ async function generateZaiImage(prompt, signal, extraOptions = {}) {
         const text = await videoResult.text();
         throw new Error(text);
     } else {
-        // Image generation models (GLM-Image, CogView)
-        // GLM-Image requires multiples of 32, CogView requires multiples of 16
-        const isGlmImage = /glm-image/.test(extension_settings.sd.model);
-        const multiple = isGlmImage ? 32 : 16;
-
-        // Round width and height to nearest multiple and clamp to 512-2048 range
-        let width = clamp(Math.round(targetWidth / multiple) * multiple, 512, 2048);
-        let height = clamp(Math.round(targetHeight / multiple) * multiple, 512, 2048);
-
-        // CogView has a 2^21px pixel count limit, GLM-Image does not
-        if (!isGlmImage) {
-            while ((width * height) > Math.pow(2, 21)) {
-                if (width >= height) {
-                    width -= multiple;
-                } else {
-                    height -= multiple;
-                }
-            }
-        }
-
         const result = await fetch('/api/sd/zai/generate', {
             method: 'POST',
             headers: generationRequestHeaders(extraOptions),
@@ -6040,7 +6000,7 @@ async function generateZaiImage(prompt, signal, extraOptions = {}) {
                 prompt: prompt,
                 model: extension_settings.sd.model,
                 quality: extension_settings.sd.openai_quality,
-                size: `${width}x${height}`,
+                size: `${sizing.width}x${sizing.height}`,
                 references: Array.isArray(extraOptions.references) && extraOptions.references.length > 0 ? extraOptions.references : undefined,
                 ...transport,
             }),
@@ -6064,8 +6024,7 @@ async function generateZaiImage(prompt, signal, extraOptions = {}) {
  */
 async function generateOpenRouterImage(prompt, signal, extraOptions = {}) {
     const transport = getProfileTransportFields();
-    const targetWidth = extraOptions.width ?? extension_settings.sd.width;
-    const targetHeight = extraOptions.height ?? extension_settings.sd.height;
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
     const result = await fetch('/api/openrouter/image/generate', {
         method: 'POST',
         headers: generationRequestHeaders(extraOptions),
@@ -6073,7 +6032,8 @@ async function generateOpenRouterImage(prompt, signal, extraOptions = {}) {
         body: JSON.stringify({
             model: extension_settings.sd.model,
             prompt: prompt,
-            aspect_ratio: extraOptions.aspectRatio || getClosestAspectRatio(targetWidth, targetHeight, 'stability'),
+            aspect_ratio: sizing.aspectRatio || getClosestAspectRatio(sizing.width, sizing.height, 'stability'),
+            image_size: sizing.imageSize || undefined,
             references: Array.isArray(extraOptions.references) && extraOptions.references.length > 0 ? extraOptions.references : undefined,
             ...transport,
         }),
@@ -6089,6 +6049,8 @@ async function generateOpenRouterImage(prompt, signal, extraOptions = {}) {
 }
 
 async function generateWorkersAIImage(prompt, negativePrompt, signal, extraOptions = {}) {
+    const sizing = resolveProviderSizingPayload(extension_settings.sd, extraOptions);
+    const seed = extraOptions.seed ?? extension_settings.sd.seed;
     const result = await fetch('/api/sd/workersai/generate', {
         method: 'POST',
         headers: generationRequestHeaders(extraOptions),
@@ -6097,11 +6059,11 @@ async function generateWorkersAIImage(prompt, negativePrompt, signal, extraOptio
             prompt: prompt,
             negative_prompt: negativePrompt,
             model: extension_settings.sd.model,
-            width: extension_settings.sd.width,
-            height: extension_settings.sd.height,
+            width: sizing.width,
+            height: sizing.height,
             steps: extension_settings.sd.steps,
             scale: extension_settings.sd.scale,
-            seed: extension_settings.sd.seed >= 0 ? extension_settings.sd.seed : undefined,
+            seed: seed >= 0 ? seed : undefined,
             account_id: oai_settings.workers_ai_account_id,
         }),
     });

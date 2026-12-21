@@ -35,17 +35,31 @@ export const ZAI_COGVIDEO_SIZES = Object.freeze([
     '1280x720',
     '720x1280',
     '1024x1024',
+    '1920x1080',
     '1080x1920',
     '2048x1080',
     '3840x2160',
 ]);
 
+// downstream-limit(protocol): Default SD CFG scale range across standard backends
+const DEFAULT_CFG_BOUNDS = Object.freeze({ min: 1, max: 30, step: 0.1 });
+// downstream-limit(protocol): BFL flux-pro and flux-dev schemas enforce 1.5 <= guidance <= 5 and reject out-of-range requests with HTTP 422
+const BFL_CFG_BOUNDS = Object.freeze({ min: 1.5, max: 5, step: 0.1 });
+// downstream-limit(protocol): FAL.AI and AIMLAPI SD-like image schemas enforce 1 <= guidance_scale <= 20 and reject out-of-range requests with HTTP 422
+const FAL_AIML_CFG_BOUNDS = Object.freeze({ min: 1, max: 20, step: 0.1 });
+
 const GOOGLE_IMAGEN_RATIOS = Object.freeze(['1:1', '3:4', '4:3', '9:16', '16:9']);
+const GEMINI_IMAGE_RATIOS = Object.freeze(['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']);
+const STABILITY_RATIOS = Object.freeze(['1:1', '2:3', '3:2', '4:5', '5:4', '9:16', '16:9', '9:21', '21:9']);
+const MINIMAX_RATIOS = Object.freeze(['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9']);
+const BFL_ULTRA_RATIOS = Object.freeze(['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '9:21', '21:9']);
+const XAI_RATIOS = Object.freeze(['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '9:19.5', '19.5:9', '9:20', '20:9', '1:2', '2:1']);
 const VIDEO_RATIOS = Object.freeze(['16:9', '9:16']);
 const ZAI_VIDU_RATIOS = Object.freeze(['1:1', '16:9', '9:16']);
 const OPENAI_GPT_IMAGE_RATIOS = Object.freeze(['1:1', '2:3', '3:2']);
 const OPENAI_DALLE3_RATIOS = Object.freeze(['1:1', '9:16', '16:9']);
 const GOOGLE_OR_TIERS = Object.freeze(['', '1K', '2K', '4K']);
+const GOOGLE_IMAGEN4_TIERS = Object.freeze(['', '1K', '2K']);
 const XAI_TIERS = Object.freeze(['1K', '2K']);
 const DALLE2_SQUARE_SIZES = Object.freeze([512, 1024]);
 
@@ -85,7 +99,7 @@ export function isGeminiNativeImageModel(model) {
 
 export function isOpenAiGptImageModel(model) {
     const m = String(model || '').trim().toLowerCase();
-    return /^(?:gpt-image|chatgpt-image)/i.test(m);
+    return /(?:^|\/)(?:gpt-image|chatgpt-image)/i.test(m);
 }
 
 export function isAimlapiSdLikeModel(model) {
@@ -110,14 +124,20 @@ function makeProfile({
     sizingMode,
     resolutionTiers = [],
     fixedSquareSizes = [],
+    discreteSizes = [],
     supportedAspectRatios = SUPPORTED_ASPECT_RATIOS,
     pixelBounds = null,
     params = {},
 }) {
+    const supportsCfg = Boolean(params.supportsCfg);
+    const cfgBounds = Object.hasOwn(params, 'cfgBounds')
+        ? params.cfgBounds
+        : (supportsCfg ? DEFAULT_CFG_BOUNDS : null);
     return Object.freeze({
         sizingMode,
         resolutionTiers: Object.freeze([...resolutionTiers]),
         fixedSquareSizes: Object.freeze([...fixedSquareSizes]),
+        discreteSizes: Object.freeze([...discreteSizes]),
         supportedAspectRatios: Object.freeze([...supportedAspectRatios]),
         pixelBounds: pixelBounds ? makePixelBounds(pixelBounds) : null,
         params: Object.freeze({
@@ -129,11 +149,78 @@ function makeProfile({
             supportsDynamicAspectRatio: sizingMode !== 'fixed_square_sizes' && sizingMode !== 'model_controlled',
             supportsGoogleEnhance: false,
             supportsGoogleDuration: false,
+            googleDurations: Object.freeze([]),
             supportsBflUpsampling: false,
             promptStyleKind: 'natural',
             ...params,
+            cfgBounds,
         }),
     });
+}
+
+/**
+ * Aligns a CFG scale value to a backend's protocol-declared `cfgBounds`.
+ * Returns the numeric scale unchanged when the backend declares no bounds.
+ */
+export function clampCfgScaleToBounds(rawScale, cfgBounds) {
+    const numeric = Number(rawScale);
+    if (!cfgBounds || typeof cfgBounds !== 'object') {
+        return Number.isFinite(numeric) ? numeric : 7;
+    }
+    const min = Number(cfgBounds.min);
+    const max = Number(cfgBounds.max);
+    const step = Number(cfgBounds.step);
+    if (!Number.isFinite(min) || !Number.isFinite(max)) {
+        return Number.isFinite(numeric) ? numeric : 7;
+    }
+    const base = Number.isFinite(numeric) ? numeric : min;
+    const clamped = Math.min(max, Math.max(min, base));
+    if (Number.isFinite(step) && step > 0) {
+        const stepStr = String(step);
+        const decimals = stepStr.includes('.') ? stepStr.split('.')[1].length : 0;
+        const snapped = Math.round((clamped - min) / step) * step + min;
+        const bounded = Math.min(max, Math.max(min, snapped));
+        return Number(bounded.toFixed(decimals));
+    }
+    return clamped;
+}
+
+function parseDiscreteSize(sizeStr) {
+    const match = /^(\d+)x(\d+)$/i.exec(String(sizeStr || '').trim());
+    if (!match) return null;
+    const width = Number(match[1]);
+    const height = Number(match[2]);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        return null;
+    }
+    return { width, height, label: `${width}x${height}` };
+}
+
+export function pickClosestDiscreteSize(targetWidth, targetHeight, discreteSizes = []) {
+    const parsed = (Array.isArray(discreteSizes) ? discreteSizes : [])
+        .map(parseDiscreteSize)
+        .filter(Boolean);
+    if (parsed.length === 0) {
+        return null;
+    }
+    const w = normalizePositiveNumber(targetWidth, 1024);
+    const h = normalizePositiveNumber(targetHeight, 1024);
+    const targetLogRatio = Math.log(w / h);
+    const targetLogArea = Math.log(w * h);
+
+    let best = parsed[0];
+    let bestScore = Infinity;
+    for (const candidate of parsed) {
+        const ratioDist = Math.abs(Math.log(candidate.width / candidate.height) - targetLogRatio);
+        const areaDist = Math.abs(Math.log(candidate.width * candidate.height) - targetLogArea);
+        // Strongly prioritize aspect ratio fidelity, then closest pixel budget.
+        const score = (ratioDist * 4) + areaDist;
+        if (score < bestScore) {
+            bestScore = score;
+            best = candidate;
+        }
+    }
+    return best;
 }
 
 /**
@@ -273,6 +360,7 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
             if (lowerModel.endsWith('-ultra')) {
                 return makeProfile({
                     sizingMode: 'aspect_only',
+                    supportedAspectRatios: BFL_ULTRA_RATIOS,
                     params: {
                         supportsSteps: false,
                         supportsCfg: false,
@@ -290,6 +378,7 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
                 params: {
                     supportsSteps: !isPro11,
                     supportsCfg: !isPro11,
+                    cfgBounds: isPro11 ? null : BFL_CFG_BOUNDS,
                     supportsSeed: true,
                     supportsNegativePrompt: false,
                     supportsBflUpsampling: true,
@@ -301,10 +390,11 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
         case 'falai':
             return makeProfile({
                 sizingMode: 'pixel_budget',
-                pixelBounds: { minSide: 256, maxSide: 1440, align: 64, constraintCode: 'falai_max_1440' },
+                pixelBounds: { minSide: 256, maxSide: 1440, align: 32, constraintCode: 'falai_max_1440' },
                 params: {
                     supportsSteps: true,
                     supportsCfg: true,
+                    cfgBounds: FAL_AIML_CFG_BOUNDS,
                     supportsSeed: true,
                     supportsNegativePrompt: false,
                     promptStyleKind: 'tag_or_mixed',
@@ -315,11 +405,25 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
             if (isAimlapiSdLikeModel(lowerModel)) {
                 return makeProfile({
                     sizingMode: 'pixel_budget',
-                    pixelBounds: { minSide: 256, maxSide: 1440, align: 64, constraintCode: 'aimlapi_max_1440' },
+                    pixelBounds: { minSide: 256, maxSide: 1440, align: 32, constraintCode: 'aimlapi_max_1440' },
                     params: {
                         supportsSteps: true,
                         supportsCfg: true,
+                        cfgBounds: FAL_AIML_CFG_BOUNDS,
                         supportsSeed: true,
+                        supportsNegativePrompt: false,
+                        promptStyleKind: 'natural',
+                    },
+                });
+            }
+            if (isOpenAiGptImageModel(lowerModel)) {
+                return makeProfile({
+                    sizingMode: 'aspect_only',
+                    supportedAspectRatios: OPENAI_GPT_IMAGE_RATIOS,
+                    params: {
+                        supportsSteps: false,
+                        supportsCfg: false,
+                        supportsSeed: false,
                         supportsNegativePrompt: false,
                         promptStyleKind: 'natural',
                     },
@@ -349,6 +453,7 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
             if (/cogvideox/i.test(lowerModel)) {
                 return makeProfile({
                     sizingMode: 'pixel_budget',
+                    discreteSizes: ZAI_COGVIDEO_SIZES,
                     supportedAspectRatios: ZAI_VIDU_RATIOS,
                     pixelBounds: { minSide: 512, maxSide: 3840, align: 16, constraintCode: 'zai_cogvideo_sizes' },
                     params: { promptStyleKind: 'natural' },
@@ -361,8 +466,8 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
                     minSide: 512,
                     maxSide: 2048,
                     align: isGlmImage ? 32 : 16,
-                    maxPixels: isGlmImage ? null : ZAI_COGVIEW_MAX_PIXELS,
-                    constraintCode: isGlmImage ? '' : 'zai_cogview_max_pixels',
+                    maxPixels: ZAI_COGVIEW_MAX_PIXELS,
+                    constraintCode: 'zai_cogview_max_pixels',
                 },
                 params: { promptStyleKind: 'natural' },
             });
@@ -370,14 +475,16 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
 
         case 'google': {
             if (/^veo-/i.test(lowerModel)) {
+                const isVeo3 = /^veo-3/i.test(lowerModel);
                 return makeProfile({
                     sizingMode: 'aspect_only',
                     supportedAspectRatios: VIDEO_RATIOS,
                     params: {
-                        supportsSeed: true,
+                        supportsSeed: isVeo3,
                         supportsNegativePrompt: true,
                         supportsGoogleEnhance: effectiveGoogleApi === 'vertexai',
                         supportsGoogleDuration: true,
+                        googleDurations: Object.freeze(isVeo3 ? [4, 6, 8] : [6, 8]),
                         promptStyleKind: 'natural',
                     },
                 });
@@ -388,7 +495,7 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
                 return makeProfile({
                     sizingMode: supportsImageSize ? 'resolution_tier' : 'aspect_only',
                     resolutionTiers: supportsImageSize ? GOOGLE_OR_TIERS : [],
-                    supportedAspectRatios: SUPPORTED_ASPECT_RATIOS,
+                    supportedAspectRatios: GEMINI_IMAGE_RATIOS,
                     params: {
                         supportsSeed: true,
                         supportsNegativePrompt: true,
@@ -399,8 +506,10 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
                 });
             }
             const isVertex = effectiveGoogleApi === 'vertexai';
+            const isImagen4 = /^imagen-4/i.test(lowerModel);
             return makeProfile({
-                sizingMode: 'aspect_only',
+                sizingMode: isImagen4 ? 'resolution_tier' : 'aspect_only',
+                resolutionTiers: isImagen4 ? GOOGLE_IMAGEN4_TIERS : [],
                 supportedAspectRatios: GOOGLE_IMAGEN_RATIOS,
                 params: {
                     supportsSeed: isVertex,
@@ -416,7 +525,7 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
             return makeProfile({
                 sizingMode: 'resolution_tier',
                 resolutionTiers: GOOGLE_OR_TIERS,
-                supportedAspectRatios: SUPPORTED_ASPECT_RATIOS,
+                supportedAspectRatios: GEMINI_IMAGE_RATIOS,
                 params: {
                     supportsSeed: false,
                     supportsNegativePrompt: false,
@@ -430,7 +539,7 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
                 return makeProfile({
                     sizingMode: 'resolution_tier',
                     resolutionTiers: XAI_TIERS,
-                    supportedAspectRatios: SUPPORTED_ASPECT_RATIOS,
+                    supportedAspectRatios: XAI_RATIOS,
                     params: {
                         supportsSeed: false,
                         supportsNegativePrompt: false,
@@ -484,7 +593,7 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
         case 'stability':
             return makeProfile({
                 sizingMode: 'aspect_only',
-                supportedAspectRatios: SUPPORTED_ASPECT_RATIOS,
+                supportedAspectRatios: STABILITY_RATIOS,
                 params: {
                     supportsSeed: true,
                     supportsNegativePrompt: true,
@@ -495,7 +604,7 @@ export function resolveBackendProfile(sdSettings = {}, runtimeContext = {}) {
         case 'minimax':
             return makeProfile({
                 sizingMode: 'aspect_only',
-                supportedAspectRatios: SUPPORTED_ASPECT_RATIOS,
+                supportedAspectRatios: MINIMAX_RATIOS,
                 params: {
                     supportsSeed: true,
                     supportsNegativePrompt: false,
@@ -634,8 +743,12 @@ export function inferLegacySizingState(sdSettings = {}, profile = null) {
                 aspectRatio: ratio,
                 targetArea: preset.area,
                 align,
+                bounds,
             });
-            if (candidate.width === width && candidate.height === height) {
+            const resolvedCandidate = activeProfile.discreteSizes.length > 0
+                ? (pickClosestDiscreteSize(candidate.width, candidate.height, activeProfile.discreteSizes) || candidate)
+                : candidate;
+            if (resolvedCandidate.width === width && resolvedCandidate.height === height) {
                 return {
                     sizePreset: preset.id,
                     defaultAspectRatio: activeProfile.supportedAspectRatios.length > 0
@@ -692,8 +805,14 @@ export function computeSyncedDimensionsForControls({
             aspectRatio: ratio,
             targetArea: PIXEL_BUDGET_AREAS[sizePreset],
             bounds: activeProfile.pixelBounds,
-            supportedAspectRatios: activeProfile.supportedAspectRatios,
+            supportedAspectRatios: activeProfile.discreteSizes.length > 0 ? activeProfile.supportedAspectRatios : null,
         });
+        if (activeProfile.discreteSizes.length > 0) {
+            const snapped = pickClosestDiscreteSize(dims.width, dims.height, activeProfile.discreteSizes);
+            if (snapped) {
+                return { width: snapped.width, height: snapped.height };
+            }
+        }
         return { width: dims.width, height: dims.height };
     }
 
@@ -719,14 +838,19 @@ export function resolveDimensionsForSizing(sdSettings = {}, {
     aspectRatio = '',
     width = undefined,
     height = undefined,
+    resolutionTier: requestedResolutionTier = '',
     profile = null,
     runtimeContext = {},
     novelUnlimited = false,
 } = {}) {
     const activeProfile = profile || resolveBackendProfile(sdSettings, runtimeContext);
     const inferred = inferLegacySizingState(sdSettings, activeProfile);
-    const resolutionTier = inferred.resolutionTier;
+    const tierOverride = String(requestedResolutionTier ?? '').trim().toUpperCase();
+    const resolutionTier = tierOverride
+        ? resolveEffectiveResolutionTier({ ...sdSettings, resolution_tier: tierOverride }, activeProfile)
+        : inferred.resolutionTier;
 
+    const hasExplicitDimensions = width !== undefined && height !== undefined;
     const baseWidth = Math.round(normalizePositiveNumber(width ?? sdSettings?.width, 512));
     const baseHeight = Math.round(normalizePositiveNumber(height ?? sdSettings?.height, 512));
     const requestedRatio = String(aspectRatio ?? '').trim();
@@ -742,23 +866,44 @@ export function resolveDimensionsForSizing(sdSettings = {}, {
     }
 
     if (activeProfile.sizingMode === 'fixed_square_sizes') {
-        const size = inferred.fixedSquareSize || 1024;
+        const size = hasExplicitDimensions
+            ? (baseWidth <= 512 && baseHeight <= 512 ? 512 : 1024)
+            : (inferred.fixedSquareSize || 1024);
         return {
             width: size,
             height: size,
             aspectRatio: '1:1',
             resolutionTier: '',
-            constrained: false,
+            constrained: hasExplicitDimensions && (size !== baseWidth || size !== baseHeight),
         };
     }
 
-    const effectiveRatio = requestedRatio
-        ? (activeProfile.supportedAspectRatios.length > 0
-            ? pickClosestAspectRatio(requestedRatio, activeProfile.supportedAspectRatios)
-            : parseAspectRatio(requestedRatio).normalized)
-        : inferred.defaultAspectRatio;
+    const freeRatioPixelBudget = activeProfile.sizingMode === 'pixel_budget' && activeProfile.discreteSizes.length === 0;
+    let effectiveRatio;
+    if (requestedRatio) {
+        effectiveRatio = freeRatioPixelBudget
+            ? parseAspectRatio(requestedRatio).normalized
+            : (activeProfile.supportedAspectRatios.length > 0
+                ? pickClosestAspectRatio(requestedRatio, activeProfile.supportedAspectRatios)
+                : parseAspectRatio(requestedRatio).normalized);
+    } else if (hasExplicitDimensions) {
+        effectiveRatio = activeProfile.supportedAspectRatios.length > 0
+            ? pickClosestAspectRatio(baseWidth / baseHeight, activeProfile.supportedAspectRatios)
+            : `${baseWidth}:${baseHeight}`;
+    } else {
+        effectiveRatio = inferred.defaultAspectRatio;
+    }
 
     if (activeProfile.sizingMode === 'resolution_tier' || activeProfile.sizingMode === 'aspect_only') {
+        if (hasExplicitDimensions && !requestedRatio) {
+            return {
+                width: baseWidth,
+                height: baseHeight,
+                aspectRatio: effectiveRatio || '1:1',
+                resolutionTier,
+                constrained: false,
+            };
+        }
         const dims = resolveAspectRatioDimensions({
             aspectRatio: effectiveRatio || '1:1',
             width: baseWidth,
@@ -782,7 +927,19 @@ export function resolveDimensionsForSizing(sdSettings = {}, {
         && Boolean(novelUnlimited);
 
     // Explicit width/height override (e.g. caller passed exact dimensions)
-    if (width !== undefined && height !== undefined) {
+    if (hasExplicitDimensions) {
+        if (activeProfile.discreteSizes.length > 0) {
+            const snapped = pickClosestDiscreteSize(baseWidth, baseHeight, activeProfile.discreteSizes);
+            if (snapped) {
+                return {
+                    width: snapped.width,
+                    height: snapped.height,
+                    aspectRatio: requestedRatio ? effectiveRatio : pickClosestAspectRatio(snapped.width / snapped.height, activeProfile.supportedAspectRatios),
+                    resolutionTier: '',
+                    constrained: snapped.width !== baseWidth || snapped.height !== baseHeight,
+                };
+            }
+        }
         const fitted = activeProfile.pixelBounds
             ? fitDimensionsToBounds(baseWidth, baseHeight, activeProfile.pixelBounds)
             : { width: baseWidth, height: baseHeight, constrained: false };
@@ -797,6 +954,18 @@ export function resolveDimensionsForSizing(sdSettings = {}, {
 
     // Non-dynamic call under `custom` keeps exact user-configured W×H (fitted into backend bounds).
     if (!requestedRatio && !isStandardPreset) {
+        if (activeProfile.discreteSizes.length > 0) {
+            const snapped = pickClosestDiscreteSize(baseWidth, baseHeight, activeProfile.discreteSizes);
+            if (snapped) {
+                return {
+                    width: snapped.width,
+                    height: snapped.height,
+                    aspectRatio: pickClosestAspectRatio(snapped.width / snapped.height, activeProfile.supportedAspectRatios),
+                    resolutionTier: '',
+                    constrained: snapped.width !== baseWidth || snapped.height !== baseHeight,
+                };
+            }
+        }
         if (novelOpusFree) {
             const dims = resolveAspectRatioDimensions({
                 aspectRatio: inferred.defaultAspectRatio || '1:1',
@@ -831,9 +1000,21 @@ export function resolveDimensionsForSizing(sdSettings = {}, {
         height: baseHeight,
         targetArea,
         bounds: activeProfile.pixelBounds,
-        supportedAspectRatios: activeProfile.supportedAspectRatios,
+        supportedAspectRatios: freeRatioPixelBudget ? null : activeProfile.supportedAspectRatios,
         novelOpusFree,
     });
+    if (activeProfile.discreteSizes.length > 0) {
+        const snapped = pickClosestDiscreteSize(dims.width, dims.height, activeProfile.discreteSizes);
+        if (snapped) {
+            return {
+                width: snapped.width,
+                height: snapped.height,
+                aspectRatio: dims.aspectRatio,
+                resolutionTier: '',
+                constrained: snapped.width !== dims.width || snapped.height !== dims.height || Boolean(dims.constrained),
+            };
+        }
+    }
     return {
         width: dims.width,
         height: dims.height,
@@ -921,5 +1102,146 @@ export function formatCompactSizingBadge(sdSettings = {}, runtimeContext = {}) {
         sourceLabel,
         sizingLabel,
         text: parts.join(' · '),
+    };
+}
+
+/**
+ * Computes exact wire-ready dimensions, aspect ratio, and resolution tier for
+ * every frontend image generator across all 26 sources.
+ */
+export function resolveProviderSizingPayload(sdSettings = {}, extraOptions = {}, runtimeContext = {}) {
+    const profile = resolveBackendProfile(sdSettings, runtimeContext);
+    const source = String(sdSettings?.source || '').trim().toLowerCase();
+    const model = String(sdSettings?.model || '').trim().toLowerCase();
+
+    const hasExplicitDimensions = extraOptions?.width !== undefined && extraOptions?.height !== undefined;
+    const rawW = Math.round(normalizePositiveNumber(extraOptions?.width ?? sdSettings?.width, 512));
+    const rawH = Math.round(normalizePositiveNumber(extraOptions?.height ?? sdSettings?.height, 512));
+    const reqRatio = String(extraOptions?.aspectRatio || '').trim();
+    const freeRatioPixelBudget = profile.sizingMode === 'pixel_budget' && profile.discreteSizes.length === 0;
+
+    let effectiveRatio = '';
+    if (profile.sizingMode === 'model_controlled') {
+        effectiveRatio = '';
+    } else if (reqRatio) {
+        effectiveRatio = freeRatioPixelBudget
+            ? parseAspectRatio(reqRatio).normalized
+            : (profile.supportedAspectRatios.length > 0
+                ? pickClosestAspectRatio(reqRatio, profile.supportedAspectRatios)
+                : parseAspectRatio(reqRatio).normalized);
+    } else if (hasExplicitDimensions) {
+        effectiveRatio = profile.supportedAspectRatios.length > 0
+            ? pickClosestAspectRatio(rawW / rawH, profile.supportedAspectRatios)
+            : `${rawW}:${rawH}`;
+    } else if (profile.supportedAspectRatios.length > 0) {
+        effectiveRatio = resolveDefaultAspectRatio(sdSettings, profile);
+    }
+
+    const rawTier = String(extraOptions?.resolutionTier || '').trim().toUpperCase();
+    const effectiveTier = profile.sizingMode === 'resolution_tier'
+        ? resolveEffectiveResolutionTier({ ...sdSettings, resolution_tier: rawTier || sdSettings?.resolution_tier }, profile)
+        : '';
+
+    if (source === 'openai' || (source === 'aimlapi' && isOpenAiGptImageModel(model))) {
+        if (/dall-e-2/.test(model)) {
+            const side = (rawW <= 512 && rawH <= 512) ? 512 : 1024;
+            return {
+                width: side,
+                height: side,
+                aspectRatio: '1:1',
+                imageSize: '',
+                xaiResolution: '',
+                openaiSize: `${side}x${side}`,
+                profile,
+            };
+        }
+        if (/sora-2/.test(model)) {
+            const landscape = effectiveRatio ? effectiveRatio === '16:9' : (rawW >= rawH);
+            const width = landscape ? 1280 : 720;
+            const height = landscape ? 720 : 1280;
+            return {
+                width,
+                height,
+                aspectRatio: landscape ? '16:9' : '9:16',
+                imageSize: '',
+                xaiResolution: '',
+                openaiSize: `${width}x${height}`,
+                profile,
+            };
+        }
+        const isDalle3 = /dall-e-3/.test(model);
+        const isGptImg = isOpenAiGptImageModel(model);
+        let width = 1024;
+        let height = 1024;
+        const parsed = effectiveRatio ? parseAspectRatio(effectiveRatio) : { w: rawW, h: rawH };
+        const numericRatio = parsed.w / parsed.h;
+        if (isDalle3) {
+            if (numericRatio < 0.95) height = 1792;
+            else if (numericRatio > 1.05) width = 1792;
+        } else if (isGptImg) {
+            if (numericRatio < 0.95) height = 1536;
+            else if (numericRatio > 1.05) width = 1536;
+        }
+        return {
+            width,
+            height,
+            aspectRatio: effectiveRatio || '1:1',
+            imageSize: '',
+            xaiResolution: '',
+            openaiSize: `${width}x${height}`,
+            profile,
+        };
+    }
+
+    if (profile.sizingMode === 'pixel_budget') {
+        if (profile.discreteSizes.length > 0) {
+            const snapped = pickClosestDiscreteSize(rawW, rawH, profile.discreteSizes);
+            const width = snapped ? snapped.width : rawW;
+            const height = snapped ? snapped.height : rawH;
+            return {
+                width,
+                height,
+                aspectRatio: effectiveRatio,
+                imageSize: '',
+                xaiResolution: '',
+                openaiSize: `${width}x${height}`,
+                profile,
+            };
+        }
+        const bounds = profile.pixelBounds;
+        const fitted = bounds
+            ? fitDimensionsToBounds(rawW, rawH, bounds)
+            : { width: rawW, height: rawH };
+        return {
+            width: fitted.width,
+            height: fitted.height,
+            aspectRatio: effectiveRatio,
+            imageSize: '',
+            xaiResolution: '',
+            openaiSize: `${fitted.width}x${fitted.height}`,
+            profile,
+        };
+    }
+
+    if (profile.sizingMode === 'resolution_tier') {
+        return {
+            width: rawW,
+            height: rawH,
+            aspectRatio: effectiveRatio,
+            imageSize: (source === 'google' || source === 'openrouter') ? effectiveTier : '',
+            xaiResolution: source === 'xai' && effectiveTier ? effectiveTier.toLowerCase() : '',
+            openaiSize: `${rawW}x${rawH}`,
+            profile,
+        };
+    }
+
+    return {
+        width: rawW,
+        height: rawH,
+        aspectRatio: effectiveRatio,
+        imageSize: '',
+        xaiResolution: '',
+        openaiSize: `${rawW}x${rawH}`,
+        profile,
     };
 }
