@@ -4,7 +4,7 @@ import { describe, test, expect, afterEach, jest } from '@jest/globals';
 import {
     cardAppFileEditPath,
     parseCardAppFilePath,
-} from '../../public/scripts/extensions/character-editor-assistant/studio/file-path.js';
+} from '../../public/scripts/extensions/card-app/studio/file-path.js';
 
 const origLuker = globalThis.Luker;
 const origFetch = globalThis.fetch;
@@ -34,7 +34,7 @@ describe('CardApp Studio file-api HTTP status propagation', () => {
             return { ok: false, status: 500, text: async () => 'Disk error' };
         });
 
-        const { fetchFileContent } = await import('../../public/scripts/extensions/character-editor-assistant/studio/file-api.js');
+        const { fetchFileContent } = await import('../../public/scripts/extensions/card-app/studio/file-api.js');
 
         await expect(fetchFileContent('char1', 'missing.js')).rejects.toMatchObject({ status: 404 });
         await expect(fetchFileContent('char1', 'broken.js')).rejects.toMatchObject({ status: 500 });

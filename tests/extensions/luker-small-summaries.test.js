@@ -6,25 +6,11 @@
 import { describe, test, expect } from '@jest/globals';
 import { renderTemplateParts } from '../../public/scripts/lens-shared/behavior-summary.js';
 import {
-    buildCeaSummaryModel,
-} from '../../public/scripts/extensions/character-editor-assistant/behavior-summary-model.js';
-import {
-    buildCpaSummaryModel,
-} from '../../public/scripts/extensions/completion-preset-assistant/behavior-summary-model.js';
+    buildCardAppSummaryModel,
+} from '../../public/scripts/extensions/card-app/behavior-summary-model.js';
 import {
     buildHookOrderSummaryModel,
 } from '../../public/scripts/extensions/hook-order/behavior-summary-model.js';
-import {
-    buildBaseSystemPrompt,
-    buildOrchestratorOptimizeModeBlock,
-    buildJailbreakOnlyModeBlock,
-} from '../../public/scripts/lens-shared/targets/preset-prompts.js';
-
-const DEFAULT_CPA_PROMPTS = Object.freeze({
-    iterBaseSystemPrompt: buildBaseSystemPrompt(),
-    iterModePromptOrchestratorOptimize: buildOrchestratorOptimizeModeBlock(),
-    iterModePromptJailbreakOnly: buildJailbreakOnlyModeBlock(),
-});
 
 function renderModel(model) {
     expect(model).toBeTruthy();
@@ -71,102 +57,46 @@ function tokenFieldKeys(model) {
     return keys;
 }
 
-describe('buildCeaSummaryModel', () => {
-    test('reports retry count and Workbench Settings note with interactive retry field binding', () => {
-        const model = buildCeaSummaryModel({
+describe('buildCardAppSummaryModel', () => {
+    test('reports auto-apply state, retry count, and Workbench API & Feature Presets routing note', () => {
+        const model = buildCardAppSummaryModel({
             toolCallRetryMax: 2,
+            autoApprove: false,
         });
 
         expect(model.tone).toBe('active');
         expect(model.rows).toHaveLength(1);
         expect(model.warnings).toEqual([]);
         expect(model.dormantFields).toEqual([]);
-        expect(tokenFieldKeys(model)).toEqual(new Set(['toolCallRetryMax']));
+        expect(tokenFieldKeys(model)).toEqual(new Set(['autoApprove', 'toolCallRetryMax']));
 
         const { fullText } = renderModel(model);
         expect(fullText).toContain('2');
-        expect(fullText).toContain('Workbench → Settings');
+        expect(fullText).toContain('Workbench → API & Feature Presets');
     });
 
-    test('reports retry tones without upper cap', () => {
-        const zeroModel = buildCeaSummaryModel({ toolCallRetryMax: 0 });
+    test('reports retry tones without upper cap and reflects auto-apply toggle', () => {
+        const zeroModel = buildCardAppSummaryModel({ toolCallRetryMax: 0, autoApprove: true });
         expect(zeroModel.rows[0].tokens.toolCallRetryMax.text).toBe('0');
         expect(zeroModel.rows[0].tokens.toolCallRetryMax.tone).toBe('off');
+        expect(zeroModel.rows[0].tokens.autoApprove.tone).toBe('warn');
 
-        const uncappedModel = buildCeaSummaryModel({ toolCallRetryMax: 99 });
+        const uncappedModel = buildCardAppSummaryModel({ toolCallRetryMax: 99 });
         expect(uncappedModel.rows[0].tokens.toolCallRetryMax.text).toBe('99');
         expect(uncappedModel.rows[0].tokens.toolCallRetryMax.tone).toBe('active');
 
-        const negativeModel = buildCeaSummaryModel({ toolCallRetryMax: -5 });
+        const negativeModel = buildCardAppSummaryModel({ toolCallRetryMax: -5 });
         expect(negativeModel.rows[0].tokens.toolCallRetryMax.text).toBe('0');
         expect(negativeModel.rows[0].tokens.toolCallRetryMax.tone).toBe('off');
     });
 
     test('routes template and role labels through the provided i18n function', () => {
-        const model = buildCeaSummaryModel({
+        const model = buildCardAppSummaryModel({
             toolCallRetryMax: 1,
             i18n: (s) => `[T]${s}`,
         });
         expect(model.rows[0].role).toMatch(/^\[T\]/);
         expect(model.rows[0].template).toMatch(/^\[T\]/);
-    });
-});
-
-describe('buildCpaSummaryModel', () => {
-    test('reports all 3 prompts using defaults with all 3 field keys linked', () => {
-        const model = buildCpaSummaryModel({
-            ...DEFAULT_CPA_PROMPTS,
-            defaultPrompts: DEFAULT_CPA_PROMPTS,
-        });
-
-        expect(model.tone).toBe('active');
-        expect(model.rows).toHaveLength(1);
-        expect(model.warnings).toEqual([]);
-        expect(model.dormantFields).toEqual([]);
-
-        const { fullText } = renderModel(model);
-        expect(fullText).toContain('3');
-        expect(model.rows[0].tokens.promptStatus.field).toEqual([
-            'iterBaseSystemPrompt',
-            'iterModePromptOrchestratorOptimize',
-            'iterModePromptJailbreakOnly',
-        ]);
-    });
-
-    test('reports N/3 custom overrides (including cleared empty prompt) linking only overridden fields', () => {
-        const oneCustom = buildCpaSummaryModel({
-            iterBaseSystemPrompt: 'Custom base instructions',
-            iterModePromptOrchestratorOptimize: DEFAULT_CPA_PROMPTS.iterModePromptOrchestratorOptimize,
-            iterModePromptJailbreakOnly: DEFAULT_CPA_PROMPTS.iterModePromptJailbreakOnly,
-            defaultPrompts: DEFAULT_CPA_PROMPTS,
-        });
-        expect(renderModel(oneCustom).fullText).toContain('1/3');
-        expect(oneCustom.rows[0].tokens.customCount.field).toEqual(['iterBaseSystemPrompt']);
-
-        const twoCustom = buildCpaSummaryModel({
-            iterBaseSystemPrompt: DEFAULT_CPA_PROMPTS.iterBaseSystemPrompt,
-            iterModePromptOrchestratorOptimize: '',
-            iterModePromptJailbreakOnly: 'Custom JB',
-            defaultPrompts: DEFAULT_CPA_PROMPTS,
-        });
-        expect(renderModel(twoCustom).fullText).toContain('2/3');
-        expect(twoCustom.rows[0].tokens.customCount.field).toEqual([
-            'iterModePromptOrchestratorOptimize',
-            'iterModePromptJailbreakOnly',
-        ]);
-
-        const allCustom = buildCpaSummaryModel({
-            iterBaseSystemPrompt: 'A',
-            iterModePromptOrchestratorOptimize: 'B',
-            iterModePromptJailbreakOnly: 'C',
-            defaultPrompts: DEFAULT_CPA_PROMPTS,
-        });
-        expect(renderModel(allCustom).fullText).toContain('3/3');
-        expect(allCustom.rows[0].tokens.customCount.field).toEqual([
-            'iterBaseSystemPrompt',
-            'iterModePromptOrchestratorOptimize',
-            'iterModePromptJailbreakOnly',
-        ]);
     });
 });
 
@@ -214,6 +144,7 @@ describe('buildHookOrderSummaryModel', () => {
         });
 
         expect(model.tone).toBe('active');
+        expect(model.rows).toHaveLength(1);
         const { fullText } = renderModel(model);
         expect(fullText).toContain('3');
         expect(fullText).toContain('2');

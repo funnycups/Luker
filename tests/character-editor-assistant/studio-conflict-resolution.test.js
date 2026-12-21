@@ -8,8 +8,8 @@ import lodash from 'lodash';
 import { createEngine } from '../../public/scripts/lib/edits/engine.js';
 import { createSetOp } from '../../public/scripts/lib/edits/ops/set.js';
 import { createUnsetOp } from '../../public/scripts/lib/edits/ops/unset.js';
-import { createCardAppPatchFileOp } from '../../public/scripts/extensions/character-editor-assistant/studio/cardapp-patch-op.js';
-import { createCardAppRenameFileOp } from '../../public/scripts/extensions/character-editor-assistant/studio/cardapp-rename-op.js';
+import { createCardAppPatchFileOp } from '../../public/scripts/extensions/card-app/studio/cardapp-patch-op.js';
+import { createCardAppRenameFileOp } from '../../public/scripts/extensions/card-app/studio/cardapp-rename-op.js';
 
 let nextPopupAction = null;
 
@@ -120,7 +120,7 @@ beforeAll(async () => {
         return { ok: true, status: 200, text: async () => '', json: async () => ({ ok: true }) };
     });
 
-    ({ sendAIMessage, TOOL_NAMES } = await import('../../public/scripts/extensions/character-editor-assistant/studio/ai-chat.js'));
+    ({ sendAIMessage, TOOL_NAMES } = await import('../../public/scripts/extensions/card-app/studio/ai-chat.js'));
 });
 
 beforeEach(() => {

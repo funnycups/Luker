@@ -9,8 +9,8 @@ import DiffMatchPatch from 'diff-match-patch';
 import { createEngine } from '../../public/scripts/lib/edits/engine.js';
 import { createSetOp } from '../../public/scripts/lib/edits/ops/set.js';
 import { createUnsetOp } from '../../public/scripts/lib/edits/ops/unset.js';
-import { createCardAppPatchFileOp } from '../../public/scripts/extensions/character-editor-assistant/studio/cardapp-patch-op.js';
-import { createCardAppRenameFileOp } from '../../public/scripts/extensions/character-editor-assistant/studio/cardapp-rename-op.js';
+import { createCardAppPatchFileOp } from '../../public/scripts/extensions/card-app/studio/cardapp-patch-op.js';
+import { createCardAppRenameFileOp } from '../../public/scripts/extensions/card-app/studio/cardapp-rename-op.js';
 import { createRegexEngine } from '../../public/scripts/extensions/regex/engine-core.js';
 import { createTestResolveTaskAi } from '../_mock-task-ai.js';
 
@@ -307,8 +307,8 @@ beforeAll(async () => {
         return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
     });
 
-    ({ openCardAppStudio } = await import('../../public/scripts/extensions/character-editor-assistant/studio/studio.js'));
-    ({ executeTool, applyPatch, TOOL_NAMES } = await import('../../public/scripts/extensions/character-editor-assistant/studio/ai-chat.js'));
+    ({ openCardAppStudio } = await import('../../public/scripts/extensions/card-app/studio/studio.js'));
+    ({ executeTool, applyPatch, TOOL_NAMES } = await import('../../public/scripts/extensions/card-app/studio/ai-chat.js'));
     applyPatchRef = applyPatch;
 });
 

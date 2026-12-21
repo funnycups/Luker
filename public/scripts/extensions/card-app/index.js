@@ -6,6 +6,7 @@ import { createContainer, destroyContainer, injectScopedCSS, loadEntryModule, sh
 import { buildContext } from './context.js';
 import { activateRendererBridge, deactivateRendererBridge } from './renderer.js';
 import { i18n as t } from './i18n.js';
+import { ensureCardAppSettings } from './defaults.js';
 
 const __ctx = Luker.getContext();
 const eventSource = __ctx.eventSource;
@@ -18,7 +19,7 @@ const updateCharacterState = __ctx.updateCharacterState;
 
 const MODULE_NAME = 'card-app';
 
-// Namespace owned by character-editor-assistant Studio. CardApp init errors are
+// Namespace owned by CardApp Studio. CardApp init errors are
 // appended here as a system message so the next Studio session can self-diagnose
 // without the user having to read DevTools or paste stack traces.
 const STUDIO_SESSION_NAMESPACE = 'cardapp_studio_sessions';
@@ -407,13 +408,29 @@ export function isActive() {
 // Register event listeners
 eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
 
-// Expose public API for plugins (e.g. character-editor-assistant's CardApp Studio)
+// Expose public API for plugins (including CardApp Studio)
 registerExtensionApi('card-app', {
     reloadCardApp,
     isActive,
     getCardAppConfig,
     getCharId,
 });
+
+const initSettingsUi = async () => {
+    ensureCardAppSettings(getContext());
+    const { createCardAppSettingsUi } = await import('./settings-ui.js');
+    const settingsUi = createCardAppSettingsUi({ getContext });
+    settingsUi.ensureUi();
+    settingsUi.refreshUiState();
+};
+
+if (typeof jQuery === 'function') {
+    jQuery(() => {
+        void initSettingsUi().catch(err => console.error(`[${MODULE_NAME}] Failed to mount settings`, err));
+    });
+} else if (typeof document !== 'undefined') {
+    void initSettingsUi().catch(err => console.error(`[${MODULE_NAME}] Failed to mount settings`, err));
+}
 
 registerCardBindingSlot({
     id: 'card-app',

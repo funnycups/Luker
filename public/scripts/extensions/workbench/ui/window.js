@@ -352,6 +352,10 @@ export function createWindow({
 
     function apply({ keepVisibleForExit = false } = {}) {
         if (destroyed) return;
+        const nextCollapsedAttr = collapsed ? 'true' : 'false';
+        if (layer.dataset.collapsed !== nextCollapsedAttr) {
+            layer.dataset.collapsed = nextCollapsedAttr;
+        }
         const prevCompact = compact;
         compact = isCompactWidth(vw);
         if (prevCompact !== compact) {

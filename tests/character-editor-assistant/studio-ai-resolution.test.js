@@ -137,11 +137,14 @@ beforeAll(async () => {
         }
         return { ok: true, json: async () => ({ commits: [] }) };
     });
-    ({ openCardAppStudio } = await import('../../public/scripts/extensions/character-editor-assistant/studio/studio.js'));
+    ({ openCardAppStudio } = await import('../../public/scripts/extensions/card-app/studio/studio.js'));
 });
 
 beforeEach(() => {
     document.body.innerHTML = '';
+    delete mockCtx.extensionSettings.card_app;
+    delete mockCtx.extensionSettings.workbench;
+    mockCtx.extensionSettings.character_editor_assistant = {};
     rawCharacters.splice(0, rawCharacters.length, {
         name: 'Alice',
         avatar: 'alice.png',
@@ -267,8 +270,12 @@ describe('CardApp Studio AI resolution', () => {
         }));
     });
 
-    test('enforces ceaSettings.toolCallRetryMax on repeated invalid tool calls', async () => {
-        mockCtx.extensionSettings.character_editor_assistant.toolCallRetryMax = 1;
+    test('enforces cardAppSettings.toolCallRetryMax on repeated invalid tool calls', async () => {
+        mockCtx.extensionSettings.card_app = {
+            toolCallRetryMax: 1,
+            cardAppStudioSystemPrompt: 'Test prompt',
+            migratedFromLegacyCea: true,
+        };
         generateTaskMock.mockImplementation(async () => ({
             assistantText: '',
             toolCalls: [{ id: 'tc-bad', name: 'cardapp_write_file', args: {} }],
@@ -281,7 +288,7 @@ describe('CardApp Studio AI resolution', () => {
             const chatEl = document.querySelector('[data-studio-chat]');
             expect(chatEl.textContent).toContain('Error:');
         } finally {
-            delete mockCtx.extensionSettings.character_editor_assistant.toolCallRetryMax;
+            delete mockCtx.extensionSettings.card_app;
         }
     });
 });

@@ -226,34 +226,33 @@ describe('platform task AI assignment and native drawer controls without Workben
         };
         globalThis.Luker = { getContext: () => ctx };
 
-        // Pure workbench-only extension (CPA -> preset) renders no task AI group when Workbench is disabled
-        const cpaDef = {
+        // Pure workbench-only extension (orchestrator -> orch) renders no task AI group when Workbench is disabled
+        const orchDef = {
             apiVersion: 1,
-            id: 'completion-preset-assistant',
-            extension: 'completion-preset-assistant',
-            title: 'CPA',
+            id: 'orchestrator',
+            extension: 'orchestrator',
+            title: 'Orchestrator',
             store: { get: () => false, set: () => {} },
             groups: [{ id: 'g', title: 'G', fields: [{ key: 'on', type: 'toggle', label: 'On' }] }],
         };
-        const cpaView = renderNativeSettings(cpaDef, '#extensions_settings2', { id: 'cpa_native_block', open: true });
-        expect(cpaView.el.querySelector('[data-group-id="task_ai_assignment"]')).toBeNull();
-        cpaView.destroy();
+        const orchView = renderNativeSettings(orchDef, '#extensions_settings2', { id: 'orch_native_block', open: true });
+        expect(orchView.el.querySelector('[data-group-id="task_ai_assignment"]')).toBeNull();
+        orchView.destroy();
 
-        // CEA (card + world) keeps card, drops workbench-only world, and surfaces shared default reset
-        const ceaDef = {
+        // CardApp keeps card-app-studio when Workbench is disabled and surfaces shared default reset
+        const cardAppDef = {
             apiVersion: 1,
-            id: 'character-editor-assistant',
-            extension: 'character-editor-assistant',
-            title: 'CEA',
+            id: 'card-app',
+            extension: 'card-app',
+            title: 'CardApp',
             store: { get: () => false, set: () => {} },
             groups: [{ id: 'g', title: 'G', fields: [{ key: 'on', type: 'toggle', label: 'On' }] }],
         };
-        const ceaView = renderNativeSettings(ceaDef, '#extensions_settings2', { id: 'cea_native_block', open: true });
-        expect(ceaView.el.querySelector('select[data-task-ai-target="card"][data-task-ai-field="connection"]')).not.toBeNull();
-        expect(ceaView.el.querySelector('select[data-task-ai-target="world"]')).toBeNull();
+        const cardAppView = renderNativeSettings(cardAppDef, '#extensions_settings2', { id: 'cardapp_native_block', open: true });
+        expect(cardAppView.el.querySelector('select[data-task-ai-target="card-app-studio"][data-task-ai-field="connection"]')).not.toBeNull();
 
-        const resetRow = ceaView.el.querySelector('[data-field-key="taskAi.default.reset"]');
-        const resetBtn = ceaView.el.querySelector('[data-task-ai-reset-shared-default="true"]');
+        const resetRow = cardAppView.el.querySelector('[data-field-key="taskAi.default.reset"]');
+        const resetBtn = cardAppView.el.querySelector('[data-task-ai-reset-shared-default="true"]');
         expect(resetRow.hidden).toBe(false);
         expect(resetRow.textContent).toContain('LegacySharedConn');
         expect(resetRow.textContent).toContain('LegacySharedPreset');
@@ -261,7 +260,7 @@ describe('platform task AI assignment and native drawer controls without Workben
         resetBtn.click();
         expect(ctx.extensionSettings.workbench.ai.default).toEqual({ connection: '', preset: '' });
         expect(resetRow.hidden).toBe(true);
-        ceaView.destroy();
+        cardAppView.destroy();
     });
 
     test('sources and prefs surface errors instead of silently swallowing or clobbering corrupted data', () => {

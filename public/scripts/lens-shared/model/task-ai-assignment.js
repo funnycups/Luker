@@ -17,7 +17,8 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SCOPES = new Set(['target', 'shared', 'auxiliary', 'builtin', 'current']);
 
 export const TASK_AI_TARGET_LABELS = Object.freeze({
-    ask: 'Q&A',
+    ask: 'AI Assistant',
+    'card-app-studio': 'CardApp Studio',
     memory: 'Memory graph config',
     memory_graph: 'Memory graph content',
     orch: 'Orchestration',
@@ -31,10 +32,8 @@ export const EXTENSION_TASK_AI_TARGETS = Object.freeze({
     'memory-graph': Object.freeze(['memory', 'memory_graph']),
     'memory_graph': Object.freeze(['memory', 'memory_graph']),
     'orchestrator': Object.freeze(['orch']),
-    'character-editor-assistant': Object.freeze(['card', 'world']),
-    'character_editor_assistant': Object.freeze(['card', 'world']),
-    'completion-preset-assistant': Object.freeze(['preset']),
-    'completion_preset_assistant': Object.freeze(['preset']),
+    'card-app': Object.freeze(['card-app-studio']),
+    'card_app': Object.freeze(['card-app-studio']),
     'stable-diffusion': Object.freeze(['sd']),
     'sd': Object.freeze(['sd']),
 });

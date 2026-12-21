@@ -91,7 +91,7 @@ beforeAll(async () => {
         }),
     };
 
-    ({ sendAIMessage, TOOL_NAMES } = await import('../../public/scripts/extensions/character-editor-assistant/studio/ai-chat.js'));
+    ({ sendAIMessage, TOOL_NAMES } = await import('../../public/scripts/extensions/card-app/studio/ai-chat.js'));
 });
 
 afterAll(() => {
@@ -142,7 +142,7 @@ describe('CardApp Studio ai-chat activity guard leases', () => {
 
         expect(registry.getActiveActivities()).toEqual([
             expect.objectContaining({
-                source: 'cea:studio-chat',
+                source: 'card-app:studio-chat',
                 label: expect.stringMatching(/\S/),
                 scope: 'global',
                 guardUnload: true,
@@ -164,13 +164,13 @@ describe('CardApp Studio ai-chat activity guard leases', () => {
         await toolStarted.promise;
 
         expect(registry.getActiveActivities()).toHaveLength(1);
-        expect(registry.getActiveActivities()[0].source).toBe('cea:studio-chat');
+        expect(registry.getActiveActivities()[0].source).toBe('card-app:studio-chat');
 
         readFileDeferred.resolve('export function init() {}');
         await round2Started.promise;
 
         expect(registry.getActiveActivities()).toHaveLength(1);
-        expect(registry.getActiveActivities()[0].source).toBe('cea:studio-chat');
+        expect(registry.getActiveActivities()[0].source).toBe('card-app:studio-chat');
 
         round2Gate.resolve({
             assistantText: 'All done.',

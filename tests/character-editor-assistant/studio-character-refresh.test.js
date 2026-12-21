@@ -105,8 +105,8 @@ beforeAll(async () => {
         }
         return { ok: true, json: async () => ({ commits: [] }) };
     });
-    ({ openCardAppStudio } = await import('../../public/scripts/extensions/character-editor-assistant/studio/studio.js'));
-    ({ executeTool, TOOL_NAMES } = await import('../../public/scripts/extensions/character-editor-assistant/studio/ai-chat.js'));
+    ({ openCardAppStudio } = await import('../../public/scripts/extensions/card-app/studio/studio.js'));
+    ({ executeTool, TOOL_NAMES } = await import('../../public/scripts/extensions/card-app/studio/ai-chat.js'));
 });
 
 beforeEach(() => {

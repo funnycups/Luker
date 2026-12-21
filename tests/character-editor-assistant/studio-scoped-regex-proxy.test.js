@@ -101,7 +101,7 @@ function buildContext() {
 
 beforeAll(async () => {
     globalThis.Luker = { getContext: () => buildContext() };
-    ({ executeTool, TOOL_NAMES } = await import('../../public/scripts/extensions/character-editor-assistant/studio/ai-chat.js'));
+    ({ executeTool, TOOL_NAMES } = await import('../../public/scripts/extensions/card-app/studio/ai-chat.js'));
 });
 
 beforeEach(() => {
