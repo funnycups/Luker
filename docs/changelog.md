@@ -12,6 +12,8 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Image Generation
 
+- Redesigned the Image Generation settings panel to separate pixel budget, resolution tier, and default aspect ratio by backend capability with live dimension previews, natural-language prefix reminders, collapsed classic trigger options, and a Workbench Image Studio top-bar shortcut.
+- Added native resolution tier support for Google AI Gemini 3, OpenRouter, and xAI Grok Imagine, and fixed dynamic aspect ratios, proportional size clamping, and unsupported parameter filtering across image backends.
 - Added NovelAI Diffusion V5 support, covering V5 Full, V5 Curated, V5 Full Medium Effort, and multi-image Precise Reference with character, style, and outfit references.
 - Fixed opening Image Generation in Workbench freezing the application or sending repeated ComfyUI workflow requests.
 - Fixed image generation failing or aborting when switching the app to the background before the result finishes returning.
