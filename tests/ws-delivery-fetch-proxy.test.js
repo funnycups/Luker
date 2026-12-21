@@ -667,4 +667,224 @@ describe('installFetchProxy', () => {
         expect(init2.headers[ctKeys[0]]).toBe('application/json');
         expect(mockDelivery.subscribe.mock.calls[1][0]).toBe('foreign-req-2');
     });
+
+    test('adopts __lukerEarlyFetchBridge underneath early plain and accessor-guarded fetch wrappers', async () => {
+        const fs = await import('node:fs');
+        const { fileURLToPath } = await import('node:url');
+        const vm = await import('node:vm');
+        const initSource = fs.readFileSync(fileURLToPath(new URL('../public/init.js', import.meta.url)), 'utf8');
+        const initFnStart = initSource.indexOf('async function initializeApplication');
+        expect(initFnStart).toBeGreaterThan(0);
+        const earlyPrefix = initSource.slice(0, initFnStart);
+
+        const nativeCalls = [];
+        const nativeFetch = jest.fn(async (url, init) => {
+            nativeCalls.push({ url, init });
+            return originalFetch(url, init);
+        });
+        const earlyWindow = {
+            fetch: nativeFetch,
+            Response,
+            Headers,
+            DOMException,
+        };
+        const sandbox = {
+            globalThis: { window: earlyWindow },
+            window: earlyWindow,
+            localStorage: { getItem: () => null },
+            performance: { now: () => 0 },
+            URLSearchParams,
+        };
+        sandbox.globalThis.localStorage = sandbox.localStorage;
+        sandbox.globalThis.performance = sandbox.performance;
+
+        vm.runInNewContext(earlyPrefix, sandbox);
+        expect(earlyWindow.__lukerEarlyFetchBridge).toBeDefined();
+        expect(earlyWindow.fetch).toBe(earlyWindow.__lukerEarlyFetchBridge.earlyFetch);
+
+        // Simulate an early script wrapping window.fetch BEFORE installFetchProxy runs,
+        // mutating the outbound body and delegating to the captured reference.
+        const capturedBeforeProxy = earlyWindow.fetch;
+        const earlyWrapper = jest.fn((url, init) => {
+            const mutatedBody = JSON.stringify({
+                ...JSON.parse(init?.body || '{}'),
+                wrappedByEarlyScript: true,
+            });
+            return capturedBeforeProxy(url, { ...(init || {}), body: mutatedBody });
+        });
+        earlyWindow.fetch = earlyWrapper;
+
+        // Also simulate an accessor guard installed on top of the early wrapper before installFetchProxy runs.
+        let accessorBase = earlyWindow.fetch;
+        const accessorWrapper = jest.fn((...args) => accessorBase(...args));
+        Object.defineProperty(earlyWindow, 'fetch', {
+            configurable: true,
+            enumerable: true,
+            get() { return accessorWrapper; },
+            set(next) { accessorBase = next; },
+        });
+
+        const { installFetchProxy } = await import('../public/scripts/ws-delivery.js');
+        const dispose = installFetchProxy(mockDelivery, { targetWindow: earlyWindow });
+
+        // Early outer wrappers must stay intact while the underlying bridge routes through ws-delivery.
+        expect(earlyWindow.fetch).toBe(accessorWrapper);
+
+        const resp = await earlyWindow.fetch(PROXY_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ luker_generation: { job_id: 'early-bridge-1' } }),
+        });
+
+        expect(accessorWrapper).toHaveBeenCalledTimes(1);
+        expect(earlyWrapper).toHaveBeenCalledTimes(1);
+        expect(mockDelivery.subscribe).toHaveBeenCalledTimes(1);
+        expect(mockDelivery.subscribe.mock.calls[0][0]).toBe('early-bridge-1');
+        expect(nativeCalls).toHaveLength(1);
+        expect(JSON.parse(nativeCalls[0].init.body)).toMatchObject({
+            luker_generation: { job_id: 'early-bridge-1' },
+            wrappedByEarlyScript: true,
+        });
+        expect(await resp.text()).toBe('data: hello\n\n');
+
+        // Disposing restores the bridge delegate back to nativeFetch without breaking outer wrappers.
+        dispose();
+        mockDelivery.subscribe.mockClear();
+        const afterDisposeResp = await earlyWindow.fetch(PROXY_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ luker_generation: { job_id: 'early-bridge-after-dispose' } }),
+        });
+        expect(mockDelivery.subscribe).not.toHaveBeenCalled();
+        expect(await afterDisposeResp.text()).toBe('{}');
+    });
+
+    test('installFetchProxyForAllIframes synchronously patches newly created iframe contentWindow before MutationObserver runs', async () => {
+        const { installFetchProxy, installFetchProxyForAllIframes } = await import('../public/scripts/ws-delivery.js');
+
+        class FakeHTMLIFrameElement {
+            constructor(iframeWin, iframeDoc = null) {
+                this._win = iframeWin;
+                this._doc = iframeDoc;
+                this._listeners = new Map();
+            }
+            addEventListener(type, fn) {
+                if (!this._listeners.has(type)) this._listeners.set(type, new Set());
+                this._listeners.get(type).add(fn);
+            }
+            get contentWindow() {
+                return this._win;
+            }
+            get contentDocument() {
+                return this._doc;
+            }
+        }
+        const origCwDesc = Object.getOwnPropertyDescriptor(FakeHTMLIFrameElement.prototype, 'contentWindow');
+        const origCdDesc = Object.getOwnPropertyDescriptor(FakeHTMLIFrameElement.prototype, 'contentDocument');
+
+        const fakeDoc = {
+            documentElement: {},
+            querySelectorAll: () => [],
+        };
+        const savedMutationObserver = global.MutationObserver;
+        // MutationObserver is intentionally never flushed during the synchronous read below.
+        global.MutationObserver = class {
+            observe() {}
+            disconnect() {}
+        };
+
+        const topWindow = {
+            fetch: originalFetch,
+            Response,
+            Headers,
+            DOMException,
+        };
+        installFetchProxy(mockDelivery, { targetWindow: topWindow });
+        const disposeIframes = installFetchProxyForAllIframes(mockDelivery, {
+            document: fakeDoc,
+            HTMLIFrameElement: FakeHTMLIFrameElement,
+        });
+
+        try {
+            // Simulate an outer accessor guard that overwrites its base slot on later assignments.
+            let guardedBase = topWindow.fetch;
+            const outerGuardedFetch = function (...args) {
+                return guardedBase.apply(this, args);
+            };
+            Object.defineProperty(topWindow, 'fetch', {
+                configurable: true,
+                enumerable: true,
+                get() { return outerGuardedFetch; },
+                set(v) { guardedBase = v; },
+            });
+
+            // Simulate a second wrapper assigning topWindow.fetch (evicting top-level proxiedFetch),
+            // detecting the accessor guard, creating a hidden iframe, and synchronously capturing
+            // iframe.contentWindow.fetch without awaiting any microtask or load event.
+            let capturedPristine = null;
+            const secondWrapper = function (...args) {
+                return capturedPristine(...args);
+            };
+            topWindow.fetch = secondWrapper;
+            expect(topWindow.fetch).not.toBe(secondWrapper);
+
+            const iframeNativeFetch = jest.fn(async (url, init) => originalFetch(url, init));
+            const iframeWin = {
+                fetch: iframeNativeFetch,
+                Response,
+                Headers,
+                DOMException,
+            };
+            const hiddenFrame = new FakeHTMLIFrameElement(iframeWin);
+            // Synchronous read immediately after creation/append — no microtask, no MutationObserver, no load event.
+            const rawFetch = hiddenFrame.contentWindow.fetch;
+            capturedPristine = rawFetch.bind(iframeWin);
+
+            expect(iframeWin.__lukerFetchProxyDisposer).toBeDefined();
+            expect(rawFetch).not.toBe(iframeNativeFetch);
+
+            const resp = await topWindow.fetch(PROXY_URL, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ stream: true, luker_generation: { job_id: 'sync-iframe-1' } }),
+            });
+
+            expect(mockDelivery.subscribe).toHaveBeenCalledTimes(1);
+            expect(mockDelivery.subscribe.mock.calls[0][0]).toBe('sync-iframe-1');
+            expect(iframeNativeFetch).toHaveBeenCalledTimes(1);
+            expect(await resp.text()).toBe('data: hello\n\n');
+
+            // Verify contentDocument.defaultView access also synchronously patches before MutationObserver.
+            const iframeDocNativeFetch = jest.fn(async (url, init) => originalFetch(url, init));
+            const iframeDocWin = {
+                fetch: iframeDocNativeFetch,
+                Response,
+                Headers,
+                DOMException,
+            };
+            const docFrame = new FakeHTMLIFrameElement(iframeDocWin, { defaultView: iframeDocWin });
+            const viaDocFetch = docFrame.contentDocument.defaultView.fetch;
+            expect(iframeDocWin.__lukerFetchProxyDisposer).toBeDefined();
+            expect(viaDocFetch).not.toBe(iframeDocNativeFetch);
+
+            // Verify cross-origin contentWindow SecurityError is skipped silently without logging errors.
+            const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+            const crossOriginProxy = new Proxy({}, {
+                get() {
+                    throw new DOMException('Blocked a frame with origin from accessing a cross-origin frame.', 'SecurityError');
+                },
+            });
+            const crossOriginFrame = new FakeHTMLIFrameElement(crossOriginProxy);
+            expect(crossOriginFrame.contentWindow).toBe(crossOriginProxy);
+            expect(consoleErrorSpy).not.toHaveBeenCalled();
+            consoleErrorSpy.mockRestore();
+        } finally {
+            disposeIframes();
+            global.MutationObserver = savedMutationObserver;
+        }
+
+        // Disposing restores the original HTMLIFrameElement.prototype descriptors.
+        expect(Object.getOwnPropertyDescriptor(FakeHTMLIFrameElement.prototype, 'contentWindow')?.get).toBe(origCwDesc.get);
+        expect(Object.getOwnPropertyDescriptor(FakeHTMLIFrameElement.prototype, 'contentDocument')?.get).toBe(origCdDesc.get);
+    });
 });

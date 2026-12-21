@@ -46,6 +46,34 @@ function startSelfProfilerAtEarliestPoint() {
 
 startSelfProfilerAtEarliestPoint();
 
+const EARLY_FETCH_BRIDGE_KEY = '__lukerEarlyFetchBridge';
+
+function installEarlyFetchBridge() {
+    try {
+        const win = globalThis.window;
+        if (!win || typeof win.fetch !== 'function' || win[EARLY_FETCH_BRIDGE_KEY]) {
+            return;
+        }
+        const nativeFetch = win.fetch.bind(win);
+        let delegate = nativeFetch;
+        const earlyFetch = function (...args) {
+            return delegate.apply(this ?? win, args);
+        };
+        win[EARLY_FETCH_BRIDGE_KEY] = {
+            nativeFetch,
+            earlyFetch,
+            setDelegate(nextFetch) {
+                delegate = typeof nextFetch === 'function' ? nextFetch : nativeFetch;
+            },
+        };
+        win.fetch = earlyFetch;
+    } catch {
+        // Ignore when window.fetch is non-writable in restricted host environments.
+    }
+}
+
+installEarlyFetchBridge();
+
 const PERF_ENABLED = (() => {
     try {
         const search = String(globalThis.location?.search || '');

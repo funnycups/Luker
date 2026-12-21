@@ -38,6 +38,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed generation cancellations before request dispatch not reaching the server, cancellations during saving disagreeing with disk state, retried jobs receiving stale reply data from prior attempts, and validation errors or evicted jobs triggering retry loops.
 - Fixed linked images in the run panel and chat interface brightening excessively on touch or hover.
 - Fixed newly detected extensions failing to move and the last previously saved extension failing to move down in Hook Order after saving a custom order.
+- Fixed generation requests bypassing WebSocket delivery when extensions or scripts intercept network requests during startup or through hidden frames.
 
 ### Connections & Models
 

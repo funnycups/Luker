@@ -539,6 +539,59 @@ installFrontendLogCapture();
 initAndroidDebugTrail();
 bootSelfProfilerFromStorage();
 
+// Server-initiated abort from the request inspector. Only the tab that
+// owns the main generation should run the user-stop path; quiet requests
+// (memory extraction, agenda planning, …) just propagate the AbortError
+// to their caller. Comparing against the tracked generation id keeps a
+// quiet-request abort from cancelling the main chat reply.
+function handleDeliveryServerAbort(requestId) {
+    const mainGenerationId = getLastLukerGenerationIdForApi();
+    if (!mainGenerationId || String(requestId) !== String(mainGenerationId)) {
+        return;
+    }
+    stopGeneration();
+}
+
+function handleDeliveryReplayPersisted(requestId) {
+    if (!queueReplayPersistedRecovery(requestId)) {
+        return;
+    }
+    // If generation is already unlocked, finalize immediately; otherwise
+    // Generate() / group-generation-controller drains deterministically
+    // right after unlocking send and group generation state (safe under
+    // smooth_streaming delays and multi-member group queues).
+    if (!isGenerating()) {
+        void drainPendingReplayPersistedRecovery();
+    }
+}
+
+function ensureDeliveryFetchProxyInstalled() {
+    if (typeof window === 'undefined' || typeof window.fetch !== 'function') {
+        return null;
+    }
+    if (window.__lukerDelivery) {
+        return window.__lukerDelivery;
+    }
+    const delivery = createLukerDelivery();
+    const proxyOptions = {
+        getExtraHeaders: () => getRequestHeaders({ omitContentType: true }),
+        onServerAbort: handleDeliveryServerAbort,
+        onReplayPersisted: handleDeliveryReplayPersisted,
+    };
+    installFetchProxy(delivery, proxyOptions);
+    if (typeof document !== 'undefined') {
+        installFetchProxyForAllIframes(delivery, proxyOptions);
+    }
+    setDeliveryClient(delivery);
+    window.__lukerDelivery = delivery;
+    return delivery;
+}
+
+// Install the WS delivery fetch proxy and synchronous iframe hooks at module
+// load (before window.load, /csrf-token, and extensions) so scripts loaded
+// early cannot bypass the proxy or capture unproxied iframe fetch instances.
+ensureDeliveryFetchProxyInstalled();
+
 // API OBJECT FOR EXTERNAL WIRING
 const lukerApi = {
     libs,
@@ -1078,64 +1131,15 @@ async function firstLoadInit() {
         throw new Error('Initialization failed');
     }
 
-    // Server-initiated abort from the request inspector. Only the tab that
-    // owns the main generation should run the user-stop path; quiet requests
-    // (memory extraction, agenda planning, …) just propagate the AbortError
-    // to their caller. Comparing against the tracked generation id keeps a
-    // quiet-request abort from cancelling the main chat reply.
-    function handleServerAbort(requestId) {
-        const mainGenerationId = getLastLukerGenerationIdForApi();
-        if (!mainGenerationId || String(requestId) !== String(mainGenerationId)) {
-            return;
-        }
-        stopGeneration();
-    }
-
-    function handleReplayPersisted(requestId) {
-        if (!queueReplayPersistedRecovery(requestId)) {
-            return;
-        }
-        // If generation is already unlocked, finalize immediately; otherwise
-        // Generate() / group-generation-controller drains deterministically
-        // right after unlocking send and group generation state (safe under
-        // smooth_streaming delays and multi-member group queues).
-        if (!isGenerating()) {
-            void drainPendingReplayPersistedRecovery();
-        }
-    }
-
-    // Boot the WebSocket delivery channel and install the fetch proxy that
-    // tunnels long-running /generate requests through it. The proxy replaces
-    // window.fetch so all subsequent generate calls stream chunks over WS.
-    // Ticket minting reuses the just-set CSRF token via getRequestHeaders().
-    // NOTE: install the fetch proxy FIRST (before connect resolves), so any
-    // /generate request issued during connect / retry is queued through the
-    // proxy. If connect fails outright we still surface a loud error — the
-    // server requires x-luker-request-id and /generate cannot fall back to
+    // Connect the WebSocket delivery channel whose fetch proxy was installed
+    // synchronously at module boot. Ticket minting reuses the just-set CSRF
+    // token via getRequestHeaders(). Any /generate request issued before
+    // connect resolves is queued by the proxy and flushed as soon as the
+    // socket opens. If connect fails outright we still surface a loud error —
+    // the server requires x-luker-request-id and /generate cannot fall back to
     // plain HTTP under the new architecture.
     try {
-        const delivery = createLukerDelivery();
-        installFetchProxy(delivery, {
-            getExtraHeaders: () => getRequestHeaders({ omitContentType: true }),
-            onServerAbort: handleServerAbort,
-            onReplayPersisted: handleReplayPersisted,
-        });
-        // Also patch every same-origin iframe's own fetch, current and future.
-        // Script runtimes that sandbox user scripts inside their own
-        // same-origin iframe leave that iframe's `window.fetch` untouched by
-        // the top proxy above — those scripts calling
-        // `/api/backends/*/generate` would otherwise receive the runner's
-        // synthetic `{}` body directly and bail with "invalid response
-        // format". See public/scripts/ws-delivery.js:installFetchProxyForAllIframes
-        // for the three-step lifecycle (current + MutationObserver + iframe
-        // `load` re-patch) and per-window idempotency guard.
-        installFetchProxyForAllIframes(delivery, {
-            getExtraHeaders: () => getRequestHeaders({ omitContentType: true }),
-            onServerAbort: handleServerAbort,
-            onReplayPersisted: handleReplayPersisted,
-        });
-        setDeliveryClient(delivery);
-        window.__lukerDelivery = delivery;
+        const delivery = ensureDeliveryFetchProxyInstalled() || createLukerDelivery();
         try {
             await delivery.connect(async () => {
                 const resp = await fetch('/api/ws-ticket', {

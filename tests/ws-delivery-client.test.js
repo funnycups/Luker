@@ -1081,4 +1081,35 @@ describe('lukerDelivery request inactivity timeout', () => {
         expect(postErr?.code).toBe('not_found');
         expect(postErr?.nonRetryable).toBe(true);
     });
+
+    test('flushes queued subscribe and deferPersist requests once initial connect opens', async () => {
+        const delivery = fixture.createDelivery();
+        const { stream, headPromise } = delivery.subscribe('req-early-queued', {}, { attempt: 1 });
+        delivery.deferPersist('req-early-queued', { attempt: 1 });
+
+        await delivery.connect(async () => 'tik');
+        const ws = fixture.sockets.at(-1);
+
+        expect(ws.sent).toContainEqual(JSON.stringify({
+            type: 'resume',
+            request_id: 'req-early-queued',
+            from_seq: 1,
+            attempt: 1,
+        }));
+        expect(ws.sent).toContainEqual(JSON.stringify({
+            type: 'defer_persist',
+            request_id: 'req-early-queued',
+            attempt: 1,
+        }));
+
+        ws._receive({ type: 'head', request_id: 'req-early-queued', seq: 1, attempt: 1, status: 200, headers: {} });
+        ws._receive({ type: 'chunk', request_id: 'req-early-queued', seq: 2, attempt: 1, data: Buffer.from('ok').toString('base64') });
+        ws._receive({ type: 'end', request_id: 'req-early-queued', seq: 3, attempt: 1 });
+
+        await expect(headPromise).resolves.toEqual({ status: 200, headers: {} });
+        const reader = stream.getReader();
+        const first = await reader.read();
+        expect(new TextDecoder().decode(first.value)).toBe('ok');
+        expect((await reader.read()).done).toBe(true);
+    });
 });

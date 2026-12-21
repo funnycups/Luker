@@ -724,6 +724,38 @@ export function createLukerDelivery({
         }
     }
 
+    function flushOpenSocketState() {
+        if (closed || !ws || ws.readyState !== WebSocket.OPEN) {
+            return;
+        }
+        // Re-subscribe / resume all pending. Always use `resume` with
+        // `from_seq >= 1` so the server replays any events that were
+        // emitted (and lost) while disconnected or before initial connect.
+        // Bare `subscribe` is live-only on the server and would miss the
+        // head/first-chunk frame if it landed before the socket opened.
+        for (const [requestId, entry] of pending.entries()) {
+            if (closed || !ws || ws.readyState !== WebSocket.OPEN) break;
+            const fromSeq = entry.lastSeq > 0 ? entry.lastSeq + 1 : 1;
+            console.info(`[ws-delivery] resume request_id=${requestId} from_seq=${fromSeq}`);
+            ws.send(JSON.stringify({
+                type: 'resume',
+                request_id: requestId,
+                from_seq: fromSeq,
+                ...(entry.attempt ? { attempt: entry.attempt } : {}),
+                ...(entry.transientSessionId ? { transient_session_id: entry.transientSessionId } : {}),
+            }));
+        }
+        for (const [requestId, deferEntry] of deferredPersists.entries()) {
+            if (closed || !ws || ws.readyState !== WebSocket.OPEN) break;
+            ws.send(JSON.stringify({
+                type: 'defer_persist',
+                request_id: requestId,
+                ...(deferEntry.attempt ? { attempt: deferEntry.attempt } : {}),
+            }));
+        }
+        flushPendingPersistAcks();
+    }
+
     function scheduleReconnect() {
         // Idempotent: any reconnect trigger source (socket.onclose /
         // forceReconnect from `online` / `visibilitychange:visible` /
@@ -742,33 +774,7 @@ export function createLukerDelivery({
             if (ws && ws.readyState === WebSocket.OPEN) return;
             try {
                 await connectOnce();
-                // Re-subscribe / resume all pending. Always use `resume` with
-                // `from_seq >= 1` so the server replays any events that were
-                // emitted (and lost) during the disconnect window. Bare
-                // `subscribe` is live-only on the server and would miss the
-                // head/first-chunk frame if it landed while the socket was
-                // closing.
-                for (const [requestId, entry] of pending.entries()) {
-                    if (closed || !ws || ws.readyState !== WebSocket.OPEN) break;
-                    const fromSeq = entry.lastSeq > 0 ? entry.lastSeq + 1 : 1;
-                    console.info(`[ws-delivery] resume request_id=${requestId} from_seq=${fromSeq}`);
-                    ws.send(JSON.stringify({
-                        type: 'resume',
-                        request_id: requestId,
-                        from_seq: fromSeq,
-                        ...(entry.attempt ? { attempt: entry.attempt } : {}),
-                        ...(entry.transientSessionId ? { transient_session_id: entry.transientSessionId } : {}),
-                    }));
-                }
-                for (const [requestId, deferEntry] of deferredPersists.entries()) {
-                    if (closed || !ws || ws.readyState !== WebSocket.OPEN) break;
-                    ws.send(JSON.stringify({
-                        type: 'defer_persist',
-                        request_id: requestId,
-                        ...(deferEntry.attempt ? { attempt: deferEntry.attempt } : {}),
-                    }));
-                }
-                flushPendingPersistAcks();
+                flushOpenSocketState();
             } catch (err) {
                 console.warn('[ws-delivery] reconnect failed, retrying:', err?.message || err);
                 scheduleReconnect();
@@ -982,7 +988,7 @@ export function createLukerDelivery({
             ticketProvider = provider;
             try {
                 await connectOnce();
-                flushPendingPersistAcks();
+                flushOpenSocketState();
             } catch (err) {
                 // Keep retrying in the background even if the initial handshake
                 // fails or hits connectTimeoutMs (which detaches socket.onclose).
@@ -1319,7 +1325,14 @@ export function installFetchProxy(delivery, options = {}) {
     const { Response } = targetWindow;
 
     const shouldProxy = options.shouldProxy || defaultShouldProxy;
-    const originalFetch = options.originalFetch || targetWindow.fetch.bind(targetWindow);
+    const earlyBridge = !options.originalFetch
+        && targetWindow.__lukerEarlyFetchBridge
+        && typeof targetWindow.__lukerEarlyFetchBridge.nativeFetch === 'function'
+        && typeof targetWindow.__lukerEarlyFetchBridge.setDelegate === 'function'
+        ? targetWindow.__lukerEarlyFetchBridge
+        : null;
+    const originalFetch = options.originalFetch
+        || (earlyBridge ? earlyBridge.nativeFetch : targetWindow.fetch.bind(targetWindow));
     // Optional headers provider so out-of-band POSTs (like /abort) carry the
     // same CSRF/session headers the SPA uses for normal requests. Without
     // this, `/api/generation/:id/abort` fails CSRF middleware with 403 and
@@ -1564,11 +1577,22 @@ export function installFetchProxy(delivery, options = {}) {
         return resp;
     }
 
-    targetWindow.fetch = proxiedFetch;
+    if (earlyBridge) {
+        // Wire proxiedFetch into the early bootstrap delegate so outer wrappers
+        // installed before app boot (plain or accessor-guarded) keep working
+        // while every proxied request flows through ws-delivery underneath them.
+        earlyBridge.setDelegate(proxiedFetch);
+    } else {
+        targetWindow.fetch = proxiedFetch;
+    }
     const disposer = () => {
-        // Only restore if nobody else has since re-monkey-patched fetch in
-        // this window; blindly restoring would clobber a later override.
-        if (targetWindow.fetch === proxiedFetch) targetWindow.fetch = originalFetch;
+        if (earlyBridge) {
+            earlyBridge.setDelegate(earlyBridge.nativeFetch);
+        } else if (targetWindow.fetch === proxiedFetch) {
+            // Only restore if nobody else has since re-monkey-patched fetch in
+            // this window; blindly restoring would clobber a later override.
+            targetWindow.fetch = originalFetch;
+        }
         delete targetWindow.__lukerFetchProxyDisposer;
     };
     targetWindow.__lukerFetchProxyDisposer = disposer;
@@ -1582,22 +1606,26 @@ export function installFetchProxy(delivery, options = {}) {
  * not an actionable failure).
  *
  * Motivation: any script runtime that sandboxes user scripts inside
- * `<iframe>` gives each script its own
- * `window.fetch` untouched by the top-window proxy. Under the runner-based
- * `/generate` architecture (src/luker-dispatch/runner.js) the HTTP body is
- * always `{}` and the real payload lands over WebSocket delivery, so iframe
- * scripts calling `fetch('/api/backends/chat-completions/generate', ...)`
- * see `{}` and treat it as an "invalid response format" failure. Patching
- * every iframe realm restores the contract for all such scripts uniformly.
+ * `<iframe>` (or any outer wrapper that spawns a hidden iframe to obtain a
+ * pristine `fetch` after colliding with an accessor-guarded `window.fetch`)
+ * gives each iframe its own `window.fetch` untouched by the top-window proxy.
+ * Under the runner-based `/generate` architecture (src/luker-dispatch/runner.js)
+ * the HTTP body is always `{}` and the real payload lands over WebSocket
+ * delivery, so unproxied iframe fetches to `/api/backends/*\/generate` see `{}`
+ * and fail response parsing. Patching every iframe realm restores the contract
+ * uniformly.
  *
- * Lifecycle coverage is deliberately three-step and none is optional:
+ * Lifecycle coverage is four-step and none is optional:
  *   1. Patch existing iframes at install time — covers iframes that already
- *      landed in the DOM before delivery boot (unlikely for sandbox iframes
- *      at first-load, but not zero for pre-warmed / pinned messages).
- *   2. MutationObserver — sandbox iframes are runtime-created (per rendered
- *      message / per script activation); without this, we cover exactly zero
- *      such scripts in the common case.
- *   3. `iframe.load` event re-patch — browsers reset `contentWindow.fetch`
+ *      landed in the DOM before delivery boot.
+ *   2. Synchronous `HTMLIFrameElement.prototype.contentWindow` and
+ *      `contentDocument` getter hooks — patches same-origin iframes on first
+ *      synchronous access (closing the race where code appends a hidden iframe
+ *      and immediately reads `frame.contentWindow.fetch` before any microtask
+ *      or `MutationObserver` callback runs).
+ *   3. MutationObserver — covers runtime-created iframes whose realms are
+ *      entered without reading `contentWindow` from the parent.
+ *   4. `iframe.load` event re-patch — browsers reset `contentWindow.fetch`
  *      on navigate / reload / srcdoc rewrite. `installFetchProxy` is
  *      idempotent per-window so redundant patch calls are harmless.
  *
@@ -1607,16 +1635,44 @@ export function installFetchProxy(delivery, options = {}) {
  * @param {object} [options] Same shape as `installFetchProxy`'s options
  *     (getExtraHeaders / shouldProxy); `targetWindow` is set per-iframe and
  *     any caller-supplied value is ignored.
- * @returns {() => void} Disposer that disconnects the observer. Already-
- *     patched iframes retain their proxy (there's no safe global unwind).
+ * @returns {() => void} Disposer that disconnects the observer and restores
+ *     prototype getters. Already-patched iframes retain their proxy.
  */
 export function installFetchProxyForAllIframes(delivery, options = {}) {
-    function patchIframe(iframe) {
-        // Cross-origin: contentWindow access throws SecurityError. Silent
-        // skip — this is the browser's boundary, not a diagnosable state.
-        let win;
-        try { win = iframe.contentWindow; } catch { return; }
+    const targetDoc = options.document || (typeof document !== 'undefined' ? document : null);
+    const IframeCtor = options.HTMLIFrameElement
+        || targetDoc?.defaultView?.HTMLIFrameElement
+        || (typeof HTMLIFrameElement !== 'undefined' ? HTMLIFrameElement : null);
+    const iframeProto = IframeCtor?.prototype || null;
+
+    const origContentWindowDesc = iframeProto
+        ? Object.getOwnPropertyDescriptor(iframeProto, 'contentWindow')
+        : null;
+    const origContentDocumentDesc = iframeProto
+        ? Object.getOwnPropertyDescriptor(iframeProto, 'contentDocument')
+        : null;
+
+    const readRawContentWindow = (iframe) => {
+        if (origContentWindowDesc && typeof origContentWindowDesc.get === 'function') {
+            return origContentWindowDesc.get.call(iframe);
+        }
+        return iframe.contentWindow;
+    };
+
+    const attachedLoadIframes = new WeakSet();
+
+    function patchWindow(win) {
         if (!win) return;
+        // Cross-origin WindowProxy throws SecurityError on property reads.
+        // Distinguish browser cross-origin isolation from real patch failures.
+        let alreadyPatched;
+        try {
+            alreadyPatched = Boolean(win.__lukerFetchProxyDisposer);
+            if (!alreadyPatched && typeof win.fetch !== 'function') return;
+        } catch {
+            return;
+        }
+        if (alreadyPatched) return;
         try {
             installFetchProxy(delivery, { ...options, targetWindow: win });
         } catch (err) {
@@ -1628,39 +1684,112 @@ export function installFetchProxyForAllIframes(delivery, options = {}) {
         }
     }
 
+    function patchIframe(iframe) {
+        if (!iframe) return;
+        let win;
+        try { win = readRawContentWindow(iframe); } catch { return; }
+        patchWindow(win);
+    }
+
     function attachLoadHook(iframe) {
+        if (!iframe || typeof iframe.addEventListener !== 'function') return;
+        if (attachedLoadIframes.has(iframe)) return;
+        attachedLoadIframes.add(iframe);
         iframe.addEventListener('load', () => patchIframe(iframe));
     }
 
-    // Step 1: existing iframes.
-    for (const iframe of document.querySelectorAll('iframe')) {
-        patchIframe(iframe);
-        attachLoadHook(iframe);
+    // Step 2: synchronous getter hooks on HTMLIFrameElement.prototype so
+    // `appendChild(frame); frame.contentWindow.fetch` sees proxiedFetch
+    // immediately without waiting for an asynchronous MutationObserver turn.
+    let installedContentWindowGetter = null;
+    let installedContentDocumentGetter = null;
+
+    if (iframeProto && origContentWindowDesc?.configurable && typeof origContentWindowDesc.get === 'function') {
+        installedContentWindowGetter = function lukerPatchedContentWindowGetter() {
+            const win = origContentWindowDesc.get.call(this);
+            if (win) {
+                patchWindow(win);
+                attachLoadHook(this);
+            }
+            return win;
+        };
+        Object.defineProperty(iframeProto, 'contentWindow', {
+            configurable: true,
+            enumerable: origContentWindowDesc.enumerable ?? true,
+            get: installedContentWindowGetter,
+            ...(origContentWindowDesc.set ? { set: origContentWindowDesc.set } : {}),
+        });
     }
 
-    // Step 2 + 3: watch for iframes added at any depth. `subtree: true` so we
-    // pick up iframes wrapped inside a container element (sandbox runtimes wrap
-    // iframes inside a `.mes` bubble subtree, not as direct <body> children).
-    const mo = new MutationObserver(mutations => {
-        for (const m of mutations) {
-            for (const node of m.addedNodes) {
-                if (!(node instanceof Element)) continue;
-                if (node.tagName === 'IFRAME') {
-                    patchIframe(node);
-                    attachLoadHook(node);
-                    continue;
-                }
-                // Container node that may itself contain iframes.
-                const nested = node.querySelectorAll?.('iframe');
-                if (!nested) continue;
-                for (const iframe of nested) {
-                    patchIframe(iframe);
-                    attachLoadHook(iframe);
+    if (iframeProto && origContentDocumentDesc?.configurable && typeof origContentDocumentDesc.get === 'function') {
+        installedContentDocumentGetter = function lukerPatchedContentDocumentGetter() {
+            const doc = origContentDocumentDesc.get.call(this);
+            if (doc) {
+                let win = null;
+                try { win = doc.defaultView; } catch { /* cross-origin */ }
+                if (win) {
+                    patchWindow(win);
+                    attachLoadHook(this);
                 }
             }
-        }
-    });
-    mo.observe(document.documentElement, { childList: true, subtree: true });
+            return doc;
+        };
+        Object.defineProperty(iframeProto, 'contentDocument', {
+            configurable: true,
+            enumerable: origContentDocumentDesc.enumerable ?? true,
+            get: installedContentDocumentGetter,
+            ...(origContentDocumentDesc.set ? { set: origContentDocumentDesc.set } : {}),
+        });
+    }
 
-    return () => mo.disconnect();
+    // Step 1: existing iframes.
+    if (targetDoc && typeof targetDoc.querySelectorAll === 'function') {
+        for (const iframe of targetDoc.querySelectorAll('iframe')) {
+            patchIframe(iframe);
+            attachLoadHook(iframe);
+        }
+    }
+
+    // Step 3 + 4: watch for iframes added at any depth. `subtree: true` so we
+    // pick up iframes wrapped inside a container element (sandbox runtimes wrap
+    // iframes inside a `.mes` bubble subtree, not as direct <body> children).
+    let mo = null;
+    if (targetDoc?.documentElement && typeof MutationObserver !== 'undefined') {
+        mo = new MutationObserver(mutations => {
+            for (const m of mutations) {
+                for (const node of m.addedNodes) {
+                    if (typeof Element !== 'undefined' && !(node instanceof Element)) continue;
+                    if (node.tagName === 'IFRAME') {
+                        patchIframe(node);
+                        attachLoadHook(node);
+                        continue;
+                    }
+                    // Container node that may itself contain iframes.
+                    const nested = node.querySelectorAll?.('iframe');
+                    if (!nested) continue;
+                    for (const iframe of nested) {
+                        patchIframe(iframe);
+                        attachLoadHook(iframe);
+                    }
+                }
+            }
+        });
+        mo.observe(targetDoc.documentElement, { childList: true, subtree: true });
+    }
+
+    return () => {
+        mo?.disconnect();
+        if (iframeProto && installedContentWindowGetter) {
+            const cur = Object.getOwnPropertyDescriptor(iframeProto, 'contentWindow');
+            if (cur?.get === installedContentWindowGetter) {
+                Object.defineProperty(iframeProto, 'contentWindow', origContentWindowDesc);
+            }
+        }
+        if (iframeProto && installedContentDocumentGetter) {
+            const cur = Object.getOwnPropertyDescriptor(iframeProto, 'contentDocument');
+            if (cur?.get === installedContentDocumentGetter) {
+                Object.defineProperty(iframeProto, 'contentDocument', origContentDocumentDesc);
+            }
+        }
+    };
 }

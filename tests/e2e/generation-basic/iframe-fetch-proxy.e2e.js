@@ -49,7 +49,7 @@ const IFRAME_REPLY = 'This reply arrived at an iframe fetch caller.';
 
 test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
-    mock = await startMockLLM({ scriptedReplies: [IFRAME_REPLY] });
+    mock = await startMockLLM({ scriptedReplies: [IFRAME_REPLY, IFRAME_REPLY] });
     server = await startServer({ scope, batchKey: 'generation', scenarioId: 'iframe-fetch-proxy' });
     markOnboarded({ dataRoot: server.dataRoot });
     bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
@@ -195,4 +195,79 @@ test('generation-basic: iframe-scoped fetch to /generate is proxied through ws-d
         expect(resp.status, `every /generate response must be 200; got ${resp.status}`).toBe(200);
         expect(resp.generationId, 'every /generate response must carry x-luker-generation-id').toMatch(/^[0-9a-f-]{8,}/i);
     }
+});
+
+test('generation-basic: synchronous iframe contentWindow.fetch capture stays proxied when top fetch is evicted', async ({ page }) => {
+    await awaitMainUI(page, server.baseURL);
+
+    const result = await page.evaluate(async ({ customUrl, model }) => {
+        // Install an accessor guard on top window.fetch that overwrites its
+        // base slot on subsequent assignments.
+        let baseFetch = window.fetch;
+        const guardedWrapper = function (...args) {
+            return baseFetch.apply(this, args);
+        };
+        Object.defineProperty(window, 'fetch', {
+            configurable: true,
+            enumerable: true,
+            get() { return guardedWrapper; },
+            set(next) { baseFetch = next; },
+        });
+
+        // A second wrapper assigns window.fetch (evicting the original top-level
+        // proxy from baseFetch), sees window.fetch !== wrapper, appends a hidden
+        // iframe, and synchronously grabs iframe.contentWindow.fetch with zero awaits.
+        let captured = null;
+        const secondWrapper = function (...args) {
+            return captured(...args);
+        };
+        window.fetch = secondWrapper;
+        const evicted = window.fetch !== secondWrapper;
+
+        const frame = document.createElement('iframe');
+        frame.style.display = 'none';
+        document.body.appendChild(frame);
+        const fwin = frame.contentWindow;
+        const raw = fwin.fetch;
+        const patchedSynchronously = Boolean(fwin.__lukerFetchProxyDisposer);
+        captured = raw.bind(fwin);
+
+        const body = JSON.stringify({
+            messages: [{ role: 'user', content: 'sync iframe ping' }],
+            model,
+            max_tokens: 200,
+            temperature: 1.0,
+            top_p: 0.95,
+            stream: false,
+            chat_completion_source: 'custom',
+            custom_url: customUrl,
+            reverse_proxy: customUrl,
+            custom_include_headers: '',
+            custom_include_body: '',
+            custom_exclude_body: '',
+        });
+
+        const { getRequestHeaders } = await import('/script.js');
+        const headers = { ...getRequestHeaders(), 'Content-Type': 'application/json' };
+
+        const response = await window.fetch('/api/backends/chat-completions/generate', {
+            method: 'POST',
+            headers,
+            body,
+        });
+        const parsed = await response.json();
+        return {
+            evicted,
+            patchedSynchronously,
+            status: response.status,
+            content: parsed?.choices?.[0]?.message?.content || '',
+            hasEarlyBridge: Boolean(window.__lukerEarlyFetchBridge),
+        };
+    }, { customUrl: mock.baseURL, model: 'mock-gpt-4o' });
+
+    expect(result.hasEarlyBridge).toBe(true);
+    expect(result.evicted).toBe(true);
+    expect(result.patchedSynchronously).toBe(true);
+    expect(result.status).toBe(200);
+    expect(result.content).toBe(IFRAME_REPLY);
 });
