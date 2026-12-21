@@ -818,4 +818,33 @@ describe('createBehaviorSummary', () => {
         focuser.clear();
         expect(wrapper.classList.contains('luker-bsum-field-pulse')).toBe(false);
     });
+
+    test('createExternalFieldFocuser skips controls inside hidden ancestors and focuses the first visible descendant', () => {
+        const section = document.createElement('div');
+
+        const hiddenByDisplay = document.createElement('div');
+        hiddenByDisplay.style.display = 'none';
+        const hiddenSelect1 = document.createElement('select');
+        hiddenByDisplay.appendChild(hiddenSelect1);
+
+        const hiddenByAttr = document.createElement('div');
+        hiddenByAttr.hidden = true;
+        const hiddenSelect2 = document.createElement('select');
+        hiddenByAttr.appendChild(hiddenSelect2);
+
+        const zeroRectSelect = document.createElement('select');
+        zeroRectSelect.getClientRects = () => [];
+
+        const visibleWrap = document.createElement('div');
+        const visibleSelect = document.createElement('select');
+        visibleWrap.appendChild(visibleSelect);
+
+        section.append(hiddenByDisplay, hiddenByAttr, zeroRectSelect, visibleWrap);
+        document.body.appendChild(section);
+
+        const focuser = createExternalFieldFocuser();
+        expect(focuser.focus(section)).toBe(true);
+        expect(document.activeElement).toBe(visibleSelect);
+        focuser.clear();
+    });
 });

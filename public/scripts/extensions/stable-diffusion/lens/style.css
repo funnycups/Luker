@@ -27,12 +27,67 @@
 
 .sdlens-top .lw-seg {
     max-width: 100%;
+    min-width: 0;
+    flex: 0 1 auto;
     overflow-x: auto;
     scrollbar-width: none;
 }
 
 .sdlens-top .lw-seg::-webkit-scrollbar {
     display: none;
+}
+
+.sdlens-settings-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: min(360px, 48%);
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--lw-border);
+    background: var(--lw-surface-2);
+    color: var(--lw-text);
+    font-size: 12px;
+    line-height: 1.3;
+    cursor: pointer;
+    flex: 0 1 auto;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.sdlens-settings-pill:hover {
+    border-color: var(--lw-t-sd, var(--lw-accent));
+    background: var(--lw-raised);
+}
+
+.sdlens-settings-pill:focus-visible {
+    outline: 2px solid var(--lw-accent);
+    outline-offset: 2px;
+}
+
+.sdlens-settings-pill-icon {
+    flex: none;
+    color: var(--lw-muted);
+}
+
+.sdlens-settings-pill-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+    .sdlens-top {
+        padding: 8px 10px;
+        gap: 6px;
+    }
+
+    .sdlens-settings-pill {
+        max-width: 55%;
+        padding: 4px 8px;
+        font-size: 11.5px;
+    }
 }
 
 .sdlens-body {

@@ -1974,3 +1974,130 @@ describe('sd quickTiers adapter and hooks.wasConfiguredAtStartup', () => {
         }
     });
 });
+
+describe('workbench sd top-bar settings status pill and direct jump', () => {
+    test('renders active preset/source/sizing badge, refreshes on sd:capabilities-updated, and jumps to #sd_sizing_section', async () => {
+        const { ctx, reg, sdSettings } = createHarnessContext();
+        sdSettings.source = 'google';
+        sdSettings.model = 'gemini-3-pro-image';
+        sdSettings.resolution_tier = '2K';
+        sdSettings.default_aspect_ratio = '16:9';
+        sdSettings.generationPresets = {
+            currentId: 'gp_main',
+            presets: [{ id: 'gp_main', name: 'Main Studio', config: { source: 'google', model: 'gemini-3-pro-image', resolution_tier: '2K', default_aspect_ratio: '16:9' } }],
+        };
+        globalThis.Luker = { getContext: () => ctx };
+
+        let collapsed = false;
+        ctx.workbench.collapse = () => { collapsed = true; };
+
+        let extDrawerToggled = false;
+        let sdInlineDrawerToggled = false;
+
+        // Mount mock Extensions drawer + collapsed Image Generation inline drawer + #sd_sizing_section
+        const extBtn = document.createElement('div');
+        extBtn.id = 'extensions-settings-button';
+        const extToggle = document.createElement('div');
+        extToggle.className = 'drawer-toggle';
+        const extIcon = document.createElement('div');
+        extIcon.className = 'drawer-icon';
+        extIcon.addEventListener('click', () => {
+            extDrawerToggled = true;
+            extDrawer.classList.remove('closedDrawer');
+            extDrawer.classList.add('openDrawer');
+        });
+        extToggle.appendChild(extIcon);
+        extBtn.appendChild(extToggle);
+        document.body.appendChild(extBtn);
+
+        const extDrawer = document.createElement('div');
+        extDrawer.id = 'rm_extensions_block';
+        extDrawer.className = 'closedDrawer';
+        const sdContainer = document.createElement('div');
+        sdContainer.id = 'sd_container';
+        const inlineDrawer = document.createElement('div');
+        inlineDrawer.className = 'inline-drawer';
+        const inlineToggle = document.createElement('div');
+        inlineToggle.className = 'inline-drawer-toggle';
+        const inlineContent = document.createElement('div');
+        inlineContent.className = 'inline-drawer-content';
+        inlineContent.style.display = 'none';
+        inlineToggle.addEventListener('click', () => {
+            sdInlineDrawerToggled = true;
+            inlineContent.style.display = '';
+        });
+        const sizingSection = document.createElement('div');
+        sizingSection.id = 'sd_sizing_section';
+        const tierSelect = document.createElement('select');
+        tierSelect.id = 'sd_resolution_tier';
+        sizingSection.appendChild(tierSelect);
+        inlineContent.appendChild(sizingSection);
+        inlineDrawer.appendChild(inlineToggle);
+        inlineDrawer.appendChild(inlineContent);
+        sdContainer.appendChild(inlineDrawer);
+        extDrawer.appendChild(sdContainer);
+        document.body.appendChild(extDrawer);
+
+        const cleanup = initSdLens({ getContext: () => ctx });
+        const ws = reg.getWorkspaces().find(w => w.id === 'sd');
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const handle = ws.mount(container, {
+            app: { toast: jest.fn(), isCompact: () => false },
+        });
+
+        try {
+            const pill = container.querySelector('[data-sd-role="settings-shortcut"]');
+            expect(pill).not.toBeNull();
+            expect(pill.classList.contains('sdlens-settings-pill')).toBe(true);
+            expect(pill.textContent).toContain('Main Studio');
+            expect(pill.textContent).toContain('Google AI');
+            expect(pill.textContent).toContain('2K');
+
+            // Live update via sd:capabilities-updated event
+            sdSettings.source = 'comfy';
+            sdSettings.model = 'sdxl.safetensors';
+            sdSettings.size_preset = '1mp';
+            sdSettings.default_aspect_ratio = '2:3';
+            sdContainer.dispatchEvent(new CustomEvent('sd:capabilities-updated', { bubbles: true }));
+            await new Promise(r => setTimeout(r, 20));
+
+            const refreshedPill = container.querySelector('[data-sd-role="settings-shortcut"]');
+            expect(refreshedPill.textContent).toContain('ComfyUI');
+            expect(refreshedPill.textContent).toContain('1 MP');
+
+            // Clicking the pill collapses Workbench, opens Extensions drawer, expands SD drawer, and focuses/pulses #sd_sizing_section
+            refreshedPill.click();
+            expect(collapsed).toBe(true);
+            expect(extDrawerToggled).toBe(true);
+            expect(sdInlineDrawerToggled).toBe(true);
+            expect(sizingSection.classList.contains('luker-bsum-field-pulse')).toBe(true);
+        } finally {
+            handle.destroy();
+            cleanup();
+            container.remove();
+        }
+    });
+
+    test('clicking the status pill in standalone mode without Extensions drawer does not throw', () => {
+        const { ctx, reg } = createHarnessContext();
+        globalThis.Luker = { getContext: () => ctx };
+        const cleanup = initSdLens({ getContext: () => ctx });
+        const ws = reg.getWorkspaces().find(w => w.id === 'sd');
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const handle = ws.mount(container, {
+            app: { toast: jest.fn(), isCompact: () => false },
+        });
+
+        try {
+            const pill = container.querySelector('[data-sd-role="settings-shortcut"]');
+            expect(pill).not.toBeNull();
+            expect(() => pill.click()).not.toThrow();
+        } finally {
+            handle.destroy();
+            cleanup();
+            container.remove();
+        }
+    });
+});

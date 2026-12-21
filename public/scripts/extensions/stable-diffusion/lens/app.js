@@ -8,6 +8,9 @@ import { createCharactersView } from './views/characters-view.js';
 import { createRunView } from './views/run-view.js';
 import { openCharacterBuilderDialog } from './views/character-builder-dialog.js';
 import { getSdSettingsStore } from '../settings-store.js';
+import { resolveSdConnectionBinding } from '../connection-binding.js';
+import { formatCompactSizingBadge } from '../size-policy.js';
+import { openSdExtensionSettings } from '../jump-to-settings.js';
 import { icon } from './icons.js';
 import { i18n } from './i18n.js';
 
@@ -112,7 +115,41 @@ export function mountSdLens({
         navOptions.forEach((opt, idx) => {
             if (segBtns[idx]) segBtns[idx].dataset.sdNav = opt.value;
         });
-        put(topBar, seg);
+
+        const hostContext = getContext?.();
+        const sdSettings = hostContext?.extensionSettings?.sd || {};
+        let effectiveGoogleApi = sdSettings.google_api || 'makersuite';
+        try {
+            const binding = resolveSdConnectionBinding(sdSettings, hostContext);
+            if (binding.googleApi) {
+                effectiveGoogleApi = binding.googleApi;
+            }
+        } catch {
+            // Keep settings fallback when profile is missing/invalid.
+        }
+        const badge = formatCompactSizingBadge(sdSettings, { translate: i18n, effectiveGoogleApi });
+        const jumpHint = i18n('Open Image Generation settings');
+        const pillTitle = badge.text ? `${badge.text} — ${jumpHint}` : jumpHint;
+        const settingsPill = h('button', {
+            type: 'button',
+            class: 'sdlens-settings-pill',
+            'data-sd-role': 'settings-shortcut',
+            title: pillTitle,
+            'aria-label': pillTitle,
+            onClick: () => {
+                hostApp?.collapse?.();
+                openSdExtensionSettings({
+                    context: getContext?.(),
+                    targetId: 'sd_sizing_section',
+                    collapseWorkbench: true,
+                    doc: root.ownerDocument || globalThis.document,
+                });
+            },
+        },
+        icon('gear', { size: 14, className: 'sdlens-settings-pill-icon' }),
+        h('span', { class: 'sdlens-settings-pill-text' }, badge.text || jumpHint));
+
+        put(topBar, seg, settingsPill);
     }
 
     function renderShell(viewOpts = {}) {
@@ -168,6 +205,13 @@ export function mountSdLens({
     if (typeof store?.subscribe === 'function') {
         const unsubStore = store.subscribe(() => syncFromSnapshot());
         if (typeof unsubStore === 'function') cleanups.push(unsubStore);
+    }
+
+    const doc = root.ownerDocument || globalThis.document;
+    if (doc?.addEventListener) {
+        const onCapabilitiesUpdated = () => syncFromSnapshot();
+        doc.addEventListener('sd:capabilities-updated', onCapabilitiesUpdated);
+        cleanups.push(() => doc.removeEventListener('sd:capabilities-updated', onCapabilitiesUpdated));
     }
 
     return {

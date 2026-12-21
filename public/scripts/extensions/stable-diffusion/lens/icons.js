@@ -22,6 +22,7 @@ const PATHS = {
     alert: `${circle(12, 12, 9)}M12 7.5v5.5M12 16.5v.01`,
     edit: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
     target: `${circle(12, 12, 8.5)}${circle(12, 12, 4.5)}${circle(12, 12, 0.8)}`,
+    gear: `M4 7h9M17 7h3M4 17h3M11 17h9${circle(15, 7, 2)}${circle(9, 17, 2)}`,
 };
 
 export function icon(name, { size = 16, className = '' } = {}) {

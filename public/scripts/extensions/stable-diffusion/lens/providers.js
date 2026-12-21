@@ -7,6 +7,7 @@ import { createCharacterProfileStore } from '../character-archive/store.js';
 import { formatWorkflowTopology } from '../comfy-workflow-graph.js';
 import { getPresetById } from '../illustration/settings.js';
 import { inspectReferenceSlots } from '../reference/workflow.js';
+import { formatCompactSizingBadge } from '../size-policy.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { fetchDiskWorkflows } from './iterate-target.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
@@ -208,12 +209,15 @@ export async function buildSdSnapshot(ctx) {
     const sanitizedRun = sanitizeRunForAsk(latestRun);
     const brokenConnectionProfile = detectBrokenConnectionProfile(ctx, sdSettings);
     const caps = await resolveSanitizedCapabilities(ctx, sdSettings);
+    const sizingBadge = formatCompactSizingBadge(sdSettings, { translate: i18n });
 
     return {
         installed: true,
         source: String(sdSettings.source || ''),
         model: String(sdSettings.model || ''),
         comfyWorkflow: sdSettings.source === 'comfy' ? String(sdSettings.comfy_workflow || '') : '',
+        sizingSummary: sizingBadge.sizingLabel,
+        sizingBadge: sizingBadge.text,
         illustrationEnabled: Boolean(ill.enabled),
         autoGenerate: Boolean(ill.autoGenerate),
         activePresetName: String(activeIllPreset?.name || ''),
@@ -242,6 +246,7 @@ export function createSdAskProvider(getContext = () => globalThis.Luker?.getCont
             if (!snap) return i18n('Not present');
             return {
                 [i18n('Backend')]: [snap.source, snap.model, snap.comfyWorkflow].filter(Boolean).join(' · ') || '—',
+                [i18n('Sizing')]: snap.sizingSummary || '—',
                 [i18n('Character Archive')]: snap.characterCount,
                 [i18n('AI Illustration')]: snap.illustrationEnabled ? i18n('Enabled') : i18n('Disabled'),
             };

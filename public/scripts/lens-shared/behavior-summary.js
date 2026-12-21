@@ -181,15 +181,45 @@ export function createExternalFieldFocuser() {
     return { focus, clear };
 }
 
+function isElementVisibleForFocus(el) {
+    if (!(el instanceof Element)) return false;
+    const doc = el.ownerDocument;
+    const win = doc?.defaultView || globalThis;
+    for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+        if (cur.hasAttribute?.('hidden')) return false;
+        if (cur.style?.display === 'none' || cur.style?.visibility === 'hidden') return false;
+        if (typeof win?.getComputedStyle === 'function') {
+            try {
+                const cs = win.getComputedStyle(cur);
+                if (cs?.display === 'none' || cs?.visibility === 'hidden') return false;
+            } catch { /* ignore detached/jsdom */ }
+        }
+    }
+    if (typeof el.getClientRects === 'function') {
+        const rects = el.getClientRects();
+        const hasLayoutEngine = Boolean(doc?.documentElement?.getClientRects?.().length);
+        if (rects.length === 0 && (hasLayoutEngine || Object.prototype.hasOwnProperty.call(el, 'getClientRects'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 function resolveFocusable(targetEl) {
     if (!(targetEl instanceof Element)) return null;
     if (targetEl.classList?.contains('luker-gpselect-native')) {
         const trigger = targetEl.closest('.luker-gpselect')?.querySelector(':scope > .luker-gpselect-trigger');
-        if (trigger instanceof Element && trigger.matches(FOCUSABLE_SELECTOR)) return trigger;
+        if (trigger instanceof Element && trigger.matches(FOCUSABLE_SELECTOR) && isElementVisibleForFocus(trigger)) {
+            return trigger;
+        }
     }
-    if (targetEl.matches(FOCUSABLE_SELECTOR)) return targetEl;
-    return targetEl.querySelector(FOCUSABLE_SELECTOR)
-        || (targetEl.matches('input, select, textarea, button') ? targetEl : null);
+    if (targetEl.matches(FOCUSABLE_SELECTOR) && isElementVisibleForFocus(targetEl)) return targetEl;
+    for (const candidate of targetEl.querySelectorAll(FOCUSABLE_SELECTOR)) {
+        if (isElementVisibleForFocus(candidate)) {
+            return candidate;
+        }
+    }
+    return (targetEl.matches('input, select, textarea, button') && isElementVisibleForFocus(targetEl)) ? targetEl : null;
 }
 
 function queryAllInRoot(root, selector) {

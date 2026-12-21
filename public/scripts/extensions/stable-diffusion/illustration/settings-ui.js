@@ -21,6 +21,7 @@ import { openWorkspaceInPopup } from '../../../lens-shared/workspace-popup.js';
 import { getWorkbenchApi } from '../../../lens-shared/workbench-api.js';
 import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
 import { computeImageCapabilities } from '../capabilities.js';
+import { openSdExtensionSettings } from '../jump-to-settings.js';
 import { buildIllustrationMainSummary, buildIllustrationProfileAgentSummary } from '../behavior-summary-models.js';
 import { getSdWorkspace } from '../lens/index.js';
 import { setSdSettingsStore } from '../settings-store.js';
@@ -387,22 +388,13 @@ export async function initSettingsUi({
     // ---- live behavior summaries & "?" popup lines --------------------------
 
     const externalFieldFocuser = createExternalFieldFocuser();
-    const focusSdCharacterReferenceCheckbox = (renderer) => {
-        if (typeof document === 'undefined') return false;
-        if (renderer === 'workbench') {
-            getWorkbenchApi(context)?.collapse?.();
-            const extDrawer = document.getElementById('rm_extensions_block');
-            if (extDrawer && extDrawer.classList.contains('closedDrawer')) {
-                const extToggle = document.querySelector('#extensions-settings-button > .drawer-toggle > .drawer-icon')
-                    || document.querySelector('#extensions-settings-button .drawer-toggle')
-                    || document.getElementById('extensions-settings-button');
-                extToggle?.click?.();
-            }
-        }
-        const target = document.getElementById('sd_character_reference_enabled');
-        if (!(target instanceof Element)) return false;
-        return externalFieldFocuser.focus(target, { highlightEl: target.closest('.checkbox_label') || target });
-    };
+    const focusSdCharacterReferenceCheckbox = (renderer) => openSdExtensionSettings({
+        context,
+        targetId: 'sd_character_reference_enabled',
+        highlightSelector: '.checkbox_label',
+        focuser: externalFieldFocuser,
+        collapseWorkbench: renderer === 'workbench',
+    });
 
     const presetNames = () => getOpenAIPresetNames(context);
     const buildMainSummaryModel = () => {
