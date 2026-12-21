@@ -9456,5 +9456,9 @@
     "Resolve & Apply": "解决并应用",
     "(see op)": "（见操作详情）",
     "Shared default override": "历史共享默认配置",
-    "Reset shared default": "重置共享默认配置"
+    "Reset shared default": "重置共享默认配置",
+    "Image preview": "图片预览",
+    "Zoom in": "放大",
+    "Zoom out": "缩小",
+    "Reset zoom": "重置缩放"
 }

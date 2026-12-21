@@ -1,0 +1,265 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * Shared styles for the in-page zoomable image lightbox (`image-lightbox.js`)
+ * and floating zoom reset badges used across chat image viewers.
+ */
+
+dialog.popup.luker-image-lightbox {
+    width: calc(100vw - 24px);
+    width: calc(100dvw - 24px);
+    height: calc(100vh - 24px);
+    height: calc(100dvh - 24px);
+    max-width: calc(100vw - 24px);
+    max-width: calc(100dvw - 24px);
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    background: rgba(12, 14, 18, 0.94);
+    background-image: none;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+    overflow: hidden;
+}
+
+dialog.popup.luker-image-lightbox .popup-body {
+    max-height: none;
+    height: 100%;
+    width: 100%;
+    background: transparent;
+}
+
+dialog.popup.luker-image-lightbox .popup-content {
+    height: 100%;
+    width: 100%;
+    padding: 0;
+    overflow: hidden;
+}
+
+.luker-img-lb {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    user-select: none;
+}
+
+.luker-img-lb-stage {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 14px;
+    overflow: hidden;
+    touch-action: none;
+}
+
+.luker-img-lb-stage.is-panning {
+    cursor: grabbing;
+}
+
+.luker-img-lb-img {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: 4px;
+    transform-origin: center center;
+    will-change: transform;
+    cursor: zoom-in;
+    user-select: none;
+    -webkit-user-drag: none;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.luker-img-lb-img.is-zoomed {
+    cursor: grab;
+}
+
+.luker-img-lb-stage.is-panning .luker-img-lb-img.is-zoomed {
+    cursor: grabbing;
+}
+
+.luker-img-lb-close {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    margin: 0;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(0, 0, 0, 0.62);
+    color: #ffffff;
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.luker-img-lb-close:active {
+    background: rgba(255, 255, 255, 0.22);
+}
+
+@media (hover: hover) {
+    .luker-img-lb-close:hover {
+        background: rgba(0, 0, 0, 0.84);
+        border-color: rgba(255, 255, 255, 0.42);
+    }
+}
+
+.luker-img-lb-close:focus-visible,
+.luker-img-lb-btn:focus-visible,
+.luker-img-zoom-badge:focus-visible {
+    outline: 2px solid var(--SmartThemeQuoteColor, #5aa3ff);
+    outline-offset: 2px;
+}
+
+.luker-img-lb-toolbar {
+    position: absolute;
+    left: 50%;
+    bottom: 14px;
+    transform: translateX(-50%);
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 4px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(0, 0, 0, 0.64);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+}
+
+.luker-img-lb-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 34px;
+    height: 32px;
+    padding: 0 10px;
+    margin: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.luker-img-lb-scale {
+    min-width: 56px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.luker-img-lb-btn:disabled {
+    opacity: 0.42;
+    cursor: default;
+}
+
+.luker-img-lb-btn:not(:disabled):active {
+    background: rgba(255, 255, 255, 0.22);
+}
+
+@media (hover: hover) {
+    .luker-img-lb-btn:not(:disabled):hover {
+        background: rgba(255, 255, 255, 0.14);
+    }
+}
+
+.luker-img-lb-caption {
+    flex: 0 0 auto;
+    padding: 8px 16px 56px;
+    text-align: center;
+    color: rgba(255, 255, 255, 0.85);
+    font-size: 12.5px;
+    line-height: 1.45;
+    word-break: break-word;
+    max-height: 22dvh;
+    overflow-y: auto;
+    user-select: text;
+}
+
+/* Floating zoom reset badge shared across chat image viewers */
+.luker-img-zoom-badge {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 10px;
+    margin: 0;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background: rgba(0, 0, 0, 0.65);
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 120ms ease;
+}
+
+.luker-img-zoom-badge[hidden] {
+    display: none;
+}
+
+.luker-img-zoom-badge:active {
+    background: rgba(255, 255, 255, 0.24);
+}
+
+@media (hover: hover) {
+    .luker-img-zoom-badge:hover {
+        background: rgba(0, 0, 0, 0.85);
+    }
+}
+
+@media (max-width: 720px) {
+    dialog.popup.luker-image-lightbox {
+        width: calc(100vw - 12px);
+        width: calc(100dvw - 12px);
+        height: calc(100vh - 12px);
+        height: calc(100dvh - 12px);
+        max-width: calc(100vw - 12px);
+        max-width: calc(100dvw - 12px);
+        max-height: calc(100vh - 12px);
+        max-height: calc(100dvh - 12px);
+    }
+
+    .luker-img-lb-stage {
+        padding: 8px;
+    }
+
+    .luker-img-lb-close {
+        width: 40px;
+        height: 40px;
+    }
+
+    .luker-img-lb-btn {
+        min-width: 38px;
+        height: 36px;
+    }
+}

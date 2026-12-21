@@ -192,6 +192,7 @@ img[data-illustration-id] {
 }
 
 .sd_illustration_viewer_media {
+    position: relative;
     flex: 1 1 auto;
     min-width: 0;
     min-height: 0;
@@ -201,14 +202,17 @@ img[data-illustration-id] {
     align-items: center;
     justify-content: center;
     overflow: hidden;
+    touch-action: none;
     border-radius: 8px;
     background: rgba(0, 0, 0, 0.22);
 }
 
 .sd_illustration_viewer_media.is-zoomed {
-    overflow: auto;
-    align-items: flex-start;
-    justify-content: flex-start;
+    cursor: grab;
+}
+
+.sd_illustration_viewer_media.is-panning {
+    cursor: grabbing;
 }
 
 .sd_illustration_viewer_img {
@@ -219,18 +223,20 @@ img[data-illustration-id] {
     height: auto;
     object-fit: contain;
     border-radius: 6px;
+    transform-origin: center center;
+    will-change: transform;
     cursor: zoom-in;
     user-select: none;
     -webkit-user-drag: none;
+    -webkit-tap-highlight-color: transparent;
 }
 
 .sd_illustration_viewer_img.is-zoomed {
-    max-width: none;
-    max-height: none;
-    width: auto;
-    height: auto;
-    margin: auto;
-    cursor: zoom-out;
+    cursor: grab;
+}
+
+.sd_illustration_viewer_media.is-panning .sd_illustration_viewer_img.is-zoomed {
+    cursor: grabbing;
 }
 
 .sd_illustration_viewer_nav {

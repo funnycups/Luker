@@ -62,6 +62,8 @@ import { humanizedDateTime } from './RossAscends-mods.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { MEDIA_DISPLAY, MEDIA_SOURCE, MEDIA_TYPE, SCROLL_BEHAVIOR, SWIPE_DIRECTION } from './constants.js';
 import { createIdempotencyHeaders } from './lib/idempotency.js';
+import { attachImageZoomPan } from './lib/image-zoom-pan.js';
+import { createZoomResetBadge } from './lib/image-lightbox.js';
 
 /**
  * @typedef {Object} FileAttachment
@@ -987,6 +989,7 @@ function expandMessageMedia(messageId, mediaIndex) {
     }
 
     const mediaElement = getMediaElement();
+    const isImage = mediaElement.nodeName === 'IMG';
     const mediaHolder = document.createElement('div');
     mediaHolder.classList.add('img_enlarged_holder');
     mediaHolder.append(mediaElement);
@@ -994,11 +997,23 @@ function expandMessageMedia(messageId, mediaIndex) {
     mediaContainer.classList.add('img_enlarged_container');
     mediaContainer.append(mediaHolder);
 
-    mediaElement.addEventListener('click', event => {
-        const shouldZoom = !mediaElement.classList.contains('zoomed') && mediaElement.nodeName === 'IMG';
-        mediaElement.classList.toggle('zoomed', shouldZoom);
-        event.stopPropagation();
-    });
+    let zoomPan = null;
+    if (isImage) {
+        const zoomBadge = createZoomResetBadge({
+            onReset: () => zoomPan?.reset(),
+            translate: () => t`Reset zoom`,
+        });
+        mediaHolder.append(zoomBadge.el);
+        zoomPan = attachImageZoomPan(mediaHolder, /** @type {HTMLImageElement} */ (mediaElement), {
+            zoomedClass: 'zoomed',
+            stopClickPropagation: true,
+            onChange: (state) => zoomBadge.update(state),
+        });
+    } else {
+        mediaElement.addEventListener('click', event => {
+            event.stopPropagation();
+        });
+    }
 
     if (title.trim().length > 0) {
         const mediaTitlePre = document.createElement('pre');
@@ -1013,11 +1028,23 @@ function expandMessageMedia(messageId, mediaIndex) {
         addCopyToCodeBlocks(mediaContainer);
     }
 
-    const popup = new Popup(mediaContainer, POPUP_TYPE.DISPLAY, '', { large: true, transparent: true });
+    const popup = new Popup(mediaContainer, POPUP_TYPE.DISPLAY, '', {
+        large: true,
+        transparent: true,
+        onClose: () => {
+            zoomPan?.destroy();
+            zoomPan = null;
+        },
+    });
 
-    popup.dlg.style.width = 'unset';
-    popup.dlg.style.height = 'unset';
+    if (!isImage) {
+        popup.dlg.style.width = 'unset';
+        popup.dlg.style.height = 'unset';
+    }
     popup.dlg.addEventListener('click', () => {
+        if (zoomPan?.consumeRecentGesture()) {
+            return;
+        }
         popup.completeCancelled();
     });
 

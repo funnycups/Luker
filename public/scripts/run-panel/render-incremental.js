@@ -12,6 +12,7 @@
  */
 
 import * as EV from './events.js';
+import { openImageLightbox, isPlainPrimaryClick } from '../lib/image-lightbox.js';
 
 export const DEFAULT_KIND_ICONS = Object.freeze({
     reasoning: '💭',
@@ -370,6 +371,17 @@ export class PanelRenderer {
             image.className = 'section-image';
             image.loading = 'lazy';
             link.appendChild(image);
+            link.addEventListener('click', (event) => {
+                if (!isPlainPrimaryClick(event)) return;
+                const currentUrl = link.getAttribute('href');
+                if (!currentUrl) return;
+                event.preventDefault();
+                openImageLightbox({
+                    src: currentUrl,
+                    alt: image.alt || '',
+                    translate: this.t,
+                });
+            });
             detailsEl.appendChild(link);
         }
         const image = link.querySelector('img.section-image');

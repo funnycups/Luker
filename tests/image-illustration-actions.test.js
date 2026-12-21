@@ -892,6 +892,29 @@ describe('Illustration viewer popup and chat navigation', () => {
         expect(counter.textContent.trim()).toBe('3 / 3');
         expect(img.classList.contains('is-zoomed')).toBe(false);
         expect(media.classList.contains('is-zoomed')).toBe(false);
+
+        // Two-finger pinch zooms continuously and displays a working reset badge without switching slides
+        const pinchStart = new Event('touchstart', { bubbles: true, cancelable: true });
+        Object.defineProperty(pinchStart, 'touches', { value: [{ clientX: 100, clientY: 100 }, { clientX: 200, clientY: 100 }] });
+        media.dispatchEvent(pinchStart);
+        const pinchMove = new Event('touchmove', { bubbles: true, cancelable: true });
+        Object.defineProperty(pinchMove, 'touches', { value: [{ clientX: 60, clientY: 100 }, { clientX: 240, clientY: 100 }] });
+        media.dispatchEvent(pinchMove);
+        const pinchEnd = new Event('touchend', { bubbles: true, cancelable: true });
+        Object.defineProperty(pinchEnd, 'touches', { value: [] });
+        Object.defineProperty(pinchEnd, 'changedTouches', { value: [{ clientX: 60, clientY: 100 }, { clientX: 240, clientY: 100 }] });
+        media.dispatchEvent(pinchEnd);
+
+        expect(Number(img.dataset.zoomScale)).toBeCloseTo(1.8, 1);
+        expect(counter.textContent.trim()).toBe('3 / 3');
+        const zoomBadge = media.querySelector('.luker-img-zoom-badge');
+        expect(zoomBadge).not.toBeNull();
+        expect(zoomBadge.hidden).toBe(false);
+        expect(zoomBadge.textContent).toBe('180%');
+
+        zoomBadge.click();
+        expect(Number(img.dataset.zoomScale)).toBe(1);
+        expect(zoomBadge.hidden).toBe(true);
     });
 
     test('actions triggered after switching target the currently viewed illustration and message', async () => {

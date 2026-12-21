@@ -13,6 +13,8 @@ import { makeIllustrationId } from './presets.js';
 import { messageFingerprint } from './pipeline.js';
 import { resolveReplayLoras } from '../lora/tool.js';
 import { filterReplayReferences } from '../capabilities.js';
+import { attachImageZoomPan } from '../../../lib/image-zoom-pan.js';
+import { createZoomResetBadge } from '../../../lib/image-lightbox.js';
 
 export { filterReplayReferences };
 
@@ -486,6 +488,7 @@ export function createIllustrationActions({ context, pipeline, imageService, set
 
         let cleanedUp = false;
         let onKeydown = null;
+        let zoomPan = null;
         const cleanup = () => {
             if (cleanedUp) {
                 return;
@@ -494,6 +497,8 @@ export function createIllustrationActions({ context, pipeline, imageService, set
             if (onKeydown && typeof document !== 'undefined') {
                 document.removeEventListener('keydown', onKeydown);
             }
+            zoomPan?.destroy();
+            zoomPan = null;
         };
 
         const popupOptions = isFailed
@@ -514,13 +519,31 @@ export function createIllustrationActions({ context, pipeline, imageService, set
             const promptEl = rootEl.querySelector('#sd_illustration_actions_prompt');
             const lockBtnEl = rootEl.querySelector('#sd_illustration_action_toggle_lock');
 
-            const isZoomed = () => Boolean(imgEl?.classList.contains('is-zoomed'));
+            const zoomBadge = mediaEl
+                ? createZoomResetBadge({
+                    onReset: () => zoomPan?.reset(),
+                    translate: () => t`Reset zoom`,
+                    doc: rootEl.ownerDocument,
+                })
+                : null;
+            if (zoomBadge && mediaEl) {
+                mediaEl.appendChild(zoomBadge.el);
+            }
+
+            if (mediaEl && imgEl) {
+                zoomPan = attachImageZoomPan(mediaEl, imgEl, {
+                    zoomedClass: 'is-zoomed',
+                    onChange: (state) => zoomBadge?.update(state),
+                });
+            }
+
+            const isZoomed = () => Boolean(zoomPan?.isZoomed());
             const setZoomed = zoomed => {
-                imgEl?.classList.toggle('is-zoomed', Boolean(zoomed));
-                mediaEl?.classList.toggle('is-zoomed', Boolean(zoomed));
-                if (!zoomed && mediaEl) {
-                    mediaEl.scrollTop = 0;
-                    mediaEl.scrollLeft = 0;
+                if (!zoomPan) return;
+                if (zoomed) {
+                    if (!zoomPan.isZoomed()) zoomPan.toggleZoom();
+                } else {
+                    zoomPan.reset();
                 }
             };
 
@@ -558,10 +581,6 @@ export function createIllustrationActions({ context, pipeline, imageService, set
                 renderActiveItem();
             };
 
-            imgEl?.addEventListener('click', () => {
-                setZoomed(!isZoomed());
-            });
-
             if (hasMultiple) {
                 prevBtnEl?.addEventListener('click', () => step(-1));
                 nextBtnEl?.addEventListener('click', () => step(1));
@@ -594,7 +613,7 @@ export function createIllustrationActions({ context, pipeline, imageService, set
 
                 let touchStart = null;
                 stageEl?.addEventListener('touchstart', event => {
-                    if (isZoomed() || event.touches?.length !== 1) {
+                    if (isZoomed() || zoomPan?.isGestureActive() || event.touches?.length !== 1) {
                         touchStart = null;
                         return;
                     }
@@ -607,7 +626,7 @@ export function createIllustrationActions({ context, pipeline, imageService, set
                     touchStart = null;
                 }, { passive: true });
                 stageEl?.addEventListener('touchend', event => {
-                    if (!touchStart || isZoomed() || event.changedTouches?.length !== 1) {
+                    if (!touchStart || isZoomed() || zoomPan?.isGestureActive() || event.changedTouches?.length !== 1) {
                         touchStart = null;
                         return;
                     }

@@ -4,10 +4,10 @@ export const ONE_PX_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAA
 
 /**
  * Spawn an in-process Automatic1111-compatible image generation mock.
- * @param {{ txt2imgDelayMs?: number }} [options]
+ * @param {{ txt2imgDelayMs?: number, imageBase64?: string }} [options]
  * @returns {Promise<{ baseURL: string, requests: Array<{url: string, method: string, body: object}>, setTxt2imgDelayMs: (ms: number) => void, stop: () => Promise<void> }>}
  */
-export async function startSdWebUiMock({ txt2imgDelayMs = 0 } = {}) {
+export async function startSdWebUiMock({ txt2imgDelayMs = 0, imageBase64 = ONE_PX_PNG_BASE64 } = {}) {
     const requests = [];
     let txt2imgDelay = txt2imgDelayMs;
     let txt2imgGate = null;
@@ -59,7 +59,7 @@ export async function startSdWebUiMock({ txt2imgDelayMs = 0 } = {}) {
                 await new Promise(resolve => setTimeout(resolve, txt2imgDelay));
             }
             respondJson(200, {
-                images: [ONE_PX_PNG_BASE64],
+                images: [imageBase64],
                 parameters: parsed,
                 info: JSON.stringify({ prompt: parsed.prompt, seed: 42 }),
             });

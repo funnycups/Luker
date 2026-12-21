@@ -9,6 +9,7 @@ import { iconButton } from '../lens-shared/ui.js';
 import { icon } from './dock-icons.js';
 import { i18n, agentName, toolName } from './dock-i18n.js';
 import { parseMaybeJson, toolNameOf, plannerDecision } from './dock-model.js';
+import { openImageLightbox, isPlainPrimaryClick } from '../lib/image-lightbox.js';
 
 const KIND = {
     reasoning: { label: 'Model thinking', icon: 'brain' },
@@ -143,16 +144,26 @@ export function renderSections(sections, { app, mode, agentId } = {}) {
             extra = null;
             const rawUrl = typeof section.meta?.imageUrl === 'string' ? section.meta.imageUrl.trim() : '';
             if (isSafeImageUrl(rawUrl)) {
+                const imgAlt = String(section.title || i18n('Image'));
                 content = h('a', {
                     class: 'rp-step-image-link',
                     href: rawUrl,
                     target: '_blank',
                     rel: 'noopener',
-                    style: { display: 'block', width: 'fit-content', maxWidth: '100%' },
+                    style: { display: 'block', width: 'fit-content', maxWidth: '100%', cursor: 'zoom-in', WebkitTapHighlightColor: 'transparent' },
+                    onClick: (event) => {
+                        if (!isPlainPrimaryClick(event)) return;
+                        event.preventDefault();
+                        openImageLightbox({
+                            src: rawUrl,
+                            alt: imgAlt,
+                            translate: i18n,
+                        });
+                    },
                 }, h('img', {
                     class: 'rp-step-image',
                     src: rawUrl,
-                    alt: String(section.title || i18n('Image')),
+                    alt: imgAlt,
                     loading: 'lazy',
                     style: {
                         display: 'block',
