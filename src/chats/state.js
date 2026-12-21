@@ -52,6 +52,23 @@ export async function getChatStateBatch(owner, target, namespaces) {
     );
 }
 
+/**
+ * Lists all state sidecar namespaces bound to a chat, sorted ascending.
+ * @param {{ handle: string, directories?: object }} owner
+ * @param {object} target
+ * @returns {Promise<string[]>}
+ */
+export async function listChatStateNamespaces(owner, target) {
+    const resolved = resolveChatTarget(owner, target);
+    const namespaces = await getChatRepo().listStateNamespaces(
+        resolved.handle,
+        resolved.charDir,
+        resolved.name,
+        resolved.repoOptions,
+    );
+    return [...namespaces].sort();
+}
+
 async function scheduleChatStateBackup(owner, resolved, repo, contextLabel) {
     if (!owner?.directories?.backups || !resolved.backupName) {
         return;

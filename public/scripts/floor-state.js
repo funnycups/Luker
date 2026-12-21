@@ -52,6 +52,18 @@ function logWriteFailedHint(namespace, underlyingHint) {
     return `private log ${namespace}__floor_log: ${underlyingHint || 'write rejected'}`;
 }
 
+let defaultChatStateCacheInvalidator = null;
+
+/**
+ * Registers the core chat-state request cache invalidator so
+ * `invalidateFloorStateCache()` also drops stale chat-state read entries.
+ *
+ * @param {((options?: { target?: object | null, namespaces?: string[] | null }) => Promise<void> | void) | null} invalidator
+ */
+export function registerFloorStateChatCacheInvalidator(invalidator) {
+    defaultChatStateCacheInvalidator = typeof invalidator === 'function' ? invalidator : null;
+}
+
 /**
  * Resolve runtime deps from script.js. Lazy so test files can
  * import this module without pulling in the full app bundle.
@@ -62,10 +74,14 @@ function logWriteFailedHint(namespace, underlyingHint) {
  */
 async function makeDefaultDeps() {
     const script = await import('../script.js');
+    if (typeof script.invalidateChatStateCache === 'function') {
+        defaultChatStateCacheInvalidator = script.invalidateChatStateCache;
+    }
     return {
         getChatState: script.getChatState,
         updateChatState: script.updateChatState,
         deleteChatState: script.deleteChatState,
+        invalidateChatStateCache: script.invalidateChatStateCache,
         buildObjectPatchOperationsAsync: script.buildObjectPatchOperationsAsync,
         getChat: () => script.chat,
         getCurrentChatId: script.getCurrentChatId,
@@ -149,6 +165,43 @@ export async function settleBranchCreated(payload) {
     for (const inst of allInstances) {
         await inst.__handleBranchCreated(payload);
     }
+}
+
+/**
+ * Clear in-memory replay caches for active FloorState instances without
+ * touching disk or mutating logs. When `namespace` is provided, only
+ * instances matching that normalized namespace are invalidated; when
+ * omitted, every registered instance is invalidated.
+ *
+ * @param {string|null} [namespace]
+ * @returns {number} Number of invalidated instances
+ */
+export function invalidateFloorStateCache(namespace = null) {
+    const hasFilter = namespace !== undefined && namespace !== null && String(namespace).trim() !== '';
+    const target = hasFilter ? String(namespace).trim().toLowerCase() : '';
+    let count = 0;
+    const invalidators = new Set();
+    if (typeof defaultChatStateCacheInvalidator === 'function') {
+        invalidators.add(defaultChatStateCacheInvalidator);
+    }
+    for (const inst of allInstances) {
+        if (!hasFilter || inst.namespace === target) {
+            inst.__invalidateCache?.();
+            if (typeof inst.__invalidateChatStateCache === 'function') {
+                invalidators.add(inst.__invalidateChatStateCache);
+            }
+            count += 1;
+        }
+    }
+    const cacheOptions = hasFilter
+        ? { namespaces: [target, `${target}${LOG_SUFFIX}`, `${target}__orphans`] }
+        : {};
+    for (const invalidate of invalidators) {
+        Promise.resolve(invalidate(cacheOptions)).catch((err) => {
+            console.warn('[floor-state] Failed to invalidate chat state cache:', err);
+        });
+    }
+    return count;
 }
 
 /**
@@ -1058,7 +1111,11 @@ export function createFloorStateWithDeps(options, deps) {
         getLogSize,
         ready,
         destroy,
-        // Internal handlers driven by floor-state.settle* — not for plugin use.
+        // Internal handlers driven by floor-state.settle* / invalidateFloorStateCache — not for plugin use.
+        __invalidateCache: invalidateCache,
+        __invalidateChatStateCache: typeof runtime.invalidateChatStateCache === 'function'
+            ? runtime.invalidateChatStateCache
+            : null,
         __handleChatChanged,
         __handleMessageSwiped,
         __handleMessageDeleted,

@@ -16,6 +16,23 @@ const GLOBAL_STATE_BUCKET = 'globalStates';
 
 export const router = express.Router();
 
+/**
+ * Lists all global state namespaces for a user, sorted ascending.
+ * @param {{ handle: string } | string} owner
+ * @returns {Promise<string[]>}
+ */
+export async function listGlobalStateNamespaces(owner) {
+    const handle = typeof owner === 'string' ? owner.trim() : String(owner?.handle || '').trim();
+    if (!handle) {
+        throw new InvalidArgumentError('Expected owner with a non-empty handle.');
+    }
+    const entries = await getNamedDocRepo().list(handle, GLOBAL_STATE_BUCKET);
+    return entries
+        .map(entry => entry?.key?.name)
+        .filter(name => typeof name === 'string' && name.length > 0)
+        .sort();
+}
+
 export function normalizeGlobalStateNamespace(raw, { requireLengthBound = false } = {}) {
     if (typeof raw !== 'string') {
         return '';
@@ -62,6 +79,26 @@ function mapStatePatchError(error, response) {
     }
     return null;
 }
+
+router.get('/list', async function (request, response) {
+    try {
+        const namespaces = await listGlobalStateNamespaces(request.user.profile.handle);
+        return response.send({ ok: true, namespaces });
+    } catch (error) {
+        console.error('Error listing global state namespaces:', error);
+        return response.status(500).send({ error: true });
+    }
+});
+
+router.post('/list', async function (request, response) {
+    try {
+        const namespaces = await listGlobalStateNamespaces(request.user.profile.handle);
+        return response.send({ ok: true, namespaces });
+    } catch (error) {
+        console.error('Error listing global state namespaces:', error);
+        return response.status(500).send({ error: true });
+    }
+});
 
 router.get('/get', async function (request, response) {
     const namespace = normalizeGlobalStateNamespace(request.query?.namespace);

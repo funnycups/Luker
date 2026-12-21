@@ -44,6 +44,7 @@ import {
     getRecentChats,
     importCharacterChats,
     importGroupChat,
+    listChatStateNamespaces,
     listGroupChats,
     mergeChats,
     patchChatState,
@@ -691,6 +692,19 @@ router.post('/state/get', async function (request, response) {
         return response.send({ ok: true, data });
     } catch (error) {
         return handleStateError(response, error, 'Error reading chat state sidecar:');
+    }
+});
+
+router.post('/state/list', async function (request, response) {
+    try {
+        const target = request.body || {};
+        const namespaces = await listChatStateNamespaces(
+            ownerFromRequest(request),
+            stateTargetFromBody(target),
+        );
+        return response.send({ ok: true, namespaces });
+    } catch (error) {
+        return handleStateError(response, error, 'Error listing chat state sidecars:');
     }
 });
 

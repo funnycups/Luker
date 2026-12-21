@@ -5683,6 +5683,10 @@ export async function deleteChatState(namespace, options = {}) {
     return chatStateClient.deleteChatState(namespace, options);
 }
 
+export async function invalidateChatStateCache(options = {}) {
+    return chatStateClient.invalidateChatStateCache(options);
+}
+
 export async function getPresetStateBatch(namespaces, options = {}) {
     return chatStateClient.getPresetStateBatch(namespaces, options);
 }

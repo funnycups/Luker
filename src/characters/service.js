@@ -14,6 +14,7 @@ export {
 export {
     getCharacterState,
     getCharacterStateBatch,
+    listCharacterStateNamespaces,
     setCharacterState,
     patchCharacterState,
     deleteCharacterState,

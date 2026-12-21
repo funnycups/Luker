@@ -174,6 +174,23 @@ export function getAllCharacterStateSidecarPaths(characterFilePath) {
 }
 
 /**
+ * Lists all state sidecar namespace names belonging to `characterFilePath`, sorted ascending.
+ * @param {string} characterFilePath
+ * @returns {string[]}
+ */
+export function listCharacterStateSidecarNamespaces(characterFilePath) {
+    if (typeof characterFilePath !== 'string' || !characterFilePath.trim()) {
+        return [];
+    }
+    const parsed = path.parse(characterFilePath);
+    const prefix = `${parsed.name}${CHARACTER_STATE_FILE_PREFIX}`;
+    return getAllCharacterStateSidecarPaths(characterFilePath)
+        .map(sidecarPath => path.basename(sidecarPath).slice(prefix.length, -CHARACTER_STATE_FILE_SUFFIX.length))
+        .filter(Boolean)
+        .sort();
+}
+
+/**
  * Reads all valid JSON object sidecar states belonging to `characterFilePath` for snapshots.
  * @param {string} characterFilePath
  * @returns {Array<{ namespace: string, data: object }>}

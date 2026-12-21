@@ -42,6 +42,7 @@ const EXPECTED_CHAT_METHODS = [
     'exportChat',
     'getChatState',
     'getChatStateBatch',
+    'listChatStateNamespaces',
     'saveChat',
     'appendMessages',
     'patchMessages',
@@ -84,6 +85,7 @@ const EXPECTED_CHARACTER_METHODS = [
     'listCharacterChats',
     'getCharacterState',
     'getCharacterStateBatch',
+    'listCharacterStateNamespaces',
     'exportCharacter',
     'createCharacter',
     'renameCharacter',
@@ -1034,6 +1036,8 @@ describe.each([
             expect(dirtyEvents.length).toBe(countBefore);
             expect(await context.storage.namedDocs.get(handle, 'globalStates', 'no-root-test')).toEqual({ ok: true });
             expect(await context.storage.namedDocs.get({ handle }, 'globalStates', 'bare-handle-test')).toEqual({ bare: true });
+            expect(await context.storage.listGlobalStateNamespaces(handle)).toEqual(['bare-handle-test', 'no-root-test']);
+            expect(await context.storage.listGlobalStateNamespaces({ handle })).toEqual(['bare-handle-test', 'no-root-test']);
 
             for (const badOwner of ['', '   ', null, undefined, 123, [], {}, { handle: '' }, { handle: '   ' }, { handle: 99 }]) {
                 await expect(context.storage.namedDocs.get(/** @type {any} */ (badOwner), 'globalStates', 'no-root-test')).rejects.toThrow(TypeError);

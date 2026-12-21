@@ -11,6 +11,7 @@ export {
     deleteChatState,
     getChatState,
     getChatStateBatch,
+    listChatStateNamespaces,
     patchChatState,
     setChatState,
 } from './state.js';

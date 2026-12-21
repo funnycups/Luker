@@ -75,6 +75,7 @@ import {
     patchPresetState,
     updatePresetState,
     deleteChatState,
+    invalidateChatStateCache,
     deletePresetState,
     deleteAllPresetState,
     renamePresetStateTarget,
@@ -256,7 +257,41 @@ import { listActions, registerAction } from './actions.js';
 import * as regexEngine from './extensions/regex/engine.js';
 const { getRegexedString, regex_placement } = regexEngine;
 import { addMessages, updateMessages, deleteMessages, getMessage, getMessageCount } from './messages.js';
-import { createFloorState } from './floor-state.js';
+import {
+    listCharacterStateNamespaces as listCharacterStateNamespacesClient,
+    listChatStateNamespaces as listChatStateNamespacesClient,
+    listGlobalStateNamespaces as listGlobalStateNamespacesClient,
+    listPresetStateNamespaces as listPresetStateNamespacesClient,
+} from './lib/state-list-client.js';
+import * as floorStateModule from './floor-state.js';
+
+floorStateModule.registerFloorStateChatCacheInvalidator?.((options) => invalidateChatStateCache(options));
+
+function invalidateFloorStateCache(namespace = null) {
+    return floorStateModule.invalidateFloorStateCache(namespace);
+}
+
+function listGlobalStateNamespaces() {
+    return listGlobalStateNamespacesClient({ getHeaders: getRequestHeaders });
+}
+
+function listCharacterStateNamespaces(avatar) {
+    return listCharacterStateNamespacesClient(avatar, { getHeaders: getRequestHeaders });
+}
+
+function listChatStateNamespaces(options = {}) {
+    return listChatStateNamespacesClient(options, {
+        resolveTarget: resolveChatStateTarget,
+        getHeaders: getRequestHeaders,
+    });
+}
+
+function listPresetStateNamespaces(options = {}) {
+    return listPresetStateNamespacesClient(options, {
+        resolvePresetTarget: (opts) => composeStateTarget(normalizePresetRef(opts?.target, { collection: opts?.collection })),
+        getHeaders: getRequestHeaders,
+    });
+}
 import { generateTask, generateTaskStream, GenerateTaskError, resolveOpenAiStreamFlag } from './generate-task.js';
 
 let substituteCapturedMacrosImpl = null;
@@ -2691,10 +2726,13 @@ export function getContext() {
         saveChatMetadata,
         getChatState,
         getChatStateBatch,
+        listChatStateNamespaces,
         patchChatState,
         updateChatState,
         deleteChatState,
-        createFloorState,
+        invalidateChatStateCache,
+        createFloorState: floorStateModule.createFloorState,
+        invalidateFloorStateCache,
         readFloorStateSnapshot: async (opts) => {
             const mod = await import('./floor-state.js');
             return mod.readFloorStateSnapshot(opts);
@@ -2725,6 +2763,7 @@ export function getContext() {
                     ...options,
                     target: composeStateTarget(normalizePresetRef(options?.target, { collection: options?.collection })),
                 }),
+                list: listPresetStateNamespaces,
                 patch: (namespace, operations, options = {}) => patchPresetState(namespace, operations, {
                     ...options,
                     target: composeStateTarget(normalizePresetRef(options?.target, { collection: options?.collection })),
@@ -3052,12 +3091,14 @@ export function getContext() {
         patchCharacterState,
         updateCharacterState,
         getCharacterStateBatch,
+        listCharacterStateNamespaces,
         deleteCharacterState,
         getGlobalState,
         setGlobalState,
         patchGlobalState,
         updateGlobalState,
         getGlobalStateBatch,
+        listGlobalStateNamespaces,
         deleteGlobalState,
         updateCharacterData,
         persistCharacterData,

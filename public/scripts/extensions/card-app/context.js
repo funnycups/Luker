@@ -2,6 +2,11 @@
  * CardApp Context - builds the ctx object passed to CardApp's init() function.
  */
 
+import {
+    listCharacterStateNamespaces as listCharacterStateNamespacesClient,
+    listChatStateNamespaces as listChatStateNamespacesClient,
+} from '../../lib/state-list-client.js';
+
 const __ctx = Luker.getContext();
 const eventSource = __ctx.eventSource;
 const openCharacterChat = __ctx.openCharacterChat;
@@ -618,6 +623,20 @@ export function buildContext(container, charId, config) {
         },
 
         /**
+         * List all chat-bound state namespaces for the active or specified chat.
+         *
+         * @param {object} [options] Optional `target` for cross-chat listing.
+         * @returns {Promise<{ok: true, namespaces: string[]} | {ok: false, namespaces: [], reason: string, hint: string}>}
+         */
+        async listChatStateNamespaces(options = {}) {
+            const hostCtx = getContext?.() || __ctx;
+            return await listChatStateNamespacesClient(options, {
+                resolveTarget: hostCtx?.resolveChatStateTarget,
+                getHeaders: hostCtx?.getRequestHeaders,
+            });
+        },
+
+        /**
          * Read character-bound sidecar state for the active character.
          * Avatar is resolved automatically from the active character; CardApp code
          * never has to pass it. Same storage as `getContext().getCharacterState(avatar, ns)`.
@@ -702,6 +721,20 @@ export function buildContext(container, charId, config) {
             const { avatar } = requireActiveWriteTarget('delete character state');
             if (!avatar) throw new Error('[CardApp] No active character');
             return await lukerDeleteCharacterState(avatar, namespace);
+        },
+
+        /**
+         * List all character-bound state namespaces for the active character.
+         *
+         * @returns {Promise<{ok: true, namespaces: string[]} | {ok: false, namespaces: [], reason: string, hint: string}>}
+         */
+        async listCharacterStateNamespaces() {
+            const target = resolveBoundCharacter();
+            if (!target?.avatar) throw new Error('[CardApp] No active character');
+            const hostCtx = getContext?.() || __ctx;
+            return await listCharacterStateNamespacesClient(target.avatar, {
+                getHeaders: hostCtx?.getRequestHeaders,
+            });
         },
 
         // ==================== Chat Management ====================

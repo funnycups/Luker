@@ -400,6 +400,10 @@ export interface ServerPluginChatsApi {
         target: PluginChatTarget,
         namespaces: string[],
     ): Promise<Record<string, Record<string, unknown> | null>>;
+    listChatStateNamespaces(
+        owner: PluginUserOwner,
+        target: PluginChatTarget,
+    ): Promise<string[]>;
     saveChat(
         owner: PluginUserOwner,
         target: PluginChatTarget,
@@ -843,6 +847,10 @@ export interface ServerPluginCharactersApi {
         avatarUrl: string,
         namespaces: string[],
     ): Promise<Record<string, Record<string, unknown> | null>>;
+    listCharacterStateNamespaces(
+        owner: PluginUserOwner,
+        options: { avatarUrl: string } | string,
+    ): Promise<string[]>;
     exportCharacter(
         owner: PluginUserOwner,
         avatarUrl: string,
@@ -1380,6 +1388,7 @@ export interface ServerPluginStorageApi {
     readonly settings: ServerPluginSettingsApi;
     readonly namedDocs: ServerPluginNamedDocsApi;
     readonly pluginState: ServerPluginPluginStateApi;
+    listGlobalStateNamespaces(ownerOrHandle: PluginOwnerOrHandle): Promise<string[]>;
     readonly errors: ServerPluginStorageErrors;
 }
 

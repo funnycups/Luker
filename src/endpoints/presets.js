@@ -14,6 +14,7 @@ import {
     getPresetExtension,
     getPresetState,
     listPresets,
+    listPresetStateNamespaces,
     patchPreset,
     patchPresetState,
     renamePreset,
@@ -341,6 +342,23 @@ router.post('/state/get', async function (request, response) {
             return response.status(400).send({ error: error.message });
         }
         console.error('Error reading preset state sidecar:', error);
+        return response.status(500).send({ error: true });
+    }
+});
+
+router.post('/state/list', async function (request, response) {
+    try {
+        const namespaces = await listPresetStateNamespaces(
+            ownerFromRequest(request),
+            request.body?.apiId,
+            request.body?.name,
+        );
+        return response.send({ ok: true, namespaces });
+    } catch (error) {
+        if (error instanceof PresetValidationError) {
+            return response.status(400).send({ error: error.message });
+        }
+        console.error('Error listing preset state sidecars:', error);
         return response.status(500).send({ error: true });
     }
 });

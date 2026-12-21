@@ -301,6 +301,18 @@ describe('three-layer frontend lifecycle and UI API parity', () => {
         expect(typeof ctx.writeTaskAiAssignment).toBe('function');
         expect(luker.getTaskAiAssignment).toBe(ctx.getTaskAiAssignment);
         expect(luker.writeTaskAiAssignment).toBe(ctx.writeTaskAiAssignment);
+
+        // Four-kind state namespace listing & floor-state cache invalidation
+        expect(typeof ctx.listGlobalStateNamespaces).toBe('function');
+        expect(typeof ctx.listCharacterStateNamespaces).toBe('function');
+        expect(typeof ctx.listChatStateNamespaces).toBe('function');
+        expect(typeof ctx.presets.state.list).toBe('function');
+        expect(typeof ctx.invalidateFloorStateCache).toBe('function');
+        expect(luker.listGlobalStateNamespaces).toBe(ctx.listGlobalStateNamespaces);
+        expect(luker.listCharacterStateNamespaces).toBe(ctx.listCharacterStateNamespaces);
+        expect(luker.listChatStateNamespaces).toBe(ctx.listChatStateNamespaces);
+        expect(luker.presets.state.list).toBe(ctx.presets.state.list);
+        expect(luker.invalidateFloorStateCache).toBe(ctx.invalidateFloorStateCache);
     });
 
     test('ctx.character.rename and ctx.character.delete delegate arguments directly to core lifecycle handlers', async () => {

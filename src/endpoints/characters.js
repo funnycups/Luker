@@ -43,6 +43,7 @@ import {
     getCharactersSnapshot,
     importCharacter,
     listCharacterChats,
+    listCharacterStateNamespaces,
     mergeCharacterAttributes,
     patchCharacter,
     patchCharacterState,
@@ -762,6 +763,23 @@ router.post('/state/get', validateAvatarUrlMiddleware, async function (request, 
             return response.status(400).send({ error: error.message });
         }
         console.error('Error reading character state sidecar:', error);
+        return response.status(500).send({ error: true });
+    }
+});
+
+router.post('/state/list', validateAvatarUrlMiddleware, async function (request, response) {
+    const target = requireSanitizedStateTarget(request, response, { requireNamespace: false });
+    if (!target) return;
+    try {
+        const namespaces = await listCharacterStateNamespaces(ownerFromRequest(request), {
+            avatarUrl: target.avatarUrl,
+        });
+        return response.send({ ok: true, namespaces });
+    } catch (error) {
+        if (error instanceof CharacterValidationError) {
+            return response.status(400).send({ error: error.message });
+        }
+        console.error('Error listing character state sidecars:', error);
         return response.status(500).send({ error: true });
     }
 });

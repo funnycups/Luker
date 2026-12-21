@@ -27,6 +27,7 @@ import {
 import { characters, this_chid } from '../state/character-catalog-store.js';
 import { chat, chat_metadata } from '../state/chat-session-store.js';
 import { main_api } from '../state/generation-runtime-store.js';
+import { invalidateResourceReadsByPrefix, invalidateResourceReadsWhere } from '../resource-read.js';
 import { invalidateStateResources, normalizeStateNamespace, readStateEnvelope } from '../state-resource.js';
 import { BULK_RESOURCE_READ_CONCURRENCY, mapWithConcurrency } from '../util/concurrent-map.js';
 import { applyPatch as applyJsonPatch, compare as compareJsonPatch } from '../util/fast-json-patch.js';
@@ -389,6 +390,86 @@ export function createChatStateClient(host) {
             avatar_url: target.avatar_url,
             file_name: target.file_name,
         }, normalizedNamespaces);
+    }
+
+    async function invalidateChatStateCache({ target = null, namespaces = null } = {}) {
+        const hasExplicitTarget = target !== null && target !== undefined;
+        const hasNamespaceFilter = namespaces !== null && namespaces !== undefined;
+        const normalizedNamespaces = hasNamespaceFilter
+            ? [...new Set((Array.isArray(namespaces) ? namespaces : [namespaces])
+                .map(normalizeStateNamespace)
+                .filter(Boolean))]
+            : null;
+        if (hasNamespaceFilter && normalizedNamespaces.length === 0) {
+            return;
+        }
+
+        const resolvedTarget = hasExplicitTarget
+            ? resolveChatStateTarget(target)
+            : resolveChatStateTarget();
+
+        if (hasExplicitTarget) {
+            if (!resolvedTarget) {
+                return;
+            }
+            if (normalizedNamespaces) {
+                await invalidateChatStateRequestCache(resolvedTarget, normalizedNamespaces);
+                return;
+            }
+            const targetKey = getChatStateTargetKey(resolvedTarget);
+            for (const cacheKey of new Set([...chatStateRequestCache.keys(), ...chatStateRequestGeneration.keys()])) {
+                if (cacheKey.startsWith(`${targetKey}::`)) {
+                    chatStateRequestCache.delete(cacheKey);
+                    chatStateRequestGeneration.set(cacheKey, (chatStateRequestGeneration.get(cacheKey) || 0) + 1);
+                }
+            }
+            await invalidateState('/api/chats/state/get', {
+                is_group: resolvedTarget.is_group ? 'true' : 'false',
+                id: resolvedTarget.id,
+                avatar_url: resolvedTarget.avatar_url,
+                file_name: resolvedTarget.file_name,
+            });
+            return;
+        }
+
+        if (!normalizedNamespaces) {
+            for (const cacheKey of new Set([...chatStateRequestCache.keys(), ...chatStateRequestGeneration.keys()])) {
+                chatStateRequestCache.delete(cacheKey);
+                chatStateRequestGeneration.set(cacheKey, (chatStateRequestGeneration.get(cacheKey) || 0) + 1);
+            }
+            invalidateResourceReadsByPrefix('/api/chats/state/get?');
+            if (resolvedTarget) {
+                await invalidateState('/api/chats/state/get', {
+                    is_group: resolvedTarget.is_group ? 'true' : 'false',
+                    id: resolvedTarget.id,
+                    avatar_url: resolvedTarget.avatar_url,
+                    file_name: resolvedTarget.file_name,
+                });
+            }
+            return;
+        }
+
+        if (resolvedTarget) {
+            await invalidateChatStateRequestCache(resolvedTarget, normalizedNamespaces);
+            return;
+        }
+
+        const namespaceSet = new Set(normalizedNamespaces);
+        for (const cacheKey of new Set([...chatStateRequestCache.keys(), ...chatStateRequestGeneration.keys()])) {
+            const sep = cacheKey.lastIndexOf('::');
+            const ns = sep >= 0 ? cacheKey.slice(sep + 2) : '';
+            if (namespaceSet.has(ns)) {
+                chatStateRequestCache.delete(cacheKey);
+                chatStateRequestGeneration.set(cacheKey, (chatStateRequestGeneration.get(cacheKey) || 0) + 1);
+            }
+        }
+        invalidateResourceReadsWhere((url) => {
+            if (!url.startsWith('/api/chats/state/get?')) {
+                return false;
+            }
+            const query = new URLSearchParams(url.slice('/api/chats/state/get?'.length));
+            return namespaceSet.has(normalizeStateNamespace(query.get('namespace') || ''));
+        });
     }
 
     function rememberChatMetadataSnapshot(target = resolveChatStateTarget(), metadata = chat_metadata) {
@@ -1512,6 +1593,7 @@ export function createChatStateClient(host) {
     return {
         resolveChatStateTarget,
         isActiveChatStateTarget,
+        invalidateChatStateCache,
         resolvePresetStateTarget,
         getPresetStateTargetKey,
         invalidateAllPresetStateRequestCache,

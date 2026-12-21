@@ -1135,5 +1135,6 @@ export async function listPresetStateNamespaces(owner, apiId, name) {
     const { handle } = resolveOwner(owner);
     const validApiId = assertValidApiId(apiId);
     const safeName = assertSanitizedPresetName(name, 'Invalid preset target payload.');
-    return getPresetRepo().listStateNamespaces(handle, validApiId, safeName);
+    const namespaces = await getPresetRepo().listStateNamespaces(handle, validApiId, safeName);
+    return [...namespaces].sort();
 }

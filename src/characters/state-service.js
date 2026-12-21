@@ -8,6 +8,7 @@ import { CharacterNotFoundError, CharacterValidationError } from './errors.js';
 import { withCharacterFileLocks } from './locks.js';
 import {
     deleteCharacterStateSidecar,
+    listCharacterStateSidecarNamespaces,
     normalizeCharacterStateNamespace,
     patchCharacterStateSidecar,
     readCharacterStateSidecar,
@@ -57,6 +58,18 @@ export async function getCharacterStateBatch(owner, avatarUrl, namespaces) {
         data[ns] = readCharacterStateSidecar(characterPath, ns);
     }
     return data;
+}
+
+/**
+ * Lists all state sidecar namespace names belonging to a character, sorted ascending.
+ * @param {object} owner Character owner `{ handle, directories }`
+ * @param {{ avatarUrl?: string } | string} [options]
+ * @returns {Promise<string[]>}
+ */
+export async function listCharacterStateNamespaces(owner, options = {}) {
+    const avatarUrl = typeof options === 'string' ? options : options?.avatarUrl;
+    const characterPath = resolveCharacterPath(owner, avatarUrl);
+    return listCharacterStateSidecarNamespaces(characterPath);
 }
 
 /**

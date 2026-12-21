@@ -30,6 +30,7 @@ import {
     getCharacterStateBatch,
     importCharacter,
     listCharacterChats,
+    listCharacterStateNamespaces,
     mergeCharacterAttributes,
     patchCharacter,
     patchCharacterState,
@@ -62,6 +63,7 @@ import {
     getRecentChats,
     importCharacterChats,
     importGroupChat,
+    listChatStateNamespaces,
     listGroupChats,
     mergeChats,
     patchChatState,
@@ -392,6 +394,7 @@ const CHATS_API = Object.freeze({
     exportChat,
     getChatState,
     getChatStateBatch,
+    listChatStateNamespaces,
     saveChat,
     appendMessages,
     patchMessages,
@@ -427,6 +430,7 @@ const CHARACTERS_API = Object.freeze({
     listCharacterChats,
     getCharacterState,
     getCharacterStateBatch,
+    listCharacterStateNamespaces,
     exportCharacter,
     createCharacter,
     renameCharacter,
@@ -872,6 +876,13 @@ export function createPluginContext({ host, pluginInfo, pluginDir = null, regist
         settings,
         namedDocs,
         pluginState,
+        async listGlobalStateNamespaces(ownerOrHandle) {
+            const entries = await namedDocs.list(ownerOrHandle, GLOBAL_STATE_BUCKET);
+            return entries
+                .map(entry => entry?.key?.name)
+                .filter(name => typeof name === 'string' && name.length > 0)
+                .sort();
+        },
         errors: STORAGE_ERRORS,
     });
 
