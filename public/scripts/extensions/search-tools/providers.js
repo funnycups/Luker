@@ -166,6 +166,13 @@ export const SEARCH_PROVIDERS = [
         supportsImageSearch: false,
         fields: [],
     },
+    {
+        id: 'webrouter',
+        label: 'WebRouter (no key, needs uv)',
+        secretKey: null,
+        supportsImageSearch: false,
+        fields: [],
+    },
 ];
 
 const SAFE_SEARCH_VALUES = SAFE_SEARCH_OPTIONS.map(([value]) => value);

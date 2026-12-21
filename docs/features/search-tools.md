@@ -90,12 +90,13 @@ The top toggles map to the two modes (**Expose tools to main model** = Tool Mode
 | **SerpApi** | Google results via SerpApi | Requires API key |
 | **Z.AI** | Z.AI web search | Requires API key |
 | **DeepSeek** | DeepSeek native web search | Requires DeepSeek API key |
+| **WebRouter** | Keyless search through the open-source WebRouter CLI; queries go to Nimble first, then other keyless backends | No API key; requires [uv](https://docs.astral.sh/uv/) on the server |
 
 Safe search is available for DuckDuckGo, SearXNG, Brave Search, Tavily, Exa, and SerpApi.
 
 ## Image Search and Webpage Image Extraction
 
-DuckDuckGo, SearXNG, Brave Search, Tavily, Serper, and SerpApi support structured image search returning full-size image URLs, thumbnails, titles, source page URLs, and dimensions. Text-only engines such as Exa, Z.AI, and DeepSeek return an explicit unsupported error when image search is requested.
+DuckDuckGo, SearXNG, Brave Search, Tavily, Serper, and SerpApi support structured image search returning full-size image URLs, thumbnails, titles, source page URLs, and dimensions. Text-only engines such as Exa, Z.AI, DeepSeek, and WebRouter return an explicit unsupported error when image search is requested.
 
 Webpage image extraction parses `og:image`, `twitter:image`, and content `<img>` candidates from a public URL while filtering tracking pixels and tiny icons.
 

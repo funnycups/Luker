@@ -90,12 +90,13 @@ AGENT: "預請求 Agent 模式" {
 | **SerpApi** | 透過 SerpApi 取得 Google 結果 | 需要 API 金鑰 |
 | **Z.AI** | Z.AI 網頁搜尋 | 需要 API 金鑰 |
 | **DeepSeek** | DeepSeek 原生網頁搜尋 | 需要 DeepSeek API 金鑰 |
+| **WebRouter** | 透過開源 WebRouter 命令列免金鑰搜尋；查詢先送往 Nimble，再到其他免金鑰後端 | 無需 API 金鑰；伺服器需安裝 [uv](https://docs.astral.sh/uv/) |
 
 DuckDuckGo、SearXNG、Brave Search、Tavily、Exa 和 SerpApi 支援安全搜尋過濾。
 
 ## 圖片搜尋與網頁圖片擷取
 
-DuckDuckGo、SearXNG、Brave Search、Tavily、Serper 與 SerpApi 支援圖片搜尋，回傳原圖連結、縮圖、標題、來源頁面與尺寸資訊。Exa、Z.AI 與 DeepSeek 屬於純文字檢索後端，發起圖片搜尋時會直接報錯提示目前引擎不支援圖片搜尋。
+DuckDuckGo、SearXNG、Brave Search、Tavily、Serper 與 SerpApi 支援圖片搜尋，回傳原圖連結、縮圖、標題、來源頁面與尺寸資訊。Exa、Z.AI、DeepSeek 與 WebRouter 屬於純文字檢索後端，發起圖片搜尋時會直接報錯提示目前引擎不支援圖片搜尋。
 
 網頁圖片擷取從公開網頁解析社群卡片封面與正文圖片候選連結，並自動過濾追蹤像素與微小裝飾圖示。
 

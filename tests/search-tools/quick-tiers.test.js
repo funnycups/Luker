@@ -61,6 +61,7 @@ function makeBaseSettings(overrides = {}) {
             serpapi: { resultType: 'web', region: '', language: '', safeSearch: 'moderate' },
             zai: { recency: 'noLimit' },
             deepseek: {},
+            webrouter: {},
         },
         defaultMaxResults: 8,
         defaultVisitMaxChars: 4000,

@@ -9,6 +9,7 @@ import { trimV1 } from '../util.js';
 import { redactError, redactText } from '../util/redact.js';
 import { setAdditionalHeaders } from '../additional-headers.js';
 import { getUntrustedRequestAgent } from '../private-request-filter.js';
+import { runWebRouterSearch } from './search-webrouter.js';
 
 export const router = express.Router();
 
@@ -625,6 +626,14 @@ async function fetchSearxngResults({ query, maxResults, safeSearch, timeRange, o
     return parseSearxngHtml(await searchResult.text(), normalizedBaseUrl, maxResults);
 }
 
+function normalizeWebRouterResults(rows, maxResults) {
+    return normalizeApiResults(rows, {
+        title: row => row?.title || row?.url,
+        url: 'url',
+        snippet: row => row?.description || row?.content || '',
+    }, maxResults);
+}
+
 const SEARCH_ADAPTERS = {
     ddg: {
         async execute(ctx) {
@@ -709,6 +718,17 @@ const SEARCH_ADAPTERS = {
             const { url, init } = buildDeepseekRequest({ ...ctx, apiKey });
             const raw = await fetchProviderJson(url, init, 'DeepSeek Search');
             return { raw: null, results: normalizeDeepseekResults(raw, ctx.maxResults) };
+        },
+    },
+    webrouter: {
+        async execute(ctx) {
+            let rows;
+            try {
+                rows = await runWebRouterSearch({ query: ctx.query, maxResults: ctx.maxResults });
+            } catch (error) {
+                throw new HttpError(502, error.message);
+            }
+            return { raw: null, results: normalizeWebRouterResults(rows, ctx.maxResults) };
         },
     },
 };
@@ -1268,7 +1288,7 @@ router.post('/visit', async (request, response) => {
     }
 });
 
-const IMAGE_SEARCH_UNSUPPORTED_PROVIDER_IDS = new Set(['exa', 'zai', 'deepseek']);
+const IMAGE_SEARCH_UNSUPPORTED_PROVIDER_IDS = new Set(['exa', 'zai', 'deepseek', 'webrouter']);
 
 function isValidHttpUrl(rawUrl) {
     try {
@@ -1736,4 +1756,5 @@ export {
     normalizeZaiResults,
     buildDeepseekRequest,
     normalizeDeepseekResults,
+    normalizeWebRouterResults,
 };

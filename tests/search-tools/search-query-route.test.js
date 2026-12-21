@@ -57,7 +57,7 @@ describe('SEARCH_PROVIDER_IDS', () => {
     test('contains the registered providers', async () => {
         const { SEARCH_PROVIDER_IDS } = await import('../../src/endpoints/search.js');
         expect([...SEARCH_PROVIDER_IDS].sort()).toEqual(
-            ['brave', 'ddg', 'deepseek', 'exa', 'searxng', 'serpapi', 'serper', 'tavily', 'zai'],
+            ['brave', 'ddg', 'deepseek', 'exa', 'searxng', 'serpapi', 'serper', 'tavily', 'webrouter', 'zai'],
         );
     });
 });

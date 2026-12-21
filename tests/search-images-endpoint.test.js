@@ -64,7 +64,7 @@ function postJson(pathname, body) {
 }
 
 describe('POST /api/search/images', () => {
-    test.each(['exa', 'zai', 'deepseek'])(
+    test.each(['exa', 'zai', 'deepseek', 'webrouter'])(
         'rejects text-only provider %s with HTTP 400 IMAGE_SEARCH_UNSUPPORTED_BY_PROVIDER',
         async (provider) => {
             const res = await postJson('/api/search/images', { provider, query: 'character portrait' });

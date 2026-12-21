@@ -11,13 +11,13 @@ describe('search-tools provider capabilities, extension API, and orchestrator im
         jest.clearAllMocks();
     });
 
-    test('SEARCH_PROVIDERS marks supportsImageSearch accurately across all 9 providers', async () => {
+    test('SEARCH_PROVIDERS marks supportsImageSearch accurately across all 10 providers', async () => {
         const { SEARCH_PROVIDERS } = await import('../public/scripts/extensions/search-tools/providers.js');
         const imageCapable = SEARCH_PROVIDERS.filter(p => p.supportsImageSearch === true).map(p => p.id).sort();
         const textOnly = SEARCH_PROVIDERS.filter(p => p.supportsImageSearch === false).map(p => p.id).sort();
 
         expect(imageCapable).toEqual(['brave', 'ddg', 'searxng', 'serpapi', 'serper', 'tavily']);
-        expect(textOnly).toEqual(['deepseek', 'exa', 'zai']);
+        expect(textOnly).toEqual(['deepseek', 'exa', 'webrouter', 'zai']);
     });
 
     test('registers search-tools extension API on context and exposes searchImages, extractPageImages, and getActiveProviderCapabilities', async () => {
