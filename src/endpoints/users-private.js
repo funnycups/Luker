@@ -71,6 +71,7 @@ import { getAdminSettings } from '../admin-settings.js';
 import { STAGING_PREFIX, isStagingEntryName } from '../sync/staging.js';
 import { runWholesaleWrite } from '../sync/in-progress-gate.js';
 import { clearIdempotencyStoreForHandle } from '../middleware/idempotency.js';
+import { defaultAiService } from '../ai/service.js';
 import { purgeUserTrash } from '../trash/service.js';
 
 // Two sentinel filenames the backup ZIP carries when the storage engine isn't
@@ -116,6 +117,7 @@ async function finalizeUserRestoreInvalidations(handle, directories, mode, preRe
     invalidateSkillMemoryIndex(handle);
     if (mode === 'overwrite') {
         evictUserSkillResources(handle);
+        defaultAiService.evictUser(handle);
         await purgeUserTrash({ handle, directories }, handle);
     }
     clearIdempotencyStoreForHandle(handle);
@@ -1517,6 +1519,7 @@ router.post('/logout', async (request, response) => {
         const user = await storage.getItem(toKey(request.user.profile.handle));
         if (user) {
             endAllUserSessions(user);
+            defaultAiService.evictUser(user.handle);
             await storage.setItem(toKey(user.handle), user);
         }
 
@@ -2473,6 +2476,7 @@ router.post('/reset-step2', async (request, response, next) => {
             invalidateLegacyThemeMigration(handle);
             invalidateSkillMemoryIndex(handle);
             evictUserSkillResources(handle);
+            defaultAiService.evictUser(handle);
             await purgeUserTrash(request.user, handle);
             clearIdempotencyStoreForHandle(handle);
 

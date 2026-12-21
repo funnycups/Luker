@@ -2720,6 +2720,128 @@ export interface ServerPluginGroupsServiceApi {
 }
 
 /**
+ * Server-authoritative AI VFS, Turn Ledger, and Page Bridge API (`context.ai`).
+ */
+export interface ServerPluginAiApi {
+    beginTurn(
+        owner: PluginUserOwner,
+        params: { sessionId?: string; turnId: string; tabId?: string | null },
+    ): { sessionId: string; turnId: string; tabId: string | null; startedAt: string };
+    finalizeTurn(
+        owner: PluginUserOwner,
+        params: { sessionId?: string; turnId: string },
+    ): Promise<{
+        turnId: string;
+        changes: Array<{
+            resourceId: string;
+            path: string;
+            label: string;
+            action: 'add' | 'modify' | 'delete';
+            unifiedDiff: string;
+        }>;
+    }>;
+    revertTurn(
+        owner: PluginUserOwner,
+        params: { turnId: string; resourceIds?: string[]; tabId?: string | null },
+    ): Promise<{
+        ok: boolean;
+        reverted: string[];
+        skippedNoop: string[];
+        conflicts: Array<{
+            resourceId: string;
+            path: string;
+            label: string;
+            reason: string;
+            conflicts?: Array<{ line: number; current: string[]; expected: string[]; target: string[] }>;
+        }>;
+    }>;
+    execBash(
+        owner: PluginUserOwner,
+        params: {
+            sessionId?: string;
+            turnId?: string | null;
+            tabId?: string | null;
+            callId?: string;
+            command: string;
+            cwd?: string;
+            signal?: AbortSignal | null;
+        },
+    ): Promise<{
+        exitCode: number;
+        stdout: string;
+        stderr: string;
+        spilledPath?: string;
+        totalBytes: number;
+        totalLines: number;
+    }>;
+    readFile(
+        owner: PluginUserOwner,
+        params: {
+            sessionId?: string;
+            turnId?: string | null;
+            tabId?: string | null;
+            path: string;
+            offset?: number;
+            limit?: number;
+            signal?: AbortSignal | null;
+        },
+    ): Promise<{
+        path: string;
+        offset: number;
+        limit: number;
+        totalLines: number;
+        content: string;
+    }>;
+    editFile(
+        owner: PluginUserOwner,
+        params: {
+            sessionId?: string;
+            turnId?: string | null;
+            tabId?: string | null;
+            path: string;
+            old_string?: string;
+            new_string?: string;
+            replace_all?: boolean;
+            edits?: Array<{ old_string: string; new_string: string; replace_all?: boolean }>;
+            signal?: AbortSignal | null;
+        },
+    ): Promise<{
+        ok: boolean;
+        path: string;
+        replacements?: number;
+        snippetDiff?: string;
+        error?: string;
+        diagnosis?: Record<string, unknown>;
+    }>;
+    writeFile(
+        owner: PluginUserOwner,
+        params: {
+            sessionId?: string;
+            turnId?: string | null;
+            tabId?: string | null;
+            path: string;
+            content?: string;
+            delete?: boolean;
+            signal?: AbortSignal | null;
+        },
+    ): Promise<{ ok: boolean; path: string; action: 'written' | 'deleted' }>;
+    requestPageAction(
+        owner: PluginUserOwner,
+        params: {
+            sessionId?: string;
+            tabId?: string | null;
+            action: string;
+            params?: Record<string, unknown>;
+            signal?: AbortSignal | null;
+        },
+    ): Promise<Record<string, unknown>>;
+    getActivePageContext(
+        owner: PluginUserOwner,
+        params?: { tabId?: string | null },
+    ): Record<string, unknown> | null;
+}
+
+/**
  * Frozen host context passed as the second argument to `init(router, context)`.
  */
 export interface ServerPluginContext {
@@ -2741,4 +2863,5 @@ export interface ServerPluginContext {
     readonly secrets: ServerPluginSecretsApi;
     readonly skills: ServerPluginSkillsApi;
     readonly sync: ServerPluginSyncApi;
+    readonly ai: ServerPluginAiApi;
 }

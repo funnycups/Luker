@@ -1,0 +1,871 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import express from 'express';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import request from 'supertest';
+import WebSocket from 'ws';
+import { InMemoryFs } from 'just-bash';
+
+import { executeVfsBash } from '../../src/ai/bash-runner.js';
+import { editVfsFile, readVfsLines, writeVfsFile } from '../../src/ai/file-ops.js';
+import { attachAiPageBridgeServer, createAiPageBridgeHub } from '../../src/ai/page-bridge.js';
+import { createAiService } from '../../src/ai/service.js';
+import { createTurnLedgerManager } from '../../src/ai/turn-ledger.js';
+import { createLukerVfs } from '../../src/ai/vfs/index.js';
+import { createCharacter } from '../../src/characters/service.js';
+import { saveChat } from '../../src/chats/service.js';
+import { diskCache } from '../../src/characters/cache.js';
+import { createAiRouter } from '../../src/endpoints/ai.js';
+import { storageErrorHandler } from '../../src/middleware/storage-errors.js';
+import { flushSettingsBackups, getSettings, saveSettings } from '../../src/settings/service.js';
+import { initStorage, setReadOnly } from '../../src/storage/index.js';
+import { saveWorldInfo } from '../../src/worldinfo/service.js';
+import { rehydrateMutations } from '../../public/scripts/ai-bridge/rehydrate.js';
+
+function makeOwnerDirs(rootDir, handle) {
+    const userRoot = path.join(rootDir, handle);
+    const dirs = {
+        root: userRoot,
+        characters: path.join(userRoot, 'characters'),
+        chats: path.join(userRoot, 'chats'),
+        groupChats: path.join(userRoot, 'group chats'),
+        groups: path.join(userRoot, 'groups'),
+        worlds: path.join(userRoot, 'worlds'),
+        openAI_Settings: path.join(userRoot, 'OpenAI Settings'),
+        novelAI_Settings: path.join(userRoot, 'NovelAI Settings'),
+        koboldAI_Settings: path.join(userRoot, 'KoboldAI Settings'),
+        textGen_Settings: path.join(userRoot, 'TextGen Settings'),
+        instruct: path.join(userRoot, 'instruct'),
+        context: path.join(userRoot, 'context'),
+        sysprompt: path.join(userRoot, 'sysprompt'),
+        reasoning: path.join(userRoot, 'reasoning'),
+        states: path.join(userRoot, 'states'),
+        themes: path.join(userRoot, 'themes'),
+        quickReplies: path.join(userRoot, 'QuickReplies'),
+        movingUI: path.join(userRoot, 'movingUI'),
+        backups: path.join(userRoot, 'backups'),
+        extensions: path.join(userRoot, 'extensions'),
+        skills: path.join(userRoot, 'skills'),
+        cardApps: path.join(userRoot, 'card-apps'),
+        thumbnailsAvatar: path.join(userRoot, 'thumbnails', 'avatar'),
+    };
+    for (const dirPath of Object.values(dirs)) {
+        fs.mkdirSync(dirPath, { recursive: true });
+    }
+    return dirs;
+}
+
+function connectWs(url, protocols) {
+    return new Promise((resolve, reject) => {
+        const ws = new WebSocket(url, protocols);
+        ws.once('open', () => resolve(ws));
+        ws.once('error', reject);
+    });
+}
+
+function waitForCondition(fn, maxTicks = 50) {
+    return new Promise((resolve, reject) => {
+        let count = 0;
+        const step = () => {
+            if (fn()) return resolve();
+            count += 1;
+            if (count >= maxTicks) return reject(new Error('Condition not met'));
+            setTimeout(step, 10);
+        };
+        step();
+    });
+}
+
+describe('src/ai/bash-runner, file-ops, service & /api/ai endpoints', () => {
+    let tempRoot;
+    let owner;
+    let hub;
+    let aiService;
+    let app;
+    let httpServer;
+    let bridgeServer;
+    let wsUrl;
+    const openSockets = [];
+
+    beforeEach(async () => {
+        tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-ai-t4-'));
+        const handle = 'tester';
+        const directories = makeOwnerDirs(tempRoot, handle);
+        owner = { handle, directories, isAdmin: true };
+
+        await initStorage({
+            mode: 'fs',
+            directoriesByHandle: (h) => {
+                if (h !== handle) throw new Error(`unexpected handle: ${h}`);
+                return directories;
+            },
+        });
+        setReadOnly(false);
+
+        await saveSettings(owner, {
+            main_api: 'openai',
+            power_user: {},
+            oai_settings: { temperature: 0.7 },
+            variables: {
+                global: {
+                    alpha: 'one',
+                    beta: 'two',
+                    gamma: 'three',
+                },
+            },
+            extension_settings: {
+                regex: [],
+            },
+        });
+
+        await saveWorldInfo(owner, 'LoreMain', {
+            entries: {
+                0: {
+                    uid: 0,
+                    key: ['crystal'],
+                    content: 'Ancient crystal of the citadel.',
+                    comment: 'Crystal Entry',
+                    disable: false,
+                },
+            },
+            extensions: {},
+        });
+
+        hub = createAiPageBridgeHub();
+        aiService = createAiService({ pageBridgeHub: hub });
+
+        app = express();
+        app.use(express.json({ limit: '5mb' }));
+        app.use((req, _res, next) => {
+            req.user = {
+                profile: { handle: owner.handle, admin: true },
+                directories: owner.directories,
+            };
+            next();
+        });
+        app.use('/api/ai', createAiRouter(aiService));
+        app.use(storageErrorHandler);
+
+        httpServer = http.createServer(app);
+        bridgeServer = attachAiPageBridgeServer({
+            httpServer,
+            verifyTicket: (t) => {
+                if (t === 'ticket-tester') return { user_handle: owner.handle };
+                throw new Error('invalid ticket');
+            },
+            hub,
+            path: '/api/ai/ws-bridge',
+        });
+        await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+        const { port } = httpServer.address();
+        wsUrl = `ws://127.0.0.1:${port}/api/ai/ws-bridge`;
+    });
+
+    afterEach(async () => {
+        setReadOnly(false);
+        while (openSockets.length > 0) {
+            const ws = openSockets.pop();
+            try { ws.close(); } catch { /* ignore */ }
+        }
+        bridgeServer.close();
+        await new Promise((resolve) => httpServer.close(resolve));
+        await flushSettingsBackups(owner.directories.root).catch(() => {});
+        diskCache.dispose();
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+    });
+
+    test('executeVfsBash runs rg, jq, sed, awk, pipes, and mv across LukerVfs and blocks curl', async () => {
+        const scratchFs = new InMemoryFs();
+        const vfs = createLukerVfs({ owner, sessionId: 's-bash', scratchFs });
+
+        const jqRes = await executeVfsBash({
+            vfs,
+            scratchFs,
+            command: 'jq -r .alpha /settings/global_variables.json',
+            callId: 'c1',
+        });
+        expect(jqRes.exitCode).toBe(0);
+        expect(jqRes.stdout.trim()).toBe('one');
+
+        const rgRes = await executeVfsBash({
+            vfs,
+            scratchFs,
+            command: 'rg "citadel" /worldbooks/all/LoreMain/entries/0.json | sed "s/citadel/spire/" | awk \'{print $0}\'',
+            callId: 'c2',
+        });
+        expect(rgRes.exitCode).toBe(0);
+        expect(rgRes.stdout).toContain('Ancient crystal of the spire.');
+
+        const mvRes = await executeVfsBash({
+            vfs,
+            scratchFs,
+            command: 'echo "hello" > /scratch/src.txt && mv /scratch/src.txt /scratch/dst.txt && cat /scratch/dst.txt',
+            callId: 'c3',
+        });
+        expect(mvRes.exitCode).toBe(0);
+        expect(mvRes.stdout.trim()).toBe('hello');
+
+        const curlRes = await executeVfsBash({
+            vfs,
+            scratchFs,
+            command: 'curl https://example.com',
+            callId: 'c4',
+        });
+        expect(curlRes.exitCode).not.toBe(0);
+        expect(curlRes.stderr).toMatch(/command not found/i);
+    });
+
+    test('executeVfsBash honors AbortSignal and spills 600-line output to /scratch/tool-outputs/<id>.txt', async () => {
+        const scratchFs = new InMemoryFs();
+        const vfs = createLukerVfs({ owner, sessionId: 's-spill', scratchFs });
+
+        const ac = new AbortController();
+        ac.abort();
+        const aborted = await executeVfsBash({
+            vfs,
+            scratchFs,
+            command: 'echo should-not-run',
+            callId: 'c-abort',
+            signal: ac.signal,
+        });
+        expect(aborted.exitCode).not.toBe(0);
+
+        const spillRes = await executeVfsBash({
+            vfs,
+            scratchFs,
+            command: 'seq 1 600 | awk \'{printf "line-%03d\\n", $1}\'',
+            callId: 'call_600',
+        });
+        expect(spillRes.exitCode).toBe(0);
+        expect(spillRes.spilledPath).toBe('/scratch/tool-outputs/call_600.txt');
+        expect(spillRes.totalLines).toBe(600);
+        expect(spillRes.totalBytes).toBeGreaterThan(4000);
+        expect(spillRes.stdout).toContain('line-001');
+        expect(spillRes.stdout).toContain('line-120');
+        expect(spillRes.stdout).not.toContain('line-300');
+        expect(spillRes.stdout).toContain('line-561');
+        expect(spillRes.stdout).toContain('line-600');
+        expect(spillRes.stdout).toContain('[Output spilled to /scratch/tool-outputs/call_600.txt');
+
+        // Full 600 lines are readable from /scratch/tool-outputs/call_600.txt
+        const readBack = await readVfsLines(vfs, { path: spillRes.spilledPath, offset: 299, limit: 3 });
+        expect(readBack.totalLines).toBe(600);
+        expect(readBack.content).toBe('299 | line-299\n300 | line-300\n301 | line-301');
+
+        // Wide single-line 60,000-byte JSON triggers spillover AND bounds inline stdout <= 32 KiB body
+        const widePayload = JSON.stringify({ data: 'x'.repeat(60000) });
+        await vfs.writeFile('/scratch/wide.json', `${widePayload}\n`);
+        const wideRes = await executeVfsBash({
+            vfs,
+            scratchFs,
+            command: 'cat /scratch/wide.json',
+            callId: 'call_wide_60k',
+        });
+        expect(wideRes.exitCode).toBe(0);
+        expect(wideRes.spilledPath).toBe('/scratch/tool-outputs/call_wide_60k.txt');
+        expect(wideRes.totalBytes).toBeGreaterThanOrEqual(60000);
+        expect(wideRes.stdout).toContain('[wide lines truncated in inline preview]');
+        expect(wideRes.stdout).toContain('[Output spilled to /scratch/tool-outputs/call_wide_60k.txt');
+        const inlinePreviewBody = wideRes.stdout.slice(0, wideRes.stdout.lastIndexOf('\n[Output spilled to '));
+        expect(Buffer.byteLength(inlinePreviewBody, 'utf8')).toBeLessThanOrEqual(32768);
+        const fullSpilled = await vfs.readFile(wideRes.spilledPath, 'utf8');
+        expect(fullSpilled.trim()).toBe(widePayload);
+    });
+
+    test('file-ops readVfsLines, editVfsFile (exact, batch, anchor diagnosis, multiple_matches), and writeVfsFile', async () => {
+        const scratchFs = new InMemoryFs();
+        const vfs = createLukerVfs({ owner, sessionId: 's-ops', scratchFs });
+
+        await writeVfsFile(vfs, {
+            path: '/scratch/sample.txt',
+            content: '  indented line 1\n  indented line 2\nrepeat\nrepeat\n',
+        });
+
+        const page = await readVfsLines(vfs, { path: '/scratch/sample.txt', offset: 1, limit: 2 });
+        expect(page).toEqual({
+            path: '/scratch/sample.txt',
+            offset: 1,
+            limit: 2,
+            totalLines: 4,
+            content: '1 |   indented line 1\n2 |   indented line 2',
+        });
+
+        // Dedent miss returns diagnosis without mutating
+        const miss = await editVfsFile(vfs, {
+            path: '/scratch/sample.txt',
+            old_string: 'indented line 1\nindented line 2',
+            new_string: 'changed',
+        });
+        expect(miss.ok).toBe(false);
+        expect(miss.diagnosis?.kind).toBe('whitespace_drift');
+
+        // Multiple matches rejected unless replace_all: true
+        const multi = await editVfsFile(vfs, {
+            path: '/scratch/sample.txt',
+            old_string: 'repeat',
+            new_string: 'once',
+        });
+        expect(multi.ok).toBe(false);
+        expect(multi.error).toMatch(/multiple_matches/i);
+
+        // Batch edits succeed atomically and return unified diff
+        const okEdit = await editVfsFile(vfs, {
+            path: '/scratch/sample.txt',
+            edits: [
+                { old_string: '  indented line 1', new_string: '  updated line 1' },
+                { old_string: 'repeat', new_string: 'unique', replace_all: true },
+            ],
+        });
+        expect(okEdit.ok).toBe(true);
+        expect(okEdit.replacements).toBe(3);
+        expect(okEdit.snippetDiff).toContain('-  indented line 1');
+        expect(okEdit.snippetDiff).toContain('+  updated line 1');
+
+        const delRes = await writeVfsFile(vfs, { path: '/scratch/sample.txt', delete: true });
+        expect(delRes).toEqual({ ok: true, path: '/scratch/sample.txt', action: 'deleted' });
+        await expect(vfs.exists('/scratch/sample.txt')).resolves.toBe(false);
+    });
+
+    test('full HTTP turn lifecycle: bash mutation -> WS ai_vfs_mutated -> finalize -> concurrent edit -> 3-way revert -> WS broadcast', async () => {
+        const ws = await connectWs(wsUrl, ['luker-ws-ticket.ticket-tester']);
+        openSockets.push(ws);
+        const receivedFrames = [];
+        ws.on('message', (data) => receivedFrames.push(JSON.parse(String(data))));
+
+        ws.send(JSON.stringify({
+            type: 'hello',
+            tabId: 'tab-main',
+            context: { characterAvatar: null, focusedAt: 1000 },
+        }));
+        await waitForCondition(() => hub.getTabContext(owner.handle, 'tab-main') !== null);
+
+        // Begin turn
+        const beginRes = await request(app)
+            .post('/api/ai/turns/begin')
+            .send({ sessionId: 'sess-1', turnId: 'turn-1', tabId: 'tab-main' })
+            .expect(200);
+        expect(beginRes.body.turnId).toBe('turn-1');
+
+        // Mutate /settings/global_variables.json via wb_bash (write to /scratch first, then install)
+        const bashRes = await request(app)
+            .post('/api/ai/vfs/bash')
+            .send({
+                sessionId: 'sess-1',
+                turnId: 'turn-1',
+                tabId: 'tab-main',
+                callId: 'c-mutate',
+                command: 'jq \'.alpha = "ONE_BY_AI"\' /settings/global_variables.json > /scratch/gv.json && cp /scratch/gv.json /settings/global_variables.json',
+            })
+            .expect(200);
+        expect(bashRes.body.exitCode).toBe(0);
+
+        // Verify ai_vfs_mutated broadcast over /api/ai/ws-bridge
+        await waitForCondition(() => receivedFrames.some((f) => f.type === 'ai_vfs_mutated'));
+        const mutFrame1 = receivedFrames.find((f) => f.type === 'ai_vfs_mutated');
+        expect(mutFrame1).toMatchObject({
+            type: 'ai_vfs_mutated',
+            sourceTabId: 'tab-main',
+            mutations: expect.arrayContaining([
+                expect.objectContaining({ domain: 'settings', target: 'variables.global' }),
+            ]),
+        });
+
+        // Finalize turn
+        const finRes = await request(app)
+            .post('/api/ai/turns/finalize')
+            .send({ sessionId: 'sess-1', turnId: 'turn-1' })
+            .expect(200);
+        expect(finRes.body.turnId).toBe('turn-1');
+        expect(finRes.body.changes).toHaveLength(1);
+        expect(finRes.body.changes[0].unifiedDiff).toContain('-alpha: one');
+        expect(finRes.body.changes[0].unifiedDiff).toContain('+alpha: ONE_BY_AI');
+
+        // Make a non-overlapping manual/later edit to `gamma`
+        const currentSettings = await getSettings(owner);
+        currentSettings.variables.global.gamma = 'THREE_BY_USER';
+        await saveSettings(owner, currentSettings);
+
+        receivedFrames.length = 0;
+
+        // Three-way revert turn-1: restores alpha -> "one" while preserving gamma -> "THREE_BY_USER"
+        const revRes = await request(app)
+            .post('/api/ai/turns/revert')
+            .send({ turnId: 'turn-1', tabId: 'tab-main' })
+            .expect(200);
+        expect(revRes.body).toMatchObject({
+            ok: true,
+            reverted: ['settings:global_variables'],
+            conflicts: [],
+        });
+
+        const afterRevert = await getSettings(owner);
+        expect(afterRevert.variables.global).toEqual({
+            alpha: 'one',
+            beta: 'two',
+            gamma: 'THREE_BY_USER',
+        });
+
+        await waitForCondition(() => receivedFrames.some((f) => f.type === 'ai_vfs_mutated'));
+        expect(receivedFrames.find((f) => f.type === 'ai_vfs_mutated')).toMatchObject({
+            type: 'ai_vfs_mutated',
+            mutations: expect.arrayContaining([
+                expect.objectContaining({ domain: 'settings', target: 'variables.global' }),
+            ]),
+        });
+    });
+
+    test('page/action prompt_simulate persists into session /scratch and VFS normalizes pageRpc readers + session DELETE evicts /scratch', async () => {
+        // Offline first: /env.json reports pageConnected: false
+        const envOffline = await request(app)
+            .post('/api/ai/vfs/read')
+            .send({ sessionId: 'sess-sim', path: '/env.json' })
+            .expect(200);
+        expect(envOffline.body.content).toContain('"pageConnected": false');
+
+        // Connect browser tab and wire RPC responder
+        const ws = await connectWs(wsUrl, ['luker-ws-ticket.ticket-tester']);
+        openSockets.push(ws);
+        ws.on('message', (raw) => {
+            const frame = JSON.parse(String(raw));
+            if (frame.type !== 'rpc_request') return;
+            if (frame.action === 'prompt_simulate') {
+                ws.send(JSON.stringify({
+                    type: 'rpc_response',
+                    callId: frame.callId,
+                    ok: true,
+                    result: {
+                        ok: true,
+                        messages: [{ role: 'system', content: 'Sys prompt' }, { role: 'user', content: 'Hi' }],
+                        activation: { scopeKey: 'chat:1', entries: [{ uid: 0, active: true }] },
+                        totalTokens: 123,
+                        maxContext: 4096,
+                        breakdown: { system: 100, chat: 23 },
+                    },
+                }));
+            } else if (frame.action === 'read_frontend_logs') {
+                ws.send(JSON.stringify({
+                    type: 'rpc_response',
+                    callId: frame.callId,
+                    ok: true,
+                    result: {
+                        ok: true,
+                        entries: [{ timestamp: '2026-12-21T10:00:00Z', level: 'error', source: 'ui', message: 'Boom' }],
+                    },
+                }));
+            } else if (frame.action === 'read_world_info_trace') {
+                ws.send(JSON.stringify({
+                    type: 'rpc_response',
+                    callId: frame.callId,
+                    ok: true,
+                    result: {
+                        ok: true,
+                        scopeKey: 's1',
+                        entries: [{ uid: 0, matched: true }],
+                    },
+                }));
+            } else if (frame.action === 'read_last_budget') {
+                ws.send(JSON.stringify({
+                    type: 'rpc_response',
+                    callId: frame.callId,
+                    ok: true,
+                    result: {
+                        ok: true,
+                        available: true,
+                        budget: { total: 500, max: 4096 },
+                    },
+                }));
+            } else if (frame.action === 'read_plugin_regex') {
+                ws.send(JSON.stringify({
+                    type: 'rpc_response',
+                    callId: frame.callId,
+                    ok: true,
+                    result: {
+                        ok: true,
+                        total: 1,
+                        scripts: [{ id: 'plug-1', scriptName: 'PluginRx' }],
+                    },
+                }));
+            }
+        });
+
+        ws.send(JSON.stringify({
+            type: 'hello',
+            tabId: 'tab-sim',
+            context: { characterAvatar: null, focusedAt: 1000 },
+        }));
+        await waitForCondition(() => hub.getTabContext(owner.handle, 'tab-sim') !== null);
+
+        // Online: /env.json reports pageConnected: true
+        const envOnline = await request(app)
+            .post('/api/ai/vfs/read')
+            .send({ sessionId: 'sess-sim', tabId: 'tab-sim', path: '/env.json' })
+            .expect(200);
+        expect(envOnline.body.content).toContain('"pageConnected": true');
+
+        // Normalized pageRpc VFS mounts
+        const feLog = await request(app)
+            .post('/api/ai/vfs/read')
+            .send({ sessionId: 'sess-sim', tabId: 'tab-sim', path: '/runtime/logs/frontend.log' })
+            .expect(200);
+        expect(feLog.body.content).toContain('[2026-12-21T10:00:00Z] [ERROR] (ui) Boom');
+
+        const wiTrace = await request(app)
+            .post('/api/ai/vfs/read')
+            .send({ sessionId: 'sess-sim', tabId: 'tab-sim', path: '/runtime/prompt/world-info-trace.jsonl' })
+            .expect(200);
+        expect(wiTrace.body.content).toContain('"uid":0');
+
+        const budget = await request(app)
+            .post('/api/ai/vfs/read')
+            .send({ sessionId: 'sess-sim', tabId: 'tab-sim', path: '/runtime/prompt/last-budget.json' })
+            .expect(200);
+        expect(budget.body.content).toContain('"total": 500');
+
+        const plugRx = await request(app)
+            .post('/api/ai/vfs/read')
+            .send({ sessionId: 'sess-sim', tabId: 'tab-sim', path: '/settings/regex/plugin.json' })
+            .expect(200);
+        expect(plugRx.body.content).toContain('"PluginRx"');
+
+        // prompt_simulate writes into session /scratch/simulations/<simId>/
+        const simRes = await request(app)
+            .post('/api/ai/page/action')
+            .send({ sessionId: 'sess-sim', tabId: 'tab-sim', action: 'prompt_simulate', params: { user_message: 'Hi' } })
+            .expect(200);
+        expect(simRes.body).toMatchObject({
+            ok: true,
+            totalTokens: 123,
+            maxContext: 4096,
+            breakdown: { system: 100, chat: 23 },
+            messageCount: 2,
+        });
+        expect(simRes.body.messagesPath).toMatch(/^\/scratch\/simulations\/sim_[^/]+\/messages\.json$/);
+        expect(simRes.body.activationPath).toMatch(/^\/scratch\/simulations\/sim_[^/]+\/activation\.json$/);
+
+        // Subsequent wb_bash in same session reads the simulated messages directly
+        const inspectRes = await request(app)
+            .post('/api/ai/vfs/bash')
+            .send({
+                sessionId: 'sess-sim',
+                tabId: 'tab-sim',
+                command: `jq -r '.[0].content' ${simRes.body.messagesPath}`,
+            })
+            .expect(200);
+        expect(inspectRes.body.stdout.trim()).toBe('Sys prompt');
+
+        // DELETE /api/ai/sessions/:sessionId evicts /scratch
+        await request(app)
+            .delete('/api/ai/sessions/sess-sim')
+            .expect(200);
+
+        const afterEvict = await request(app)
+            .post('/api/ai/vfs/read')
+            .send({ sessionId: 'sess-sim', path: simRes.body.messagesPath });
+        expect(afterEvict.status).toBe(404);
+    });
+
+    test('read-only mode maps persistent mutations to HTTP 503 storage_read_only while allowing /vfs/read', async () => {
+        // Prepare a finalized turn while writable so revert can also be tested under read-only
+        await request(app)
+            .post('/api/ai/turns/begin')
+            .send({ sessionId: 'sess-ro', turnId: 'turn-ro-saved' })
+            .expect(200);
+        await request(app)
+            .post('/api/ai/vfs/edit')
+            .send({
+                sessionId: 'sess-ro',
+                turnId: 'turn-ro-saved',
+                path: '/settings/global_variables.json',
+                old_string: '"alpha": "one"',
+                new_string: '"alpha": "pre-ro"',
+            })
+            .expect(200);
+        await request(app)
+            .post('/api/ai/turns/finalize')
+            .send({ sessionId: 'sess-ro', turnId: 'turn-ro-saved' })
+            .expect(200);
+
+        setReadOnly(true, 'storage migration in progress');
+
+        // Read still succeeds
+        await request(app)
+            .post('/api/ai/vfs/read')
+            .send({ sessionId: 'sess-ro', path: '/settings/global_variables.json' })
+            .expect(200);
+
+        // Persistent edit -> 503
+        const editRes = await request(app)
+            .post('/api/ai/vfs/edit')
+            .send({
+                sessionId: 'sess-ro',
+                path: '/settings/global_variables.json',
+                old_string: '"alpha": "pre-ro"',
+                new_string: '"alpha": "blocked"',
+            });
+        expect(editRes.status).toBe(503);
+        expect(editRes.body).toMatchObject({ error: 'storage_read_only' });
+
+        // Persistent write -> 503
+        const writeRes = await request(app)
+            .post('/api/ai/vfs/write')
+            .send({
+                sessionId: 'sess-ro',
+                path: '/settings/global_variables.json',
+                content: '{"alpha":"blocked"}\n',
+            });
+        expect(writeRes.status).toBe(503);
+        expect(writeRes.body).toMatchObject({ error: 'storage_read_only' });
+
+        // Persistent bash redirect -> 503
+        const bashRo = await request(app)
+            .post('/api/ai/vfs/bash')
+            .send({
+                sessionId: 'sess-ro',
+                command: 'echo \'{"alpha":"blocked"}\' > /settings/global_variables.json',
+            });
+        expect(bashRo.status).toBe(503);
+        expect(bashRo.body).toMatchObject({ error: 'storage_read_only' });
+
+        // Revert -> 503
+        const revertRo = await request(app)
+            .post('/api/ai/turns/revert')
+            .send({ turnId: 'turn-ro-saved' });
+        expect(revertRo.status).toBe(503);
+        expect(revertRo.body).toMatchObject({ error: 'storage_read_only' });
+
+        // Normalized scratch path ('scratch/foo.txt') is still allowed under read-only mode
+        const relScratchWrite = await request(app)
+            .post('/api/ai/vfs/write')
+            .send({ sessionId: 'sess-ro', path: 'scratch/foo.txt', content: 'ephemeral-ok\n' });
+        expect(relScratchWrite.status).toBe(200);
+        expect(relScratchWrite.body).toEqual({ ok: true, path: '/scratch/foo.txt', action: 'written' });
+
+        // Traversal out of /scratch ('/scratch/../settings/power_user.json') is rejected with 503
+        const traversalWrite = await request(app)
+            .post('/api/ai/vfs/write')
+            .send({
+                sessionId: 'sess-ro',
+                path: '/scratch/../settings/power_user.json',
+                content: '{"theme":"blocked"}\n',
+            });
+        expect(traversalWrite.status).toBe(503);
+        expect(traversalWrite.body).toMatchObject({ error: 'storage_read_only' });
+
+        const traversalEdit = await request(app)
+            .post('/api/ai/vfs/edit')
+            .send({
+                sessionId: 'sess-ro',
+                path: '/scratch/../settings/power_user.json',
+                old_string: '{',
+                new_string: '{',
+            });
+        expect(traversalEdit.status).toBe(503);
+        expect(traversalEdit.body).toMatchObject({ error: 'storage_read_only' });
+    });
+
+    test('ai_vfs_mutated broadcasts coalesced, normalized mutations with RFC 6902 settingsDelta that drive rehydrateMutations 1:1', async () => {
+        const created = await createCharacter(owner, {
+            body: { ch_name: 'Alice', description: 'Original' },
+        });
+        const avatar = created.avatarName;
+        await saveChat(owner, { isGroup: false, avatarUrl: avatar, fileName: 'chat-1' }, {
+            chatData: [
+                { user_name: 'User', character_name: 'Alice', chat_metadata: {} },
+                { name: 'Alice', is_user: false, is_system: false, mes: 'Welcome.' },
+            ],
+        });
+
+        const ws = await connectWs(wsUrl, ['luker-ws-ticket.ticket-tester']);
+        openSockets.push(ws);
+        const receivedFrames = [];
+        ws.on('message', (data) => receivedFrames.push(JSON.parse(String(data))));
+
+        ws.send(JSON.stringify({
+            type: 'hello',
+            tabId: 'tab-rehydrate',
+            context: {
+                characterAvatar: avatar,
+                chatId: 'chat-1',
+                isGroup: false,
+                focusedAt: 2000,
+            },
+        }));
+        await waitForCondition(() => hub.getTabContext(owner.handle, 'tab-rehydrate') !== null);
+
+        const bashRes = await request(app)
+            .post('/api/ai/vfs/bash')
+            .send({
+                sessionId: 'sess-rehydrate',
+                tabId: 'tab-rehydrate',
+                command: [
+                    'jq \'.alpha = "DELTA_VAL"\' /settings/global_variables.json > /scratch/gv.json',
+                    'cp /scratch/gv.json /settings/global_variables.json',
+                    'echo \'{"temperature":0.9,"prompts":[]}\' > /scratch/bp.json',
+                    `cp /scratch/bp.json /character/by-avatar/${avatar}/bound-presets/MyBound.json`,
+                    'echo \'{"mood":"bright"}\' > /scratch/cs.json',
+                    `cp /scratch/cs.json /character/by-avatar/${avatar}/state/profile.json`,
+                    'echo \'{"step":2}\' > /scratch/fs.json',
+                    'cp /scratch/fs.json /chat/floor-state/quest.json',
+                    'echo \'{"uid":1,"key":["a"],"content":"entry one"}\' > /scratch/w1.json',
+                    'echo \'{"uid":2,"key":["b"],"content":"entry two"}\' > /scratch/w2.json',
+                    'echo \'{"uid":3,"key":["c"],"content":"entry three"}\' > /scratch/w3.json',
+                    'cp /scratch/w1.json /worldbooks/all/LoreMain/entries/1.json',
+                    'cp /scratch/w2.json /worldbooks/all/LoreMain/entries/2.json',
+                    'cp /scratch/w3.json /worldbooks/all/LoreMain/entries/3.json',
+                ].join(' && '),
+            })
+            .expect(200);
+        expect(bashRes.body.exitCode).toBe(0);
+
+        await waitForCondition(() => receivedFrames.some((f) => f.type === 'ai_vfs_mutated'));
+        const frame = receivedFrames.find((f) => f.type === 'ai_vfs_mutated');
+
+        // 3 entry writes to LoreMain coalesce into a single worldbook mutation
+        const wbMutations = frame.mutations.filter((m) => m.domain === 'worldbook');
+        expect(wbMutations).toHaveLength(1);
+        expect(wbMutations[0].target).toBe('LoreMain');
+
+        const reconcileServerSettingsDelta = jest.fn();
+        const refreshCharacterBoundPreset = jest.fn(async () => {});
+        const invalidateCharacterResource = jest.fn(async () => {});
+        const invalidateFloorStateCache = jest.fn();
+        const evictWorldInfoCache = jest.fn(async () => {});
+        const updateWorldInfoList = jest.fn(async () => {});
+        const invalidateResourceReadsByPrefix = jest.fn();
+
+        const rehydrateRes = await rehydrateMutations(frame.mutations, {
+            reconcileServerSettingsDelta,
+            refreshCharacterBoundPreset,
+            invalidateCharacterResource,
+            invalidateFloorStateCache,
+            evictWorldInfoCache,
+            updateWorldInfoList,
+            invalidateResourceReadsByPrefix,
+            getOpenWorldInfoEditorBook: () => '',
+            reloadWorldInfoEditor: jest.fn(async () => {}),
+            emitEvent: jest.fn(async () => {}),
+            eventTypes: {},
+        });
+
+        expect(rehydrateRes.errors).toEqual([]);
+        expect(reconcileServerSettingsDelta).toHaveBeenCalledTimes(1);
+        expect(reconcileServerSettingsDelta).toHaveBeenCalledWith(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    op: 'replace',
+                    path: '/variables/global/alpha',
+                    value: 'DELTA_VAL',
+                }),
+            ]),
+        );
+        expect(refreshCharacterBoundPreset).toHaveBeenCalledWith({
+            avatar,
+            name: 'MyBound',
+        });
+        expect(invalidateCharacterResource).toHaveBeenCalledWith(avatar);
+        for (const call of invalidateCharacterResource.mock.calls) {
+            expect(call[0]).not.toContain('#');
+        }
+        expect(invalidateFloorStateCache).toHaveBeenCalledWith('quest');
+        expect(evictWorldInfoCache).toHaveBeenCalledTimes(1);
+        expect(evictWorldInfoCache).toHaveBeenCalledWith('LoreMain');
+    });
+
+    test('reclaims /scratch and activeTurns deterministically via deleteSession, tab disconnect (respecting in-flight ops), and evictUser without arbitrary caps or clocks', async () => {
+        const localHub = createAiPageBridgeHub();
+        const localLedger = createTurnLedgerManager();
+        const localSvc = createAiService({
+            pageBridgeHub: localHub,
+            turnLedger: localLedger,
+        });
+
+        // 1. No arbitrary 256-session cap or wall-clock eviction drops live /scratch sessions
+        const fsFirst = localSvc.getOrCreateSessionScratchFs(owner.handle, 'sess-0');
+        await fsFirst.writeFile('/keep.txt', 'still-alive');
+        for (let i = 1; i <= 260; i += 1) {
+            localSvc.getOrCreateSessionScratchFs(owner.handle, `sess-${i}`);
+        }
+        expect(localSvc.getOrCreateSessionScratchFs(owner.handle, 'sess-0')).toBe(fsFirst);
+        expect(await fsFirst.readFile('/keep.txt')).toBe('still-alive');
+
+        // 2. Deterministic session deletion reclaims /scratch and idle activeTurn for that session
+        localSvc.beginTurn(owner, { sessionId: 'sess-del', turnId: 'turn-del', tabId: 'tab-other' });
+        localSvc.getOrCreateSessionScratchFs(owner.handle, 'sess-del');
+        expect(localLedger.getActiveTurnCount()).toBe(1);
+        expect(localSvc.deleteSession(owner, { sessionId: 'sess-del' })).toEqual({ ok: true, deleted: true });
+        expect(localSvc.deleteSession(owner, { sessionId: 'sess-del' })).toEqual({ ok: true, deleted: false });
+        expect(localLedger.getActiveTurnCount()).toBe(0);
+
+        // 3. Browser tab WS disconnect reclaims orphaned activeTurns once no HTTP write op is in flight
+        const localHttp = http.createServer();
+        const bridgeServer = attachAiPageBridgeServer({
+            httpServer: localHttp,
+            hub: localHub,
+            verifyTicket: (ticket) => {
+                if (ticket !== 'valid') throw new Error('bad ticket');
+                return { user_handle: owner.handle };
+            },
+        });
+        await new Promise((resolve) => localHttp.listen(0, '127.0.0.1', resolve));
+        const { port: localPort } = localHttp.address();
+        const wsTab1 = await connectWs(`ws://127.0.0.1:${localPort}/api/ai/ws-bridge`, ['luker-ws-ticket.valid']);
+        let wsTab2 = null;
+        try {
+            wsTab1.send(JSON.stringify({ type: 'hello', tabId: 'tab-1', context: { focusedAt: Date.now() } }));
+            await waitForCondition(() => localHub.getTabContext(owner.handle, 'tab-1') !== null);
+
+            let ws2Closed = false;
+            wsTab2 = await connectWs(`ws://127.0.0.1:${localPort}/api/ai/ws-bridge`, ['luker-ws-ticket.valid']);
+            wsTab2.once('close', () => { ws2Closed = true; });
+            wsTab2.send(JSON.stringify({ type: 'hello', tabId: 'tab-2', context: { focusedAt: Date.now() - 1000 } }));
+            await waitForCondition(() => localHub.getTabContext(owner.handle, 'tab-2') !== null);
+
+            // Server-plugin beginTurn without explicit tabId stays tab-independent (tabId === null)
+            const begunPlugin = localSvc.beginTurn(owner, { sessionId: 'sess-plugin', turnId: 'turn-plugin' });
+            expect(begunPlugin.tabId).toBeNull();
+
+            const begunTab1Idle = localSvc.beginTurn(owner, { sessionId: 'sess-t1-idle', turnId: 'turn-t1-idle', tabId: 'tab-1' });
+            expect(begunTab1Idle.tabId).toBe('tab-1');
+            localSvc.beginTurn(owner, { sessionId: 'sess-t1-busy', turnId: 'turn-t1-busy', tabId: 'tab-1' });
+            localLedger.beginTurnOperation(owner.handle, 'turn-t1-busy');
+            const begunTab2 = localSvc.beginTurn(owner, { sessionId: 'sess-t2', turnId: 'turn-t2', tabId: 'tab-2' });
+            expect(begunTab2.tabId).toBe('tab-2');
+            expect(localLedger.getActiveTurnCount()).toBe(4);
+
+            wsTab1.close();
+            // Tab-1 disconnect reclaims only tab-1's idle turn immediately; plugin turn (null), tab-1 busy turn, and tab-2 turn remain alive
+            await waitForCondition(() => localLedger.getActiveTurnCount() === 3);
+            localLedger.endTurnOperation(owner.handle, 'turn-t1-busy', {
+                isTabConnected: (tid) => Boolean(localHub.getTabContext(owner.handle, tid)),
+            });
+            expect(localLedger.getActiveTurnCount()).toBe(2);
+
+            // Server-plugin turn survived tab-1 disconnect and finalizes cleanly
+            const finalizedPlugin = await localSvc.finalizeTurn(owner, {
+                sessionId: 'sess-plugin',
+                turnId: 'turn-plugin',
+            });
+            expect(finalizedPlugin).toEqual({ turnId: 'turn-plugin', changes: [] });
+            expect(localLedger.getActiveTurnCount()).toBe(1);
+
+            // 4. evictUser() tears down remaining tab-2 socket, /scratch, and tab-2 activeTurn deterministically
+            const evicted = localSvc.evictUser(owner.handle);
+            expect(evicted.evictedScratches).toBeGreaterThanOrEqual(260);
+            expect(evicted.evictedTurns).toBe(1);
+            expect(evicted.disconnectedSockets).toBe(1);
+            expect(localLedger.getActiveTurnCount()).toBe(0);
+            expect(localHub.getTabContext(owner.handle)).toBeNull();
+            await waitForCondition(() => ws2Closed);
+        } finally {
+            try { wsTab1.close(); } catch { /* ignore */ }
+            try { wsTab2?.close(); } catch { /* ignore */ }
+            bridgeServer.close();
+            await new Promise((resolve) => localHttp.close(resolve));
+            localHub.dispose();
+        }
+    });
+});

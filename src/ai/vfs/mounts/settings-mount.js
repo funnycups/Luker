@@ -1,0 +1,943 @@
+import { RESERVED_LEDGER_PREFIX } from '../../turn-ledger.js';
+import { getSettings, loadOrInitializeSettings, saveSettings } from '../../../settings/service.js';
+import { getNamedDocRepo } from '../../../storage/index.js';
+import {
+    readBoundPresetSnapshot,
+    readCharacterCardSnapshot,
+    writeBoundPresetDirect,
+    writeCharacterCardDirect,
+} from './character-mount.js';
+import {
+    readGlobalPresetSnapshot,
+    writeGlobalPresetDirect,
+} from './preset-mount.js';
+import {
+    cloneJson,
+    encodeResourceSeg,
+    formatJson,
+    isPlainObject,
+    makeDirStat,
+    makeDirent,
+    makeFileStat,
+    parseJsonWrite,
+    recordVfsMutation,
+    stripJsonSuffix,
+    vfsError,
+    withVfsPersistentWrite,
+} from '../path-utils.js';
+
+const GLOBAL_STATE_BUCKET = 'globalStates';
+const QUICK_REPLIES_BUCKET = 'quickReplies';
+
+function isReservedLedgerNamespace(ns) {
+    return typeof ns === 'string' && ns.startsWith(RESERVED_LEDGER_PREFIX);
+}
+
+function jsonEqual(a, b) {
+    return JSON.stringify(a) === JSON.stringify(b);
+}
+
+async function readSettingsDoc(owner) {
+    return (await getSettings(owner)) || {};
+}
+
+function readConnectionsSlice(settings) {
+    return {
+        main_api: settings.main_api ?? 'openai',
+        connectionManager: isPlainObject(settings.extension_settings?.connectionManager)
+            ? cloneJson(settings.extension_settings.connectionManager)
+            : {},
+        workbench: isPlainObject(settings.extension_settings?.workbench)
+            ? cloneJson(settings.extension_settings.workbench)
+            : {},
+    };
+}
+
+function readRegexAllowlist(settings) {
+    return {
+        character_allowed_regex: Array.isArray(settings.extension_settings?.character_allowed_regex)
+            ? cloneJson(settings.extension_settings.character_allowed_regex)
+            : [],
+        preset_allowed_regex: isPlainObject(settings.extension_settings?.preset_allowed_regex)
+            ? cloneJson(settings.extension_settings.preset_allowed_regex)
+            : {},
+    };
+}
+
+async function updateSettingsSection(ctx, { resourceId, path, label, domain, target, readSlice, applySlice, nextValue, skipLedger = false, skipGate = false }) {
+    const prevSettings = await readSettingsDoc(ctx.owner);
+    const beforeSnapshot = { existed: true, kind: 'json', value: cloneJson(readSlice(prevSettings)) };
+
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        const live = cloneJson((await loadOrInitializeSettings(ctx.owner, { syncGate: false })) || {});
+        applySlice(live, cloneJson(nextValue));
+        await saveSettings(ctx.owner, live, { syncGate: false });
+    }, { skipGate });
+
+    const nextSettings = await readSettingsDoc(ctx.owner);
+    const afterSnapshot = { existed: true, kind: 'json', value: cloneJson(readSlice(nextSettings)) };
+    await recordVfsMutation(ctx, {
+        resourceId,
+        path,
+        label,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot,
+        event: { domain, target, action: 'write' },
+        skipLedger,
+    });
+}
+
+// ────────────────────────── Settings Direct Helpers (used by mount & revert) ──────────────────────────
+
+export async function readSettingsSliceSnapshot(owner, sliceName) {
+    const settings = await readSettingsDoc(owner);
+    switch (sliceName) {
+        case 'power_user':
+            return { existed: true, kind: 'json', value: cloneJson(settings.power_user || {}) };
+        case 'chat_completion':
+            return { existed: true, kind: 'json', value: cloneJson(settings.oai_settings || {}) };
+        case 'connections':
+            return { existed: true, kind: 'json', value: readConnectionsSlice(settings) };
+        case 'main_api':
+            return { existed: true, kind: 'json', value: { main_api: settings.main_api ?? 'openai' } };
+        case 'global_variables':
+            return { existed: true, kind: 'json', value: cloneJson(settings.variables?.global || {}) };
+        case 'regex_allowlist':
+            return { existed: true, kind: 'json', value: readRegexAllowlist(settings) };
+        case 'regex_global':
+            return { existed: true, kind: 'json', value: cloneJson(Array.isArray(settings.extension_settings?.regex) ? settings.extension_settings.regex : []) };
+        default:
+            return { existed: false, kind: 'json', value: null };
+    }
+}
+
+async function writeConnectionsDecomposed(ctx, nextValue, { skipLedger = false, skipGate = false } = {}) {
+    if (!isPlainObject(nextValue)) {
+        throw vfsError('EINVAL', 'connections.json must be a JSON object');
+    }
+    const prevSettings = await readSettingsDoc(ctx.owner);
+    const prevMainApi = prevSettings.main_api ?? 'openai';
+    const hadConnMgr = isPlainObject(prevSettings.extension_settings)
+        && Object.prototype.hasOwnProperty.call(prevSettings.extension_settings, 'connectionManager');
+    const prevConnMgr = hadConnMgr ? cloneJson(prevSettings.extension_settings.connectionManager) : null;
+    const hadWorkbench = isPlainObject(prevSettings.extension_settings)
+        && Object.prototype.hasOwnProperty.call(prevSettings.extension_settings, 'workbench');
+    const prevWorkbench = hadWorkbench ? cloneJson(prevSettings.extension_settings.workbench) : null;
+
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        const live = cloneJson((await loadOrInitializeSettings(ctx.owner, { syncGate: false })) || {});
+        if (typeof nextValue.main_api === 'string') {
+            live.main_api = nextValue.main_api;
+        }
+        if (!isPlainObject(live.extension_settings)) live.extension_settings = {};
+        if (isPlainObject(nextValue.connectionManager)) {
+            live.extension_settings.connectionManager = cloneJson(nextValue.connectionManager);
+        }
+        if (isPlainObject(nextValue.workbench)) {
+            live.extension_settings.workbench = cloneJson(nextValue.workbench);
+        }
+        await saveSettings(ctx.owner, live, { syncGate: false });
+    }, { skipGate });
+
+    const afterSettings = await readSettingsDoc(ctx.owner);
+    const afterMainApi = afterSettings.main_api ?? 'openai';
+    if (afterMainApi !== prevMainApi) {
+        await recordVfsMutation(ctx, {
+            resourceId: 'settings:main_api',
+            path: '/settings/connections.json',
+            label: 'Main API Selection',
+            kind: 'json',
+            beforeSnapshot: { existed: true, kind: 'json', value: { main_api: prevMainApi } },
+            afterSnapshot: { existed: true, kind: 'json', value: { main_api: afterMainApi } },
+            event: { domain: 'settings', target: 'main_api', action: 'write' },
+            skipLedger,
+        });
+    }
+
+    if (isPlainObject(nextValue.connectionManager)) {
+        const afterConnMgr = cloneJson(afterSettings.extension_settings?.connectionManager);
+        if (!hadConnMgr || !jsonEqual(prevConnMgr, afterConnMgr)) {
+            await recordVfsMutation(ctx, {
+                resourceId: 'ext_settings:connectionManager',
+                path: '/settings/extensions/connectionManager.json',
+                label: 'Extension Settings (connectionManager)',
+                kind: 'json',
+                beforeSnapshot: hadConnMgr
+                    ? { existed: true, kind: 'json', value: prevConnMgr }
+                    : { existed: false, kind: 'json', value: null },
+                afterSnapshot: { existed: true, kind: 'json', value: afterConnMgr },
+                event: { domain: 'ext_settings', target: 'connectionManager', action: hadConnMgr ? 'write' : 'create' },
+                skipLedger,
+            });
+        }
+    }
+
+    if (isPlainObject(nextValue.workbench)) {
+        const afterWorkbench = cloneJson(afterSettings.extension_settings?.workbench);
+        if (!hadWorkbench || !jsonEqual(prevWorkbench, afterWorkbench)) {
+            await recordVfsMutation(ctx, {
+                resourceId: 'ext_settings:workbench',
+                path: '/settings/extensions/workbench.json',
+                label: 'Extension Settings (workbench)',
+                kind: 'json',
+                beforeSnapshot: hadWorkbench
+                    ? { existed: true, kind: 'json', value: prevWorkbench }
+                    : { existed: false, kind: 'json', value: null },
+                afterSnapshot: { existed: true, kind: 'json', value: afterWorkbench },
+                event: { domain: 'ext_settings', target: 'workbench', action: hadWorkbench ? 'write' : 'create' },
+                skipLedger,
+            });
+        }
+    }
+}
+
+async function writeRegexAllowlistDecomposed(ctx, nextValue, { skipLedger = false, skipGate = false } = {}) {
+    if (!isPlainObject(nextValue)) {
+        throw vfsError('EINVAL', 'regex allowlist.json must be a JSON object');
+    }
+    const prevSettings = await readSettingsDoc(ctx.owner);
+    const prevExt = isPlainObject(prevSettings.extension_settings) ? prevSettings.extension_settings : {};
+    const hadChar = Object.prototype.hasOwnProperty.call(prevExt, 'character_allowed_regex');
+    const prevChar = hadChar ? cloneJson(prevExt.character_allowed_regex) : null;
+    const hadPreset = Object.prototype.hasOwnProperty.call(prevExt, 'preset_allowed_regex');
+    const prevPreset = hadPreset ? cloneJson(prevExt.preset_allowed_regex) : null;
+
+    const nextChar = Array.isArray(nextValue.character_allowed_regex) ? cloneJson(nextValue.character_allowed_regex) : [];
+    const nextPreset = isPlainObject(nextValue.preset_allowed_regex) ? cloneJson(nextValue.preset_allowed_regex) : {};
+
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        const live = cloneJson((await loadOrInitializeSettings(ctx.owner, { syncGate: false })) || {});
+        if (!isPlainObject(live.extension_settings)) live.extension_settings = {};
+        live.extension_settings.character_allowed_regex = nextChar;
+        live.extension_settings.preset_allowed_regex = nextPreset;
+        await saveSettings(ctx.owner, live, { syncGate: false });
+    }, { skipGate });
+
+    if (!hadChar || !jsonEqual(prevChar, nextChar)) {
+        await recordVfsMutation(ctx, {
+            resourceId: 'ext_settings:character_allowed_regex',
+            path: '/settings/extensions/character_allowed_regex.json',
+            label: 'Extension Settings (character_allowed_regex)',
+            kind: 'json',
+            beforeSnapshot: hadChar
+                ? { existed: true, kind: 'json', value: prevChar }
+                : { existed: false, kind: 'json', value: null },
+            afterSnapshot: { existed: true, kind: 'json', value: nextChar },
+            event: { domain: 'regex_allowlist', target: 'character_allowed_regex', action: 'write' },
+            skipLedger,
+        });
+    }
+
+    if (!hadPreset || !jsonEqual(prevPreset, nextPreset)) {
+        await recordVfsMutation(ctx, {
+            resourceId: 'ext_settings:preset_allowed_regex',
+            path: '/settings/extensions/preset_allowed_regex.json',
+            label: 'Extension Settings (preset_allowed_regex)',
+            kind: 'json',
+            beforeSnapshot: hadPreset
+                ? { existed: true, kind: 'json', value: prevPreset }
+                : { existed: false, kind: 'json', value: null },
+            afterSnapshot: { existed: true, kind: 'json', value: nextPreset },
+            event: { domain: 'regex_allowlist', target: 'preset_allowed_regex', action: 'write' },
+            skipLedger,
+        });
+    }
+}
+
+export async function writeSettingsSliceDirect(ctx, sliceName, nextValue, { skipLedger = false, skipGate = false } = {}) {
+    switch (sliceName) {
+        case 'power_user':
+            if (!isPlainObject(nextValue)) throw vfsError('EINVAL', 'power_user.json must be a JSON object');
+            await updateSettingsSection(ctx, {
+                resourceId: 'settings:power_user',
+                path: '/settings/power_user.json',
+                label: 'Power User Settings',
+                domain: 'settings',
+                target: 'power_user',
+                readSlice: s => s.power_user || {},
+                applySlice: (s, v) => { s.power_user = v; },
+                nextValue,
+                skipLedger,
+                skipGate,
+            });
+            return;
+        case 'chat_completion':
+            if (!isPlainObject(nextValue)) throw vfsError('EINVAL', 'chat_completion.json must be a JSON object');
+            await updateSettingsSection(ctx, {
+                resourceId: 'settings:chat_completion',
+                path: '/settings/chat_completion.json',
+                label: 'Chat Completion Settings',
+                domain: 'settings',
+                target: 'oai_settings',
+                readSlice: s => s.oai_settings || {},
+                applySlice: (s, v) => { s.oai_settings = v; },
+                nextValue,
+                skipLedger,
+                skipGate,
+            });
+            return;
+        case 'connections':
+            await writeConnectionsDecomposed(ctx, nextValue, { skipLedger, skipGate });
+            return;
+        case 'main_api':
+            if (!isPlainObject(nextValue) || typeof nextValue.main_api !== 'string') {
+                throw vfsError('EINVAL', 'main_api must be an object with string main_api');
+            }
+            await updateSettingsSection(ctx, {
+                resourceId: 'settings:main_api',
+                path: '/settings/connections.json',
+                label: 'Main API Selection',
+                domain: 'settings',
+                target: 'main_api',
+                readSlice: s => ({ main_api: s.main_api ?? 'openai' }),
+                applySlice: (s, v) => { s.main_api = v.main_api; },
+                nextValue,
+                skipLedger,
+                skipGate,
+            });
+            return;
+        case 'global_variables':
+            if (!isPlainObject(nextValue)) throw vfsError('EINVAL', 'global_variables.json must be a JSON object');
+            await updateSettingsSection(ctx, {
+                resourceId: 'settings:global_variables',
+                path: '/settings/global_variables.json',
+                label: 'Global Variables',
+                domain: 'settings',
+                target: 'variables.global',
+                readSlice: s => s.variables?.global || {},
+                applySlice: (s, v) => {
+                    if (!isPlainObject(s.variables)) s.variables = {};
+                    s.variables.global = v;
+                },
+                nextValue,
+                skipLedger,
+                skipGate,
+            });
+            return;
+        case 'regex_allowlist':
+            await writeRegexAllowlistDecomposed(ctx, nextValue, { skipLedger, skipGate });
+            return;
+        case 'regex_global':
+            if (!Array.isArray(nextValue)) throw vfsError('EINVAL', 'regex/global.json must be a JSON array');
+            // Dual view shares canonical ResourceId ext_settings:regex with /settings/extensions/regex.json
+            await writeExtensionSettingsDirect(ctx, 'regex', nextValue, {
+                skipLedger,
+                skipGate,
+                eventDomain: 'regex:global',
+            });
+            return;
+        default:
+            throw vfsError('ENOENT', `Unknown settings slice: ${sliceName}`);
+    }
+}
+
+// ────────────────────────── Extension Settings ──────────────────────────
+
+export async function readExtensionSettingsSnapshot(owner, extKey) {
+    const settings = await readSettingsDoc(owner);
+    const map = settings.extension_settings;
+    if (!isPlainObject(map) || !Object.prototype.hasOwnProperty.call(map, extKey)) {
+        return { existed: false, kind: 'json', value: null };
+    }
+    return { existed: true, kind: 'json', value: cloneJson(map[extKey]) };
+}
+
+export async function writeExtensionSettingsDirect(
+    ctx,
+    extKey,
+    nextValue,
+    { skipLedger = false, skipGate = false, eventDomain = 'ext_settings' } = {},
+) {
+    const beforeSnapshot = await readExtensionSettingsSnapshot(ctx.owner, extKey);
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        const live = cloneJson((await loadOrInitializeSettings(ctx.owner, { syncGate: false })) || {});
+        if (!isPlainObject(live.extension_settings)) live.extension_settings = {};
+        live.extension_settings[extKey] = cloneJson(nextValue);
+        await saveSettings(ctx.owner, live, { syncGate: false });
+    }, { skipGate });
+    const afterSnapshot = await readExtensionSettingsSnapshot(ctx.owner, extKey);
+    await recordVfsMutation(ctx, {
+        resourceId: `ext_settings:${encodeResourceSeg(extKey)}`,
+        path: `/settings/extensions/${extKey}.json`,
+        label: `Extension Settings (${extKey})`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot,
+        event: { domain: eventDomain, target: extKey, action: beforeSnapshot.existed ? 'write' : 'create' },
+        skipLedger,
+    });
+}
+
+export async function deleteExtensionSettingsDirect(ctx, extKey, { skipLedger = false, skipGate = false } = {}) {
+    const beforeSnapshot = await readExtensionSettingsSnapshot(ctx.owner, extKey);
+    if (!beforeSnapshot.existed) {
+        throw vfsError('ENOENT', `Extension settings not found: /settings/extensions/${extKey}.json`);
+    }
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        const live = cloneJson((await loadOrInitializeSettings(ctx.owner, { syncGate: false })) || {});
+        if (isPlainObject(live.extension_settings)) {
+            delete live.extension_settings[extKey];
+        }
+        await saveSettings(ctx.owner, live, { syncGate: false });
+    }, { skipGate });
+    await recordVfsMutation(ctx, {
+        resourceId: `ext_settings:${encodeResourceSeg(extKey)}`,
+        path: `/settings/extensions/${extKey}.json`,
+        label: `Extension Settings (${extKey})`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot: { existed: false, kind: 'json', value: null },
+        event: { domain: 'ext_settings', target: extKey, action: 'delete' },
+        skipLedger,
+    });
+}
+
+// ────────────────────────── Global State & Quick Replies ──────────────────────────
+
+export async function readGlobalStateSnapshot(owner, namespace) {
+    if (isReservedLedgerNamespace(namespace)) {
+        return { existed: false, kind: 'json', value: null };
+    }
+    const value = await getNamedDocRepo().get(owner.handle, GLOBAL_STATE_BUCKET, namespace);
+    if (value == null) return { existed: false, kind: 'json', value: null };
+    return { existed: true, kind: 'json', value: cloneJson(value) };
+}
+
+export async function writeGlobalStateDirect(ctx, namespace, nextValue, { skipLedger = false, skipGate = false } = {}) {
+    if (isReservedLedgerNamespace(namespace)) {
+        throw vfsError('EACCES', `Reserved global state namespace cannot be modified: ${namespace}`);
+    }
+    if (!isPlainObject(nextValue)) {
+        throw vfsError('EINVAL', `Global state must be a JSON object: /settings/global-state/${namespace}.json`);
+    }
+    const beforeSnapshot = await readGlobalStateSnapshot(ctx.owner, namespace);
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        await getNamedDocRepo().save(ctx.owner.handle, GLOBAL_STATE_BUCKET, namespace, cloneJson(nextValue));
+    }, { skipGate });
+    const afterSnapshot = await readGlobalStateSnapshot(ctx.owner, namespace);
+    await recordVfsMutation(ctx, {
+        resourceId: `state:global:${encodeResourceSeg(namespace)}`,
+        path: `/settings/global-state/${namespace}.json`,
+        label: `Global State ${namespace}`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot,
+        event: { domain: 'settings', target: `global-state:${namespace}`, action: beforeSnapshot.existed ? 'write' : 'create' },
+        skipLedger,
+    });
+}
+
+export async function deleteGlobalStateDirect(ctx, namespace, { skipLedger = false, skipGate = false } = {}) {
+    if (isReservedLedgerNamespace(namespace)) {
+        throw vfsError('EACCES', `Reserved global state namespace cannot be deleted: ${namespace}`);
+    }
+    const beforeSnapshot = await readGlobalStateSnapshot(ctx.owner, namespace);
+    if (!beforeSnapshot.existed) {
+        throw vfsError('ENOENT', `Global state not found: /settings/global-state/${namespace}.json`);
+    }
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        await getNamedDocRepo().delete(ctx.owner.handle, GLOBAL_STATE_BUCKET, namespace);
+    }, { skipGate });
+    await recordVfsMutation(ctx, {
+        resourceId: `state:global:${encodeResourceSeg(namespace)}`,
+        path: `/settings/global-state/${namespace}.json`,
+        label: `Global State ${namespace}`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot: { existed: false, kind: 'json', value: null },
+        event: { domain: 'settings', target: `global-state:${namespace}`, action: 'delete' },
+        skipLedger,
+    });
+}
+
+export async function readQuickReplySnapshot(owner, name) {
+    const value = await getNamedDocRepo().get(owner.handle, QUICK_REPLIES_BUCKET, name);
+    if (value == null) return { existed: false, kind: 'json', value: null };
+    return { existed: true, kind: 'json', value: cloneJson(value) };
+}
+
+export async function writeQuickReplyDirect(ctx, name, nextValue, { skipLedger = false, skipGate = false } = {}) {
+    if (!isPlainObject(nextValue)) {
+        throw vfsError('EINVAL', `Quick reply set must be a JSON object: /settings/quick_replies/${name}.json`);
+    }
+    const beforeSnapshot = await readQuickReplySnapshot(ctx.owner, name);
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        await getNamedDocRepo().save(ctx.owner.handle, QUICK_REPLIES_BUCKET, name, cloneJson(nextValue));
+    }, { skipGate });
+    const afterSnapshot = await readQuickReplySnapshot(ctx.owner, name);
+    await recordVfsMutation(ctx, {
+        resourceId: `quick_reply:${encodeResourceSeg(name)}`,
+        path: `/settings/quick_replies/${name}.json`,
+        label: `Quick Reply Set ${name}`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot,
+        event: { domain: 'settings', target: `quick_replies:${name}`, action: beforeSnapshot.existed ? 'write' : 'create' },
+        skipLedger,
+    });
+}
+
+export async function deleteQuickReplyDirect(ctx, name, { skipLedger = false, skipGate = false } = {}) {
+    const beforeSnapshot = await readQuickReplySnapshot(ctx.owner, name);
+    if (!beforeSnapshot.existed) {
+        throw vfsError('ENOENT', `Quick reply set not found: /settings/quick_replies/${name}.json`);
+    }
+    await withVfsPersistentWrite(ctx.owner, async () => {
+        await getNamedDocRepo().delete(ctx.owner.handle, QUICK_REPLIES_BUCKET, name);
+    }, { skipGate });
+    await recordVfsMutation(ctx, {
+        resourceId: `quick_reply:${encodeResourceSeg(name)}`,
+        path: `/settings/quick_replies/${name}.json`,
+        label: `Quick Reply Set ${name}`,
+        kind: 'json',
+        beforeSnapshot,
+        afterSnapshot: { existed: false, kind: 'json', value: null },
+        event: { domain: 'settings', target: `quick_replies:${name}`, action: 'delete' },
+        skipLedger,
+    });
+}
+
+// ────────────────────────── Scoped Regex Helpers ──────────────────────────
+
+async function readCharacterRegexScripts(ctx) {
+    const avatar = !ctx.activeTabContext?.isGroup ? String(ctx.activeTabContext?.characterAvatar || '').trim() : '';
+    if (!avatar) throw vfsError('ENOENT', 'No active solo character for /settings/regex/character.json');
+    const cardSnap = await readCharacterCardSnapshot(ctx.owner, avatar);
+    if (!cardSnap.existed) throw vfsError('ENOENT', `Character not found: ${avatar}`);
+    const scripts = cardSnap.value?.data?.extensions?.regex_scripts;
+    return { avatar, card: cardSnap.value, scripts: Array.isArray(scripts) ? cloneJson(scripts) : [] };
+}
+
+async function writeCharacterRegexScripts(ctx, nextScripts) {
+    if (!Array.isArray(nextScripts)) throw vfsError('EINVAL', '/settings/regex/character.json must be a JSON array');
+    const { avatar, card } = await readCharacterRegexScripts(ctx);
+    const nextCard = cloneJson(card);
+    if (!isPlainObject(nextCard.data)) nextCard.data = {};
+    if (!isPlainObject(nextCard.data.extensions)) nextCard.data.extensions = {};
+    nextCard.data.extensions.regex_scripts = cloneJson(nextScripts);
+    await writeCharacterCardDirect(ctx, avatar, nextCard);
+}
+
+async function readActivePresetRegexScripts(ctx) {
+    const ref = ctx.activeTabContext?.presetRef;
+    if (!ref || !ref.name) {
+        throw vfsError('ENOENT', 'No active preset for /settings/regex/preset.json');
+    }
+    if (ref.origin?.kind === 'character') {
+        const avatar = String(ref.origin.avatar || ctx.activeTabContext?.characterAvatar || '').trim();
+        const snap = await readBoundPresetSnapshot(ctx.owner, avatar, ref.name);
+        if (!snap.existed) throw vfsError('ENOENT', `Bound preset "${ref.name}" not found on ${avatar}`);
+        const scripts = snap.value?.extensions?.regex_scripts;
+        return {
+            origin: 'character',
+            avatar,
+            name: ref.name,
+            apiId: 'openai',
+            preset: snap.value,
+            scripts: Array.isArray(scripts) ? cloneJson(scripts) : [],
+        };
+    }
+    const apiId = ref.apiId || 'openai';
+    const snap = await readGlobalPresetSnapshot(ctx.owner, apiId, ref.name);
+    if (!snap.existed) throw vfsError('ENOENT', `Global preset "${ref.name}" not found in ${apiId}`);
+    const scripts = snap.value?.extensions?.regex_scripts;
+    return {
+        origin: 'global',
+        avatar: null,
+        name: ref.name,
+        apiId,
+        preset: snap.value,
+        scripts: Array.isArray(scripts) ? cloneJson(scripts) : [],
+    };
+}
+
+async function writeActivePresetRegexScripts(ctx, nextScripts) {
+    if (!Array.isArray(nextScripts)) throw vfsError('EINVAL', '/settings/regex/preset.json must be a JSON array');
+    const resolved = await readActivePresetRegexScripts(ctx);
+    const nextPreset = cloneJson(resolved.preset);
+    if (!isPlainObject(nextPreset.extensions)) nextPreset.extensions = {};
+    nextPreset.extensions.regex_scripts = cloneJson(nextScripts);
+    if (resolved.origin === 'character') {
+        await writeBoundPresetDirect(ctx, resolved.avatar, resolved.name, nextPreset);
+    } else {
+        await writeGlobalPresetDirect(ctx, resolved.apiId, resolved.name, nextPreset);
+    }
+}
+
+async function readPluginRegex(ctx) {
+    if (typeof ctx.pageRpc === 'function') {
+        const res = await ctx.pageRpc('read_plugin_regex', {});
+        if (Array.isArray(res)) return res;
+    }
+    return [];
+}
+
+function upsertScriptById(scripts, id, scriptObj) {
+    if (!isPlainObject(scriptObj)) throw vfsError('EINVAL', `Regex script ${id} must be a JSON object`);
+    const next = cloneJson(scripts);
+    const entry = { ...cloneJson(scriptObj), id };
+    const idx = next.findIndex(s => s && String(s.id) === id);
+    if (idx === -1) next.push(entry);
+    else next[idx] = entry;
+    return next;
+}
+
+function removeScriptById(scripts, id, fullPath) {
+    const next = scripts.filter(s => !(s && String(s.id) === id));
+    if (next.length === scripts.length) {
+        throw vfsError('ENOENT', `Regex script not found: ${fullPath}`);
+    }
+    return next;
+}
+
+const TOP_LEVEL_FILES = Object.freeze({
+    'power_user.json': 'power_user',
+    'chat_completion.json': 'chat_completion',
+    'connections.json': 'connections',
+    'global_variables.json': 'global_variables',
+});
+
+export function createSettingsMount(ctx) {
+    return {
+        async lstat(segs) {
+            if (segs.length === 0) return makeDirStat();
+            if (segs.length === 1) {
+                if (Object.prototype.hasOwnProperty.call(TOP_LEVEL_FILES, segs[0])) {
+                    const snap = await readSettingsSliceSnapshot(ctx.owner, TOP_LEVEL_FILES[segs[0]]);
+                    return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+                }
+                if (segs[0] === 'quick_replies' || segs[0] === 'regex' || segs[0] === 'extensions' || segs[0] === 'global-state') {
+                    return makeDirStat();
+                }
+                throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+            }
+
+            if (segs[0] === 'quick_replies' && segs.length === 2) {
+                const name = stripJsonSuffix(segs[1]);
+                if (!name) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                const snap = await readQuickReplySnapshot(ctx.owner, name);
+                if (!snap.existed) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+            }
+
+            if (segs[0] === 'extensions' && segs.length === 2) {
+                const extKey = stripJsonSuffix(segs[1]);
+                if (!extKey) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                const snap = await readExtensionSettingsSnapshot(ctx.owner, extKey);
+                if (!snap.existed) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+            }
+
+            if (segs[0] === 'global-state' && segs.length === 2) {
+                const ns = stripJsonSuffix(segs[1]);
+                if (!ns || isReservedLedgerNamespace(ns)) {
+                    throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                }
+                const snap = await readGlobalStateSnapshot(ctx.owner, ns);
+                if (!snap.existed) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+            }
+
+            if (segs[0] === 'regex') {
+                if (segs.length === 2) {
+                    if (segs[1] === 'allowlist.json') {
+                        const snap = await readSettingsSliceSnapshot(ctx.owner, 'regex_allowlist');
+                        return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+                    }
+                    if (segs[1] === 'global.json') {
+                        const snap = await readSettingsSliceSnapshot(ctx.owner, 'regex_global');
+                        return makeFileStat(Buffer.byteLength(formatJson(snap.value), 'utf8'));
+                    }
+                    if (segs[1] === 'character.json') {
+                        const { scripts } = await readCharacterRegexScripts(ctx);
+                        return makeFileStat(Buffer.byteLength(formatJson(scripts), 'utf8'));
+                    }
+                    if (segs[1] === 'preset.json') {
+                        const { scripts } = await readActivePresetRegexScripts(ctx);
+                        return makeFileStat(Buffer.byteLength(formatJson(scripts), 'utf8'));
+                    }
+                    if (segs[1] === 'plugin.json') {
+                        const scripts = await readPluginRegex(ctx);
+                        return makeFileStat(Buffer.byteLength(formatJson(scripts), 'utf8'));
+                    }
+                    if (segs[1] === 'global' || segs[1] === 'character' || segs[1] === 'preset') {
+                        return makeDirStat();
+                    }
+                }
+                if (segs.length === 3 && (segs[1] === 'global' || segs[1] === 'character' || segs[1] === 'preset')) {
+                    const id = stripJsonSuffix(segs[2]);
+                    if (!id) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                    const scripts = segs[1] === 'global'
+                        ? (await readSettingsSliceSnapshot(ctx.owner, 'regex_global')).value
+                        : segs[1] === 'character'
+                            ? (await readCharacterRegexScripts(ctx)).scripts
+                            : (await readActivePresetRegexScripts(ctx)).scripts;
+                    const found = scripts.find(s => s && String(s.id) === id);
+                    if (!found) throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+                    return makeFileStat(Buffer.byteLength(formatJson(found), 'utf8'));
+                }
+            }
+
+            throw vfsError('ENOENT', `Not found: /settings/${segs.join('/')}`);
+        },
+
+        async readdir(segs) {
+            if (segs.length === 0) {
+                return [
+                    makeDirent('power_user.json', 'file'),
+                    makeDirent('chat_completion.json', 'file'),
+                    makeDirent('connections.json', 'file'),
+                    makeDirent('global_variables.json', 'file'),
+                    makeDirent('quick_replies', 'directory'),
+                    makeDirent('regex', 'directory'),
+                    makeDirent('extensions', 'directory'),
+                    makeDirent('global-state', 'directory'),
+                ];
+            }
+            if (segs.length === 1 && segs[0] === 'quick_replies') {
+                const list = await getNamedDocRepo().list(ctx.owner.handle, QUICK_REPLIES_BUCKET);
+                return list
+                    .map(entry => (typeof entry === 'string' ? entry : entry?.key?.name || entry?.name))
+                    .filter(Boolean)
+                    .sort((a, b) => a.localeCompare(b))
+                    .map(name => makeDirent(`${name}.json`, 'file'));
+            }
+            if (segs.length === 1 && segs[0] === 'extensions') {
+                const settings = await readSettingsDoc(ctx.owner);
+                const ext = isPlainObject(settings.extension_settings) ? settings.extension_settings : {};
+                return Object.keys(ext)
+                    .sort((a, b) => a.localeCompare(b))
+                    .map(key => makeDirent(`${key}.json`, 'file'));
+            }
+            if (segs.length === 1 && segs[0] === 'global-state') {
+                const list = await getNamedDocRepo().list(ctx.owner.handle, GLOBAL_STATE_BUCKET);
+                return list
+                    .map(entry => (typeof entry === 'string' ? entry : entry?.key?.name || entry?.name))
+                    .filter(ns => typeof ns === 'string' && ns.length > 0 && !isReservedLedgerNamespace(ns))
+                    .sort((a, b) => a.localeCompare(b))
+                    .map(ns => makeDirent(`${ns}.json`, 'file'));
+            }
+            if (segs[0] === 'regex') {
+                if (segs.length === 1) {
+                    return [
+                        makeDirent('allowlist.json', 'file'),
+                        makeDirent('global.json', 'file'),
+                        makeDirent('global', 'directory'),
+                        makeDirent('character.json', 'file'),
+                        makeDirent('character', 'directory'),
+                        makeDirent('preset.json', 'file'),
+                        makeDirent('preset', 'directory'),
+                        makeDirent('plugin.json', 'file'),
+                    ];
+                }
+                if (segs.length === 2 && segs[1] === 'global') {
+                    const scripts = (await readSettingsSliceSnapshot(ctx.owner, 'regex_global')).value;
+                    return scripts.filter(s => s?.id).map(s => makeDirent(`${s.id}.json`, 'file'));
+                }
+                if (segs.length === 2 && segs[1] === 'character') {
+                    try {
+                        const { scripts } = await readCharacterRegexScripts(ctx);
+                        return scripts.filter(s => s?.id).map(s => makeDirent(`${s.id}.json`, 'file'));
+                    } catch {
+                        return [];
+                    }
+                }
+                if (segs.length === 2 && segs[1] === 'preset') {
+                    try {
+                        const { scripts } = await readActivePresetRegexScripts(ctx);
+                        return scripts.filter(s => s?.id).map(s => makeDirent(`${s.id}.json`, 'file'));
+                    } catch {
+                        return [];
+                    }
+                }
+            }
+            throw vfsError('ENOTDIR', `Not a directory: /settings/${segs.join('/')}`);
+        },
+
+        async readFile(segs) {
+            const fullPath = `/settings/${segs.join('/')}`;
+            if (segs.length === 1 && Object.prototype.hasOwnProperty.call(TOP_LEVEL_FILES, segs[0])) {
+                const snap = await readSettingsSliceSnapshot(ctx.owner, TOP_LEVEL_FILES[segs[0]]);
+                return formatJson(snap.value);
+            }
+            if (segs[0] === 'quick_replies' && segs.length === 2) {
+                const name = stripJsonSuffix(segs[1]);
+                if (!name) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                const snap = await readQuickReplySnapshot(ctx.owner, name);
+                if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                return formatJson(snap.value);
+            }
+            if (segs[0] === 'extensions' && segs.length === 2) {
+                const extKey = stripJsonSuffix(segs[1]);
+                if (!extKey) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                const snap = await readExtensionSettingsSnapshot(ctx.owner, extKey);
+                if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                return formatJson(snap.value);
+            }
+            if (segs[0] === 'global-state' && segs.length === 2) {
+                const ns = stripJsonSuffix(segs[1]);
+                if (!ns || isReservedLedgerNamespace(ns)) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                const snap = await readGlobalStateSnapshot(ctx.owner, ns);
+                if (!snap.existed) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                return formatJson(snap.value);
+            }
+            if (segs[0] === 'regex') {
+                if (segs.length === 2) {
+                    if (segs[1] === 'allowlist.json') {
+                        return formatJson((await readSettingsSliceSnapshot(ctx.owner, 'regex_allowlist')).value);
+                    }
+                    if (segs[1] === 'global.json') {
+                        return formatJson((await readSettingsSliceSnapshot(ctx.owner, 'regex_global')).value);
+                    }
+                    if (segs[1] === 'character.json') {
+                        return formatJson((await readCharacterRegexScripts(ctx)).scripts);
+                    }
+                    if (segs[1] === 'preset.json') {
+                        return formatJson((await readActivePresetRegexScripts(ctx)).scripts);
+                    }
+                    if (segs[1] === 'plugin.json') {
+                        return formatJson(await readPluginRegex(ctx));
+                    }
+                }
+                if (segs.length === 3 && (segs[1] === 'global' || segs[1] === 'character' || segs[1] === 'preset')) {
+                    const id = stripJsonSuffix(segs[2]);
+                    if (!id) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                    const scripts = segs[1] === 'global'
+                        ? (await readSettingsSliceSnapshot(ctx.owner, 'regex_global')).value
+                        : segs[1] === 'character'
+                            ? (await readCharacterRegexScripts(ctx)).scripts
+                            : (await readActivePresetRegexScripts(ctx)).scripts;
+                    const found = scripts.find(s => s && String(s.id) === id);
+                    if (!found) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                    return formatJson(found);
+                }
+            }
+            throw vfsError('ENOENT', `File not found: ${fullPath}`);
+        },
+
+        async writeFile(segs, content) {
+            const fullPath = `/settings/${segs.join('/')}`;
+            if (segs.length === 1 && segs[0] === 'secrets.json') {
+                throw vfsError('ENOENT', `secrets.json is never mounted in LukerVfs (${fullPath})`);
+            }
+            if (segs.length === 1 && Object.prototype.hasOwnProperty.call(TOP_LEVEL_FILES, segs[0])) {
+                const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+                await writeSettingsSliceDirect(ctx, TOP_LEVEL_FILES[segs[0]], parsed);
+                return;
+            }
+            if (segs[0] === 'quick_replies' && segs.length === 2) {
+                const name = stripJsonSuffix(segs[1]);
+                if (!name) throw vfsError('EINVAL', `Quick reply filename must end in .json: ${fullPath}`);
+                const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+                await writeQuickReplyDirect(ctx, name, parsed);
+                return;
+            }
+            if (segs[0] === 'extensions' && segs.length === 2) {
+                const extKey = stripJsonSuffix(segs[1]);
+                if (!extKey) throw vfsError('EINVAL', `Extension settings filename must end in .json: ${fullPath}`);
+                const parsed = parseJsonWrite(content, fullPath);
+                await writeExtensionSettingsDirect(ctx, extKey, parsed);
+                return;
+            }
+            if (segs[0] === 'global-state' && segs.length === 2) {
+                const ns = stripJsonSuffix(segs[1]);
+                if (!ns) throw vfsError('EINVAL', `Global state filename must end in .json: ${fullPath}`);
+                if (isReservedLedgerNamespace(ns)) {
+                    throw vfsError('EACCES', `Reserved global state namespace cannot be modified: ${fullPath}`);
+                }
+                const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+                await writeGlobalStateDirect(ctx, ns, parsed);
+                return;
+            }
+            if (segs[0] === 'regex') {
+                if (segs.length === 2) {
+                    if (segs[1] === 'plugin.json') {
+                        throw vfsError('EROFS', `Read-only runtime plugin regex list: ${fullPath}`);
+                    }
+                    if (segs[1] === 'allowlist.json') {
+                        const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+                        await writeSettingsSliceDirect(ctx, 'regex_allowlist', parsed);
+                        return;
+                    }
+                    if (segs[1] === 'global.json') {
+                        const parsed = parseJsonWrite(content, fullPath, { expectArray: true });
+                        await writeSettingsSliceDirect(ctx, 'regex_global', parsed);
+                        return;
+                    }
+                    if (segs[1] === 'character.json') {
+                        const parsed = parseJsonWrite(content, fullPath, { expectArray: true });
+                        await writeCharacterRegexScripts(ctx, parsed);
+                        return;
+                    }
+                    if (segs[1] === 'preset.json') {
+                        const parsed = parseJsonWrite(content, fullPath, { expectArray: true });
+                        await writeActivePresetRegexScripts(ctx, parsed);
+                        return;
+                    }
+                }
+                if (segs.length === 3 && (segs[1] === 'global' || segs[1] === 'character' || segs[1] === 'preset')) {
+                    const id = stripJsonSuffix(segs[2]);
+                    if (!id) throw vfsError('EINVAL', `Regex script filename must end in .json: ${fullPath}`);
+                    const parsed = parseJsonWrite(content, fullPath, { expectObject: true });
+                    if (segs[1] === 'global') {
+                        const current = (await readSettingsSliceSnapshot(ctx.owner, 'regex_global')).value;
+                        await writeSettingsSliceDirect(ctx, 'regex_global', upsertScriptById(current, id, parsed));
+                        return;
+                    }
+                    if (segs[1] === 'character') {
+                        const { scripts } = await readCharacterRegexScripts(ctx);
+                        await writeCharacterRegexScripts(ctx, upsertScriptById(scripts, id, parsed));
+                        return;
+                    }
+                    const { scripts } = await readActivePresetRegexScripts(ctx);
+                    await writeActivePresetRegexScripts(ctx, upsertScriptById(scripts, id, parsed));
+                    return;
+                }
+            }
+            throw vfsError('EROFS', `Cannot write to ${fullPath}`);
+        },
+
+        async rm(segs) {
+            const fullPath = `/settings/${segs.join('/')}`;
+            if (segs[0] === 'quick_replies' && segs.length === 2) {
+                const name = stripJsonSuffix(segs[1]);
+                if (!name) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                await deleteQuickReplyDirect(ctx, name);
+                return;
+            }
+            if (segs[0] === 'extensions' && segs.length === 2) {
+                const extKey = stripJsonSuffix(segs[1]);
+                if (!extKey) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                await deleteExtensionSettingsDirect(ctx, extKey);
+                return;
+            }
+            if (segs[0] === 'global-state' && segs.length === 2) {
+                const ns = stripJsonSuffix(segs[1]);
+                if (!ns) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                await deleteGlobalStateDirect(ctx, ns);
+                return;
+            }
+            if (segs[0] === 'regex' && segs.length === 3) {
+                const id = stripJsonSuffix(segs[2]);
+                if (!id) throw vfsError('ENOENT', `Not found: ${fullPath}`);
+                if (segs[1] === 'global') {
+                    const current = (await readSettingsSliceSnapshot(ctx.owner, 'regex_global')).value;
+                    await writeSettingsSliceDirect(ctx, 'regex_global', removeScriptById(current, id, fullPath));
+                    return;
+                }
+                if (segs[1] === 'character') {
+                    const { scripts } = await readCharacterRegexScripts(ctx);
+                    await writeCharacterRegexScripts(ctx, removeScriptById(scripts, id, fullPath));
+                    return;
+                }
+                if (segs[1] === 'preset') {
+                    const { scripts } = await readActivePresetRegexScripts(ctx);
+                    await writeActivePresetRegexScripts(ctx, removeScriptById(scripts, id, fullPath));
+                    return;
+                }
+            }
+            throw vfsError('EROFS', `Cannot remove ${fullPath}`);
+        },
+    };
+}

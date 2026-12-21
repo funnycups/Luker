@@ -122,6 +122,7 @@ import {
 } from '../storage/migration/state.js';
 
 import { clearIdempotencyStoreForHandle } from '../middleware/idempotency.js';
+import { defaultAiService } from '../ai/service.js';
 import { purgeUserTrash } from '../trash/service.js';
 
 export const router = express.Router();
@@ -1073,6 +1074,7 @@ router.post('/disable', requireAdminMiddleware, async (request, response) => {
 
         user.enabled = false;
         endAllUserSessions(user);
+        defaultAiService.evictUser(user.handle);
         await storage.setItem(toKey(request.body.handle), user);
         return response.sendStatus(204);
     } catch (error) {
@@ -1281,6 +1283,7 @@ router.post('/delete', requireAdminMiddleware, async (request, response) => {
             invalidateLegacyThemeMigration(targetHandle);
             invalidateSkillMemoryIndex(targetHandle);
             evictUserSkillResources(targetHandle);
+            defaultAiService.evictUser(targetHandle);
 
             const trashTarget = globalThis.DATA_ROOT || directories;
             await purgeUserTrash(trashTarget, targetHandle);

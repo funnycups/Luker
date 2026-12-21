@@ -64,6 +64,7 @@ function toSampleRequestPath(routePath) {
 
 // Read-only POST endpoints (legacy ST convention uses POST for body parameters)
 const READ_ONLY_POST_ROUTES = new Set([
+    'POST /api/ai/vfs/read',
     'POST /api/assets/character',
     'POST /api/avatars/get',
     'POST /api/backgrounds/folders',
@@ -147,6 +148,11 @@ const READ_ONLY_POST_ROUTES = new Set([
 // Endpoints that invoke runGatedWrite(...) internally only around their final synced commit
 // so long downloads / embedding compute do not starve sync writers.
 const INTERNAL_RUN_GATED_WRITE_ROUTES = new Set([
+    'POST /api/ai/turns/finalize',
+    'POST /api/ai/turns/revert',
+    'POST /api/ai/vfs/bash',
+    'POST /api/ai/vfs/edit',
+    'POST /api/ai/vfs/write',
     'POST /api/assets/download',
     'POST /api/extensions/install',
     'POST /api/extensions/update',
@@ -167,6 +173,9 @@ const INTERNAL_WHOLESALE_WRITE_ROUTES = new Set([
 
 // Transient, ephemeral, or explicitly unsynced local-only state (outside synced categories).
 const TRANSIENT_OR_UNSYNCED_ROUTES = new Set([
+    'DELETE /api/ai/sessions/:sessionId',
+    'POST /api/ai/page/action',
+    'POST /api/ai/turns/begin',
     'POST /api/data-maid/finalize',
     'POST /api/generation/:request_id/abort',
     'POST /api/request-inspector/:id/abort',
@@ -368,6 +377,9 @@ describe('Storage read-only mode write-route 503 guard audit', () => {
     });
 
     test.each([
+        ['POST', '/api/ai/turns/revert'],
+        ['POST', '/api/ai/vfs/edit'],
+        ['POST', '/api/ai/vfs/write'],
         ['POST', '/api/media/delete'],
         ['POST', '/api/sprites/delete'],
         ['POST', '/api/sprites/upload-zip'],

@@ -366,6 +366,7 @@ describe('createHostDescriptor & createPluginContext without storage or DATA_ROO
                 context.secrets.SECRET_KEYS,
                 context.skills,
                 context.sync,
+                context.ai,
             ]) {
                 expect(Object.isFrozen(frozenObj)).toBe(true);
             }
@@ -1176,6 +1177,15 @@ describe.each([
             SECRET_KEYS.OPENAI,
             { required: true },
         )).toBe('sk-second-654321');
+        expect(context.secrets.resolveSecretValue({
+            directories,
+            key: SECRET_KEYS.OPENAI,
+            strictSecretId: true,
+        })).toBe('');
+        expect(context.secrets.resolveRequestSecret(
+            { user: { directories }, body: { strict_secret_id: true } },
+            SECRET_KEYS.OPENAI,
+        )).toBe('');
         const mwReq = { user: { directories }, body: { secret_id: id1 } };
         let mwNextCalled = false;
         context.secrets.requireRequestSecret(SECRET_KEYS.OPENAI)(mwReq, {}, () => {
@@ -1705,5 +1715,86 @@ describe.each([
         await assertGatedAndDirty('trash.restoreTrashEntry', () =>
             context.trash.restoreTrashEntry(handleOnlyOwner, staged.tokenId));
         expect(fs.existsSync(stageFile)).toBe(true);
+    });
+
+    test('ai namespace is frozen and exposes turn, VFS, and page-bridge operations', async () => {
+        expect(Object.isFrozen(context.ai)).toBe(true);
+        expect(Object.keys(context.ai).sort()).toEqual([
+            'beginTurn',
+            'deleteSession',
+            'editFile',
+            'execBash',
+            'finalizeTurn',
+            'getActivePageContext',
+            'readFile',
+            'requestPageAction',
+            'revertTurn',
+            'writeFile',
+        ]);
+
+        expect(context.ai.getActivePageContext(owner)).toBeNull();
+        const offlineRpc = await context.ai.requestPageAction(owner, { action: 'app_snapshot', params: {} });
+        expect(offlineRpc).toMatchObject({ ok: false, code: 'no_active_page' });
+
+        await context.settings.saveSettings(owner, {
+            main_api: 'openai',
+            variables: { global: { plugin_ai_key: 'initial' } },
+        });
+
+        context.ai.beginTurn(owner, { sessionId: 'plugin-ai-sess', turnId: 'plugin-ai-turn-1' });
+        const writeRes = await context.ai.writeFile(owner, {
+            sessionId: 'plugin-ai-sess',
+            turnId: 'plugin-ai-turn-1',
+            path: '/settings/global_variables.json',
+            content: JSON.stringify({ plugin_ai_key: 'updated' }, null, 2),
+        });
+        expect(writeRes).toEqual({ ok: true, path: '/settings/global_variables.json', action: 'written' });
+
+        const readRes = await context.ai.readFile(owner, {
+            sessionId: 'plugin-ai-sess',
+            turnId: 'plugin-ai-turn-1',
+            path: '/settings/global_variables.json',
+        });
+        expect(readRes.content).toContain('"plugin_ai_key": "updated"');
+
+        const editRes = await context.ai.editFile(owner, {
+            sessionId: 'plugin-ai-sess',
+            turnId: 'plugin-ai-turn-1',
+            path: '/settings/global_variables.json',
+            old_string: '"updated"',
+            new_string: '"edited"',
+        });
+        expect(editRes.ok).toBe(true);
+
+        const bashRes = await context.ai.execBash(owner, {
+            sessionId: 'plugin-ai-sess',
+            turnId: 'plugin-ai-turn-1',
+            command: 'jq -r .plugin_ai_key /settings/global_variables.json',
+        });
+        expect(bashRes.exitCode).toBe(0);
+        expect(bashRes.stdout.trim()).toBe('edited');
+
+        const fin = await context.ai.finalizeTurn(owner, {
+            sessionId: 'plugin-ai-sess',
+            turnId: 'plugin-ai-turn-1',
+        });
+        expect(fin.changes).toHaveLength(1);
+
+        const rev = await context.ai.revertTurn(owner, { turnId: 'plugin-ai-turn-1' });
+        expect(rev.ok).toBe(true);
+        const restored = await context.settings.getSettings(owner);
+        expect(restored.variables.global.plugin_ai_key).toBe('initial');
+
+        await context.ai.writeFile(owner, {
+            sessionId: 'plugin-ai-sess',
+            path: '/scratch/ephemeral.txt',
+            content: 'temporary',
+        });
+        expect(context.ai.deleteSession(owner, { sessionId: 'plugin-ai-sess' })).toEqual({ ok: true, deleted: true });
+        expect(context.ai.deleteSession(owner, { sessionId: 'plugin-ai-sess' })).toEqual({ ok: true, deleted: false });
+        await expect(context.ai.readFile(owner, {
+            sessionId: 'plugin-ai-sess',
+            path: '/scratch/ephemeral.txt',
+        })).rejects.toThrow(/ENOENT/);
     });
 });

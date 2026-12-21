@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { DEFAULT_USER } from './constants.js';
+import { defaultAiService } from './ai/service.js';
 import {
     CharacterDomainError,
     CharacterForbiddenError,
@@ -545,6 +546,39 @@ const GROUPS_API = Object.freeze({
     errors: GROUP_ERRORS,
 });
 
+const AI_API = Object.freeze({
+    beginTurn(owner, params) {
+        return defaultAiService.beginTurn(owner, params);
+    },
+    finalizeTurn(owner, params) {
+        return defaultAiService.finalizeTurn(owner, params);
+    },
+    revertTurn(owner, params) {
+        return defaultAiService.revertTurn(owner, params);
+    },
+    execBash(owner, params) {
+        return defaultAiService.execBash(owner, params);
+    },
+    readFile(owner, params) {
+        return defaultAiService.readFile(owner, params);
+    },
+    editFile(owner, params) {
+        return defaultAiService.editFile(owner, params);
+    },
+    writeFile(owner, params) {
+        return defaultAiService.writeFile(owner, params);
+    },
+    requestPageAction(owner, params) {
+        return defaultAiService.requestPageAction(owner, params);
+    },
+    getActivePageContext(owner, params) {
+        return defaultAiService.getActivePageContext(owner, params);
+    },
+    deleteSession(owner, params) {
+        return defaultAiService.deleteSession(owner, params);
+    },
+});
+
 function sanitizeUserProfile(profile) {
     return {
         handle: profile.handle,
@@ -978,5 +1012,6 @@ export function createPluginContext({ host, pluginInfo, pluginDir = null, regist
         secrets,
         skills,
         sync,
+        ai: AI_API,
     });
 }

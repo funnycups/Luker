@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import * as Diff from 'diff';
+
+import { dirnameVfs, normalizeVfsPath, splitVfsPath } from './vfs/path-utils.js';
+
+// downstream-limit(protocol): default wb_read page window (300 lines) keeping single read calls bounded within model context
+const DEFAULT_READ_LINE_LIMIT = 300;
+
+// Structural snippet context half-window (characters left and right of anchor hit)
+const SNIPPET_HALF_WINDOW = 80;
+// Structural prefix probe length for long-anchor divergence diagnostics
+const PROBE_PREFIX_LEN = 40;
+
+function extractSnippet(text, at) {
+    const start = Math.max(0, at - SNIPPET_HALF_WINDOW);
+    const end = text.length < at + SNIPPET_HALF_WINDOW ? text.length : at + SNIPPET_HALF_WINDOW;
+    return { at, current: text.slice(start, end) };
+}
+
+function tryTrimTrailingMatch(current, oldString) {
+    const rtrim = (s) => s.split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n');
+    const currentTrimmed = rtrim(current);
+    const oldTrimmed = rtrim(oldString);
+    if (currentTrimmed === current && oldTrimmed === oldString) {
+        return null;
+    }
+    const idx = currentTrimmed.indexOf(oldTrimmed);
+    return idx === -1 ? null : idx;
+}
+
+function tryDedentMatch(current, oldString) {
+    const oldLines = oldString.split('\n');
+    if (oldLines.length < 2) return null;
+    const candidates = ['\t', ' ', '  ', '    ', '      ', '        '];
+    for (const prefix of candidates) {
+        const prepended = oldLines.map((l) => prefix + l).join('\n');
+        const idx = current.indexOf(prepended);
+        if (idx !== -1) {
+            return { at: idx, prefix };
+        }
+    }
+    return null;
+}
+
+function tryNormalizedWhitespaceMatch(current, oldString) {
+    const normalize = (s) => s.replace(/\s+/g, ' ').trim();
+    const currentNorm = normalize(current);
+    const oldNorm = normalize(oldString);
+    if (!oldNorm) return null;
+    const idx = currentNorm.indexOf(oldNorm);
+    if (idx === -1) return null;
+    return currentNorm.length > 0
+        ? Math.floor((idx / currentNorm.length) * current.length)
+        : 0;
+}
+
+/**
+ * Diagnose why an exact-match anchor failed to match without mutating state.
+ *
+ * @param {string} current
+ * @param {string} oldString
+ * @returns {{ kind: string, note: string, snippets: Array<{ at: number, current: string }> }}
+ */
+export function diagnoseAnchorMiss(current, oldString) {
+    if (!oldString) {
+        return {
+            kind: 'no_similar',
+            note: 'Empty old_string cannot be diagnosed.',
+            snippets: [],
+        };
+    }
+
+    const trimIdx = tryTrimTrailingMatch(current, oldString);
+    if (trimIdx !== null) {
+        return {
+            kind: 'whitespace_drift',
+            note: 'Trailing whitespace differs between old_string and the live file; re-read to see exact trailing spaces per line.',
+            snippets: [extractSnippet(current, trimIdx)],
+        };
+    }
+
+    const dedent = tryDedentMatch(current, oldString);
+    if (dedent) {
+        const prefixDesc = dedent.prefix === '\t' ? '1 tab' : `${dedent.prefix.length} space(s)`;
+        return {
+            kind: 'whitespace_drift',
+            note: `old_string appears dedented by ${prefixDesc} relative to the live file at char ${dedent.at}. Re-read the target lines to get exact indentation.`,
+            snippets: [extractSnippet(current, dedent.at)],
+        };
+    }
+
+    const normAt = tryNormalizedWhitespaceMatch(current, oldString);
+    if (normAt !== null) {
+        return {
+            kind: 'similar_snippet',
+            note: `A whitespace-normalized substring matched near char ${normAt}; spacing or punctuation differs from old_string.`,
+            snippets: [extractSnippet(current, normAt)],
+        };
+    }
+
+    if (oldString.length >= PROBE_PREFIX_LEN) {
+        const probe = oldString.slice(0, PROBE_PREFIX_LEN);
+        const hits = [];
+        let from = 0;
+        while (true) {
+            const idx = current.indexOf(probe, from);
+            if (idx === -1) break;
+            hits.push(extractSnippet(current, idx));
+            from = idx + probe.length;
+        }
+        if (hits.length > 0) {
+            return {
+                kind: 'similar_snippet',
+                note: `The first ${PROBE_PREFIX_LEN} characters of old_string matched ${hits.length} time(s); the remaining text diverges. Re-read the target file.`,
+                snippets: hits,
+            };
+        }
+    }
+
+    return {
+        kind: 'no_similar',
+        note: 'No recognizable overlap between old_string and the live file. Re-read the file via wb_read.',
+        snippets: [],
+    };
+}
+
+function findMatchOffsets(haystack, needle) {
+    const offsets = [];
+    let from = 0;
+    while (true) {
+        const idx = haystack.indexOf(needle, from);
+        if (idx === -1) break;
+        offsets.push(idx);
+        from = idx + needle.length;
+    }
+    return offsets;
+}
+
+function offsetToLineNumber(text, offset) {
+    let line = 1;
+    for (let i = 0; i < offset && i < text.length; i++) {
+        if (text.charCodeAt(i) === 10) line += 1;
+    }
+    return line;
+}
+
+function replaceAllOccurrences(haystack, needle, replacement) {
+    return haystack.split(needle).join(replacement);
+}
+
+/**
+ * Read a slice of a VFS file formatted with 1-based line numbers (`123 | line`).
+ *
+ * @param {import('just-bash').IFileSystem} vfs
+ * @param {{ path: string, offset?: number, limit?: number }} options
+ * @returns {Promise<{ path: string, offset: number, limit: number, totalLines: number, content: string }>}
+ */
+export async function readVfsLines(vfs, { path: rawPath, offset = 1, limit = DEFAULT_READ_LINE_LIMIT } = {}) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new TypeError('readVfsLines: path must be a non-empty string');
+    }
+    const normalizedPath = normalizeVfsPath(rawPath);
+    const raw = await vfs.readFile(normalizedPath, 'utf8');
+
+    const safeOffset = Math.max(1, Math.floor(Number(offset) || 1));
+    const safeLimit = Math.max(1, Math.floor(Number(limit) || DEFAULT_READ_LINE_LIMIT));
+
+    if (raw.length === 0) {
+        return {
+            path: normalizedPath,
+            offset: safeOffset,
+            limit: safeLimit,
+            totalLines: 0,
+            content: '',
+        };
+    }
+
+    const body = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+    const lines = body.split('\n');
+    const totalLines = lines.length;
+    const startIdx = safeOffset - 1;
+    const slice = lines.slice(startIdx, startIdx + safeLimit);
+    const content = slice.map((line, i) => `${safeOffset + i} | ${line}`).join('\n');
+
+    return {
+        path: normalizedPath,
+        offset: safeOffset,
+        limit: safeLimit,
+        totalLines,
+        content,
+    };
+}
+
+/**
+ * Perform exact-anchor replacement(s) on a VFS file with atomic batch validation,
+ * structured anchor-miss diagnostics, and unified snippet diff output.
+ *
+ * @param {import('just-bash').IFileSystem} vfs
+ * @param {{
+ *   path: string,
+ *   old_string?: string,
+ *   new_string?: string,
+ *   replace_all?: boolean,
+ *   edits?: Array<{ old_string: string, new_string: string, replace_all?: boolean }>,
+ * }} options
+ * @returns {Promise<{
+ *   ok: boolean,
+ *   path: string,
+ *   replacements?: number,
+ *   snippetDiff?: string,
+ *   error?: string,
+ *   diagnosis?: object,
+ * }>}
+ */
+export async function editVfsFile(vfs, {
+    path: rawPath,
+    old_string,
+    new_string,
+    replace_all = false,
+    edits,
+} = {}) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new TypeError('editVfsFile: path must be a non-empty string');
+    }
+    const normalizedPath = normalizeVfsPath(rawPath);
+
+    const ops = Array.isArray(edits) && edits.length > 0
+        ? edits
+        : [{ old_string, new_string, replace_all }];
+
+    for (let i = 0; i < ops.length; i++) {
+        const op = ops[i];
+        if (!op || typeof op.old_string !== 'string' || op.old_string.length === 0) {
+            return {
+                ok: false,
+                path: normalizedPath,
+                error: `invalid_args: edit[${i}].old_string must be a non-empty string`,
+            };
+        }
+        if (typeof op.new_string !== 'string') {
+            return {
+                ok: false,
+                path: normalizedPath,
+                error: `invalid_args: edit[${i}].new_string must be a string`,
+            };
+        }
+    }
+
+    const original = await vfs.readFile(normalizedPath, 'utf8');
+    let working = original;
+    let totalReplacements = 0;
+
+    for (let i = 0; i < ops.length; i++) {
+        const { old_string: oldStr, new_string: newStr, replace_all: replaceAll = false } = ops[i];
+        const offsets = findMatchOffsets(working, oldStr);
+
+        if (offsets.length === 0) {
+            return {
+                ok: false,
+                path: normalizedPath,
+                error: `not_found: edit[${i}] old_string did not match target file`,
+                diagnosis: diagnoseAnchorMiss(working, oldStr),
+            };
+        }
+
+        if (offsets.length > 1 && !replaceAll) {
+            const lines = offsets.map((off) => offsetToLineNumber(working, off));
+            return {
+                ok: false,
+                path: normalizedPath,
+                error: `multiple_matches: edit[${i}] old_string matched ${offsets.length} times (lines ${lines.join(', ')}); provide more surrounding context or set replace_all: true`,
+                diagnosis: {
+                    kind: 'multiple_matches',
+                    count: offsets.length,
+                    lines,
+                },
+            };
+        }
+
+        if (replaceAll) {
+            working = replaceAllOccurrences(working, oldStr, newStr);
+            totalReplacements += offsets.length;
+        } else {
+            const idx = offsets[0];
+            working = `${working.slice(0, idx)}${newStr}${working.slice(idx + oldStr.length)}`;
+            totalReplacements += 1;
+        }
+    }
+
+    await vfs.writeFile(normalizedPath, working, 'utf8');
+    const snippetDiff = Diff.createTwoFilesPatch(
+        normalizedPath,
+        normalizedPath,
+        original,
+        working,
+        '',
+        '',
+        { context: 3 },
+    );
+
+    return {
+        ok: true,
+        path: normalizedPath,
+        replacements: totalReplacements,
+        snippetDiff,
+    };
+}
+
+/**
+ * Create, overwrite, or delete a file in `LukerVfs`.
+ *
+ * @param {import('just-bash').IFileSystem} vfs
+ * @param {{ path: string, content?: string, delete?: boolean }} options
+ * @returns {Promise<{ ok: boolean, path: string, action: 'written' | 'deleted', canonicalPath?: string, uid?: number }>}
+ */
+export async function writeVfsFile(vfs, { path: rawPath, content = '', delete: isDelete = false } = {}) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+        throw new TypeError('writeVfsFile: path must be a non-empty string');
+    }
+    const normalizedPath = normalizeVfsPath(rawPath);
+
+    if (isDelete) {
+        await vfs.rm(normalizedPath);
+        return { ok: true, path: normalizedPath, action: 'deleted' };
+    }
+
+    const segs = splitVfsPath(normalizedPath);
+    if ((segs[0] === 'scratch' || segs[0] === 'tmp') && segs.length > 2) {
+        await vfs.mkdir(dirnameVfs(normalizedPath), { recursive: true });
+    }
+
+    const writeMeta = await vfs.writeFile(normalizedPath, String(content ?? ''), 'utf8');
+    if (writeMeta && typeof writeMeta === 'object' && typeof writeMeta.canonicalPath === 'string') {
+        return {
+            ok: true,
+            path: normalizedPath,
+            action: 'written',
+            canonicalPath: writeMeta.canonicalPath,
+            ...(writeMeta.uid !== undefined ? { uid: writeMeta.uid } : {}),
+        };
+    }
+    return { ok: true, path: normalizedPath, action: 'written' };
+}

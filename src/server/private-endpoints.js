@@ -55,6 +55,7 @@ import { router as imageMetadataRouter } from '../endpoints/image-metadata.js';
 import { router as volcengineRouter } from '../endpoints/volcengine.js';
 import { router as requestInspectorRouter } from '../request-inspector.js';
 import { router as cardAppRouter } from '../endpoints/card-app.js';
+import { router as aiRouter } from '../endpoints/ai.js';
 import { router as docsRouter } from '../endpoints/docs.js';
 import { createSkillsRouter } from '../endpoints/skills.js';
 import { createSkillRepository } from '../skills/repository.js';
@@ -232,6 +233,7 @@ export function setupPrivateEndpoints(app) {
         getMemoryIndex: (req) => getSkillResources(req).memoryIndex,
     }));
     app.use('/api/ws-ticket', wsTicketRouter);
+    app.use('/api/ai', aiRouter);
     app.use('/api/generation', generationControlRouter);
     app.use('/api/trash', trashRouter);
 }

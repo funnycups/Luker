@@ -46,6 +46,7 @@ import { flushSettingsBackups, initSettingsBackups as settingsInit } from '../se
 import { installHostWakeupListener } from '../listener-recovery.js';
 import { verifyWsTicket } from '../ws-ticket-router.js';
 import { createDeliveryServer } from '../ws-delivery.js';
+import { attachAiPageBridgeServer, defaultAiPageBridgeHub } from '../ai/page-bridge.js';
 import { diskCache } from '../characters/cache.js';
 import { migrateFlatSecrets } from '../secrets/manager.js';
 import { migrateGroupChatsMetadataFormat } from '../groups/migration.js';
@@ -140,6 +141,8 @@ export function createServerLifecycle({
     const startSyncServiceFn = deps.startSyncService ?? startSyncService;
     const installHostWakeupListenerFn = deps.installHostWakeupListener ?? installHostWakeupListener;
     const createDeliveryServerFn = deps.createDeliveryServer ?? createDeliveryServer;
+    const attachAiPageBridgeServerFn = deps.attachAiPageBridgeServer ?? attachAiPageBridgeServer;
+    const aiPageBridgeHub = deps.aiPageBridgeHub ?? defaultAiPageBridgeHub;
     const verifyWsTicketFn = deps.verifyWsTicket ?? verifyWsTicket;
     const maybeLaunchBrowserFn = deps.maybeLaunchBrowser ?? maybeLaunchBrowser;
     const getAccessLogPathFn = deps.getAccessLogPath ?? getAccessLogPath;
@@ -367,6 +370,11 @@ export function createServerLifecycle({
                     httpServer: server,
                     verifyTicket: verifyWsTicketFn,
                     onKernelSocketShutdown: recoverServerListeners,
+                });
+                attachAiPageBridgeServerFn({
+                    httpServer: server,
+                    verifyTicket: verifyWsTicketFn,
+                    hub: aiPageBridgeHub,
                 });
             }
         }

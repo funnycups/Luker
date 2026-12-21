@@ -1,0 +1,901 @@
+import { Buffer } from 'node:buffer';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { InMemoryFs } from 'just-bash';
+
+import { getChat } from '../../chats/service.js';
+import { getSettings } from '../../settings/service.js';
+import { getStorageEngine } from '../../storage/index.js';
+import {
+    createCharacterMount,
+    deleteBoundPresetDirect,
+    deleteBoundPresetStateDirect,
+    deleteCharacterStateDirect,
+    listBoundPresetStateNamespacesForAvatar,
+    readBoundPresetSnapshot,
+    readBoundPresetStateSnapshot,
+    readCharLoreSnapshot,
+    readCharacterCardSnapshot,
+    readCharacterStateSnapshot,
+    writeBoundPresetDirect,
+    writeBoundPresetStateDirect,
+    writeCharLoreDirect,
+    writeCharacterCardDirect,
+    writeCharacterStateDirect,
+} from './mounts/character-mount.js';
+import {
+    createChatMount,
+    createMemoryGraphMount,
+    deleteChatFloorDirect,
+    deleteFloorStateDirect,
+    deleteMgNodeDirect,
+    deletePlainChatStateDirect,
+    parseChatKey,
+    readChatFloorSnapshot,
+    readChatMetadataSnapshot,
+    readFloorStateSnapshotForVfs,
+    readMgEdgesSnapshot,
+    readMgNodeSnapshot,
+    readPlainChatStateSnapshot,
+    writeChatFloorDirect,
+    writeChatMetadataDirect,
+    writeFloorStateDirect,
+    writeMgEdgesDirect,
+    writeMgNodeDirect,
+    writePlainChatStateDirect,
+} from './mounts/chat-mg-mount.js';
+import {
+    createPresetMount,
+    deleteGlobalPresetDirect,
+    deleteGlobalPresetStateDirect,
+    inspectGlobalPresetSurvivingChildren,
+    readGlobalPresetSnapshot,
+    readGlobalPresetStateSnapshot,
+    writeGlobalPresetDirect,
+    writeGlobalPresetStateDirect,
+} from './mounts/preset-mount.js';
+import {
+    createSettingsMount,
+    deleteExtensionSettingsDirect,
+    deleteGlobalStateDirect,
+    deleteQuickReplyDirect,
+    readExtensionSettingsSnapshot,
+    readGlobalStateSnapshot,
+    readQuickReplySnapshot,
+    readSettingsSliceSnapshot,
+    writeExtensionSettingsDirect,
+    writeGlobalStateDirect,
+    writeQuickReplyDirect,
+    writeSettingsSliceDirect,
+} from './mounts/settings-mount.js';
+import {
+    createSkillsMount,
+    createRuntimeMount,
+    deleteUserSkillFileDirect,
+    listUserSkillAuxFiles,
+    parseSkillResourceId,
+    readUserSkillFileSnapshot,
+    writeUserSkillFileDirect,
+} from './mounts/skills-runtime-mount.js';
+import {
+    createWorldbookMount,
+    deleteWorldBookDirect,
+    deleteWorldBookEntryDirect,
+    listWorldBookEntryIds,
+    readWorldBookEntrySnapshot,
+    readWorldBookMetaSnapshot,
+    writeWorldBookEntryDirect,
+    writeWorldBookMetaDirect,
+} from './mounts/worldbook-mount.js';
+import {
+    decodeResourceSeg,
+    dirnameVfs,
+    formatJson,
+    makeDirStat,
+    makeDirent,
+    makeFileStat,
+    makeSymlinkStat,
+    normalizeVfsPath,
+    resolveVfsPath,
+    splitVfsPath,
+    toUint8Array,
+    toUtf8String,
+    vfsError,
+    withVfsPersistentWrite,
+} from './path-utils.js';
+
+export { withVfsPersistentWrite };
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_REPO_ROOT = path.resolve(MODULE_DIR, '..', '..', '..');
+
+// downstream-limit(protocol): POSIX SYMLOOP_MAX bound (40) preventing infinite symlink resolution loops
+const MAX_SYMLINK_HOPS = 40;
+
+const ROOT_ENTRIES = Object.freeze([
+    { name: 'env.json', kind: 'file' },
+    { name: 'character', kind: 'directory' },
+    { name: 'preset', kind: 'directory' },
+    { name: 'worldbooks', kind: 'directory' },
+    { name: 'chat', kind: 'directory' },
+    { name: 'settings', kind: 'directory' },
+    { name: 'memory-graph', kind: 'directory' },
+    { name: 'skills', kind: 'directory' },
+    { name: 'runtime', kind: 'directory' },
+    { name: 'scratch', kind: 'directory' },
+    { name: 'tmp', kind: 'symlink' },
+]);
+
+function isEnoentError(err) {
+    return err?.code === 'ENOENT' || /^ENOENT\b/.test(String(err?.message || ''));
+}
+
+function encodeByteString(uint8) {
+    return Buffer.from(uint8.buffer, uint8.byteOffset, uint8.byteLength).toString('latin1');
+}
+
+function decodeContentWithEncoding(uint8, options) {
+    const encoding = typeof options === 'string' ? options : (options?.encoding || 'utf8');
+    const buf = Buffer.from(uint8.buffer, uint8.byteOffset, uint8.byteLength);
+    if (encoding === 'latin1' || encoding === 'binary') return buf.toString('latin1');
+    if (encoding === 'base64') return buf.toString('base64');
+    if (encoding === 'hex') return buf.toString('hex');
+    if (encoding === 'ascii') return buf.toString('ascii');
+    return buf.toString('utf8');
+}
+
+function splitTwoEncoded(tail, delimiter, resourceId) {
+    const idx = tail.indexOf(delimiter);
+    if (idx <= 0 || idx === tail.length - 1 || tail.indexOf(delimiter, idx + 1) !== -1) {
+        throw vfsError('EINVAL', `Malformed composite ResourceId: ${resourceId}`);
+    }
+    return [decodeResourceSeg(tail.slice(0, idx)), decodeResourceSeg(tail.slice(idx + 1))];
+}
+
+function splitThreeEncoded(tail, delimiter, resourceId) {
+    const parts = tail.split(delimiter);
+    if (parts.length !== 3 || parts.some(p => !p)) {
+        throw vfsError('EINVAL', `Malformed composite ResourceId: ${resourceId}`);
+    }
+    return parts.map(decodeResourceSeg);
+}
+
+async function buildEnvDoc(ctx) {
+    const settings = (await getSettings(ctx.owner)) || {};
+    let storageEngine = 'unknown';
+    try {
+        storageEngine = getStorageEngine()?.constructor?.name || 'unknown';
+    } catch {
+        // Storage may not be initialized in edge cases
+    }
+    return {
+        sessionId: ctx.sessionId,
+        turnId: ctx.turnId,
+        activeTabContext: ctx.activeTabContext || null,
+        mainApi: settings.main_api || 'openai',
+        enabledExtensions: Object.keys(settings.extension_settings || {}).sort((a, b) => a.localeCompare(b)),
+        storageEngine,
+        pageConnected: typeof ctx.pageRpc === 'function',
+    };
+}
+
+/**
+ * Create a per-user, per-session Luker virtual filesystem implementing just-bash's
+ * async `IFileSystem` interface plus TurnLedger revert helpers.
+ *
+ * @param {{
+ *   owner: { handle: string, directories?: Record<string, string>, isAdmin?: boolean },
+ *   sessionId?: string,
+ *   turnId?: string | null,
+ *   activeTabContext?: object | null,
+ *   turnLedger?: object | null,
+ *   scratchFs?: import('just-bash').IFileSystem | null,
+ *   pageRpc?: ((action: string, payload?: any) => Promise<any>) | null,
+ *   onMutated?: ((event: any) => Promise<void> | void) | null,
+ *   repoRoot?: string,
+ *   systemSkillsDir?: string,
+ *   docsDir?: string,
+ *   scriptsDir?: string,
+ *   thirdPartyExtensionsDir?: string,
+ *   enableUserAccounts?: boolean,
+ * }} options
+ */
+export function createLukerVfs({
+    owner,
+    sessionId = '',
+    turnId = null,
+    activeTabContext = null,
+    turnLedger = null,
+    scratchFs = null,
+    pageRpc = null,
+    onMutated = null,
+    repoRoot = DEFAULT_REPO_ROOT,
+    systemSkillsDir = path.join(repoRoot, 'src', 'ai', 'skills'),
+    docsDir = path.join(repoRoot, 'docs'),
+    scriptsDir = path.join(repoRoot, 'public', 'scripts'),
+    thirdPartyExtensionsDir = path.join(repoRoot, 'public', 'scripts', 'extensions', 'third-party'),
+    enableUserAccounts,
+} = {}) {
+    if (!owner || typeof owner.handle !== 'string' || !owner.handle.trim()) {
+        throw vfsError('EINVAL', 'createLukerVfs requires owner with a non-empty handle');
+    }
+
+    const scratch = scratchFs || new InMemoryFs();
+
+    const ctx = {
+        owner,
+        sessionId: String(sessionId || ''),
+        turnId: turnId ?? null,
+        activeTabContext: activeTabContext ?? null,
+        turnLedger: turnLedger ?? null,
+        pageRpc: pageRpc ?? null,
+        onMutated: onMutated ?? null,
+        systemSkillsDir,
+        docsDir,
+        scriptsDir,
+        thirdPartyExtensionsDir,
+        enableUserAccounts,
+    };
+
+    const mounts = {
+        character: createCharacterMount(ctx),
+        preset: createPresetMount(ctx),
+        worldbooks: createWorldbookMount(ctx),
+        chat: createChatMount(ctx),
+        settings: createSettingsMount(ctx),
+        'memory-graph': createMemoryGraphMount(ctx),
+        skills: createSkillsMount(ctx),
+        runtime: createRuntimeMount(ctx),
+    };
+
+    function toScratchSubPath(segs) {
+        return segs.length === 0 ? '/' : `/${segs.join('/')}`;
+    }
+
+    async function readlinkNoFollow(normalizedPath) {
+        const segs = splitVfsPath(normalizedPath);
+        if (segs.length === 1 && segs[0] === 'tmp') {
+            return '/scratch';
+        }
+        if (segs.length >= 1 && segs[0] === 'scratch') {
+            return await scratch.readlink(toScratchSubPath(segs.slice(1)));
+        }
+        if (segs.length >= 1 && mounts[segs[0]] && typeof mounts[segs[0]].readlink === 'function') {
+            return await mounts[segs[0]].readlink(segs.slice(1));
+        }
+        throw vfsError('EINVAL', `Not a symlink: ${normalizedPath}`);
+    }
+
+    async function lstatNoFollow(normalizedPath) {
+        const segs = splitVfsPath(normalizedPath);
+        if (segs.length === 0) return makeDirStat();
+        if (segs.length === 1 && segs[0] === 'env.json') {
+            const envDoc = await buildEnvDoc(ctx);
+            return makeFileStat(Buffer.byteLength(formatJson(envDoc), 'utf8'));
+        }
+        if (segs.length === 1 && segs[0] === 'tmp') {
+            return makeSymlinkStat('/scratch');
+        }
+        if (segs[0] === 'scratch') {
+            if (segs.length === 1) return makeDirStat();
+            return await scratch.lstat(toScratchSubPath(segs.slice(1)));
+        }
+        const mount = mounts[segs[0]];
+        if (!mount) throw vfsError('ENOENT', `No such file or directory: ${normalizedPath}`);
+        return await mount.lstat(segs.slice(1));
+    }
+
+    async function resolveSymlinks(rawPath, { followFinal = true, allowMissingFinal = false } = {}) {
+        let current = normalizeVfsPath(rawPath);
+        let hops = 0;
+
+        while (true) {
+            const segs = splitVfsPath(current);
+            let expanded = false;
+
+            for (let i = 0; i < segs.length; i++) {
+                const isLast = i === segs.length - 1;
+                if (isLast && !followFinal) break;
+
+                const prefix = `/${segs.slice(0, i + 1).join('/')}`;
+                let st;
+                try {
+                    st = await lstatNoFollow(prefix);
+                } catch (err) {
+                    if (allowMissingFinal && isEnoentError(err)) {
+                        break;
+                    }
+                    throw err;
+                }
+
+                if (st.isSymbolicLink) {
+                    hops += 1;
+                    if (hops > MAX_SYMLINK_HOPS) {
+                        throw vfsError('ELOOP', `Too many levels of symbolic links: ${rawPath}`);
+                    }
+                    const target = await readlinkNoFollow(prefix);
+                    const resolvedPrefix = target.startsWith('/')
+                        ? normalizeVfsPath(target)
+                        : resolveVfsPath(dirnameVfs(prefix), target);
+                    const rest = segs.slice(i + 1);
+                    current = rest.length > 0
+                        ? normalizeVfsPath(`${resolvedPrefix}/${rest.join('/')}`)
+                        : resolvedPrefix;
+                    expanded = true;
+                    break;
+                }
+            }
+
+            if (!expanded) {
+                return current;
+            }
+        }
+    }
+
+    async function readFileBufferResolved(resolvedPath) {
+        const segs = splitVfsPath(resolvedPath);
+        if (segs.length === 0) throw vfsError('EISDIR', 'Is a directory: /');
+        if (segs.length === 1 && segs[0] === 'env.json') {
+            return toUint8Array(formatJson(await buildEnvDoc(ctx)));
+        }
+        if (segs[0] === 'scratch') {
+            if (segs.length === 1) throw vfsError('EISDIR', 'Is a directory: /scratch');
+            return await scratch.readFileBuffer(toScratchSubPath(segs.slice(1)));
+        }
+        const mount = mounts[segs[0]];
+        if (!mount) throw vfsError('ENOENT', `No such file or directory: ${resolvedPath}`);
+        if (typeof mount.readFileBuffer === 'function') {
+            return await mount.readFileBuffer(segs.slice(1));
+        }
+        const text = await mount.readFile(segs.slice(1));
+        return toUint8Array(text);
+    }
+
+    // ────────────────────────── TurnLedger Revert Routing ──────────────────────────
+
+    async function readResourceState(record) {
+        const resourceId = String(record?.resourceId || '');
+        if (resourceId.startsWith('card:')) {
+            return await readCharacterCardSnapshot(owner, decodeResourceSeg(resourceId.slice('card:'.length)));
+        }
+        if (resourceId === 'settings:world_info_char_lore') {
+            return await readCharLoreSnapshot(owner);
+        }
+        if (resourceId.startsWith('bound_preset:')) {
+            const [avatar, presetName] = splitTwoEncoded(resourceId.slice('bound_preset:'.length), '#', resourceId);
+            return await readBoundPresetSnapshot(owner, avatar, presetName);
+        }
+        if (resourceId.startsWith('bound_preset_state:')) {
+            const [avatar, presetName, namespace] = splitThreeEncoded(resourceId.slice('bound_preset_state:'.length), '#', resourceId);
+            return await readBoundPresetStateSnapshot(owner, avatar, presetName, namespace);
+        }
+        if (resourceId.startsWith('state:character:')) {
+            const [avatar, namespace] = splitTwoEncoded(resourceId.slice('state:character:'.length), '#', resourceId);
+            return await readCharacterStateSnapshot(owner, avatar, namespace);
+        }
+        if (resourceId.startsWith('preset:')) {
+            const [apiId, name] = splitTwoEncoded(resourceId.slice('preset:'.length), ':', resourceId);
+            return await readGlobalPresetSnapshot(owner, apiId, name);
+        }
+        if (resourceId.startsWith('state:preset:')) {
+            const rest = resourceId.slice('state:preset:'.length);
+            const colonIdx = rest.indexOf(':');
+            if (colonIdx <= 0) throw vfsError('EINVAL', `Malformed composite ResourceId: ${resourceId}`);
+            const apiId = decodeResourceSeg(rest.slice(0, colonIdx));
+            const [name, namespace] = splitTwoEncoded(rest.slice(colonIdx + 1), '#', resourceId);
+            return await readGlobalPresetStateSnapshot(owner, apiId, name, namespace);
+        }
+        if (resourceId.startsWith('wb_meta:')) {
+            return await readWorldBookMetaSnapshot(owner, decodeResourceSeg(resourceId.slice('wb_meta:'.length)));
+        }
+        if (resourceId.startsWith('wb_entry:')) {
+            const [bookName, uidStr] = splitTwoEncoded(resourceId.slice('wb_entry:'.length), '#', resourceId);
+            return await readWorldBookEntrySnapshot(owner, bookName, Number(uidStr));
+        }
+        if (resourceId.startsWith('chat_meta:')) {
+            const target = parseChatKey(decodeResourceSeg(resourceId.slice('chat_meta:'.length)));
+            return await readChatMetadataSnapshot(owner, target);
+        }
+        if (resourceId.startsWith('chat_floor:')) {
+            const [chatKey, idxStr] = splitTwoEncoded(resourceId.slice('chat_floor:'.length), '#', resourceId);
+            return await readChatFloorSnapshot(owner, parseChatKey(chatKey), Number(idxStr));
+        }
+        if (resourceId.startsWith('state:chat:')) {
+            const [chatKey, ns] = splitTwoEncoded(resourceId.slice('state:chat:'.length), '#', resourceId);
+            return await readPlainChatStateSnapshot(owner, parseChatKey(chatKey), ns);
+        }
+        if (resourceId.startsWith('floor_state:')) {
+            const [chatKey, ns] = splitTwoEncoded(resourceId.slice('floor_state:'.length), '#', resourceId);
+            return await readFloorStateSnapshotForVfs(owner, parseChatKey(chatKey), ns);
+        }
+        if (resourceId.startsWith('mg_node:')) {
+            const [chatKey, nodeId] = splitTwoEncoded(resourceId.slice('mg_node:'.length), '#', resourceId);
+            return await readMgNodeSnapshot(owner, parseChatKey(chatKey), nodeId);
+        }
+        if (resourceId.startsWith('mg_edges:')) {
+            const target = parseChatKey(decodeResourceSeg(resourceId.slice('mg_edges:'.length)));
+            return await readMgEdgesSnapshot(owner, target);
+        }
+        if (resourceId.startsWith('settings:')) {
+            return await readSettingsSliceSnapshot(owner, resourceId.slice('settings:'.length));
+        }
+        if (resourceId.startsWith('ext_settings:')) {
+            return await readExtensionSettingsSnapshot(owner, decodeResourceSeg(resourceId.slice('ext_settings:'.length)));
+        }
+        if (resourceId.startsWith('state:global:')) {
+            return await readGlobalStateSnapshot(owner, decodeResourceSeg(resourceId.slice('state:global:'.length)));
+        }
+        if (resourceId.startsWith('quick_reply:')) {
+            return await readQuickReplySnapshot(owner, decodeResourceSeg(resourceId.slice('quick_reply:'.length)));
+        }
+        if (resourceId.startsWith('skill:')) {
+            const { scope, skillName, relPath } = parseSkillResourceId(resourceId);
+            return await readUserSkillFileSnapshot(owner, scope, skillName, relPath);
+        }
+        throw vfsError('EINVAL', `Unsupported resourceId for readResourceState: ${resourceId}`);
+    }
+
+    async function applyResourceState({ resourceId, action, nextValue } = {}) {
+        const id = String(resourceId || '');
+        const opts = { skipLedger: true, skipGate: true };
+        const isDelete = action === 'delete';
+
+        if (id.startsWith('card:')) {
+            if (isDelete) throw vfsError('EINVAL', `Cannot revert-delete character card via VFS: ${id}`);
+            await writeCharacterCardDirect(ctx, decodeResourceSeg(id.slice('card:'.length)), nextValue, opts);
+            return;
+        }
+        if (id === 'settings:world_info_char_lore') {
+            await writeCharLoreDirect(ctx, isDelete ? [] : nextValue, opts);
+            return;
+        }
+        if (id.startsWith('bound_preset:')) {
+            const [avatar, presetName] = splitTwoEncoded(id.slice('bound_preset:'.length), '#', id);
+            if (isDelete) {
+                const survivingStates = await listBoundPresetStateNamespacesForAvatar(owner, avatar, presetName);
+                if (survivingStates.length > 0) {
+                    return {
+                        status: 'conflict',
+                        reason: `Refusing to revert-delete bound preset "${presetName}" on ${avatar} because surviving state namespaces remain: ${survivingStates.join(', ')}`,
+                    };
+                }
+                await deleteBoundPresetDirect(ctx, avatar, presetName, { ...opts, cascadeStates: false });
+            } else {
+                await writeBoundPresetDirect(ctx, avatar, presetName, nextValue, opts);
+            }
+            return;
+        }
+        if (id.startsWith('bound_preset_state:')) {
+            const [avatar, presetName, namespace] = splitThreeEncoded(id.slice('bound_preset_state:'.length), '#', id);
+            if (isDelete) await deleteBoundPresetStateDirect(ctx, avatar, presetName, namespace, opts);
+            else await writeBoundPresetStateDirect(ctx, avatar, presetName, namespace, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('state:character:')) {
+            const [avatar, namespace] = splitTwoEncoded(id.slice('state:character:'.length), '#', id);
+            if (isDelete) await deleteCharacterStateDirect(ctx, avatar, namespace, opts);
+            else await writeCharacterStateDirect(ctx, avatar, namespace, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('preset:')) {
+            const [apiId, name] = splitTwoEncoded(id.slice('preset:'.length), ':', id);
+            if (isDelete) {
+                const { stateNamespaces, skillNames } = await inspectGlobalPresetSurvivingChildren(owner, apiId, name);
+                if (stateNamespaces.length > 0 || skillNames.length > 0) {
+                    return {
+                        status: 'conflict',
+                        reason: `Refusing to revert-delete preset ${apiId}/${name} because surviving child resources remain`,
+                    };
+                }
+                await deleteGlobalPresetDirect(ctx, apiId, name, opts);
+            } else {
+                await writeGlobalPresetDirect(ctx, apiId, name, nextValue, opts);
+            }
+            return;
+        }
+        if (id.startsWith('state:preset:')) {
+            const rest = id.slice('state:preset:'.length);
+            const colonIdx = rest.indexOf(':');
+            if (colonIdx <= 0) throw vfsError('EINVAL', `Malformed composite ResourceId: ${id}`);
+            const apiId = decodeResourceSeg(rest.slice(0, colonIdx));
+            const [name, namespace] = splitTwoEncoded(rest.slice(colonIdx + 1), '#', id);
+            if (isDelete) await deleteGlobalPresetStateDirect(ctx, apiId, name, namespace, opts);
+            else await writeGlobalPresetStateDirect(ctx, apiId, name, namespace, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('wb_meta:')) {
+            const bookName = decodeResourceSeg(id.slice('wb_meta:'.length));
+            if (isDelete) {
+                const survivingEntryIds = await listWorldBookEntryIds(owner, bookName);
+                if (survivingEntryIds.length > 0) {
+                    return {
+                        status: 'conflict',
+                        reason: `Refusing to revert-delete worldbook "${bookName}" because surviving entries remain: ${survivingEntryIds.join(', ')}`,
+                    };
+                }
+                await deleteWorldBookDirect(ctx, bookName, opts);
+            } else {
+                await writeWorldBookMetaDirect(ctx, bookName, nextValue, opts);
+            }
+            return;
+        }
+        if (id.startsWith('wb_entry:')) {
+            const [bookName, uidStr] = splitTwoEncoded(id.slice('wb_entry:'.length), '#', id);
+            const uid = Number(uidStr);
+            if (isDelete) await deleteWorldBookEntryDirect(ctx, bookName, uid, opts);
+            else await writeWorldBookEntryDirect(ctx, bookName, uid, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('chat_meta:')) {
+            const chatKey = decodeResourceSeg(id.slice('chat_meta:'.length));
+            await writeChatMetadataDirect(ctx, parseChatKey(chatKey), chatKey, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('chat_floor:')) {
+            const [chatKey, idxStr] = splitTwoEncoded(id.slice('chat_floor:'.length), '#', id);
+            const idx = Number(idxStr);
+            const target = parseChatKey(chatKey);
+            if (isDelete) {
+                const liveChat = await getChat(owner, target);
+                const liveLen = Array.isArray(liveChat?.body) ? liveChat.body.length : 0;
+                if (idx !== liveLen - 1) {
+                    return {
+                        status: 'conflict',
+                        reason: `Refusing to revert-delete non-tail chat floor #${idx} because later floors exist (chat length ${liveLen})`,
+                    };
+                }
+                await deleteChatFloorDirect(ctx, target, chatKey, idx, opts);
+            } else {
+                await writeChatFloorDirect(ctx, target, chatKey, idx, nextValue, opts);
+            }
+            return;
+        }
+        if (id.startsWith('state:chat:')) {
+            const [chatKey, ns] = splitTwoEncoded(id.slice('state:chat:'.length), '#', id);
+            if (isDelete) await deletePlainChatStateDirect(ctx, parseChatKey(chatKey), chatKey, ns, opts);
+            else await writePlainChatStateDirect(ctx, parseChatKey(chatKey), chatKey, ns, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('floor_state:')) {
+            const [chatKey, ns] = splitTwoEncoded(id.slice('floor_state:'.length), '#', id);
+            if (isDelete) await deleteFloorStateDirect(ctx, parseChatKey(chatKey), chatKey, ns, opts);
+            else await writeFloorStateDirect(ctx, parseChatKey(chatKey), chatKey, ns, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('mg_node:')) {
+            const [chatKey, nodeId] = splitTwoEncoded(id.slice('mg_node:'.length), '#', id);
+            if (isDelete) await deleteMgNodeDirect(ctx, parseChatKey(chatKey), chatKey, nodeId, opts);
+            else await writeMgNodeDirect(ctx, parseChatKey(chatKey), chatKey, nodeId, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('mg_edges:')) {
+            const chatKey = decodeResourceSeg(id.slice('mg_edges:'.length));
+            await writeMgEdgesDirect(ctx, parseChatKey(chatKey), chatKey, isDelete ? [] : nextValue, opts);
+            return;
+        }
+        if (id.startsWith('settings:')) {
+            await writeSettingsSliceDirect(ctx, id.slice('settings:'.length), nextValue, opts);
+            return;
+        }
+        if (id.startsWith('ext_settings:')) {
+            const extKey = decodeResourceSeg(id.slice('ext_settings:'.length));
+            if (isDelete) await deleteExtensionSettingsDirect(ctx, extKey, opts);
+            else await writeExtensionSettingsDirect(ctx, extKey, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('state:global:')) {
+            const ns = decodeResourceSeg(id.slice('state:global:'.length));
+            if (isDelete) await deleteGlobalStateDirect(ctx, ns, opts);
+            else await writeGlobalStateDirect(ctx, ns, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('quick_reply:')) {
+            const name = decodeResourceSeg(id.slice('quick_reply:'.length));
+            if (isDelete) await deleteQuickReplyDirect(ctx, name, opts);
+            else await writeQuickReplyDirect(ctx, name, nextValue, opts);
+            return;
+        }
+        if (id.startsWith('skill:')) {
+            const { scope, skillName, relPath } = parseSkillResourceId(id);
+            if (isDelete) {
+                if (relPath === 'SKILL.md') {
+                    const auxFiles = await listUserSkillAuxFiles(owner, scope, skillName);
+                    if (auxFiles.length > 0) {
+                        return {
+                            status: 'conflict',
+                            reason: `Refusing to revert-delete skill "${skillName}" because surviving auxiliary files remain: ${auxFiles.join(', ')}`,
+                        };
+                    }
+                }
+                await deleteUserSkillFileDirect(ctx, scope, skillName, relPath, opts);
+            } else {
+                await writeUserSkillFileDirect(ctx, scope, skillName, relPath, nextValue, opts);
+            }
+            return;
+        }
+        throw vfsError('EINVAL', `Unsupported resourceId for applyResourceState: ${id}`);
+    }
+
+    // ────────────────────────── IFileSystem Implementation ──────────────────────────
+
+    const vfs = {
+        resolvePath(base, target) {
+            return resolveVfsPath(base, target);
+        },
+
+        getAllPaths() {
+            const scratchPaths = scratch.getAllPaths()
+                .filter(p => p !== '/')
+                .map(p => `/scratch${p}`);
+            return ['/', ...ROOT_ENTRIES.map(e => `/${e.name}`), ...scratchPaths];
+        },
+
+        async lstat(p) {
+            const resolvedParentPath = await resolveSymlinks(p, { followFinal: false });
+            const st = await lstatNoFollow(resolvedParentPath);
+            if (st.identity !== undefined) return st;
+            return { ...st, identity: `luker-vfs:${resolvedParentPath}` };
+        },
+
+        async stat(p) {
+            const resolved = await resolveSymlinks(p, { followFinal: true });
+            const st = await lstatNoFollow(resolved);
+            if (st.identity !== undefined) return st;
+            return { ...st, identity: `luker-vfs:${resolved}` };
+        },
+
+        async exists(p) {
+            try {
+                await vfs.stat(p);
+                return true;
+            } catch {
+                return false;
+            }
+        },
+
+        async readlink(p) {
+            const resolvedParentPath = await resolveSymlinks(p, { followFinal: false });
+            return await readlinkNoFollow(resolvedParentPath);
+        },
+
+        async realpath(p) {
+            const resolved = await resolveSymlinks(p, { followFinal: true });
+            await lstatNoFollow(resolved);
+            return resolved;
+        },
+
+        async readFileBuffer(p) {
+            const resolved = await resolveSymlinks(p, { followFinal: true });
+            return await readFileBufferResolved(resolved);
+        },
+
+        async readFileBytes(p) {
+            const buf = await vfs.readFileBuffer(p);
+            return encodeByteString(buf);
+        },
+
+        async readFile(p, options) {
+            const buf = await vfs.readFileBuffer(p);
+            return decodeContentWithEncoding(buf, options);
+        },
+
+        async writeFile(p, content, options) {
+            const resolved = await resolveSymlinks(p, { followFinal: true, allowMissingFinal: true });
+            const segs = splitVfsPath(resolved);
+            if (segs.length === 0) throw vfsError('EISDIR', 'Cannot write to root directory /');
+            if (segs.length === 1 && segs[0] === 'env.json') {
+                throw vfsError('EROFS', 'Read-only session environment: /env.json');
+            }
+            if (segs[0] === 'scratch') {
+                if (segs.length === 1) throw vfsError('EISDIR', 'Is a directory: /scratch');
+                await scratch.writeFile(toScratchSubPath(segs.slice(1)), content, options);
+                return;
+            }
+            const mount = mounts[segs[0]];
+            if (!mount) throw vfsError('EROFS', `Cannot write outside mounted roots: ${resolved}`);
+            await mount.writeFile(segs.slice(1), content, options);
+        },
+
+        async appendFile(p, content, options) {
+            const resolved = await resolveSymlinks(p, { followFinal: true, allowMissingFinal: true });
+            const segs = splitVfsPath(resolved);
+            if (segs[0] === 'scratch') {
+                if (segs.length === 1) throw vfsError('EISDIR', 'Is a directory: /scratch');
+                await scratch.appendFile(toScratchSubPath(segs.slice(1)), content, options);
+                return;
+            }
+            let existing = '';
+            try {
+                existing = await vfs.readFile(resolved, 'utf8');
+            } catch (err) {
+                if (!isEnoentError(err)) throw err;
+            }
+            await vfs.writeFile(resolved, `${existing}${toUtf8String(content, options)}`, options);
+        },
+
+        async mkdir(p, options = {}) {
+            const resolved = await resolveSymlinks(p, { followFinal: true, allowMissingFinal: true });
+            const segs = splitVfsPath(resolved);
+            if (segs.length === 0) {
+                if (options.recursive) return;
+                throw vfsError('EEXIST', 'Directory already exists: /');
+            }
+            if (segs[0] === 'scratch') {
+                if (segs.length === 1) {
+                    if (options.recursive) return;
+                    throw vfsError('EEXIST', 'Directory already exists: /scratch');
+                }
+                await scratch.mkdir(toScratchSubPath(segs.slice(1)), options);
+                return;
+            }
+            const mount = mounts[segs[0]];
+            if (mount && typeof mount.mkdir === 'function') {
+                await mount.mkdir(segs.slice(1), options);
+                return;
+            }
+            if (options.recursive) {
+                try {
+                    const st = await lstatNoFollow(resolved);
+                    if (st.isDirectory) return;
+                } catch {
+                    // fall through to EROFS
+                }
+            }
+            throw vfsError('EROFS', `Cannot create directory: ${resolved}`);
+        },
+
+        async createExclusive(p, options) {
+            const resolved = await resolveSymlinks(p, { followFinal: false, allowMissingFinal: true });
+            const segs = splitVfsPath(resolved);
+            if (segs[0] === 'scratch' && segs.length > 1) {
+                await scratch.createExclusive(toScratchSubPath(segs.slice(1)), options);
+                return;
+            }
+            throw vfsError('EROFS', `createExclusive is only supported under /scratch: ${resolved}`);
+        },
+
+        async readdirWithFileTypes(p) {
+            const resolved = await resolveSymlinks(p, { followFinal: true });
+            const segs = splitVfsPath(resolved);
+            if (segs.length === 0) {
+                return ROOT_ENTRIES.map(e => makeDirent(e.name, e.kind));
+            }
+            if (segs[0] === 'scratch') {
+                return await scratch.readdirWithFileTypes(toScratchSubPath(segs.slice(1)));
+            }
+            const mount = mounts[segs[0]];
+            if (!mount) throw vfsError('ENOENT', `No such directory: ${resolved}`);
+            return await mount.readdir(segs.slice(1));
+        },
+
+        async readdir(p) {
+            const entries = await vfs.readdirWithFileTypes(p);
+            return entries.map(e => e.name);
+        },
+
+        async rm(p, options = {}) {
+            const resolved = await resolveSymlinks(p, { followFinal: false, allowMissingFinal: Boolean(options.force) });
+            const segs = splitVfsPath(resolved);
+            if (segs.length === 0) throw vfsError('EROFS', 'Cannot remove root /');
+            if (segs[0] === 'scratch') {
+                if (segs.length === 1) throw vfsError('EROFS', 'Cannot remove /scratch mount root');
+                await scratch.rm(toScratchSubPath(segs.slice(1)), options);
+                return;
+            }
+            const mount = mounts[segs[0]];
+            if (!mount) {
+                if (options.force) return;
+                throw vfsError('ENOENT', `No such file or directory: ${resolved}`);
+            }
+            try {
+                await mount.rm(segs.slice(1), options);
+            } catch (err) {
+                if (options.force && isEnoentError(err)) return;
+                throw err;
+            }
+        },
+
+        async cp(src, dest, options = {}) {
+            const resolvedSrc = await resolveSymlinks(src, { followFinal: true });
+            const resolvedDest = await resolveSymlinks(dest, { followFinal: true, allowMissingFinal: true });
+            const st = await lstatNoFollow(resolvedSrc);
+            if (st.isDirectory) {
+                if (!options.recursive) {
+                    throw vfsError('EISDIR', `Cannot copy directory without recursive flag: ${src}`);
+                }
+                await vfs.mkdir(resolvedDest, { recursive: true });
+                const children = await vfs.readdir(resolvedSrc);
+                for (const name of children) {
+                    await vfs.cp(`${resolvedSrc}/${name}`, `${resolvedDest}/${name}`, options);
+                }
+                return;
+            }
+            const buf = await vfs.readFileBuffer(resolvedSrc);
+            await vfs.writeFile(resolvedDest, buf);
+        },
+
+        async mv(src, dest) {
+            const resolvedSrc = await resolveSymlinks(src, { followFinal: false });
+            const resolvedDest = await resolveSymlinks(dest, { followFinal: true, allowMissingFinal: true });
+            const srcSegs = splitVfsPath(resolvedSrc);
+            const dstSegs = splitVfsPath(resolvedDest);
+
+            if (srcSegs[0] === 'scratch' && dstSegs[0] === 'scratch' && srcSegs.length > 1 && dstSegs.length > 1) {
+                await scratch.mv(toScratchSubPath(srcSegs.slice(1)), toScratchSubPath(dstSegs.slice(1)));
+                return;
+            }
+
+            if (srcSegs.length >= 1 && srcSegs[0] === dstSegs[0]) {
+                const mount = mounts[srcSegs[0]];
+                if (mount && typeof mount.mv === 'function') {
+                    const handled = await mount.mv(srcSegs.slice(1), dstSegs.slice(1));
+                    if (handled) return;
+                }
+            }
+
+            const buf = await vfs.readFileBuffer(resolvedSrc);
+            await vfs.writeFile(resolvedDest, buf);
+            await vfs.rm(resolvedSrc);
+        },
+
+        async chmod(p, mode) {
+            const resolved = await resolveSymlinks(p, { followFinal: true });
+            const segs = splitVfsPath(resolved);
+            if (segs[0] === 'scratch' && segs.length > 1) {
+                await scratch.chmod(toScratchSubPath(segs.slice(1)), mode);
+                return;
+            }
+            throw vfsError('EROFS', `chmod is only supported under /scratch: ${resolved}`);
+        },
+
+        async symlink(target, linkPath) {
+            const resolved = await resolveSymlinks(linkPath, { followFinal: false, allowMissingFinal: true });
+            const segs = splitVfsPath(resolved);
+            if (segs[0] === 'scratch' && segs.length > 1) {
+                await scratch.symlink(target, toScratchSubPath(segs.slice(1)));
+                return;
+            }
+            throw vfsError('EROFS', `symlink is only supported under /scratch: ${resolved}`);
+        },
+
+        async link(existingPath, newPath) {
+            const resolvedSrc = await resolveSymlinks(existingPath, { followFinal: true });
+            const resolvedDst = await resolveSymlinks(newPath, { followFinal: false, allowMissingFinal: true });
+            const srcSegs = splitVfsPath(resolvedSrc);
+            const dstSegs = splitVfsPath(resolvedDst);
+            if (srcSegs[0] === 'scratch' && dstSegs[0] === 'scratch' && srcSegs.length > 1 && dstSegs.length > 1) {
+                await scratch.link(toScratchSubPath(srcSegs.slice(1)), toScratchSubPath(dstSegs.slice(1)));
+                return;
+            }
+            throw vfsError('EROFS', `hard link is only supported within /scratch: ${resolvedDst}`);
+        },
+
+        async utimes(p, atime, mtime) {
+            const resolved = await resolveSymlinks(p, { followFinal: true });
+            const segs = splitVfsPath(resolved);
+            if (segs[0] === 'scratch' && segs.length > 1) {
+                await scratch.utimes(toScratchSubPath(segs.slice(1)), atime, mtime);
+                return;
+            }
+            await lstatNoFollow(resolved);
+        },
+
+        // ────────────────────────── TurnLedger Helpers ──────────────────────────
+
+        readResourceState,
+        applyResourceState,
+        async applyRevertedResource(resourceDescriptor, status, nextValue) {
+            const resourceId = typeof resourceDescriptor === 'string'
+                ? resourceDescriptor
+                : resourceDescriptor?.resourceId;
+            await applyResourceState({
+                resourceId,
+                action: status,
+                nextValue,
+            });
+        },
+    };
+
+    return vfs;
+}
