@@ -669,3 +669,40 @@ img[data-illustration-id] {
     margin-top: 2px;
     color: #d99b26;
 }
+
+.sd_sizing_section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.sd_custom_dimensions_block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: 6px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    background: var(--black30a);
+}
+
+.sd_legacy_triggers_drawer {
+    margin-top: 6px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    padding: 6px 8px;
+}
+
+.sd_legacy_triggers_summary {
+    cursor: pointer;
+    font-weight: 600;
+    user-select: none;
+    list-style-position: inside;
+}
+
+.sd_legacy_triggers_body {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}

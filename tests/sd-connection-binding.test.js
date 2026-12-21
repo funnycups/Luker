@@ -1,9 +1,12 @@
 import {
     CONNECTION_PROFILE_CAPABLE_SOURCES,
     DIRECT_SECRET_KEY_BY_SOURCE,
+    buildSdBindingTransportFields,
     listCompatibleConnectionProfiles,
     resolveSdConnectionBinding,
+    resolveSdMinimaxEndpoint,
     resolveSdVertexAiFields,
+    resolveSdWorkersAiAccountId,
     validateBoundProfileForModelRefresh,
 } from '../public/scripts/extensions/stable-diffusion/connection-binding.js';
 import {
@@ -459,6 +462,178 @@ describe('sd connection binding and preset isolation', () => {
             vertexai_auth_mode: 'express',
             vertexai_region: 'us-central1',
             vertexai_express_project_id: '',
+        });
+    });
+
+    test('supports keyless custom endpoints, profile API aliases (oai, google, openai_responses), and custom/minimax/workersai bindings', () => {
+        expect(CONNECTION_PROFILE_CAPABLE_SOURCES.has('custom')).toBe(true);
+        expect(CONNECTION_PROFILE_CAPABLE_SOURCES.has('minimax')).toBe(true);
+        expect(CONNECTION_PROFILE_CAPABLE_SOURCES.has('workersai')).toBe(true);
+
+        const extendedProfiles = [
+            {
+                id: 'p-keyless-relay',
+                name: 'Local OpenAI Relay',
+                mode: 'cc',
+                api: 'custom',
+                'api-url': 'http://127.0.0.1:8000/v1',
+                'secret-id': '',
+            },
+            {
+                id: 'p-alias-oai',
+                name: 'Alias OAI',
+                mode: 'cc',
+                api: 'oai',
+                'secret-id': 'sec-oai',
+            },
+            {
+                id: 'p-alias-google',
+                name: 'Alias Google',
+                mode: 'cc',
+                api: 'google',
+                'base-url': 'https://google-gateway.example',
+                'secret-id': '',
+            },
+            {
+                id: 'p-responses',
+                name: 'Responses Gateway',
+                mode: 'cc',
+                api: 'openai_responses',
+                'api-url': 'https://responses.example/v1',
+                'secret-id': '',
+            },
+            {
+                id: 'p-minimax',
+                name: 'MiniMax CN',
+                mode: 'cc',
+                api: 'minimax',
+                'api-url': 'cn',
+                'secret-id': 'sec-mm',
+            },
+            {
+                id: 'p-minimax-global',
+                name: 'MiniMax Global',
+                mode: 'cc',
+                api: 'minimax',
+                'api-url': 'global',
+                'secret-id': 'sec-mm-g',
+            },
+            {
+                id: 'p-workers',
+                name: 'Workers Prod',
+                mode: 'cc',
+                api: 'workers_ai',
+                'secret-id': 'sec-cf',
+                'workers-ai-account-id': 'acct-from-profile',
+            },
+        ];
+        const ctx = { connectionProfiles: { list: () => extendedProfiles } };
+
+        expect(resolveSdConnectionBinding({ source: 'openai', connection_profile: 'Local OpenAI Relay' }, ctx)).toMatchObject({
+            mode: 'profile',
+            secretId: '',
+            apiUrl: 'http://127.0.0.1:8000/v1',
+        });
+        expect(resolveSdConnectionBinding({ source: 'custom', connection_profile: 'Local OpenAI Relay' }, ctx)).toMatchObject({
+            mode: 'profile',
+            secretId: '',
+            apiUrl: 'http://127.0.0.1:8000/v1',
+        });
+        expect(resolveSdConnectionBinding({ source: 'openai', connection_profile: 'Alias OAI' }, ctx).secretId).toBe('sec-oai');
+        expect(resolveSdConnectionBinding({ source: 'google', connection_profile: 'Alias Google' }, ctx)).toMatchObject({
+            mode: 'profile',
+            googleApi: 'makersuite',
+            apiUrl: 'https://google-gateway.example',
+            secretId: '',
+        });
+        expect(resolveSdConnectionBinding({ source: 'openai', connection_profile: 'Responses Gateway' }, ctx)).toMatchObject({
+            mode: 'profile',
+            apiUrl: 'https://responses.example/v1',
+            secretId: '',
+        });
+        expect(resolveSdConnectionBinding({ source: 'minimax', connection_profile: 'MiniMax CN' }, ctx).secretId).toBe('sec-mm');
+        expect(resolveSdMinimaxEndpoint({ source: 'minimax', connection_profile: 'MiniMax CN', minimax_endpoint: 'global' }, ctx)).toBe('cn');
+        expect(resolveSdMinimaxEndpoint({ source: 'minimax', connection_profile: 'MiniMax Global', minimax_endpoint: 'cn' }, ctx)).toBe('global');
+        expect(resolveSdMinimaxEndpoint({ source: 'minimax', connection_profile: '', minimax_endpoint: 'cn' }, ctx)).toBe('cn');
+        expect(resolveSdMinimaxEndpoint({ source: 'minimax', connection_profile: '', minimax_endpoint: 'global' }, ctx)).toBe('global');
+        expect(resolveSdConnectionBinding({ source: 'workersai', connection_profile: 'Workers Prod' }, ctx).secretId).toBe('sec-cf');
+        expect(resolveSdWorkersAiAccountId(
+            { source: 'workersai', connection_profile: 'Workers Prod' },
+            ctx,
+            { workers_ai_account_id: '' },
+        )).toBe('acct-from-profile');
+    });
+
+    test('buildSdBindingTransportFields sets strict_secret_id: true for non-legacy profiles (including keyless) and omits it for direct and legacy reverse_proxy modes', () => {
+        const profiles = [
+            ...sampleProfiles,
+            {
+                id: 'p-keyless-custom',
+                name: 'Keyless Gateway',
+                mode: 'cc',
+                api: 'custom',
+                'api-url': 'https://keyless-gw.example/v1',
+                'secret-id': '',
+            },
+            {
+                id: 'p-legacy-proxy',
+                name: 'Legacy Proxy',
+                mode: 'cc',
+                api: 'openai',
+                'proxy-url': 'https://legacy-proxy.example/v1',
+                'proxy-password': 'pw-1',
+            },
+        ];
+        const ctx = { connectionProfiles: { list: () => profiles } };
+
+        const directBinding = resolveSdConnectionBinding({ source: 'openai', connection_profile: '' }, ctx);
+        expect(buildSdBindingTransportFields(directBinding)).toEqual({
+            api_url: undefined,
+            reverse_proxy: undefined,
+            proxy_password: undefined,
+            secret_id: undefined,
+            strict_secret_id: undefined,
+            network_proxy: undefined,
+        });
+
+        const keyedProfileBinding = resolveSdConnectionBinding({ source: 'google', connection_profile: 'Gemini Proxy' }, ctx);
+        expect(buildSdBindingTransportFields(keyedProfileBinding)).toEqual({
+            api_url: 'https://gemini.proxy.example',
+            reverse_proxy: undefined,
+            proxy_password: undefined,
+            secret_id: 'sec-gemini-1',
+            strict_secret_id: true,
+            network_proxy: 'http://127.0.0.1:7890',
+        });
+
+        const keylessProfileBinding = resolveSdConnectionBinding({ source: 'openai', connection_profile: 'Keyless Gateway' }, ctx);
+        expect(buildSdBindingTransportFields(keylessProfileBinding)).toEqual({
+            api_url: 'https://keyless-gw.example/v1',
+            reverse_proxy: undefined,
+            proxy_password: undefined,
+            secret_id: undefined,
+            strict_secret_id: true,
+            network_proxy: undefined,
+        });
+
+        const pollinationsFreeBinding = resolveSdConnectionBinding({ source: 'pollinations', connection_profile: 'Pollinations Free' }, ctx);
+        expect(buildSdBindingTransportFields(pollinationsFreeBinding)).toEqual({
+            api_url: undefined,
+            reverse_proxy: undefined,
+            proxy_password: undefined,
+            secret_id: undefined,
+            strict_secret_id: true,
+            network_proxy: undefined,
+        });
+
+        const legacyProxyBinding = resolveSdConnectionBinding({ source: 'openai', connection_profile: 'Legacy Proxy' }, ctx);
+        expect(buildSdBindingTransportFields(legacyProxyBinding)).toEqual({
+            api_url: undefined,
+            reverse_proxy: 'https://legacy-proxy.example/v1',
+            proxy_password: 'pw-1',
+            secret_id: undefined,
+            strict_secret_id: undefined,
+            network_proxy: undefined,
         });
     });
 });

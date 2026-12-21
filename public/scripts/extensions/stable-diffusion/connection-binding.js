@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { resolveChatSourceFromAlias } from '../../lib/connection-field-registry.js';
 import { resolveLegacyProxyEntry } from '../connection-manager/profile-normalization.js';
 
 const COMPATIBLE_PROFILE_APIS_BY_SOURCE = Object.freeze({
     google: new Set(['makersuite', 'vertexai']),
-    openai: new Set(['openai', 'custom']),
+    openai: new Set(['openai', 'openai_responses', 'custom']),
     openrouter: new Set(['openrouter']),
     xai: new Set(['xai', 'custom']),
     zai: new Set(['zai', 'custom']),
@@ -13,8 +14,12 @@ const COMPATIBLE_PROFILE_APIS_BY_SOURCE = Object.freeze({
     electronhub: new Set(['electronhub', 'custom']),
     aimlapi: new Set(['aimlapi', 'custom']),
     pollinations: new Set(['pollinations', 'custom']),
+    custom: new Set(['custom', 'openai', 'openai_responses']),
+    minimax: new Set(['minimax', 'custom']),
+    workersai: new Set(['workers_ai']),
     chat_image: new Set([
         'openai',
+        'openai_responses',
         'custom',
         'openrouter',
         'makersuite',
@@ -26,7 +31,7 @@ const COMPATIBLE_PROFILE_APIS_BY_SOURCE = Object.freeze({
         'electronhub',
         'aimlapi',
         'pollinations',
-        'cometapi',
+        'minimax',
         'siliconflow',
         'fireworks',
         'groq',
@@ -40,8 +45,6 @@ const COMPATIBLE_PROFILE_APIS_BY_SOURCE = Object.freeze({
 export const CONNECTION_PROFILE_CAPABLE_SOURCES = Object.freeze(
     new Set(Object.keys(COMPATIBLE_PROFILE_APIS_BY_SOURCE)),
 );
-
-const KEYLESS_ALLOWED_SOURCES = new Set(['pollinations']);
 
 export function DIRECT_SECRET_KEY_BY_SOURCE(source, sd = {}) {
     const normalized = String(source || '').trim();
@@ -97,6 +100,11 @@ export function DIRECT_SECRET_KEY_BY_SOURCE(source, sd = {}) {
     }
 }
 
+function normalizeProfileApi(rawApi) {
+    const fallback = String(rawApi || '').trim().toLowerCase();
+    return resolveChatSourceFromAlias(fallback, { fallbackSource: fallback }).toLowerCase();
+}
+
 export function isProfileCompatibleWithSource(source, profile) {
     const allowed = COMPATIBLE_PROFILE_APIS_BY_SOURCE[String(source || '').trim()];
     if (!allowed || !profile || typeof profile !== 'object') {
@@ -106,7 +114,7 @@ export function isProfileCompatibleWithSource(source, profile) {
     if (mode !== 'cc') {
         return false;
     }
-    const api = String(profile.api || '').trim().toLowerCase();
+    const api = normalizeProfileApi(profile.api);
     return allowed.has(api);
 }
 
@@ -128,7 +136,7 @@ function isHttpUrl(value) {
 }
 
 function extractProfileEndpointUrl(profile) {
-    const profileApi = String(profile?.api || '').trim().toLowerCase();
+    const profileApi = normalizeProfileApi(profile?.api);
     const apiUrl = String(profile?.['api-url'] || '').trim();
     const baseUrl = String(profile?.['base-url'] || '').trim();
 
@@ -183,12 +191,14 @@ export function resolveSdConnectionBinding(sd = {}, context = null) {
     const useLegacyReverseProxy = Boolean(reverseProxy);
     const proxyPassword = useLegacyReverseProxy ? String(legacyProxy.password || '') : '';
     const secretId = useLegacyReverseProxy ? '' : String(found['secret-id'] || '').trim();
+    const apiUrl = useLegacyReverseProxy ? '' : extractProfileEndpointUrl(found);
+    const allowsKeyless = useLegacyReverseProxy || Boolean(apiUrl) || source === 'pollinations' || source === 'custom';
 
-    if (!useLegacyReverseProxy && !secretId && !KEYLESS_ALLOWED_SOURCES.has(source)) {
+    if (!allowsKeyless && !secretId) {
         throw new Error(`Connection profile "${profileName}" has no saved API key (secret_id is empty).`);
     }
 
-    const profileApi = String(found.api || '').trim().toLowerCase();
+    const profileApi = normalizeProfileApi(found.api);
     const googleApi = source === 'google' && (profileApi === 'makersuite' || profileApi === 'vertexai')
         ? profileApi
         : '';
@@ -197,11 +207,32 @@ export function resolveSdConnectionBinding(sd = {}, context = null) {
         mode: 'profile',
         profileName,
         secretId,
-        apiUrl: useLegacyReverseProxy ? '' : extractProfileEndpointUrl(found),
+        apiUrl,
         reverseProxy,
         proxyPassword,
         networkProxy: String(found['network-proxy'] || '').trim(),
         googleApi,
+    };
+}
+
+/**
+ * Builds request transport fields from a resolved SD connection binding.
+ * Sets `strict_secret_id: true` whenever a non-legacy-proxy Connection Profile
+ * is bound so keyless custom or public profiles never silently fall back to
+ * a globally active Direct API key.
+ *
+ * @param {ReturnType<typeof resolveSdConnectionBinding>} binding
+ * @returns {Record<string, any>}
+ */
+export function buildSdBindingTransportFields(binding) {
+    const strictSecretId = binding?.mode === 'profile' && !binding.reverseProxy;
+    return {
+        api_url: binding?.apiUrl || undefined,
+        reverse_proxy: binding?.reverseProxy || undefined,
+        proxy_password: binding?.reverseProxy ? binding.proxyPassword : undefined,
+        secret_id: binding?.secretId || undefined,
+        strict_secret_id: strictSecretId ? true : undefined,
+        network_proxy: binding?.networkProxy || undefined,
     };
 }
 
@@ -237,6 +268,50 @@ export function resolveSdVertexAiFields(sd = {}, context = null, oaiSettings = {
         vertexai_region: region || 'us-central1',
         vertexai_express_project_id: String(found?.['vertexai-express-project-id'] ?? '').trim(),
     };
+}
+
+/**
+ * Resolve Cloudflare Workers AI account ID from a bound connection profile
+ * when present, falling back to global `oai_settings.workers_ai_account_id`.
+ */
+export function resolveSdWorkersAiAccountId(sd = {}, context = null, oaiSettings = {}) {
+    const source = String(sd?.source || '').trim();
+    const profileName = source === 'workersai' ? String(sd?.connection_profile || '').trim() : '';
+    if (profileName) {
+        const profiles = context?.connectionProfiles?.list?.() || [];
+        const found = Array.isArray(profiles)
+            ? profiles.find(profile => String(profile?.name || '').trim() === profileName)
+            : null;
+        const fromProfile = String(found?.['workers-ai-account-id'] ?? '').trim();
+        if (fromProfile) {
+            return fromProfile;
+        }
+    }
+    return String(oaiSettings?.workers_ai_account_id ?? '').trim();
+}
+
+/**
+ * Resolve MiniMax regional endpoint ('cn' | 'global') from a bound MiniMax
+ * connection profile when present, falling back to `sd.minimax_endpoint`.
+ */
+export function resolveSdMinimaxEndpoint(sd = {}, context = null) {
+    const source = String(sd?.source || '').trim();
+    const profileName = source === 'minimax' ? String(sd?.connection_profile || '').trim() : '';
+    if (profileName) {
+        const profiles = context?.connectionProfiles?.list?.() || [];
+        const found = Array.isArray(profiles)
+            ? profiles.find(profile => String(profile?.name || '').trim() === profileName)
+            : null;
+        const profileApi = normalizeProfileApi(found?.api);
+        if (profileApi === 'minimax') {
+            const fromProfile = String(found?.['api-url'] ?? '').trim().toLowerCase();
+            if (fromProfile === 'cn' || fromProfile === 'global') {
+                return fromProfile;
+            }
+        }
+    }
+    const fallback = String(sd?.minimax_endpoint || '').trim().toLowerCase();
+    return fallback === 'cn' ? 'cn' : 'global';
 }
 
 /**

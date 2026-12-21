@@ -236,63 +236,78 @@ export function createShellDomBindings(host) {
             }
         });
 
-        let isManualInput = false;
-        let valueBeforeManualInput;
+        function hasPendingRangeEdit($input) {
+            if ($input.data('isManualInput')) {
+                return true;
+            }
+            const $master = $('#' + $input.data('for'));
+            return $master.length > 0 && String($input.val()) !== String($master.val());
+        }
 
-        $(document).on('input', '.range-block-counter input, .neo-range-input', function () {
-            valueBeforeManualInput = $(this).val();
-            console.log(valueBeforeManualInput);
+        function syncRangeInputToMaster(inputEl) {
+            const $input = $(inputEl);
+            const masterSelector = '#' + $input.data('for');
+            const $master = $(masterSelector);
+            const rawVal = $input.val();
+            const manualInput = Number(rawVal);
+            const minAttr = $input.attr('min');
+            const maxAttr = $input.attr('max');
+            const minVal = minAttr !== undefined && minAttr !== '' ? Number(minAttr) : -Infinity;
+            const maxVal = maxAttr !== undefined && maxAttr !== '' ? Number(maxAttr) : Infinity;
+
+            if (rawVal !== '' && Number.isFinite(manualInput) && manualInput >= minVal && manualInput <= maxVal) {
+                $input.data('lastValidValue', rawVal);
+                $master.val(rawVal).trigger('input', { forced: true });
+                return true;
+            }
+
+            globalThis.toastr?.warning?.(`Invalid value. Must be between ${minAttr} and ${maxAttr}`);
+            const fallback = $input.data('lastValidValue') ?? $master.val();
+            if (fallback !== undefined) {
+                $input.val(fallback);
+            }
+            return false;
+        }
+
+        $(document).on('focus', '.range-block-counter input, .neo-range-input', function () {
+            const $input = $(this);
+            $input.data('lastValidValue', $input.val());
+            $input.data('isManualInput', false);
         });
 
-        $(document).on('change', '.range-block-counter input, .neo-range-input', function (e) {
-            if (!(e.target instanceof HTMLElement)) {
-                return;
+        $(document).on('input keyup', '.range-block-counter input, .neo-range-input', function () {
+            const $input = $(this);
+            if ($input.data('lastValidValue') === undefined) {
+                const $master = $('#' + $input.data('for'));
+                $input.data('lastValidValue', $master.val());
             }
-            e.target.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
+            $input.data('isManualInput', true);
+        });
+
+        $(document).on('change', '.range-block-counter input, .neo-range-input', function () {
+            const $input = $(this);
+            if (hasPendingRangeEdit($input)) {
+                $input.data('isManualInput', false);
+                syncRangeInputToMaster(this);
+            }
         });
 
         $(document).on('keydown', '.range-block-counter input, .neo-range-input', function (e) {
-            const masterSelector = '#' + $(this).data('for');
-            const masterElement = $(masterSelector);
             if (e.key === 'Enter') {
-                const manualInput = Number($(this).val());
-                if (isManualInput) {
-                    //disallow manual inputs outside acceptable range
-                    if (manualInput >= Number($(this).attr('min')) && manualInput <= Number($(this).attr('max'))) {
-                        valueBeforeManualInput = manualInput;
-                        $(masterElement).val($(this).val()).trigger('input', { forced: true });
-                    } else {
-                        //if value not ok, warn and reset to last known valid value
-                        globalThis.toastr.warning(`Invalid value. Must be between ${$(this).attr('min')} and ${$(this).attr('max')}`);
-                        $(this).val(valueBeforeManualInput);
-                    }
+                const $input = $(this);
+                if (hasPendingRangeEdit($input)) {
+                    syncRangeInputToMaster(this);
                 }
             }
         });
 
-        $(document).on('keyup', '.range-block-counter input, .neo-range-input', function () {
-            valueBeforeManualInput = $(this).val();
-            isManualInput = true;
-        });
-
-        //trigger slider changes when user clicks away
-        $(document).on('mouseup blur', '.range-block-counter input, .neo-range-input', function () {
-            const masterSelector = '#' + $(this).data('for');
-            const masterElement = $(masterSelector);
-            const manualInput = Number($(this).val());
-            if (isManualInput) {
-                //if value is between correct range for the slider
-                if (manualInput >= Number($(this).attr('min')) && manualInput <= Number($(this).attr('max'))) {
-                    valueBeforeManualInput = manualInput;
-                    //set the slider value to input value
-                    $(masterElement).val($(this).val()).trigger('input', { forced: true });
-                } else {
-                    //if value not ok, warn and reset to last known valid value
-                    globalThis.toastr.warning(`Invalid value. Must be between ${$(this).attr('min')} and ${$(this).attr('max')}`);
-                    $(this).val(valueBeforeManualInput);
-                }
+        // Trigger slider changes when user clicks away
+        $(document).on('blur', '.range-block-counter input, .neo-range-input', function () {
+            const $input = $(this);
+            if (hasPendingRangeEdit($input)) {
+                $input.data('isManualInput', false);
+                syncRangeInputToMaster(this);
             }
-            isManualInput = false;
         });
 
         $('.user_stats_button').on('click', function () {

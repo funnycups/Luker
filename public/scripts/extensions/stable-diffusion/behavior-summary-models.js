@@ -5,6 +5,14 @@
 
 import { BUILTIN_PRESET_IDS, BUILTIN_PRESET_REFS } from '../../lib/builtin-presets.js';
 import { formatPluginPresetDisplayName } from '../../lens-shared/preset-selectors.js';
+import {
+    NOVEL_ANLAS_FREE_MAX_PIXELS,
+    PIXEL_BUDGET_PRESETS,
+    buildRepresentativeRatioPreview,
+    inferLegacySizingState,
+    resolveBackendProfile,
+    resolveDimensionsForSizing,
+} from './size-policy.js';
 
 function defaultTranslate(text) {
     const fn = globalThis.Luker?.getContext?.()?.translate;
@@ -576,5 +584,232 @@ export function buildSdModeSummary(state = {}) {
         rows: [triggersRow, pipelineRow],
         warnings,
         dormantFields: interactiveSuppressed ? ['interactiveMode'] : [],
+    };
+}
+
+/**
+ * Capability-driven Image Generation sizing & framing live summary card.
+ *
+ * @param {object} [state]
+ * @returns {object} SummaryModel
+ */
+export function buildSdSizingSummary(state = {}) {
+    const translate = typeof state.translate === 'function' ? state.translate : defaultTranslate;
+    const sd = state.sdSettings && typeof state.sdSettings === 'object' ? state.sdSettings : {};
+    const runtimeContext = state.runtimeContext && typeof state.runtimeContext === 'object'
+        ? state.runtimeContext
+        : {};
+    const profile = resolveBackendProfile(sd, runtimeContext);
+    const inferred = inferLegacySizingState(sd, profile);
+    const warnings = [];
+    const rows = [];
+
+    if (profile.sizingMode === 'pixel_budget') {
+        const presetMeta = PIXEL_BUDGET_PRESETS.find(p => p.id === inferred.sizePreset);
+        const w = Math.max(64, Math.round(Number(sd.width) || 512));
+        const h = Math.max(64, Math.round(Number(sd.height) || 512));
+        const mpStr = ((w * h) / 1_000_000).toFixed(2);
+        const targetArea = presetMeta ? presetMeta.area : (w * h);
+
+        if (presetMeta) {
+            rows.push({
+                role: translate('Sizing'),
+                template: translate('${sizePreset} target pixel budget with default aspect ratio ${defaultRatio}.'),
+                tokens: {
+                    sizePreset: { field: 'sizePreset', text: presetMeta.label, tone: 'active' },
+                    defaultRatio: { field: 'defaultRatio', text: inferred.defaultAspectRatio || '1:1', tone: 'active' },
+                },
+            });
+        } else {
+            rows.push({
+                role: translate('Sizing'),
+                template: translate('${sizePreset} (${dimensions}, ${mp} MP) with default aspect ratio ${defaultRatio}.'),
+                tokens: {
+                    sizePreset: { field: 'sizePreset', text: translate('Custom W×H'), tone: 'active' },
+                    dimensions: { field: 'dimensions', text: `${w}×${h}`, tone: 'active' },
+                    mp: { field: 'dimensions', text: mpStr, tone: 'active' },
+                    defaultRatio: { field: 'defaultRatio', text: inferred.defaultAspectRatio || '1:1', tone: 'active' },
+                },
+            });
+        }
+
+        const previews = buildRepresentativeRatioPreview(sd, {
+            profile,
+            runtimeContext,
+            novelUnlimited: Boolean(state.novelUnlimited),
+        });
+        if (previews.length > 0) {
+            const previewText = previews.map(item => `${item.ratio} → ${item.width}×${item.height}`).join(' · ');
+            rows.push({
+                role: translate('Dynamic ratios'),
+                template: translate('AI Illustration and Studio adapt dimensions around this area — ${preview}.'),
+                tokens: {
+                    preview: { field: null, text: previewText, tone: 'active' },
+                },
+            });
+        }
+
+        const code = profile.pixelBounds?.constraintCode || '';
+        const anyConstrained = previews.some(item => item.constrained)
+            || (profile.pixelBounds?.maxSide && Math.max(w, h) > profile.pixelBounds.maxSide)
+            || (profile.pixelBounds?.maxPixels && (w * h) > profile.pixelBounds.maxPixels);
+
+        if (code === 'novel_anlas_guard' && targetArea > NOVEL_ANLAS_FREE_MAX_PIXELS) {
+            warnings.push({
+                severity: 'warn',
+                template: translate('${guard} caps output pixel area to ≤1 MP (free tier) when generating.'),
+                tokens: {
+                    guard: { field: 'novelAnlasGuard', text: translate('Anlas Guard'), tone: 'warn' },
+                },
+            });
+        } else if ((code === 'bfl_max_1440' || code === 'falai_max_1440' || code === 'aimlapi_max_1440') && anyConstrained) {
+            warnings.push({
+                severity: 'warn',
+                template: translate('This backend limits each side to ${limit} px — larger requests are scaled down proportionally to preserve aspect ratio.'),
+                tokens: {
+                    limit: { field: null, text: '1440', tone: 'warn' },
+                },
+            });
+        } else if (code === 'zai_cogview_max_pixels' && anyConstrained) {
+            warnings.push({
+                severity: 'warn',
+                template: translate('CogView caps total pixels to 2.1 MP — oversized requests are scaled down proportionally.'),
+                tokens: {},
+            });
+        } else if (code === 'electronhub_closest') {
+            rows.push({
+                role: translate('Matching'),
+                template: translate('Electron Hub matches the closest model-supported size for the computed dimensions.'),
+                tokens: {},
+            });
+        } else if (code === 'zai_cogvideo_sizes') {
+            const resolved = resolveDimensionsForSizing(sd, { profile, runtimeContext });
+            rows.push({
+                role: translate('Matching'),
+                template: translate('CogVideoX snaps output to the closest supported discrete video size — ${snappedSize}.'),
+                tokens: {
+                    snappedSize: { field: null, text: `${resolved.width}×${resolved.height}`, tone: 'active' },
+                },
+            });
+        }
+    } else if (profile.sizingMode === 'resolution_tier') {
+        const tierLabel = inferred.resolutionTier || translate('Auto (model default)');
+        rows.push({
+            role: translate('Sizing'),
+            template: translate('${resolutionTier} clarity tier with default aspect ratio ${defaultRatio}.'),
+            tokens: {
+                resolutionTier: { field: 'resolutionTier', text: tierLabel, tone: 'active' },
+                defaultRatio: { field: 'defaultRatio', text: inferred.defaultAspectRatio || '1:1', tone: 'active' },
+            },
+        });
+        rows.push({
+            role: translate('Dynamic ratios'),
+            template: translate('AI Illustration and Studio select aspect ratios from ${ratios} while keeping this clarity tier.'),
+            tokens: {
+                ratios: { field: null, text: profile.supportedAspectRatios.join(', '), tone: 'active' },
+            },
+        });
+    } else if (profile.sizingMode === 'aspect_only') {
+        rows.push({
+            role: translate('Sizing'),
+            template: translate('Pixel resolution is managed by this backend — default aspect ratio ${defaultRatio}.'),
+            tokens: {
+                defaultRatio: { field: 'defaultRatio', text: inferred.defaultAspectRatio || '1:1', tone: 'active' },
+            },
+        });
+        if (profile.supportedAspectRatios.length > 0) {
+            rows.push({
+                role: translate('Dynamic ratios'),
+                template: translate('Supported aspect ratios: ${ratios}.'),
+                tokens: {
+                    ratios: { field: null, text: profile.supportedAspectRatios.join(', '), tone: 'active' },
+                },
+            });
+        }
+    } else if (profile.sizingMode === 'fixed_square_sizes') {
+        const s = inferred.fixedSquareSize || 1024;
+        rows.push({
+            role: translate('Sizing'),
+            template: translate('Fixed square output at ${size} — dynamic aspect ratios are not supported by this model.'),
+            tokens: {
+                size: { field: 'fixedSquareSize', text: `${s}×${s}`, tone: 'active' },
+            },
+        });
+    } else {
+        return {
+            tone: 'dormant',
+            rows: [{
+                role: translate('Sizing'),
+                tone: 'off',
+                template: translate('Output dimensions and aspect ratio are controlled by the selected model.'),
+                tokens: {},
+            }],
+            warnings: [],
+            dormantFields: [],
+        };
+    }
+
+    return {
+        tone: warnings.length > 0 ? 'warn' : 'active',
+        rows,
+        warnings,
+        dormantFields: [],
+    };
+}
+
+/**
+ * Lightweight perception tip under Common prompt prefix.
+ * Deterministic only: checks whether promptPrefix is non-empty and the backend's
+ * protocol promptStyleKind ('natural' vs 'tag_or_mixed') without keyword heuristics.
+ *
+ * @param {object} [state]
+ * @returns {object} SummaryModel
+ */
+export function buildSdPrefixTipSummary(state = {}) {
+    const translate = typeof state.translate === 'function' ? state.translate : defaultTranslate;
+    const prefix = String(state.promptPrefix ?? '').trim();
+    const kind = state.promptStyleKind === 'tag_or_mixed' ? 'tag_or_mixed' : 'natural';
+
+    if (!prefix) {
+        return {
+            tone: 'dormant',
+            rows: [{
+                role: translate('Common prefix'),
+                tone: 'off',
+                template: translate('No common prompt prefix is active.'),
+                tokens: {},
+            }],
+            warnings: [],
+            dormantFields: [],
+        };
+    }
+
+    if (kind === 'natural') {
+        return {
+            tone: 'warn',
+            rows: [{
+                role: translate('Common prefix'),
+                template: translate('${promptPrefix} is prepended to every image prompt — this backend uses natural-language prompts, so clear it or switch ${style} if fixed prefix tags are unintended.'),
+                tokens: {
+                    promptPrefix: { field: 'promptPrefix', text: translate('Common prompt prefix'), tone: 'warn' },
+                    style: { field: 'style', text: translate('Style'), tone: 'active' },
+                },
+            }],
+            warnings: [],
+            dormantFields: [],
+        };
+    }
+
+    return {
+        tone: 'active',
+        rows: [{
+            role: translate('Common prefix'),
+            template: translate('${promptPrefix} is prepended before every generated image prompt.'),
+            tokens: {
+                promptPrefix: { field: 'promptPrefix', text: translate('Common prompt prefix'), tone: 'active' },
+            },
+        }],
+        warnings: [],
+        dormantFields: [],
     };
 }

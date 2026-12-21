@@ -61,7 +61,7 @@ import { ToolManager } from '../../tool-calling.js';
 import { macros, MacroCategory } from '../../macros/macro-system.js';
 import { t, translate } from '../../i18n.js';
 import { mountBehaviorSummary } from '../../lens-shared/behavior-summary.js';
-import { buildSdModeSummary } from './behavior-summary-models.js';
+import { buildSdModeSummary, buildSdPrefixTipSummary, buildSdSizingSummary } from './behavior-summary-models.js';
 import { withProfileRetry } from '../connection-manager/profile-retry.js';
 import { oai_settings } from '../../openai.js';
 import { resolvePublicAssetUrl } from '../../util/asset-url.js';
@@ -88,8 +88,11 @@ import { inspectReferenceSlots } from './reference/workflow.js';
 import { compileComfyWorkflowPromptPayload } from './comfy-workflow-graph.js';
 import { parseAspectRatio } from './aspect-ratio.js';
 import {
+    computeSyncedDimensionsForControls,
+    inferLegacySizingState,
     isAimlapiSdLikeModel,
     isOpenAiGptImageModel,
+    resolveBackendProfile,
     resolveProviderSizingPayload,
 } from './size-policy.js';
 import {
@@ -444,6 +447,9 @@ const defaultSettings = {
     dimension_step: 64,
     width: 512,
     height: 512,
+    size_preset: '',
+    default_aspect_ratio: '',
+    resolution_tier: '',
 
     prompt_prefix: defaultPrefix,
     negative_prompt: defaultNegative,
@@ -904,6 +910,115 @@ function renderStyleReferencesList({ preserveFocused = false } = {}) {
     });
 }
 
+function getEffectiveGoogleApiForUi() {
+    try {
+        const binding = resolveSdConnectionBinding(extension_settings.sd, getContext());
+        return binding.googleApi || extension_settings.sd.google_api || 'makersuite';
+    } catch {
+        return extension_settings.sd.google_api || 'makersuite';
+    }
+}
+
+function getActiveBackendProfileForUi() {
+    return resolveBackendProfile(extension_settings.sd, {
+        effectiveGoogleApi: getEffectiveGoogleApiForUi(),
+    });
+}
+
+function formatAspectRatioOptionLabel(ratio) {
+    switch (ratio) {
+        case '1:1': return translate('1:1 (Square)', 'sd_ratio_1_1');
+        case '2:3': return translate('2:3 (Portrait)', 'sd_ratio_2_3');
+        case '3:2': return translate('3:2 (Landscape)', 'sd_ratio_3_2');
+        case '3:4': return translate('3:4 (Portrait)', 'sd_ratio_3_4');
+        case '4:3': return translate('4:3 (Landscape)', 'sd_ratio_4_3');
+        case '9:16': return translate('9:16 (Tall portrait)', 'sd_ratio_9_16');
+        case '16:9': return translate('16:9 (Widescreen)', 'sd_ratio_16_9');
+        default: return ratio;
+    }
+}
+
+function populateResolutionTierSelect(tiers, currentValue, focusOpts = {}) {
+    const select = $('#sd_resolution_tier');
+    if (select.length === 0 || shouldSkipFocusedSdControl(select[0], focusOpts.preserveFocused)) {
+        return;
+    }
+    select.empty();
+    for (const tier of tiers) {
+        const option = document.createElement('option');
+        option.value = tier;
+        option.text = tier === '' ? translate('Auto', 'sd_resolution_tier_auto') : tier;
+        select.append(option);
+    }
+    select.val(tiers.includes(currentValue) ? currentValue : (tiers[0] ?? ''));
+}
+
+function populateDefaultAspectRatioSelect(ratios, currentValue, focusOpts = {}) {
+    const select = $('#sd_default_aspect_ratio');
+    if (select.length === 0 || shouldSkipFocusedSdControl(select[0], focusOpts.preserveFocused)) {
+        return;
+    }
+    select.empty();
+    for (const ratio of ratios) {
+        const option = document.createElement('option');
+        option.value = ratio;
+        option.text = formatAspectRatioOptionLabel(ratio);
+        select.append(option);
+    }
+    select.val(ratios.includes(currentValue) ? currentValue : (ratios[0] ?? ''));
+}
+
+function applyCapabilityVisibility({ preserveFocused = false } = {}) {
+    const sd = extension_settings.sd || {};
+    const profile = getActiveBackendProfileForUi();
+    const inferred = inferLegacySizingState(sd, profile);
+    const focusOpts = { preserveFocused };
+
+    // Model dropdown vs HuggingFace Model ID text input
+    $('#sd_model_block').toggle(profile.params.supportsModelSelect);
+
+    // Source-specific fine-grained toggles
+    $('#sd_google_enhance_block').toggle(profile.params.supportsGoogleEnhance);
+    $('#sd_google_duration_block').toggle(profile.params.supportsGoogleDuration);
+    $('#sd_bfl_upsampling_block').toggle(profile.params.supportsBflUpsampling);
+
+    // Sizing controls by backend protocol
+    const isPixelBudget = profile.sizingMode === 'pixel_budget';
+    const isTiered = profile.sizingMode === 'resolution_tier';
+    const isFixedSquare = profile.sizingMode === 'fixed_square_sizes';
+    const hasRatioSelect = profile.supportedAspectRatios.length > 0;
+
+    $('#sd_size_preset_block').toggle(isPixelBudget);
+    $('#sd_resolution_tier_block').toggle(isTiered);
+    $('#sd_fixed_square_size_block').toggle(isFixedSquare);
+    $('#sd_default_aspect_ratio_block').toggle(hasRatioSelect);
+
+    if (isPixelBudget) {
+        setSdControlValue('#sd_size_preset', inferred.sizePreset, focusOpts);
+    }
+    if (isTiered) {
+        populateResolutionTierSelect(profile.resolutionTiers, inferred.resolutionTier, focusOpts);
+    }
+    if (isFixedSquare) {
+        setSdControlValue('#sd_fixed_square_size', String(inferred.fixedSquareSize || 1024), focusOpts);
+    }
+    if (hasRatioSelect) {
+        populateDefaultAspectRatioSelect(profile.supportedAspectRatios, inferred.defaultAspectRatio, focusOpts);
+    }
+
+    $('#sd_custom_dimensions_block').toggle(isPixelBudget && inferred.sizePreset === 'custom');
+
+    // Sampling & negative prompt & seed visibility
+    $('#sd_steps_block').toggle(profile.params.supportsSteps);
+    $('#sd_scale_block').toggle(profile.params.supportsCfg);
+    $('#sd_sampling_sliders_row').toggle(profile.params.supportsSteps || profile.params.supportsCfg);
+    $('#sd_seed_block').toggle(profile.params.supportsSeed);
+    $('#sd_negative_prompt_block').toggle(profile.params.supportsNegativePrompt);
+    $('#sd_character_negative_prompt_block').toggle(profile.params.supportsNegativePrompt);
+
+    refreshSdSummaries();
+}
+
 function toggleSourceControls({ preserveFocused = false } = {}) {
     $('.sd_settings [data-sd-source]').each(function () {
         const source = $(this).data('sd-source').split(',');
@@ -915,6 +1030,7 @@ function toggleSourceControls({ preserveFocused = false } = {}) {
     });
     toggleMinimaxModelControls();
     refreshSdConnectionProfileUi({ preserveFocused });
+    applyCapabilityVisibility({ preserveFocused });
 }
 
 function toggleMinimaxModelControls() {
@@ -1034,6 +1150,7 @@ async function switchGenerationPreset(id) {
     applySettingsToUi();
     await refreshLoraCatalog();
     refreshGenerationPresetOptions();
+    notifySdUiSettingsUpdated();
 }
 
 async function onGenerationPresetNewClick() {
@@ -1075,6 +1192,7 @@ async function onGenerationPresetRenameClick() {
         renameGenerationPreset(bucket, preset.id, name, Date.now());
         refreshGenerationPresetOptions();
         saveSettingsDebounced();
+        notifySdUiSettingsUpdated();
     } catch (error) {
         toastr.error(String(error?.message || error), t`Image Generation`);
     }
@@ -1097,6 +1215,8 @@ async function onGenerationPresetDeleteClick() {
         saveSettingsDebounced();
         if (getGenerationPreset(bucket, bucket.currentId)) {
             await switchGenerationPreset(bucket.currentId);
+        } else {
+            notifySdUiSettingsUpdated();
         }
     } catch (error) {
         toastr.error(String(error?.message || error), t`Image Generation`);
@@ -1311,8 +1431,9 @@ function applySettingsToUiInner({ preserveFocused = false } = {}) {
 
     const resolutionId = getClosestKnownResolution();
     setSdControlValue('#sd_resolution', resolutionId, focusOpts);
+    applyCapabilityVisibility(focusOpts);
     void adjustElementScrollHeight({ skipFocused: preserveFocused });
-    sdModeSummary?.refresh();
+    refreshSdSummaries();
 }
 
 const SD_MODE_SUMMARY_FIELDS = Object.freeze({
@@ -1325,7 +1446,41 @@ const SD_MODE_SUMMARY_FIELDS = Object.freeze({
     minimalPromptProcessing: { selector: '#sd_minimal_prompt_processing', highlight: '.checkbox_label' },
 });
 
+const SD_SIZING_SUMMARY_FIELDS = Object.freeze({
+    sizePreset: { selector: '#sd_size_preset' },
+    defaultRatio: { selector: '#sd_default_aspect_ratio' },
+    resolutionTier: { selector: '#sd_resolution_tier' },
+    fixedSquareSize: { selector: '#sd_fixed_square_size' },
+    dimensions: { selector: '#sd_width_value', highlight: '#sd_dimensions_block' },
+    novelAnlasGuard: { selector: '#sd_novel_anlas_guard', highlight: '.checkbox_label' },
+});
+
+const SD_PREFIX_TIP_FIELDS = Object.freeze({
+    promptPrefix: { selector: '#sd_prompt_prefix' },
+    style: { selector: '#sd_style' },
+});
+
 let sdModeSummary = null;
+let sdSizingSummary = null;
+let sdPrefixTipSummary = null;
+
+function notifySdUiSettingsUpdated() {
+    const container = document.getElementById('sd_container');
+    container?.dispatchEvent(new CustomEvent('sd:capabilities-updated', { bubbles: true }));
+}
+
+function refreshSdSummaries() {
+    sdSizingSummary?.refresh();
+    if (sdPrefixTipSummary) {
+        sdPrefixTipSummary.refresh();
+        const hasPrefix = Boolean(String(extension_settings.sd?.prompt_prefix ?? '').trim());
+        const tipCard = document.querySelector('#sd_container .luker-bsum[data-bsum-id="sd-prefix-tip"]');
+        if (tipCard instanceof HTMLElement) {
+            tipCard.hidden = !hasPrefix;
+        }
+    }
+    sdModeSummary?.refresh();
+}
 
 function readSdModeSummaryState(rootEl) {
     const sd = extension_settings.sd || {};
@@ -1351,9 +1506,9 @@ export function mountSdModeSummary(containerEl = document.getElementById('sd_con
     if (!sdSettingsEl) {
         return null;
     }
-    const presetHr = sdSettingsEl.querySelector('.sd_generation_preset_block + hr');
+    const modeAnchor = sdSettingsEl.querySelector('#sd_mode_summary_anchor');
     const drawerContent = sdSettingsEl.querySelector('.inline-drawer-content');
-    const anchor = presetHr || drawerContent;
+    const anchor = modeAnchor || drawerContent;
     if (!anchor) {
         return null;
     }
@@ -1361,13 +1516,56 @@ export function mountSdModeSummary(containerEl = document.getElementById('sd_con
         id: 'sd-mode-summary',
         root: sdSettingsEl,
         anchor,
-        position: presetHr ? 'after' : 'prepend',
+        position: modeAnchor ? 'after' : 'prepend',
         fields: SD_MODE_SUMMARY_FIELDS,
         ariaLabel: translate('Image generation mode summary'),
         readState: readSdModeSummaryState,
         build: buildSdModeSummary,
     });
     return sdModeSummary;
+}
+
+export function mountSdSizingAndPrefixSummaries(containerEl = document.getElementById('sd_container')) {
+    const sdSettingsEl = containerEl?.querySelector?.('.sd_settings');
+    if (!sdSettingsEl) {
+        return;
+    }
+    const sizingAnchor = sdSettingsEl.querySelector('#sd_sizing_summary_anchor');
+    if (sizingAnchor) {
+        sdSizingSummary = mountBehaviorSummary({
+            id: 'sd-sizing-summary',
+            root: sdSettingsEl,
+            anchor: sizingAnchor,
+            position: 'after',
+            fields: SD_SIZING_SUMMARY_FIELDS,
+            ariaLabel: translate('Image sizing summary'),
+            readState: () => ({
+                sdSettings: extension_settings.sd || {},
+                runtimeContext: { effectiveGoogleApi: getEffectiveGoogleApiForUi() },
+                novelUnlimited: Boolean(getNovelUnlimitedImageGeneration?.()),
+                translate,
+            }),
+            build: buildSdSizingSummary,
+        });
+    }
+    const prefixAnchor = sdSettingsEl.querySelector('#sd_prefix_tip_anchor');
+    if (prefixAnchor) {
+        sdPrefixTipSummary = mountBehaviorSummary({
+            id: 'sd-prefix-tip',
+            root: sdSettingsEl,
+            anchor: prefixAnchor,
+            position: 'after',
+            fields: SD_PREFIX_TIP_FIELDS,
+            ariaLabel: translate('Common prompt prefix tip'),
+            readState: () => ({
+                promptPrefix: extension_settings.sd?.prompt_prefix ?? '',
+                promptStyleKind: getActiveBackendProfileForUi().params.promptStyleKind,
+                translate,
+            }),
+            build: buildSdPrefixTipSummary,
+        });
+    }
+    refreshSdSummaries();
 }
 
 /**
@@ -1947,6 +2145,7 @@ function onStepsInput() {
 async function onPromptPrefixInput() {
     extension_settings.sd.prompt_prefix = $('#sd_prompt_prefix').val();
     saveSettingsDebounced();
+    refreshSdSummaries();
     if (CSS.supports('field-sizing', 'content')) return;
     await resetScrollHeight($(this));
 }
@@ -2001,6 +2200,99 @@ const resolutionOptions = {
     sd_res_960x1728: { width: 960, height: 1728, name: '960x1728 (9:16, Z.AI)' },
 };
 
+function syncWidthHeightControls(width, height) {
+    extension_settings.sd.width = width;
+    extension_settings.sd.height = height;
+    $('#sd_width').val(width);
+    $('#sd_width_value').val(width);
+    $('#sd_height').val(height);
+    $('#sd_height_value').val(height);
+    $('#sd_resolution').val(getClosestKnownResolution());
+}
+
+function onSizePresetChange() {
+    const nextPreset = String($('#sd_size_preset').val() || 'custom');
+    const profile = getActiveBackendProfileForUi();
+    const inferred = inferLegacySizingState(extension_settings.sd, profile);
+    extension_settings.sd.size_preset = nextPreset;
+
+    if (nextPreset !== 'custom') {
+        const ratio = extension_settings.sd.default_aspect_ratio || inferred.defaultAspectRatio || '1:1';
+        extension_settings.sd.default_aspect_ratio = ratio;
+        const synced = computeSyncedDimensionsForControls({
+            sizePreset: nextPreset,
+            defaultAspectRatio: ratio,
+            currentWidth: extension_settings.sd.width,
+            currentHeight: extension_settings.sd.height,
+            profile,
+        });
+        syncWidthHeightControls(synced.width, synced.height);
+    }
+
+    applyCapabilityVisibility({ preserveFocused: true });
+    saveSettingsDebounced();
+    notifySdUiSettingsUpdated();
+}
+
+function onDefaultAspectRatioChange() {
+    const nextRatio = String($('#sd_default_aspect_ratio').val() || '');
+    const profile = getActiveBackendProfileForUi();
+    const inferred = inferLegacySizingState(extension_settings.sd, profile);
+    extension_settings.sd.default_aspect_ratio = nextRatio;
+
+    if (profile.sizingMode === 'pixel_budget') {
+        if (inferred.sizePreset !== 'custom') {
+            const synced = computeSyncedDimensionsForControls({
+                sizePreset: inferred.sizePreset,
+                defaultAspectRatio: nextRatio,
+                currentWidth: extension_settings.sd.width,
+                currentHeight: extension_settings.sd.height,
+                profile,
+            });
+            syncWidthHeightControls(synced.width, synced.height);
+        }
+    } else if (profile.sizingMode === 'resolution_tier' || profile.sizingMode === 'aspect_only') {
+        const synced = computeSyncedDimensionsForControls({
+            defaultAspectRatio: nextRatio,
+            resolutionTier: inferred.resolutionTier,
+            currentWidth: extension_settings.sd.width,
+            currentHeight: extension_settings.sd.height,
+            profile,
+        });
+        syncWidthHeightControls(synced.width, synced.height);
+    }
+
+    refreshSdSummaries();
+    saveSettingsDebounced();
+    notifySdUiSettingsUpdated();
+}
+
+function onResolutionTierChange() {
+    const nextTier = String($('#sd_resolution_tier').val() || '');
+    const profile = getActiveBackendProfileForUi();
+    const inferred = inferLegacySizingState(extension_settings.sd, profile);
+    extension_settings.sd.resolution_tier = nextTier;
+    const synced = computeSyncedDimensionsForControls({
+        defaultAspectRatio: inferred.defaultAspectRatio,
+        resolutionTier: nextTier,
+        currentWidth: extension_settings.sd.width,
+        currentHeight: extension_settings.sd.height,
+        profile,
+    });
+    syncWidthHeightControls(synced.width, synced.height);
+    refreshSdSummaries();
+    saveSettingsDebounced();
+    notifySdUiSettingsUpdated();
+}
+
+function onFixedSquareSizeChange() {
+    const size = Number($('#sd_fixed_square_size').val()) <= 512 ? 512 : 1024;
+    syncWidthHeightControls(size, size);
+    refreshSdSummaries();
+    saveSettingsDebounced();
+    notifySdUiSettingsUpdated();
+}
+
 function onResolutionChange() {
     const selectedOption = $('#sd_resolution').val();
     const selectedResolution = resolutionOptions[selectedOption];
@@ -2010,6 +2302,8 @@ function onResolutionChange() {
         return;
     }
 
+    extension_settings.sd.size_preset = 'custom';
+    $('#sd_size_preset').val('custom');
     $('#sd_height').val(selectedResolution.height).trigger('input');
     $('#sd_width').val(selectedResolution.width).trigger('input');
 }
@@ -2021,14 +2315,22 @@ function onSchedulerChange() {
 
 function onWidthInput() {
     extension_settings.sd.width = Number($('#sd_width').val());
+    extension_settings.sd.size_preset = 'custom';
     $('#sd_width_value').val(extension_settings.sd.width);
+    $('#sd_size_preset').val('custom');
     saveSettingsDebounced();
+    refreshSdSummaries();
+    notifySdUiSettingsUpdated();
 }
 
 function onHeightInput() {
     extension_settings.sd.height = Number($('#sd_height').val());
+    extension_settings.sd.size_preset = 'custom';
     $('#sd_height_value').val(extension_settings.sd.height);
+    $('#sd_size_preset').val('custom');
     saveSettingsDebounced();
+    refreshSdSummaries();
+    notifySdUiSettingsUpdated();
 }
 
 function onSwapDimensionsClick() {
@@ -2036,6 +2338,8 @@ function onSwapDimensionsClick() {
     const h = extension_settings.sd.width;
     extension_settings.sd.width = w;
     extension_settings.sd.height = h;
+    extension_settings.sd.size_preset = 'custom';
+    $('#sd_size_preset').val('custom');
     $('#sd_width').val(w).trigger('input');
     $('#sd_height').val(h).trigger('input');
     saveSettingsDebounced();
@@ -2069,6 +2373,7 @@ async function onSourceChange() {
             connection_profile: extension_settings.sd.connection_profile,
         });
         saveSettingsDebounced();
+        notifySdUiSettingsUpdated();
     }
 }
 
@@ -2115,6 +2420,8 @@ async function onViewAnlasClick() {
 function onNovelAnlasGuardInput() {
     extension_settings.sd.novel_anlas_guard = !!$('#sd_novel_anlas_guard').prop('checked');
     saveSettingsDebounced();
+    applyCapabilityVisibility({ preserveFocused: true });
+    notifySdUiSettingsUpdated();
 }
 
 function onNovelSmInput() {
@@ -2258,6 +2565,7 @@ function onComfyRunPodUrlInput() {
 function onHFModelInput() {
     extension_settings.sd.huggingface_model_id = $('#sd_huggingface_model_id').val();
     saveSettingsDebounced();
+    notifySdUiSettingsUpdated();
 }
 
 async function onComfyWorkflowChange() {
@@ -2444,7 +2752,10 @@ async function onModelChange() {
     }
 
     switchModelSpecificControls(extension_settings.sd.model);
+    toggleMinimaxModelControls();
+    applyCapabilityVisibility({ preserveFocused: true });
     renderReferenceConfigWarnings();
+    notifySdUiSettingsUpdated();
 
     const updateRemoteModelSources = [
         sources.auto,
@@ -2970,6 +3281,7 @@ async function loadModels() {
             $('#sd_model').val(extension_settings.sd.model).trigger('change');
         });
     }
+    applyCapabilityVisibility({ preserveFocused: true });
     renderReferenceConfigWarnings();
 }
 
@@ -7284,6 +7596,10 @@ export async function init() {
     $('#sd_vae').on('change', onVaeChange);
     $('#sd_sampler').on('change', onSamplerChange);
     $('#sd_resolution').on('change', onResolutionChange);
+    $('#sd_size_preset').on('change', onSizePresetChange);
+    $('#sd_default_aspect_ratio').on('change', onDefaultAspectRatioChange);
+    $('#sd_resolution_tier').on('change', onResolutionTierChange);
+    $('#sd_fixed_square_size').on('change', onFixedSquareSizeChange);
     $('#sd_scheduler').on('change', onSchedulerChange);
     $('#sd_prompt_prefix').on('input', onPromptPrefixInput);
     $('#sd_negative_prompt').on('input', onNegativePromptInput);
@@ -7378,14 +7694,18 @@ export async function init() {
     $('#sd_google_api').on('input', function () {
         extension_settings.sd.google_api = String($(this).val());
         refreshSdConnectionProfileUi();
+        applyCapabilityVisibility({ preserveFocused: true });
         saveSettingsDebounced();
+        notifySdUiSettingsUpdated();
     });
     $('#sd_connection_profile').on('change', async function () {
         extension_settings.sd.connection_profile = String($(this).val() || '');
         refreshSdConnectionProfileUi();
+        applyCapabilityVisibility({ preserveFocused: true });
         syncGenerationPresetFromUi('connection_profile');
         saveSettingsDebounced();
         await loadSettingOptions();
+        notifySdUiSettingsUpdated();
     });
     $('#sd_novel_url').on('input', function () {
         extension_settings.sd.novel_url = String($(this).val() || '').trim();
@@ -7408,7 +7728,9 @@ export async function init() {
             $('#sd_model').val(value);
             syncGenerationPresetFromUi('model');
             saveSettingsDebounced();
+            applyCapabilityVisibility({ preserveFocused: true });
             renderReferenceConfigWarnings();
+            notifySdUiSettingsUpdated();
         }
     });
     $('#sd_character_reference_enabled').on('input change', function () {
@@ -7601,6 +7923,7 @@ export async function init() {
     refreshGenerationPresetOptions();
     bindGenerationPresetControls();
     mountSdModeSummary();
+    mountSdSizingAndPrefixSummaries();
     [
         event_types.MAIN_API_CHANGED,
         event_types.CHATCOMPLETION_SOURCE_CHANGED,
@@ -7626,10 +7949,13 @@ export async function init() {
                 refreshGenerationPresetOptions({ preserveFocused: true });
                 return;
             }
-            sdModeSummary?.refresh();
+            refreshSdSummaries();
         });
     });
     $('.sd_settings .inline-drawer-toggle').on('click', () => {
+        refreshSdSummaries();
+    });
+    $('#sd_legacy_triggers_drawer').on('toggle', () => {
         sdModeSummary?.refresh();
     });
     $('#openai_function_calling').on('input', () => {
