@@ -32,6 +32,15 @@ import { trimTrailingSlash } from '../../../util.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { abortableDelay } from '../../../endpoints/backends/model-list-probe-utils.js';
+import { downloadGeneratedImageBuffer, fetchGeneratedMediaResponse } from './download-image.js';
+
+function isOfficialBflHost(hostname) {
+    return hostname === 'bfl.ai' || hostname.endsWith('.bfl.ai');
+}
+
+function isTrustedBflPollingHost(targetHostname, endpointHostname) {
+    return isOfficialBflHost(endpointHostname) && isOfficialBflHost(targetHostname);
+}
 import { handleSdDispatchError, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
 
 const POLL_INTERVAL_MS = 2500;
@@ -100,7 +109,8 @@ export async function dispatchSdBfl(ctx) {
         };
 
         if (String(body.model).endsWith('-ultra')) {
-            requestBody.aspect_ratio = getClosestAspectRatio(body.width, body.height);
+            const explicitAspectRatio = String(body.aspect_ratio || '').trim();
+            requestBody.aspect_ratio = explicitAspectRatio || getClosestAspectRatio(body.width, body.height);
             delete requestBody.steps;
             delete requestBody.guidance;
             delete requestBody.width;
@@ -159,10 +169,11 @@ export async function dispatchSdBfl(ctx) {
         while (true) {
             await abortableDelay(POLL_INTERVAL_MS, ctx.signal);
 
-            // The bfl.ai API requires authentication on the polling request as well
-            const statusResult = await ctx.fetch(pollingUrl, {
-                headers: authHeaders,
-                signal: ctx.signal,
+            // The bfl.ai API requires authentication on the polling request as well;
+            // scope auth headers to same-host or official *.bfl.ai regional hosts and guard cross-host SSRF.
+            const statusResult = await fetchGeneratedMediaResponse(pollingUrl, bflUrl, ctx, {
+                sameHostHeaders: authHeaders,
+                isTrustedAuthHost: isTrustedBflPollingHost,
             });
 
             if (!statusResult.ok) {
@@ -181,9 +192,8 @@ export async function dispatchSdBfl(ctx) {
 
             if (statusData?.status === 'Ready') {
                 const { sample } = statusData.result;
-                const fetchResult = await ctx.fetch(sample, { signal: ctx.signal });
-                const fetchData = await fetchResult.arrayBuffer();
-                const image = Buffer.from(fetchData).toString('base64');
+                const buffer = await downloadGeneratedImageBuffer(sample, bflUrl, ctx);
+                const image = buffer.toString('base64');
                 ctx.inspection.completeImage({ format: 'jpeg', data: image });
 
                 const encoder = new TextEncoder();

@@ -24,7 +24,14 @@ import { getVertexApiHost } from './vertex-host.js';
 const API_MAKERSUITE = 'https://generativelanguage.googleapis.com';
 
 // Vertex AI authentication helper functions
-export async function getVertexAIAuth(request, { signal } = {}) {
+function readGoogleRequestSecret(request, key, readSecretFn) {
+    if (typeof readSecretFn === 'function') {
+        return String(readSecretFn(key) || '');
+    }
+    return resolveRequestSecret(request, key);
+}
+
+export async function getVertexAIAuth(request, { signal, fetchFn, readSecret } = {}) {
     const authMode = request.body.vertexai_auth_mode || 'express';
     const { mode } = resolveEndpointMode(request.body);
 
@@ -36,8 +43,12 @@ export async function getVertexAIAuth(request, { signal } = {}) {
         };
     }
 
+    const strictSecretId = Boolean(request.body.strict_secret_id);
+    const requestedSecretId = parseRequestedSecretId(request);
+    const skipGlobalFallback = strictSecretId && !requestedSecretId;
+
     if (authMode === 'express') {
-        const apiKey = resolveRequestSecret(request, SECRET_KEYS.VERTEXAI);
+        const apiKey = skipGlobalFallback ? '' : readGoogleRequestSecret(request, SECRET_KEYS.VERTEXAI, readSecret);
         if (apiKey) {
             return {
                 authHeader: `Bearer ${apiKey}`,
@@ -52,17 +63,26 @@ export async function getVertexAIAuth(request, { signal } = {}) {
                 authType: 'keyless',
             };
         }
+        if (skipGlobalFallback) {
+            throw new SecretResolutionError(
+                400,
+                'secret_missing',
+                'API key for the selected connection profile is missing.',
+            );
+        }
         throw Object.assign(new Error('API key is required for Vertex AI Express mode'), { status: 400 });
     } else if (authMode === 'full') {
         // Get service account JSON from backend storage
-        const serviceAccountJson = resolveRequestSecret(request, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
+        const serviceAccountJson = skipGlobalFallback
+            ? ''
+            : readGoogleRequestSecret(request, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT, readSecret);
 
         if (serviceAccountJson) {
             try {
                 const serviceAccount = JSON.parse(serviceAccountJson);
                 const projectId = getProjectIdFromServiceAccount(serviceAccount);
                 const jwtToken = await generateJWTToken(serviceAccount);
-                const accessToken = await getAccessToken(jwtToken, { signal });
+                const accessToken = await getAccessToken(jwtToken, { signal, fetchFn });
                 return {
                     authHeader: `Bearer ${accessToken}`,
                     projectId,
@@ -82,6 +102,13 @@ export async function getVertexAIAuth(request, { signal } = {}) {
                 apiKey: '',
                 authType: 'keyless',
             };
+        }
+        if (skipGlobalFallback) {
+            throw new SecretResolutionError(
+                400,
+                'secret_missing',
+                'Service Account JSON for the selected connection profile is missing.',
+            );
         }
         throw Object.assign(new Error('Service Account JSON is required for Vertex AI Full mode'), { status: 400 });
     }
@@ -123,8 +150,9 @@ export async function generateJWTToken(serviceAccount) {
     return `${signatureInput}.${signature}`;
 }
 
-export async function getAccessToken(jwtToken, { signal } = {}) {
-    const response = await fetch('https://oauth2.googleapis.com/token', {
+export async function getAccessToken(jwtToken, { signal, fetchFn } = {}) {
+    const requestFetch = typeof fetchFn === 'function' ? fetchFn : fetch;
+    const response = await requestFetch('https://oauth2.googleapis.com/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -170,7 +198,7 @@ export function getProjectIdFromServiceAccount(serviceAccount) {
  * @param {string} endpoint API endpoint (default: 'generateContent')
  * @returns {Promise<{url: string, headers: object, apiName: string, baseUrl: string, safetySettings: object[]}>} URL, headers, and API name
  */
-export async function getGoogleApiConfig(request, model, endpoint = 'generateContent', { signal } = {}) {
+export async function getGoogleApiConfig(request, model, endpoint = 'generateContent', { signal, fetchFn, readSecret } = {}) {
     const useVertexAi = request.body.api === 'vertexai';
     const region = request.body.vertexai_region || 'us-central1';
     const apiName = useVertexAi ? 'Google Vertex AI' : 'Google AI Studio';
@@ -185,7 +213,7 @@ export async function getGoogleApiConfig(request, model, endpoint = 'generateCon
     if (useVertexAi) {
         // Get endpoint origin and authentication for Vertex AI
         const { origin } = resolveVertexBaseUrl(request.body, region, getVertexApiHost);
-        const { authHeader, apiKey, projectId: authProjectId, authType } = await getVertexAIAuth(request, { signal });
+        const { authHeader, apiKey, projectId: authProjectId, authType } = await getVertexAIAuth(request, { signal, fetchFn, readSecret });
         baseUrl = `${origin}/v1`;
 
         if (authType === 'proxy') {
@@ -210,7 +238,7 @@ export async function getGoogleApiConfig(request, model, endpoint = 'generateCon
             let projectId = authProjectId;
             if (!projectId) {
                 // Fallback when getVertexAIAuth is stubbed without projectId
-                const serviceAccountJson = resolveRequestSecret(request, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT);
+                const serviceAccountJson = readGoogleRequestSecret(request, SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT, readSecret);
                 if (!serviceAccountJson) {
                     throw Object.assign(new Error('Vertex AI Service Account JSON is missing.'), { status: 400 });
                 }
@@ -245,7 +273,7 @@ export async function getGoogleApiConfig(request, model, endpoint = 'generateCon
                     }
                     return '';
                 }
-                return resolveRequestSecret(request, SECRET_KEYS.MAKERSUITE);
+                return readGoogleRequestSecret(request, SECRET_KEYS.MAKERSUITE, readSecret);
             },
         });
         const apiUrl = trimTrailingSlash(endpointConfig.url);

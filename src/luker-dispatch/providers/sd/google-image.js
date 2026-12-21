@@ -3,72 +3,69 @@
 import mime from 'mime-types';
 
 import { createDispatchHttpError } from '../../context.js';
-import { SECRET_KEYS } from '../../../secrets/manager.js';
+import { SECRET_KEYS, SecretResolutionError } from '../../../secrets/manager.js';
 import { getGoogleApiConfig } from '../../../google/api-config.js';
-import { getVertexApiHost } from '../../../google/vertex-host.js';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
-import { getConfigValue, trimTrailingSlash } from '../../../util.js';
-import { formatReferenceCaption, handleSdDispatchError, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
-
-const API_MAKERSUITE = 'https://generativelanguage.googleapis.com';
+import { getConfigValue, isValidHostLabel } from '../../../util.js';
+import { resolveEndpointMode } from '../../../util/upstream-endpoint.js';
+import { formatReferenceCaption, handleSdDispatchError } from './sd-auth.js';
 
 export function isGeminiNativeImageModel(model) {
     const m = String(model || '').trim().toLowerCase();
     return Boolean(m) && !/^imagen|^imagegeneration|^veo/i.test(m);
 }
 
+function normalizeGoogleDispatchBody(body = {}) {
+    const reverseProxy = String(body.reverse_proxy || '').trim();
+    const apiUrl = String(body.api_url || '').trim();
+    const baseUrl = String(body.base_url || '').trim();
+    const effectiveBaseUrl = apiUrl || baseUrl;
+    if (!reverseProxy && effectiveBaseUrl && body.base_url !== effectiveBaseUrl) {
+        return { ...body, base_url: effectiveBaseUrl };
+    }
+    return body;
+}
+
 async function buildGoogleDispatchTarget(ctx, model, endpoint) {
-    const body = ctx.body || {};
-    const useVertexAi = body.api === 'vertexai';
-    const customApiUrl = trimTrailingSlash(resolveSdApiUrl(body));
+    const normalizedBody = normalizeGoogleDispatchBody(ctx.body || {});
+    const useVertexAi = normalizedBody.api === 'vertexai';
 
-    if (!useVertexAi) {
-        const key = resolveSdSecret(ctx, [SECRET_KEYS.MAKERSUITE]);
-        const baseHost = customApiUrl || API_MAKERSUITE;
-        const apiVersion = getConfigValue('gemini.apiVersion', 'v1beta');
-        const hasVersion = /\/v1(?:beta\d*)?$/i.test(baseHost);
-        const baseUrl = hasVersion ? baseHost : `${baseHost}/${apiVersion}`;
-        return {
-            url: `${baseUrl}/models/${model}:${endpoint}`,
-            headers: {
-                'Content-Type': 'application/json',
-                ...(key ? { 'x-goog-api-key': key } : {}),
-            },
-            key,
-            isVertex: false,
-        };
+    if (useVertexAi) {
+        const region = normalizedBody.vertexai_region || 'us-central1';
+        if (!isValidHostLabel(region)) {
+            throw createDispatchHttpError('Vertex AI region is not valid.', 400);
+        }
     }
 
-    if (String(body.secret_id || '').trim() || customApiUrl) {
-        const key = resolveSdSecret(ctx, [SECRET_KEYS.VERTEXAI, SECRET_KEYS.MAKERSUITE]);
-        const region = String(body.vertexai_region || 'us-central1').trim();
-        const projectId = String(body.vertexai_express_project_id || '').trim();
-        const defaultHost = `${getVertexApiHost(region)}/v1`;
-        const baseUrl = customApiUrl
-            ? (/\/v\d+$/i.test(customApiUrl) ? customApiUrl : `${customApiUrl}/v1`)
-            : defaultHost;
-        const url = projectId
-            ? `${baseUrl}/projects/${projectId}/locations/${region}/publishers/google/models/${model}:${endpoint}`
-            : `${baseUrl}/publishers/google/models/${model}:${endpoint}`;
-        return {
-            url,
-            headers: {
-                'Content-Type': 'application/json',
-                ...(key ? { 'x-goog-api-key': key } : {}),
-            },
-            key,
-            isVertex: true,
-        };
+    const fakeReq = {
+        body: normalizedBody,
+        user: { directories: ctx.user?.directories },
+    };
+    const cfg = await getGoogleApiConfig(fakeReq, model, endpoint, {
+        signal: ctx.signal,
+        fetchFn: ctx.fetch,
+        readSecret: typeof ctx.secrets?.read === 'function'
+            ? (secretKey) => ctx.secrets.read(secretKey)
+            : undefined,
+    });
+
+    const { mode } = resolveEndpointMode(normalizedBody);
+    const key = cfg.headers['x-goog-api-key']
+        ?? (typeof cfg.headers.Authorization === 'string' ? cfg.headers.Authorization.replace(/^Bearer\s+/i, '') : '');
+    if (!useVertexAi && mode === 'official' && !key) {
+        throw new SecretResolutionError(
+            400,
+            'secret_missing',
+            `No API key configured for ${SECRET_KEYS.MAKERSUITE}.`,
+        );
     }
 
-    const fakeReq = { body, user: { directories: ctx.user?.directories } };
-    const cfg = await getGoogleApiConfig(fakeReq, model, endpoint, { signal: ctx.signal });
     return {
         url: cfg.url,
         headers: cfg.headers,
-        key: cfg.headers['x-goog-api-key'] || cfg.headers.Authorization || '',
-        isVertex: true,
+        key,
+        isVertex: useVertexAi,
     };
 }
 
@@ -103,11 +100,16 @@ export async function dispatchSdGoogleImage(ctx) {
             parts.push({ text: promptText });
 
             const aspectRatio = String(body.aspect_ratio || '').trim();
+            const rawImageSize = String(body.image_size || '').trim().toUpperCase();
+            const imageSize = /^(?:1K|2K|4K)$/.test(rawImageSize) ? rawImageSize : '';
+            const imageConfig = {};
+            if (aspectRatio) imageConfig.aspectRatio = aspectRatio;
+            if (imageSize) imageConfig.imageSize = imageSize;
             const requestBody = {
                 contents: [{ role: 'user', parts }],
                 generationConfig: {
                     responseModalities: ['TEXT', 'IMAGE'],
-                    ...(aspectRatio ? { imageConfig: { aspectRatio } } : {}),
+                    ...(Object.keys(imageConfig).length > 0 ? { imageConfig } : {}),
                     ...(Number.isInteger(Number(body.seed)) && Number(body.seed) >= 0 ? { seed: Number(body.seed) } : {}),
                 },
             };
@@ -148,6 +150,10 @@ export async function dispatchSdGoogleImage(ctx) {
         const { url, headers, key, isVertex } = await buildGoogleDispatchTarget(ctx, model, 'predict');
         const isDeprecated = model.startsWith('imagegeneration');
         const personGeneration = getConfigValue('gemini.image.personGeneration', 'allow_adult');
+        const rawImageSize = String(body.image_size || '').trim().toUpperCase();
+        const sampleImageSize = /^imagen-4/i.test(model) && /^(?:1K|2K)$/.test(rawImageSize)
+            ? rawImageSize
+            : undefined;
         const requestBody = {
             instances: [{ prompt: String(body.prompt || '') }],
             parameters: {
@@ -156,14 +162,17 @@ export async function dispatchSdGoogleImage(ctx) {
                 enhancePrompt: isVertex ? Boolean(body.enhance ?? false) : undefined,
                 negativePrompt: isVertex ? (body.negative_prompt || undefined) : undefined,
                 aspectRatio: String(body.aspect_ratio || '1:1'),
+                sampleImageSize,
                 personGeneration: !isDeprecated && personGeneration ? personGeneration : undefined,
                 language: isVertex ? 'auto' : undefined,
-                safetySetting: !isDeprecated ? (isVertex ? 'block_only_high' : 'block_low_and_above') : undefined,
+                safetySetting: !isDeprecated && isVertex ? 'block_only_high' : undefined,
                 addWatermark: isVertex ? false : undefined,
-                outputOptions: {
-                    mimeType: 'image/jpeg',
-                    compressionQuality: 100,
-                },
+                outputOptions: isVertex
+                    ? {
+                        mimeType: 'image/jpeg',
+                        compressionQuality: 100,
+                    }
+                    : undefined,
             },
         };
 
@@ -186,12 +195,15 @@ export async function dispatchSdGoogleImage(ctx) {
         }
 
         const data = await result.json();
-        const imagePart = data?.predictions?.[0]?.bytesBase64Encoded;
+        const prediction = data?.predictions?.[0];
+        const imagePart = prediction?.bytesBase64Encoded;
         if (!imagePart) {
             throw new Error('No image data found in Google Imagen response.');
         }
-        ctx.inspection.completeImage({ format: 'jpg', data: imagePart });
-        ctx.emit.chunk(new TextEncoder().encode(JSON.stringify({ image: imagePart, format: 'jpg' })));
+        const rawExt = prediction?.mimeType ? mime.extension(prediction.mimeType) : '';
+        const format = rawExt ? (rawExt === 'jpeg' ? 'jpg' : rawExt) : 'jpg';
+        ctx.inspection.completeImage({ format, data: imagePart });
+        ctx.emit.chunk(new TextEncoder().encode(JSON.stringify({ image: imagePart, format })));
         ctx.emit.end();
     } catch (error) {
         handleSdDispatchError(ctx, error);

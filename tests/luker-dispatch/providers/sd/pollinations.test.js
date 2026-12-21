@@ -81,15 +81,19 @@ describe('dispatchSdPollinations', () => {
         expect(init.signal).toBeDefined();
     });
 
-    test('missing API key → emit.error, no fetch', async () => {
-        const fetchMock = jest.fn();
+    test('missing API key → succeeds anonymously without Authorization header', async () => {
+        const fetchMock = jest.fn(async () => new Response(Buffer.from([5, 6, 7]), {
+            status: 200,
+            headers: { 'content-type': 'image/png' },
+        }));
         const ctx = fakeCtx({ secret: '', onFetch: fetchMock });
         await dispatchSdPollinations(ctx);
 
-        expect(fetchMock).not.toHaveBeenCalled();
-        const errs = ctx._emitted.filter(e => e.kind === 'error');
-        expect(errs).toHaveLength(1);
-        expect(errs[0].error.message).toMatch(/key/i);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const [, init] = fetchMock.mock.calls[0];
+        expect(init.headers.Authorization).toBeUndefined();
+        expect(ctx._emitted.filter(e => e.kind === 'error')).toHaveLength(0);
+        expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(1);
     });
 
     test('upstream 500 → head+chunk+end with raw error body (no emit.error)', async () => {

@@ -48,9 +48,10 @@ export async function dispatchSdMinimax(ctx) {
         return;
     }
 
+    const customApiUrl = resolveSdApiUrl(body);
     let key;
     try {
-        key = resolveSdSecret(ctx, [SECRET_KEYS.MINIMAX]);
+        key = resolveSdSecret(ctx, [SECRET_KEYS.MINIMAX], { allowEmpty: Boolean(customApiUrl) });
     } catch (err) {
         console.warn('MiniMax key not found.');
         const tagged = attachDispatchHttpStatus(err, 400);

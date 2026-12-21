@@ -51,9 +51,10 @@ export async function dispatchSdXai(ctx) {
     const body = ctx.body || {};
     ctx.inspection.startImage(extractImageMeta('xai', body));
 
+    const customApiUrl = resolveSdApiUrl(body);
     let key;
     try {
-        key = resolveSdSecret(ctx, [SECRET_KEYS.XAI]);
+        key = resolveSdSecret(ctx, [SECRET_KEYS.XAI], { allowEmpty: Boolean(customApiUrl) });
     } catch (err) {
         console.warn('xAI key not found.');
         const tagged = attachDispatchHttpStatus(err, 400);

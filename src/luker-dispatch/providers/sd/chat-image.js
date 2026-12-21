@@ -18,8 +18,12 @@ export async function dispatchSdChatImage(ctx) {
     ctx.inspection.startImage(extractImageMeta('chat_image', body));
 
     try {
-        const url = normalizeChatCompletionsUrl(resolveSdApiUrl(body) || 'https://api.openai.com/v1');
-        const key = resolveSdSecret(ctx, [SECRET_KEYS.CUSTOM], { includeAllChatKeys: true });
+        const customApiUrl = resolveSdApiUrl(body);
+        const url = normalizeChatCompletionsUrl(customApiUrl || 'https://api.openai.com/v1');
+        const key = resolveSdSecret(ctx, [SECRET_KEYS.CUSTOM], {
+            allowEmpty: Boolean(customApiUrl),
+            includeAllChatKeys: true,
+        });
         const model = String(body.model || '').trim();
         if (!model) {
             throw createDispatchHttpError('Chat image model is empty.', 400);
@@ -75,7 +79,7 @@ export async function dispatchSdChatImage(ctx) {
         }
 
         const data = await result.json();
-        const extracted = await extractImageFromChatCompletionResponse(data, ctx.fetch, ctx.signal);
+        const extracted = await extractImageFromChatCompletionResponse(data, url, ctx);
         ctx.inspection.completeImage({ format: extracted.format, data: extracted.image });
         ctx.emit.chunk(new TextEncoder().encode(JSON.stringify(extracted)));
         ctx.emit.end();

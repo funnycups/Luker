@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import http from 'node:http';
 import { jest } from '@jest/globals';
 import { dispatchSdAimlapi } from '../../../../../src/luker-dispatch/providers/sd/aimlapi.js';
 import { SecretResolutionError } from '../../../../../src/secrets/manager.js';
 
-function fakeCtx({ body = {}, onFetch, secret = 'aiml-key', signal } = {}) {
+function fakeCtx({ body = {}, onFetch, onUntrustedFetch, secret = 'aiml-key', signal } = {}) {
     const emitted = [];
     const ac = new AbortController();
     return {
@@ -11,6 +12,7 @@ function fakeCtx({ body = {}, onFetch, secret = 'aiml-key', signal } = {}) {
         user: { handle: 'u', directories: {}, profile: { handle: 'u' } },
         signal: signal || ac.signal,
         fetch: onFetch || jest.fn(async () => new Response(JSON.stringify({ images: [{ b64_json: 'ZmFrZQ==' }] }), { status: 200, headers: { 'content-type': 'application/json' } })),
+        untrustedFetch: onUntrustedFetch,
         secrets: {
             read: jest.fn((key, opts) => {
                 if (!secret && opts?.required) {
@@ -52,18 +54,41 @@ describe('dispatchSdAimlapi', () => {
         expect(init.signal).toBeDefined();
     });
 
-    test('url fallback: fetches image URL, base64 encodes', async () => {
-        let callN = 0;
-        const fetchMock = jest.fn(async () => {
-            callN++;
-            if (callN === 1) return new Response(JSON.stringify({ data: [{ url: 'https://cdn.example/x.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
-            return new Response(Buffer.from([1, 2, 3]), { status: 200 });
-        });
-        const ctx = fakeCtx({ onFetch: fetchMock });
+    test('url fallback: fetches cross-host image URL via untrustedFetch SSRF agent, base64 encodes', async () => {
+        const fetchMock = jest.fn(async () => new Response(JSON.stringify({ data: [{ url: 'https://cdn.example/x.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } }));
+        const untrustedFetch = jest.fn(async () => new Response(Buffer.from([1, 2, 3]), { status: 200 }));
+        const ctx = fakeCtx({ onFetch: fetchMock, onUntrustedFetch: untrustedFetch });
         await dispatchSdAimlapi(ctx);
         const chunks = ctx._emitted.filter(e => e.kind === 'chunk');
         const payload = JSON.parse(chunkToStr(chunks[0]));
         expect(payload.data).toBe(Buffer.from([1, 2, 3]).toString('base64'));
+        expect(untrustedFetch).toHaveBeenCalledTimes(1);
+        expect(untrustedFetch.mock.calls[0][1].agent).toBeDefined();
+    });
+
+    test('blocks cross-host private-network image URLs with getUntrustedRequestAgent', async () => {
+        let privateHits = 0;
+        const privateServer = http.createServer((_req, res) => {
+            privateHits += 1;
+            res.writeHead(200, { 'content-type': 'image/png' });
+            res.end(Buffer.from([9, 9, 9]));
+        });
+        await new Promise(resolve => privateServer.listen(0, '127.0.0.1', resolve));
+        const { port } = privateServer.address();
+        try {
+            const fetchMock = jest.fn(async () => new Response(
+                JSON.stringify({ data: [{ url: `http://127.0.0.1:${port}/secret.png` }] }),
+                { status: 200, headers: { 'content-type': 'application/json' } },
+            ));
+            const ctx = fakeCtx({ onFetch: fetchMock });
+            await dispatchSdAimlapi(ctx);
+            expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(0);
+            expect(ctx._emitted.filter(e => e.kind === 'error').length).toBeGreaterThan(0);
+            expect(privateHits).toBe(0);
+        } finally {
+            privateServer.closeAllConnections?.();
+            await new Promise(resolve => privateServer.close(resolve));
+        }
     });
 
     test('missing API key → emit.error, no fetch', async () => {

@@ -3,7 +3,7 @@ import { jest } from '@jest/globals';
 import { dispatchSdZai } from '../../../../../src/luker-dispatch/providers/sd/zai.js';
 import { SecretResolutionError } from '../../../../../src/secrets/manager.js';
 
-function fakeCtx({ body = {}, onFetch, secret = 'zai-key', signal } = {}) {
+function fakeCtx({ body = {}, onFetch, onUntrustedFetch, secret = 'zai-key', signal } = {}) {
     const emitted = [];
     const ac = new AbortController();
     return {
@@ -11,6 +11,7 @@ function fakeCtx({ body = {}, onFetch, secret = 'zai-key', signal } = {}) {
         user: { handle: 'u', directories: {}, profile: { handle: 'u' } },
         signal: signal || ac.signal,
         fetch: onFetch,
+        untrustedFetch: onUntrustedFetch,
         secrets: {
             read: jest.fn((key, opts) => {
                 if (!secret && opts?.required) {
@@ -37,15 +38,10 @@ function fakeCtx({ body = {}, onFetch, secret = 'zai-key', signal } = {}) {
 const chunkToStr = (c) => Buffer.from(c.data).toString('utf8');
 
 describe('dispatchSdZai', () => {
-    test('happy path (.z.ai host): emits {image, format}', async () => {
-        const fetchMock = jest.fn(async (url) => {
-            const s = String(url);
-            if (s === 'https://api.z.ai/api/paas/v4/images/generations') {
-                return new Response(JSON.stringify({ data: [{ url: 'https://cdn.z.ai/x.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
-            }
-            return new Response(Buffer.from([1, 2, 3]), { status: 200 });
-        });
-        const ctx = fakeCtx({ onFetch: fetchMock });
+    test('happy path (.z.ai CDN): uses untrustedFetch with SSRF agent and emits {image, format}', async () => {
+        const fetchMock = jest.fn(async () => new Response(JSON.stringify({ data: [{ url: 'https://cdn.z.ai/x.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } }));
+        const untrustedFetch = jest.fn(async () => new Response(Buffer.from([1, 2, 3]), { status: 200 }));
+        const ctx = fakeCtx({ onFetch: fetchMock, onUntrustedFetch: untrustedFetch });
         await dispatchSdZai(ctx);
         const chunks = ctx._emitted.filter(e => e.kind === 'chunk');
         const payload = JSON.parse(chunkToStr(chunks[0]));
@@ -54,43 +50,45 @@ describe('dispatchSdZai', () => {
         const [, firstInit] = fetchMock.mock.calls[0];
         expect(firstInit.headers.Authorization).toBe('Bearer zai-key');
         expect(firstInit.signal).toBeDefined();
+        expect(untrustedFetch).toHaveBeenCalledTimes(1);
+        expect(untrustedFetch.mock.calls[0][1].agent).toBeDefined();
     });
 
-    test('.ufileos.com host also accepted', async () => {
-        const fetchMock = jest.fn(async (url) => {
-            const s = String(url);
-            if (s.includes('paas')) {
-                return new Response(JSON.stringify({ data: [{ url: 'https://obj.ufileos.com/x.jpg' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
-            }
-            return new Response(Buffer.from([9]), { status: 200 });
+    test('open.bigmodel.cn and custom gateway CDNs are accepted via untrustedFetch SSRF guard', async () => {
+        const fetchMock = jest.fn(async () => new Response(JSON.stringify({ data: [{ url: 'https://sfile.chatglm.cn/img/x.jpg' }] }), { status: 200, headers: { 'content-type': 'application/json' } }));
+        const untrustedFetch = jest.fn(async () => new Response(Buffer.from([9]), { status: 200 }));
+        const ctx = fakeCtx({
+            body: { api_url: 'https://open.bigmodel.cn/api/paas/v4' },
+            secret: '',
+            onFetch: fetchMock,
+            onUntrustedFetch: untrustedFetch,
         });
-        const ctx = fakeCtx({ onFetch: fetchMock });
         await dispatchSdZai(ctx);
         expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(1);
+        expect(fetchMock.mock.calls[0][1].headers.Authorization).toBeUndefined();
+        expect(untrustedFetch).toHaveBeenCalledTimes(1);
+        expect(untrustedFetch.mock.calls[0][1].agent).toBeDefined();
     });
 
-    test('foreign hostname rejected (whitelist guard)', async () => {
-        const fetchMock = jest.fn(async () => new Response(JSON.stringify({ data: [{ url: 'https://evil.example.com/x.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    test('non-web image URL protocol rejected', async () => {
+        const fetchMock = jest.fn(async () => new Response(JSON.stringify({ data: [{ url: 'file:///etc/passwd' }] }), { status: 200, headers: { 'content-type': 'application/json' } }));
         const ctx = fakeCtx({ onFetch: fetchMock });
         await dispatchSdZai(ctx);
         expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(0);
         const errs = ctx._emitted.filter(e => e.kind === 'error');
         expect(errs.length).toBeGreaterThan(0);
-        expect(errs[0].error.message).toMatch(/hostname/i);
+        expect(errs[0].error.message).toMatch(/invalid image URL/i);
     });
 
     test('404 retry then success', async () => {
         let imgAttempts = 0;
-        const fetchMock = jest.fn(async (url) => {
-            const s = String(url);
-            if (s.includes('paas')) {
-                return new Response(JSON.stringify({ data: [{ url: 'https://cdn.z.ai/x.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
-            }
+        const fetchMock = jest.fn(async () => new Response(JSON.stringify({ data: [{ url: 'https://cdn.z.ai/x.png' }] }), { status: 200, headers: { 'content-type': 'application/json' } }));
+        const untrustedFetch = jest.fn(async () => {
             imgAttempts++;
             if (imgAttempts === 1) return new Response('nope', { status: 404 });
             return new Response(Buffer.from([1]), { status: 200 });
         });
-        const ctx = fakeCtx({ onFetch: fetchMock });
+        const ctx = fakeCtx({ onFetch: fetchMock, onUntrustedFetch: untrustedFetch });
         await dispatchSdZai(ctx);
         expect(imgAttempts).toBeGreaterThanOrEqual(2);
         expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(1);

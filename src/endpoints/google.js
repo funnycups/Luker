@@ -14,7 +14,7 @@ import {
     getGoogleApiConfig,
 } from '../google/api-config.js';
 import { getVertexApiHost } from '../google/vertex-host.js';
-import { SECRET_KEYS, parseRequestedSecretId, resolveRequestSecret } from './secrets.js';
+import { SECRET_KEYS, SecretResolutionError, parseRequestedSecretId, resolveRequestSecret } from './secrets.js';
 import { isValidHostLabel } from '../util.js';
 import { resolveEndpointMode } from '../util/upstream-endpoint.js';
 
@@ -51,8 +51,10 @@ function resolveGoogleTtsModel(model, api, customRoute) {
 
     return model ? GEMINI_TTS_REPLACEMENTS.get(model) ?? model : DEFAULT_GEMINI_TTS_MODEL;
 }
-import { abortableDelay, assertSavedSecretAllowedForUrl, isAbortError } from './backends/model-list-probe-utils.js';
+import { ProbeError, abortableDelay, assertSavedSecretAllowedForUrl, isAbortError } from './backends/model-list-probe-utils.js';
+import { createProxyBoundFetch, createRequestProxyAgent } from '../request-proxy.js';
 import { runLukerDispatch } from '../luker-dispatch/runner.js';
+import { fetchGeneratedMediaResponse } from '../luker-dispatch/providers/sd/download-image.js';
 import { dispatchSdGoogleImage } from '../luker-dispatch/providers/sd/google-image.js';
 
 export {
@@ -86,6 +88,19 @@ function createCompleteWavFile(pcmData, sampleRate) {
     return Buffer.concat([header, pcmData]);
 }
 
+function normalizeGoogleMediaRequest(request) {
+    const reverseProxy = String(request.body?.reverse_proxy || '').trim();
+    const apiUrl = String(request.body?.api_url || '').trim();
+    const baseUrl = String(request.body?.base_url || '').trim();
+    const effectiveBaseUrl = apiUrl || baseUrl;
+    if (!reverseProxy && effectiveBaseUrl && request.body?.base_url !== effectiveBaseUrl) {
+        return Object.assign(Object.create(request), {
+            body: { ...request.body, base_url: effectiveBaseUrl },
+        });
+    }
+    return request;
+}
+
 async function assertGoogleSavedSecretAllowed(request, { mode: guardMode = 'cc' } = {}) {
     if (request.body.api === 'vertexai') {
         const region = request.body.vertexai_region || 'us-central1';
@@ -99,9 +114,18 @@ async function assertGoogleSavedSecretAllowed(request, { mode: guardMode = 'cc' 
         return;
     }
 
+    const strictSecretId = Boolean(request.body.strict_secret_id);
+    const requestedSecretId = parseRequestedSecretId(request);
+    if (strictSecretId && !requestedSecretId) {
+        return;
+    }
+
     if (request.body.api === 'vertexai') {
         const region = request.body.vertexai_region || 'us-central1';
         const authMode = request.body.vertexai_auth_mode || 'express';
+        if (authMode !== 'express' && authMode !== 'full') {
+            throw Object.assign(new Error(`Unsupported Vertex AI authentication mode: ${authMode}`), { status: 400 });
+        }
         const secretKey = authMode === 'full'
             ? SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT
             : SECRET_KEYS.VERTEXAI;
@@ -116,11 +140,6 @@ async function assertGoogleSavedSecretAllowed(request, { mode: guardMode = 'cc' 
         return;
     }
 
-    const strictSecretId = Boolean(request.body.strict_secret_id);
-    const requestedSecretId = parseRequestedSecretId(request);
-    if (strictSecretId && !requestedSecretId) {
-        return;
-    }
     const savedSecret = resolveRequestSecret(request, SECRET_KEYS.MAKERSUITE);
     if (savedSecret) {
         await assertSavedSecretAllowedForUrl(request, {
@@ -350,10 +369,22 @@ router.post('/generate-native-tts', async (request, response) => {
     }
 });
 
-router.post('/generate-image', (req, res) => runLukerDispatch(req, res, {
-    endpoint: 'sd/google',
-    select: () => dispatchSdGoogleImage,
-}));
+router.post('/generate-image', async (req, res) => {
+    const imageRequest = normalizeGoogleMediaRequest(req);
+    try {
+        await assertGoogleSavedSecretAllowed(imageRequest, { mode: 'media' });
+    } catch (error) {
+        if (error instanceof ProbeError || error instanceof SecretResolutionError || (Number.isInteger(error?.status) && error.status >= 400 && error.status < 600)) {
+            return res.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
+        console.error('Google image generation guard failed:', error);
+        return res.sendStatus(500);
+    }
+    return runLukerDispatch(imageRequest, res, {
+        endpoint: 'sd/google',
+        select: () => dispatchSdGoogleImage,
+    });
+});
 
 router.post('/generate-video', async (request, response) => {
     const controller = new AbortController();
@@ -365,16 +396,21 @@ router.post('/generate-video', async (request, response) => {
     response.on('close', onResponseClose);
 
     try {
-        const videoRequest = (!request.body?.reverse_proxy && !request.body?.base_url && request.body?.api_url)
-            ? Object.assign(Object.create(request), { body: { ...request.body, base_url: request.body.api_url } })
-            : request;
+        const videoRequest = normalizeGoogleMediaRequest(request);
+        let proxyAgent;
+        try {
+            proxyAgent = createRequestProxyAgent(videoRequest.body?.network_proxy);
+        } catch (proxyErr) {
+            throw Object.assign(new Error(proxyErr?.message || 'Invalid network proxy URL.'), { status: 400 });
+        }
+        const proxyFetch = createProxyBoundFetch(fetch, proxyAgent);
         const model = request.body.model || 'veo-3.1-generate-preview';
         await assertGoogleSavedSecretAllowed(videoRequest, { mode: 'media' });
         const { url, headers, apiName, baseUrl } = await getGoogleApiConfig(
             videoRequest,
             model,
             'predictLongRunning',
-            { signal: controller.signal },
+            { signal: controller.signal, fetchFn: proxyFetch },
         );
         const useVertexAi = request.body.api === 'vertexai';
 
@@ -396,7 +432,7 @@ router.post('/generate-video', async (request, response) => {
         };
 
         console.debug(`${apiName} video generation request:`, model, requestBody);
-        const videoJobResponse = await fetch(url, {
+        const videoJobResponse = await proxyFetch(url, {
             method: 'POST',
             headers: headers,
             body: JSON.stringify(requestBody),
@@ -430,10 +466,10 @@ router.post('/generate-video', async (request, response) => {
                     videoRequest,
                     model,
                     'fetchPredictOperation',
-                    { signal: controller.signal },
+                    { signal: controller.signal, fetchFn: proxyFetch },
                 );
 
-                const pollResponse = await fetch(pollUrl, {
+                const pollResponse = await proxyFetch(pollUrl, {
                     method: 'POST',
                     headers: pollHeaders,
                     body: JSON.stringify({ operationName: videoJobName }),
@@ -468,7 +504,7 @@ router.post('/generate-video', async (request, response) => {
                 }
             } else {
                 const pollUrl = urlJoin(baseUrl, videoJobName);
-                const pollResponse = await fetch(pollUrl, {
+                const pollResponse = await proxyFetch(pollUrl, {
                     method: 'GET',
                     headers: headers,
                     signal: controller.signal,
@@ -500,10 +536,11 @@ router.post('/generate-video', async (request, response) => {
                         return response.status(500).send('No video URI found in response');
                     }
 
-                    const videoResponse = await fetch(videoUri, {
-                        method: 'GET',
-                        headers: headers,
+                    const videoResponse = await fetchGeneratedMediaResponse(videoUri, url, null, {
+                        fetchFn: proxyFetch,
+                        sameHostHeaders: headers,
                         signal: controller.signal,
+                        networkProxy: videoRequest.body?.network_proxy,
                     });
 
                     if (!videoResponse.ok) {
@@ -526,6 +563,9 @@ router.post('/generate-video', async (request, response) => {
             return;
         }
         console.error('Google Video generation failed:', error);
+        if (error instanceof ProbeError) {
+            return response.status(error.status).json({ error: { code: error.code, message: error.message } });
+        }
         if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 600) {
             return response.status(error.status).json({ error: error.message });
         }

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import http from 'node:http';
+import { Buffer } from 'node:buffer';
 import { jest } from '@jest/globals';
 import { dispatchSdTogether } from '../../../../src/luker-dispatch/providers/sd/together.js';
 
@@ -115,5 +117,32 @@ describe('dispatchSdTogether', () => {
 
         expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(0);
         expect(ctx._emitted.filter(e => e.kind === 'error').length).toBeGreaterThan(0);
+    });
+
+    test('blocks cross-host private-network image URLs via downloadGeneratedImageBuffer and getUntrustedRequestAgent', async () => {
+        let privateHits = 0;
+        const privateServer = http.createServer((_req, res) => {
+            privateHits += 1;
+            res.writeHead(200, { 'content-type': 'image/jpeg' });
+            res.end(Buffer.from([1, 2, 3, 4]));
+        });
+        await new Promise(resolve => privateServer.listen(0, '127.0.0.1', resolve));
+        const { port } = privateServer.address();
+        try {
+            const fetchMock = jest.fn(async () => new Response(
+                JSON.stringify({ data: [{ url: `http://127.0.0.1:${port}/internal.jpg` }] }),
+                { status: 200, headers: { 'content-type': 'application/json' } },
+            ));
+            const ctx = fakeCtx({ onFetch: fetchMock });
+            await dispatchSdTogether(ctx);
+
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(privateHits).toBe(0);
+            expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(0);
+            expect(ctx._emitted.filter(e => e.kind === 'error')).toHaveLength(1);
+        } finally {
+            privateServer.closeAllConnections?.();
+            await new Promise(resolve => privateServer.close(resolve));
+        }
     });
 });

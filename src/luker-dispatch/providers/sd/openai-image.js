@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { Buffer } from 'node:buffer';
-
 import { createDispatchHttpError } from '../../context.js';
-import { SECRET_KEYS } from '../../../secrets/manager.js';
+import { parseRequestedSecretId, SECRET_KEYS } from '../../../secrets/manager.js';
 import { loadReferenceInputs } from '../../../media-input-loader.js';
 import { extractImageMeta } from '../../../request-inspector.js';
+import { downloadGeneratedImageBuffer } from './download-image.js';
 import {
     buildMultipartImageEditsPayload,
     handleSdDispatchError,
@@ -22,9 +21,13 @@ export async function dispatchSdOpenaiImage(ctx) {
     ctx.inspection.startImage(extractImageMeta('openai', body));
 
     try {
-        const key = resolveSdSecret(ctx, [SECRET_KEYS.OPENAI]);
+        const customApiUrl = resolveSdApiUrl(body);
+        const primaryKeys = parseRequestedSecretId(ctx)
+            ? [SECRET_KEYS.OPENAI, SECRET_KEYS.OPENAI_RESPONSES]
+            : [SECRET_KEYS.OPENAI];
+        const key = resolveSdSecret(ctx, primaryKeys, { allowEmpty: Boolean(customApiUrl) });
         const loadedRefs = await loadReferenceInputs(ctx.user?.directories, body.references);
-        const baseUrl = normalizeImagesBaseUrl(resolveSdApiUrl(body), DEFAULT_OPENAI_BASE);
+        const baseUrl = normalizeImagesBaseUrl(customApiUrl, DEFAULT_OPENAI_BASE);
         const model = String(body.model || '').trim();
 
         let targetUrl;
@@ -92,11 +95,8 @@ export async function dispatchSdOpenaiImage(ctx) {
         const data = await result.json();
         const firstItem = data?.data?.[0];
         if (firstItem && !firstItem.b64_json && typeof firstItem.url === 'string') {
-            const imgResp = await ctx.fetch(firstItem.url, { method: 'GET', signal: ctx.signal });
-            if (!imgResp.ok) {
-                throw new Error(`Failed to fetch OpenAI generated image URL (${imgResp.status}).`);
-            }
-            firstItem.b64_json = Buffer.from(await imgResp.arrayBuffer()).toString('base64');
+            const imgBuffer = await downloadGeneratedImageBuffer(firstItem.url, targetUrl, ctx);
+            firstItem.b64_json = imgBuffer.toString('base64');
         }
 
         const b64 = String(firstItem?.b64_json || '');

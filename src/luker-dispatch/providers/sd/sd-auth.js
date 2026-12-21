@@ -7,6 +7,7 @@ import mime from 'mime-types';
 import { createDispatchHttpError } from '../../context.js';
 import { isAbortError } from '../../../endpoints/backends/model-list-probe-utils.js';
 import { dispatchLog as console } from '../../logging.js';
+import { fetchGeneratedMediaResponse } from './download-image.js';
 import {
     parseRequestedSecretId,
     resolveRequestSecret,
@@ -17,6 +18,7 @@ import {
 const CHAT_CANDIDATE_SECRET_KEYS = Object.freeze([
     SECRET_KEYS.CUSTOM,
     SECRET_KEYS.OPENAI,
+    SECRET_KEYS.OPENAI_RESPONSES,
     SECRET_KEYS.OPENROUTER,
     SECRET_KEYS.MAKERSUITE,
     SECRET_KEYS.VERTEXAI,
@@ -27,7 +29,7 @@ const CHAT_CANDIDATE_SECRET_KEYS = Object.freeze([
     SECRET_KEYS.ELECTRONHUB,
     SECRET_KEYS.AIMLAPI,
     SECRET_KEYS.POLLINATIONS,
-    SECRET_KEYS.COMETAPI,
+    SECRET_KEYS.MINIMAX,
     SECRET_KEYS.SILICONFLOW,
     SECRET_KEYS.FIREWORKS,
     SECRET_KEYS.GROQ,
@@ -42,7 +44,9 @@ const CHAT_CANDIDATE_SECRET_KEYS = Object.freeze([
  * when an explicit `secret_id` was requested by a bound Connection Profile.
  */
 export function resolveSdApiUrl(body) {
-    return String(body?.reverse_proxy || body?.api_url || body?.base_url || '').trim();
+    return String(body?.reverse_proxy || '').trim()
+        || String(body?.api_url || '').trim()
+        || String(body?.base_url || '').trim();
 }
 
 /**
@@ -85,6 +89,17 @@ export function resolveSdSecret(ctx, primaryKeys, { allowEmpty = false, includeA
     }
 
     const explicitSecretId = parseRequestedSecretId(ctx);
+    if (Boolean(ctx?.body?.strict_secret_id) && !explicitSecretId) {
+        if (allowEmpty) {
+            return '';
+        }
+        throw new SecretResolutionError(
+            400,
+            'secret_missing',
+            `API key for the selected connection profile is missing (${keys.join(', ')}).`,
+        );
+    }
+
     const fallbackKeys = [...new Set(
         explicitSecretId
             ? [...keys.slice(1), SECRET_KEYS.CUSTOM, ...(includeAllChatKeys ? CHAT_CANDIDATE_SECRET_KEYS : [])]
@@ -159,6 +174,7 @@ export function stripInternalSdDispatchFields(body) {
     }
     const clone = { ...body };
     delete clone.secret_id;
+    delete clone.strict_secret_id;
     delete clone.api_url;
     delete clone.base_url;
     delete clone.reverse_proxy;
@@ -283,7 +299,7 @@ function extractEmbeddedUrlsFromText(text, out) {
     }
 }
 
-export async function extractImageFromChatCompletionResponse(data, fetchFn, signal) {
+export async function extractImageFromChatCompletionResponse(data, endpointUrl, ctx = null) {
     const message = data?.choices?.[0]?.message;
     const candidates = collectCandidateImageStrings(message);
     for (const candidate of candidates) {
@@ -291,12 +307,12 @@ export async function extractImageFromChatCompletionResponse(data, fetchFn, sign
         if (parsed) {
             return parsed;
         }
-        if (/^https?:\/\//i.test(candidate) && typeof fetchFn === 'function') {
-            const resp = await fetchFn(candidate, { method: 'GET', signal });
+        if (/^https?:\/\//i.test(candidate)) {
+            const resp = await fetchGeneratedMediaResponse(candidate, endpointUrl, ctx);
             if (!resp.ok) {
                 throw new Error(`Failed to fetch generated image URL (${resp.status}).`);
             }
-            const contentType = resp.headers.get('content-type') || 'image/png';
+            const contentType = resp.headers?.get?.('content-type') || 'image/png';
             const ext = mime.extension(contentType) || 'png';
             const buf = Buffer.from(await resp.arrayBuffer());
             return {

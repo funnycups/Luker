@@ -6,36 +6,23 @@
 // touches Express request/response.
 
 import { Buffer } from 'node:buffer';
-import rawFetch from 'node-fetch';
 import urlJoin from 'url-join';
 
 import { dispatchLog as console } from '../../logging.js';
 import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
-import { isValidUrl, mergeObjectWithYaml } from '../../../util.js';
-import { guardAbortedFetch } from '../../../util/node-fetch.js';
-import { getUntrustedRequestAgent } from '../../../private-request-filter.js';
+import { mergeObjectWithYaml } from '../../../util.js';
+import { downloadGeneratedImageBuffer, isWebUrl } from './download-image.js';
 import {
     handleSdDispatchError,
     rejectUnsupportedReferences,
+    resolveSdApiUrl,
     resolveSdSecret,
     stripInternalSdDispatchFields,
 } from './sd-auth.js';
 
-const guardedRawFetch = guardAbortedFetch(rawFetch);
-
-/**
- * Checks that a value is a web address (http or https).
- * @param {unknown} value Value to check
- * @returns {boolean} True if the value is an http(s) URL
- */
-export function isWebUrl(value) {
-    if (typeof value !== 'string' || !isValidUrl(value)) {
-        return false;
-    }
-    return ['http:', 'https:'].includes(new URL(value).protocol);
-}
+export { isWebUrl };
 
 /**
  * Detects the format of an image from its first bytes.
@@ -56,32 +43,6 @@ export function detectImageFormat(buffer) {
 }
 
 /**
- * Downloads an image that the endpoint answered with as a link.
- * Links to another host than the configured endpoint may not lead to private addresses.
- * @param {string} imageUrl Address of the image
- * @param {string} endpointUrl Configured endpoint URL
- * @param {object} ctx DispatchContext
- * @returns {Promise<Buffer>} Image data
- */
-async function downloadCustomImage(imageUrl, endpointUrl, ctx) {
-    if (!isWebUrl(imageUrl)) {
-        throw new Error('The endpoint returned an image link that is not a web address.');
-    }
-
-    const isSameHost = new URL(imageUrl).host === new URL(endpointUrl).host;
-    const hasExplicitProfileProxy = Boolean(String(ctx.body?.network_proxy || '').trim());
-    const imageResponse = (isSameHost || hasExplicitProfileProxy)
-        ? await ctx.fetch(imageUrl, { signal: ctx.signal })
-        : await guardedRawFetch(imageUrl, { agent: getUntrustedRequestAgent(), signal: ctx.signal });
-
-    if (!imageResponse.ok) {
-        throw new Error('Failed to fetch generated image.');
-    }
-
-    return Buffer.from(await imageResponse.arrayBuffer());
-}
-
-/**
  * @param {object} ctx DispatchContext
  * @returns {Promise<void>}
  */
@@ -98,7 +59,8 @@ export async function dispatchSdCustomOpenai(ctx) {
         return;
     }
 
-    const { url, custom_params, ...rest } = body;
+    const { url: rawUrl, custom_params, ...rest } = body;
+    const url = resolveSdApiUrl(body) || String(rawUrl || '').trim();
     if (!isWebUrl(url)) {
         console.warn('Custom OpenAI-compatible endpoint: invalid URL.');
         const err = createDispatchHttpError('Custom OpenAI-compatible endpoint: invalid URL.', 400);
@@ -109,7 +71,7 @@ export async function dispatchSdCustomOpenai(ctx) {
 
     let key = '';
     try {
-        key = resolveSdSecret(ctx, [SECRET_KEYS.CUSTOM_OPENAI_SD], { allowEmpty: true });
+        key = resolveSdSecret(ctx, [SECRET_KEYS.CUSTOM_OPENAI_SD], { allowEmpty: true, includeAllChatKeys: true });
     } catch (err) {
         const tagged = attachDispatchHttpStatus(err, 400);
         ctx.inspection.failImage(tagged, tagged.status);
@@ -172,7 +134,7 @@ export async function dispatchSdCustomOpenai(ctx) {
 
         const buffer = image.b64_json
             ? Buffer.from(image.b64_json, 'base64')
-            : await downloadCustomImage(image.url, url, ctx);
+            : await downloadGeneratedImageBuffer(image.url, url, ctx);
 
         const format = detectImageFormat(buffer);
         const encoded = buffer.toString('base64');

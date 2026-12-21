@@ -27,6 +27,7 @@ import { dispatchLog as console } from '../../logging.js';
 import { createDispatchHttpError } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
+import { downloadGeneratedImageBuffer } from './download-image.js';
 import { handleSdDispatchError } from './sd-auth.js';
 
 const IMAGES_URL = 'https://api.together.xyz/v1/images/generations';
@@ -105,9 +106,8 @@ export async function dispatchSdTogether(ctx) {
             if (!choice?.url) {
                 throw new Error('TogetherAI response missing b64_json and url');
             }
-            const imgResp = await ctx.fetch(choice.url, { signal: ctx.signal });
-            const buffer = await imgResp.arrayBuffer();
-            b64_json = Buffer.from(buffer).toString('base64');
+            const buffer = await downloadGeneratedImageBuffer(choice.url, IMAGES_URL, ctx);
+            b64_json = buffer.toString('base64');
         }
 
         ctx.inspection.completeImage({ format: 'jpg', data: b64_json });

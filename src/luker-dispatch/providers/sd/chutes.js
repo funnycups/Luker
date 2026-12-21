@@ -52,9 +52,10 @@ export async function dispatchSdChutes(ctx) {
         return;
     }
 
+    const customApiUrl = resolveSdApiUrl(body);
     let key;
     try {
-        key = resolveSdSecret(ctx, [SECRET_KEYS.CHUTES]);
+        key = resolveSdSecret(ctx, [SECRET_KEYS.CHUTES], { allowEmpty: Boolean(customApiUrl) });
     } catch (err) {
         console.warn('Chutes key not found.');
         const tagged = attachDispatchHttpStatus(err, 400);

@@ -27,10 +27,34 @@ import { dispatchLog as console } from '../../logging.js';
 //   • Inspection lifecycle added (legacy handler didn't call inspection
 //     helpers).
 
-import { createDispatchHttpError } from '../../context.js';
+import { attachDispatchHttpStatus, createDispatchHttpError } from '../../context.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
-import { handleSdDispatchError } from './sd-auth.js';
+import { handleSdDispatchError, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
+
+export function resolveSdWorkersAiRunUrl(customApiUrl, accountId, model) {
+    const trimmed = String(customApiUrl || '').trim().replace(/\/+$/, '');
+    if (!trimmed) {
+        return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`;
+    }
+    const stripped = trimmed
+        .replace(/\/ai\/v1(?:\/chat\/completions)?$/i, '/ai')
+        .replace(/\/ai\/run$/i, '/ai');
+    if (/\/accounts\/[^/]+\/ai$/i.test(stripped)) {
+        return `${stripped}/run/${model}`;
+    }
+    if (/\/accounts\/[^/]+$/i.test(stripped)) {
+        return `${stripped}/ai/run/${model}`;
+    }
+    if (accountId) {
+        const clientBase = /\/client\/v4$/i.test(stripped) ? stripped : `${stripped}/client/v4`;
+        return `${clientBase}/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`;
+    }
+    if (/\/ai$/i.test(stripped)) {
+        return `${stripped}/run/${model}`;
+    }
+    return `${stripped}/ai/run/${model}`;
+}
 
 /**
  * @param {object} ctx DispatchContext
@@ -40,8 +64,18 @@ export async function dispatchSdWorkersai(ctx) {
     const body = ctx.body || {};
     ctx.inspection.startImage(extractImageMeta('workersai', body));
 
-    const key = ctx.secrets.read(SECRET_KEYS.WORKERS_AI);
-    if (!key) {
+    const customApiUrl = resolveSdApiUrl(body);
+    let key;
+    try {
+        key = resolveSdSecret(ctx, [SECRET_KEYS.WORKERS_AI], { allowEmpty: Boolean(customApiUrl) });
+    } catch (err) {
+        console.warn('Cloudflare Workers AI API key not found.');
+        const tagged = attachDispatchHttpStatus(err, 400);
+        ctx.inspection.failImage(tagged, tagged.status);
+        ctx.emit.error(tagged);
+        return;
+    }
+    if (!key && !customApiUrl) {
         console.warn('Cloudflare Workers AI API key not found.');
         const err = createDispatchHttpError('Cloudflare Workers AI API key not found', 400);
         ctx.inspection.failImage(err, 400);
@@ -50,7 +84,7 @@ export async function dispatchSdWorkersai(ctx) {
     }
 
     const accountId = String(body.account_id || '').trim();
-    if (!accountId) {
+    if (!accountId && !customApiUrl) {
         console.warn('Cloudflare Workers AI Account ID not found.');
         const err = createDispatchHttpError('Cloudflare Workers AI Account ID not found', 400);
         ctx.inspection.failImage(err, 400);
@@ -68,7 +102,7 @@ export async function dispatchSdWorkersai(ctx) {
     }
 
     try {
-        const apiUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`;
+        const apiUrl = resolveSdWorkersAiRunUrl(customApiUrl, accountId, model);
 
         const payload = {
             prompt: body.prompt,
@@ -88,7 +122,7 @@ export async function dispatchSdWorkersai(ctx) {
 
         const apiRequest = {
             method: 'POST',
-            headers: { 'Authorization': `Bearer ${key}` },
+            headers: key ? { 'Authorization': `Bearer ${key}` } : {},
             signal: ctx.signal,
         };
 

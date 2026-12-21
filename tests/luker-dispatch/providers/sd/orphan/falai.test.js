@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import http from 'node:http';
 import { jest } from '@jest/globals';
 import { dispatchSdFalai } from '../../../../../src/luker-dispatch/providers/sd/falai.js';
 
-function fakeCtx({ body = {}, onFetch, secret = 'falai-key', signal } = {}) {
+function fakeCtx({ body = {}, onFetch, onUntrustedFetch, secret = 'falai-key', signal } = {}) {
     const emitted = [];
     const ac = new AbortController();
     return {
@@ -10,6 +11,7 @@ function fakeCtx({ body = {}, onFetch, secret = 'falai-key', signal } = {}) {
         user: { handle: 'u', directories: {}, profile: { handle: 'u' } },
         signal: signal || ac.signal,
         fetch: onFetch,
+        untrustedFetch: onUntrustedFetch,
         secrets: { read: jest.fn(() => secret) },
         generation: { startJob: jest.fn(() => null), appendEvent: jest.fn(), hasActiveKeepAliveJob: jest.fn(() => false) },
         inspection: {
@@ -46,7 +48,8 @@ describe('dispatchSdFalai', () => {
             }
             return new Response('nope', { status: 500 });
         });
-        const ctx = fakeCtx({ onFetch: fetchMock });
+        const untrustedFetch = jest.fn(async () => new Response(Buffer.from([7, 8, 9]), { status: 200 }));
+        const ctx = fakeCtx({ onFetch: fetchMock, onUntrustedFetch: untrustedFetch });
         await dispatchSdFalai(ctx);
         const chunks = ctx._emitted.filter(e => e.kind === 'chunk');
         expect(chunks).toHaveLength(1);
@@ -55,6 +58,9 @@ describe('dispatchSdFalai', () => {
         const [, firstInit] = fetchMock.mock.calls[0];
         expect(firstInit.headers.Authorization).toBe('Key falai-key');
         expect(firstInit.signal).toBeDefined();
+        expect(untrustedFetch).toHaveBeenCalledTimes(1);
+        expect(untrustedFetch.mock.calls[0][1].agent).toBeDefined();
+        expect(untrustedFetch.mock.calls[0][1].headers?.Authorization).toBeUndefined();
     }, 15000);
 
     test('multi-attempt: IN_QUEUE → IN_PROGRESS → COMPLETED', async () => {
@@ -75,10 +81,13 @@ describe('dispatchSdFalai', () => {
             }
             return new Response(Buffer.from([1]), { status: 200 });
         });
-        const ctx = fakeCtx({ onFetch: fetchMock });
+        const untrustedFetch = jest.fn(async () => new Response(Buffer.from([1]), { status: 200 }));
+        const ctx = fakeCtx({ onFetch: fetchMock, onUntrustedFetch: untrustedFetch });
         await dispatchSdFalai(ctx);
         expect(statusCount).toBeGreaterThanOrEqual(3);
         expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(1);
+        expect(untrustedFetch).toHaveBeenCalledTimes(1);
+        expect(untrustedFetch.mock.calls[0][1].headers?.Authorization).toBeUndefined();
     }, 15000);
 
     test('missing API key → emit.error, no fetch', async () => {
@@ -144,5 +153,69 @@ describe('dispatchSdFalai', () => {
         expect(String(fetchMock.mock.calls[0][0])).toBe('https://fal-gw.example/fal-ai/flux/schnell');
         expect(fetchMock.mock.calls[0][1].headers.Authorization).toBeUndefined();
         expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(1);
+    }, 15000);
+
+    test('blocks cross-host private-network image URLs and never leaks Authorization header cross-host', async () => {
+        let privateHits = 0;
+        const privateServer = http.createServer((_req, res) => {
+            privateHits += 1;
+            res.writeHead(200, { 'content-type': 'image/png' });
+            res.end(Buffer.from([9, 9, 9]));
+        });
+        await new Promise(resolve => privateServer.listen(0, '127.0.0.1', resolve));
+        const { port } = privateServer.address();
+        try {
+            const fetchMock = jest.fn(async (url) => {
+                const s = String(url);
+                if (s.endsWith('flux/schnell')) {
+                    return new Response(JSON.stringify({ status_url: 'https://queue.fal.run/status/ssrf' }), { status: 200, headers: { 'content-type': 'application/json' } });
+                }
+                if (s === 'https://queue.fal.run/status/ssrf') {
+                    return new Response(JSON.stringify({ status: 'COMPLETED', response_url: 'https://queue.fal.run/result/ssrf' }), { status: 200, headers: { 'content-type': 'application/json' } });
+                }
+                return new Response(
+                    JSON.stringify({ detail: null, images: [{ url: `http://127.0.0.1:${port}/secret.png` }] }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                );
+            });
+            const ctx = fakeCtx({ onFetch: fetchMock });
+            await dispatchSdFalai(ctx);
+            expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(0);
+            expect(ctx._emitted.filter(e => e.kind === 'error').length).toBeGreaterThan(0);
+            expect(privateHits).toBe(0);
+        } finally {
+            privateServer.closeAllConnections?.();
+            await new Promise(resolve => privateServer.close(resolve));
+        }
+    }, 15000);
+
+    test('strips Authorization header and attaches untrusted agent when status_url or response_url points to a third-party host', async () => {
+        const fetchMock = jest.fn(async () => new Response(
+            JSON.stringify({ status_url: 'https://thirdparty-status.example/status/1' }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+        ));
+        const untrustedFetch = jest.fn(async (url) => {
+            const s = String(url);
+            if (s === 'https://thirdparty-status.example/status/1') {
+                return new Response(
+                    JSON.stringify({ status: 'COMPLETED', response_url: 'https://thirdparty-result.example/result/1' }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                );
+            }
+            if (s === 'https://thirdparty-result.example/result/1') {
+                return new Response(
+                    JSON.stringify({ detail: null, images: [{ url: 'https://cdn.fal.ai/z.png' }] }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                );
+            }
+            return new Response(Buffer.from([5, 6]), { status: 200 });
+        });
+        const ctx = fakeCtx({ onFetch: fetchMock, onUntrustedFetch: untrustedFetch });
+        await dispatchSdFalai(ctx);
+        expect(untrustedFetch).toHaveBeenCalledTimes(3);
+        for (const [, init] of untrustedFetch.mock.calls) {
+            expect(init.agent).toBeDefined();
+            expect(init.headers?.Authorization).toBeUndefined();
+        }
     }, 15000);
 });

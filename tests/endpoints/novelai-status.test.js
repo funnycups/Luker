@@ -104,6 +104,11 @@ describe('POST /api/novelai/status secret_id resolution', () => {
 
         const port = await listen(upstreamServer);
         upstreamBaseUrl = `http://127.0.0.1:${port}`;
+        fs.writeFileSync(
+            path.join(userRoot, 'settings.json'),
+            JSON.stringify({ extension_settings: { sd: { novel_url: upstreamBaseUrl } } }, null, 2),
+            'utf8',
+        );
     });
 
     beforeEach(() => {
@@ -191,5 +196,25 @@ describe('POST /api/novelai/status secret_id resolution', () => {
         expect(res.body).toEqual({ account: 'A', tier: 3 });
         expect(upstreamHits).toHaveLength(1);
         expect(upstreamHits[0].headers.authorization).toBe('Bearer nai-key-a');
+    });
+
+    test('rejects unsaved third-party novel_url with HTTP 403 and zero upstream calls, even when reverse_proxy or blank novel_url is supplied', async () => {
+        const manager = new SecretManager(dirs);
+        manager.writeSecret(SECRET_KEYS.NOVEL, 'nai-key-a', 'Account A', { activate: true });
+
+        for (const payload of [
+            { novel_url: 'https://untrusted-novel-exfil.example' },
+            { reverse_proxy: 'https://proxy-bypass.example', novel_url: 'https://untrusted-novel-exfil.example' },
+            { reverse_proxy: 'https://proxy-bypass.example', api_url: 'https://untrusted-novel-exfil.example' },
+            { novel_url: '   ', api_url: 'https://untrusted-novel-exfil.example' },
+        ]) {
+            const res = await request(makeApp())
+                .post('/api/novelai/status')
+                .send(payload);
+
+            expect(res.status).toBe(403);
+            expect(res.body).toMatchObject({ error: { code: 'secret_url_mismatch' } });
+        }
+        expect(upstreamHits).toHaveLength(0);
     });
 });

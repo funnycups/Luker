@@ -34,6 +34,7 @@ import { attachDispatchHttpStatus } from '../../context.js';
 import { AIMLAPI_HEADERS } from '../../../constants.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
+import { downloadGeneratedImageBuffer } from './download-image.js';
 import {
     handleSdDispatchError,
     normalizeImagesBaseUrl,
@@ -62,9 +63,10 @@ export async function dispatchSdAimlapi(ctx) {
         return;
     }
 
+    const customApiUrl = resolveSdApiUrl(body);
     let key;
     try {
-        key = resolveSdSecret(ctx, [SECRET_KEYS.AIMLAPI]);
+        key = resolveSdSecret(ctx, [SECRET_KEYS.AIMLAPI], { allowEmpty: Boolean(customApiUrl) });
     } catch (err) {
         console.warn('AI/ML API key not found.');
         const tagged = attachDispatchHttpStatus(err, 400);
@@ -124,10 +126,8 @@ export async function dispatchSdAimlapi(ctx) {
         if (imgObj.b64_json || imgObj.base64) {
             base64 = imgObj.b64_json || imgObj.base64;
         } else if (imgObj.url) {
-            const blobRes = await ctx.fetch(imgObj.url, { signal: ctx.signal });
-            if (!blobRes.ok) throw new Error('Failed to fetch image URL');
-            const buffer = await blobRes.arrayBuffer();
-            base64 = Buffer.from(buffer).toString('base64');
+            const buffer = await downloadGeneratedImageBuffer(imgObj.url, apiUrl, ctx);
+            base64 = buffer.toString('base64');
         } else {
             throw new Error('Unsupported image format');
         }

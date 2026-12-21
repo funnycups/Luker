@@ -33,10 +33,10 @@ import { dispatchLog as console } from '../../logging.js';
 
 import { attachDispatchHttpStatus } from '../../context.js';
 import path from 'node:path';
-import { isValidUrl } from '../../../util.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { abortableDelay } from '../../../endpoints/backends/model-list-probe-utils.js';
+import { fetchGeneratedMediaResponse, isWebUrl } from './download-image.js';
 import { handleSdDispatchError, rejectUnsupportedReferences, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
 
 const DEFAULT_API_URL = 'https://api.z.ai/api/paas/v4/images/generations';
@@ -68,9 +68,10 @@ export async function dispatchSdZai(ctx) {
         return;
     }
 
+    const customApiUrl = resolveSdApiUrl(body);
     let key;
     try {
-        key = resolveSdSecret(ctx, [SECRET_KEYS.ZAI]);
+        key = resolveSdSecret(ctx, [SECRET_KEYS.ZAI], { allowEmpty: Boolean(customApiUrl) });
     } catch (err) {
         console.warn('Z.AI key not found.');
         const tagged = attachDispatchHttpStatus(err, 400);
@@ -126,7 +127,7 @@ export async function dispatchSdZai(ctx) {
         console.debug('Z.AI image response:', data);
 
         const urlString = String(data?.data?.[0]?.url ?? '');
-        if (!urlString || !isValidUrl(urlString)) {
+        if (!urlString || !isWebUrl(urlString)) {
             console.warn('Z.AI returned an invalid image URL.');
             const err = new Error('Z.AI returned an invalid image URL');
             ctx.inspection.failImage(err, 500);
@@ -135,17 +136,10 @@ export async function dispatchSdZai(ctx) {
         }
 
         const url = new URL(urlString);
-        if (!url.hostname.endsWith('.z.ai') && !url.hostname.endsWith('.ufileos.com')) {
-            console.warn('Z.AI returned a URL with an unrecognized hostname.');
-            const err = new Error('Z.AI returned a URL with an unrecognized hostname');
-            ctx.inspection.failImage(err, 500);
-            ctx.emit.error(err);
-            return;
-        }
 
         for (let attempt = 0; attempt < IMAGE_FETCH_MAX_ATTEMPTS; attempt++) {
             if (ctx.signal.aborted) throw new Error('Aborted');
-            const imageResponse = await ctx.fetch(url, { signal: ctx.signal });
+            const imageResponse = await fetchGeneratedMediaResponse(urlString, apiUrl, ctx);
             if (!imageResponse.ok) {
                 if (imageResponse.status === 404) {
                     console.info('Z.AI image not found yet, retrying...', { attempt: attempt + 1 });

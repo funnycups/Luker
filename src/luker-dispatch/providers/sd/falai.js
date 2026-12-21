@@ -31,6 +31,15 @@ import { trimTrailingSlash } from '../../../util.js';
 import { SECRET_KEYS } from '../../../secrets/manager.js';
 import { extractImageMeta } from '../../../request-inspector.js';
 import { abortableDelay } from '../../../endpoints/backends/model-list-probe-utils.js';
+import { downloadGeneratedImageBuffer, fetchGeneratedMediaResponse } from './download-image.js';
+
+function isOfficialFalHost(hostname) {
+    return hostname === 'fal.run' || hostname.endsWith('.fal.run');
+}
+
+function isTrustedFalQueueHost(targetHostname, endpointHostname) {
+    return isOfficialFalHost(endpointHostname) && isOfficialFalHost(targetHostname);
+}
 import { handleSdDispatchError, resolveSdApiUrl, resolveSdSecret } from './sd-auth.js';
 
 const POLL_INTERVAL_MS = 2500;
@@ -120,9 +129,9 @@ export async function dispatchSdFalai(ctx) {
         while (true) {
             await abortableDelay(POLL_INTERVAL_MS, ctx.signal);
 
-            const statusResult = await ctx.fetch(status_url, {
-                headers: authHeaders,
-                signal: ctx.signal,
+            const statusResult = await fetchGeneratedMediaResponse(status_url, falaiUrl, ctx, {
+                sameHostHeaders: authHeaders,
+                isTrustedAuthHost: isTrustedFalQueueHost,
             });
 
             if (!statusResult.ok) {
@@ -140,10 +149,10 @@ export async function dispatchSdFalai(ctx) {
             if (statusData?.status === 'IN_QUEUE' || statusData?.status === 'IN_PROGRESS') continue;
 
             if (statusData?.status === 'COMPLETED') {
-                const resultFetch = await ctx.fetch(statusData?.response_url, {
+                const resultFetch = await fetchGeneratedMediaResponse(statusData?.response_url, falaiUrl, ctx, {
                     method: 'GET',
-                    headers: authHeaders,
-                    signal: ctx.signal,
+                    sameHostHeaders: authHeaders,
+                    isTrustedAuthHost: isTrustedFalQueueHost,
                 });
                 /** @type {any} */
                 const resultData = await resultFetch.json();
@@ -154,13 +163,11 @@ export async function dispatchSdFalai(ctx) {
                     });
                 }
 
-                const imageFetch = await ctx.fetch(resultData?.images[0].url, {
-                    headers: authHeaders,
-                    signal: ctx.signal,
+                const imageUrl = resultData?.images?.[0]?.url;
+                const buffer = await downloadGeneratedImageBuffer(imageUrl, falaiUrl, ctx, {
+                    sameHostHeaders: authHeaders,
                 });
-
-                const fetchData = await imageFetch.arrayBuffer();
-                const image = Buffer.from(fetchData).toString('base64');
+                const image = buffer.toString('base64');
                 ctx.inspection.completeImage({ format: 'jpg', data: image });
 
                 const encoder = new TextEncoder();

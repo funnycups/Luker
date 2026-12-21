@@ -1122,7 +1122,7 @@ export async function dispatchSdNovelImage(ctx) {
 
     try {
         const customApiUrl = resolveSdApiUrl(body);
-        const effectiveCustomUrl = String(body.novel_url || customApiUrl || '').trim();
+        const effectiveCustomUrl = String(body.novel_url || '').trim() || customApiUrl;
         const key = resolveSdSecret(ctx, [SECRET_KEYS.NOVEL], { allowEmpty: Boolean(effectiveCustomUrl) });
         const imageBaseUrl = trimTrailingSlash(effectiveCustomUrl || DEFAULT_IMAGE_NOVELAI) || DEFAULT_IMAGE_NOVELAI;
         const payload = await buildNovelGenerationPayload({

@@ -49,9 +49,10 @@ export async function dispatchSdElectronHub(ctx) {
         return;
     }
 
+    const customApiUrl = resolveSdApiUrl(body);
     let key;
     try {
-        key = resolveSdSecret(ctx, [SECRET_KEYS.ELECTRONHUB]);
+        key = resolveSdSecret(ctx, [SECRET_KEYS.ELECTRONHUB], { allowEmpty: Boolean(customApiUrl) });
     } catch (err) {
         console.warn('Electron Hub key not found.');
         const tagged = attachDispatchHttpStatus(err, 400);

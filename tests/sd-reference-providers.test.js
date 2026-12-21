@@ -1,18 +1,21 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
-import fetch from 'node-fetch';
+import fetch, { Response } from 'node-fetch';
 
-import { resolveRequestSecret, SECRET_KEYS, writeSecret } from '../src/endpoints/secrets.js';
+import { resolveRequestSecret, SECRET_KEYS, SecretManager, writeSecret } from '../src/endpoints/secrets.js';
 import { dispatchSdGoogleImage } from '../src/luker-dispatch/providers/sd/google-image.js';
 import { dispatchSdChatImage } from '../src/luker-dispatch/providers/sd/chat-image.js';
+import { dispatchSdCustomOpenai } from '../src/luker-dispatch/providers/sd/custom-openai.js';
 import { dispatchSdOpenaiImage } from '../src/luker-dispatch/providers/sd/openai-image.js';
 import { dispatchSdOpenrouterImage } from '../src/luker-dispatch/providers/sd/openrouter-image.js';
 import { dispatchSdXai } from '../src/luker-dispatch/providers/sd/xai.js';
 import { dispatchSdWebui } from '../src/luker-dispatch/providers/sd/webui.js';
 import { dispatchSdPollinations } from '../src/luker-dispatch/providers/sd/pollinations.js';
+import { resolveSdSecret } from '../src/luker-dispatch/providers/sd/sd-auth.js';
 import { PROXY_PATTERNS } from '../public/scripts/ws-delivery.js';
 
 const PNG_1X1_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -513,6 +516,350 @@ describe('Google Gemini native image and chat_image multimodal reference provide
         ];
         for (const route of requiredRoutes) {
             expect(PROXY_PATTERNS.some(p => route.includes(p))).toBe(true);
+        }
+    });
+
+    test('dispatchSdGoogleImage forwards valid image_size (1K/2K/4K) to Gemini imageConfig.imageSize and omits when absent', async () => {
+        const googleSecretId = writeSecret(directories, SECRET_KEYS.MAKERSUITE, 'gemini-tier-key');
+        const ctxWithTier = makeTestCtx({
+            directories,
+            body: {
+                model: 'gemini-3-pro-image',
+                prompt: 'moonlit shrine',
+                aspect_ratio: '2:3',
+                image_size: '2K',
+                api: 'makersuite',
+                api_url: upstreamUrl,
+                secret_id: googleSecretId,
+            },
+        });
+        await dispatchSdGoogleImage(ctxWithTier);
+        expect(ctxWithTier.errors).toHaveLength(0);
+        expect(receivedRequests).toHaveLength(1);
+        expect(receivedRequests[0].body.generationConfig.imageConfig).toEqual({
+            aspectRatio: '2:3',
+            imageSize: '2K',
+        });
+
+        receivedRequests.length = 0;
+        const ctxAuto = makeTestCtx({
+            directories,
+            body: {
+                model: 'gemini-3-pro-image',
+                prompt: 'moonlit shrine',
+                aspect_ratio: '2:3',
+                image_size: '',
+                api: 'makersuite',
+                api_url: upstreamUrl,
+                secret_id: googleSecretId,
+            },
+        });
+        await dispatchSdGoogleImage(ctxAuto);
+        expect(ctxAuto.errors).toHaveLength(0);
+        expect(receivedRequests[0].body.generationConfig.imageConfig).toEqual({
+            aspectRatio: '2:3',
+        });
+    });
+
+    test('dispatchSdOpenrouterImage forwards valid image_size (1K/2K/4K) to image_config.image_size and omits when absent', async () => {
+        const orSecretId = writeSecret(directories, SECRET_KEYS.OPENROUTER, 'or-tier-key');
+        const ctxWithTier = makeTestCtx({
+            directories,
+            body: {
+                model: 'google/gemini-3-pro-image',
+                prompt: 'neon alley in rain',
+                aspect_ratio: '16:9',
+                image_size: '4K',
+                api_url: `${upstreamUrl}/v1`,
+                secret_id: orSecretId,
+            },
+        });
+        await dispatchSdOpenrouterImage(ctxWithTier);
+        expect(ctxWithTier.errors).toHaveLength(0);
+        expect(receivedRequests).toHaveLength(1);
+        expect(receivedRequests[0].body.image_config).toEqual({
+            aspect_ratio: '16:9',
+            image_size: '4K',
+        });
+    });
+
+    test('dispatchSdGoogleImage omits Vertex-only outputOptions/safetySetting on AI Studio and maps Imagen 4 image_size to sampleImageSize', async () => {
+        const googleSecretId = writeSecret(directories, SECRET_KEYS.MAKERSUITE, 'imagen4-studio-key');
+        const ctxStudio = makeTestCtx({
+            directories,
+            body: {
+                model: 'imagen-4.0-generate-001',
+                prompt: 'sunlit greenhouse',
+                aspect_ratio: '3:4',
+                image_size: '2K',
+                api: 'makersuite',
+                api_url: upstreamUrl,
+                secret_id: googleSecretId,
+            },
+        });
+        await dispatchSdGoogleImage(ctxStudio);
+        expect(ctxStudio.errors).toHaveLength(0);
+        expect(receivedRequests).toHaveLength(1);
+        expect(receivedRequests[0].body.parameters.sampleImageSize).toBe('2K');
+        expect(receivedRequests[0].body.parameters.outputOptions).toBeUndefined();
+        expect(receivedRequests[0].body.parameters.safetySetting).toBeUndefined();
+
+        receivedRequests.length = 0;
+        const vertexSecretId = writeSecret(directories, SECRET_KEYS.VERTEXAI, 'imagen4-vertex-key');
+        const ctxVertex = makeTestCtx({
+            directories,
+            body: {
+                model: 'imagen-4.0-generate-001',
+                prompt: 'sunlit greenhouse',
+                aspect_ratio: '3:4',
+                image_size: '1K',
+                api: 'vertexai',
+                api_url: upstreamUrl,
+                secret_id: vertexSecretId,
+            },
+        });
+        await dispatchSdGoogleImage(ctxVertex);
+        expect(ctxVertex.errors).toHaveLength(0);
+        expect(receivedRequests).toHaveLength(1);
+        expect(receivedRequests[0].body.parameters.sampleImageSize).toBe('1K');
+        expect(receivedRequests[0].body.parameters.outputOptions).toEqual({
+            mimeType: 'image/jpeg',
+            compressionQuality: 100,
+        });
+        expect(receivedRequests[0].body.parameters.safetySetting).toBe('block_only_high');
+    });
+
+    test('openai, openrouter, and chat_image providers block cross-host private-network image URLs via getUntrustedRequestAgent', async () => {
+        let privateHits = 0;
+        const privateServer = http.createServer((_req, res) => {
+            privateHits += 1;
+            res.writeHead(200, { 'Content-Type': 'image/png' });
+            res.end(Buffer.from(PNG_1X1_B64, 'base64'));
+        });
+        await new Promise(resolve => privateServer.listen(0, '127.0.0.1', resolve));
+        const privateUrl = `http://127.0.0.1:${privateServer.address().port}/internal.png`;
+
+        const redirectUpstream = http.createServer((req, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Connection': 'close' });
+            if (req.url === '/v1/images/generations') {
+                res.end(JSON.stringify({ data: [{ url: privateUrl }] }));
+                return;
+            }
+            res.end(JSON.stringify({
+                choices: [{
+                    message: {
+                        role: 'assistant',
+                        content: `![img](${privateUrl})`,
+                    },
+                }],
+            }));
+        });
+        await new Promise(resolve => redirectUpstream.listen(0, '127.0.0.1', resolve));
+        const redirectUpstreamUrl = `http://127.0.0.1:${redirectUpstream.address().port}/v1`;
+
+        try {
+            const oaiCtx = makeTestCtx({
+                directories,
+                body: { model: 'gpt-image-1', prompt: 'cat', api_url: redirectUpstreamUrl },
+            });
+            await dispatchSdOpenaiImage(oaiCtx);
+            expect(oaiCtx.errors.length).toBeGreaterThan(0);
+
+            const orCtx = makeTestCtx({
+                directories,
+                body: { model: 'google/gemini-2.5-flash-image', prompt: 'cat', api_url: redirectUpstreamUrl },
+            });
+            await dispatchSdOpenrouterImage(orCtx);
+            expect(orCtx.errors.length).toBeGreaterThan(0);
+
+            const chatCtx = makeTestCtx({
+                directories,
+                body: { model: 'custom-image', prompt: 'cat', api_url: redirectUpstreamUrl },
+            });
+            await dispatchSdChatImage(chatCtx);
+            expect(chatCtx.errors.length).toBeGreaterThan(0);
+
+            expect(privateHits).toBe(0);
+        } finally {
+            redirectUpstream.closeAllConnections?.();
+            privateServer.closeAllConnections?.();
+            await new Promise(resolve => redirectUpstream.close(resolve));
+            await new Promise(resolve => privateServer.close(resolve));
+        }
+    });
+
+    test('dispatchSdGoogleImage supports Vertex AI Full Mode OAuth Service Account Connection Profile with explicit secret_id', async () => {
+        const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+        const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+        const manager = new SecretManager(directories);
+        manager.writeSecret(
+            SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT,
+            JSON.stringify({
+                project_id: 'proj-global-active',
+                client_email: 'global@proj-global.iam.gserviceaccount.com',
+                private_key: pem,
+            }),
+            'Global Active SA',
+            { activate: true },
+        );
+        const boundSaId = manager.writeSecret(
+            SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT,
+            JSON.stringify({
+                project_id: 'proj-profile-bound',
+                client_email: 'bound@proj-profile-bound.iam.gserviceaccount.com',
+                private_key: pem,
+            }),
+            'Profile Bound SA',
+            { activate: false },
+        );
+
+        const oauthAssertions = [];
+        const ctx = makeTestCtx({
+            directories,
+            body: {
+                model: 'imagen-4.0-generate-001',
+                prompt: 'starlit mountain observatory',
+                aspect_ratio: '16:9',
+                api: 'vertexai',
+                vertexai_auth_mode: 'full',
+                vertexai_region: 'europe-west4',
+                api_url: upstreamUrl,
+                secret_id: boundSaId,
+                strict_secret_id: true,
+            },
+        });
+        ctx.fetch = async (url, init) => {
+            if (String(url) === 'https://oauth2.googleapis.com/token') {
+                const params = new URLSearchParams(String(init.body));
+                const jwt = params.get('assertion');
+                const [, payloadB64] = String(jwt || '').split('.');
+                oauthAssertions.push(JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')));
+                return new Response(JSON.stringify({ access_token: 'ya29.bound-sa-oauth-token' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                });
+            }
+            return fetch(url, init);
+        };
+
+        await dispatchSdGoogleImage(ctx);
+        expect(ctx.errors).toHaveLength(0);
+        expect(ctx.readJsonOutput()).toEqual({ image: PNG_1X1_B64, format: 'jpg' });
+        expect(oauthAssertions).toHaveLength(1);
+        expect(oauthAssertions[0].iss).toBe('bound@proj-profile-bound.iam.gserviceaccount.com');
+        expect(receivedRequests).toHaveLength(1);
+        expect(receivedRequests[0].url).toBe('/v1/projects/proj-profile-bound/locations/europe-west4/publishers/google/models/imagen-4.0-generate-001:predict');
+        expect(receivedRequests[0].headers.authorization).toBe('Bearer ya29.bound-sa-oauth-token');
+        expect(receivedRequests[0].headers['x-goog-api-key']).toBeUndefined();
+    });
+
+    test('strict_secret_id isolates keyless profiles from global Direct keys and resolves OPENAI_RESPONSES / MINIMAX bound profile secrets', async () => {
+        const manager = new SecretManager(directories);
+        manager.writeSecret(SECRET_KEYS.OPENAI, 'sk-global-oai-direct', 'Global OAI', { activate: true });
+        manager.writeSecret(SECRET_KEYS.POLLINATIONS, 'sk-global-poll-direct', 'Global Poll', { activate: true });
+        manager.writeSecret(SECRET_KEYS.CUSTOM, 'sk-global-custom-direct', 'Global Custom', { activate: true });
+        manager.writeSecret(SECRET_KEYS.CUSTOM_OPENAI_SD, 'sk-global-custom-sd-direct', 'Global Custom SD', { activate: true });
+        const responsesSecretId = manager.writeSecret(SECRET_KEYS.OPENAI_RESPONSES, 'sk-bound-responses-key', 'Responses Profile', { activate: false });
+        const minimaxSecretId = manager.writeSecret(SECRET_KEYS.MINIMAX, 'sk-bound-minimax-key', 'MiniMax Profile', { activate: false });
+
+        // 1. Keyless custom OpenAI profile (strict_secret_id: true, no secret_id) sends zero Authorization and strips strict_secret_id
+        const keylessOaiCtx = makeTestCtx({
+            directories,
+            body: {
+                model: 'gpt-image-1',
+                prompt: 'misty harbor',
+                size: '1024x1024',
+                n: 1,
+                api_url: `${upstreamUrl}/v1`,
+                strict_secret_id: true,
+            },
+        });
+        await dispatchSdOpenaiImage(keylessOaiCtx);
+        expect(keylessOaiCtx.errors).toHaveLength(0);
+        expect(receivedRequests).toHaveLength(1);
+        expect(receivedRequests[0].headers.authorization).toBeUndefined();
+        expect(receivedRequests[0].body.strict_secret_id).toBeUndefined();
+
+        // 2. Non-allowEmpty resolveSdSecret with strict_secret_id: true and no secret_id throws 400 secret_missing instead of reading global active key
+        expect(() => resolveSdSecret(
+            { body: { strict_secret_id: true }, user: { directories } },
+            [SECRET_KEYS.OPENAI],
+            { allowEmpty: false },
+        )).toThrow(expect.objectContaining({ status: 400, code: 'secret_missing' }));
+
+        // 3. Explicit OPENAI_RESPONSES secret_id resolves on dispatchSdOpenaiImage, dispatchSdCustomOpenai, and dispatchSdChatImage
+        receivedRequests.length = 0;
+        const responsesOaiCtx = makeTestCtx({
+            directories,
+            body: {
+                model: 'gpt-image-1',
+                prompt: 'sunrise ridge',
+                size: '1024x1024',
+                n: 1,
+                api_url: `${upstreamUrl}/v1`,
+                secret_id: responsesSecretId,
+                strict_secret_id: true,
+            },
+        });
+        await dispatchSdOpenaiImage(responsesOaiCtx);
+        expect(responsesOaiCtx.errors).toHaveLength(0);
+        expect(receivedRequests[0].headers.authorization).toBe('Bearer sk-bound-responses-key');
+        expect(receivedRequests[0].body.strict_secret_id).toBeUndefined();
+
+        receivedRequests.length = 0;
+        const responsesCustomCtx = makeTestCtx({
+            directories,
+            body: {
+                url: `${upstreamUrl}/v1`,
+                api_url: `${upstreamUrl}/v1`,
+                model: 'flux-schnell',
+                prompt: 'lantern street',
+                secret_id: responsesSecretId,
+                strict_secret_id: true,
+            },
+        });
+        await dispatchSdCustomOpenai(responsesCustomCtx);
+        expect(responsesCustomCtx.errors).toHaveLength(0);
+        expect(receivedRequests[0].headers.authorization).toBe('Bearer sk-bound-responses-key');
+        expect(receivedRequests[0].body.strict_secret_id).toBeUndefined();
+
+        // 4. Explicit MINIMAX secret_id resolves on dispatchSdChatImage via CHAT_CANDIDATE_SECRET_KEYS
+        receivedRequests.length = 0;
+        const minimaxChatCtx = makeTestCtx({
+            directories,
+            body: {
+                model: 'minimax-multimodal-image',
+                prompt: 'bamboo courtyard',
+                api_url: `${upstreamUrl}/v1`,
+                secret_id: minimaxSecretId,
+                strict_secret_id: true,
+            },
+        });
+        await dispatchSdChatImage(minimaxChatCtx);
+        expect(minimaxChatCtx.errors).toHaveLength(0);
+        expect(receivedRequests[0].headers.authorization).toBe('Bearer sk-bound-minimax-key');
+
+        // 5. Direct mode (no secret_id) on dispatchSdOpenaiImage does NOT fall back to SECRET_KEYS.OPENAI_RESPONSES when SECRET_KEYS.OPENAI is empty
+        const onlyResponsesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'luker-oai-direct-only-'));
+        try {
+            const subDirs = { root: onlyResponsesDir, backups: onlyResponsesDir, userImages: directories.userImages };
+            new SecretManager(subDirs).writeSecret(SECRET_KEYS.OPENAI_RESPONSES, 'sk-responses-active-only', 'Active Resp', { activate: true });
+            receivedRequests.length = 0;
+            const directOaiCtx = makeTestCtx({
+                directories: subDirs,
+                body: {
+                    model: 'gpt-image-1',
+                    prompt: 'direct mode check',
+                    size: '1024x1024',
+                    n: 1,
+                },
+            });
+            await dispatchSdOpenaiImage(directOaiCtx);
+            expect(directOaiCtx.errors).toHaveLength(1);
+            expect(directOaiCtx.errors[0]).toMatchObject({ status: 400, code: 'secret_missing' });
+            expect(receivedRequests).toHaveLength(0);
+        } finally {
+            fs.rmSync(onlyResponsesDir, { recursive: true, force: true });
         }
     });
 });

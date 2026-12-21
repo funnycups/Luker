@@ -90,4 +90,25 @@ describe('dispatchSdNanoGpt', () => {
         expect(ctx._emitted.filter(e => e.kind === 'chunk')).toHaveLength(0);
         expect(ctx._emitted.filter(e => e.kind === 'error').length).toBeGreaterThan(0);
     });
+
+    test('cross-host image download uses untrustedFetch SSRF agent and allows keyless custom endpoint', async () => {
+        const fetchMock = jest.fn(async () => new Response(
+            JSON.stringify({ data: [{ url: 'https://cdn.other.example/img.jpg' }] }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+        ));
+        const untrustedFetch = jest.fn(async () => new Response(Buffer.from([7, 8, 9]), { status: 200 }));
+        const ctx = fakeCtx({
+            body: { api_url: 'http://127.0.0.1:9000/api' },
+            secret: '',
+            onFetch: fetchMock,
+        });
+        ctx.untrustedFetch = untrustedFetch;
+        await dispatchSdNanoGpt(ctx);
+
+        expect(fetchMock.mock.calls[0][1].headers['x-api-key']).toBeUndefined();
+        expect(untrustedFetch).toHaveBeenCalledTimes(1);
+        expect(untrustedFetch.mock.calls[0][1].agent).toBeDefined();
+        const chunks = ctx._emitted.filter(e => e.kind === 'chunk');
+        expect(JSON.parse(chunkToStr(chunks[0])).image).toBe(Buffer.from([7, 8, 9]).toString('base64'));
+    });
 });

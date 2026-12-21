@@ -21,7 +21,8 @@ export async function dispatchSdOpenrouterImage(ctx) {
     ctx.inspection.startImage(extractImageMeta('openrouter', body));
 
     try {
-        const key = resolveSdSecret(ctx, [SECRET_KEYS.OPENROUTER]);
+        const customApiUrl = resolveSdApiUrl(body);
+        const key = resolveSdSecret(ctx, [SECRET_KEYS.OPENROUTER], { allowEmpty: Boolean(customApiUrl) });
         const model = String(body.model || '').trim();
         const prompt = String(body.prompt || '').trim();
         if (!model || !prompt) {
@@ -29,7 +30,7 @@ export async function dispatchSdOpenrouterImage(ctx) {
         }
 
         const loadedRefs = await loadReferenceInputs(ctx.user?.directories, body.references);
-        const url = normalizeChatCompletionsUrl(resolveSdApiUrl(body) || DEFAULT_OPENROUTER_BASE);
+        const url = normalizeChatCompletionsUrl(customApiUrl || DEFAULT_OPENROUTER_BASE);
 
         let userContent;
         if (loadedRefs.length > 0) {
@@ -43,6 +44,13 @@ export async function dispatchSdOpenrouterImage(ctx) {
             userContent = prompt;
         }
 
+        const rawImageSize = String(body.image_size || '').trim().toUpperCase();
+        const imageSize = /^(?:1K|2K|4K)$/.test(rawImageSize) ? rawImageSize : '';
+        const imageConfig = {
+            aspect_ratio: body.aspect_ratio || '1:1',
+            ...(imageSize ? { image_size: imageSize } : {}),
+        };
+
         const requestBody = {
             model,
             messages: [
@@ -52,9 +60,7 @@ export async function dispatchSdOpenrouterImage(ctx) {
                 },
             ],
             modalities: ['image'],
-            image_config: {
-                aspect_ratio: body.aspect_ratio || '1:1',
-            },
+            image_config: imageConfig,
         };
 
         ctx.inspection.attach(url, key);
@@ -82,7 +88,7 @@ export async function dispatchSdOpenrouterImage(ctx) {
         }
 
         const data = await response.json();
-        const extracted = await extractImageFromChatCompletionResponse(data, ctx.fetch, ctx.signal);
+        const extracted = await extractImageFromChatCompletionResponse(data, url, ctx);
         ctx.inspection.completeImage({ format: extracted.format, data: extracted.image });
         ctx.emit.chunk(new TextEncoder().encode(JSON.stringify(extracted)));
         ctx.emit.end();

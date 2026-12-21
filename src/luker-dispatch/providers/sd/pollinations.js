@@ -57,7 +57,7 @@ export async function dispatchSdPollinations(ctx) {
 
     let key;
     try {
-        key = resolveSdSecret(ctx, [SECRET_KEYS.POLLINATIONS]);
+        key = resolveSdSecret(ctx, [SECRET_KEYS.POLLINATIONS], { allowEmpty: true });
     } catch (err) {
         console.warn('Pollinations API key not found.');
         const tagged = attachDispatchHttpStatus(err, 400);
