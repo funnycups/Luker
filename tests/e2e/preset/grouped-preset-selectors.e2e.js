@@ -17,7 +17,6 @@ import {
     openMemoryWorkspace,
     openOrchWorkspace,
     closeWorkbench,
-    selectIterateTarget,
     workbenchWindow,
 } from '../_lib/ui-workbench.js';
 import { getGroupedPresetTrigger } from '../_lib/ui-grouped-preset-select.js';
@@ -211,8 +210,9 @@ test('nested preset groups work across primary luker-select, classic drawers/dia
     await modal.locator('.popup-button-ok').click();
     await expect(modal).toBeHidden({ timeout: 5_000 });
 
-    // 4. Workbench Settings (shared preset) + Iterate Preset Reference + Escape isolation.
+    // 4. Workbench Settings (shared preset) + Escape isolation.
     const wbSettings = await selectWorkbenchTab(page, 'settings');
+    const win = workbenchWindow(page);
     const sharedPresetTrigger = getGroupedPresetTrigger(wbSettings.locator('[data-field-key="sharedPreset"] select'));
     await expect(sharedPresetTrigger).toBeVisible({ timeout: 10_000 });
     await sharedPresetTrigger.click();
@@ -222,17 +222,6 @@ test('nested preset groups work across primary luker-select, classic drawers/dia
     await wbPanel.locator('.luker-gpselect-group', { hasText: 'Moonlit' }).first().click();
     await wbPanel.locator('.luker-gpselect-option[data-value="MoonlitDeep"]').click();
     await expect(wbSettings.locator('[data-field-key="sharedPreset"] select')).toHaveValue('MoonlitDeep');
-
-    // Workbench AI Iterate -> Preset target reference picker.
-    await selectWorkbenchTab(page, 'ai');
-    await selectIterateTarget(page, 'preset');
-    const win = workbenchWindow(page);
-    const refTrigger = getGroupedPresetTrigger(win.locator('select[data-wb-preset-control="reference"]').first());
-    await expect(refTrigger).toBeVisible({ timeout: 10_000 });
-    await refTrigger.click();
-    await expect(page.locator('.luker-gpselect-panel .luker-gpselect-group', { hasText: 'Chronicles' }).first()).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(page.locator('.luker-gpselect-panel')).toHaveCount(0);
     await expect(win).toBeVisible();
 
     // 5. Orchestrator Lens Settings -> Default generation preset.

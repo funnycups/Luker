@@ -4,7 +4,7 @@
 // REAL USER-GESTURE flow:
 //   1. Seed a card whose orchestrator loop library holds reef_watch (active)
 //      and tide_log.
-//   2. Select the card, open Extensions → Character Editor Assistant →
+//   2. Select the card, open Extensions → CardApp →
 //      "CardApp Studio", type a request and click Send.
 //   3. The mock LLM answers round 1 with
 //      character_update_orchestrator({ presetId: 'tide_log' }) and round 2
@@ -18,7 +18,7 @@ import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI, reloadAndAwait, selectCharacterByName } from '../_lib/page.js';
 import { openCardAppStudio } from '../_lib/ui-workbench.js';
-import { normalizeIterStudioSettings } from './_helpers.js';
+import { normalizeIterStudioSettings } from '../preset/_helpers.js';
 import { writeCharacterPng } from '../groups/_helpers.js';
 
 const NAME = 'Maren of the Tide House';
@@ -40,15 +40,15 @@ async function readCardOrchestrator(page) {
     }, AVATAR);
 }
 
-function chatRequests() {
-    return mock.requests.filter(r => String(r.url || '').includes('/chat/completions'));
+function chatRequests(since = 0) {
+    return mock.requests.slice(since).filter(r => String(r.url || '').includes('/chat/completions'));
 }
 
 test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
     mock = await startMockLLM({});
     server = await startServer({ scope,
-        batchKey: 'iterstudio',
+        batchKey: 'character',
         scenarioId: '96-cardapp-studio-orchestrator-preset',
         extraConfig: { storage: { mode: 'fs' } },
     });
@@ -108,7 +108,9 @@ test.describe('#96 — CardApp Studio character_update_orchestrator saves the ca
         await page.locator('[data-studio-action="close"]').first().click();
         mock.clearScriptedCompletion();
     });
+
     test('Studio AI tool call switches loop preset to tide_log on disk', async ({ page }) => {
+        const reqStart = mock.requests.length;
         mock.scriptCompletion(({ turn }) => (turn === 0
             ? { tool: 'character_update_orchestrator', arguments: { presetId: 'tide_log' } }
             : { text: CONFIRM }));
@@ -126,9 +128,9 @@ test.describe('#96 — CardApp Studio character_update_orchestrator saves the ca
 
         await expect(page.locator('[data-studio-chat]')).toContainText(CONFIRM, { timeout: 30_000 });
 
-        const second = chatRequests()[1];
+        const second = chatRequests(reqStart)[1];
         expect(second, 'round 2 request reached the mock').toBeTruthy();
-        const toolMessage = (second.body.messages || []).find(m => m.role === 'tool');
+        const toolMessage = [...(second.body.messages || [])].reverse().find(m => m.role === 'tool');
         expect(toolMessage, 'round 2 carries the tool result').toBeTruthy();
         const toolResult = JSON.parse(String(toolMessage.content));
         expect(toolResult).toMatchObject({ ok: true, mode: 'loop', presetId: 'tide_log' });

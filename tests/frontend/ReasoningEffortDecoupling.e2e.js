@@ -125,7 +125,7 @@ test.describe('Reasoning effort decoupling', () => {
         expect(await readStoredEffort(page, 'moonshot')).toBe('off');
 
         // Switching away and back must restore the map from the saved preset.
-        await selectPresetByName(page, 'Default');
+        await selectPresetByName(page, 'Default', { discardUnsaved: true });
         await selectPresetByName(page, presetName);
 
         await expect(page.locator('#openai_reasoning_effort')).toBeVisible();

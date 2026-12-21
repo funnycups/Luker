@@ -38,10 +38,9 @@
 //     ephemeral port, so the studio's first turn died with ECONNREFUSED
 //     before producing anything.
 //   - The two MERGE turns are scripted: a review-only reply for the
-//     seed-primed autoSend turn, then a `cea_add_lorebook_entry` tool
-//     call for the follow-up edit turn. Assertions stay
-//     provider-agnostic (assistant reply is non-empty, a tool call
-//     materializes, an edit lands on disk).
+//     seed-primed autoSend turn, then a `wb_write` tool call for the
+//     follow-up edit turn. Assertions stay provider-agnostic (assistant
+//     reply is non-empty, a tool call materializes, an edit lands on disk).
 //   - The first Merge turn is post-replace-seed-primed: the seed
 //     explicitly forbids tool calls. We therefore wait for the assistant
 //     message bubble, NOT for a proposal card (which won't appear yet).
@@ -57,6 +56,7 @@ import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded, writeWo
 import { disableTagImportPopup, dismissAnyPopup, clickCharacterCard, openCharacterEditPanel, writeEmbeddedCharacter } from './_helpers.js';
 import { awaitMainUI } from '../_lib/page.js';
 import { write as writePngCard } from '../../../src/character-card-parser.js';
+import { openChangeHistory, undoLatestHistoryEntry } from '../_lib/ui-workbench.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
@@ -263,8 +263,8 @@ async function sendStudioPromptAndWait(page, prompt, { expect: expectKind, timeo
                     const lastText = (await win.locator('.wb-msg-ai').last().textContent()) || '';
                     return lastText.trim().length > 20;
                 }, { timeout: timeoutMs, intervals: [200, 500] }).toBe(true);
-            } else if (expectKind === 'proposal') {
-                await win.locator('.wb-chg.is-pending').first()
+            } else if (expectKind === 'diff') {
+                await win.locator('.wb-diff-card').last()
                     .waitFor({ state: 'visible', timeout: timeoutMs });
             } else {
                 throw new Error(`sendStudioPromptAndWait: unknown expectKind ${expectKind}`);
@@ -410,7 +410,7 @@ test.describe('#28 — post-replace world-book sweep', () => {
     });
 
     // -----------------------------------------------------------------
-    // Merge in editor — happy path (scripted review turn + edit proposal)
+    // Merge in AI Assistant — happy path (scripted review turn + edit)
     // -----------------------------------------------------------------
     test('MERGE happy: complete diff + preview + review turn + edit lands on disk + close preserves it', async ({ resources, page }) => {
         // Longest sub-test — allocate 5 minutes because it drives two
@@ -445,13 +445,26 @@ test.describe('#28 — post-replace world-book sweep', () => {
             const newBookPath = resolve(server.dataRoot, 'default-user', 'worlds', `${CARD_B_BOOK}.json`);
             const oldBookContentBefore = readFileSync(oldBookPath, 'utf8');
 
-            // Turn 1 (review, seed-primed): the studio's autoSend fires on open.
-            mock.scriptReply('Reviewed the replace diff. The previous book stays bound to card A only; the new long-river book materialized cleanly, its three entries are coherent, and no entry content was truncated. Ready for the next instruction.');
+            // Turn 1 (review, seed-primed): the unified AI Assistant autoSend fires on open.
+            const reqBefore = mock.requests.length;
+            mock.scriptCompletion(({ turn }) => {
+                if (turn === 0) {
+                    return {
+                        toolCalls: [
+                            { name: 'wb_read', arguments: { path: '/scratch/post-replace/previous-book.json', offset: 1, limit: 200 } },
+                            { name: 'wb_read', arguments: { path: '/scratch/post-replace/incoming-book.json', offset: 1, limit: 200 } },
+                        ],
+                    };
+                }
+                return {
+                    text: 'Reviewed the replace diff from /scratch/post-replace/. The previous book stays untouched; the incoming long-river book materialized cleanly with all entries intact. Ready to migrate storm-codes when you confirm.',
+                };
+            });
             await openReplaceWithFile(page, cardBPngPath);
             const popup = await waitForReplaceChoicePopup(page);
             await snap(page, slug, 'popup-three-choices');
             const mergeBtn = popup.locator('.popup-button-custom', {
-                hasText: /Merge in editor|在编辑器中合并|在編輯器中合併/,
+                hasText: /Merge in AI Assistant|在 AI 助手中合并|在 AI 助手中合併/,
             }).first();
             await expect(mergeBtn).toBeVisible();
             await mergeBtn.click();
@@ -459,9 +472,7 @@ test.describe('#28 — post-replace world-book sweep', () => {
 
             const studio = page.locator('.wbench .wb-win').first();
             await expect(studio).toBeVisible({ timeout: 30_000 });
-            await expect(
-                studio.locator('.wb-ws-seg button.lw-seg-btn:has(.lw-dot[style*="--lw-t-card"])'),
-            ).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+            await expect(studio.locator('.wb-chat-title')).toHaveText(/^(AI Assistant|AI 助手|AI 问问|AI 問問)$/, { timeout: 10_000 });
             await snap(page, slug, 'studio-opened');
 
             // --- Assertion A: pre-materialize wrote the new book -----
@@ -471,64 +482,50 @@ test.describe('#28 — post-replace world-book sweep', () => {
                 return Array.isArray(names) && names.includes(name);
             }, { name: CARD_B_BOOK }, { timeout: 15_000 });
 
-            // --- Assertion B: hidden autoSend brief carries the full
-            // verbatim diff to the LLM without cluttering the user chat pane ---
-            await expect(studio.locator('.wb-msg-user')).toHaveCount(0);
-
-            await expect.poll(() => {
-                const payload = mock.requests
-                    .filter((r) => String(r?.url || '').includes('chat/completions'))
-                    .map((r) => JSON.stringify(r?.body?.messages || []))
-                    .join('\n');
-                return {
-                    hasOldBook: payload.includes(CARD_A_BOOK),
-                    hasNewBook: payload.includes(CARD_B_BOOK),
-                    hasOldEntry: payload.includes('The Watchtower stands on the third promontory'),
-                    hasNewEntry: payload.includes('The Long River runs 900 leagues from the Cinderpines'),
-                };
-            }, { timeout: 30_000 }).toEqual({
-                hasOldBook: true,
-                hasNewBook: true,
-                hasOldEntry: true,
-                hasNewEntry: true,
-            });
-            await snap(page, slug, 'replace-diff-seed-verified');
-
-            // --- Assertion D: the auto-sent review turn produces a reply ---
+            // --- Assertion B: auto-sent review turn reads staged scratch snapshots ---
             await expect.poll(async () => {
                 const liveCount = await studio.locator('.wb-reads.is-live').count();
                 if (liveCount > 0) return false;
                 const text = (await studio.locator('.wb-msg-ai').last().textContent().catch(() => '')) || '';
-                return text.trim().length > 80;
-            }, { timeout: 180_000, intervals: [500, 1000] }).toBe(true);
+                return text.includes('Reviewed the replace diff');
+            }, { timeout: 60_000, intervals: [300, 500] }).toBe(true);
+            mock.clearScriptedCompletion();
+
+            const reviewReqs = mock.requests.slice(reqBefore).filter((r) => String(r?.url || '').includes('chat/completions'));
+            expect(reviewReqs.length).toBeGreaterThanOrEqual(2);
+            const reviewPayload = JSON.stringify(reviewReqs[1]?.body?.messages || []);
+            expect(reviewPayload).toContain(CARD_A_BOOK);
+            expect(reviewPayload).toContain(CARD_B_BOOK);
+            expect(reviewPayload).toContain('The Watchtower stands on the third promontory');
+            expect(reviewPayload).toContain('The Long River runs 900 leagues from the Cinderpines');
             await snap(page, slug, 'real-llm-review-turn-visible');
 
-            // --- Assertion E: follow-up edit proposal + apply --------
-            mock.scriptToolCall({
-                name: 'cea_add_lorebook_entry',
-                arguments: {
-                    book_name: CARD_B_BOOK,
-                    entry: {
-                        uid: 400,
-                        comment: 'storm-codes',
-                        key: ['storm code', 'red code', 'code red'],
-                        content: 'Storm Code Red means the reef has closed to skiffs. Code Orange means shore lights must be extinguished by the second bell.',
-                        enabled: true,
-                        order: 400,
-                    },
-                },
+            // --- Assertion E: follow-up VFS edit migrates storm-codes entry + renders inline Diff card ---
+            mock.scriptCompletion(({ turn }) => {
+                if (turn === 0) {
+                    return {
+                        toolCalls: [{
+                            name: 'wb_write',
+                            arguments: {
+                                path: `/worldbooks/all/${CARD_B_BOOK}/entries/new.json`,
+                                content: JSON.stringify({
+                                    comment: 'storm-codes',
+                                    key: ['storm code', 'red code', 'code red'],
+                                    content: 'Storm Code Red means the reef has closed to skiffs. Code Orange means shore lights must be extinguished by the second bell.',
+                                    disable: false,
+                                    order: 400,
+                                }, null, 2),
+                            },
+                        }],
+                    };
+                }
+                return { text: 'Migrated the storm-codes entry into the incoming world book.' };
             });
             await sendStudioPromptAndWait(page,
-                `Please add card A's storm-codes entry (comment "storm-codes", key ["storm code","red code","code red"], content about Code Red / Code Orange) into the new book "${CARD_B_BOOK}" using cea_add_lorebook_entry. Do it now — no further planning needed.`,
-                { expect: 'proposal', timeoutMs: 180_000 });
-            await snap(page, slug, 'proposal-visible');
-
-            // Apply the staged change card.
-            const pendingBefore = await studio.locator('.wb-chg.is-pending').count();
-            const approveBtn = studio.locator('.wb-chg.is-pending .wb-chg-foot button.is-primary').last();
-            await approveBtn.click();
-            await expect(studio.locator('.wb-chg.is-pending')).toHaveCount(Math.max(0, pendingBefore - 1), { timeout: 30_000 });
-            await snap(page, slug, 'proposal-approved');
+                `Please migrate card A's storm-codes entry into "${CARD_B_BOOK}" now.`,
+                { expect: 'diff', timeoutMs: 60_000 });
+            mock.clearScriptedCompletion();
+            await snap(page, slug, 'diff-card-visible');
 
             // --- Assertion F: edit actually landed on disk -----------
             await page.waitForFunction(async ({ bookName }) => {
@@ -545,15 +542,12 @@ test.describe('#28 — post-replace world-book sweep', () => {
             }, { bookName: CARD_B_BOOK }, { timeout: 15_000 });
             await snap(page, slug, 'edit-landed-on-disk');
 
-            // --- Assertion G: close after an applied edit keeps the new book ---
+            // --- Assertion G: closing Workbench preserves the merged book ---
             await expect(studio.locator('.wb-reads.is-live')).toHaveCount(0, { timeout: 30_000 });
             await studio.locator('.wb-titlebar .is-close').first().click();
             await expect(studio).toBeHidden({ timeout: 15_000 });
-            // Give a (buggy) rollback a beat to land so the regression
-            // fails visibly instead of racing the assertion.
-            await page.waitForTimeout(1500);
 
-            expect(existsSync(newBookPath), 'new book file must survive close-after-apply').toBe(true);
+            expect(existsSync(newBookPath), 'new book file must survive close').toBe(true);
             expect(readFileSync(oldBookPath, 'utf8')).toBe(oldBookContentBefore);
             expect((await page.locator('#character_world').inputValue()) || '').toBe(CARD_B_BOOK);
             const persistedBook = JSON.parse(readFileSync(newBookPath, 'utf8'));
@@ -561,16 +555,16 @@ test.describe('#28 — post-replace world-book sweep', () => {
                 Object.values(persistedBook.entries).some(e =>
                     String(e?.comment || '').toLowerCase().includes('storm')
                     || String(e?.content || '').toLowerCase().includes('code red')),
-                'approved edit still on disk after close',
+                'migrated edit still on disk after close',
             ).toBe(true);
             await snap(page, slug, 'close-after-apply-persists');
         }
     });
 
     // -----------------------------------------------------------------
-    // Merge → close without apply → rollback
+    // Merge → Change history Undo → rollback
     // -----------------------------------------------------------------
-    test('MERGE + close without applying → rollback deletes the new book file and restores previous binding', async ({ resources, page }) => {
+    test('MERGE + Change history Undo → rollback deletes the new book file and restores previous binding', async ({ resources, page }) => {
         test.setTimeout(120_000);
         const slug = 'merge-rollback';
         const server = await startServer({ scope: resources, batchKey: 'character', scenarioId: 'merge-rollback' });
@@ -601,11 +595,12 @@ test.describe('#28 — post-replace world-book sweep', () => {
             const newBookPath = resolve(server.dataRoot, 'default-user', 'worlds', `${CARD_B_BOOK}.json`);
             const oldBookContentBefore = readFileSync(oldBookPath, 'utf8');
 
+            mock.scriptReply('Ready to review the replacement world book.');
             await openReplaceWithFile(page, cardBPngPath);
             const popup = await waitForReplaceChoicePopup(page);
             await snap(page, slug, 'popup-three-choices');
             const mergeBtn = popup.locator('.popup-button-custom', {
-                hasText: /Merge in editor|在编辑器中合并|在編輯器中合併/,
+                hasText: /Merge in AI Assistant|在 AI 助手中合并|在 AI 助手中合併/,
             }).first();
             await mergeBtn.click();
             await popup.waitFor({ state: 'detached', timeout: 10_000 }).catch(() => {});
@@ -621,11 +616,13 @@ test.describe('#28 — post-replace world-book sweep', () => {
             expect(existsSync(newBookPath)).toBe(true);
             await snap(page, slug, 'studio-opened-book-materialized');
 
-            // Let the autoSend seed turn finish before collapsing Workbench;
-            // collapsing without Apply runs `onCancelWithoutApply` rollback.
-            await expect(studio.locator('.wb-reads.is-live')).toHaveCount(0, { timeout: 60_000 }).catch(() => {});
-            await expect(studio.locator('.wb-msg-ai').first()).toBeVisible({ timeout: 60_000 }).catch(() => {});
-            await snap(page, slug, 'studio-idle-ready-to-close');
+            await expect(studio.locator('.wb-reads.is-live')).toHaveCount(0, { timeout: 60_000 });
+            await expect(studio.locator('.wb-msg-ai').first()).toBeVisible({ timeout: 60_000 });
+
+            // Undo the materialized import via Workbench Change history.
+            await openChangeHistory(page);
+            await undoLatestHistoryEntry(page);
+            await snap(page, slug, 'after-history-undo');
 
             await studio.locator('.wb-titlebar .is-close').first().click();
             await expect(studio).toBeHidden({ timeout: 15_000 });

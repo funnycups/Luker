@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
@@ -8,13 +8,11 @@ import {
     openExtensionSettingsCard,
     openMemoryWorkspace,
     openOrchWorkspace,
-    openWorkbenchIterate,
     saveOrchDraftIfVisible,
     selectOrchPreset,
     setExtensionSettingField,
     setOrchMode,
 } from '../_lib/ui-workbench.js';
-import { accountWindow, openAccountTab, windowConfirm } from '../_lib/account-window.js';
 import { read as readCharacterCard } from '../../../src/character-card-parser.js';
 
 let server;
@@ -103,20 +101,12 @@ function readSettings() {
 
 for (const entry of [
     {
-        name: 'character editor',
-        settingsCard: 'character-editor-assistant',
-        groupId: 'prompts',
-        plugin: 'character_editor_assistant',
-        key: 'editorIterationSystemPrompt',
-        defaultSource: { path: '/scripts/lens-shared/targets/card-prompts.js', keys: ['DEFAULT_CARD_SYSTEM_PROMPT'] },
-    },
-    {
         name: 'CardApp Studio',
-        settingsCard: 'character-editor-assistant',
+        settingsCard: 'card-app',
         groupId: 'prompts',
-        plugin: 'character_editor_assistant',
+        plugin: 'card_app',
         key: 'cardAppStudioSystemPrompt',
-        defaultSource: { path: '/scripts/extensions/character-editor-assistant/studio/ai-chat.js', keys: ['DEFAULT_SYSTEM_PROMPT'] },
+        defaultSource: { path: '/scripts/extensions/card-app/studio/ai-chat.js', keys: ['DEFAULT_SYSTEM_PROMPT'] },
     },
     {
         name: 'search agent',
@@ -127,30 +117,6 @@ for (const entry of [
         plugin: 'search_tools',
         key: 'agentSystemPrompt',
         defaultSource: { path: '/scripts/extensions/search-tools/main.js', keys: ['DEFAULT_SETTINGS', 'agentSystemPrompt'] },
-    },
-    {
-        name: 'preset iteration',
-        settingsCard: 'completion-preset-assistant',
-        groupId: 'prompts',
-        plugin: 'completion_preset_assistant',
-        key: 'iterBaseSystemPrompt',
-        defaultSource: { path: '/scripts/lens-shared/targets/preset-prompts.js', keys: ['buildBaseSystemPrompt'], call: true },
-    },
-    {
-        name: 'preset orchestrator mode',
-        settingsCard: 'completion-preset-assistant',
-        groupId: 'prompts',
-        plugin: 'completion_preset_assistant',
-        key: 'iterModePromptOrchestratorOptimize',
-        defaultSource: { path: '/scripts/lens-shared/targets/preset-prompts.js', keys: ['buildOrchestratorOptimizeModeBlock'], call: true },
-    },
-    {
-        name: 'preset jailbreak mode',
-        settingsCard: 'completion-preset-assistant',
-        groupId: 'prompts',
-        plugin: 'completion_preset_assistant',
-        key: 'iterModePromptJailbreakOnly',
-        defaultSource: { path: '/scripts/lens-shared/targets/preset-prompts.js', keys: ['buildJailbreakOnlyModeBlock'], call: true },
     },
     {
         name: 'image caption',
@@ -176,13 +142,6 @@ for (const entry of [
         prepare: async page => (await revealPrompt(page, '#expression_api')).selectOption('2'),
     },
     {
-        name: 'orchestration iteration base',
-        workspace: 'orch',
-        label: 'Iteration AI base system prompt',
-        plugin: 'orchestrator',
-        key: 'requestSystemPrompt',
-    },
-    {
         name: 'orchestration capsule instruction',
         workspace: 'orch',
         mode: 'single',
@@ -191,10 +150,10 @@ for (const entry of [
         key: 'capsuleCustomInstruction',
     },
     {
-        name: 'memory configuration',
+        name: 'memory extraction crawl prompt',
         workspace: 'memory',
         plugin: 'memory_graph',
-        key: 'configIterSystemPrompt',
+        key: 'extractCrawlSystemPrompt',
     },
 ]) {
     test(`${entry.name} preserves custom and cleared prompts until reset`, async ({ page }) => {
@@ -253,74 +212,6 @@ for (const entry of [
         await expect.poll(() => readSettings().extension_settings[entry.plugin][entry.key]).toBe(resetText);
     });
 }
-
-test('a cleared iteration prompt reports a validation error before generation', async ({ page }) => {
-    await awaitMainUI(page, server.baseURL);
-    const entry = { workspace: 'memory', plugin: 'memory_graph', key: 'configIterSystemPrompt' };
-    const field = await locatePrompt(page, entry);
-    await editAndSave(page, field, '', entry);
-    await expect.poll(() => readSettings().extension_settings.memory_graph.configIterSystemPrompt).toBe('');
-    const win = await openWorkbenchIterate(page, 'memory', { scope: 'global', newSession: true });
-    const generationRequests = [];
-    page.on('request', request => {
-        if (request.method() === 'POST' && /\/generate(?:-text)?$/.test(new URL(request.url()).pathname)) generationRequests.push(request.url());
-    });
-    await win.locator('.wb-chat .wb-input').fill('Review the configuration using the supplied context.');
-    await win.locator('.wb-chat .wb-send').click();
-    try {
-        await expect(win.locator('.wb-msg-error').last()).toContainText(await uiText(page, 'Fill in the prompt or reset it to the default.'));
-        expect(generationRequests).toHaveLength(0);
-    } finally {
-        const stop = win.getByRole('button', { name: await uiText(page, 'Stop answering'), exact: true });
-        if (await stop.isVisible()) await stop.click();
-    }
-});
-
-test('restoring legacy blank prompts initializes stored defaults and preserves custom text', async ({ page }) => {
-    await awaitMainUI(page, server.baseURL);
-    await expect.poll(() => readSettings().extension_settings.character_editor_assistant.promptDefaultsInitialized).toBe(true);
-    const backupDir = join(server.dataRoot, 'default-user/backups');
-    const previousBackups = new Set(readdirSync(backupDir));
-    await openAccountTab(page, 'snapshots');
-    await Promise.all([
-        page.waitForResponse(response => new URL(response.url()).pathname === '/api/settings/make-snapshot' && response.ok()),
-        accountWindow(page).locator('[data-act="snap-make"]').click(),
-    ]);
-    const restore = accountWindow(page).locator('[data-act="snap-restore"]').first();
-    await expect.poll(async () => {
-        const name = await restore.getAttribute('data-name');
-        return Boolean(name) && !previousBackups.has(name);
-    }).toBe(true);
-    const snapshotName = await restore.getAttribute('data-name');
-    const snapshotPath = join(backupDir, snapshotName);
-    const legacyBackup = JSON.parse(readFileSync(snapshotPath, 'utf8'));
-    const custom = '  Retain this user-authored instruction.\n\n';
-    const cea = legacyBackup.extension_settings.character_editor_assistant;
-    delete cea.promptDefaultsInitialized;
-    cea.editorIterationSystemPrompt = '';
-    cea.cardAppStudioSystemPrompt = custom;
-    // Prepare an old-version backup fixture, then restore it through the real
-    // Account UI. The test never writes the running user's settings file.
-    writeFileSync(snapshotPath, JSON.stringify(legacyBackup));
-    await restore.click();
-    await Promise.all([
-        page.waitForEvent('domcontentloaded'),
-        windowConfirm(page).locator('[data-r="1"]').click(),
-    ]);
-    await page.waitForFunction(() => document.getElementById('preloader') === null && !!window.Luker?.getContext
-        && performance.getEntriesByName('[init] complete').length > 0, null, { timeout: 60_000 });
-    const expected = await page.evaluate(async () => (await import('/scripts/lens-shared/targets/card-prompts.js')).DEFAULT_CARD_SYSTEM_PROMPT);
-    await expect(await locatePrompt(page, { settingsCard: 'character-editor-assistant', groupId: 'prompts', key: 'editorIterationSystemPrompt' })).toHaveValue(expected);
-    await expect(await locatePrompt(page, { settingsCard: 'character-editor-assistant', groupId: 'prompts', key: 'cardAppStudioSystemPrompt' })).toHaveValue(custom);
-    await expect.poll(() => {
-        const settings = readSettings().extension_settings.character_editor_assistant;
-        return {
-            initialized: settings.promptDefaultsInitialized,
-            editor: settings.editorIterationSystemPrompt,
-            cardApp: settings.cardAppStudioSystemPrompt,
-        };
-    }).toEqual({ initialized: true, editor: expected, cardApp: custom });
-});
 
 const agentPromptCases = [
     { name: 'agenda planner', mode: 'agenda', agentId: 'agenda_planner', path: ['presetLibraries', 'agenda', 'default', 'planner', 'systemPrompt'], exportName: 'defaultAgendaPlanner', field: 'systemPrompt' },
@@ -397,8 +288,8 @@ test('character-scoped memory prompts preserve edits and clears across reloads',
     let avatar;
     const selectCard = async () => { avatar = await selectPromptCharacter(page, avatar); };
     const storedPrompt = () => JSON.parse(readCharacterCard(readFileSync(join(server.dataRoot, 'default-user', 'characters', avatar))))
-        .data.extensions.memory_graph?.advancedOverride?.configIterSystemPrompt;
-    const entry = { workspace: 'memory', key: 'configIterSystemPrompt' };
+        .data.extensions.memory_graph?.advancedOverride?.extractCrawlSystemPrompt;
+    const entry = { workspace: 'memory', key: 'extractCrawlSystemPrompt' };
     const saveToCard = async () => {
         await Promise.all([
             page.waitForResponse(response => new URL(response.url()).pathname === '/api/characters/merge-attributes'
@@ -415,7 +306,7 @@ test('character-scoped memory prompts preserve edits and clears across reloads',
     };
     await awaitMainUI(page, server.baseURL);
     await selectCard();
-    const globalPrompt = readSettings().extension_settings.memory_graph.configIterSystemPrompt;
+    const globalPrompt = readSettings().extension_settings.memory_graph.extractCrawlSystemPrompt;
     const custom = '  Respect the supplied setting.\n';
     await edit(custom);
     await expect.poll(storedPrompt).toBe(custom);
@@ -430,9 +321,9 @@ test('character-scoped memory prompts preserve edits and clears across reloads',
     await expect(field).toHaveValue('');
     await field.locator('xpath=ancestor::*[@data-field-key]').getByRole('button', { name: await uiText(page, 'Reset to default'), exact: true }).click();
     await saveToCard();
-    const defaultPrompt = await page.evaluate(async () => (await import('/scripts/extensions/memory-graph/config-iteration/fields.js')).CONFIG_FIELDS['settings.configIterSystemPrompt'].defaultValue);
+    const defaultPrompt = await page.evaluate(async () => (await import('/scripts/extensions/memory-graph/settings-fields.js')).CONFIG_FIELDS['settings.extractCrawlSystemPrompt'].defaultValue);
     await expect.poll(storedPrompt).toBe(defaultPrompt);
-    expect(readSettings().extension_settings.memory_graph.configIterSystemPrompt).toBe(globalPrompt);
+    expect(readSettings().extension_settings.memory_graph.extractCrawlSystemPrompt).toBe(globalPrompt);
 });
 
 test('failed character prompt saves retain the stored value and unsaved edit', async ({ page }) => {
@@ -440,8 +331,8 @@ test('failed character prompt saves retain the stored value and unsaved edit', a
     const avatar = await selectPromptCharacter(page);
     const directory = join(server.dataRoot, 'default-user', 'characters');
     const storedPrompt = () => JSON.parse(readCharacterCard(readFileSync(join(directory, avatar))))
-        .data.extensions.memory_graph?.advancedOverride?.configIterSystemPrompt;
-    const field = await locatePrompt(page, { workspace: 'memory', key: 'configIterSystemPrompt' });
+        .data.extensions.memory_graph?.advancedOverride?.extractCrawlSystemPrompt;
+    const field = await locatePrompt(page, { workspace: 'memory', key: 'extractCrawlSystemPrompt' });
     const button = page.getByRole('button', { name: await uiText(page, 'Save Advanced to Character'), exact: true });
     const matchesSave = response => new URL(response.url()).pathname === '/api/characters/merge-attributes'
         && response.request().method() === 'POST';
@@ -464,7 +355,7 @@ test('failed character prompt saves retain the stored value and unsaved edit', a
         expect(storedPrompt()).toBe(saved);
         const cached = await page.evaluate(() => {
             const ctx = window.Luker.getContext();
-            return ctx.characters[ctx.characterId].data.extensions.memory_graph.advancedOverride.configIterSystemPrompt;
+            return ctx.characters[ctx.characterId].data.extensions.memory_graph.advancedOverride.extractCrawlSystemPrompt;
         });
         expect(cached).toBe(saved);
     } finally {

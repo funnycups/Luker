@@ -22,7 +22,7 @@ import { openCharacterList } from '../_lib/ui-character.js';
 import {
     openCardAppStudio,
     openExtensionSettingsCard,
-    openWorkbenchIterate,
+    selectEarlierAskSession,
     setExtensionSettingField,
     setExtensionSettingMaster,
     switchWorkbenchTab,
@@ -124,13 +124,6 @@ async function readProfiles(page) {
     return body.data?.profiles ?? {};
 }
 
-async function ensureSessionsDrawerOpen(win) {
-    const sessToggle = win.locator('.wb-src-toggle').first();
-    if (await sessToggle.isVisible().catch(() => false)) {
-        await sessToggle.click();
-    }
-}
-
 async function configureIllustrationWithoutVisualInspection(page) {
     const sdCard = await openExtensionSettingsCard(page, 'stable-diffusion');
     await setExtensionSettingMaster(sdCard, true);
@@ -139,13 +132,13 @@ async function configureIllustrationWithoutVisualInspection(page) {
 }
 
 test.describe.serial('Unified AI chat image attachments', () => {
-    test('Workbench AI iteration and Q&A: lossless upload, multi-turn replay, copy-on-branch, deletion cleanup, and provider error surfacing', async ({ page }) => {
+    test('Workbench AI Assistant: lossless upload, multi-turn replay, copy-on-branch, deletion cleanup, and provider error surfacing', async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
 
         llm.setChatCompletionFailure(null);
         llm.scriptCompletion(() => ({ text: 'I can see the attached portrait clearly.' }));
 
-        const win = await openWorkbenchIterate(page, 'preset');
+        const win = await switchWorkbenchTab(page, 'ask');
         const composer = win.locator('.wb-composer').first();
 
         // Pending image stays memory-staged until Send is clicked.
@@ -183,57 +176,27 @@ test.describe.serial('Unified AI chat image attachments', () => {
         const branchFile = filesAfterFork.find(f => f !== origFile);
         expect(branchFile).toBeTruthy();
 
-        // Open session drawer if compact so session rows are visible, delete original session.
-        await ensureSessionsDrawerOpen(win);
-        const origRow = win.locator('.wb-sess-row').filter({ hasNot: page.locator('.wb-sess-item[aria-current="true"]') }).first();
-        await expect(origRow).toBeVisible({ timeout: 10_000 });
-        await origRow.locator('.wb-sess-del').click();
+        // Delete the branched session; original attachment survives.
+        await win.locator('.wb-chat-del').click();
         await confirmAlertDialog(page);
+        await expect.poll(() => listAiAttachments(), { timeout: 15_000 }).toEqual([origFile]);
 
-        await expect.poll(() => listAiAttachments(), { timeout: 15_000 }).toEqual([branchFile]);
-
-        // Delete the branched session too; _ai_attachments must be completely clean.
-        const branchRow = win.locator('.wb-sess-row').first();
-        await branchRow.locator('.wb-sess-del').click();
+        // Reopen original session via Earlier chats and delete it too; _ai_attachments must be clean.
+        await selectEarlierAskSession(page);
+        await expect(win.locator('.wb-chat-del')).toBeVisible({ timeout: 10_000 });
+        await win.locator('.wb-chat-del').click();
         await confirmAlertDialog(page);
         await expect.poll(() => listAiAttachments(), { timeout: 15_000 }).toEqual([]);
-
-        // Switch to Workbench Q&A (Ask).
-        await switchWorkbenchTab(page, 'ask');
-        const askComposer = win.locator('.wb-composer').first();
 
         // Non-vision provider error must surface directly without swallowing.
         llm.setChatCompletionFailure(() => ({
             status: 400,
             body: JSON.stringify({ error: { message: 'This model does not support image inputs.' } }),
         }));
-        await attachSampleImage(page, askComposer);
-        await askComposer.locator('.wb-input').fill('Check image on non-vision model.');
-        await askComposer.locator('.wb-send').click();
+        await attachSampleImage(page, composer);
+        await composer.locator('.wb-input').fill('Check image on non-vision model.');
+        await composer.locator('.wb-send').click();
         await expect(win.locator('.wb-msg-ai .wb-msg-error').last()).toContainText('does not support image inputs', { timeout: 30_000 });
-
-        await win.locator('.wb-chat-del').click();
-        await confirmAlertDialog(page);
-        await expect.poll(() => listAiAttachments(), { timeout: 15_000 }).toEqual([]);
-
-        // Successful multi-turn Q&A with image replay and delete cleanup.
-        llm.setChatCompletionFailure(null);
-        llm.scriptCompletion(() => ({ text: 'Q&A saw the attached image.' }));
-        const reqBeforeAsk1 = llm.requests.length;
-        await attachSampleImage(page, askComposer);
-        await askComposer.locator('.wb-input').fill('What is shown in this screenshot?');
-        await askComposer.locator('.wb-send').click();
-        await expect.poll(() => chatCompletionRequests(reqBeforeAsk1).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
-        await expect(win.locator('.wb-msg-ai').last()).toContainText('Q&A saw the attached image.', { timeout: 30_000 });
-        expect(extractImageDataUrls(chatCompletionRequests(reqBeforeAsk1)[0].body.messages)).toContain(SAMPLE_DATA_URL);
-        expect(listAiAttachments()).toHaveLength(1);
-
-        const reqBeforeAsk2 = llm.requests.length;
-        await askComposer.locator('.wb-input').fill('Summarize that again.');
-        await askComposer.locator('.wb-send').click();
-        await expect.poll(() => chatCompletionRequests(reqBeforeAsk2).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
-        await expect(win.locator('.wb-reads.is-live')).toHaveCount(0, { timeout: 30_000 });
-        expect(extractImageDataUrls(chatCompletionRequests(reqBeforeAsk2)[0].body.messages)).toContain(SAMPLE_DATA_URL);
 
         await win.locator('.wb-chat-del').click();
         await confirmAlertDialog(page);

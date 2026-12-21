@@ -19,13 +19,13 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
 
 test('a failed settings write reports an error and allows saving the same edit again', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
-    const ceaCard = await openExtensionSettingsCard(page, 'character-editor-assistant');
-    const fieldRow = await getExtensionSettingField(ceaCard, 'editorIterationSystemPrompt', { groupId: 'prompts' });
+    const cardAppCard = await openExtensionSettingsCard(page, 'card-app');
+    const fieldRow = await getExtensionSettingField(cardAppCard, 'cardAppStudioSystemPrompt', { groupId: 'prompts' });
     const field = fieldRow.locator('textarea').first();
     await expect(field).toBeVisible();
     const directory = join(server.dataRoot, 'default-user');
     const readPrompt = () => JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'))
-        .extension_settings.character_editor_assistant.editorIterationSystemPrompt;
+        .extension_settings.card_app.cardAppStudioSystemPrompt;
     const saved = 'Describe the supplied card content.\n';
     await field.fill(saved);
     await field.press('Tab');
@@ -37,7 +37,7 @@ test('a failed settings write reports an error and allows saving the same edit a
         const [response] = await Promise.all([
             page.waitForResponse(value => new URL(value.url()).pathname === '/api/settings/save'
                 && value.request().method() === 'POST'
-                && value.request().postDataJSON().extension_settings.character_editor_assistant.editorIterationSystemPrompt === unsaved),
+                && value.request().postDataJSON().extension_settings.card_app.cardAppStudioSystemPrompt === unsaved),
             (async () => {
                 await field.fill(unsaved);
                 await field.press('Tab');

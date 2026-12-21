@@ -27,7 +27,7 @@ export function normalizeIterStudioSettings(dataRoot) {
     s.oai_settings = s.oai_settings || {};
     s.oai_settings.preset_settings_openai = 'Default';
     s.oai_settings.stream_openai = false;
-    for (const key of ['completion_preset_assistant', 'orchestrator', 'memory_graph', 'character_editor_assistant']) {
+    for (const key of ['orchestrator', 'memory_graph']) {
         if (s.extension_settings?.[key]) {
             delete s.extension_settings[key].requestLlmPresetName;
             delete s.extension_settings[key].requestApiPresetName;
@@ -139,7 +139,7 @@ export async function selectPresetByOrigin(page, name, origin, { timeoutMs = 10_
     }
 }
 
-export async function selectPresetByName(page, name, { timeoutMs = 10_000 } = {}) {
+export async function selectPresetByName(page, name, { timeoutMs = 10_000, discardUnsaved = false } = {}) {
     await withOaiDrawerOpen(page, async () => {
         const select = page.locator('#settings_preset_openai');
         const optionValue = await page.evaluate((target) => {
@@ -154,6 +154,13 @@ export async function selectPresetByName(page, name, { timeoutMs = 10_000 } = {}
             await selectLukerOption(page, select, { value: optionValue }, { timeoutMs });
         } else {
             await selectDropdownOption(page, select, { value: optionValue }, { timeoutMs });
+        }
+        if (discardUnsaved) {
+            const discardBtn = page
+                .locator('dialog.popup[open]')
+                .getByRole('button', { name: /Discard and switch preset|放弃并切换预设|放棄並切換預設/i });
+            await discardBtn.waitFor({ state: 'visible', timeout: 5_000 });
+            await discardBtn.click();
         }
     });
     await page.waitForFunction((target) => {

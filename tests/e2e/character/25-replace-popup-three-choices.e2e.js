@@ -1,13 +1,15 @@
 // #25 — Post-replace popup three-choice flow.
 //
 // When the user replaces an existing character via the "Replace / Update"
-// path in the character More menu, the character-editor-assistant plugin
+// path in the character More menu, core's post-replace action registry
 // raises a confirm popup with up to three concrete next-steps:
 //
-//   1. Import new book  (when the new PNG carries data.character_book)
-//   2. Keep old book    (when the replaced card had a primary world
-//                        book and that book still exists on disk)
-//   3. Merge in editor  (always shown)
+//   1. Import new book         (when the new PNG carries data.character_book)
+//   2. Keep old book           (when the replaced card had a primary world
+//                               book and that book still exists on disk)
+//   3. Merge in AI Assistant   (registered by Workbench; stages previous &
+//                               incoming snapshots into /scratch/post-replace/
+//                               and records an undoable Change history entry)
 //
 // This test drives all three branches end-to-end against a real server +
 // real browser + real file picker. The user-visible regression behind
@@ -39,8 +41,8 @@ import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded, writeWorldBook, BRYN_ENTRIES } from '../_lib/fixtures.js';
 import { disableTagImportPopup, dismissAnyPopup, clickCharacterCard, openCharacterEditPanel, writeEmbeddedCharacter } from './_helpers.js';
 import { awaitMainUI, reloadAndAwait } from '../_lib/page.js';
-import { read as readPngCard, write as writePngCard } from '../../../src/character-card-parser.js';
-import { applyWorkbenchChanges, sendWorkbenchIterationPrompt } from '../_lib/ui-workbench.js';
+import { write as writePngCard } from '../../../src/character-card-parser.js';
+import { openChangeHistory, undoLatestHistoryEntry } from '../_lib/ui-workbench.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
@@ -146,127 +148,6 @@ test.describe('#25 — post-replace popup three-choice flow', () => {
         await mock?.stop();
     });
 
-    test('switching to another character rolls back an unapplied replacement review and applying that character draft keeps it rolled back', async ({ resources, page }) => {
-        await page.setViewportSize({ width: 1920, height: 1080 });
-        const server = await startServer({ scope: resources, batchKey: 'character', scenarioId: 'replace-editor-cancel-owner' });
-        markOnboarded({ dataRoot: server.dataRoot });
-        disableTagImportPopup({ dataRoot: server.dataRoot });
-        bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
-        appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
-        const oldBook = writeWorldBook({ dataRoot: server.dataRoot, name: ASH_BOOK, entries: BRYN_ENTRIES });
-        let avatar = 'ash-cancel-owner.png';
-        writeEmbeddedCharacter({ dataRoot: server.dataRoot, avatarFile: avatar, overrides: { extensions: { world: oldBook } } });
-        const card = () => JSON.parse(readPngCard(readFileSync(resolve(server.dataRoot, 'default-user', 'characters', avatar))));
-        await awaitMainUI(page, server.baseURL);
-        await clickCharacterCard(page, ASH_NAME);
-        await dismissAnyPopup(page);
-        await openCharacterEditPanel(page);
-        await openReplaceWithFile(page, briallenPngPath);
-        const popup = await waitForReplaceChoicePopup(page);
-        avatar = await page.evaluate(() => {
-            const ctx = window.Luker.getContext();
-            return ctx.characters[ctx.characterId].avatar;
-        });
-        mock.scriptReply('The replacement review remains pending without edits.');
-        await popup.locator('.popup-button-custom', { hasText: /Merge in editor|在编辑器中合并|在編輯器中合併/ }).click();
-        const win = page.locator('.wbench .wb-win').first();
-        await expect(win.locator('.wb-msg-ai')).toContainText('The replacement review remains pending without edits.');
-        const newBook = resolve(server.dataRoot, 'default-user', 'worlds', `${BRIALLEN_BOOK_NAME}.json`);
-        expect(existsSync(newBook)).toBe(true);
-        await clickCharacterCard(page, 'Seraphina');
-        await dismissAnyPopup(page);
-        await expect(page.locator('#character_name_pole')).toHaveValue('Seraphina');
-        await expect.poll(() => existsSync(newBook)).toBe(false);
-        await expect.poll(() => card().data.extensions.world).toBe(oldBook);
-        const description = 'Seraphina records the relief watch in a blue tide ledger.';
-        mock.scriptToolCall({ name: 'cea_set_card_field', arguments: { field: 'description', value: description } });
-        mock.scriptReply('The relief watch description is ready.');
-        await sendWorkbenchIterationPrompt(page, 'Describe the relief watch tide ledger.');
-        await applyWorkbenchChanges(page);
-        await expect.poll(() => page.evaluate(() => {
-            const ctx = window.Luker.getContext();
-            return ctx.characters[ctx.characterId].description;
-        })).toBe(description);
-        await win.locator('.wb-titlebar .is-close').click();
-        expect(existsSync(newBook)).toBe(false);
-        expect(card().data.extensions.world).toBe(oldBook);
-        await server.restart();
-        await reloadAndAwait(page, server.baseURL);
-        expect(existsSync(newBook)).toBe(false);
-        expect(card().data.extensions.world).toBe(oldBook);
-        await clickCharacterCard(page, 'Seraphina');
-        await dismissAnyPopup(page);
-        await expect(page.locator('#description_textarea')).toHaveValue(description);
-    });
-
-    test('a character change during book materialization cannot retarget the merge review', async ({ resources, page, context }) => {
-        const server = await startServer({ scope: resources, batchKey: 'character', scenarioId: 'replace-editor-owner-change' });
-        markOnboarded({ dataRoot: server.dataRoot });
-        disableTagImportPopup({ dataRoot: server.dataRoot });
-        bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
-        appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
-        const oldBook = writeWorldBook({ dataRoot: server.dataRoot, name: ASH_BOOK, entries: BRYN_ENTRIES });
-        writeEmbeddedCharacter({
-            dataRoot: server.dataRoot,
-            avatarFile: 'ash-owner-branch.png',
-            overrides: { extensions: { world: oldBook } },
-        });
-        await awaitMainUI(page, server.baseURL);
-        await clickCharacterCard(page, ASH_NAME);
-        await dismissAnyPopup(page);
-        await openCharacterEditPanel(page);
-        await openReplaceWithFile(page, briallenPngPath);
-        const popup = await waitForReplaceChoicePopup(page);
-        const replacedAvatar = await page.evaluate(() => {
-            const c = window.Luker.getContext();
-            return c.characters[c.characterId].avatar;
-        });
-        const completions = () => mock.requests.filter(r => r.url.includes('/chat/completions')).length;
-        const before = completions();
-        const foreignWrites = [];
-        const cdp = await context.newCDPSession(page);
-        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/worldinfo/edit', requestStage: 'Response' }] });
-        try {
-            const paused = new Promise(resolve => cdp.once('Fetch.requestPaused', resolve));
-            await popup.locator('.popup-button-custom', { hasText: /Merge in editor|在编辑器中合并|在編輯器中合併/ }).click();
-            const pending = await paused;
-            expect(pending.responseStatusCode).toBe(200);
-            expect(JSON.parse(pending.request.postData).name).toBe(BRIALLEN_BOOK_NAME);
-            await expect(popup).toHaveCount(0);
-            await clickCharacterCard(page, 'Seraphina');
-            await dismissAnyPopup(page);
-            await expect(page.locator('#character_name_pole')).toHaveValue('Seraphina');
-            const avatar = await page.evaluate(() => {
-                const c = window.Luker.getContext();
-                return c.characters[c.characterId].avatar;
-            });
-            const cardPath = resolve(server.dataRoot, 'default-user', 'characters', avatar);
-            const selectedCard = readFileSync(cardPath);
-            page.on('request', request => {
-                if (request.url().endsWith('/api/characters/state/patch')) {
-                    const body = request.postDataJSON();
-                    if (body.avatar_url === avatar && body.operations.some(op => /^\/sessions\/\d+(?:\/|$)/.test(op.path))) {
-                        foreignWrites.push(body);
-                    }
-                }
-            });
-            await cdp.send('Fetch.continueRequest', { requestId: pending.requestId });
-            await cdp.send('Fetch.disable');
-            await expect(page.locator('.wbench .wb-toast')).toContainText('The iteration target changed before the editor opened.');
-            await expect.poll(() => existsSync(resolve(server.dataRoot, 'default-user', 'worlds', `${BRIALLEN_BOOK_NAME}.json`))).toBe(false);
-            await expect.poll(() => page.evaluate(avatar => {
-                const c = window.Luker.getContext();
-                return c.characters.find(character => character.avatar === avatar)?.data?.extensions?.world;
-            }, replacedAvatar)).toBe(oldBook);
-            expect(completions()).toBe(before);
-            expect(foreignWrites).toEqual([]);
-            expect(readFileSync(cardPath)).toEqual(selectedCard);
-            await expect(page.locator('#character_name_pole')).toHaveValue('Seraphina');
-        } finally {
-            await cdp.detach();
-        }
-    });
-
     test('IMPORT path: clicking "Import the new card\'s embedded world book" creates the new world file, binds it as primary, and the old book stays on disk untouched', async ({ resources, page }) => {
         const server = await startServer({ scope: resources, batchKey: 'character', scenarioId: 'replace-popup-import' });
         {
@@ -301,7 +182,7 @@ test.describe('#25 — post-replace popup three-choice flow', () => {
                 hasText: /Import new book|导入新世界书|匯入新世界書/,
             }).first();
             const editorBtn = popup.locator('.popup-button-custom', {
-                hasText: /Merge in editor|在编辑器中合并|在編輯器中合併/,
+                hasText: /Merge in AI Assistant|在 AI 助手中合并|在 AI 助手中合併/,
             }).first();
             const skipBtn = popup.locator('.popup-button-custom', {
                 hasText: /Keep old book|保留旧世界书|保留舊世界書/,
@@ -422,8 +303,8 @@ test.describe('#25 — post-replace popup three-choice flow', () => {
         }
     });
 
-    test('OPEN_EDITOR path: materializes new book to disk FIRST, then opens studio with a seed whose diff has both prev removals AND next additions', async ({ resources, page }) => {
-        const server = await startServer({ scope: resources, batchKey: 'character', scenarioId: 'replace-popup-editor' });
+    test('MERGE path: materializes new book, stages previous/incoming snapshots to /scratch/post-replace/, opens unified AI Assistant, and Change history Undo restores previous binding', async ({ resources, page }) => {
+        const server = await startServer({ scope: resources, batchKey: 'character', scenarioId: 'replace-popup-merge' });
         {
             markOnboarded({ dataRoot: server.dataRoot });
             disableTagImportPopup({ dataRoot: server.dataRoot });
@@ -450,70 +331,67 @@ test.describe('#25 — post-replace popup three-choice flow', () => {
             await dismissAnyPopup(page);
             await openCharacterEditPanel(page);
 
-            // Sanity: before replace, briallen-tides MUST NOT exist on disk.
-            // The OPEN_EDITOR branch is responsible for materializing it.
             const newBookPath = resolve(server.dataRoot, 'default-user', 'worlds', `${BRIALLEN_BOOK_NAME}.json`);
             expect(existsSync(newBookPath), `${BRIALLEN_BOOK_NAME}.json must NOT exist before replace`).toBe(false);
 
+            const reqBefore = mock.requests.length;
+            mock.scriptCompletion(({ turn }) => {
+                if (turn === 0) {
+                    return {
+                        toolCalls: [
+                            { name: 'wb_read', arguments: { path: '/scratch/post-replace/previous-book.json', offset: 1, limit: 200 } },
+                            { name: 'wb_read', arguments: { path: '/scratch/post-replace/incoming-book.json', offset: 1, limit: 200 } },
+                            { name: 'wb_read', arguments: { path: '/scratch/post-replace/card-diff.json', offset: 1, limit: 200 } },
+                        ],
+                    };
+                }
+                return { text: 'Diffed previous and incoming world books from /scratch/post-replace/.' };
+            });
+
             await openReplaceWithFile(page, completeCardPath);
             const popup = await waitForReplaceChoicePopup(page);
-            const editorBtn = popup.locator('.popup-button-custom', {
-                hasText: /Merge in editor|在编辑器中合并|在編輯器中合併/,
+            const mergeBtn = popup.locator('.popup-button-custom', {
+                hasText: /Merge in AI Assistant|在 AI 助手中合并|在 AI 助手中合併/,
             }).first();
-            await editorBtn.click();
+            await mergeBtn.click();
             await popup.waitFor({ state: 'detached', timeout: 10_000 }).catch(() => {});
 
-            // Wait for unified Workbench AI Iteration (`card` target) to open.
             const win = page.locator('.wbench .wb-win').first();
             await expect(win).toBeVisible({ timeout: 30_000 });
-            await expect(
-                win.locator('.wb-ws-seg button.lw-seg-btn:has(.lw-dot[style*="--lw-t-card"])'),
-            ).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+            await expect(win.locator('.wb-chat-title')).toHaveText(/^(AI Assistant|AI 助手|AI 问问|AI 問問)$/, { timeout: 10_000 });
 
-            // REGRESSION 1: by the time Workbench is visible, the new card's
-            // embedded book MUST already be on disk.
             await page.waitForFunction(({ name }) => {
                 const ctx = window.Luker?.getContext?.();
                 const names = typeof ctx?.getWorldInfoNames === 'function' ? ctx.getWorldInfoNames() : [];
                 return Array.isArray(names) && names.includes(name);
             }, { name: BRIALLEN_BOOK_NAME }, { timeout: 10_000 });
-            expect(existsSync(newBookPath), `${BRIALLEN_BOOK_NAME}.json present on disk AFTER OPEN_EDITOR fires`).toBe(true);
+            expect(existsSync(newBookPath)).toBe(true);
 
-            // REGRESSION 2: the hidden autoSend seed brief sent to the AI
-            // carries the structured replace diff (prev vs current card
-            // description + book rename), without cluttering the user chat pane.
-            await expect.poll(() => {
-                return mock.requests.some((r) => {
-                    const text = JSON.stringify(r?.body?.messages || []);
-                    return text.includes('description') && text.includes(BRIALLEN_BOOK_NAME);
-                });
-            }, { timeout: 30_000 }).toBe(true);
-            await expect(win.locator('.wb-msg-user')).toHaveCount(0);
+            await expect(win.locator('.wb-msg-ai').last()).toContainText('Diffed previous and incoming world books', { timeout: 30_000 });
+            mock.clearScriptedCompletion();
 
-            await page.setViewportSize({ width: 600, height: 960 });
-            await expect(page.locator('.wbench')).toHaveClass(/is-compact/);
-            const previewButton = win.getByRole('button', { name: /^(Preview|预览|預覽)$/ });
-            await expect(previewButton).toBeVisible();
-            await previewButton.click();
-            const preview = win.locator('.wb-iter-preview');
-            await expect(preview).toBeVisible();
-            await preview.getByText(/^(View full replace diff|查看完整替换差异|檢視完整替換差異)$/).click();
-            const overview = preview.locator('.wb-replace-diff');
-            await expect(overview).toBeVisible();
-            await expect(overview).toContainText('description');
-            await expect(overview).toContainText(ashBook);
-            await expect(overview).toContainText(BRIALLEN_BOOK_NAME);
-            await expect(overview).toContainText(completeEntry);
-            const currentBook = preview.locator(`[data-worldbook="${BRIALLEN_BOOK_NAME}"]`);
-            await currentBook.locator('summary').click();
-            await expect(currentBook.locator('pre').first()).toHaveText(completeEntry);
-            await previewButton.click();
+            // Verify staged scratch files carried full verbatim previous book, incoming book, and card diff.
+            const chatReqs = mock.requests.slice(reqBefore).filter(r => String(r.url || '').includes('/chat/completions'));
+            expect(chatReqs.length).toBeGreaterThanOrEqual(2);
+            const round2Payload = JSON.stringify(chatReqs[1].body?.messages || []);
+            expect(round2Payload).toContain(ashBook);
+            expect(round2Payload).toContain(BRIALLEN_BOOK_NAME);
+            expect(round2Payload).toContain(completeEntry);
+            expect(round2Payload).toContain('description');
 
-            // Wait for auto-turn to settle, then collapse Workbench.
-            await expect(win.locator('.wb-reads.is-live')).toHaveCount(0, { timeout: 30_000 });
-            const closeBtn = win.locator('.wb-titlebar .is-close').first();
-            await closeBtn.click();
+            // Undo the materialized replacement book import via Workbench Change history.
+            await openChangeHistory(page);
+            await undoLatestHistoryEntry(page);
+            await page.waitForFunction(({ name }) => {
+                const ctx = window.Luker?.getContext?.();
+                const names = typeof ctx?.getWorldInfoNames === 'function' ? ctx.getWorldInfoNames() : [];
+                return !(Array.isArray(names) && names.includes(name));
+            }, { name: BRIALLEN_BOOK_NAME }, { timeout: 10_000 });
+            expect(existsSync(newBookPath), 'new book file must be deleted after history undo').toBe(false);
+
+            await win.locator('.wb-titlebar .is-close').first().click();
             await expect(win).toBeHidden({ timeout: 10_000 });
+            expect((await page.locator('#character_world').inputValue()) || '').toBe(ashBook);
         }
     });
 
@@ -542,14 +420,14 @@ test.describe('#25 — post-replace popup three-choice flow', () => {
             const importBtn = popup.locator('.popup-button-custom', {
                 hasText: /Import new book|导入新世界书|匯入新世界書/,
             }).first();
-            const editorBtn = popup.locator('.popup-button-custom', {
-                hasText: /Merge in editor|在编辑器中合并|在編輯器中合併/,
+            const mergeBtn = popup.locator('.popup-button-custom', {
+                hasText: /Merge in AI Assistant|在 AI 助手中合并|在 AI 助手中合併/,
             }).first();
             const skipBtn = popup.locator('.popup-button-custom', {
                 hasText: /Keep old book|保留旧世界书|保留舊世界書/,
             });
             await expect(importBtn).toBeVisible();
-            await expect(editorBtn).toBeVisible();
+            await expect(mergeBtn).toBeVisible();
             // With no prior binding, the keep-previous button should be omitted.
             await expect(skipBtn).toHaveCount(0);
 
@@ -557,75 +435,6 @@ test.describe('#25 — post-replace popup three-choice flow', () => {
             const cancelBtn = popup.locator('.popup-button-cancel').first();
             await cancelBtn.click({ timeout: 3000 }).catch(() => {});
             await popup.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
-        }
-    });
-
-    test('OPEN_EDITOR + close-without-apply: rolls back the pre-materialized new book (delete file + restore previous binding)', async ({ resources, page }) => {
-        // Regression for the bug where picking OPEN_EDITOR and then
-        // closing the studio without proposing anything left the
-        // character silently bound to the new book and the new file
-        // sitting on disk — indistinguishable from having picked
-        // Import New Book. With the rollback wired, "opened and did
-        // nothing" restores the exact pre-replace disk state.
-        const server = await startServer({ scope: resources, batchKey: 'character', scenarioId: 'replace-editor-rollback' });
-        {
-            markOnboarded({ dataRoot: server.dataRoot });
-            disableTagImportPopup({ dataRoot: server.dataRoot });
-            bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
-            appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
-            const ashBook = writeWorldBook({ dataRoot: server.dataRoot, name: ASH_BOOK, entries: BRYN_ENTRIES });
-            writeEmbeddedCharacter({
-                dataRoot: server.dataRoot,
-                avatarFile: 'ash-rollback-branch.png',
-                overrides: { extensions: { world: ashBook } },
-            });
-
-            await awaitMainUI(page, server.baseURL);
-            await clickCharacterCard(page, ASH_NAME);
-            await dismissAnyPopup(page);
-            await openCharacterEditPanel(page);
-
-            // Baseline: Ash bound to bryn-headland-ash; briallen-tides absent.
-            expect((await page.locator('#character_world').inputValue()) || '').toBe(ashBook);
-            const newBookPath = resolve(server.dataRoot, 'default-user', 'worlds', `${BRIALLEN_BOOK_NAME}.json`);
-            expect(existsSync(newBookPath), `${BRIALLEN_BOOK_NAME}.json must NOT exist before replace`).toBe(false);
-
-            await openReplaceWithFile(page, briallenPngPath);
-            const popup = await waitForReplaceChoicePopup(page);
-            const editorBtn = popup.locator('.popup-button-custom', {
-                hasText: /Merge in editor|在编辑器中合并|在編輯器中合併/,
-            }).first();
-            mock.scriptReply('Reviewed the replacement. No edits were requested.');
-            await editorBtn.click();
-            await expect(popup).toHaveCount(0);
-
-            // Workbench appears with the new book materialized.
-            const win = page.locator('.wbench .wb-win').first();
-            await expect(win).toBeVisible({ timeout: 30_000 });
-            // Wait for materialize to complete before we close.
-            await page.waitForFunction(({ name }) => {
-                const ctx = window.Luker?.getContext?.();
-                const names = typeof ctx?.getWorldInfoNames === 'function' ? ctx.getWorldInfoNames() : [];
-                return Array.isArray(names) && names.includes(name);
-            }, { name: BRIALLEN_BOOK_NAME }, { timeout: 10_000 });
-            expect(existsSync(newBookPath), 'new book file present on disk while Workbench is open').toBe(true);
-
-            // Let the autoSend seed review turn settle, then collapse Workbench
-            // WITHOUT applying changes — triggers `onCancelWithoutApply` rollback.
-            await expect(win.locator('.wb-reads.is-live')).toHaveCount(0, { timeout: 30_000 });
-            await expect(win.locator('.wb-msg-ai')).toContainText('Reviewed the replacement. No edits were requested.', { timeout: 30_000 });
-            await win.locator('.wb-titlebar .is-close').first().click();
-            await expect(win).toBeHidden({ timeout: 10_000 });
-
-            // Rollback: new book file must be deleted from disk AND the
-            // character's binding restored to the previous book.
-            await page.waitForFunction(({ name }) => {
-                const ctx = window.Luker?.getContext?.();
-                const names = typeof ctx?.getWorldInfoNames === 'function' ? ctx.getWorldInfoNames() : [];
-                return !(Array.isArray(names) && names.includes(name));
-            }, { name: BRIALLEN_BOOK_NAME }, { timeout: 10_000 });
-            expect(existsSync(newBookPath), 'new book file must be deleted after close-without-apply').toBe(false);
-            expect((await page.locator('#character_world').inputValue()) || '').toBe(ashBook);
         }
     });
 });

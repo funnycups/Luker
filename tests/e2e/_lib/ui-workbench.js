@@ -6,16 +6,13 @@
 // never calling Luker.* internals or mutating extensionSettings directly.
 
 import { expect } from '@playwright/test';
-import { getGroupedPresetTrigger, selectGroupedPresetOption } from './ui-grouped-preset-select.js';
-import { closeAnyOpenTopSettingsDrawer } from './page.js';
+import { closeAnyOpenTopSettingsDrawer, selectLukerOption } from './page.js';
 
 const TAB_LABELS = {
-    simple: /^(Simple Home|奶人版主页|簡易主頁|极简主页|極簡主頁)$/i,
+    simple: /^(Simple Home|Quick Setup|快速配置|奶人版主页|簡易主頁|极简主页|極簡主頁)$/i,
     home: /^(Overview|总览|總覽)$/i,
     overview: /^(Overview|总览|總覽)$/i,
-    ask: /^(Q&A|问问|問問)$/i,
-    ai: /^(AI iteration|AI 迭代)$/i,
-    iterate: /^(AI iteration|AI 迭代)$/i,
+    ask: /^(AI Assistant|AI 助手|AI 问问|AI 問問|Q&A|问问|問問)$/i,
     hist: /^(Change history|改动记录|改動記錄)$/i,
     history: /^(Change history|改动记录|改動記錄)$/i,
     api: /^(API & Presets|API 与预设|API 與預設|API 设置|API 設定)$/i,
@@ -36,51 +33,6 @@ const WORKSPACE_SETTINGS_IDS = {
     orch: 'orchestrator',
     'ws:sd': 'stable-diffusion',
     sd: 'stable-diffusion',
-};
-
-const ITERATE_TARGET_SETTINGS_IDS = {
-    memory: 'memory-graph',
-    memory_graph: 'memory-graph',
-    orch: 'orchestrator',
-    sd: 'stable-diffusion',
-};
-
-const TARGET_ALIASES = {
-    preset: 'preset',
-    cpa: 'preset',
-    card: 'card',
-    cea: 'card',
-    character: 'card',
-    world: 'world',
-    worldbook: 'world',
-    wi: 'world',
-    memory: 'memory',
-    mg: 'memory',
-    'mg-schema': 'memory',
-    memory_graph: 'memory_graph',
-    'mg-graph': 'memory_graph',
-    graph: 'memory_graph',
-    orch: 'orch',
-    orchestrator: 'orch',
-    orchestration: 'orch',
-    sd: 'sd',
-};
-
-const TARGET_LABELS = {
-    memory: /^(Memory graph config|记忆图配置|記憶圖配置)$/i,
-    memory_graph: /^(Memory graph content|记忆图内容|記憶圖內容)$/i,
-    orch: /^(Orchestration|编排|編排)$/i,
-    preset: /^(Preset|预设|預設)$/i,
-    card: /^(Character card|角色卡)$/i,
-    world: /^(World book|世界书|世界書)$/i,
-    sd: /^(Image Generation|图像生成|圖像生成|画室|畫室)$/i,
-};
-
-const SCOPE_PATTERNS = {
-    global: /^(Global|全局)$/i,
-    character: /^(Current character|当前角色|目前角色|No character card selected|未选择角色卡|未選擇角色卡)/i,
-    preset: /^(Current preset|当前预设|目前預設|No preset selected|未选择预设|未選擇預設)/i,
-    chat: /^(Current chat|当前聊天|目前聊天|No chat open|没有打开聊天|沒有打開聊天)/i,
 };
 
 const MG_VIEW_MATCHERS = {
@@ -108,13 +60,6 @@ const ORCH_MODE_MATCHERS = {
     loop: /^(Research loop|循环|循環|循环研究|循環研究)$/i,
     director: /^(Director team|导演|導演|导演团队|導演團隊)$/i,
 };
-
-export function normalizeWorkbenchTarget(variant) {
-    const key = String(variant || '').trim();
-    const mapped = TARGET_ALIASES[key];
-    if (!mapped) throw new Error(`Unknown Workbench target / variant: ${variant}`);
-    return mapped;
-}
 
 export function workbenchLayer(page) {
     return page.locator('.wbench').first();
@@ -197,6 +142,13 @@ export async function ensureWorkbenchExpandedChrome(page, { timeoutMs = 10_000 }
     }
     const expandBtn = win.locator('.wb-titlebar .wb-focused-acts button.wb-focused-btn').last();
     if (await expandBtn.isVisible().catch(() => false)) {
+        // A top-center host toast (e.g. "World/Lorebook imported") can sit directly over
+        // `.wb-titlebar`; dismiss any visible toast before clicking the expand button.
+        const toasts = page.locator('#toast-container .toast:visible');
+        const toastCount = await toasts.count().catch(() => 0);
+        for (let i = toastCount - 1; i >= 0; i--) {
+            await toasts.nth(i).click({ timeout: 2_000 }).catch(() => {});
+        }
         await expandBtn.click();
     }
     await rail.waitFor({ state: 'visible', timeout: timeoutMs });
@@ -205,7 +157,7 @@ export async function ensureWorkbenchExpandedChrome(page, { timeoutMs = 10_000 }
 
 /**
  * Open the unified Workbench window via the topbar icon (default entryMode),
- * floating pill, wand menu item, Alt+W shortcut, or CPA/CEA toolbar buttons.
+ * floating pill, wand menu item, Alt+W shortcut, or native AI toolbar buttons.
  */
 export async function openWorkbench(page, { via = 'auto', mode = null, timeoutMs = 15_000 } = {}) {
     const win = workbenchWindow(page);
@@ -228,13 +180,18 @@ export async function openWorkbench(page, { via = 'auto', mode = null, timeoutMs
         await clickWandMenuItem(page, '#luker_workbench_wand_item');
     } else if (via === 'hotkey' || via === 'shortcut') {
         await page.keyboard.press('Alt+w');
-    } else if (via === 'cpa-button') {
-        const btn = page.locator('#completion_preset_assistant_openai_button, #completion_preset_assistant_open').first();
+    } else if (via === 'preset-ai-button') {
+        const btn = page.locator('#workbench_preset_ai_btn').first();
         await btn.scrollIntoViewIfNeeded();
         await expect(btn).toBeVisible({ timeout: timeoutMs });
         await btn.click();
-    } else if (via === 'cea-button') {
-        const btn = page.locator('#workbench_card_ai_btn, #cea_open_editor_popup').first();
+    } else if (via === 'card-ai-button') {
+        const btn = page.locator('#workbench_card_ai_btn').first();
+        await btn.scrollIntoViewIfNeeded();
+        await expect(btn).toBeVisible({ timeout: timeoutMs });
+        await btn.click();
+    } else if (via === 'world-ai-button') {
+        const btn = page.locator('#workbench_world_ai_btn').first();
         await btn.scrollIntoViewIfNeeded();
         await expect(btn).toBeVisible({ timeout: timeoutMs });
         await btn.click();
@@ -285,10 +242,15 @@ export async function setWorkbenchEntryMode(page, entryMode, { timeoutMs = 15_00
 export async function closeWorkbench(page, { via = 'button', timeoutMs = 10_000 } = {}) {
     const win = workbenchWindow(page);
     if (!(await win.isVisible().catch(() => false))) return;
-    if (via === 'shortcut' || via === 'hotkey') {
-        await page.keyboard.press('Alt+w');
-    } else {
-        await win.locator('.wb-titlebar .is-close').first().click();
+    const alreadyCollapsed = await workbenchLayer(page)
+        .evaluate((el) => el.dataset.collapsed === 'true')
+        .catch(() => false);
+    if (!alreadyCollapsed) {
+        if (via === 'shortcut' || via === 'hotkey') {
+            await page.keyboard.press('Alt+w');
+        } else {
+            await win.locator('.wb-titlebar .is-close').first().click();
+        }
     }
     await win.waitFor({ state: 'hidden', timeout: timeoutMs });
 }
@@ -360,8 +322,7 @@ export async function selectWorkbenchTab(page, tabId, opts = {}) {
 /**
  * Open Workbench -> Extensions (`plugins` tab) and expand the settings-schema
  * card for `settingsId` (e.g. `'tts'`, `'stable-diffusion'`, `'search-tools'`,
- * `'character-editor-assistant'`, `'completion-preset-assistant'`,
- * `'memory-graph'`, `'orchestrator'`).
+ * `'card-app'`, `'memory-graph'`, `'orchestrator'`).
  */
 export async function openExtensionSettingsCard(page, settingsId, { timeoutMs = 15_000 } = {}) {
     const win = await switchWorkbenchTab(page, 'plugins', { timeoutMs });
@@ -498,341 +459,88 @@ export async function clickExtensionSettingButton(card, labelPattern, { groupId 
 }
 
 /**
- * Open CardApp Studio through Character Editor Assistant's Workbench settings card
+ * Open CardApp Studio through CardApp's Workbench settings card
  * and fold Workbench so the Studio workspace is unobstructed.
  */
 export async function openCardAppStudio(page, { timeoutMs = 20_000 } = {}) {
-    const ceaCard = await openExtensionSettingsCard(page, 'character-editor-assistant', { timeoutMs });
-    await clickExtensionSettingLink(ceaCard, /CardApp Studio/i, { timeoutMs });
+    const cardAppCard = await openExtensionSettingsCard(page, 'card-app', { timeoutMs });
+    await clickExtensionSettingLink(cardAppCard, /CardApp Studio/i, { timeoutMs });
     await page.locator('[data-studio-input], [data-studio-code]').first().waitFor({ state: 'visible', timeout: timeoutMs });
     await closeWorkbench(page);
 }
 
 /**
- * Select an AI iteration target (`memory`, `memory_graph`, `orch`, `preset`,
- * `card`, `world` or legacy aliases) in `.wb-ws-seg`.
+ * Switch to unified Workbench AI Assistant (Ask), send a prompt, and wait for the turn to settle.
  */
-export async function selectIterateTarget(page, targetId, { timeoutMs = 15_000 } = {}) {
-    const normalized = normalizeWorkbenchTarget(targetId);
-    const pattern = TARGET_LABELS[normalized];
-    if (!pattern) throw new Error(`unknown iterate target: ${targetId}`);
-    const win = workbenchWindow(page);
-    let seg = win.locator('.wb-ws-seg .lw-seg-btn').filter({ hasText: pattern }).first();
-    const settingsId = ITERATE_TARGET_SETTINGS_IDS[normalized];
-    if (settingsId && (await seg.count()) === 0) {
-        const card = await openExtensionSettingsCard(page, settingsId, { timeoutMs });
-        await setExtensionSettingMaster(card, true);
-        await switchWorkbenchTab(page, 'ai', { timeoutMs });
-        seg = win.locator('.wb-ws-seg .lw-seg-btn').filter({ hasText: pattern }).first();
+export async function sendAskPrompt(page, question, { timeoutMs = 60_000, waitForSettle = true, switchTab = true } = {}) {
+    if (switchTab) {
+        await switchWorkbenchTab(page, 'ask', { timeoutMs });
     }
-    await seg.waitFor({ state: 'visible', timeout: timeoutMs });
-    if ((await seg.getAttribute('aria-pressed')) !== 'true') {
-        await seg.click();
-    }
-    await page.waitForFunction(
-        ({ source, flags }) => {
-            const re = new RegExp(source, flags);
-            const btns = Array.from(document.querySelectorAll('.wbench .wb-ws-seg .lw-seg-btn'));
-            return btns.some((el) => re.test((el.textContent || '').trim()) && el.getAttribute('aria-pressed') === 'true');
-        },
-        { source: pattern.source, flags: pattern.flags },
-        { timeout: timeoutMs },
-    );
-    return seg;
-}
-
-export const selectIterationTarget = selectIterateTarget;
-
-/**
- * Select a scope (`global`, `character`, `preset`, `chat`) in `.wb-scope-seg`.
- */
-export async function selectIterateScope(page, scope, { timeoutMs = 10_000 } = {}) {
-    const pattern = SCOPE_PATTERNS[scope];
-    if (!pattern) throw new Error(`unknown iterate scope: ${scope}`);
-    const win = workbenchWindow(page);
-    const seg = win.locator('.wb-scope-seg .lw-seg-btn').filter({ hasText: pattern }).first();
-    await seg.waitFor({ state: 'visible', timeout: timeoutMs });
-    if ((await seg.getAttribute('aria-pressed')) !== 'true') {
-        await seg.click();
-    }
-    await page.waitForFunction(
-        ({ source, flags }) => {
-            const re = new RegExp(source, flags);
-            const btns = Array.from(document.querySelectorAll('.wbench .wb-scope-seg .lw-seg-btn'));
-            return btns.some((el) => re.test((el.textContent || '').trim()) && el.getAttribute('aria-pressed') === 'true');
-        },
-        { source: pattern.source, flags: pattern.flags },
-        { timeout: timeoutMs },
-    );
-    return seg;
-}
-
-export const selectIterationScope = selectIterateScope;
-
-/**
- * Click "New conversation" in the AI iteration sidebar (opening compact drawer if needed).
- */
-export async function startNewIterationSession(page, { timeoutMs = 10_000 } = {}) {
-    const win = workbenchWindow(page);
-    const newBtn = win.locator('aside.wb-sess button').filter({ hasText: /New conversation|新对话|新對話/i }).first();
-    if (!(await newBtn.isVisible().catch(() => false))) {
-        const toggle = win.locator('.wb-src-toggle').first();
-        if (await toggle.isVisible().catch(() => false)) {
-            await toggle.click();
-        }
-    }
-    await expect(newBtn).toBeVisible({ timeout: timeoutMs });
-    await newBtn.click();
-}
-
-/**
- * Open Workbench directly to AI iteration for a given target (and optional scope,
- * preset mode/reference, composer toggles, or new session).
- */
-export async function openWorkbenchIterate(page, targetName, {
-    scope = null,
-    mode,
-    referencePreset,
-    newSession = false,
-    includeLatestReply,
-    autoApply,
-    via = 'auto',
-    timeoutMs = 20_000,
-} = {}) {
-    const target = normalizeWorkbenchTarget(targetName);
-    const win = await openWorkbench(page, { via, timeoutMs });
-    await switchWorkbenchTab(page, 'ai', { timeoutMs });
-    await selectIterateTarget(page, target, { timeoutMs });
-    if (scope) {
-        await selectIterateScope(page, scope, { timeoutMs });
-    }
-
-    if (target === 'preset') {
-        if (mode !== undefined) {
-            const modeSel = win.locator('select[data-wb-preset-control="mode"], select.wb-preset-mode-select').first();
-            await expect(modeSel).toBeVisible({ timeout: 10_000 });
-            await modeSel.selectOption(String(mode));
-        }
-        if (referencePreset !== undefined) {
-            const refSel = win.locator('select[data-wb-preset-control="reference"], select.wb-preset-ref-select').first();
-            await expect(getGroupedPresetTrigger(refSel)).toBeVisible({ timeout: 10_000 });
-            if (!referencePreset) {
-                await selectGroupedPresetOption(page, refSel, '');
-            } else {
-                await selectGroupedPresetOption(page, refSel, { label: String(referencePreset) });
-            }
-        }
-    }
-
-    if (includeLatestReply !== undefined) {
-        const box = win.locator('.wb-composer-opts button[role="checkbox"].lw-check').filter({
-            hasText: /Include the latest reply|带上最近一条回复|帶上最近一條回覆/i,
-        }).first();
-        await setToggleState(box, includeLatestReply);
-    }
-
-    if (autoApply !== undefined) {
-        const box = win.locator('.wb-composer-opts button[role="checkbox"].lw-check').filter({
-            hasText: /Apply automatically|自动应用|自動套用/i,
-        }).first();
-        await setToggleState(box, autoApply);
-    }
-
-    if (newSession) {
-        await startNewIterationSession(page, { timeoutMs: 10_000 });
-    }
-
-    const input = win.locator('.wb-chat .wb-input').first();
-    await input.waitFor({ state: 'visible', timeout: timeoutMs });
-    return win;
-}
-
-export const openWorkbenchIteration = openWorkbenchIterate;
-
-/**
- * Fill the AI iteration composer and click Send, waiting for the turn to
- * settle (and optionally for a pending `.wb-chg` card).
- */
-export async function sendIteratePrompt(page, prompt, { waitFor = 'changes', timeoutMs = 60_000 } = {}) {
-    const win = workbenchWindow(page);
-    const input = win.locator('.wb-chat .wb-input').first();
-    await input.waitFor({ state: 'visible', timeout: 10_000 });
-    await input.fill(prompt);
-    const sendBtn = win.locator('.wb-chat .wb-send').first();
-    await sendBtn.click();
-
-    await page.waitForFunction(
-        () => {
-            const btn = document.querySelector('.wbench .wb-chat .wb-send');
-            const live = document.querySelector('.wbench .wb-reads.is-live');
-            return Boolean(btn) && !btn.disabled && !live;
-        },
-        null,
-        { timeout: timeoutMs },
-    );
-
-    if (waitFor === 'changes') {
-        const applyBtn = win.locator('.wb-chg.is-pending .wb-chg-foot button.is-primary').last();
-        await applyBtn.waitFor({ state: 'visible', timeout: timeoutMs });
-    }
-}
-
-/**
- * Send an AI Iteration prompt and wait for the live turn indicator to clear
- * (returning locators for change cards and assistant messages, whether or not
- * pending changes were produced).
- */
-export async function sendWorkbenchIterationPrompt(page, prompt, opts = {}) {
-    const timeout = opts.timeout ?? 45_000;
-    const waitForSettle = opts.waitForSettle !== false;
-    const win = workbenchWindow(page);
-    await expect(win).toBeVisible({ timeout: 10_000 });
-
-    const msgLocator = win.locator('.wb-msg-ai');
-    const prevAiCount = await msgLocator.count();
-    const prevChgCount = await win.locator('.wb-chg').count();
-
-    const input = win.locator('.wb-composer textarea.wb-input, .wb-chat .wb-input').first();
-    await expect(input).toBeVisible({ timeout: 10_000 });
-    await input.fill(String(prompt ?? ''));
-
-    const sendBtn = win.locator('.wb-composer button.wb-send, .wb-chat .wb-send').first();
-    await expect(sendBtn).toBeEnabled({ timeout: 10_000 });
-    await sendBtn.click();
-
-    if (waitForSettle) {
-        await expect.poll(async () => {
-            const liveCount = await win.locator('.wb-reads.is-live').count();
-            const aiCount = await msgLocator.count();
-            const chgCount = await win.locator('.wb-chg').count();
-            const stopVisible = await win.locator('.wb-msg-ai:has(.wb-reads.is-live) button').isVisible().catch(() => false);
-            if (liveCount > 0 || stopVisible) return false;
-            return aiCount > prevAiCount || chgCount > prevChgCount;
-        }, { timeout, intervals: [100, 250, 500] }).toBe(true);
-    }
-
-    return {
-        changeCards: win.locator('.wb-chg'),
-        assistantMessages: msgLocator,
-    };
-}
-
-/**
- * Click Stop while an AI Iteration turn is running.
- */
-export async function stopWorkbenchIteration(page) {
-    const win = workbenchWindow(page);
-    const stopBtn = win.locator('.wb-msg-ai:has(.wb-reads.is-live) button').first();
-    await expect(stopBtn).toBeVisible({ timeout: 10_000 });
-    await stopBtn.click();
-    await expect(win.locator('.wb-reads.is-live')).toHaveCount(0, { timeout: 10_000 });
-}
-
-/**
- * Apply selected changes on a pending `.wb-chg` card (supports `index` and `uncheckIndices`).
- * Returns once the pending card transitions out of `is-pending`, or once a host
- * confirmation dialog (`dialog.popup[open]`, e.g. unembedded-preset preflight) opens.
- */
-export async function applyWorkbenchChanges(page, opts = {}) {
-    const timeout = opts.timeout ?? opts.timeoutMs ?? 30_000;
-    const win = workbenchWindow(page);
-    const cards = win.locator('.wb-chg.is-pending');
-    await expect(cards.first()).toBeVisible({ timeout });
-
-    const pendingBefore = await cards.count();
-    const popupsBefore = await page.locator('dialog.popup[open]').count();
-    const card = typeof opts.index === 'number' ? cards.nth(opts.index) : cards.last();
-    if (Array.isArray(opts.uncheckIndices)) {
-        const boxes = card.locator('.wb-chg-line button[role="checkbox"]');
-        for (const idx of opts.uncheckIndices) {
-            await setToggleState(boxes.nth(idx), false);
-        }
-    }
-
-    const applyBtn = card.locator('.wb-chg-foot button.is-primary').first();
-    await expect(applyBtn).toBeVisible({ timeout: 10_000 });
-    await expect(applyBtn).toBeEnabled({ timeout: 10_000 });
-    await applyBtn.click();
-
-    await expect.poll(async () => {
-        if ((await page.locator('dialog.popup[open]').count()) > popupsBefore) return true;
-        return (await cards.count()) < pendingBefore;
-    }, { timeout, intervals: [100, 250] }).toBe(true);
-}
-
-/**
- * Click `Apply selected (N)` on the latest pending change-list card.
- */
-export async function applyIterateChanges(page, { timeoutMs = 30_000 } = {}) {
-    await applyWorkbenchChanges(page, { timeout: timeoutMs });
-}
-
-/**
- * Discard all changes on the latest (or indexed) pending `.wb-chg` card.
- */
-export async function discardWorkbenchChanges(page, opts = {}) {
-    const timeout = opts.timeout ?? opts.timeoutMs ?? 15_000;
-    const win = workbenchWindow(page);
-    const cards = win.locator('.wb-chg.is-pending');
-    await expect(cards.first()).toBeVisible({ timeout });
-
-    const pendingBefore = await cards.count();
-    const card = typeof opts.index === 'number' ? cards.nth(opts.index) : cards.last();
-    const discardBtn = card.locator('.wb-chg-foot button').filter({
-        hasText: /^(Discard everything|全部放弃|全部放棄)$/i,
-    }).first();
-    await expect(discardBtn).toBeVisible({ timeout: 10_000 });
-    await discardBtn.click();
-
-    await expect.poll(async () => (await cards.count()) < pendingBefore, { timeout, intervals: [100, 250] }).toBe(true);
-}
-
-export async function discardIterateChanges(page, { timeoutMs = 10_000 } = {}) {
-    await discardWorkbenchChanges(page, { timeout: timeoutMs });
-}
-
-/**
- * Click `Undo` on an applied/partial `.wb-chg` card inside AI iteration.
- */
-export async function undoWorkbenchChangeCard(page, opts = {}) {
-    const timeout = opts.timeout ?? opts.timeoutMs ?? 20_000;
-    const win = workbenchWindow(page);
-    const cards = win.locator('.wb-chg:is(.is-applied, .is-partial)');
-    await expect(cards.first()).toBeVisible({ timeout });
-
-    const appliedBefore = await cards.count();
-    const card = typeof opts.index === 'number' ? cards.nth(opts.index) : cards.last();
-    const undoBtn = card.locator('.wb-chg-foot button').filter({ hasText: /^(Undo|撤销|撤銷)$/i }).first();
-    await expect(undoBtn).toBeVisible({ timeout: 10_000 });
-    await undoBtn.click();
-
-    await expect.poll(async () => (await cards.count()) < appliedBefore, { timeout, intervals: [100, 250] }).toBe(true);
-}
-
-export async function undoIterateChanges(page, { timeoutMs = 15_000 } = {}) {
-    await undoWorkbenchChangeCard(page, { timeout: timeoutMs });
-}
-
-/**
- * Switch to Q&A (Ask), send a question, and wait for the answer turn to settle.
- */
-export async function sendAskPrompt(page, question, { timeoutMs = 60_000 } = {}) {
-    await switchWorkbenchTab(page, 'ask', { timeoutMs });
     const win = workbenchWindow(page);
     const input = win.locator('.wb-chat .wb-input').first();
     await input.waitFor({ state: 'visible', timeout: 10_000 });
     await input.fill(question);
     const sendBtn = win.locator('.wb-chat .wb-send').first();
+    await expect(sendBtn).toBeEnabled({ timeout: 10_000 });
     await sendBtn.click();
-    await page.waitForFunction(
-        () => {
-            const btn = document.querySelector('.wbench .wb-chat .wb-send');
-            const live = document.querySelector('.wbench .wb-reads.is-live');
-            return Boolean(btn) && !btn.disabled && !live;
-        },
-        null,
-        { timeout: timeoutMs },
-    );
+    if (waitForSettle) {
+        await page.waitForFunction(
+            () => {
+                const btn = document.querySelector('.wbench .wb-chat .wb-send');
+                const live = document.querySelector('.wbench .wb-reads.is-live');
+                return Boolean(btn) && !btn.disabled && !live;
+            },
+            null,
+            { timeout: timeoutMs },
+        );
+    }
+}
+
+/**
+ * Click the Undo button on the latest non-undone inline Unified Diff card in Workbench AI Assistant.
+ */
+export async function undoLatestAskDiffCard(page, { timeoutMs = 20_000 } = {}) {
+    const win = workbenchWindow(page);
+    const activeCards = win.locator('.wb-diff-card:not(.is-undone)');
+    const card = activeCards.last();
+    await expect(card).toBeVisible({ timeout: timeoutMs });
+    const undoneBefore = await win.locator('.wb-diff-card.is-undone').count();
+    const undoBtn = card.locator('.wb-diff-undo-btn').first();
+    await expect(undoBtn).toBeVisible({ timeout: 10_000 });
+    await undoBtn.click();
+    await expect(win.locator('.wb-diff-card.is-undone')).toHaveCount(undoneBefore + 1, { timeout: timeoutMs });
+    return win.locator('.wb-diff-card.is-undone').last();
+}
+
+/**
+ * Pick an earlier Workbench AI Assistant session from the header's "Earlier chats"
+ * luker-select dropdown (`index = 0` selects the most recent saved session).
+ */
+export async function selectEarlierAskSession(page, { index = 0, timeoutMs = 15_000 } = {}) {
+    const win = workbenchWindow(page);
+    const histWrapper = win.locator('.wb-chat-hist').first();
+    await expect(histWrapper).toBeVisible({ timeout: timeoutMs });
+    const nativeSelect = histWrapper.locator('select').first();
+    const targetOptIdx = index + 1;
+    await expect.poll(() => nativeSelect.locator('option').count(), { timeout: timeoutMs }).toBeGreaterThan(targetOptIdx);
+    const sessionId = await nativeSelect.locator('option').nth(targetOptIdx).getAttribute('value');
+    await selectLukerOption(page, histWrapper, { value: String(sessionId) }, { timeoutMs });
+    return String(sessionId);
+}
+
+/**
+ * Delete the currently active Workbench AI Assistant conversation via the header trash icon + confirmation dialog.
+ */
+export async function deleteCurrentAskSession(page, { timeoutMs = 15_000 } = {}) {
+    const win = workbenchWindow(page);
+    const delBtn = win.locator('.wb-chat-del').first();
+    await expect(delBtn).toBeVisible({ timeout: timeoutMs });
+    await delBtn.click();
+    const dlg = page.getByRole('alertdialog').last();
+    await expect(dlg).toBeVisible({ timeout: 10_000 });
+    const okBtn = dlg.getByRole('button', { name: /^(Delete|Confirm|删除|刪除|确认|確認)$/i }).first();
+    await okBtn.click();
+    await expect(dlg).toBeHidden({ timeout: timeoutMs });
 }
 
 /**
@@ -857,7 +565,7 @@ export async function undoLatestHistoryEntry(page, { timeoutMs = 15_000 } = {}) 
     const beforeUndone = await win.locator('.wb-hist-item.is-undone').count();
     const item = win.locator('.wb-hist-item:not(.is-undone)').first();
     await item.waitFor({ state: 'visible', timeout: timeoutMs });
-    const undoBtn = item.locator('button').filter({ hasText: /^(Undo|撤销|撤銷)$/i }).first();
+    const undoBtn = item.locator('button').filter({ hasText: /^(Undo|撤销|撤銷|復原)$/i }).first();
     await undoBtn.waitFor({ state: 'visible', timeout: timeoutMs });
     await undoBtn.click();
     await page.waitForFunction(

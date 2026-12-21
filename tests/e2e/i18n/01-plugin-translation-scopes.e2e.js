@@ -1,7 +1,7 @@
 // i18n — zh-cn translations per plugin configuration.
 //
 // Real user path for every configuration:
-//   1. Extensions → Manage extensions: switch the iteration plugins on or off
+//   1. Extensions → Manage extensions: switch the built-in extensions on or off
 //      (the toggle handler saves and reloads). The search-tools case also
 //      switches CardApp off so search-tools is the only Luker plugin running.
 //   2. User Settings → UI language: zh-cn (the change handler reloads).
@@ -11,14 +11,12 @@
 //      "Frontend debug logs" and run Debug Menu → "Get missing translations"
 //      and read the dynamic-miss map from the console:
 //        search-tools → pre-request agent run panel (run-panel/)
-//        Memory Graph → schema studio proposal card (proposal-bus/, ui/)
-//        CPA          → studio proposal card (proposal-bus/, ui/diff.js)
+//        workbench    → unified AI Assistant diff card
 //      Assertion: no key from (shared platform call sites ∪ translatable keys
 //      used by the enabled plugin) was looked up without a translation.
 //   4. All-plugins case: the core loader toast keeps the core wording of
-//      "Stop" although the Character Editor Assistant table translates the
-//      same key differently, and the orchestrator and Memory Graph injection
-//      position controls each keep their own plugin's label for the shared
+//      "Stop", and the orchestrator and Memory Graph injection position
+//      controls each keep their own plugin's label for the shared
 //      "Injection position" key and their own localized help copy.
 // Expected values come from scripts/check-i18n-coverage.js, the inventory
 // `npm run lint:i18n` checks statically.
@@ -30,23 +28,23 @@ import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { bootstrapCustomBackend, appendConnectionProfile, markOnboarded } from '../_lib/fixtures.js';
 import { awaitMainUI, openExtensionsDrawer, selectCharacterByName, selectUserSettingsCategory } from '../_lib/page.js';
-import { openIterStudio, sendIterPrompt, closeIterStudio } from '../_lib/ui-iter-studio.js';
 import { normalizeIterStudioSettings } from '../preset/_helpers.js';
 import {
     closeWorkbench,
     openExtensionSettingsCard,
     openMemoryWorkspace,
     openOrchWorkspace,
+    sendAskPrompt,
     setExtensionSettingField,
     setOrchMode,
+    switchWorkbenchTab,
+    workbenchWindow,
 } from '../_lib/ui-workbench.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
-const ITERATION_PLUGINS = [
+const MANAGED_PLUGINS = [
     'orchestrator',
     'memory-graph',
-    'character-editor-assistant',
-    'completion-preset-assistant',
     'search-tools',
 ];
 const AGENT_SEARCH = 'luker_search_agent_search';
@@ -114,7 +112,7 @@ async function bootServer(scope, scenarioId) {
     return { mock, server };
 }
 
-async function setIterationPlugins(page, baseURL, enabledNames, managedNames = ITERATION_PLUGINS) {
+async function setManagedPlugins(page, baseURL, enabledNames, managedNames = MANAGED_PLUGINS) {
     await openExtensionsDrawer(page);
     await page.locator('#extensions_details').click();
     const managePopup = page.locator('dialog.popup[open]', { hasText: /Installed Extensions|Built-in Extensions/ }).last();
@@ -226,7 +224,7 @@ function expectNoScopedMisses(missed, plugin) {
 
 async function prepareSinglePlugin(page, server, plugin, { alsoDisable = [] } = {}) {
     await awaitMainUI(page, server.baseURL);
-    await setIterationPlugins(page, server.baseURL, [plugin], [...ITERATION_PLUGINS, ...alsoDisable]);
+    await setManagedPlugins(page, server.baseURL, [plugin], [...MANAGED_PLUGINS, ...alsoDisable]);
     await switchToZhCn(page, server.baseURL);
     await enableDynamicTracking(page, server.baseURL);
 }
@@ -286,63 +284,34 @@ test.describe('i18n — zh-cn translations per plugin configuration', () => {
         }
     });
 
-    test('Memory Graph only: the schema studio proposal card renders every lookup translated', async ({ resources, page }) => {
-        const { mock, server } = await bootServer(resources, 'i18n-memory-graph-only');
+    test('Workbench only: the unified AI Assistant renders every lookup translated', async ({ resources, page }) => {
+        const { mock, server } = await bootServer(resources, 'i18n-workbench-only');
         try {
-            await prepareSinglePlugin(page, server, 'memory-graph');
-            await openIterStudio(page, 'mg');
-            mock.scriptToolCall({
-                name: 'mg_schema_set_node_type',
-                arguments: {
-                    node_type: {
-                        id: 'tide_ledger',
-                        label: 'Tide Ledger Entry',
-                        tableName: 'tide_ledger_table',
-                        tableColumns: ['entry', 'tide_state'],
-                        embeddingColumns: ['entry'],
-                        requiredColumns: ['entry'],
-                        keywords: ['tide', 'ledger', 'reef'],
-                        extractEveryN: 2,
-                    },
-                },
-            });
-            await sendIterPrompt(page, 'mg', 'Add a node type for the watchpost tide ledger.');
-            const studio = page.locator('.wbench .wb-win');
-            await expect(studio.locator('.wb-chg.is-pending .wb-chg-foot button.is-primary')).toHaveText(
-                workbenchTableValue('Apply selected (${0})').replace('${0}', '2'));
-            await closeIterStudio(page);
+            await awaitMainUI(page, server.baseURL);
+            await setManagedPlugins(page, server.baseURL, [], MANAGED_PLUGINS);
+            await switchToZhCn(page, server.baseURL);
+            await enableDynamicTracking(page, server.baseURL);
+            await selectCharacterByName(page, 'Seraphina');
+
+            await switchWorkbenchTab(page, 'ask');
+            mock.scriptCompletion(({ turn }) => (turn === 0
+                ? {
+                    tool: 'wb_read',
+                    arguments: { path: '/env.json', offset: 1, limit: 80 },
+                }
+                : {
+                    text: '已读取当前环境信息。',
+                }));
+            await sendAskPrompt(page, '请查看当前环境信息。');
+            mock.clearScriptedCompletion();
+            const studio = workbenchWindow(page);
+            await expect(studio.locator('.wb-msg-ai').last()).toContainText('已读取当前环境信息。');
+            await expect(studio.locator('.wb-chat-title')).toHaveText(workbenchTableValue('wb_ai_assistant'));
+            await closeWorkbench(page);
 
             const missed = await collectDynamicMisses(page);
-            expectNoScopedMisses(missed, 'memory-graph');
+            expectNoScopedMisses(missed, 'workbench');
         } finally {
-
-            await mock.stop();
-        }
-    });
-
-    test('CPA only: the preset studio proposal card renders every lookup translated', async ({ resources, page }) => {
-        const { mock, server } = await bootServer(resources, 'i18n-cpa-only');
-        try {
-            await prepareSinglePlugin(page, server, 'completion-preset-assistant');
-            await openIterStudio(page, 'cpa');
-            mock.scriptToolCall({
-                name: 'preset_set_field',
-                arguments: {
-                    path: 'temperature',
-                    value_json: JSON.stringify(0.55),
-                    reason: 'A steadier voice for the long watch scenes.',
-                },
-            });
-            await sendIterPrompt(page, 'cpa', 'Lower the temperature a little for the long watch scenes.');
-            const studio = page.locator('.wbench .wb-win');
-            await expect(studio.locator('.wb-chg.is-pending .wb-chg-foot button.is-primary')).toHaveText(
-                workbenchTableValue('Apply selected (${0})').replace('${0}', '1'));
-            await closeIterStudio(page);
-
-            const missed = await collectDynamicMisses(page);
-            expectNoScopedMisses(missed, 'completion-preset-assistant');
-        } finally {
-
             await mock.stop();
         }
     });
@@ -354,14 +323,13 @@ test.describe('i18n — zh-cn translations per plugin configuration', () => {
         const orchHelpBody = scopedTableValue('orchestrator', ORCH_HELP_KEY);
         const mgHelpBody = scopedTableValue('memory-graph', MG_HELP_KEY);
         expect(orchHelpBody, 'the orchestrator and Memory Graph help texts must differ for this case to discriminate').not.toBe(mgHelpBody);
-        expect(scopedTableValue('character-editor-assistant', 'Stop'), 'the Character Editor Assistant must word Stop differently from the core for this case to discriminate').not.toBe(zhCnJson('Stop'));
 
         const { mock, server } = await bootServer(resources, 'i18n-all-plugins');
         try {
             await awaitMainUI(page, server.baseURL);
             const hasScopedI18nApi = await page.evaluate(() => typeof window.Luker?.getContext?.()?.createScopedI18n === 'function');
             expect(hasScopedI18nApi).toBe(true);
-            await setIterationPlugins(page, server.baseURL, ITERATION_PLUGINS);
+            await setManagedPlugins(page, server.baseURL, MANAGED_PLUGINS);
             await switchToZhCn(page, server.baseURL);
             await selectCharacterByName(page, 'Seraphina');
 

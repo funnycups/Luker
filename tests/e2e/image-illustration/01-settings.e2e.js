@@ -165,12 +165,12 @@ test('new presets copy the active preset and prompt for a style when the preset 
     expect(fresh.explorationPrompt).toBe(naturalDefaults.explorationPrompt);
 });
 
-test('the settings shortcut opens image prompt iteration', async ({ page }) => {
+test('the settings shortcut opens unified Workbench AI Assistant', async ({ page }) => {
     await awaitMainUI(page, server.baseURL);
     const card = await openIllustrationCard(page);
     await clickExtensionSettingButton(card, /Iterate prompts with AI|用 AI 迭代提示词|用 AI 迭代提示詞/i);
     const win = workbenchWindow(page);
-    await expect(win.locator('.wb-ws-seg .lw-seg-btn[aria-pressed="true"]')).toHaveText(/^(Image Generation|图像生成|圖像生成|画室|畫室)$/i);
+    await expect(win.locator('.wb-chat-title')).toHaveText(/^(AI Assistant|AI 助手|AI 问问|AI 問問)$/i);
     await expect(win.locator('.wb-chat .wb-input')).toBeVisible();
 });
 

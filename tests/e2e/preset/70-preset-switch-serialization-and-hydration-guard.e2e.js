@@ -32,10 +32,8 @@ import {
 import {
     awaitMainUI,
     lukerSelectTrigger,
-    reloadAndAwait,
     selectLukerOption,
 } from '../_lib/page.js';
-import { openIterStudio, sendIterPrompt, closeIterStudio } from '../_lib/ui-iter-studio.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
@@ -135,48 +133,6 @@ async function editTempCounterAndSavePresetViaUI(page, nextTemp) {
     await page.locator('#update_oai_preset').click();
     const saveResp = await saveRespPromise;
     expect(saveResp.ok()).toBe(true);
-}
-
-async function holdWorkbenchSnapshotHttp(page) {
-    let signalRequested;
-    let signalRelease;
-    const requestedPromise = new Promise(resolve => { signalRequested = resolve; });
-    const releasePromise = new Promise(resolve => { signalRelease = resolve; });
-    const inFlight = new Set();
-    let captured = false;
-    let released = false;
-    const handler = async (route) => {
-        const url = new URL(route.request().url());
-        if (!released && url.searchParams.get('namespace') === 'sd_character_profiles') {
-            let done;
-            const pending = new Promise(resolve => { done = resolve; });
-            inFlight.add(pending);
-            try {
-                if (!captured) {
-                    captured = true;
-                    signalRequested();
-                }
-                await releasePromise;
-                await route.continue();
-            } finally {
-                inFlight.delete(pending);
-                done();
-            }
-            return;
-        }
-        await route.continue();
-    };
-    await page.route('**/api/state/get*', handler);
-    return {
-        requested: () => requestedPromise,
-        async release() {
-            if (released) return;
-            released = true;
-            signalRelease();
-            await Promise.all([...inFlight]);
-            await page.unroute('**/api/state/get*', handler);
-        },
-    };
 }
 
 function createPresetEnvelopeGate(page, { slowPresetName, brokenPresetName }) {
@@ -323,57 +279,6 @@ test.afterAll(async () => {
 });
 
 test.describe('#70 — preset switch serialization & hydration guards', () => {
-    test('a delayed presentation snapshot cannot assign a new preset conversation to the previous preset', async ({ page }) => {
-        await awaitMainUI(page, server.baseURL);
-        await selectOpenAiPresetViaUI(page, PRESET_ALPHA);
-        const win = await openIterStudio(page, 'preset', { scope: 'preset' });
-        await expect(win.locator('.wb-scope-seg')).toContainText(PRESET_ALPHA);
-        await closeIterStudio(page);
-        const held = await holdWorkbenchSnapshotHttp(page);
-        const prompt = 'Inspect the currently selected beacon preset.';
-        const readOwnership = () => page.evaluate(async ({ before, after, prompt }) => {
-            const ctx = window.Luker.getContext();
-            const { sessionBodyNamespace } = await import('/scripts/extensions/workbench/model/sessions.js');
-            const read = async name => {
-                const target = { collection: 'openai', name };
-                const result = await ctx.presets.state.get('workbench_sessions', { target });
-                if (!result.ok) throw new Error(JSON.stringify(result));
-                const matched = [];
-                for (const session of (result.state?.sessions || [])) {
-                    const bodyRes = await ctx.presets.state.get(sessionBodyNamespace(session.id), { target });
-                    if (!bodyRes.ok) throw new Error(JSON.stringify(bodyRes));
-                    const turns = bodyRes.state?.turns || [];
-                    if (turns.some(turn => turn.role === 'user' && turn.text === prompt)) {
-                        matched.push(session);
-                    }
-                }
-                return matched;
-            };
-            return { before: await read(before), after: await read(after) };
-        }, { before: PRESET_ALPHA, after: PRESET_BETA, prompt });
-        let sessionId;
-        try {
-            await selectOpenAiPresetViaUI(page, PRESET_BETA);
-            await openIterStudio(page, 'preset', { scope: 'preset', newSession: true });
-            await held.requested();
-            mock.scriptReply('The selected beacon preset has been inspected.');
-            await sendIterPrompt(page, 'preset', prompt);
-            const ownership = await readOwnership();
-            expect(ownership.before).toEqual([]);
-            expect(ownership.after).toHaveLength(1);
-            expect(ownership.after[0].scopeName).toBe(PRESET_BETA);
-            sessionId = ownership.after[0].id;
-        } finally {
-            await held.release();
-        }
-        await closeIterStudio(page);
-        await server.restart();
-        await reloadAndAwait(page, server.baseURL);
-        const persisted = await readOwnership();
-        expect(persisted.before).toEqual([]);
-        expect(persisted.after.map(session => session.id)).toEqual([sessionId]);
-    });
-
     test('orders switch events, saves active preset edits via UI, serializes overlapping lazy switches, and rolls back failed hydrations', async ({ page }) => {
         // Fresh navigation starts on `Default`, keeping Beacon Slow and Beacon Broken unhydrated on the client.
         await awaitMainUI(page, server.baseURL);

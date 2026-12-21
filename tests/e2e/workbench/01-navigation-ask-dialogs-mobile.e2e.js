@@ -1,9 +1,11 @@
 // tests/e2e/workbench/01-navigation-ask-dialogs-mobile.e2e.js
 //
-// Workbench shell, navigation, Ask (Q&A) privacy switches + secret redaction,
+// Workbench shell, navigation, unified AI Assistant VFS read flow,
 // nested dialog + #toast-container z-index above .wb-win, and narrow mobile
 // (<= 720px) layout verification via real UI gestures.
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { test, expect } from '../../harness/playwright.js';
 import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
@@ -30,8 +32,7 @@ import { normalizeIterStudioSettings } from '../preset/_helpers.js';
 
 let server, mock;
 
-const SECRET_KEY = 'sk-e2etestsecretkey1234567890';
-const SECRET_URL = 'https://vault.secret.example.com/v1/token';
+const LEDGER_NOTE_MARKER = 'northern-beacon-ledger-check-42';
 
 test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
@@ -60,7 +61,7 @@ test.beforeAll(async ({ workerResources }, testInfo) => {
         dataRoot: server.dataRoot,
         avatarFile: 'ash-the-cartographer.png',
         overrides: {
-            creator_notes: `Ledger note carries ${SECRET_KEY} and mirror ${SECRET_URL}.`,
+            creator_notes: `Ledger note carries marker ${LEDGER_NOTE_MARKER}.`,
             extensions: { world: LONG_WORLD_BOOK },
         },
     });
@@ -70,10 +71,10 @@ test.afterAll(async () => {
     await mock?.stop();
 });
 
-test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile layout', () => {
+test.describe('Workbench navigation, unified AI Assistant, overlays, and mobile layout', () => {
     test.setTimeout(180_000);
 
-    test('desktop entry points, full tab navigation, Ask privacy + redaction, nested dialog, and host toast z-index', async ({ page }) => {
+    test('desktop entry points, full tab navigation, unified AI Assistant VFS read, nested dialog, and host toast z-index', async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
         await selectCharacterByName(page, 'Ash the Cartographer');
 
@@ -88,13 +89,14 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
                 'getSettingsDefs',
                 'getSettingsDef',
                 'registerWorkspace',
-                'registerIterateTarget',
                 'registerAskProvider',
                 'registerSuggestRuleProvider',
+                'registerAgentTool',
+                'unregisterAgentTool',
+                'listAgentTools',
                 'open',
                 'collapse',
                 'getWorkspaces',
-                'getIterateTargets',
                 'getAskProviders',
                 'getSuggestRuleProviders',
                 'subscribe',
@@ -129,7 +131,7 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
 
         const win = workbenchWindow(page);
 
-        // 2. Desktop navigation across Overview, Q&A, AI iteration, Change history, Memory graph, Orchestration, Settings.
+        // 2. Desktop navigation across Overview, AI Assistant, Change history, Memory graph, Orchestration, Settings.
         await switchWorkbenchTab(page, 'home');
         await expect(win.locator('.wb-h2')).toHaveText(/^(Overview|总览|總覽)$/);
         await expect(win.locator('.wb-cards .wb-card')).toHaveCount(4);
@@ -151,9 +153,6 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         await mgMoreToggle.click();
         await orchMoreToggle.click();
         await expect(win.locator('.wb-cards .wb-card')).toHaveCount(4);
-
-        await switchWorkbenchTab(page, 'ai');
-        await expect(win.locator('.wb-ws-seg .lw-seg-btn').first()).toBeVisible();
 
         await switchWorkbenchTab(page, 'hist');
         await expect(win.locator('.wb-h2').filter({ hasText: /^(Change history|改动记录|改動記錄)$/ })).toBeVisible();
@@ -181,71 +180,36 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         await expect(desktopMenu).toBeHidden();
         await expect(win).toBeVisible();
 
-        // 3. Ask privacy switches & secret redaction.
-        await switchWorkbenchTab(page, 'settings');
-        const inspectorRow = win.locator('.wb-setrow').filter({
-            hasText: /^(Request inspector|请求记录|請求記錄)/,
-        }).first();
-        await inspectorRow.waitFor({ state: 'visible', timeout: 10_000 });
-        const inspectorToggle = inspectorRow.locator('[role="checkbox"]').first();
-        await expect(inspectorToggle).toHaveAttribute('aria-checked', 'true');
-        await inspectorToggle.click();
-        await expect(inspectorToggle).toHaveAttribute('aria-checked', 'false');
-
-        const redactCheck = win.locator('[role="checkbox"]').filter({
-            hasText: /Remove API keys and addresses before sending|发给 AI 前自动去掉密钥和地址|發給 AI 前自動去掉金鑰和位址/,
-        }).first();
-        await expect(redactCheck).toHaveAttribute('aria-checked', 'true');
-
+        // 3. Unified AI Assistant: Workspace context sidebar and VFS read round-trip.
         await switchWorkbenchTab(page, 'ask');
-        const sideInspectorItem = win.locator('.wb-src-item').filter({
-            hasText: /^(Request inspector|请求记录|請求記錄)/,
-        }).first();
-        await expect(sideInspectorItem).toContainText(/^(.*(Not read|不给看|不給看).*)$/);
+        await expect(win.locator('.wb-src-item').filter({
+            hasText: /^(Character card|角色卡)/,
+        }).first()).toContainText('Ash the Cartographer');
 
         const beforeReqCount = mock.requests.length;
         mock.scriptCompletion((req) => {
             if (req.turn === 0) {
                 return {
-                    toolCalls: [{ name: 'wb_read_character', arguments: { fields: ['creator_notes'] } }],
+                    toolCalls: [{ name: 'wb_read', arguments: { path: '/character/current/card.json', offset: 1, limit: 200 } }],
                 };
             }
             return {
-                toolCalls: [{
-                    name: 'wb_answer',
-                    arguments: {
-                        text: '已检查角色卡描述，建议整理描述中的记录条目。',
-                        suggest: 'card',
-                        fix_prompt: '整理角色卡描述内容',
-                    },
-                }],
+                text: 'Verified the character creator notes and ledger marker in `/character/current/card.json`.',
             };
         });
 
-        await sendAskPrompt(page, 'Check Ash character description and tell me what needs cleanup.');
+        await sendAskPrompt(page, 'Check Ash character creator notes via VFS.');
         mock.clearScriptedCompletion();
 
         const askRequests = mock.requests.slice(beforeReqCount).filter((r) => String(r.url || '').includes('chat/completions'));
         expect(askRequests.length).toBeGreaterThanOrEqual(2);
 
-        // Inspector source was turned OFF → wb_list_requests must not be offered and overview must omit requests.
         const firstToolNames = (askRequests[0].body?.tools || []).map((t) => String(t?.function?.name || ''));
-        expect(firstToolNames).not.toContain('wb_list_requests');
-        const firstUserMsg = JSON.stringify(askRequests[0].body?.messages || []);
-        expect(firstUserMsg).not.toContain('最近的请求');
+        expect(firstToolNames).toEqual(expect.arrayContaining(['wb_bash', 'wb_read', 'wb_edit', 'wb_write']));
 
-        // Secret key and URL must be redacted before reaching the LLM.
         const secondRequestBlob = JSON.stringify(askRequests[1].body?.messages || []);
-        expect(secondRequestBlob).not.toContain(SECRET_KEY);
-        expect(secondRequestBlob).not.toContain('vault.secret.example.com');
-        expect(secondRequestBlob).toContain('sk-***');
-
-        // Clicking "Go edit Character card" routes to AI iteration on card with draft populated.
-        const goEditBtn = win.locator('.wb-ans-acts button').first();
-        await expect(goEditBtn).toBeVisible();
-        await goEditBtn.click();
-        await expect(win.locator('.wb-ws-seg .lw-seg-btn[aria-pressed="true"]')).toHaveText(/^(Character card|角色卡)$/);
-        await expect(win.locator('.wb-chat .wb-input')).toHaveValue('整理角色卡描述内容');
+        expect(secondRequestBlob).toContain(LEDGER_NOTE_MARKER);
+        await expect(win.locator('.wb-msg-ai').last()).toContainText('Verified the character creator notes');
 
         // 4. Nested dialog z-index & Escape isolation inside embedded Memory Lens.
         const lens = await openMemoryWorkspace(page, { subview: 'schema' });
@@ -288,15 +252,11 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         expect(stacking.tcZ).toBeGreaterThan(stacking.wbZ);
         expect(stacking.hitsToast).toBe(true);
 
-        await Promise.all([
-            page.waitForResponse((res) => {
-                const { pathname } = new URL(res.url());
-                return (pathname === '/api/settings/patch' || pathname === '/api/settings/save')
-                    && res.request().method() === 'POST'
-                    && res.ok();
-            }),
-            setMgSettings(page, { enabled: false }),
-        ]);
+        await setMgSettings(page, { enabled: false });
+        await expect.poll(() => {
+            const raw = readFileSync(resolve(server.dataRoot, 'default-user', 'settings.json'), 'utf8');
+            return JSON.parse(raw)?.extension_settings?.memory_graph?.enabled === false;
+        }, { timeout: 15_000 }).toBe(true);
         await closeWorkbench(page);
     });
 
@@ -373,9 +333,6 @@ test.describe('Workbench navigation, Ask privacy/redaction, overlays, and mobile
         expect(settingsLayout.apiRight).toBeLessThanOrEqual(390);
 
         await switchWorkbenchTab(page, 'ask');
-        await expect(win.locator('.wb-chat .wb-input')).toBeVisible();
-
-        await switchWorkbenchTab(page, 'ai');
         await expect(win.locator('.wb-chat .wb-input')).toBeVisible();
 
         await switchWorkbenchTab(page, 'hist');

@@ -212,35 +212,30 @@ test.describe('Mobile Workbench IME & Memory Graph layout', () => {
         await expect(enabledSwitch).toHaveAttribute('aria-checked', 'true');
     });
 
-    test('AI Iteration stays non-overlapping and keeps composer usable on mobile IME shrink and mid-width screens', async ({ page }) => {
+    test('AI Assistant stays non-overlapping and keeps composer usable on mobile IME shrink and mid-width screens', async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
         await selectCharacterByName(page, 'Ash the Cartographer');
 
         await page.setViewportSize({ width: 412, height: 915 });
         const win = await openWorkbench(page, { via: 'wand' });
-        await switchWorkbenchTab(page, 'ai');
+        await switchWorkbenchTab(page, 'ask');
         const input = win.locator('.wb-chat .wb-input');
         await expect(input).toBeVisible();
 
-        // 1. Normal mobile height (412x915): target selector is single horizontal strip, preview hidden, no overlap
+        // 1. Normal mobile height (412x915): header stays compact, side context drawer is collapsed, no overlap
         const beforeIme = await page.evaluate(() => {
             const winR = document.querySelector('.wbench .wb-win').getBoundingClientRect();
-            const seg = document.querySelector('.wbench .wb-ws-seg');
-            const segR = seg.getBoundingClientRect();
-            const preview = document.querySelector('.wbench .wb-iter-preview');
+            const headR = document.querySelector('.wbench .wb-chat-head').getBoundingClientRect();
+            const side = document.querySelector('.wbench .wb-side');
             return {
                 winH: Math.round(winR.height),
-                segH: Math.round(segR.height),
-                segWrap: getComputedStyle(seg).flexWrap,
-                previewHidden: Boolean(preview?.hidden),
-                previewDisplay: preview ? getComputedStyle(preview).display : 'none',
+                headH: Math.round(headR.height),
+                sideOpen: Boolean(side?.classList.contains('is-open')),
             };
         });
         expect(beforeIme.winH).toBeGreaterThanOrEqual(500);
-        expect(beforeIme.segWrap).toBe('nowrap');
-        expect(beforeIme.segH).toBeLessThanOrEqual(46);
-        expect(beforeIme.previewHidden).toBe(true);
-        expect(beforeIme.previewDisplay).toBe('none');
+        expect(beforeIme.headH).toBeLessThanOrEqual(96);
+        expect(beforeIme.sideOpen).toBe(false);
 
         // 2. Simulate Android IME opening: focus input and shrink viewport height to 360px
         await input.click();
@@ -256,7 +251,6 @@ test.describe('Mobile Workbench IME & Memory Graph layout', () => {
             const compR = document.querySelector('.wbench .wb-composer').getBoundingClientRect();
             const inpR = document.querySelector('.wbench .wb-input').getBoundingClientRect();
             const sendR = document.querySelector('.wbench .wb-send').getBoundingClientRect();
-            const preview = document.querySelector('.wbench .wb-iter-preview');
             return {
                 winH: Math.round(winR.height),
                 headBottom: Math.round(headR.bottom),
@@ -268,10 +262,8 @@ test.describe('Mobile Workbench IME & Memory Graph layout', () => {
                 mainBottom: Math.round(mainR.bottom),
                 inputVisible: inpR.height >= 30 && inpR.top >= mainR.top - 1 && inpR.bottom <= Math.min(mainR.bottom, window.innerHeight) + 1,
                 sendVisible: sendR.height >= 30 && sendR.right <= mainR.right + 1 && sendR.bottom <= Math.min(mainR.bottom, window.innerHeight) + 1,
-                previewDisplay: preview ? getComputedStyle(preview).display : 'none',
             };
         });
-        expect(imeGeom.previewDisplay).toBe('none');
         expect(imeGeom.headBottom).toBeLessThanOrEqual(imeGeom.bodyTop + 1);
         expect(imeGeom.bodyBottom).toBeLessThanOrEqual(imeGeom.compTop + 1);
         expect(imeGeom.bodyH).toBeGreaterThanOrEqual(24);
@@ -288,7 +280,7 @@ test.describe('Mobile Workbench IME & Memory Graph layout', () => {
         const afterImeWinH = await win.evaluate(el => Math.round(el.getBoundingClientRect().height));
         expect(afterImeWinH).toBeGreaterThanOrEqual(beforeIme.winH - 2);
 
-        // 4. Mid-width non-compact screen (680x380): chat must NOT be crushed to 0px or overlap preview pane
+        // 4. Mid-width non-compact screen (680x380): chat must NOT be crushed to 0px or overlap side drawer
         await page.setViewportSize({ width: 680, height: 380 });
         await expect(page.locator('.wbench')).toHaveClass(/\bis-narrow-main\b/);
         await expect(page.locator('.wbench')).toHaveClass(/\bis-drawer-side\b/);
@@ -296,30 +288,27 @@ test.describe('Mobile Workbench IME & Memory Graph layout', () => {
             const mainR = document.querySelector('.wbench .wb-main').getBoundingClientRect();
             const chatR = document.querySelector('.wbench .wb-chat').getBoundingClientRect();
             const inpR = document.querySelector('.wbench .wb-input').getBoundingClientRect();
-            const preview = document.querySelector('.wbench .wb-iter-preview');
-            const sess = document.querySelector('.wbench .wb-sess');
+            const side = document.querySelector('.wbench .wb-side');
             return {
                 chatW: Math.round(chatR.width),
                 mainW: Math.round(mainR.width),
                 inputVisible: inpR.width > 120 && inpR.bottom <= mainR.bottom + 1,
-                previewDisplay: preview ? getComputedStyle(preview).display : 'none',
-                sessDisplay: sess ? getComputedStyle(sess).display : 'none',
+                sideOpen: Boolean(side?.classList.contains('is-open')),
             };
         });
-        expect(midGeom.previewDisplay).toBe('none');
-        expect(midGeom.sessDisplay).toBe('none');
+        expect(midGeom.sideOpen).toBe(false);
         expect(midGeom.chatW).toBeGreaterThan(350);
         expect(midGeom.inputVisible).toBe(true);
     });
 
-    test('AI Iteration mobile chat stays scrolled up across background refreshes and satisfies mobile compositing invariants', async ({ page }) => {
+    test('AI Assistant mobile chat stays scrolled up across background refreshes and satisfies mobile compositing invariants', async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
         await selectCharacterByName(page, 'Ash the Cartographer');
         await page.setViewportSize({ width: 390, height: 844 });
 
         const win = await openWorkbench(page, { via: 'wand' });
         await win.locator('.wb-ctl-max').click();
-        await switchWorkbenchTab(page, 'ai');
+        await switchWorkbenchTab(page, 'ask');
 
         const longReply = Array.from({ length: 24 }, (_, idx) => (
             `### Section ${idx + 1}\n`
@@ -360,7 +349,7 @@ test.describe('Mobile Workbench IME & Memory Graph layout', () => {
             };
         });
         expect(compositing.winTransform).toBe('none');
-        expect(compositing.winOverflow).toBe('visible');
+        expect(compositing.winOverflow).toBe('clip');
         expect(compositing.railBg).not.toBe('rgba(0, 0, 0, 0)');
         expect(compositing.chatOverflowY).toBe('hidden');
         expect(compositing.chatBg).not.toBe('rgba(0, 0, 0, 0)');
@@ -414,15 +403,6 @@ test.describe('Mobile Workbench IME & Memory Graph layout', () => {
         expect(afterBackgroundEvents.keptMsg).toBe('1');
         expect(afterBackgroundEvents.keptHead).toBe('1');
         expect(Math.abs(afterBackgroundEvents.top - scrolledBeforeEvents.top)).toBeLessThanOrEqual(2);
-
-        // Toggling "Apply automatically" while scrolled up must also preserve scroll position.
-        const autoApplyBox = win.locator('.wb-composer-opts [role="checkbox"]').nth(1);
-        const beforeChecked = await autoApplyBox.getAttribute('aria-checked');
-        await autoApplyBox.click({ timeout: 10_000 });
-        await expect(autoApplyBox).toHaveAttribute('aria-checked', beforeChecked === 'true' ? 'false' : 'true', { timeout: 5_000 });
-        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-        const afterToggleTop = await page.evaluate(() => Math.round(document.querySelector('.wbench .wb-chat-body').scrollTop));
-        expect(Math.abs(afterToggleTop - scrolledBeforeEvents.top)).toBeLessThanOrEqual(2);
 
         // Continuing to scroll upward reaches the very top of the conversation (user prompt visible).
         await page.mouse.move(bodyBox.x + bodyBox.width / 2, bodyBox.y + bodyBox.height / 2);

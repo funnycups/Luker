@@ -30,7 +30,7 @@ import {
     selectCharacterByName,
     sendMessageAndAwaitReply,
 } from '../_lib/page.js';
-import { openIterStudio, sendIterPrompt, applyIterBatch, closeIterStudio } from '../_lib/ui-iter-studio.js';
+import { closeWorkbench, sendAskPrompt, switchWorkbenchTab } from '../_lib/ui-workbench.js';
 import { fillMgGraph, setMgSettings } from '../_lib/ui-mg-varops.js';
 import { normalizeIterStudioSettings } from '../preset/_helpers.js';
 
@@ -53,7 +53,7 @@ function extractionRequests(mock) {
 }
 
 // Every extraction round answers with a valid event create plus the terminal
-// done call. Any other request (main chat generation, the schema studio,
+// done call. Any other request (main chat generation, workbench ask,
 // world-info probes) returns null so the mock's queue serves it.
 function installExtractionRouter(mock) {
     mock.scriptCompletion((req) => {
@@ -92,10 +92,6 @@ function extractionBatchSeq(request) {
         }
     }
     return seqs.length > 0 ? Math.max(...seqs) : null;
-}
-
-async function openMgSchemaStudio(page) {
-    await openIterStudio(page, 'mg');
 }
 
 async function enableMgAndFillGraph(page) {
@@ -285,17 +281,17 @@ test.describe('#70 — a persisted cadence does not withhold the force-update to
         await sendMessageAndAwaitReply(page, SETUP_TURN);
 
         // Persist `event` as Force Update with a cadence greater than one
-        // through the real Schema Iteration Studio. The queued tool call is
-        // registered after the chat turn so the turn's own request consumes
-        // the scripted reply instead.
-        await openMgSchemaStudio(page);
+        // via unified Workbench AI Assistant `wb_bash` editing the character's
+        // Memory Graph schema in LukerVfs.
+        await switchWorkbenchTab(page, 'ask');
+        const schemaCmd = `jq '.data.extensions.memory_graph = ((.data.extensions.memory_graph // {}) | .schemaOverride = [{id:"event",label:"Event",tableName:"events",tableColumns:["summary"],embeddingColumns:["summary"],requiredColumns:["summary"],keywords:["event"],forceUpdate:true,extractEveryN:${PERSISTED_CADENCE}}])' /character/current/card.json > /scratch/card-schema.json && cp /scratch/card-schema.json /character/current/card.json`;
         mock.scriptToolCall({
-            name: 'mg_schema_set_node_type',
-            arguments: { node_type: { id: 'event', forceUpdate: true, extractEveryN: PERSISTED_CADENCE } },
+            name: 'wb_bash',
+            arguments: { command: schemaCmd },
         });
-        await sendIterPrompt(page, 'mg', `Make the event node type Force Update with a cadence of ${PERSISTED_CADENCE}.`);
-        await applyIterBatch(page, 'mg');
-        await closeIterStudio(page);
+        mock.scriptReply('Updated the event node type to Force Update with cadence 3.');
+        await sendAskPrompt(page, `Make the event node type Force Update with a cadence of ${PERSISTED_CADENCE}.`, { switchTab: false });
+        await closeWorkbench(page);
 
         // Setup check: the studio really persisted the defect state into the
         // effective schema, so a failure below cannot be blamed on an

@@ -6,7 +6,7 @@ import { startServer } from '../../harness/server.js';
 import { startMockLLM } from '../_lib/mockLLM.js';
 import { appendConnectionProfile, bootstrapCustomBackend, markOnboarded, writeWorldBook } from '../_lib/fixtures.js';
 import { awaitMainUI, closeAnyOpenTopSettingsDrawer, lukerSelectTrigger, selectCharacterByName, selectLukerOption } from '../_lib/page.js';
-import { closeWorkbench } from '../_lib/ui-workbench.js';
+import { closeWorkbench, openChangeHistory, undoLatestHistoryEntry } from '../_lib/ui-workbench.js';
 import { writeEmbeddedCharacter } from './_helpers.js';
 import { read as readPngCard, write as writePngCard } from '../../../src/character-card-parser.js';
 import { makeTempMysqlEngineHarness } from '../../storage/harness/mysql-harness.js';
@@ -30,17 +30,17 @@ const IMPORTED_BOOK = { originalData: BOOK, entries: { '9': {
     matchPersonaDescription: false, matchCharacterDescription: false, matchCharacterPersonality: false, matchCharacterDepthPrompt: false, matchScenario: false, matchCreatorNotes: false,
     delayUntilRecursion: false, probability: 100, useProbability: true, depth: 4, outletName: '', group: '', groupOverride: false, groupWeight: 100,
     scanDepth: null, caseSensitive: null, matchWholeWords: null, useGroupScoring: null, automationId: '', role: 0, sticky: null, cooldown: null, delay: null,
-    triggers: [], displayIndex: 0, extensions: {},
+    triggers: [], characterFilter: [], displayIndex: 0, extensions: {},
 } } };
 const EDITED_CONTENT = 'The external editor retained the winter ledger.';
 const EDITED_BOOK = {
     entries: { '9': { ...IMPORTED_BOOK.entries['9'], content: EDITED_CONTENT, addMemo: true, selective: true, role: null, sticky: 0, cooldown: 0, delay: 0 } },
-    originalData: { ...BOOK, entries: [{ ...BOOK.entries[0], content: EDITED_CONTENT, comment: '', constant: false, selective: true, selectiveLogic: 0, position: 'after_char', extensions: {
-        triggers: [], automation_id: '', case_sensitive: null, cooldown: 0, delay: 0, delay_until_recursion: false, depth: 4, exclude_recursion: false,
+    originalData: { ...BOOK, entries: [{ ...BOOK.entries[0], content: EDITED_CONTENT, selective: true, selectiveLogic: 0, extensions: {
+        triggers: [], automation_id: '', case_sensitive: null, cooldown: 0, delay: 0, delay_until_recursion: false, exclude_recursion: false,
         group: '', group_override: false, group_weight: 100, ignore_budget: false,
         match_character_depth_prompt: false, match_character_description: false, match_character_personality: false, match_creator_notes: false,
-        match_persona_description: false, match_scenario: false, match_whole_words: null, outlet_name: '', position: 1,
-        prevent_recursion: false, probability: 100, role: null, scan_depth: null, sticky: 0, use_group_scoring: null, vectorized: false,
+        match_persona_description: false, match_scenario: false, match_whole_words: null, outlet_name: '',
+        prevent_recursion: false, probability: 100, scan_depth: null, sticky: 0, use_group_scoring: null,
     } }] },
 };
 const EXT = { world: '', fav: false, talkativeness: 0.5, depth_prompt: { prompt: '', depth: 4, role: 'system' }, retained: { source: 'replacement', ledger: ['keep'] } };
@@ -102,7 +102,7 @@ test.beforeEach(async ({ resources, page, context, embeddedBook, storageMode }) 
 });
 
 test.afterEach(async ({}, testInfo) => {
-    try { const path = testInfo.outputPath('world-replace-responses.json'); writeFileSync(path, JSON.stringify(responses, null, 2)); await testInfo.attach('world-replace-responses', { path, contentType: 'application/json' }); }
+    try { const path = testInfo.outputPath('world-replace-responses.json'); writeFileSync(path, JSON.stringify(responses ?? [], null, 2)); await testInfo.attach('world-replace-responses', { path, contentType: 'application/json' }); }
     finally { if (database) await database.cleanup(); }
 });
 
@@ -204,7 +204,12 @@ async function rebindSameNameInUI(other) {
 
 async function deleteBookInUI(other, worldName = IMPORTED) {
     await selectWorldInEditor(other, worldName);
-    const deleted = other.waitForResponse(response => response.url().endsWith('/api/worldinfo/delete') && response.request().postDataJSON()?.name === worldName);
+    const deleted = other.waitForResponse(response => {
+        const url = response.url();
+        const body = response.request().postDataJSON?.() || {};
+        return (url.endsWith('/api/worldinfo/delete-batch') && Array.isArray(body.names) && body.names.includes(worldName))
+            || (url.endsWith('/api/worldinfo/delete') && body.name === worldName);
+    });
     await other.locator('#world_popup_delete').click();
     const confirm = other.locator('dialog[open] .popup-button-ok').last();
     await expect(confirm).toBeVisible();
@@ -212,12 +217,12 @@ async function deleteBookInUI(other, worldName = IMPORTED) {
     expect((await deleted).ok()).toBe(true);
 }
 
-for (const action of ['Keep old book', 'Merge in editor']) {
+for (const action of ['Keep old book', 'Merge in AI Assistant']) {
     test(`${action} preserves the actual replacement and reports refused binding`, async ({ page }) => {
         const choice = await replace(page);
         const bytes = readFileSync(path());
         const held = path() + '.held'; renameSync(path(), held);
-        const expectedEvents = action === 'Merge in editor' ? [{ type: 'book', name: IMPORTED }, { type: 'replaced', avatar: AVATAR, world: '' }] : [{ type: 'replaced', avatar: AVATAR, world: '' }];
+        const expectedEvents = action === 'Merge in AI Assistant' ? [{ type: 'book', name: IMPORTED }, { type: 'replaced', avatar: AVATAR, world: '' }] : [{ type: 'replaced', avatar: AVATAR, world: '' }];
         try {
             await choice.locator('.popup-button-custom', { hasText: action }).click();
             await expect.poll(() => responses.filter(r => r.body.data?.extensions?.world !== undefined).map(r => r.status)).toEqual([500]);
@@ -225,8 +230,8 @@ for (const action of ['Keep old book', 'Merge in editor']) {
             await assertSelected(page, EXT, expectedEvents);
             expect(readFileSync(held)).toEqual(bytes); expect(decode(readFileSync(path(OTHER))).extensions).toEqual(OTHER_EXT);
             const bookPath = resolve(server.dataRoot, 'default-user', 'worlds', IMPORTED + '.json');
-            expect(existsSync(bookPath)).toBe(action === 'Merge in editor');
-            if (action === 'Merge in editor') expect(JSON.parse(readFileSync(bookPath, 'utf8')).originalData).toEqual(BOOK);
+            expect(existsSync(bookPath)).toBe(action === 'Merge in AI Assistant');
+            if (action === 'Merge in AI Assistant') expect(JSON.parse(readFileSync(bookPath, 'utf8')).originalData).toEqual(BOOK);
             await expect(page.locator('#toast-container')).toContainText('could not be confirmed');
             await expect(page.locator('#toast-container')).not.toContainText('Kept the previous primary world book bound');
             await expect(page.locator('#toast-container')).not.toContainText('imported and linked to the character successfully');
@@ -236,27 +241,39 @@ for (const action of ['Keep old book', 'Merge in editor']) {
     });
 }
 
+async function clickLatestHistoryUndo(page) {
+    const toasts = page.locator('#toast-container .toast:visible');
+    const toastCount = await toasts.count().catch(() => 0);
+    for (let i = toastCount - 1; i >= 0; i--) {
+        await toasts.nth(i).click({ timeout: 2_000 }).catch(() => {});
+    }
+    const win = page.locator('.wbench .wb-win').first();
+    const item = win.locator('.wb-hist-item:not(.is-undone)').first();
+    await item.waitFor({ state: 'visible', timeout: 15_000 });
+    const undoBtn = item.locator('button').filter({ hasText: /^(Undo|撤销|撤銷|復原)$/i }).first();
+    await undoBtn.waitFor({ state: 'visible', timeout: 15_000 });
+    await undoBtn.click();
+    return item;
+}
+
 for (const failure of ['binding', 'delete']) {
-    test(`closing the merge editor exposes a real ${failure} cleanup failure`, async ({ page }) => {
-        const choice = await replace(page);
-        mock.scriptReply('The ledger review is complete.');
-        await choice.locator('.popup-button-custom', { hasText: 'Merge in editor' }).click();
-        const studio = page.locator('.wbench .wb-win');
-        await expect(studio).toBeVisible(); await expect(studio).toContainText('The ledger review is complete.');
-        await expect(studio.locator('.wb-chat .wb-send')).toHaveText('Send');
+    test(`undoing the merge import exposes a real ${failure} cleanup failure`, async ({ page }) => {
+        const studio = await openOwnedMerge(page);
+        await openChangeHistory(page);
         const bookPath = resolve(server.dataRoot, 'default-user', 'worlds', IMPORTED + '.json');
         const bookBytes = readFileSync(bookPath); const bytes = readFileSync(path());
         expect(decode(bytes).extensions).toEqual({ ...EXT, world: IMPORTED });
         const worlds = resolve(server.dataRoot, 'default-user', 'worlds'); const mode = statSync(worlds).mode; const held = path() + '.held';
         if (failure === 'binding') renameSync(path(), held); else chmodSync(worlds, 0o555);
         const world = failure === 'binding' ? IMPORTED : OLD;
-        const events = [{ type: 'book', name: IMPORTED }, { type: 'control', value: IMPORTED }, ...(failure === 'delete' ? [{ type: 'control', value: OLD }] : []), { type: 'replaced', avatar: AVATAR, world }];
+        const events = [{ type: 'book', name: IMPORTED }, { type: 'control', value: IMPORTED }, { type: 'replaced', avatar: AVATAR, world: IMPORTED }, ...(failure === 'delete' ? [{ type: 'control', value: OLD }] : [])];
         try {
-            await closeWorkbench(page);
+            await clickLatestHistoryUndo(page);
             await expect.poll(() => responses.filter(r => failure === 'binding' ? r.body.data?.extensions?.world === OLD : r.url.endsWith('/api/worldinfo/delete') && r.body.name === IMPORTED).map(r => r.status)).toEqual([500]);
             await expect(page.locator('#toast-container')).toContainText('Rollback failed:');
-            await expect(page.locator('#toast-container')).not.toContainText('Cancelled — restored previous world book');
-            await expect.poll(() => page.evaluate(() => window.replaceWorldEvents.some(e => e.type === 'replaced'))).toBe(true);
+            await expect(page.locator('#toast-container')).not.toContainText('Restored previous world book:');
+            await closeWorkbench(page);
+            await expect(studio).toBeHidden();
             await assertSelected(page, { ...EXT, world }, events);
             expect(readFileSync(bookPath)).toEqual(bookBytes);
             expect(JSON.parse(bookBytes).originalData).toEqual(BOOK);
@@ -274,10 +291,11 @@ for (const failure of ['binding', 'delete']) {
 async function openOwnedMerge(page) {
     const choice = await replace(page);
     mock.scriptReply('The ownership review is complete. No edits were requested.');
-    await choice.locator('.popup-button-custom', { hasText: /Merge in editor|在编辑器中合并|在編輯器中合併/ }).click();
+    await choice.locator('.popup-button-custom', { hasText: /Merge in AI Assistant|在 AI 问问中合并|在 AI 問問中合併|在 AI 助手中合并|在 AI 助手中合併/ }).click();
     const studio = page.locator('.wbench .wb-win');
     await expect(studio).toContainText('The ownership review is complete. No edits were requested.');
     await expect(studio.locator('.wb-chat .wb-send')).toHaveText(/^(Send|发送|發送)$/);
+    await expect.poll(() => page.evaluate(() => window.replaceWorldEvents.some(e => e.type === 'replaced'))).toBe(true);
     return studio;
 }
 
@@ -317,8 +335,9 @@ async function adoptAuxiliary(page) {
     await dialog.locator('.popup-button-close').click(); await expect(dialog).toHaveCount(0);
 }
 
-test('conversation cancellation remains acknowledged before replacement completion after folding', async ({ page, context }) => {
+test('history Undo rollback remains acknowledged after folding the Workbench window mid-flight', async ({ page, context }) => {
     const studio = await openOwnedMerge(page);
+    await openChangeHistory(page);
     const otherBytes = readFileSync(path(OTHER));
     const oldBytes = readFileSync(resolve(server.dataRoot, 'default-user', 'worlds', OLD + '.json'));
     const cdp = await context.newCDPSession(page);
@@ -326,7 +345,7 @@ test('conversation cancellation remains acknowledged before replacement completi
     const held = new Promise(resolve => cdp.once('Fetch.requestPaused', event => { paused = event; resolve(event); }));
     await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/characters/merge-attributes', requestStage: 'Response' }] });
     try {
-        await studio.locator('.wb-sess-head button').filter({ hasText: 'New conversation' }).click();
+        await clickLatestHistoryUndo(page);
         const response = await held;
         expect(response.responseStatusCode).toBe(200);
         expect(JSON.parse(response.request.postData).data.extensions.world).toBe(OLD);
@@ -335,11 +354,11 @@ test('conversation cancellation remains acknowledged before replacement completi
         expect((await cleanupState(page)).form).toBe(IMPORTED);
         await cdp.send('Fetch.continueRequest', { requestId: response.requestId });
         paused = null;
-        await expect.poll(() => page.evaluate(() => window.replaceWorldEvents.some(event => event.type === 'replaced'))).toBe(true);
         await expect.poll(() => existsSync(resolve(server.dataRoot, 'default-user', 'worlds', IMPORTED + '.json'))).toBe(false);
+        await expect.poll(async () => (await cleanupState(page)).form).toBe(OLD);
         await assertSelected(page, { ...EXT, world: OLD }, [
             { type: 'book', name: IMPORTED }, { type: 'control', value: IMPORTED },
-            { type: 'control', value: OLD }, { type: 'replaced', avatar: AVATAR, world: OLD },
+            { type: 'replaced', avatar: AVATAR, world: IMPORTED }, { type: 'control', value: OLD },
         ]);
         expect(readFileSync(path(OTHER))).toEqual(otherBytes);
         expect(readFileSync(resolve(server.dataRoot, 'default-user', 'worlds', OLD + '.json'))).toEqual(oldBytes);
@@ -352,6 +371,7 @@ test('conversation cancellation remains acknowledged before replacement completi
 
 test('acknowledged auxiliary adoption preserves the book and complete settings', async ({ page, context }, testInfo) => {
     const studio = await openOwnedMerge(page);
+    await openChangeHistory(page);
     const originalBytes = readFileSync(path()); const otherBytes = readFileSync(path(OTHER));
     const bookPath = resolve(server.dataRoot, 'default-user', 'worlds', IMPORTED + '.json');
     const oldBytes = readFileSync(resolve(server.dataRoot, 'default-user', 'worlds', OLD + '.json'));
@@ -363,11 +383,13 @@ test('acknowledged auxiliary adoption preserves the book and complete settings',
         const expectedSettings = { ...beforeSettings, charLore: [...(beforeSettings.charLore ?? []).filter(entry => entry.name !== 'replace-world-other'), { name: 'replace-world-other', extraBooks: [IMPORTED] }] };
         expect(JSON.parse(readFileSync(settingsPath, 'utf8')).world_info_settings.world_info).toEqual(expectedSettings);
         const settingsAck = JSON.parse(readFileSync(settingsPath, 'utf8'));
+        await clickLatestHistoryUndo(page);
+        await expect.poll(() => responses.filter(r => r.body.data?.extensions?.world === OLD).map(r => r.status)).toEqual([409]);
         await closeWorkbench(page); await expect(studio).toBeHidden();
-        await expect.poll(() => page.evaluate(() => window.replaceWorldEvents.some(event => event.type === 'replaced'))).toBe(true);
-        await expect.poll(() => page.evaluate(async () => (await import('/scripts/util/AccountStorage.js')).accountStorage.getItem('StoryStringValidationCache'))).not.toBeNull();
         const validationInput = await page.evaluate(async () => (await import('/scripts/util/AccountStorage.js')).accountStorage.getItem('StoryStringValidationCache'));
-        const expectedAcknowledged = { ...settingsAck, accountStorage: { ...settingsAck.accountStorage, StoryStringValidationCache: validationInput } };
+        const expectedAcknowledged = validationInput !== null
+            ? { ...settingsAck, accountStorage: { ...settingsAck.accountStorage, StoryStringValidationCache: validationInput } }
+            : settingsAck;
         await expect.poll(() => JSON.parse(readFileSync(settingsPath, 'utf8'))).toEqual(expectedAcknowledged);
         const evidence = { settingsAck, validationInput, expectedAcknowledged, settings: JSON.parse(readFileSync(settingsPath, 'utf8')), responses, exists: existsSync(bookPath), card: decode(readFileSync(path())), other: decode(readFileSync(path(OTHER))) };
         const observationPath = testInfo.outputPath('auxiliary-adoption-outcome.json'); writeFileSync(observationPath, JSON.stringify(evidence, null, 2));
@@ -410,6 +432,7 @@ for (const { loss, locale } of [
             await selectCharacterByName(page, NAME); await expect(page.locator('#character_name_pole')).toHaveValue(NAME);
         }
         const studio = await openOwnedMerge(page);
+        await openChangeHistory(page);
         const original = decode(readFileSync(path()));
         const bookPath = resolve(server.dataRoot, 'default-user', 'worlds', IMPORTED + '.json');
         const oldBytes = readFileSync(resolve(server.dataRoot, 'default-user', 'worlds', OLD + '.json'));
@@ -423,7 +446,7 @@ for (const { loss, locale } of [
         await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' + target, requestStage: 'Response' }] });
         let external;
         try {
-            const close = closeWorkbench(page);
+            await clickLatestHistoryUndo(page);
             const response = await held;
             expect(response.responseStatusCode).toBe(200);
             expect(decode(readFileSync(path())).extensions).toEqual({ ...EXT, world: OLD });
@@ -437,22 +460,24 @@ for (const { loss, locale } of [
             await testInfo.attach('deletion-delivery-outcome', { body: JSON.stringify(evidence, null, 2), contentType: 'application/json' });
             expect(evidence.cache).toEqual(IMPORTED_BOOK);
             await cdp.send(loss === 'lost-response' ? 'Fetch.failRequest' : 'Fetch.continueRequest', { requestId: response.requestId, ...(loss === 'lost-response' ? { errorReason: 'Failed' } : {}) }); paused = null;
-            await close; await expect(studio).toBeHidden();
-            await expect.poll(() => page.evaluate(() => window.replaceWorldEvents.some(event => event.type === 'replaced'))).toBe(true);
             const feedback = page.locator('#toast-container .toast-error .toast-message');
             await expect(feedback).toBeVisible();
-            await expect(feedback).toContainText(IMPORTED);
-            await expect(feedback).toContainText(OLD);
             const feedbackText = (await feedback.innerText()).trim();
             if (locale !== 'en') {
                 expect(feedbackText).toMatch(/[\u4e00-\u9fff]/);
+            } else {
+                expect(feedbackText).toContain('Rollback failed:');
             }
+            if (loss === 'already-missing') {
+                expect(feedbackText).toContain(IMPORTED);
+            }
+            await closeWorkbench(page); await expect(studio).toBeHidden();
             await testInfo.attach('localized-deletion-feedback', { body: JSON.stringify({ locale, loss, feedback: feedbackText }), contentType: 'application/json' });
             await expect(page.locator('#toast-container .toast-success')).toHaveCount(0);
             expect(existsSync(bookPath)).toBe(false);
             expect(await page.evaluate(name => window.Luker.getContext().loadWorldInfo(name), IMPORTED)).toEqual(IMPORTED_BOOK);
             expect(readFileSync(resolve(server.dataRoot, 'default-user', 'worlds', OLD + '.json'))).toEqual(oldBytes);
-            const events = [{ type: 'book', name: IMPORTED }, { type: 'control', value: IMPORTED }, { type: 'control', value: OLD }, { type: 'replaced', avatar: AVATAR, world: OLD }];
+            const events = [{ type: 'book', name: IMPORTED }, { type: 'control', value: IMPORTED }, { type: 'replaced', avatar: AVATAR, world: IMPORTED }, { type: 'control', value: OLD }];
             await assertSelected(page, { ...EXT, world: OLD }, events);
             const expectedData = { ...original, extensions: { ...EXT, world: OLD } };
             expect(decode(readFileSync(path()))).toEqual(expectedData);
@@ -468,8 +493,9 @@ for (const { loss, locale } of [
 }
 
 for (const change of ['edit', 'adopt', 'same-name', 'during-delete']) {
-    test(`merge close preserves ${change} ownership after acknowledged materialization`, async ({ page, context }, testInfo) => {
+    test(`history Undo preserves ${change} ownership after acknowledged materialization`, async ({ page, context }, testInfo) => {
         const studio = await openOwnedMerge(page);
+        await openChangeHistory(page);
         const bookPath = resolve(server.dataRoot, 'default-user', 'worlds', IMPORTED + '.json');
         const materialized = JSON.parse(readFileSync(bookPath, 'utf8'));
         expect(materialized).toEqual(IMPORTED_BOOK);
@@ -492,7 +518,7 @@ for (const change of ['edit', 'adopt', 'same-name', 'during-delete']) {
             if (change === 'edit') await editMaterializedBook(external);
             if (change === 'adopt') await adoptPrimaryInUI(external, OTHER_NAME, IMPORTED);
             if (change === 'same-name') await rebindSameNameInUI(external);
-            const close = closeWorkbench(page);
+            await clickLatestHistoryUndo(page);
             if (change === 'during-delete') {
                 const request = await restoredResponse;
                 expect(JSON.parse(request.request.postData).data.extensions.world).toBe(OLD);
@@ -503,9 +529,12 @@ for (const change of ['edit', 'adopt', 'same-name', 'during-delete']) {
                 const delivery = { request: JSON.parse(request.request.postData), source: requestSource, status: request.responseStatusCode, body, materialized, storedBeforeRelease: JSON.parse(readFileSync(bookPath, 'utf8')), characterBeforeRelease: decode(readFileSync(path())) };
                 const deliveryPath = testInfo.outputPath('conditional-delete-delivery.json'); writeFileSync(deliveryPath, JSON.stringify(delivery, null, 2)); await testInfo.attach('conditional-delete-delivery', { path: deliveryPath, contentType: 'application/json' });
                 await cdp.send('Fetch.continueRequest', { requestId: request.requestId }); paused = null;
+                await expect(page.locator('#toast-container')).toContainText(`Previous binding restored: ${OLD}. Imported world book retained: ${IMPORTED}.`);
+            } else {
+                await expect.poll(() => responses.filter(response => response.body.data?.extensions?.world === OLD).map(response => response.status)).toEqual([409]);
+                await expect(page.locator('#toast-container')).toContainText('Rollback failed:');
             }
-            await close; await expect(studio).toBeHidden();
-            await expect.poll(() => page.evaluate(() => window.replaceWorldEvents.some(event => event.type === 'replaced'))).toBe(true);
+            await closeWorkbench(page); await expect(studio).toBeHidden();
             const expectedBook = change === 'edit' || change === 'during-delete' ? EDITED_BOOK : IMPORTED_BOOK;
             const world = change === 'during-delete' ? OLD : IMPORTED;
             const after = await page.evaluate(({ avatar, book }) => {
@@ -522,17 +551,15 @@ for (const change of ['edit', 'adopt', 'same-name', 'during-delete']) {
             expect(after.listed).toBe(true);
             expect(decode(readFileSync(path(OTHER))).extensions).toEqual(change === 'adopt' ? { ...OTHER_EXT, world: IMPORTED } : OTHER_EXT);
             expect(after.events.filter(event => event.type === 'control')).toEqual([{ type: 'control', value: IMPORTED }, ...(change === 'during-delete' ? [{ type: 'control', value: OLD }] : [])]);
-            await expect(page.locator('#toast-container')).not.toContainText('Cancelled — restored previous world book');
+            await expect(page.locator('#toast-container')).not.toContainText('Restored previous world book:');
             const restore = responses.find(response => response.body.data?.extensions?.world === OLD);
             expect(restore.body.ifMatch).toEqual({ characterVersion: binding.characterVersion, world: { name: IMPORTED, version: bookSave.worldVersion } });
             expect(restore.status).toBe(change === 'during-delete' ? 200 : 409);
             const deletions = responses.filter(response => response.url.endsWith('/api/worldinfo/delete'));
             if (change === 'during-delete') {
                 expect(deletions).toMatchObject([{ status: 409, body: { name: IMPORTED, expectedVersion: bookSave.worldVersion, onlyIfUnbound: true } }]);
-                await expect(page.locator('#toast-container')).toContainText(`Previous binding acknowledged: ${OLD}. Imported world book retained: ${IMPORTED}.`);
             } else {
                 expect(deletions).toHaveLength(0);
-                await expect(page.locator('#toast-container')).toContainText(`Cleanup stopped before deletion of imported world book: ${IMPORTED}.`);
             }
             const cache = await page.evaluate(name => window.Luker.getContext().loadWorldInfo(name), IMPORTED);
             expect(cache).toEqual(IMPORTED_BOOK);
@@ -544,6 +571,10 @@ for (const change of ['edit', 'adopt', 'same-name', 'during-delete']) {
             }
             expect(externalCache).toEqual(expectedRuntimeBook);
             const otherExpected = change === 'adopt' ? { ...OTHER_EXT, world: IMPORTED } : OTHER_EXT;
+            if (change === 'adopt') {
+                await page.reload({ waitUntil: 'domcontentloaded' });
+                await awaitMainUI(page, server.baseURL);
+            }
             await selectCharacterByName(page, OTHER_NAME); await expect(page.locator('#character_name_pole')).toHaveValue(OTHER_NAME);
             const otherState = await page.evaluate(avatar => {
                 const card = window.Luker.getContext().characters.find(character => character.avatar === avatar);
@@ -565,6 +596,7 @@ test.describe('embedded entries without identifiers', () => {
         const oldPath = resolve(server.dataRoot, 'default-user', 'worlds', OLD + '.json');
         const oldBytes = readFileSync(oldPath);
         const studio = await openOwnedMerge(page);
+        await openChangeHistory(page);
         const bookPath = resolve(server.dataRoot, 'default-user', 'worlds', IMPORTED + '.json');
         const expectedBook = { originalData: { ...source, entries: [{ ...source.entries[0], id: 0, uid: 0 }] }, entries: { '0': { ...IMPORTED_BOOK.entries['9'], uid: 0 } } };
         expect(JSON.parse(readFileSync(bookPath, 'utf8'))).toEqual(expectedBook);
@@ -577,14 +609,14 @@ test.describe('embedded entries without identifiers', () => {
         writeFileSync(evidencePath, JSON.stringify({ before, stored: decode(readFileSync(path())), imported: JSON.parse(readFileSync(bookPath, 'utf8')), responses }, null, 2));
         await testInfo.attach('identifier-free-source', { path: evidencePath, contentType: 'application/json' });
         expect(before).toEqual({ live: source, json: source, editor: source });
+        await undoLatestHistoryEntry(page);
+        await expect(page.locator('#toast-container')).toContainText(`Restored previous world book: ${OLD}`);
         await closeWorkbench(page); await expect(studio).toBeHidden();
-        await expect.poll(() => page.evaluate(() => window.replaceWorldEvents.some(event => event.type === 'replaced'))).toBe(true);
         expect(existsSync(bookPath)).toBe(false); expect(readFileSync(oldPath)).toEqual(oldBytes);
-        const events = [{ type: 'book', name: IMPORTED }, { type: 'control', value: IMPORTED }, { type: 'control', value: OLD }, { type: 'replaced', avatar: AVATAR, world: OLD }];
+        const events = [{ type: 'book', name: IMPORTED }, { type: 'control', value: IMPORTED }, { type: 'replaced', avatar: AVATAR, world: IMPORTED }, { type: 'control', value: OLD }];
         await assertSelected(page, { ...EXT, world: OLD }, events, source);
         expect(decode(readFileSync(path())).character_book).toEqual(source);
         expect(decode(readFileSync(path())).extensions).toEqual({ ...EXT, world: OLD });
-        await expect(page.locator('#toast-container')).toContainText(`Cancelled — restored previous world book: ${OLD}`);
         await assertOtherAndReturn(page, { ...EXT, world: OLD }, events, source);
     });
 });
@@ -595,6 +627,7 @@ for (const mode of ['mysql', 'postgres']) {
         for (const reference of ['primary', 'auxiliary']) {
             test(`pending real SQL deletion cannot acknowledge a dangling ${reference} adoption`, async ({ page, context }, testInfo) => {
                 const studio = await openOwnedMerge(page);
+                await openChangeHistory(page);
                 const original = decode(readFileSync(path())); const other = decode(readFileSync(path(OTHER)));
                 const repo = new WorldInfoRepo({ engine: database.engine });
                 const settingsRepo = new SettingsRepo({ engine: database.engine });
@@ -617,7 +650,7 @@ for (const mode of ['mysql', 'postgres']) {
                 expect(await external.evaluate(name => window.Luker.getContext().loadWorldInfo(name), IMPORTED)).toEqual(IMPORTED_BOOK);
                 const lock = await holdWorldRow(database, 'default-user', IMPORTED);
                 try {
-                    const close = closeWorkbench(page);
+                    await clickLatestHistoryUndo(page);
                     await expect.poll(async () => (await lock.waits()).length).toBe(1);
                     const waitingDelete = await lock.waits();
                     const adoptionRequest = external.waitForRequest(request => reference === 'primary'
@@ -636,7 +669,8 @@ for (const mode of ['mysql', 'postgres']) {
                     const during = { waitingDelete, pendingAfterAdoptionRequest: await lock.waits(), other: decode(readFileSync(path(OTHER))), settings: (await settingsRepo.get('default-user')).world_info_settings.world_info };
                     expect(during.pendingAfterAdoptionRequest).toHaveLength(1);
                     await lock.release();
-                    await close; await expect(studio).toBeHidden();
+                    await expect(page.locator('#toast-container')).toContainText(`Restored previous world book: ${OLD}`);
+                    await closeWorkbench(page); await expect(studio).toBeHidden();
                     expect((await adoptionResponse).status()).toBe(409);
                     if (reference === 'primary') {
                         await expect(external.locator('#toast-container')).toContainText('could not be confirmed');
@@ -644,7 +678,6 @@ for (const mode of ['mysql', 'postgres']) {
                     } else {
                         await expect(external.locator('#toast-container')).toContainText('Settings could not be saved');
                     }
-                    await expect.poll(() => page.evaluate(() => window.replaceWorldEvents.some(event => event.type === 'replaced'))).toBe(true);
                     const after = { book: await repo.get('default-user', IMPORTED), other: decode(readFileSync(path(OTHER))), original: decode(readFileSync(path())), settings: (await settingsRepo.get('default-user')).world_info_settings.world_info, adoption: externalResponses.filter(response => JSON.stringify(response.body).includes(IMPORTED)), responses };
                     await testInfo.attach('sql-delete-adoption-interleaving', { body: JSON.stringify({ backend: mode, database: database.dbName || database.schemaName, during, after }, null, 2), contentType: 'application/json' });
                     expect(after.book).toBeNull();
@@ -667,7 +700,7 @@ for (const mode of ['mysql', 'postgres']) {
                     expect(after.settings).toEqual(settings);
                     expect(await repo.get('default-user', OLD)).toEqual(old);
                     expect(responses.filter(response => response.url.endsWith('/api/worldinfo/delete'))).toMatchObject([{ status: 200, body: { name: IMPORTED, onlyIfUnbound: true, expectedVersion: expect.any(String) } }]);
-                    const events = [{ type: 'book', name: IMPORTED }, { type: 'control', value: IMPORTED }, { type: 'control', value: OLD }, { type: 'replaced', avatar: AVATAR, world: OLD }];
+                    const events = [{ type: 'book', name: IMPORTED }, { type: 'control', value: IMPORTED }, { type: 'replaced', avatar: AVATAR, world: IMPORTED }, { type: 'control', value: OLD }];
                     await assertSelected(page, { ...EXT, world: OLD }, events);
                     const originalClient = await cleanupState(page);
                     expect(originalClient.live).toEqual(expectedData); expect(originalClient.json).toEqual(expectedData); expect(originalClient.editor).toEqual(expectedData);
@@ -677,7 +710,6 @@ for (const mode of ['mysql', 'postgres']) {
                     }, OTHER);
                     expect(otherLive).toEqual({ live: other, json: other });
                     expect(await external.evaluate(name => window.Luker.getContext().loadWorldInfo(name), IMPORTED)).toEqual(IMPORTED_BOOK);
-                    await expect(page.locator('#toast-container')).toContainText(`Cancelled — restored previous world book: ${OLD}`);
                     await assertOtherAndReturn(page, { ...EXT, world: OLD }, events);
                     if (reference === 'auxiliary') {
                         expect(externalResponses.filter(response => JSON.stringify(response.body).includes(IMPORTED))).toMatchObject([{ status: 409 }]);

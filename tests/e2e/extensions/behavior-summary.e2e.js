@@ -463,7 +463,7 @@ test.describe('live behavior summary UI', () => {
         await closeTopDrawer(page, 'user-settings-button');
     });
 
-    test('Classic extension drawers and Workbench settings mount, refresh live, dim dormant fields, and cross-jump across TTS, Vectors, SD, Caption, Expressions, Translate, Quick Reply, CEA, CPA, and Hook Order', async ({ page }) => {
+    test('Classic extension drawers and Workbench settings mount, refresh live, dim dormant fields, and cross-jump across TTS, Vectors, SD, Caption, Expressions, Translate, Quick Reply, CardApp, and Hook Order', async ({ page }) => {
         await awaitMainUI(page, server.baseURL);
 
         const openAnyDrawer = async (selector) => {
@@ -518,13 +518,11 @@ test.describe('live behavior summary UI', () => {
         await legacyDrawer.locator('summary').click();
         await expect(page.locator('.luker-bsum[data-bsum-id="sd-mode-summary"]').first()).toBeVisible();
 
-        // 3. CEA & CPA (Workbench settings-schema help summaries)
-        const ceaCard = await openExtensionSettingsCard(page, 'character-editor-assistant');
-        await setExtensionSettingField(ceaCard, 'toolCallRetryMax', '4', { groupId: 'ai' });
-        expect(await readGroupHelpDialogText(page, ceaCard, 'ai')).toContain('4');
-
-        const cpaCard = await openExtensionSettingsCard(page, 'completion-preset-assistant');
-        expect(await readGroupHelpDialogText(page, cpaCard, 'prompts')).toContain('3');
+        // 3. CardApp (Workbench settings-schema behavior summary + help)
+        const cardAppCard = await openExtensionSettingsCard(page, 'card-app');
+        await setExtensionSettingField(cardAppCard, 'toolCallRetryMax', '4', { groupId: 'studio' });
+        await expect(cardAppCard.locator('.luker-bsum[data-bsum-id="card-app-settings-summary"]').first()).toContainText('4');
+        expect(await readGroupHelpDialogText(page, cardAppCard, 'studio')).toContain('4');
         await closeWorkbench(page);
 
         // 4. Classic extension drawers: Vectors, Caption, Expressions, Translate, Quick Reply, and Hook Order

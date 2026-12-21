@@ -25,7 +25,7 @@ const IMPORTED_BOOK = { originalData: BOOK, entries: { '7': {
     matchPersonaDescription: false, matchCharacterDescription: false, matchCharacterPersonality: false, matchCharacterDepthPrompt: false, matchScenario: false, matchCreatorNotes: false,
     delayUntilRecursion: false, probability: 100, useProbability: true, depth: 3, outletName: '', group: '', groupOverride: false, groupWeight: 100,
     scanDepth: null, caseSensitive: null, matchWholeWords: null, useGroupScoring: null, automationId: '', role: 0, sticky: null, cooldown: null, delay: null,
-    triggers: [], displayIndex: 0, extensions: { depth: 3, retained: 'entry sibling' },
+    triggers: [], characterFilter: [], displayIndex: 0, extensions: { depth: 3, retained: 'entry sibling' },
 } } };
 const INITIAL_EXT = { world: OLD, retained: { nested: ['keep', { enabled: false }] } };
 const OTHER_EXT = { world: '', retained: { other: ['untouched'] } };

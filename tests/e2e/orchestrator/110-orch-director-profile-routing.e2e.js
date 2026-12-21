@@ -42,7 +42,7 @@ function directorMainRequests() {
 test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
     mock = await startMockLLM({});
-    server = await startServer({ scope, batchKey: 'iterstudio', scenarioId: '110-orch-director-profile-routing' });
+    server = await startServer({ scope, batchKey: 'orchestrator', scenarioId: '110-orch-director-profile-routing' });
     markOnboarded({ dataRoot: server.dataRoot });
     bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
     appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL, name: ROUTE_PROFILE, model: ROUTE_MODEL });

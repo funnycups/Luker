@@ -21,10 +21,10 @@ import {
     selectLukerOption,
 } from '../_lib/page.js';
 import {
-    closeIterStudio,
-    openIterStudio,
-    sendIterPrompt,
-} from '../_lib/ui-iter-studio.js';
+    closeWorkbench,
+    sendAskPrompt,
+    switchWorkbenchTab,
+} from '../_lib/ui-workbench.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
@@ -149,9 +149,9 @@ test('legacy reverse proxy profile stays unmigrated and plugin requests via UI u
     await selectLukerOption(page, page.locator('#connection_auxiliary_profile'), PROFILE_NAME);
     await closeAnyOpenTopSettingsDrawer(page);
 
-    // Drive a real Workbench AI iteration turn so the plugin task pipeline resolves the legacy profile.
-    const win = await openIterStudio(page, 'preset', { scope: 'preset', newSession: true });
-    await sendIterPrompt(page, 'preset', 'Log the crossing.', { waitForSettle: false });
+    // Drive a real Workbench AI Assistant turn so the plugin task pipeline resolves the legacy profile.
+    const win = await switchWorkbenchTab(page, 'ask');
+    await sendAskPrompt(page, 'Log the crossing.', { switchTab: false, waitForSettle: false });
 
     // Confirm the real first-time "Connecting To Proxy" security dialog when connecting to the legacy proxy URL.
     const proxyConfirm = page.locator('dialog.popup[open]', { hasText: /Connecting To Proxy|连接代理|連接代理/i });
@@ -159,7 +159,7 @@ test('legacy reverse proxy profile stays unmigrated and plugin requests via UI u
     await proxyConfirm.locator('.popup-button-ok').click();
 
     await expect(win.locator('.wb-msg-ai')).toContainText('legacy proxy reply.', { timeout: 30_000 });
-    await closeIterStudio(page);
+    await closeWorkbench(page);
 
     const chatCall = mock.requests.find(r => (r.url || '').includes('/chat/completions'));
     expect(chatCall, 'mock upstream must have received the Workbench plugin request').toBeTruthy();

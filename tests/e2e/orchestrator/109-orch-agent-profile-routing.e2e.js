@@ -39,7 +39,7 @@ function loopAgentRequests() {
 test.beforeAll(async ({ workerResources }, testInfo) => {
     const scope = await workerResources.scenario(testInfo.file);
     mock = await startMockLLM({ scriptedReplies: ['*Seraphina shields the lantern with one hand.* "The relay fire on the north cliff is lit."'] });
-    server = await startServer({ scope, batchKey: 'iterstudio', scenarioId: '109-orch-agent-profile-routing' });
+    server = await startServer({ scope, batchKey: 'orchestrator', scenarioId: '109-orch-agent-profile-routing' });
     markOnboarded({ dataRoot: server.dataRoot });
     bootstrapCustomBackend({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
     appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL, name: ROUTE_PROFILE, model: ROUTE_MODEL });

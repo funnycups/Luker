@@ -2,9 +2,9 @@
 //
 // Part 1: replacing a binding-free card with another binding-free card
 // shows no conflict dialog and writes nothing.
-// Part 2: with the Character Editor Assistant disabled through the
-// extensions UI, replacing a card that carries a bound preset still keeps
-// it — and the editor's world-book popup never appears.
+// Part 2: with the Workbench extension disabled through the extensions UI,
+// replacing a card that carries a bound preset still keeps it — and no
+// world-book popup appears when neither card carries a world book.
 
 import { test, expect } from '../../harness/playwright.js';
 import { resolve } from 'node:path';
@@ -114,8 +114,8 @@ test.describe('#33 — binding preservation without the editor plugin', () => {
         }
     });
 
-    test('disabling the Character Editor Assistant keeps binding protection alive', async ({ resources, page }) => {
-        const server = await startServer({ scope: resources, batchKey: 'character', scenarioId: 'binding-no-cea' });
+    test('disabling Workbench keeps binding protection alive', async ({ resources, page }) => {
+        const server = await startServer({ scope: resources, batchKey: 'character', scenarioId: 'binding-no-workbench' });
         try {
             markOnboarded({ dataRoot: server.dataRoot });
             disableTagImportPopup({ dataRoot: server.dataRoot });
@@ -123,7 +123,7 @@ test.describe('#33 — binding preservation without the editor plugin', () => {
             appendConnectionProfile({ dataRoot: server.dataRoot, baseURL: mock.baseURL });
             writeEmbeddedCharacter({
                 dataRoot: server.dataRoot,
-                avatarFile: 'ash-binding-no-cea.png',
+                avatarFile: 'ash-binding-no-wb.png',
                 overrides: {
                     extensions: {
                         luker: {
@@ -138,17 +138,17 @@ test.describe('#33 — binding preservation without the editor plugin', () => {
 
             await awaitMainUI(page, server.baseURL);
 
-            // Disable CEA through the real extensions UI.
+            // Disable Workbench through the real extensions UI.
             await openExtensionsDrawer(page);
             await page.locator('#extensions_details').click();
             const managePopup = page.locator('dialog.popup[open]', { hasText: /Installed Extensions|Built-in Extensions/ }).last();
             await managePopup.waitFor({ state: 'visible', timeout: 10_000 });
-            await managePopup.locator('.extension_block[data-name="character-editor-assistant"] .extension_toggle input').click();
+            await managePopup.locator('.extension_block[data-name="workbench"] .extension_toggle input').click();
             // The delegated toggle handler is async; wait (read-only) until
             // the live settings reflect the push so the popup-close save +
             // reload path below is guaranteed to observe `stateChanged`.
             await expect.poll(() => page.evaluate(() =>
-                window.Luker.getContext().extensionSettings.disabledExtensions.includes('character-editor-assistant'),
+                window.Luker.getContext().extensionSettings.disabledExtensions.includes('workbench'),
             ), { timeout: 5000 }).toBe(true);
             // Closing the popup runs the deferred save and triggers the reload.
             const reloaded = page.waitForEvent('load', { timeout: 30_000 });
@@ -156,7 +156,7 @@ test.describe('#33 — binding preservation without the editor plugin', () => {
             await reloaded;
             await awaitMainUI(page, server.baseURL);
 
-            const disabled = await page.evaluate(() => window.Luker.getContext().extensionSettings.disabledExtensions.includes('character-editor-assistant'));
+            const disabled = await page.evaluate(() => window.Luker.getContext().extensionSettings.disabledExtensions.includes('workbench'));
             expect(disabled).toBe(true);
 
             await clickCharacterCard(page, OLD_NAME);

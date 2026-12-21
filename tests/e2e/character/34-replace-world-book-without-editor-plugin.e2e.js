@@ -1,10 +1,10 @@
 // #34 — World book decisions are core-owned.
 //
-// Part 1: with the Character Editor Assistant disabled, replacing a card
-// that is bound to an existing world book with a card that carries an
-// embedded book offers Import new book / Keep old book from the core
-// popup — the merge action is absent — and importing creates and binds the
-// new book while the old book survives on disk.
+// Part 1: with Workbench disabled, replacing a card that is bound to an
+// existing world book with a card that carries an embedded book offers
+// Import new book / Keep old book from the core popup — the merge action
+// is absent — and importing creates and binds the new book while the old
+// book survives on disk.
 // Part 2: same setup, choosing Keep old book leaves the new book
 // unmaterialized and keeps the previous binding.
 
@@ -73,23 +73,23 @@ function readReplacedCard(dataRoot) {
     throw new Error(`replacement card ${NEW_NAME} not found on disk`);
 }
 
-async function disableCharacterEditorAssistant(page, server) {
+async function disableWorkbenchExtension(page, server) {
     await openExtensionsDrawer(page);
     await page.locator('#extensions_details').click();
     const managePopup = page.locator('dialog.popup[open]', { hasText: /Installed Extensions|Built-in Extensions/ }).last();
     await managePopup.waitFor({ state: 'visible', timeout: 10_000 });
-    await managePopup.locator('.extension_block[data-name="character-editor-assistant"] .extension_toggle input').click();
+    await managePopup.locator('.extension_block[data-name="workbench"] .extension_toggle input').click();
     // The delegated toggle handler is async; wait (read-only) until the live
     // settings reflect the push so the popup-close save + reload path
     // observes `stateChanged`.
     await expect.poll(() => page.evaluate(() =>
-        window.Luker.getContext().extensionSettings.disabledExtensions.includes('character-editor-assistant'),
+        window.Luker.getContext().extensionSettings.disabledExtensions.includes('workbench'),
     ), { timeout: 5000 }).toBe(true);
     const reloaded = page.waitForEvent('load', { timeout: 30_000 });
     await page.keyboard.press('Escape');
     await reloaded;
     await awaitMainUI(page, server.baseURL);
-    const disabled = await page.evaluate(() => window.Luker.getContext().extensionSettings.disabledExtensions.includes('character-editor-assistant'));
+    const disabled = await page.evaluate(() => window.Luker.getContext().extensionSettings.disabledExtensions.includes('workbench'));
     expect(disabled).toBe(true);
 }
 
@@ -130,7 +130,7 @@ test.describe('#34 — world book decisions without the editor plugin', () => {
             writeBoundAsh(server.dataRoot, 'ash-wb-no-cea.png');
 
             await awaitMainUI(page, server.baseURL);
-            await disableCharacterEditorAssistant(page, server);
+            await disableWorkbenchExtension(page, server);
             // Seed data may contain same-named cards, so target the fixture by avatar.
             await clickCharacterCard(page, { avatar: 'ash-wb-no-cea.png' });
             await openCharacterEditPanel(page);
@@ -141,7 +141,7 @@ test.describe('#34 — world book decisions without the editor plugin', () => {
             const importButton = popup.locator('.popup-button-custom', { hasText: /Import new book|导入新世界书|匯入新世界書/ });
             await expect(importButton).toBeVisible();
             await expect(popup.locator('.popup-button-custom', { hasText: /Keep old book|保留旧世界书|保留舊世界書/ })).toBeVisible();
-            await expect(popup.locator('.popup-button-custom', { hasText: /Merge in editor|在编辑器中合并|在編輯器中合併/ })).toHaveCount(0);
+            await expect(popup.locator('.popup-button-custom', { hasText: /Merge in AI Assistant|在 AI 助手中合并|在 AI 助手中合併/ })).toHaveCount(0);
             await importButton.click();
 
             const newBookPath = resolve(server.dataRoot, 'default-user', 'worlds', `${NEW_BOOK}.json`);
@@ -174,7 +174,7 @@ test.describe('#34 — world book decisions without the editor plugin', () => {
             writeBoundAsh(server.dataRoot, 'ash-wb-no-cea-keep.png');
 
             await awaitMainUI(page, server.baseURL);
-            await disableCharacterEditorAssistant(page, server);
+            await disableWorkbenchExtension(page, server);
             await clickCharacterCard(page, { avatar: 'ash-wb-no-cea-keep.png' });
             await openCharacterEditPanel(page);
             await openReplaceWithFile(page, replacementPath);
