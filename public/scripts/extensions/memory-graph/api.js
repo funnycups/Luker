@@ -36,6 +36,8 @@ import {
     getSettings,
     invalidateLatestRecallSnapshot,
     setMemorySetting,
+    reloadActiveStore,
+    syncVectorsForMutation,
 } from './main.js';
 import { notifyMemorySettingsChanged } from './settings-events.js';
 import { getMemoryGraphReadApi, toInjectionStateView } from './read-api.js';
@@ -239,6 +241,8 @@ async function withReadApi(context) {
 
 registerExtensionApi('memory-graph', {
     openSession,
+    reloadActiveStore,
+    syncVectorsForMutation,
 
     // ── Simple-edition integration ──────────────────────────────────────
     /** Whether Memory Graph is switched on. */

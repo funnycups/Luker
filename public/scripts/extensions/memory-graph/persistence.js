@@ -95,23 +95,36 @@ export async function getFloorStateInstance(context) {
         // Caching a rejected Promise would pin every later call to the same
         // failure even after the underlying issue clears; drop the cache on
         // failure so the next call retries from scratch.
-        floorStatePromise = context.createFloorState({ namespace: MODULE_NAME })
+        const pending = context.createFloorState({ namespace: MODULE_NAME })
             .catch((err) => {
-                floorStatePromise = null;
+                if (floorStatePromise === pending) {
+                    floorStatePromise = null;
+                }
                 throw err;
             });
+        floorStatePromise = pending;
     }
     return floorStatePromise;
 }
 
 /**
- * Drop the cached singleton so the next `getFloorStateInstance` call
- * creates a fresh instance against the current chat. Use after
- * `fs.destroy({purge})`, when the chat target has changed under us, or
- * in tests that want a cold start.
+ * Drop the cached singleton and destroy the previous FloorState instance so it
+ * detaches from floor-state.js's global `allInstances` registry. The next
+ * `getFloorStateInstance` call creates a fresh instance against the current
+ * chat.
+ *
+ * @returns {Promise<void>}
  */
 export function resetFloorStateInstance() {
+    const prev = floorStatePromise;
     floorStatePromise = null;
+    if (!prev || typeof prev.then !== 'function') {
+        return Promise.resolve();
+    }
+    return prev
+        .then((inst) => inst?.destroy?.())
+        .then(() => undefined)
+        .catch(() => undefined);
 }
 
 /**

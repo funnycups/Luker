@@ -1521,6 +1521,78 @@ export async function syncGraphVectorsAfterMutation(context, chatKey, store) {
     });
 }
 
+/**
+ * Drops all cached in-memory floor-state and runtime store state for the
+ * active chat and reloads the graph fresh from persisted floor-state logs.
+ * Used by the Page Bridge rehydration path after server-side VFS mutations.
+ *
+ * @param {object | null} [contextOverride]
+ * @returns {Promise<{ ok: boolean, chatKey: string, nodeCount: number }>}
+ */
+export async function reloadActiveStore(contextOverride = null) {
+    const context = contextOverride || getContext();
+    const target = buildMemoryTargetFromContext(context);
+    if (!target) {
+        return { ok: false, chatKey: '', nodeCount: 0 };
+    }
+    const chatKey = getChatKey(context, target);
+    resetFloorStateInstance();
+    context?.invalidateFloorStateCache?.(CHAT_STATE_NAMESPACE);
+    memoryLoadTasks.delete(chatKey);
+    memoryStoreCache.delete(chatKey);
+    clearCachedMeta(chatKey);
+    clearRollbackHistory(chatKey);
+    invalidateLatestRecallSnapshot();
+
+    const store = await ensureMemoryStoreLoaded(context, { force: true });
+    const effectiveSettings = getEffectiveSettings(context, getSettings());
+    if (store && effectiveSettings?.enabled) {
+        await syncPersistentLorebookProjection(context, effectiveSettings, store);
+    }
+    try {
+        refreshUiStats();
+    } catch { /* UI optional in headless contexts */ }
+    emitStoreCommit(chatKey);
+    return {
+        ok: Boolean(store),
+        chatKey,
+        nodeCount: store?.nodes && typeof store.nodes === 'object' ? Object.keys(store.nodes).length : 0,
+    };
+}
+
+/**
+ * Triggers incremental vector-index synchronization for node mutations written
+ * externally (e.g. via server VFS). Skips when callers explicitly pass empty
+ * node mutation lists (edge-only writes).
+ *
+ * @param {{ upsertedNodeIds?: string[], deletedNodeIds?: string[] }} [mutation]
+ * @param {object | null} [contextOverride]
+ * @returns {Promise<{ skipped: boolean, reason?: string }>}
+ */
+export async function syncVectorsForMutation(mutation = {}, contextOverride = null) {
+    const hasExplicitArrays = mutation
+        && typeof mutation === 'object'
+        && (Array.isArray(mutation.upsertedNodeIds) || Array.isArray(mutation.deletedNodeIds));
+    if (hasExplicitArrays) {
+        const upsertedCount = Array.isArray(mutation.upsertedNodeIds) ? mutation.upsertedNodeIds.length : 0;
+        const deletedCount = Array.isArray(mutation.deletedNodeIds) ? mutation.deletedNodeIds.length : 0;
+        if (upsertedCount === 0 && deletedCount === 0) {
+            return { skipped: true, reason: 'no node mutations' };
+        }
+    }
+    const context = contextOverride || getContext();
+    const target = buildMemoryTargetFromContext(context);
+    if (!target) {
+        return { skipped: true, reason: 'no active chat' };
+    }
+    const chatKey = getChatKey(context, target);
+    const store = await ensureMemoryStoreLoaded(context);
+    if (!store) {
+        return { skipped: true, reason: 'no store' };
+    }
+    return await syncGraphVectorsAfterMutation(context, chatKey, store);
+}
+
 export async function commitSessionMutation(context, chatKey, beforeStore, afterStore) {
     const key = String(chatKey || '').trim();
     const store = afterStore;
