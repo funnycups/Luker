@@ -5396,8 +5396,10 @@ a {
     text-decoration: none;
 }
 
-a:hover {
-    filter: brightness(1.25);
+@media (hover: hover) {
+    a:not(:has(img)):hover {
+        filter: brightness(1.25);
+    }
 }
 
 #export_format_popup {

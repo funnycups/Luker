@@ -333,6 +333,7 @@
 .rpdock.rp-dock.is-compact .rp-menu.is-up { top: auto; bottom: calc(100% + 6px); }
 
 .rpdock .rp-dock-diag { display: flex; justify-content: center; padding: 4px 0 8px; }
+.rpdock .rp-step-image-link:hover { filter: none; }
 
 @media (max-width: 1000px) {
     /* 移动端与窄屏首帧与 dock.js 的 DEFAULT_MOBILE_POS (bottom: 150) 对齐，避免与 wb-pill 重影 */
