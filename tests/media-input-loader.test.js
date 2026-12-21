@@ -138,11 +138,11 @@ describe('resolveAspectRatioDimensions', () => {
 
     test('maps to exact NovelAI Opus free-tier dimensions when novelOpusFree is enabled', () => {
         expect(resolveAspectRatioDimensions({ aspectRatio: '2:3', width: 1024, height: 1024, novelOpusFree: true }))
-            .toEqual({ width: 832, height: 1216, aspectRatio: '2:3' });
+            .toEqual({ width: 832, height: 1216, aspectRatio: '2:3', constrained: false });
         expect(resolveAspectRatioDimensions({ aspectRatio: '3:2', width: 1024, height: 1024, novelOpusFree: true }))
-            .toEqual({ width: 1216, height: 832, aspectRatio: '3:2' });
+            .toEqual({ width: 1216, height: 832, aspectRatio: '3:2', constrained: false });
         expect(resolveAspectRatioDimensions({ aspectRatio: '1:1', width: 832, height: 1216, novelOpusFree: true }))
-            .toEqual({ width: 1024, height: 1024, aspectRatio: '1:1' });
+            .toEqual({ width: 1024, height: 1024, aspectRatio: '1:1', constrained: false });
     });
 
     test('throws on malformed aspectRatio string instead of silently falling back', () => {
