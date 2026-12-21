@@ -511,6 +511,11 @@ test.describe('live behavior summary UI', () => {
         await expect(jumpCharRefBtn).toBeVisible();
         await jumpCharRefBtn.click();
         await expect(page.locator('#sd_character_reference_enabled')).toBeVisible();
+        await expect(page.locator('.luker-bsum[data-bsum-id="sd-sizing-summary"]').first()).toBeVisible();
+        const legacyDrawer = page.locator('#sd_legacy_triggers_drawer');
+        await expect(legacyDrawer).toBeVisible();
+        await expect(legacyDrawer).not.toHaveAttribute('open', '');
+        await legacyDrawer.locator('summary').click();
         await expect(page.locator('.luker-bsum[data-bsum-id="sd-mode-summary"]').first()).toBeVisible();
 
         // 3. CEA & CPA (Workbench settings-schema help summaries)
