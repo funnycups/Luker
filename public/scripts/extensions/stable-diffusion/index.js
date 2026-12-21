@@ -7944,6 +7944,9 @@ export async function init() {
                         now: 0,
                     })
                     : null;
+                if (generationPresetState.bucket) {
+                    sd.generationPresets = generationPresetState.bucket;
+                }
                 applySettingsToUi({ preserveFocused: true });
                 toggleSourceControls({ preserveFocused: true });
                 refreshGenerationPresetOptions({ preserveFocused: true });
