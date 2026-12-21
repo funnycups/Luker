@@ -78,7 +78,7 @@ Exported character cards include all core field data. If the character card has 
 
 Use **Replace / Update** in the character management menu to swap a card for a newer version while keeping chats, assets, and group memberships. Card content comes from the new file, but local bindings — bound chat completion presets, dedicated personas, orchestration config, Memory Graph configuration, and CardApp enablement — are kept from the replaced card. When the new card ships its own version of a binding, Luker asks which one to keep.
 
-After the card is replaced, if a world-book decision is available, a dialog asks what to do: choose **Import new book** to save the new card's embedded world book as a standalone file and bind it, or **Keep old book** to re-bind the previously bound book. If the Character Editor Assistant is enabled, a third choice — **Merge in editor** — opens an AI-assisted diff between the previous and the new book.
+After the card is replaced, if a world-book decision is available, a dialog asks what to do: choose **Import new book** to save the new card's embedded world book as a standalone file and bind it, **Keep old book** to re-bind the previously bound book, or **Merge in AI Assistant** to stage both versions in Workbench **AI Assistant** for diff inspection and guided merging.
 
 ## Luker's Character Card Extensions
 

@@ -113,11 +113,11 @@ Luker supports associating World Info (Lorebook) with presets. When switching pr
 
 See [Preset-Associated World Info](/improvements/preset-world-info) for details.
 
-## Preset Completion Assistant
+## Editing Presets with AI
 
-Luker includes a built-in AI-powered **Preset Completion Assistant**. It explains each preset parameter and suggests tuning changes, and can modify prompt entries directly, for example by rewording or restructuring the system prompt. Describe what you need in conversation; the proposed changes appear as diffs for approval.
+Click the **AI** button on the OpenAI Preset Manager toolbar or open **Workbench → AI Assistant** to explain sampling parameters, edit prompt entries and ordering, compare against a reference preset, adapt a preset for background or orchestration tasks, or extract long rule blocks into skills. Every edit displays a collapsible unified diff with an inline **Undo** button.
 
-See [Preset Completion Assistant](/features/preset-assistant) for details.
+See [Workbench AI Assistant](/features/workbench#ai-assistant) for details.
 
 ## Next Steps
 

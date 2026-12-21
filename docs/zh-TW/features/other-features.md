@@ -32,5 +32,6 @@
 
 - [使用者設定新增功能](/zh-TW/features/user-settings-additions) —— 使用者設定裡 Luker 獨有的控制項，外加備份、遷移與儲存工具
 - [搜尋外掛](/zh-TW/features/search-tools) —— AI 聯網搜尋能力
-- [角色卡編輯助手](/zh-TW/features/card-editor/) —— 增強的角色卡編輯體驗
+- [工作台](/zh-TW/features/workbench) —— 統一 AI 問問，支援角色卡、世界書、預設編輯與系統診斷
+- [CardApp Studio](/zh-TW/features/cardapp/studio) —— 建構互動式 CardApp 的全螢幕開發環境
 - [記憶圖](/zh-TW/features/memory-graph) —— 基於知識圖譜的記憶系統

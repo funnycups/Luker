@@ -136,15 +136,15 @@ if (mode) {
 
 ## 共享技能工具目录
 
-`context.iterationLibrary.tools`（`public/scripts/iteration-library/tools/skill-iter-studio.js`）提供了一组共享的技能管理工具（库存查询、创作、策略绑定、迁移辅助），供工作台的**编排**与**预设**迭代目标共同使用：
+`context.iterationLibrary.tools` 对应模块 `public/scripts/iteration-library/tools/skill-iter-studio.js`，作为独立的共享工具目录提供技能库存查询、创作、策略绑定与迁移辅助工具：
 
 | 导出项 | 类型 | 用途 |
 | --- | --- | --- |
-| `SKILL_ITER_STUDIO_TOOL_DEFS` | `readonly array` | OpenAI 形状的工具定义（`skill_*` 工具）。按 `function.name` 过滤出目标所需的子集。 |
-| `isSkillIterStudioTool(name)` | `(string) => boolean` | 判断一个工具调用名是否属于技能工具的谓词。 |
-| `runSkillIterStudioTool(call, mutationCtx)` | `async ({name, args}, {getWorkingProfile}) => result` | 单次技能工具调用的分发器。纯库存 / 创作 / 迁移 handler 忽略 `mutationCtx`；策略绑定类 handler（`skill_bind_to_agent` / `skill_unbind_from_agent` / `skill_set_mode_defaults` / `skill_replace_in_systemprompt`）要求 `getWorkingProfile()` 返回可变的编排工作 profile。 |
+| `SKILL_ITER_STUDIO_TOOL_DEFS` | `readonly array` | OpenAI 形状的 `skill_*` 工具定义。按 `function.name` 过滤出调用方所需的子集。 |
+| `isSkillIterStudioTool(name)` | `(string) => boolean` | 判断工具调用名是否属于技能工具的谓词。 |
+| `runSkillIterStudioTool(call, mutationCtx)` | `async ({name, args}, {getWorkingProfile}) => result` | 单次技能工具调用的分发器。纯库存、创作与迁移处理函数忽略 `mutationCtx`；策略绑定类处理函数 `skill_bind_to_agent`、`skill_unbind_from_agent`、`skill_set_mode_defaults`、`skill_replace_in_systemprompt` 要求 `getWorkingProfile()` 返回可变的编排工作配置。 |
 
-工作台的 `preset` 目标（`public/scripts/extensions/workbench/targets/preset-tools.js`）通过传入 `{ getWorkingProfile: () => null }` 只暴露与 profile 无关的 handler；`orchestrator/lens/iterate-target.js` 则传入 `getWorkingProfile: () => live`。
+仅需暴露与编排配置无关的库存和创作处理函数时，传入 `{ getWorkingProfile: () => null }`；需要启用策略绑定处理函数时，提供返回可变编排配置的 `getWorkingProfile()` 回调。
 
 ## 示例 —— memory-graph
 

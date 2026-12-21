@@ -21,7 +21,7 @@ Luker changes how SillyTavern saves data, organizes presets, handles generation 
 | Infrastructure | [Auth and quotas](/improvements/auth-and-quota) | Login and capacity management for shared instances |
 | Infrastructure | [Other improvements](/improvements/other) | Connection management, grouping, live model lists and more |
 
-Memory Graph, multi-agent orchestration, the Character Editor Assistant, Search Tools and CardApp are Luker-specific features; see [Unique Features](/features/memory-graph).
+Workbench, Memory Graph, multi-agent orchestration, Search Tools, and CardApp are Luker-specific features; see [Unique Features](/features/workbench).
 
 ## Architecture
 

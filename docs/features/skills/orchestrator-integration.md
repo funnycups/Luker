@@ -33,7 +33,7 @@ An orchestration still runs when Skills shipped with a card or preset are not al
 
 ## Editing with AI
 
-[AI Iteration](/features/orchestrator/iteration-studio) in Workbench can change bindings in natural language. Describe which agent should see which Skills, and it submits the change for review.
+[Workbench AI Assistant](/features/workbench#ai-assistant) can change bindings in natural language. Describe which agent should see which Skills, and it updates the profile directly with an inline diff and Undo button.
 
 ## Related pages
 
@@ -41,4 +41,4 @@ An orchestration still runs when Skills shipped with a card or preset are not al
 - [Authoring Skills](/features/skills/authoring) — write your own
 - [Managing Skills](/features/skills/management) — install, move, delete
 - [Director mode](/features/orchestrator/director) — the bundled multi-agent profile with full Skill integration
-- [AI Iteration](/features/orchestrator/iteration-studio) — change the policy in natural language
+- [Workbench AI Assistant](/features/workbench#ai-assistant) — change the policy in natural language

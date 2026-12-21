@@ -2,7 +2,7 @@
 
 `context.iterationLibrary` provides shared building blocks for AI-driven iterative editing surfaces: LLM tool-call runners, message and diff rendering, zoom overlays, ProposalBus for reviewing proposed changes, and plugin-agnostic lorebook, skill, preset and discovery tool helpers.
 
-To integrate an AI-editable target directly into Luker's unified **Workbench → AI iteration** tab, register an `IterateTarget` through [`getExtensionApi('workbench').registerIterateTarget`](/development/extension-api/workbench#registering-an-ai-iteration-target). Use `context.iterationLibrary` directly when you own a standalone popup or full-viewport editor such as CardApp Studio.
+Use `context.iterationLibrary` when building a standalone popup or full-screen studio such as **CardApp Studio** or **Image Studio**. To extend Luker's unified **Workbench → AI Assistant** with custom tools instead, register them through [`getExtensionApi('workbench').registerAgentTool`](/development/extension-api/workbench#registering-a-workbench-agent-tool).
 
 ## Access
 
@@ -356,10 +356,10 @@ The Layer 1 module `/scripts/iteration-library/proposal-bus/targets/lorebook-ent
 
 ## Reference consumers
 
-- **Workbench targets** (`public/scripts/extensions/workbench/targets/`, `orchestrator/lens/iterate-target.js`, `memory-graph/lens/iterate-targets.js`) — consume `proposalBus`, `tools` and `runner` helpers while delegating window chrome, target switching and change history to Workbench.
-- **CardApp Studio** (`public/scripts/extensions/character-editor-assistant/studio/`) — owns its standalone full-viewport IDE while using `iterationLibrary` for runner retries, lorebook and discovery tools, diff rendering, and `edits-lib` apply and rollback.
+- **CardApp Studio** (`public/scripts/extensions/card-app/studio/`) — owns its standalone full-viewport IDE while using `iterationLibrary` for runner retries, lorebook and discovery tools, diff rendering, and `edits-lib` apply and rollback.
+- **Image Studio** (`public/scripts/extensions/stable-diffusion/lens/`) — uses `iterationLibrary` helpers for standalone image authoring and character profile building sessions.
 
 ## Related pages
 
-- [Workbench API](/development/extension-api/workbench) — register AI iteration targets inside Workbench
+- [Workbench API](/development/extension-api/workbench) — register custom workspaces, Overview providers, and Workbench Agent tools
 - [Edits Library](/development/extension-api/edits-lib) — op-typed patch engine and conflict resolution

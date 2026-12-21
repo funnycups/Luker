@@ -24,6 +24,13 @@ Plugins register in-memory regex rules, run regex passes, and inspect or persist
 | `getPluginLanes(script)` | Function | Extracts normalized `'request'` and `'reply'` plugin lanes from a script record. |
 | `omitLegacyPluginScope(script)` | Function | Returns a shallow copy with legacy `pluginOnly` fields stripped before saving. |
 | `normalizePluginScriptRecord(script)` | Function | Normalizes a script record so `pluginLanes` is populated consistently. |
+| `isScopedAllowed()` | Function | Returns whether character-scoped regex scripts are allowed to execute for the active character. |
+| `setScopedAllowed(allowed)` | Function | Enables or disables execution of character-scoped regex scripts for the active character. |
+| `isPresetAllowed()` | Function | Returns whether preset-scoped regex scripts are allowed to execute for the active preset. |
+| `setPresetAllowed(allowed)` | Function | Enables or disables execution of preset-scoped regex scripts for the active preset. |
+| `isScriptPaused(scriptId)` | Function | Returns whether a regex script is currently paused by the ReDoS performance guard. |
+| `refreshPanel()` | Function | Re-renders the native regex settings panel DOM from current script state. |
+| `testScript({ script, sampleText?, signal?, createWorker?, macroDeps?, characterOverride? })` | Function | Runs a regex script in an isolated WebWorker thread with macro preprocessing and `AbortSignal` support, returning `{ ok, status, matched, matchCount?, output, preparedFindRegex, elapsedMs, error, errorCode?, aborted? }`. |
 
 ### registerRegexProvider
 
@@ -524,7 +531,18 @@ context.writeTaskAiAssignment(
 }
 ```
 
-Reads or updates a platform task AI assignment (`'memory'`, `'memory_graph'`, `'orch'`, `'card'`, `'world'`, `'preset'`, `'sd'`, `'ask'`, or `'default'`) persisted under `extensionSettings.workbench.ai`, running idempotent legacy migration automatically and scheduling settings persistence on write. Mirrors `/scripts/lens-shared/model/task-ai-assignment.js` across `lukerContext` and `getContext()`.
+Reads or updates a platform task AI assignment (`'memory'`, `'memory_graph'`, `'orch'`, `'card'`, `'world'`, `'preset'`, `'card-app-studio'`, `'sd'`, `'ask'`, or `'default'`) persisted under `extensionSettings.workbench.ai`, running idempotent legacy migration automatically and scheduling settings persistence on write. Mirrors `/scripts/lens-shared/model/task-ai-assignment.js` across `lukerContext` and `getContext()`.
+
+## AI Page Bridge (`context.aiBridge`)
+
+Platform-layer WebSocket bridge connecting the active browser tab to Luker's server AI VFS and Page Bridge (`/api/ai/ws-bridge`) so server-side mutations trigger live client cache rehydration and remote page actions run cleanly across tabs.
+
+| Method | Signature | Description |
+|--------|-----------|-------------|
+| `getTabId()` | `() => string` | Returns this browser tab's bridge session identifier. |
+| `isConnected()` | `() => boolean` | Returns whether the Page Bridge WebSocket connection is currently open. |
+| `flushPendingWrites()` | `() => Promise<void>` | Flushes pending debounced settings, character, and chat saves so server storage reflects the latest UI state. |
+| `connect()` | `() => void` | Initiates or reconnects the Page Bridge WebSocket if disconnected. |
 
 ## Debug Functions
 

@@ -89,7 +89,7 @@ s5 -> out
 4. **审查**：检查规划是否与既有事实冲突、是否偏离角色、是否违反世界规则。发现问题时，把对应节点退回重做。
 5. **合成**：把通过的产出整理成一份简短的编排结果。
 
-默认流程覆盖大多数角色扮演场景。需要不同结构时，用[编排 AI 迭代](/zh-CN/features/orchestrator/iteration-studio)描述目标，让 AI 修改并逐项确认。
+默认流程覆盖大多数角色扮演场景。需要不同结构时，在[工作台 AI 问问](/zh-CN/features/workbench#ai-问问)中描述目标，由 AI 修改并展示行级差异。
 
 ## 编辑器
 
@@ -115,7 +115,7 @@ s5 -> out
 | 同一流程跨角色卡使用 | 应用到全局，不绑定角色卡 |
 | 不同角色卡使用不同流程 | 选中角色卡后打开工作台，应用到角色卡 |
 | 速度慢或成本高 | 换用更小的模型，减少节点，或切换到[单 Agent 模式](/zh-CN/features/orchestrator/single) |
-| 反复调试同一流程 | AI 迭代会话会按作用域保存，关闭工作台后可以继续 |
+| 反复调试同一流程 | AI 问问会话支持持久化保存，关闭工作台后可继续 |
 | 更换设备 | 导出配置，再在目标设备导入 |
 
 ## 运行面板
@@ -140,7 +140,7 @@ s5 -> out
 ## 相关页面
 
 - [多 Agent 编排概览](/zh-CN/features/orchestrator/) —— 通用配置、触发时机与角色卡绑定
-- [编排 AI 迭代](/zh-CN/features/orchestrator/iteration-studio) —— 用自然语言修改流程
+- [工作台 AI 问问](/zh-CN/features/workbench#ai-问问) —— 用自然语言修改流程
 - [单 Agent 模式](/zh-CN/features/orchestrator/single) —— 只执行一个节点的精简流程
 - [Agenda 模式](/zh-CN/features/orchestrator/agenda) —— 由规划 Agent 动态决定运行哪些节点
 - [Loop 模式](/zh-CN/features/orchestrator/loop) —— 单 Agent 工具循环

@@ -73,7 +73,7 @@
 
 ## 把編排設定提交到角色卡時按需內嵌引用的預設
 
-向當前角色卡提交編排設定時，Luker 會先預檢 agent 引用的提示詞預設名稱，查出哪些還沒內嵌到卡上。這裡的「提交」既包括**準備階段**裡的「儲存到角色卡覆寫」，也包括在**工作台 → AI 迭代 → 編排**中將改動套用到角色卡作用域——這些入口共用同一次預檢。
+向目前角色卡儲存編排設定時，Luker 會先預檢 agent 參照的提示詞預設名稱，查出尚未內嵌到卡上的預設。在**準備階段**點擊**儲存到角色卡覆寫**，或在**工作台 → AI 問問**中更新目前角色卡的編排覆寫即可生效。
 
 若有未內嵌的引用，會彈出彙總視窗列出它們，提供以下動作：
 
@@ -106,5 +106,5 @@
 - [Agenda 模式](/zh-TW/features/orchestrator/agenda) —— 規劃 Agent 驅動；每份 Agenda 預設由規劃 Agent 與工作 Agent 組合而成。
 - [Loop 模式](/zh-TW/features/orchestrator/loop) —— 單 Agent 工具迴圈；每份 loop 預設是一份 agent 設定。
 - [Director 模式](/zh-TW/features/orchestrator/director) —— 接管模式；每份 director 預設是一份主代理 + 子代理團隊。
-- [編排 AI 迭代](/zh-TW/features/orchestrator/iteration-studio) —— 直接編輯當前啟用預設；在預設欄裡切預設就是在切 AI 迭代的對象。
+- [工作台 AI 問問](/zh-TW/features/workbench#ai-問問) —— 用自然語言直接編輯全域與角色卡作用域的編排預設。
 - [卡內綁定預設與人格](/zh-TW/improvements/card-bound-presets) —— 角色卡作用域的設定如何隨卡匯出。

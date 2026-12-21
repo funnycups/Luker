@@ -91,7 +91,7 @@ The planner can dispatch several workers in parallel and replan from their resul
 4. Set limits for planner rounds, concurrency, and total agent runs under **Settings**.
 5. Chat normally and follow the planning process and worker output in the **Run panel** dock or **Orchestration → Run**.
 
-To change the flow, describe the goal in [AI Iteration](/features/orchestrator/iteration-studio) and let it revise the dispatcher or worker pool.
+To change the flow, describe the goal in [Workbench AI Assistant](/features/workbench#ai-assistant) and let it revise the dispatcher or worker pool.
 
 ## Editor
 
@@ -141,7 +141,7 @@ Use **Export trace** to save the whole run as JSON for reporting a problem.
 ## Related pages
 
 - [Orchestration overview](/features/orchestrator/) — shared settings, triggers and card binding
-- [AI Iteration](/features/orchestrator/iteration-studio) — revise the planner and pool in natural language
+- [Workbench AI Assistant](/features/workbench#ai-assistant) — revise the planner and pool in natural language
 - [Spec mode](/features/orchestrator/spec) — the default fixed-stage mode
 - [Loop mode](/features/orchestrator/loop) — single-agent tool loop
 - [Custom tools](/features/orchestrator/custom-tools) — add capabilities beyond the built-in set

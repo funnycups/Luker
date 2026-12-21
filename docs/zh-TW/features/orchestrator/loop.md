@@ -113,7 +113,7 @@ Loop 只有一個 Agent 和一個持續成長的會話。工具呼叫與結果�
 ## 相關頁面
 
 - [多 Agent 編排概覽](/zh-TW/features/orchestrator/) —— 模式選擇與通用設定
-- [編排 AI 迭代](/zh-TW/features/orchestrator/iteration-studio) —— 用自然語言修改 Loop 設定
+- [工作台 AI 問問](/zh-TW/features/workbench#ai-問問) —— 用自然語言修改 Loop 設定
 - [自訂工具](/zh-TW/features/orchestrator/custom-tools) —— 給 Agent 增加內建之外的能力
 - [便箋](/zh-TW/features/orchestrator/notes) —— 劇情線索的儲存與追蹤
 - [記憶圖](/zh-TW/features/memory-graph) —— Loop 可查詢的長期記憶

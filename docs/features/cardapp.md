@@ -13,7 +13,7 @@ CardApp state is stored in the current chat, so it survives switching chats and 
 
 ## How to build one
 
-Use [CardApp Studio](/features/card-editor/studio): describe the result you want, and Studio generates the interface, writes it to the card, and shows a live preview. For a complete project from an empty card, see [Isekai Survival Log](/features/card-editor/walkthrough/isekai).
+Use [CardApp Studio](/features/cardapp/studio): describe the result you want, and Studio generates the interface, writes it to the card, and shows a live preview. For a complete project from an empty card, see [Isekai Survival Log](/features/cardapp/walkthrough/isekai).
 
 ::: tip Development environment
 Studio provides a code editor, live preview and AI assistance. For custom logic, the interfaces and conventions are in the [Card Developer Guide](/development/card-developers).
@@ -21,7 +21,8 @@ Studio provides a code editor, live preview and AI assistance. For custom logic,
 
 ## Related pages
 
-- [Character Card Editor Assistant](/features/card-editor/) — Entry point of CardApp Studio
-- [CardApp Studio](/features/card-editor/studio) — Full environment for developing and debugging CardApps
+- [CardApp Studio](/features/cardapp/studio) — Full environment for developing and debugging CardApps
+- [Build a CardApp from Scratch](/features/cardapp/walkthrough/) — End-to-end walkthroughs with sample CardApps
+- [Workbench](/features/workbench) — Unified AI Assistant for character card and world book editing
 - [Card Developer Guide](/development/card-developers) — Complete CardApp API reference and development docs
 - [State System](/features/state-system) — Character state and chat state

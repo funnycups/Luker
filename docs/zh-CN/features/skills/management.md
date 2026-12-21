@@ -1,9 +1,9 @@
 # Skill 管理
 
-**工作台 → 编排 → 准备阶段**中的**管理技能...**按钮会打开 Skill 管理弹窗，用于安装、编辑、迁移与删除 Skill。本页逐个说明入口。
+在**工作台 → 设置 → 技能**或**工作台 → 编排 → 准备阶段**中点击**管理技能…**，即可打开统一的 Skill 管理弹窗，跨全部五个作用域安装、编辑、迁移与删除 Skill。
 
 ::: tip 在哪里找
-打开**工作台 → 编排 → 准备阶段**，点击**管理技能...**；也可点击**扩展 → 聊天补全预设助手 → 将 Skills 打包到此预设**直接定位到当前预设的作用域。
+在**工作台 → 设置 → 技能**点击**管理技能…**可直接定位到工作台作用域；在**工作台 → 编排 → 准备阶段**点击**管理技能…**可管理全局、预设、编排预设与角色卡作用域的 Skill。
 :::
 
 ## 子面板概览
@@ -22,7 +22,7 @@ Skill 管理顶部包含标签页，并在**已安装**工具栏中提供导入�
 
 - `name` —— Skill frontmatter 里的 `name`。点击打开内嵌编辑器。
 - `description` —— frontmatter 里的一行摘要。
-- **作用域** —— 作用域标记，标示该 Skill 所属的全局、聊天补全预设、编排预设或角色作用域。
+- **作用域** —— 作用域标记，标示该 Skill 所属的全局、工作台、聊天补全预设、编排预设或角色作用域。
 - `size` —— 文件数 + 总字节数。
 - **被引用** —— 当前编排配置中引用该 Skill 的 agent 数量。
 
@@ -44,11 +44,11 @@ Skill 管理顶部包含标签页，并在**已安装**工具栏中提供导入�
 |---|---|
 | **已安装** | 本地副本与内置版本逐字节一致。 |
 | **内容不同** | 本地副本存在且内容与内置版本不同。 |
-| **未安装** | 本地尚无副本，点击**安装此 Skill** 安装到 `global` 作用域。 |
+| **未安装** | 本地尚无副本，点击**安装此 Skill** 安装到对应内置作用域：角色扮演 Skill 安装到 `global`，工作台助手 Skill 安装到 `workbench`。 |
 
 ![浏览 Luker 内置 Skills，混合状态](/images/skills/manager-bundled-tab.png)
 
-顶部的**安装全部内置 Skills** 按钮会安装全部内置 Skill，并以内置版本覆盖内容不同的本地副本。
+**浏览 Luker 内置 Skills** 同步展示全局角色扮演 Skill 以及面向工作台 **AI 问问**的内置 Skill，包括 `luker-vfs-and-schemas`、`luker-troubleshooting`、`luker-authoring-playbooks` 与 `luker-ui-and-code-map`。点击单行**安装此 Skill**可按条安装或恢复，顶部的**安装全部内置 Skills** 按钮会安装全部内置 Skill 并覆盖内容不同的本地副本。
 
 ::: warning 覆盖操作不可合并
 **安装全部内置 Skills** 会直接覆盖同名本地副本。本地修改过 `event-summary-rules-zh` 时，安装内置版本会替换本地修改。
@@ -85,7 +85,7 @@ Skill 管理顶部包含标签页，并在**已安装**工具栏中提供导入�
 `SKILL.md` 可在编辑器中修改，不可从编辑器删除；删除整个 Skill 请使用行内**删除**操作。
 
 ::: tip 用 AI 编辑 Skill
-[编排 AI 迭代](/zh-CN/features/orchestrator/iteration-studio#用工作台编写-skill) 也能编写与修改 Skill，直接描述变更即可通过相同安装路径起草，适用于新建或改写已有 Skill。
+[工作台 AI 问问](/zh-CN/features/workbench#ai-问问)可直接创建与修改任意作用域的 Skill，描述需求即可自动写入并更新相关绑定。
 :::
 
 ## 嵌入导出 —— 到预设和角色卡
@@ -96,9 +96,7 @@ Skill 与依赖它的预设或角色卡一同分发时最有价值。导出预�
 
 ### 导出聊天补全预设
 
-导出的聊天补全预设在其预设作用域中存在 Skill 时，Luker 询问「导出时一并附带此预设作用域的 Skills 吗？」。选择**包含**会将这些 Skill 附带进导出的 JSON；选择**跳过**则导出不含 Skill 的预设。
-
-聊天补全预设助手的**将 Skills 打包到此预设**按钮会打开已筛选到当前预设作用域的 Skill 管理器，便于查看或补充此次导出附带的 Skill。
+导出的聊天补全预设在其预设作用域中存在 Skill 时，Luker 询问「导出时一并附带此预设作用域的 Skills 吗？」。选择**包含**会将这些 Skill 附带进导出的 JSON；选择**跳过**则导出不含 Skill 的预设。在 Skill 管理器中筛选当前预设作用域即可查看或补充随预设附带的 Skill。
 
 ### 导出编排预设
 
@@ -148,4 +146,4 @@ Skill 与依赖它的预设或角色卡一同分发时最有价值。导出预�
 - [创作 Skill](/zh-CN/features/skills/authoring) —— 编写自定义 Skill
 - [多智能体编排集成](/zh-CN/features/skills/orchestrator-integration) —— 在编排配置中绑定 Skill
 - [Skill 扩展 API](/zh-CN/development/extension-api/skills) —— 通过扩展编程管理 Skill
-- [聊天补全预设助手](/zh-CN/features/preset-assistant) —— 派生 `-orchestrator` 预设并打开对应预设作用域的 Skill 管理弹窗
+- [工作台](/zh-CN/features/workbench#ai-问问) —— 统一 AI 问问，内置工作台作用域技能与技能抽取能力

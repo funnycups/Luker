@@ -36,11 +36,11 @@ Single Agent is a Spec with one node. Switching back to Spec shows that same nod
 
 ## Writing prompts with AI
 
-[AI Iteration](/features/orchestrator/iteration-studio) works in Single Agent mode. Describe the task, and it drafts the role and task prompts for you to confirm.
+[Workbench AI Assistant](/features/workbench#ai-assistant) works in Single Agent mode. Describe the task, and it updates the role and task prompts with an inline diff and Undo button.
 
 ## Related pages
 
 - [Orchestration overview](/features/orchestrator/) — shared settings, triggers and card binding
 - [Spec mode](/features/orchestrator/spec) — multi-stage flow
-- [AI Iteration](/features/orchestrator/iteration-studio) — write prompts in natural language
+- [Workbench AI Assistant](/features/workbench#ai-assistant) — write prompts in natural language
 - [Loop mode](/features/orchestrator/loop) — let an agent call tools

@@ -1,15 +1,14 @@
 # 工作台 API
 
-工作台是内置扩展（`public/scripts/extensions/workbench/`，`loading_order: 0`），通过 `registerExtensionApi('workbench', api)` 发布公开且冻结的接口（`apiVersion: 1`）。其他扩展借助它注册设置界面、嵌入式工作区、AI 迭代目标、问答数据源和本地建议规则，无需导入工作台内部文件，也不必互相依赖。Luker 核心不内置工作台命名空间，扩展一律通过扩展 API 注册表访问工作台。
+工作台是内置扩展（`public/scripts/extensions/workbench/`，`loading_order: 0`），通过 `registerExtensionApi('workbench', api)` 发布公开且冻结的接口（`apiVersion: 1`）。其他扩展借助它注册设置界面、嵌入式工作区、工作台 agent 工具、总览数据源和本地建议规则，无需导入工作台内部文件，也不必互相依赖。Luker 核心不内置工作台命名空间，扩展一律通过扩展 API 注册表访问工作台。
 
 仓库内参考实现：
 
 - `public/scripts/extensions/memory-graph/settings-def.js`、`orchestrator/settings-def.js` — 完整的 `registerSettings` 声明，含 `store`、`status`、`describe`
 - `public/scripts/extensions/memory-graph/quick-tiers.js`、`orchestrator/quick-tiers.js`、`search-tools/quick-tiers.js`、`stable-diffusion/illustration/quick-tiers.js` — `quickTiers` 与 `hooks.wasConfiguredAtStartup` 声明
-- `public/scripts/extensions/memory-graph/lens/index.js` — 工作区（`'memory'`）、问答数据源、建议规则与迭代目标
-- `public/scripts/extensions/orchestrator/lens/index.js` — 工作区（`'orch'`）、问答数据源、建议规则与迭代目标
-- `public/scripts/extensions/stable-diffusion/lens/index.js` — 工作区（`'sd'`）、问答数据源、建议规则与迭代目标
-- `public/scripts/extensions/workbench/targets/{preset,card,world}.js` — 内置 `'preset'`、`'card'`、`'world'` 迭代目标
+- `public/scripts/extensions/memory-graph/lens/index.js` — 工作区（`'memory'`）、总览数据源与建议规则
+- `public/scripts/extensions/orchestrator/lens/index.js` — 工作区（`'orch'`）、总览数据源与建议规则
+- `public/scripts/extensions/stable-diffusion/lens/index.js` — 工作区（`'sd'`）、总览数据源与建议规则
 
 ## 获取接口
 
@@ -27,34 +26,26 @@ if (wb) {
 - 工作台最先激活（`loading_order: 0`），其他扩展执行 `activate` 时它的 API 已就绪。
 - Luker 自带扩展可使用 `public/scripts/lens-shared/workbench-api.js` 中的 `getWorkbenchApi(ctx, minApiVersion = 1)`；接口缺失或版本低于 `minApiVersion` 时返回 `null`。
 
-- 所有 `register*` 方法与调用顺序无关，并按 `id` 幂等，用同一 `id` 重新注册会替换旧定义并保留原排序位置；`registerSettings` 例外，会拒绝重复的 `id`。工作区、迭代目标、问答数据源、建议规则的注册均返回 `unregister()` 清理函数，且支持声明 `advancedOnly?: boolean`：未提供 `isEnabled(ctx)` 函数而设为 `advancedOnly: true` 的条目在 `'simple'` 模式下保持隐藏。
+- 所有 `register*` 方法与调用顺序无关，并按 `id` 幂等，用同一 `id` 重新注册会替换旧定义并保留原排序位置；`registerSettings` 例外，会拒绝重复的 `id`。工作区、总览数据源与建议规则的注册均返回 `unregister()` 清理函数，且支持声明 `advancedOnly?: boolean`：未提供 `isEnabled(ctx)` 函数而设为 `advancedOnly: true` 的条目在 `'simple'` 模式下保持隐藏。
 
 ## 打开与导航
 
 ```ts
 wb.open(opts?: {
-    page?: 'simple' | 'home' | 'ask' | 'ai' | 'hist' | 'api' | 'plugins' | 'settings' | `ws:${string}`;
-    ws?: string;       // 工作区 id（导航到 ws:<id>），或在 page === 'ai' 时指定迭代目标 id
+    page?: 'simple' | 'home' | 'ask' | 'hist' | 'api' | 'plugins' | 'settings' | `ws:${string}`;
+    ws?: string;       // 工作区 id（导航到 ws:<id>），或在 page === 'ask' 时附带上下文标识
     settings?: string; // 打开 page: 'plugins' 时自动展开并滚动定位的扩展设置声明 id
-    chrome?: 'full' | 'focused'; // 窗口外观模式（'focused' 在单个工作区或 AI 视图下隐藏左侧栏）
-    returnTo?: { label?: string; page?: string; ws?: string; chrome?: 'full' | 'focused'; keepOpen?: boolean; onReturn?: () => void };
+    chrome?: 'full' | 'focused'; // 窗口外观模式（'focused' 在单个工作区或 AI 问问视图下隐藏左侧栏）
+    returnTo?: { label?: string; page?: string; ws?: string; chrome?: 'full' | 'focused'; drawerIconId?: string; keepOpen?: boolean; onReturn?: () => void };
     subview?: string;  // 工作区子视图，例如 'run'、'graph'、'schema'
     runKey?: string;   // 例如 'orchestrator:<runId>'，跳转到特定运行记录
-    scope?: string;    // 例如 'global' | 'character' | 'preset' | 'chat'
-    scopeOwner?: { scope: 'character'; avatar: string };
-    waitForClose?: boolean;
-    onCancelWithoutApply?: () => void | Promise<void>;
-    draft?: string;    // 打开 page: 'ai' 时预填的输入框文本
+    draft?: string;    // 打开 page: 'ask' 时预填的输入框文本
 }): Promise<WorkbenchHandle | null>
 
 wb.collapse(): boolean
 ```
 
 在工作台 UI 挂载完成前发起的 `open()` 会自动排队，待启动时 `setOpenHandler` 就绪后依次执行。`wb.collapse()` 在工作台窗口已打开时将其收起并返回 `true`（若已收起或尚未挂载则返回 `false`）。
-
-`scopeOwner` 用于绑定 AI 迭代的角色身份。角色身份变化时，工作台停止自动请求，提示目标变化，并执行取消清理。
-
-在 AI 页面使用 `waitForClose` 等待工作台折叠与取消清理完成。尚未保存评审更改时，执行 `onCancelWithoutApply`。
 
 ## 注册嵌入式工作区
 
@@ -87,40 +78,37 @@ const unregister = wb.registerWorkspace({
 
 `mount()` 在用户首次切换到该工作区时按需执行，`destroy()` 在取消注册或工作台卸载时调用。
 
-## 注册 AI 迭代目标
+## 注册工作台 agent 工具
 
-`registerIterateTarget(def)` 向 **AI 迭代**页面（`page: 'ai'`）注册一个可对话编辑的目标。
+`registerAgentTool(spec)` 将运行时工具挂载到统一的**AI 问问**（`page: 'ask'`），与内置 VFS / 页面工具及用户自定义工具一并提供给模型。已注册的工具会在**工作台 → 设置 → 自定义工具 → 扩展注册的工具**中列出。
 
-`targetDef` 核心字段：
+```js
+const unregister = wb.registerAgentTool({
+    name: 'my_ext_lookup',
+    displayName: 'My Extension Lookup',
+    description: 'Query live state from My Extension.',
+    parameters: {
+        type: 'object',
+        properties: {
+            key: { type: 'string', description: 'Item key to inspect.' },
+        },
+        required: ['key'],
+        additionalProperties: false,
+    },
+    async exec(args, ctx) {
+        // ctx 继承自 Luker.getContext() 并附加 { signal, sessionId, turnId, invokeTool }
+        return { ok: true, value: lookupItem(args.key) };
+    },
+});
+```
 
-| 字段 | 用途 |
-| --- | --- |
-| `id` | 唯一目标 id（`'memory'`、`'orch'`、`'preset'`、`'card'`、`'world'` 等） |
-| `label` | 顶部目标切换器显示的名称（字符串或 `() => string`） |
-| `order` / `tone` | 排序权重与徽标色调 |
-| `chips` | 可选，空会话时显示的快捷示例数组或 `() => string[]` |
-| `scopes?(ctx)` | 异步返回 `{ global?, character?, preset?, chat? }` 可用性 |
-| `scopeNotes` | 函数 `(scope, ctx) => string` 或映射 `{ [scope]: string \| (() => string) }`，显示在作用域选择器下方 |
-| `isEnabled?(ctx)` | 可选的启用条件检查 |
-| `promptInfo?(ctx)` | 异步返回 `{ from, custom, text }`，供**设置 → 提示词**展示 |
-| `load(scope, ctx)` | 读取实时目标数据，返回 `{ live, target, title }` |
-| `tools(live, scope, ctx, { target })` | 返回 OpenAI 风格的函数工具定义数组（或 Promise） |
-| `systemPrompt?(scope, live, { wrapper, ctx, target })` / `prompt?(live, scope, ctx, { wrapper, target })` | 目标专属提示词（`systemPrompt` 返回完整系统提示词；未提供时工作台会为 `prompt` 自动前置 `wrapper`） |
-| `isRead(name)` | 返回 `true` 表示只读工具，`false` 表示修改工具 |
-| `runRead(call, live, helpers)` | 执行只读工具（`call` 为 `{ id, name, args }`） |
-| `runEdit(call, live, helpers)` | 执行修改工具；返回更新后的 `live` 或 `{ live, proposals }`，或通过 `helpers.propose(...)` 暂存提案 |
-| `proposalKinds` | 可选 `ProposalBus` 适配器或内置类型名（`'profile-edit'`、`'lorebook-write'`、`'skill-author'`、`'preset-clone'`、`'custom-tool-author'`） |
-| `units(data, targetRef)` | 单元投影，用于生成**改动清单**的差异项 |
-| `rebuild(base, ai, fieldKeys, targetRef)` | 基于 `base` 与用户勾选的 `ai` 中 `fieldKeys` 重建待提交的 `next` |
-| `commit(targetRef, base, next, fieldKeys)` | 将批准的修改写回 Luker，返回 `{ applied?, skipped?, failure?, undo() }` |
-| `renderControls?({ live, scope, settings, onReload })` | 可选，对话区上方工具栏控件 DOM 节点 |
-| `renderPreview?({ base, ai, target })` | 可选，右侧实时预览栏 DOM 节点 |
+- `name` 必须匹配 `/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/`，且不得与内置 `wb_*` 工具重名。
+- 调用返回的 `unregister()` 或 `wb.unregisterAgentTool(name)` 可立即移除工具。
+- `wb.listAgentTools()` 返回当前所有已注册扩展工具的只读元数据（`{ name, displayName, description, parameters, source: 'extension' }`）。
 
-`runEdit` 作用于克隆后的工作副本（`live`）或通过 `helpers.propose(...)` 将非字段类提案暂存到 `ProposalBus`。当模型某一轮返回零次工具调用时，迭代循环自动结束并将控制权交还用户。
+## 注册总览数据源
 
-## 注册问答数据源
-
-`registerAskProvider(def)` 向**总览**与**问问**提供插件的状态快照、概览卡片与只读工具：
+`registerAskProvider(def)` 向**总览**页面提供插件的状态快照与工作区概览卡片（`getSnapshot`、`getSideInfo`、`renderHomeCard`）：
 
 ```js
 const unregister = wb.registerAskProvider({
@@ -132,9 +120,6 @@ const unregister = wb.registerAskProvider({
     order: 30,
     async getSnapshot(ctx) {
         return { installed: true, items: 12 };
-    },
-    async getOverview(ctx) {
-        return { enabled: true, items: 12 };
     },
     getSideInfo(pSnap, snap) {
         return {
@@ -157,21 +142,10 @@ const unregister = wb.registerAskProvider({
             ],
         };
     },
-    tools: [{
-        type: 'function',
-        function: {
-            name: 'wb_read_my_ext',
-            description: 'Read read-only status from My Extension.',
-            parameters: { type: 'object', properties: {}, additionalProperties: false },
-        },
-    }],
-    readers: {
-        wb_read_my_ext: async (args, ctx) => ({ items: 12 }),
-    },
 });
 ```
 
-`tools` 与 `readers` 中注册到**问问**的工具必须严格只读，不产生任何状态变更。
+由于 **AI 问问**已通过服务端虚拟文件系统直接查阅扩展配置、状态、日志与脚本源码，`registerAskProvider` 仅用于提供总览快照卡片；扩展需要暴露自定义运行时操作时，请使用 `registerAgentTool(spec)`。
 
 ## 注册本地建议规则
 
@@ -207,9 +181,7 @@ const unregister = wb.registerSuggestRuleProvider({
 
 `actions` 支持的动作形态：
 
-- `{ kind: 'ai', label, ws, prompt, primary? }` —— 打开对应目标 `ws` 的 **AI 迭代**并预填 `prompt`
-- `{ kind: 'ask', label, question, primary? }` —— 打开**问问**并预填 `question`
-- `{ kind: 'session', label, sessionId, primary? }` —— 打开已有的 **AI 迭代**会话
+- `{ kind: 'ask', label, question, primary? }` —— 打开 **AI 问问**并预填 `question`
 - `{ kind: 'setHorizon', label, value, primary? }` —— 调整记忆图常驻注入最大回溯楼层数
 - `{ label, run: async (app) => { ... }, primary? }` —— 执行接收工作台 `app` 句柄的自定义异步回调
 
@@ -402,7 +374,7 @@ store: {
 
 ## 查询、订阅与偏好
 
-- `wb.getWorkspaces({ enabledOnly? })`、`wb.getIterateTargets()`、`wb.getAskProviders()`、`wb.getSuggestRuleProviders()`
+- `wb.getWorkspaces({ enabledOnly? })`、`wb.getAskProviders()`、`wb.getSuggestRuleProviders()`、`wb.listAgentTools()`
 - `wb.getSettingsDefs({ withHook? })` — 按 `order` 排序的已注册设置声明；`wb.getSettingsDef(id)` — 单个声明，不存在返回 `null`
 - `wb.collapse()` — 窗口已打开时将其收起（返回布尔值）
 - `wb.subscribe(listener)` — 注册或设置变化时触发，返回 `unsubscribe()`；`wb.notify()` 让工作台重新读取全部内容

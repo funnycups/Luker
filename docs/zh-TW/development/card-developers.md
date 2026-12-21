@@ -50,7 +50,7 @@ Luker 支援在角色卡中綁定推薦的生成預設和使用者人設。當�
 - **推薦預設**：指定最適合該角色的生成預設（溫度、取樣參數等）
 - **推薦人設**：指定與角色互動時建議使用的使用者人設
 
-這些綁定透過[角色卡編輯助手](/zh-TW/features/card-editor/)的「綁定預設」面板進行設定。
+這些綁定在角色卡設定面板或透過**工作台 → AI 問問**進行設定。
 
 ## 設定編排工作流
 
@@ -158,7 +158,8 @@ CardApp 的上下文物件提供以下 API：
 |-----|------|
 | `ctx.container` | 應用的DOM容器元素 |
 | `ctx.charId` | 當前角色ID |
-| `ctx.sendMessage(text, options?)` | 傳送訊息（內部呼叫`sendTextareaMessage`） |
+| `ctx.sendMessage(text, options?)` | 經由 `chatInput.send` 傳送訊息並遵守傳送互斥鎖；`options.silent` 為真時執行靜默提示 |
+| `ctx.isGenerating()` | 回傳目前是否正在生成回覆 |
 | `ctx.stopGeneration()` | 停止當前生成 |
 | `ctx.continueGeneration()` | 繼續生成 |
 | `ctx.getHistory(limit?, offset?)` | 取得聊天歷史記錄，支援限制條數和偏移 |
@@ -178,8 +179,10 @@ CardApp 的上下文物件提供以下 API：
 | `ctx.updateChatState(namespace, updater, options?)` | **非同步** reducer 風格寫入聊天狀態，回傳 `{ ok, state, updated }`。 |
 | `ctx.patchChatState(namespace, operations, options?)` | **非同步** 對聊天狀態套用 JSON-patch 操作。 |
 | `ctx.deleteChatState(namespace, options?)` | **非同步** 刪除一個聊天狀態命名空間。 |
+| `ctx.listChatStateNamespaces(options?)` | **非同步** 列舉目前聊天已持久化的所有聊天狀態命名空間，回傳 `{ ok, namespaces }`。 |
 | `ctx.getCharacterState(namespace)` | **非同步** 讀取角色綁定的狀態（avatar 自動繫結），跨該角色的所有聊天保留。 |
 | `ctx.setCharacterState(namespace, data)` | **非同步** 寫入角色綁定的狀態（avatar 自動繫結），傳 `null` 表示刪除。 |
+| `ctx.listCharacterStateNamespaces()` | **非同步** 列舉目前角色已持久化的所有角色狀態命名空間，回傳 `{ ok, namespaces }`。 |
 | `ctx.getVariable(key)` | 讀取聊天變數（來自 `chat_metadata.variables`，即 <code v-pre>{{getvar::key}}</code> 讀的同一個桶）。 |
 | `ctx.setVariable(key, value, options?)` | **非同步** 設定聊天變數。預設寫入 `chat_metadata.variables`（會話級，貫穿整個 chat）。傳 `{ floor: <訊息索引> }` 則改走變數 op-log，把這次寫入繫結到該樓的**當前 swipe**——切 swipe / 切回 / 刪樓 / 建立分支均會經過 rebuilder 重放，效果跟 AI 在訊息裡直接寫 <code v-pre>{{setvar}}</code> 一致。繫結樓層的路徑會把 value 強制轉成字串（op-log 的儲存格式只承載字串）。如果需要「結構化的逐樓狀態 + 獨立命名空間 + 自己的 commit log」，改用 `ctx.lukerContext.createFloorState({ namespace })`。 |
 
@@ -220,6 +223,8 @@ CardApp 的上下文物件提供以下 API：
 | `ctx.setTimeout(fn, ms)` | `setTimeout` 的封裝，卸載時控制代碼自動清理。 |
 | `ctx.onDispose(fn)` | 註冊清理回呼，CardApp 卸載（切換聊天、熱重載、切換角色）時執行。 |
 | `ctx.activityGuard` | 繫結生命週期的[後台活動保護](/zh-TW/development/extension-api/plugin-integration#後台活動保護)介面，提供 `acquire`、`run`、`hasUnloadGuard`、`hasChatSwitchGuard`、`hasKeepAliveHold`、`list` 與 `subscribe` 方法。`acquire` 與 `run` 預設將 `scope` 設為 `'chat'`，跨聊天任務需顯式傳入 `scope: 'global'`；活躍租約與 `subscribe` 監聽器均在 CardApp 卸載時自動釋放。 |
+| `ctx.regex` | 凍結物件，暴露 `isScopedAllowed`、`setScopedAllowed`、`isPresetAllowed`、`setPresetAllowed`、`isScriptPaused` 與 `testScript`；角色作用域讀寫鎖定至目前繫結角色卡，卸載後呼叫寫入介面會拋出例外，方法詳情見 [`getContext().regex`](/zh-TW/development/extension-api/plugin-integration#正則執行時-api)。 |
+| `ctx.aiBridge` | [`getContext().aiBridge`](/zh-TW/development/extension-api/plugin-integration#ai-頁面橋接-context-aibridge) 鏡像（`getTabId`、`isConnected`、`flushPendingWrites`、`connect`）。 |
 
 範例 —— 為非同步 CardApp 任務啟用離開提醒、行動端後台保活與切換聊天確認：
 
@@ -269,7 +274,7 @@ CardApp 運行在受限環境中：
 
 ### CardApp Studio
 
-[CardApp Studio](/zh-TW/features/card-editor/studio) 是開發 CardApp 的完整環境，提供基於 CodeMirror 6 的程式碼編輯器、即時預覽、AI 輔助和 Git 版本歷史。建議透過 Studio 開發 CardApp，而非手動編輯 JSON。
+[CardApp Studio](/zh-TW/features/cardapp/studio) 是開發 CardApp 的完整環境，提供基於 CodeMirror 6 的程式碼編輯器、即時預覽、AI 輔助和 Git 版本歷史。建議透過 Studio 開發 CardApp，而非手動編輯 JSON。
 
 ## 世界書最佳實踐
 
@@ -316,8 +321,8 @@ Luker 支援將世界書綁定到預設。當使用者切換預設時，關聯�
 
 ## 相關頁面
 
-- [CardApp Studio](/zh-TW/features/card-editor/studio) —— CardApp 的完整開發環境
-- [角色卡編輯助手](/zh-TW/features/card-editor/) —— 編輯助手概覽（含彈窗 / Studio 兩種模式）
+- [CardApp Studio](/zh-TW/features/cardapp/studio) —— CardApp 的完整開發環境
+- [工作台](/zh-TW/features/workbench#ai-問問) —— 統一 AI 問問，支援角色卡與世界書編輯
 - [記憶圖](/zh-TW/features/memory-graph) —— 長期記憶系統
 - [編排器](/zh-TW/features/orchestrator/) —— 提示詞編排工作流
 - [CardApp](/zh-TW/features/cardapp) —— 角色卡內嵌應用詳細說明

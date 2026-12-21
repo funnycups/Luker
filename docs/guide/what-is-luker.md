@@ -20,13 +20,13 @@ Luker provides richer infrastructure for plugin developers: character/preset sta
 
 ### Built-in Professional Tooling
 
-Luker ships with several professional tools designed for roleplay scenarios — Memory Graph, multi-agent orchestration, character card editing assistant, search plugins, and more — all ready to use out of the box without installing third-party extensions.
+Luker ships with several professional tools designed for roleplay scenarios — Workbench AI Assistant, Memory Graph, multi-agent orchestration, CardApp Studio, search plugins, and more — all ready to use out of the box without installing third-party extensions.
 
 ## Core Features Overview
 
 ### Workbench
 
-Luker's unified workspace (`Alt+W`, wand menu → **Workbench**, or the corner entry pill) brings together prompt token breakdowns, local health suggestions, read-only diagnostic Q&A, embedded Memory Graph and Orchestrator views, and AI-assisted editing for presets, character cards, world books, memory structures, and orchestration profiles—with diff review and per-change undo.
+Luker's unified workspace (`Alt+W`, wand menu → **Workbench**, or the corner entry pill) brings together starter quick configuration, prompt token breakdowns, local health suggestions, embedded Memory Graph, Orchestrator, and Image Generation views, and the unified **AI Assistant** for troubleshooting, live page diagnostics, and editing presets, character cards, world books, memory structures, orchestration profiles, and image settings with inline diffs and three-way undo.
 
 → [Workbench Documentation](/features/workbench)
 
@@ -48,17 +48,11 @@ Reusable knowledge packs that agents read on demand, instead of one giant system
 
 → [Skills Documentation](/features/skills/)
 
-### Character Card Editing Assistant (CEA / CardApp Studio)
+### CardApp Studio
 
-An AI-assisted character card editing tool with an integrated code editor. Edit character cards and bound world books directly inside **Workbench → AI iteration**, or use the standalone popup and **CardApp Studio** IDE with file tree, live preview, and version history. When you replace or update a card, it detects world info changes and offers to import the new book, keep the old one, or merge them with AI help.
+A full-screen IDE for building interactive [CardApps](/features/cardapp) with a syntax-highlighted code editor, file tree, live chat preview, AI-assisted coding, and version history. For editing character cards, world books, presets, and post-replace world book merges, use **Workbench → AI Assistant** directly or click the **AI** toolbar buttons on the Character Card Editor, World Info panel, and OpenAI Preset Manager.
 
-→ [CEA Overview](/features/card-editor/)　·　[Popup](/features/card-editor/popup)　·　[CardApp Studio](/features/card-editor/studio)
-
-### Preset Assistant
-
-An AI assistant for chat completion presets. It reads the current preset's real values, explains what each parameter does, edits prompt entries as well as sampling values, and compares against a reference preset — returning changes as comparisons you approve. The same workflow covers presets whose downstream consumer is the orchestrator.
-
-→ [Preset Assistant Documentation](/features/preset-assistant)
+→ [CardApp Overview](/features/cardapp)　·　[CardApp Studio](/features/cardapp/studio)　·　[Workbench AI Assistant](/features/workbench#ai-assistant)
 
 ### Search Tools
 

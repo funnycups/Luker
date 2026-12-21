@@ -33,12 +33,12 @@ Skill 依名稱引用。改名、刪除或尚未安裝時，執行時在派遣�
 
 ## 用 AI 編輯
 
-[編排 AI 迭代](/zh-TW/features/orchestrator/iteration-studio)可以依自然語言修改繫結關係。描述要讓哪個 Agent 看到哪些 Skill，改動會進入**改動清單**供審閱。
+[工作台 AI 問問](/zh-TW/features/workbench#ai-問問)支援依自然語言修改繫結關係。描述要讓哪個 agent 看到哪些 Skill，AI 直接更新方案並在回覆下方提供行級差異與復原按鈕。
 
 ## 相關頁面
 
 - [Skills 概覽](/zh-TW/features/skills/) —— 什麼是 Skill、作用域與可見性
 - [創作 Skill](/zh-TW/features/skills/authoring) —— 寫自己的 Skill
 - [Skill 管理](/zh-TW/features/skills/management) —— 安裝、遷移、刪除
-- [Director 模式](/zh-TW/features/orchestrator/director) —— 出廠自帶完整 Skill 整合的多 Agent 設定
-- [編排 AI 迭代](/zh-TW/features/orchestrator/iteration-studio) —— 用自然語言修改策略
+- [Director 模式](/zh-TW/features/orchestrator/director) —— 出廠自帶完整 Skill 整合的多 agent 設定
+- [工作台 AI 問問](/zh-TW/features/workbench#ai-問問) —— 用自然語言修改策略

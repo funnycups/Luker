@@ -8,7 +8,7 @@ This page covers the directory conventions, frontmatter fields, body structure, 
 
 You do not have to write everything by hand:
 
-- **Let AI draft it**: describe the result in [AI Iteration](/features/orchestrator/iteration-studio#authoring-skills-via-iter-studio). It drafts `SKILL.md`, installs it, and attaches it to the right agents when you ask.
+- **Let AI draft it**: describe the result in [Workbench AI Assistant](/features/workbench#ai-assistant). It drafts `SKILL.md`, installs it into the chosen scope, and attaches it to the right agents when you ask.
 - **Write it yourself**: create it in the [Skill management panel](/features/skills/management) when you want full control over wording and structure.
 
 ## Directory layout
@@ -106,7 +106,8 @@ Attach this kind of Skill only to the agent that needs it, not to the whole team
 
 ## Choosing a scope
 
-- **Global**: shared rules you want in every chat.
+- **Global**: shared roleplay rules you want in every chat.
+- **Workbench**: workflows, troubleshooting guides, and authoring conventions loaded by Workbench **AI Assistant**.
 - **Preset**: rules that only make sense with one chat-completion preset; exported with it.
 - **Character**: character-specific setting or voice; exported with the card.
 

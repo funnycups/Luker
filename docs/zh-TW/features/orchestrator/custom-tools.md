@@ -20,7 +20,7 @@
 - **模式**：唯讀工具沒有副作用；寫入工具會修改狀態，在模擬評審中預設跳過。
 - **參數**：Agent 呼叫時需要提供的欄位。依表單填寫即可，不需要手寫結構描述。
 - **執行內容**：工具實際執行的邏輯。需要編寫程式碼，屬於開發者功能，介面說明見[編排器工具 API](/zh-TW/development/extension-api/orchestrator-tools)。
-- **模擬結果**：選填。為寫入工具提供一份不修改真實狀態的模擬回傳，讓 AI 迭代在評審時看到接近真實的結構。
+- **模擬結果**：選填。為寫入工具提供一份不修改真實狀態的模擬回傳，便於演練與核對回傳結構。
 
 唯讀工具在模擬評審中始終真實執行；寫入工具只有在提供模擬結果時才會執行模擬版本，否則傳回預留位置並標記為未驗證。
 
@@ -38,14 +38,14 @@
 
 ## 用 AI 修改工具
 
-[編排 AI 迭代](/zh-TW/features/orchestrator/iteration-studio)可以讀取既有工具、檢查執行環境、在沙箱中試執行，並把新增或修改放進**改動清單**。批准前不會寫入編排設定。
+[工作台 AI 問問](/zh-TW/features/workbench#ai-問問)可以讀取既有工具、檢查執行環境並直接新增或修改自訂工具，在回覆下方顯示行級差異與復原按鈕。
 
-來自其他擴充功能的工具定義不能在工作台 AI 迭代裡修改，只能切換啟用狀態；要改定義，需要回到註冊它的擴充功能。
+來自其他擴充功能的工具定義不能在此處修改，只能切換啟用狀態；要修改定義，請前往註冊該工具的擴充功能。
 
 ## 相關頁面
 
 - [多 Agent 編排概覽](/zh-TW/features/orchestrator/) —— 通用設定與觸發時機
-- [編排 AI 迭代](/zh-TW/features/orchestrator/iteration-studio) —— 用自然語言檢查與修改工具
+- [工作台 AI 問問](/zh-TW/features/workbench#ai-問問) —— 用自然語言檢查與修改工具
 - [Loop 模式](/zh-TW/features/orchestrator/loop) —— 自訂工具最常用的場景
 - [Director 模式](/zh-TW/features/orchestrator/director) —— 主代理與子代理都可以呼叫自訂工具
 - [編排器工具 API](/zh-TW/development/extension-api/orchestrator-tools) —— 開發者註冊工具的介面

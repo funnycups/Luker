@@ -47,7 +47,7 @@ When a card-bound preset is the active preset in the selector, edits made throug
 If you want an edit to become a standalone local preset instead, use **Save preset as**, which registers the body in the global list under a new name.
 
 ::: tip Prompt Manager iterates on card-bound bodies transparently
-Prompt Manager, the Chat Completion Preset Assistant (CPA), and any AI iteration flow that lands on `Update current preset` all route through the same dispatch. Iterating a card-bound preset writes back to the card slot without a separate "commit to card" step.
+Prompt Manager and Workbench **AI Assistant** edits to the active preset all route through the same dispatch. Editing a card-bound preset writes directly back to the card slot without a separate "commit to card" step.
 :::
 
 ## Orchestrator agent presets read from the card first

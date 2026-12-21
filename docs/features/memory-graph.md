@@ -49,18 +49,18 @@ Pick another preset card to trade between update frequency and raw context lengt
 
 In **Data table** or **Graph**, you can edit fields, titles, and links directly; changes are saved to the current chat.
 
-For broader edits, switch to **Workbench → AI iteration** and choose:
+For broader edits, switch to **Workbench → AI Assistant** to:
 
-- **Memory graph config** — describe new memory types, record items, extraction instructions, or injection/compression adjustments globally or for the active character.
-- **Memory graph content** — describe repairs in plain language, such as merging duplicate character nodes, updating outdated location states, or adding missing relationships in the current chat.
+- Update **Memory Graph configuration** — describe new memory types, record items, extraction instructions, or injection/compression adjustments globally or for the active character.
+- Repair **Memory Graph content** — describe repairs in plain language, such as merging duplicate character nodes, updating outdated location states, or adding missing relationships in the current chat.
 
-Proposed changes appear in the **Change list** with before/after diffs. Tick what to apply, or undo applied steps in **Change history**.
+Every change renders an inline unified diff card with an **Undo** button beneath the reply, and stays undoable across reloads in **Change history**.
 
 ![Repairing Memory Graph nodes with AI](/images/memory-graph/memory-ai-revise-proposal.png)
 
 ## Fitting the structure to your world
 
-Under **Memory graph → Memory structure**, or via **AI iteration → Memory graph config**, you can add types and record items tailored to your setting—such as magic systems, factions, or investigation clues—or start from a built-in template.
+Under **Memory graph → Memory structure**, or via **Workbench → AI Assistant**, you can add types and record items tailored to your setting—such as magic systems, factions, or investigation clues—or start from a built-in template.
 
 ![Memory structure editor](/images/memory-graph/memory-schema-editor.png)
 
@@ -74,7 +74,7 @@ World laws, inviolable character traits, and core plot threads belong in the pro
 
 ### Memories are wrong or duplicated
 
-Describe the issue in **Workbench → AI iteration → Memory graph content** to merge duplicate nodes, fix fields, or update links.
+Describe the issue in **Workbench → AI Assistant** to merge duplicate nodes, fix fields, or update links in the current chat.
 
 ### What happens when I edit or delete a message
 
@@ -94,7 +94,7 @@ RAG recall uses vector search. Create an embedding profile under the Embedding t
 
 ## Related pages
 
-- [Workbench](/features/workbench) — unified workspace, Q&A, AI iteration, and change history
+- [Workbench](/features/workbench) — unified workspace, AI Assistant, and Change history
 - [Multi-agent orchestration](/features/orchestrator/) — hand memory curation to an orchestration agent
 - [World Info basics](/basics/world-info) — how generated memories coexist with hand-written entries
 - [Character card basics](/basics/character-cards) — custom memory structures travel with the card

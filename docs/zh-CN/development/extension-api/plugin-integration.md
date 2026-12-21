@@ -24,6 +24,13 @@
 | `getPluginLanes(script)` | 函数 | 提取脚本归一化后的 `'request'` 与 `'reply'` 插件通道列表 |
 | `omitLegacyPluginScope(script)` | 函数 | 返回剥离旧版 `pluginOnly` 字段后的浅拷贝对象 |
 | `normalizePluginScriptRecord(script)` | 函数 | 归一化脚本记录并补齐 `pluginLanes` 字段 |
+| `isScopedAllowed()` | 函数 | 返回当前角色卡作用域正则脚本是否允许执行 |
+| `setScopedAllowed(allowed)` | 函数 | 开启或关闭当前角色卡作用域正则脚本的执行授权 |
+| `isPresetAllowed()` | 函数 | 返回当前预设作用域正则脚本是否允许执行 |
+| `setPresetAllowed(allowed)` | 函数 | 开启或关闭当前预设作用域正则脚本的执行授权 |
+| `isScriptPaused(scriptId)` | 函数 | 返回指定正则脚本当前是否因 ReDoS 性能保护被暂停 |
+| `refreshPanel()` | 函数 | 按当前正则脚本状态重新渲染原生正则设置面板 |
+| `testScript({ script, sampleText?, signal?, createWorker?, macroDeps?, characterOverride? })` | 函数 | 在隔离 WebWorker 线程中附带宏预处理与 `AbortSignal` 取消支持测试单条正则脚本，返回 `{ ok, status, matched, matchCount?, output, preparedFindRegex, elapsedMs, error, errorCode?, aborted? }` |
 
 ### registerRegexProvider
 
@@ -524,7 +531,18 @@ context.writeTaskAiAssignment(
 }
 ```
 
-读取或更新持久化于 `extensionSettings.workbench.ai` 的平台任务 AI 分配，支持 `'memory'`、`'memory_graph'`、`'orch'`、`'card'`、`'world'`、`'preset'`、`'sd'`、`'ask'` 与 `'default'`。读写前自动执行幂等迁移，写入后调度设置持久化，在 `/scripts/lens-shared/model/task-ai-assignment.js`、`lukerContext` 与 `getContext()` 保持一致。
+读取或更新持久化于 `extensionSettings.workbench.ai` 的平台任务 AI 分配，支持 `'memory'`、`'memory_graph'`、`'orch'`、`'card'`、`'world'`、`'preset'`、`'card-app-studio'`、`'sd'`、`'ask'` 与 `'default'`。读写前自动执行幂等迁移，写入后调度设置持久化，在 `/scripts/lens-shared/model/task-ai-assignment.js`、`lukerContext` 与 `getContext()` 保持一致。
+
+## AI 页面桥接（`context.aiBridge`）
+
+平台层 WebSocket 桥接接口，将当前在线浏览器标签页连接至 Luker 服务端 AI 虚拟文件系统与页面桥接端点（`/api/ai/ws-bridge`），用于在服务端写入后即时刷新前端缓存并响应跨标签页页面操作。
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `getTabId()` | `() => string` | 返回当前浏览器标签页的桥接会话 ID |
+| `isConnected()` | `() => boolean` | 返回页面桥接 WebSocket 当前是否已连接 |
+| `flushPendingWrites()` | `() => Promise<void>` | 立即落盘待处理的防抖设置、角色卡与聊天保存队列，确保服务端存储与界面状态一致 |
+| `connect()` | `() => void` | 在未连接时主动建立或重连页面桥接 WebSocket |
 
 ## 调试函数
 

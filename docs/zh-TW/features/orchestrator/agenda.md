@@ -91,7 +91,7 @@ finalizer -> out
 4. 在**編排 → 設定**中設定規劃最大輪數、最大並行數和總執行次數上限。
 5. 正常聊天，在**執行面板**懸浮窗或**編排 → 執行**查看調度過程和每位助手的輸出。
 
-需要改流程時，優先使用[編排 AI 迭代](/zh-TW/features/orchestrator/iteration-studio)描述目標，讓 AI 修改調度邏輯或助手池。
+需要改流程時，在[工作台 AI 問問](/zh-TW/features/workbench#ai-問問)中描述目標，由 AI 修改調度邏輯或助手池。
 
 ## 編輯器
 
@@ -141,7 +141,7 @@ Agenda 提供三項執行上限：
 ## 相關頁面
 
 - [多 Agent 編排概覽](/zh-TW/features/orchestrator/) —— 通用設定、觸發時機與角色卡繫結
-- [編排 AI 迭代](/zh-TW/features/orchestrator/iteration-studio) —— 用自然語言修改調度邏輯與助手池
+- [工作台 AI 問問](/zh-TW/features/workbench#ai-問問) —— 用自然語言修改調度邏輯與助手池
 - [Spec 模式](/zh-TW/features/orchestrator/spec) —— 固定階段的預設模式
 - [Loop 模式](/zh-TW/features/orchestrator/loop) —— 單 Agent 工具循環
 - [自訂工具](/zh-TW/features/orchestrator/custom-tools) —— 給工作 Agent 增加內建之外的能力

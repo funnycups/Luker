@@ -179,7 +179,7 @@ const result = await ctx.generateTask({
 
 ### presets.state
 
-綁定到預設的外掛執行時/會話資料。預設狀態與預設檔案並排存放，**不會隨預設一起匯出**，僅供外掛側執行時使用（例如編排器的「按預設記憶 agent 覆寫」、預設助手的「上次使用的範本」）。不要把外掛資料寫入預設 body，應使用 `presets.state.*`。
+綁定到預設的外掛執行時/會話資料。預設狀態與預設檔案並排存放，**不會隨預設一起匯出**，僅供外掛側執行時使用（例如編排器的按預設 agent 覆寫或擴充中繼資料）。不要把外掛資料寫入預設 body，應使用 `presets.state.*`。
 
 所有方法均接受 `options.target`（`PresetRef`）和 `options.collection` 做跨預設讀寫；兩者預設指向當前選中的預設。
 
@@ -266,6 +266,17 @@ presets.state.delete(
 ```
 
 刪除指定命名空間的預設狀態。冪等 —— 狀態不存在時也會成功回傳。成功時回傳 `{ok: true}`；失敗時回傳 `{ok: false, reason, hint}` —— 見下方[錯誤原因](#錯誤原因)。
+
+#### presets.state.list
+
+```ts
+presets.state.list(options?: { target?: PresetRef, collection?: string }): Promise<
+  | { ok: true, namespaces: string[] }
+  | { ok: false, namespaces: [], reason: string, hint: string }
+>
+```
+
+透過 `POST /api/presets/state/list` 列舉目標預設下已持久化的全部狀態命名空間。成功時回傳依字典序排序的 `namespaces` 陣列，失敗時回傳 `{ ok: false, namespaces: [], reason, hint }`。
 
 #### presets.state.deleteAll
 

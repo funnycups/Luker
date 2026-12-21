@@ -179,7 +179,7 @@ const result = await ctx.generateTask({
 
 ### presets.state
 
-Plugin runtime/session data bound to a preset. Preset state lives next to the preset on disk and is NOT exported with the preset itself — they are strictly for plugin-side runtime state (e.g., the orchestrator's per-preset agent override, the preset assistant's last-used template). Do not place plugin data in the preset body; use `presets.state.*` instead.
+Plugin runtime/session data bound to a preset. Preset state lives next to the preset on disk and is NOT exported with the preset itself — they are strictly for plugin-side runtime state (e.g., the orchestrator's per-preset agent override or extension-specific metadata). Do not place plugin data in the preset body; use `presets.state.*` instead.
 
 All methods accept `options.target` (a `PresetRef`) and `options.collection` for cross-preset reads/writes; both default to the currently selected preset.
 
@@ -266,6 +266,17 @@ presets.state.delete(
 ```
 
 Deletes the preset state for a given namespace. Idempotent — succeeds when no state exists. On success returns `{ok: true}`; on failure returns `{ok: false, reason, hint}` — see [Error reasons](#error-reasons-1) below.
+
+#### presets.state.list
+
+```ts
+presets.state.list(options?: { target?: PresetRef, collection?: string }): Promise<
+  | { ok: true, namespaces: string[] }
+  | { ok: false, namespaces: [], reason: string, hint: string }
+>
+```
+
+Lists all persisted state namespaces stored under the target preset via `POST /api/presets/state/list`. Returns a sorted `namespaces` array on success, or `{ ok: false, namespaces: [], reason, hint }` on failure.
 
 #### presets.state.deleteAll
 

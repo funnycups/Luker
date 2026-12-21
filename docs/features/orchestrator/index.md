@@ -4,7 +4,7 @@ A carefully built scene can still be spoiled by one reply: it skips a beat you j
 
 The Orchestrator runs a team of agents before the main model writes: it extracts important state from the recent chat, determines which world rules apply, plans what the turn should accomplish, and reviews the plan. The output depends on the execution mode: most modes produce a compact orchestration result injected into the main prompt, while Director has the lead writer inside the orchestrator draft and submit the reply directly.
 
-**The orchestrator ships with a working default Spec workflow; enable it and it runs.** Every execution mode can be inspected and customized inside **Workbench → Orchestration** or through **Workbench → AI iteration → Orchestration**.
+**The orchestrator ships with a working default Spec workflow; enable it and it runs.** Every execution mode can be inspected and customized inside **Workbench → Orchestration** or through **Workbench → AI Assistant**.
 
 ::: info When does it run?
 The Orchestrator runs on ordinary replies, continue, regenerate, swipe, and impersonate, after World Info parsing and before the main reply. Live run traces stay in the Run panel and browser run history.
@@ -60,7 +60,7 @@ From the Run panel dock you can:
 - **Stop run** while it is in progress
 - **Inspect run** to jump into **Workbench → Orchestration → Run** for the full timeline and segment view
 - **Export trace** to download the full run as JSON
-- **Not happy with the result? AI diagnosis** to jump into **Workbench → AI iteration → Orchestration** with the run context pre-filled
+- **Not happy with the result? AI diagnosis** to jump into **Workbench → AI Assistant** with the run context pre-filled
 
 Configure **Open automatically on run** and **Run panel default size** (`Small window` / `Large window`) in the Run panel menu, Orchestrator settings, or Workbench settings, or reopen the dock anytime from the wand menu → **Run panel**.
 
@@ -73,7 +73,7 @@ The orchestrator is now active. Choose an execution mode:
 - The team inside the orchestrator should write the reply → [Director mode](/features/orchestrator/director)
 
 ::: tip Customization entry point
-**[AI Iteration in Workbench](/features/orchestrator/iteration-studio)** supports every mode: describe the goal in plain language, review proposed changes in the **Change list**, and apply or undo them at any time.
+**[Workbench AI Assistant](/features/workbench#ai-assistant)** supports every mode: describe the goal in plain language, inspect the inline diff card, and undo any turn at any time.
 :::
 
 ## Pick your execution mode
@@ -111,7 +111,7 @@ The result is bound to the user-message floor that triggered orchestration. When
 
 ### Character card binding
 
-Orchestration profiles can be saved on a character card under **Orchestration → Setup** (or applied to the character scope in **AI iteration**):
+Orchestration profiles can be saved on a character card under **Orchestration → Setup** (or written to character scope via **Workbench → AI Assistant**):
 
 - The profile exports with the card, so recipients receive the recommended workflow.
 - Switching to the card applies its profile automatically.
@@ -128,8 +128,8 @@ Spec, Agenda, Loop, and Director profiles can be imported and exported as JSON f
 
 ## Related
 
-- [Workbench](/features/workbench) — unified workspace, Q&A, AI iteration, and change history
-- [AI Iteration for Orchestration](/features/orchestrator/iteration-studio) — natural-language customization and run diagnosis
+- [Workbench](/features/workbench) — unified workspace, AI Assistant, and Change history
+- [Workbench AI Assistant](/features/workbench#ai-assistant) — natural-language customization and run diagnosis
 - [Spec mode](/features/orchestrator/spec) — fixed workflow
 - [Single Agent mode](/features/orchestrator/single) — one-node workflow
 - [Agenda mode](/features/orchestrator/agenda) — planner-driven dispatch

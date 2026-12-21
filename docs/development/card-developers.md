@@ -50,7 +50,7 @@ Binding information is stored in the character card's state file:
 - **Recommended Preset**: Specifies the preset best suited for this character (temperature, sampling parameters, etc.)
 - **Recommended Persona**: Specifies the suggested user persona for interacting with this character
 
-These bindings are configured through the "Bind Preset" panel in the [Character Card Editor Assistant](/features/card-editor/).
+These bindings are configured in the character card settings panel or through **Workbench → AI Assistant**.
 
 ## Configuring Orchestration Workflows
 
@@ -158,7 +158,8 @@ The CardApp context object provides the following APIs:
 |-----|-------------|
 | `ctx.container` | The application's DOM container element |
 | `ctx.charId` | Current character ID |
-| `ctx.sendMessage(text, options?)` | Send a message (internally calls `sendTextareaMessage`) |
+| `ctx.sendMessage(text, options?)` | Send a message through `chatInput.send` respecting the send mutex, or run a one-shot quiet prompt when `options.silent` is true |
+| `ctx.isGenerating()` | Return whether a generation is currently in progress |
 | `ctx.stopGeneration()` | Stop current generation |
 | `ctx.continueGeneration()` | Continue generation |
 | `ctx.getHistory(limit?, offset?)` | Get chat message history; supports limit and offset |
@@ -178,8 +179,10 @@ The CardApp context object provides the following APIs:
 | `ctx.updateChatState(namespace, updater, options?)` | **async** Reducer-style write of chat-bound state. Returns `{ ok, state, updated }`. |
 | `ctx.patchChatState(namespace, operations, options?)` | **async** Apply JSON-patch operations to chat-bound state. |
 | `ctx.deleteChatState(namespace, options?)` | **async** Drop a chat-bound state namespace. |
+| `ctx.listChatStateNamespaces(options?)` | **async** List all persisted chat state namespaces for the active chat (`{ ok, namespaces }`). |
 | `ctx.getCharacterState(namespace)` | **async** Read character-bound state (avatar auto-resolved). Survives across every chat with this character. |
 | `ctx.setCharacterState(namespace, data)` | **async** Write character-bound state (avatar auto-resolved). Pass `null` to delete. |
+| `ctx.listCharacterStateNamespaces()` | **async** List all persisted character state namespaces for this character (`{ ok, namespaces }`). |
 | `ctx.getVariable(key)` | Get a chat variable from `chat_metadata.variables` (same bucket <code v-pre>{{getvar::key}}</code> reads). |
 | `ctx.setVariable(key, value, options?)` | **async** Set a chat variable. Default: writes straight to `chat_metadata.variables` (chat-scoped, persists for the rest of the chat). Pass `{ floor: <messageIndex> }` to bind the write to that floor's current swipe via the variable op-log — swipe-out / swipe-back / deletion / branching all reconcile through the rebuilder so the value rolls back the same way an AI-written <code v-pre>{{setvar}}</code> literal would. The floor-bound path coerces value to a string (the op-log format only carries strings). For structured per-floor state with its own commit log / namespace, use `ctx.lukerContext.createFloorState({ namespace })` instead. |
 
@@ -220,6 +223,8 @@ The CardApp context object provides the following APIs:
 | `ctx.setTimeout(fn, ms)` | `setTimeout` whose handle is cleared automatically on dispose. |
 | `ctx.onDispose(fn)` | Register a cleanup callback that runs when the CardApp unmounts (chat switch, hot reload, character switch). |
 | `ctx.activityGuard` | Lifecycle-aware [Background Activity Guard](/development/extension-api/plugin-integration#background-activity-guard) wrapper exposing `acquire`, `run`, `hasUnloadGuard`, `hasChatSwitchGuard`, `hasKeepAliveHold`, `list`, and `subscribe`. `acquire` and `run` default `scope` to `'chat'` (enabling chat-switch confirmation by default; pass `scope: 'global'` for cross-chat tasks), and active leases plus `subscribe` listeners are automatically released when the CardApp unmounts. |
+| `ctx.regex` | Frozen object exposing `isScopedAllowed`, `setScopedAllowed`, `isPresetAllowed`, `setPresetAllowed`, `isScriptPaused`, and `testScript`; scoped allow helpers are bound to the CardApp's character card and write helpers throw after dispose. See [`getContext().regex`](/development/extension-api/plugin-integration#regex-runtime-api) for method details. |
+| `ctx.aiBridge` | Mirror of [`getContext().aiBridge`](/development/extension-api/plugin-integration#ai-page-bridge-context-aibridge) (`getTabId`, `isConnected`, `flushPendingWrites`, `connect`). |
 
 Example — guard an async CardApp task against unload, mobile suspension, and accidental chat switches:
 
@@ -269,7 +274,7 @@ When developing CardApp, follow these best practices:
 
 ### CardApp Studio
 
-[CardApp Studio](/features/card-editor/studio) is the full environment for developing CardApps, featuring a CodeMirror 6-based code editor, live preview, AI assistance, and Git version history. It is recommended to use Studio for CardApp development rather than manually editing JSON.
+[CardApp Studio](/features/cardapp/studio) is the full environment for developing CardApps, featuring a CodeMirror 6-based code editor, live preview, AI assistance, and Git version history. It is recommended to use Studio for CardApp development rather than manually editing JSON.
 
 ## World Info Best Practices
 
@@ -316,8 +321,8 @@ World Info provides static world settings, while Memory Graph provides dynamic c
 
 ## Related Pages
 
-- [CardApp Studio](/features/card-editor/studio) — Full environment for CardApp development
-- [Character Card Editor Assistant](/features/card-editor/) — Editor assistant overview (popup / Studio modes)
+- [CardApp Studio](/features/cardapp/studio) — Full environment for CardApp development
+- [Workbench](/features/workbench#ai-assistant) — Unified AI Assistant for character cards and world books
 - [Memory Graph](/features/memory-graph) — Long-term memory system
 - [Orchestrator](/features/orchestrator/) — Prompt orchestration workflows
 - [CardApp](/features/cardapp) — Detailed CardApp documentation

@@ -24,8 +24,8 @@ features:
     title: 技能
     details: 可复用的知识包，agent 按需读取，用来代替一份庞大的系统提示词。兼容 Anthropic Claude Skills 格式，并且能随角色卡和预设一起分发。
   - icon: ✨
-    title: 角色卡编辑助手
-    details: 通过对话修改角色卡和世界书。改动以 diff 形式供你逐条批准；带 CardApp 的角色卡直接进入完整的工作台。
+    title: 工作台 AI 问问
+    details: 统一的工作台 agent，支持排查请求与实时页面、创作角色卡、世界书与预设，以及调优记忆图与多 agent 编排，附带行级差异与三路无损撤销；交互式角色卡可在 CardApp Studio 中开发。
   - icon: 🔍
     title: 搜索插件
     details: 角色可以在对话中途联网搜索，使用搜索插件中配置的 provider——既可以作为模型自行调用的工具，也可以作为预请求 agent，在生成前自动搜索并将结果写入世界书。

@@ -73,7 +73,7 @@
 
 ## 把编排配置提交到角色卡时按需内嵌引用的预设
 
-向当前角色卡提交编排配置时，Luker 会先预检 agent 引用的提示词预设名字，查出哪些还没内嵌到卡上。这里的「提交」既包括**准备阶段**里的「保存到角色卡覆盖」，也包括在**工作台 → AI 迭代 → 编排**中将改动应用到角色卡作用域——这些入口共用同一次预检。
+向当前角色卡保存编排配置时，Luker 会先预检 agent 引用的提示词预设名称，查出尚未内嵌到卡上的预设。在**准备阶段**点击**保存到角色卡覆盖**，或在**工作台 → AI 问问**中更新当前角色卡的编排覆盖即可生效。
 
 若有未内嵌的引用，会弹出汇总窗口列出它们，提供以下动作：
 
@@ -106,5 +106,5 @@
 - [Agenda 模式](/zh-CN/features/orchestrator/agenda) —— 规划 Agent 驱动；每份 Agenda 预设是一套规划 Agent 与工作 Agent 组合。
 - [Loop 模式](/zh-CN/features/orchestrator/loop) —— 单 Agent 工具循环；每份 Loop 预设是一份 Agent 配置。
 - [Director 模式](/zh-CN/features/orchestrator/director) —— 接管模式；每份 Director 预设是一套主代理与子代理团队。
-- [编排 AI 迭代](/zh-CN/features/orchestrator/iteration-studio) —— 直接编辑当前激活预设；在预设栏里切预设就是在切 AI 迭代的对象。
+- [工作台 AI 问问](/zh-CN/features/workbench#ai-问问) —— 用自然语言直接编辑全局与角色卡作用域的编排预设。
 - [卡内绑定预设与人格](/zh-CN/improvements/card-bound-presets) —— 角色卡作用域的设置如何随卡导出。

@@ -21,7 +21,7 @@ Luker 在 SillyTavern 的基礎上改造了資料儲存、預設組織、生成�
 | 基礎設施 | [驗證與配額](/zh-TW/improvements/auth-and-quota) | 多人共享執行個體時的登入與容量管理 |
 | 基礎設施 | [其他改進](/zh-TW/improvements/other) | 連線管理、分組、動態模型清單等 |
 
-記憶圖、多 Agent 編排、角色卡編輯助手、搜尋外掛和 CardApp 屬於 Luker 的獨有功能，見[獨有功能](/zh-TW/features/memory-graph)。
+工作台、記憶圖、多 agent 編排、搜尋外掛和 CardApp 屬於 Luker 的獨有功能，見[獨有功能](/zh-TW/features/workbench)。
 
 ## 架構改進
 

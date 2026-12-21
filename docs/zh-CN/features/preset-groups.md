@@ -25,4 +25,4 @@
 ## 相关功能
 
 - [提示词分组](/zh-CN/features/prompt-groups) —— 提示词管理器中的分组系统
-- [补全预设助手](/zh-CN/features/preset-assistant) —— AI 辅助理解和调整预设参数
+- [工作台 AI 问问](/zh-CN/features/workbench#ai-问问) —— AI 辅助理解和调整预设参数与提示词条目

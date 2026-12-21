@@ -20,13 +20,13 @@ Luker 为插件开发者提供了更完整的基础设施：角色与预设状�
 
 ### 内置专业工具链
 
-Luker 内置了多个面向角色扮演场景的专业工具——记忆图、多 Agent 编排、角色卡编辑助手、搜索插件等，开箱即用，无需额外安装第三方扩展。
+Luker 内置了多个面向角色扮演场景的专业工具——工作台 AI 问问、记忆图、多 agent 编排、CardApp Studio、搜索插件等，开箱即用，无需额外安装第三方扩展。
 
 ## 核心特性概览
 
 ### 工作台（Workbench）
 
-Luker 统一的工作区（快捷键 `Alt+W`、魔杖菜单 → **工作台**或右下角常驻入口），将提示词 token 分解、本地排查小建议、只读 AI 问问、完整的记忆图与编排可视化视图，以及面向预设、角色卡、世界书、记忆结构和编排方案的 AI 迭代编辑整合于一处，并支持差异审阅与逐条撤销。
+Luker 统一的工作区（快捷键 `Alt+W`、魔杖菜单 → **工作台**或顶栏图标），将快速向导、提示词 token 分解、本地排查小建议、完整的记忆图、编排与图像生成视图，以及统一的 **AI 问问**整合于一处，支持深度排障、实时页面操作、角色卡、世界书、预设与各子系统编辑，并提供行级差异展示与三路无损撤销。
 
 → [工作台详细文档](/zh-CN/features/workbench)
 
@@ -48,17 +48,11 @@ Luker 统一的工作区（快捷键 `Alt+W`、魔杖菜单 → **工作台**或
 
 → [技能文档](/zh-CN/features/skills/)
 
-### 角色卡编辑助手（CEA / CardApp Studio）
+### CardApp Studio
 
-集成代码编辑器的 AI 辅助角色卡编辑工具。可在**工作台 → AI 迭代**中直接对话修改角色卡和世界书，也可以使用独立弹窗及面向 CardApp 的三栏开发环境 **CardApp Studio**。替换或更新角色卡时，它会检测世界书变更并提供导入新书、保留旧书或在编辑器中合并的选项。
+面向交互式 [CardApp](/zh-CN/features/cardapp) 的三栏全屏开发环境，集成了代码编辑器、文件树、实时聊天预览、AI 辅助编码与版本历史。日常编辑角色卡、世界书、对话补全预设以及替换角色卡后的世界书差异合并，均可在**工作台 → AI 问问**中完成，或直接点击角色卡编辑器、世界书面板与预设管理器工具栏上的 **AI** 按钮直达。
 
-→ [角色卡编辑助手概览](/zh-CN/features/card-editor/)　·　[普通弹窗](/zh-CN/features/card-editor/popup)　·　[CardApp Studio](/zh-CN/features/card-editor/studio)
-
-### 补全预设助手（Preset Assistant）
-
-面向聊天补全预设的 AI 助手。它读取当前预设的真实取值，解释每个参数的作用，可以修改采样参数与提示词条目，也可以和参考预设对比，改动以差异形式供你审批。下游消费者是编排器的预设，也使用同一套流程。
-
-→ [补全预设助手详细文档](/zh-CN/features/preset-assistant)
+→ [CardApp 概览](/zh-CN/features/cardapp)　·　[CardApp Studio](/zh-CN/features/cardapp/studio)　·　[工作台 AI 问问](/zh-CN/features/workbench#ai-问问)
 
 ### 搜索插件（Search Tools）
 

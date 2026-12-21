@@ -138,15 +138,15 @@ Apart from `settings.executionMode`, which `applyCharacterExecutionModeForAvatar
 
 ## Shared skill tool catalog
 
-`context.iterationLibrary.tools` (`public/scripts/iteration-library/tools/skill-iter-studio.js`) provides the shared skill-management tools (inventory inspection, authoring, policy binding, migration helpers) used by Workbench's **Orchestration** and **Preset** iteration targets:
+`context.iterationLibrary.tools` (`public/scripts/iteration-library/tools/skill-iter-studio.js`) provides a standalone shared catalog of skill-management tools covering inventory inspection, authoring, policy binding, and migration helpers:
 
 | Export | Type | Purpose |
 | --- | --- | --- |
-| `SKILL_ITER_STUDIO_TOOL_DEFS` | `readonly array` | OpenAI-shape tool definitions (`skill_*` tools). Filter by `function.name` to pick the subset your target needs. |
+| `SKILL_ITER_STUDIO_TOOL_DEFS` | `readonly array` | OpenAI-shape tool definitions (`skill_*` tools). Filter by `function.name` to pick the subset your consumer needs. |
 | `isSkillIterStudioTool(name)` | `(string) => boolean` | Predicate that classifies a tool-call name as one of the skill tools. |
 | `runSkillIterStudioTool(call, mutationCtx)` | `async ({name, args}, {getWorkingProfile}) => result` | Dispatcher for one skill tool call. Pure inventory / authoring / migration handlers ignore `mutationCtx`; policy-binding handlers (`skill_bind_to_agent` / `skill_unbind_from_agent` / `skill_set_mode_defaults` / `skill_replace_in_systemprompt`) require `getWorkingProfile()` to return a mutable orchestrator working profile. |
 
-Workbench's `preset` target (`public/scripts/extensions/workbench/targets/preset-tools.js`) consumes this surface with `{ getWorkingProfile: () => null }` to expose the profile-independent handlers, while `orchestrator/lens/iterate-target.js` supplies `getWorkingProfile: () => live`.
+Pass `{ getWorkingProfile: () => null }` when exposing only the profile-independent inventory and authoring handlers, or supply a `getWorkingProfile()` callback returning a mutable orchestrator profile to enable policy-binding handlers.
 
 ## Example — memory-graph
 

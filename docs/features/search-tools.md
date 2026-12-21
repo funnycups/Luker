@@ -105,7 +105,7 @@ In Pre-request Agent Mode, search results are created as World Info entries. You
 
 ## Use from other features
 
-Search is also available to Image Generation character exploration, Workbench AI iteration, CardApp Studio, and the Character Editor Assistant popup, allowing agents to look up text and reference images online. The developer interface is documented in the [Extension API](/development/extension-api/).
+Search is also available to Image Generation character exploration, Workbench **AI Assistant** (via the built-in `web_search` custom tool), and CardApp Studio, allowing agents to look up text and reference images online. The developer interface is documented in the [Extension API](/development/extension-api/).
 
 ## Result Reuse
 
@@ -141,7 +141,7 @@ The plugin keeps the shared lorebook aligned with stored search results as the c
 ::: info Related Pages
 - [Image Generation & AI Illustration](/features/image-generation) — character visual exploration with image search
 - [Workbench](/features/workbench) — AI editing with web search access
-- [Character Card Editor Assistant](/features/card-editor/) — editor assistant overview
-- [CardApp Studio](/features/card-editor/studio) — web search inside Studio
+- [Workbench](/features/workbench#ai-assistant) — web search and webpage reading inside AI Assistant
+- [CardApp Studio](/features/cardapp/studio) — web search inside Studio
 - [Run Panel API](/development/extension-api/run-panel) — shared Run Dock developer reference
 :::

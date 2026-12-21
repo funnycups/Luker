@@ -20,15 +20,17 @@ my-skill/
 
 ## Scope
 
-A Skill can live in one of three scopes:
+A Skill lives in one of the following scopes:
 
 | Scope | When it applies | Use |
 | --- | --- | --- |
-| Global | Always visible | Shared writing rules, anti-formula lists, common methods |
+| Global | Always visible to RP agents | Shared writing rules, anti-formula lists, common methods |
+| Workbench | Loaded by Workbench **AI Assistant** | Troubleshooting guides, authoring conventions, and custom Workbench workflows |
 | Preset | While that chat-completion preset is selected | Rules tied to one preset |
+| Orchestrator preset | While that orchestration profile is active | Rules bundled with one orchestration profile |
 | Character | While that character card is loaded | Character-specific setting, voice, in-world language |
 
-Same-named Skills override in the order character, preset, global. References use only the name, not the scope, so moving a Skill between scopes does not break references.
+Same-named Skills for roleplay agents override in the order character, orchestrator preset, preset, global. Workbench-scoped Skills stay isolated from roleplay agent resolution and are loaded by **AI Assistant** alongside any global Skills explicitly enabled in **Workbench → Settings → Skills**. References use only the name, not the scope, so moving a Skill between scopes keeps references intact.
 
 Skills in preset and character scope are exported with the preset or card, so the recipient does not install them separately.
 
@@ -96,14 +98,14 @@ Director's default profile binds the right Skills to each agent. Other modes sho
 
 ## Writing entries
 
-- **Skill manager** under **Workbench → Orchestration → Setup** — install, edit, rename, move scope, delete.
+- **Skill manager** under **Workbench → Settings → Manage skills...** or **Workbench → Orchestration → Setup → Manage skills...** — install, edit, rename, move scope, delete.
 - **Inline skill editor** — file tree and Markdown editor for `SKILL.md` and sub-files.
 - **Import / export** — bundle a preset's or character's skills when you export it, and install bundled skills on import. See [Skill management](/features/skills/management).
-- **Workbench AI iteration** — when you ask the AI to extract a writing rule into a skill, it creates the skill and updates the agent's system prompt.
+- **Workbench AI Assistant** — ask [AI Assistant](/features/workbench#ai-assistant) to draft a skill or extract a writing rule from a preset or agent prompt into a skill.
 
 ## Bundled Skills
 
-Luker ships a set of roleplay Skills covering anti-formula writing, character voice, output discipline and event summaries. They are installed to the global scope on first start and can be browsed, imported or replaced in the Skill management panel.
+Luker ships both roleplay Skills (anti-formula writing, character voice, output discipline, and event summaries, seeded into the `global` scope) and Workbench Assistant Skills covering Luker data structures, troubleshooting, authoring playbooks, and UI navigation (seeded into the `workbench` scope). All bundled Skills can be browsed, installed individually, or restored in **Browse bundled**.
 
 ## Next steps
 

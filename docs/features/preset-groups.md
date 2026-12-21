@@ -25,4 +25,4 @@ Click a group header to collapse or expand it. Ungrouped presets stay at the top
 ## Related features
 
 - [Prompt Groups](/features/prompt-groups) — Grouping system in the prompt manager
-- [Completion Preset Assistant](/features/preset-assistant) — AI-assisted understanding and adjustment of preset parameters
+- [Workbench AI Assistant](/features/workbench#ai-assistant) — AI-assisted understanding and adjustment of preset parameters and prompt entries

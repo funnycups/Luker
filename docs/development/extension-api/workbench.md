@@ -1,15 +1,14 @@
 # Workbench API
 
-The Workbench is a built-in extension (`public/scripts/extensions/workbench/`, `loading_order: 0`). It publishes a public, frozen API (`apiVersion: 1`) with `registerExtensionApi('workbench', api)`. Extensions register settings screens, embedded workspaces, AI iteration targets, Q&A read providers and local suggestion rules through it, without importing Workbench internals or touching each other. Luker core does not expose a built-in workbench namespace; access it solely through the extension API registry.
+The Workbench is a built-in extension (`public/scripts/extensions/workbench/`, `loading_order: 0`). It publishes a public, frozen API (`apiVersion: 1`) with `registerExtensionApi('workbench', api)`. Extensions register settings screens, embedded workspaces, custom Workbench Agent tools, Overview providers, and local suggestion rules through it, without importing Workbench internals or touching each other. Luker core does not expose a built-in workbench namespace; access it solely through the extension API registry.
 
 In-tree reference implementations:
 
 - `public/scripts/extensions/memory-graph/settings-def.js` and `orchestrator/settings-def.js` — full `registerSettings` declarations with `store`, `status`, `describe`
 - `public/scripts/extensions/memory-graph/quick-tiers.js`, `orchestrator/quick-tiers.js`, `search-tools/quick-tiers.js`, `stable-diffusion/illustration/quick-tiers.js` — `quickTiers` and `hooks.wasConfiguredAtStartup` declarations
-- `public/scripts/extensions/memory-graph/lens/index.js` — workspace (`'memory'`), Ask provider, SuggestRule provider and iterate targets
-- `public/scripts/extensions/orchestrator/lens/index.js` — workspace (`'orch'`), Ask provider, SuggestRule provider and iterate target
-- `public/scripts/extensions/stable-diffusion/lens/index.js` — workspace (`'sd'`), Ask provider, SuggestRule provider and iterate target
-- `public/scripts/extensions/workbench/targets/{preset,card,world}.js` — built-in `'preset'`, `'card'`, `'world'` iterate targets
+- `public/scripts/extensions/memory-graph/lens/index.js` — workspace (`'memory'`), Overview Ask provider, and SuggestRule provider
+- `public/scripts/extensions/orchestrator/lens/index.js` — workspace (`'orch'`), Overview Ask provider, and SuggestRule provider
+- `public/scripts/extensions/stable-diffusion/lens/index.js` — workspace (`'sd'`), Overview Ask provider, and SuggestRule provider
 
 ## Getting the API
 
@@ -27,34 +26,26 @@ if (wb) {
 - The Workbench activates first (`loading_order: 0`), so its API exists by the time other extensions run `activate`.
 - Inside Luker's own extensions you can use `getWorkbenchApi(ctx, minApiVersion = 1)` from `public/scripts/lens-shared/workbench-api.js`; it returns `null` when the API is missing or older than `minApiVersion`.
 
-- All `register*` methods are order-independent and idempotent by `id` (re-registering the same `id` replaces the previous definition while keeping its slot order), except `registerSettings`, which refuses a duplicate `id`. Workspace, iterate, Ask and SuggestRule registrations return an `unregister()` cleanup function, and accept `advancedOnly?: boolean` (entries marked `advancedOnly: true` without an `isEnabled(ctx)` predicate stay hidden in `'simple'` UI mode).
+- All `register*` methods are order-independent and idempotent by `id` (re-registering the same `id` replaces the previous definition while keeping its slot order), except `registerSettings`, which refuses a duplicate `id`. Workspace, Ask, and SuggestRule registrations return an `unregister()` cleanup function, and accept `advancedOnly?: boolean` (entries marked `advancedOnly: true` without an `isEnabled(ctx)` predicate stay hidden in `'simple'` UI mode).
 
 ## Opening and navigating
 
 ```ts
 wb.open(opts?: {
-    page?: 'simple' | 'home' | 'ask' | 'ai' | 'hist' | 'api' | 'plugins' | 'settings' | `ws:${string}`;
-    ws?: string;       // workspace id (navigates to ws:<id>) or iterate target id when page === 'ai'
+    page?: 'simple' | 'home' | 'ask' | 'hist' | 'api' | 'plugins' | 'settings' | `ws:${string}`;
+    ws?: string;       // workspace id (navigates to ws:<id>) or optional context tag when page === 'ask'
     settings?: string; // extension settings declaration id to expand and scroll to on page: 'plugins'
-    chrome?: 'full' | 'focused'; // window chrome mode ('focused' hides the left rail for a workspace or AI view)
-    returnTo?: { label?: string; page?: string; ws?: string; chrome?: 'full' | 'focused'; keepOpen?: boolean; onReturn?: () => void };
+    chrome?: 'full' | 'focused'; // window chrome mode ('focused' hides the left rail for a workspace or AI Assistant view)
+    returnTo?: { label?: string; page?: string; ws?: string; chrome?: 'full' | 'focused'; drawerIconId?: string; keepOpen?: boolean; onReturn?: () => void };
     subview?: string;  // workspace-specific view, e.g. 'run', 'graph', 'schema'
     runKey?: string;   // e.g. 'orchestrator:<runId>' when jumping to a specific run
-    scope?: string;    // e.g. 'global' | 'character' | 'preset' | 'chat'
-    scopeOwner?: { scope: 'character'; avatar: string };
-    waitForClose?: boolean;
-    onCancelWithoutApply?: () => void | Promise<void>;
-    draft?: string;    // pre-filled prompt when opening page: 'ai'
+    draft?: string;    // pre-filled prompt when opening page: 'ask'
 }): Promise<WorkbenchHandle | null>
 
 wb.collapse(): boolean
 ```
 
 Calls issued before Workbench mounts its UI are queued automatically and flushed once `setOpenHandler` runs at startup. `wb.collapse()` collapses the Workbench window when it is currently open and returns `true` if a collapse occurred (or `false` when already collapsed or unmounted).
-
-Use `scopeOwner` to bind an AI-page launch to a character. If that owner changes during initialization, Workbench stops the automatic request, reports the target change, and performs cancellation cleanup.
-
-On the AI page, `waitForClose` waits for folding and cancellation cleanup. `onCancelWithoutApply` runs if the launch's review has not saved changes.
 
 ## Registering an embedded workspace
 
@@ -87,40 +78,37 @@ const unregister = wb.registerWorkspace({
 
 `mount()` runs lazily the first time the workspace tab is opened, and `destroy()` runs when the workspace is unregistered or Workbench unmounts.
 
-## Registering an AI iteration target
+## Registering a Workbench Agent tool
 
-`registerIterateTarget(def)` adds a target to the **AI iteration** tab (`page: 'ai'`).
+`registerAgentTool(spec)` mounts a programmatic runtime tool onto the unified **AI Assistant** (`page: 'ask'`) alongside built-in VFS / page tools and user-defined custom tools. Registered tools appear under **Workbench → Settings → Custom tools → Extension-registered tools**.
 
-Key fields on `targetDef`:
+```js
+const unregister = wb.registerAgentTool({
+    name: 'my_ext_lookup',
+    displayName: 'My Extension Lookup',
+    description: 'Query live state from My Extension.',
+    parameters: {
+        type: 'object',
+        properties: {
+            key: { type: 'string', description: 'Item key to inspect.' },
+        },
+        required: ['key'],
+        additionalProperties: false,
+    },
+    async exec(args, ctx) {
+        // ctx inherits Luker.getContext() plus { signal, sessionId, turnId, invokeTool }
+        return { ok: true, value: lookupItem(args.key) };
+    },
+});
+```
 
-| Field | Purpose |
-| --- | --- |
-| `id` | Unique target id (`'memory'`, `'orch'`, `'preset'`, `'card'`, `'world'`, ...) |
-| `label` | Display label (string or `() => string`) in the target switcher |
-| `order` / `tone` | Ordering and badge color |
-| `chips` | Optional starter prompt array or `() => string[]` shown in empty sessions |
-| `scopes?(ctx)` | Async `{ global?, character?, preset?, chat? }` availability flags |
-| `scopeNotes` | Function `(scope, ctx) => string` or map `{ [scope]: string \| (() => string) }` shown under the scope picker |
-| `isEnabled?(ctx)` | Optional availability check |
-| `promptInfo?(ctx)` | Async `{ from, custom, text }` shown under **Settings → Prompts** |
-| `load(scope, ctx)` | Loads the live artifact `{ live, target, title }` |
-| `tools(live, scope, ctx, { target })` | Returns OpenAI-style function tool definitions (or a Promise resolving to them) |
-| `systemPrompt?(scope, live, { wrapper, ctx, target })` / `prompt?(live, scope, ctx, { wrapper, target })` | Target-specific instructions (`systemPrompt` owns the full system message; `prompt` is automatically prefixed with `wrapper` when enabled) |
-| `isRead(name)` | Returns `true` for read-only tools, `false` for edit tools |
-| `runRead(call, live, helpers)` | Executes a read tool (`call` has `{ id, name, args }`) |
-| `runEdit(call, live, helpers)` | Executes an edit tool; returns updated `live` or `{ live, proposals }`, or stages proposals via `helpers.propose(...)` |
-| `proposalKinds` | Optional `ProposalBus` adapters (or built-in kind names `'profile-edit'`, `'lorebook-write'`, `'skill-author'`, `'preset-clone'`, `'custom-tool-author'`) |
-| `units(data, targetRef)` | Projects artifact state into diffable units for the **Change list** |
-| `rebuild(base, ai, fieldKeys, targetRef)` | Rebuilds `next` from `base` + the user-selected `fieldKeys` in `ai` |
-| `commit(targetRef, base, next, fieldKeys)` | Persists approved changes back to Luker and returns `{ applied?, skipped?, failure?, undo() }` |
-| `renderControls?({ live, scope, settings, onReload })` | Optional toolbar controls Node above the chat |
-| `renderPreview?({ base, ai, target })` | Optional right-hand preview pane Node |
+- `name` must match `/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/` and must not collide with built-in Workbench tool names (`wb_*`).
+- `unregister()` or `wb.unregisterAgentTool(name)` removes the tool immediately.
+- `wb.listAgentTools()` returns read-only metadata (`{ name, displayName, description, parameters, source: 'extension' }`) for all currently registered extension agent tools.
 
-Every `runEdit` handler operates on a cloned working copy (`live`) or stages non-field proposals on the `ProposalBus` via `helpers.propose(...)`. When a round produces zero tool calls, the iteration loop stops and hands control back to the user.
+## Registering an Overview provider
 
-## Registering a Q&A provider
-
-`registerAskProvider(def)` exposes a plugin's overview metrics, snapshot cards, and read-only tools to **Overview** and **Q&A**:
+`registerAskProvider(def)` exposes a plugin's overview metrics and **Overview** workspace status card (`getSnapshot`, `getSideInfo`, `renderHomeCard`):
 
 ```js
 const unregister = wb.registerAskProvider({
@@ -132,9 +120,6 @@ const unregister = wb.registerAskProvider({
     order: 30,
     async getSnapshot(ctx) {
         return { installed: true, items: 12 };
-    },
-    async getOverview(ctx) {
-        return { enabled: true, items: 12 };
     },
     getSideInfo(pSnap, snap) {
         return {
@@ -157,21 +142,10 @@ const unregister = wb.registerAskProvider({
             ],
         };
     },
-    tools: [{
-        type: 'function',
-        function: {
-            name: 'wb_read_my_ext',
-            description: 'Read read-only status from My Extension.',
-            parameters: { type: 'object', properties: {}, additionalProperties: false },
-        },
-    }],
-    readers: {
-        wb_read_my_ext: async (args, ctx) => ({ items: 12 }),
-    },
 });
 ```
 
-Q&A tools in `tools` / `readers` must be strictly read-only.
+Because **AI Assistant** inspects persisted settings, states, logs, and extension files directly through the server VFS, `registerAskProvider` is scoped to Overview snapshot cards; add custom runtime tools via `registerAgentTool(spec)` when an extension exposes live in-memory operations.
 
 ## Registering local suggestion rules
 
@@ -207,9 +181,7 @@ const unregister = wb.registerSuggestRuleProvider({
 
 Supported action shapes in `actions`:
 
-- `{ kind: 'ai', label, ws, prompt, primary? }` — opens **AI iteration** on target `ws` with `prompt` pre-filled
-- `{ kind: 'ask', label, question, primary? }` — opens **Q&A** with `question` pre-filled
-- `{ kind: 'session', label, sessionId, primary? }` — opens an existing **AI iteration** session
+- `{ kind: 'ask', label, question, primary? }` — opens **AI Assistant** with `question` pre-filled
 - `{ kind: 'setHorizon', label, value, primary? }` — updates the memory persistent-injection lookback horizon
 - `{ label, run: async (app) => { ... }, primary? }` — runs a custom async handler receiving the Workbench `app` handle
 
@@ -402,7 +374,7 @@ The Workbench can be absent (not installed, disabled, older API, or it rejected 
 
 ## Inspection, subscriptions and preferences
 
-- `wb.getWorkspaces({ enabledOnly? })`, `wb.getIterateTargets()`, `wb.getAskProviders()`, `wb.getSuggestRuleProviders()`
+- `wb.getWorkspaces({ enabledOnly? })`, `wb.getAskProviders()`, `wb.getSuggestRuleProviders()`, `wb.listAgentTools()`
 - `wb.getSettingsDefs({ withHook? })` — registered settings declarations sorted by `order`; `wb.getSettingsDef(id)` — one declaration or `null`
 - `wb.collapse()` — collapses the Workbench window when open (returns `boolean`)
 - `wb.subscribe(listener)` — fires whenever registrations or settings change; returns `unsubscribe()`. `wb.notify()` asks the Workbench to re-read everything.

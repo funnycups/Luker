@@ -24,6 +24,13 @@
 | `getPluginLanes(script)` | 函式 | 擷取腳本正規化後的 `'request'` 與 `'reply'` 外掛通道清單 |
 | `omitLegacyPluginScope(script)` | 函式 | 回傳剝離舊版 `pluginOnly` 欄位後的淺拷貝物件 |
 | `normalizePluginScriptRecord(script)` | 函式 | 正規化腳本記錄並補齊 `pluginLanes` 欄位 |
+| `isScopedAllowed()` | 函式 | 回傳目前角色卡作用域正則腳本是否允許執行 |
+| `setScopedAllowed(allowed)` | 函式 | 開啟或關閉目前角色卡作用域正則腳本的執行授權 |
+| `isPresetAllowed()` | 函式 | 回傳目前預設作用域正則腳本是否允許執行 |
+| `setPresetAllowed(allowed)` | 函式 | 開啟或關閉目前預設作用域正則腳本的執行授權 |
+| `isScriptPaused(scriptId)` | 函式 | 回傳指定正則腳本目前是否因 ReDoS 效能保護被暫停 |
+| `refreshPanel()` | 函式 | 依目前正則腳本狀態重新渲染原生正則設定面板 |
+| `testScript({ script, sampleText?, signal?, createWorker?, macroDeps?, characterOverride? })` | 函式 | 在隔離 WebWorker 執行緒中附帶巨集前處理與 `AbortSignal` 取消支援測試單條正則腳本，回傳 `{ ok, status, matched, matchCount?, output, preparedFindRegex, elapsedMs, error, errorCode?, aborted? }` |
 
 ### registerRegexProvider
 
@@ -524,7 +531,18 @@ context.writeTaskAiAssignment(
 }
 ```
 
-讀取或更新持久化於 `extensionSettings.workbench.ai` 的平台任務 AI 指派，支援 `'memory'`、`'memory_graph'`、`'orch'`、`'card'`、`'world'`、`'preset'`、`'sd'`、`'ask'` 與 `'default'`。讀寫前自動執行冪等遷移，寫入後排程設定持久化，在 `/scripts/lens-shared/model/task-ai-assignment.js`、`lukerContext` 與 `getContext()` 保持一致。
+讀取或更新持久化於 `extensionSettings.workbench.ai` 的平台任務 AI 指派，支援 `'memory'`、`'memory_graph'`、`'orch'`、`'card'`、`'world'`、`'preset'`、`'card-app-studio'`、`'sd'`、`'ask'` 與 `'default'`。讀寫前自動執行冪等遷移，寫入後排程設定持久化，在 `/scripts/lens-shared/model/task-ai-assignment.js`、`lukerContext` 與 `getContext()` 保持一致。
+
+## AI 頁面橋接（`context.aiBridge`）
+
+平台層 WebSocket 橋接介面，將目前線上瀏覽器分頁連線至 Luker 伺服端 AI 虛擬檔案系統與頁面橋接端點（`/api/ai/ws-bridge`），用於在伺服端寫入後即時更新前端快取並回應跨分頁頁面操作。
+
+| 方法 | 簽名 | 說明 |
+|------|------|------|
+| `getTabId()` | `() => string` | 回傳目前瀏覽器分頁的橋接工作階段 ID |
+| `isConnected()` | `() => boolean` | 回傳頁面橋接 WebSocket 目前是否已連線 |
+| `flushPendingWrites()` | `() => Promise<void>` | 立即寫入待處理的防抖設定、角色卡與聊天儲存佇列，確保伺服端儲存與介面狀態一致 |
+| `connect()` | `() => void` | 在未連線時主動建立或重連頁面橋接 WebSocket |
 
 ## 除錯函式
 

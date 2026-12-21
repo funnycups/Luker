@@ -20,7 +20,7 @@ The form asks for:
 - **Mode**: read-only tools have no side effects; write tools change state and are skipped during simulated review by default.
 - **Arguments**: the fields the agent must supply. Fill them in the form; no hand-written schema is needed.
 - **Implementation**: the logic the tool runs. This requires code and is a developer feature; see the [Orchestrator Tools API](/development/extension-api/orchestrator-tools).
-- **Simulated result**: optional. For write tools, provide a return value that does not touch real state so AI iteration sees a realistic shape during review.
+- **Simulated result**: optional. For write tools, provide a return value that does not touch real state during dry-run testing.
 
 Read-only tools always run for real in simulated review. Write tools run the simulated version only when one is provided; otherwise they return a placeholder marked unverified.
 
@@ -38,14 +38,14 @@ When you import a character card that carries custom tools, Luker lists each too
 
 ## Editing tools with AI
 
-[AI Iteration](/features/orchestrator/iteration-studio) in Workbench can read existing tools, inspect the runtime, dry-run code in a sandbox, and submit additions or changes in the **Change list**. Nothing is written to the orchestration until you approve it.
+[Workbench AI Assistant](/features/workbench#ai-assistant) can read existing tools, inspect the runtime environment, author or update custom tools directly, and show line-by-line diffs with Undo support.
 
-Definitions owned by other extensions cannot be changed in AI iteration; only their enabled state can be toggled. Edit the definition in the extension that registers it.
+Definitions owned by other extensions stay read-only here; only their enabled state can be toggled. Edit the definition in the extension that registers it.
 
 ## Related pages
 
 - [Orchestration overview](/features/orchestrator/) — shared settings and triggers
-- [AI Iteration](/features/orchestrator/iteration-studio) — inspect and change tools in natural language
+- [Workbench AI Assistant](/features/workbench#ai-assistant) — inspect and change tools in natural language
 - [Loop mode](/features/orchestrator/loop) — the most common setting for custom tools
 - [Director mode](/features/orchestrator/director) — both the main agent and sub-agents can call custom tools
 - [Orchestrator Tools API](/development/extension-api/orchestrator-tools) — the developer interface for registering tools

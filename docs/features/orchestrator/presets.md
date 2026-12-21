@@ -75,7 +75,7 @@ The **Card-bound** `<optgroup>` at the top of each agent's preset picker inside 
 
 ## Committing an orchestration profile to a character embeds referenced presets on demand
 
-Committing an orchestration profile to the current character card runs a preflight check on the agent prompt-preset references and looks up which of them are not yet embedded on the card. Commit here covers **Save To Character Override** under **Orchestration → Setup** and applying to character scope in **Workbench → AI iteration → Orchestration** — both sharing the same preflight.
+Committing an orchestration profile to the current character card runs a preflight check on the agent prompt-preset references and looks up which of them are not yet embedded on the card. Save via **Save To Character Override** under **Orchestration → Setup**, or edit the card's orchestration override directly through **Workbench → AI Assistant**.
 
 If any references are un-embedded, a summary popup opens listing them and offering the following actions:
 
@@ -108,5 +108,5 @@ A few common workflows:
 - [Agenda mode](/features/orchestrator/agenda) — planner-driven; each agenda preset is one planner + worker bundle.
 - [Loop mode](/features/orchestrator/loop) — single-agent loop; each loop preset is one agent profile.
 - [Director mode](/features/orchestrator/director) — takeover mode; each director preset is one main-agent + sub-agent team.
-- [AI Iteration](/features/orchestrator/iteration-studio) — edits the active preset directly; switching presets in the bar swaps what AI iteration edits.
+- [Workbench AI Assistant](/features/workbench#ai-assistant) — edits global and character-bound orchestration profiles directly in natural language.
 - [Card-Bound Presets and Personas](/improvements/card-bound-presets) — how character-scope settings ride along with the card on export.

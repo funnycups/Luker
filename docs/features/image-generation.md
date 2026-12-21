@@ -6,7 +6,7 @@ Luker's built-in **Image Generation** extension connects local and cloud image b
 
 Open **Extensions → Image Generation** to select a **Generation preset** and **Source**.
 
-- **Connection profile binding** — **Google AI**, **OpenAI**, **OpenRouter**, **xAI (Grok)**, **Z.AI**, **NanoGPT**, **Chutes**, **Electron Hub**, **AI/ML API**, **Pollinations**, and **OpenAI-compatible Chat Multimodal** can bind an existing **Connection profile** to reuse its endpoint URL, API key, and proxy configuration, or use a dedicated **API Key** set directly in the panel.
+- **Connection profile binding** — **Google AI**, **OpenAI**, **OpenRouter**, **xAI (Grok)**, **Z.AI**, **NanoGPT**, **Chutes**, **Electron Hub**, **AI/ML API**, **Pollinations**, **MiniMax**, **Workers AI**, **Custom OpenAI-compatible**, and **OpenAI-compatible Chat Multimodal** can bind an existing **Connection profile** to reuse its endpoint URL, API key, and proxy configuration, or use a dedicated **API Key** set directly in the panel.
 - **Explicit binding validation** — When a bound **Connection profile** is deleted, generation requests report an actionable error until you select a valid profile or switch back to a direct key.
 - **Generation presets** — Each **Generation preset** stores its backend source, model, resolution, sampling parameters, connection binding, reference and img2img switches, and style references for one-click switching.
 
@@ -14,8 +14,8 @@ Open **Extensions → Image Generation** to select a **Generation preset** and *
 
 Image dimensions and generation parameters adapt to the active **Source** and **Model**:
 
-- **Pixel-budget backends** — Local WebUI, ComfyUI, NovelAI Diffusion, BFL, FAL.AI, Stability AI, TogetherAI, Stable Horde, Z.AI, Electron Hub, Chutes, NanoGPT, Pollinations, AI/ML API, Workers AI, and Custom OpenAI-compatible endpoints expose **Image size budget** with `0.5 MP`, `1 MP`, `1.5 MP`, `2 MP`, and **Custom W×H** options alongside **Default aspect ratio**. **AI Illustration** and **Image Studio** adjust output aspect ratios automatically while targeting the selected pixel area, scaling down proportionally when a backend enforces per-side or total-pixel caps.
-- **Resolution-tier and aspect-ratio backends** — Cloud models with discrete resolution tiers such as Google AI Gemini 3 image models, OpenRouter, and xAI Grok Imagine expose **Resolution tier** and **Default aspect ratio**. Aspect-only backends such as MiniMax, OpenAI GPT Image, DALL·E 3, and Imagen expose **Default aspect ratio**, while fixed-size models expose their supported square resolutions.
+- **Pixel-budget backends** — Local WebUI, ComfyUI, NovelAI Diffusion, BFL, FAL.AI, TogetherAI, Stable Horde, Z.AI, Electron Hub, Chutes, NanoGPT, Pollinations, AI/ML API, Workers AI, and Custom OpenAI-compatible endpoints expose **Image size budget** with `0.5 MP`, `1 MP`, `1.5 MP`, `2 MP`, and **Custom W×H** options alongside **Default aspect ratio**. **AI Illustration** and **Image Studio** adjust output aspect ratios automatically while targeting the selected pixel area, scaling down proportionally when a backend enforces per-side or total-pixel caps.
+- **Resolution-tier and aspect-ratio backends** — Cloud models with discrete resolution tiers such as Google AI Gemini 3 image models, Imagen 4, OpenRouter, and xAI Grok Imagine expose **Resolution tier** and **Default aspect ratio**. Aspect-only backends such as Stability AI, MiniMax, OpenAI GPT Image, DALL·E 3, Imagen 3, and Veo expose **Default aspect ratio**, while fixed-size models expose their supported square resolutions.
 - **Capability-filtered controls and live summaries** — Model dropdowns, sampling steps, CFG scale, seed, negative prompt inputs, and backend-specific toggles display only when supported by the active backend. A live summary card below the sizing controls previews concrete output dimensions for representative ratios and flags active caps such as **Avoid spending Anlas** or per-side limits. A compact notice below **Common prompt prefix** indicates when a shared prefix is prepended on a natural-language backend.
 - **Classic Commands & Triggers** — Legacy slash-command, function-tool, interactive-mode, and chat-visibility switches live inside the collapsed **Classic Commands & Triggers** drawer at the bottom of the panel.
 
@@ -78,25 +78,17 @@ Click **Open in Workbench** in **Extensions → Image Generation**, select **Ima
 - **Character Archive** — Global library of plain-text character descriptions and labeled local reference images, where each profile stores **Canonical display name**, **Aliases**, **Source work or franchise**, **Character visual description**, and a **Reference images** grid with optional **Reference label** notes:
   - **AI Profile Builder** / **Refine with AI** — Opens a two-pane conversational dialog to create or update a character profile across multiple turns. Choose an explicit **Source material** option when you want the builder to read a specific character card or your user persona, or keep **Do not read a character card** selected. You can attach character images directly in the chat composer via **Attach images**, clipboard paste, or drag-and-drop so the builder AI can inspect them visually, reverse-engineer appearance descriptions, or add them directly into **Reference images**; the builder AI can also inspect uploaded draft or existing archive reference images on demand. The builder can search public art databases, look up a Danbooru character name tag, download candidate portraits, generate candidate reference sheets, and stage partial updates to **Character visual description** and labeled **Reference images** in the live editable draft on the right without overwriting concurrent manual edits. Click **Confirm & save to archive** to promote retained candidate images into formal archive references with **Change history** undo support; cancelling discards temporary images cleanly.
   - **Manual editing** — Click **New character profile** to author plain-text **Character visual description** entries and attach labeled local images via **Upload local reference image**.
-- **Run Traces** — Inspect live and recent illustration and exploration runs, export run JSON, or click **Diagnose with AI** to troubleshoot failed runs in Workbench **AI iteration**.
+- **Run Traces** — Inspect live and recent illustration and exploration runs, export run JSON, or click **Diagnose with AI** to troubleshoot failed runs in Workbench **AI Assistant**.
 
-## Iterating ComfyUI Workflows with AI
+## Editing ComfyUI Workflows and Illustration Settings with AI
 
-When **Source** is set to **ComfyUI**, click **Iterate workflow with AI** next to the **ComfyUI Workflow** selector, or open [Workbench](/features/workbench) **AI iteration** and select **Image Generation**:
+When **Source** is set to **ComfyUI**, click **Iterate workflow with AI** next to the **ComfyUI Workflow** selector, or open [Workbench](/features/workbench#ai-assistant) **AI Assistant** directly:
 
-- **Live node introspection** — The iteration AI queries your connected ComfyUI server on demand to inspect installed custom node classes, required and optional inputs, available model and LoRA filenames, and output slot indices.
-- **Template node wiring and tuning** — Ask the AI to clone an API-format workflow, insert a dynamic `%lora_name%` `LoraLoader` template, wire `%ref_image%` or numbered `%ref_image_1%` reference slots to installed conditioning nodes, or adjust sampling, upscaling, and custom `%placeholder%` bindings.
-- **Draft test generation and rollback** — The AI executes draft workflows directly against your ComfyUI server to verify links and render a preview image in the review pane before anything is saved. Review per-node changes in the **Change list** to apply, and revert any applied workflow edit from **Change history**.
-
-## Simulating Prompts in Workbench
-
-Open [Workbench](/features/workbench) **AI iteration** and select **Image Generation** to test unsaved illustration or character profile prompt edits in an isolated sandbox before applying them:
-
-- **Illustration and profile simulation** — The iteration AI runs the illustration agent, background character exploration, or conversational character profile building against the working draft and opens **Simulation Review** with rendered image previews, full prompts, and tool traces.
-- **Annotations and re-run loop** — Enable **Annotation mode** to highlight passages and add inline comments, or click **Re-run simulation** to run a fresh attempt from the original input snapshot. Clicking **Submit** sends the text trace and annotations back to the iteration AI, and closing the review cleans up temporary images automatically.
+- **Workflow and preset editing** — Ask **AI Assistant** to inspect or update API-format ComfyUI workflows, wire `%lora_name%`, `%ref_image%`, or custom `%placeholder%` bindings, and tune illustration prompt presets, exploration prompts, or Character Archive profiles.
+- **Inline diffs and rollback** — Every saved change displays a collapsible line-by-line diff with an **Undo** button beneath the reply and remains undoable in **Change history**.
 
 ## Related Pages
 
-- [Workbench](/features/workbench) — unified workspace, AI iteration, Q&A, and Change history
+- [Workbench](/features/workbench) — unified workspace, AI Assistant, and Change history
 - [Search Tools](/features/search-tools) — web and image search backends used during fanwork character exploration
 - [Image Generation API](/development/extension-api/image-generation) — three-layer developer API for plugins and CardApps

@@ -1,9 +1,9 @@
 # Skill management
 
-The **Manage skills...** button under **Workbench → Orchestration → Setup** opens the skill manager popup where you install, edit, move, and remove skills. This page walks through each surface.
+The **Manage skills...** button under **Workbench → Settings → Skills** or **Workbench → Orchestration → Setup** opens the unified skill manager popup where you install, edit, move, and remove skills across all five scopes.
 
 ::: tip Where to find it
-Open **Workbench → Orchestration → Setup** and click **Manage skills...** (or open **Extensions → Completion Preset Assistant → Bundle skills with this preset** to jump directly to the active preset's scope).
+Open **Workbench → Settings → Skills** and click **Manage skills...** to jump straight into the **Workbench** scope, or open **Workbench → Orchestration → Setup** and click **Manage skills...** to manage roleplay, preset, orchestration, and character skills.
 :::
 
 ## Subpanel overview
@@ -22,7 +22,7 @@ Each row shows:
 
 - `name` — the skill's frontmatter `name`. Click to open the inline editor.
 - `description` — one-line summary from the frontmatter.
-- **Scope** — badge indicating whether the skill belongs to the global, chat completion preset, orchestrator preset, or character scope.
+- **Scope** — badge indicating whether the skill belongs to the global, workbench, chat completion preset, orchestrator preset, or character scope.
 - `size` — file count + total bytes.
 - **Used by** — chip count of agents in the active orchestrator profile that reference this skill in their visible list.
 
@@ -43,12 +43,12 @@ Browse bundled compares your local copy of each shipped skill with the bundled v
 | Badge | Meaning |
 |---|---|
 | **Installed** | Local copy is byte-identical to the bundled version. |
-| **Differs** | A local copy exists but its hash differs from the bundled one — you or an AI iteration session edited it. |
-| **Not installed** | No local copy. Click **Install this** to materialize it into `global`. |
+| **Differs** | A local copy exists but its hash differs from the bundled one. |
+| **Not installed** | No local copy. Click **Install this** to install it into its bundled target scope (`global` for roleplay skills, `workbench` for Workbench Assistant skills). |
 
 ![Browse bundled, mixed states](/images/skills/manager-bundled-tab.png)
 
-The **Install all bundled** button at the top installs every bundled skill, replacing local copies whose content differs.
+**Browse bundled** lists both roleplay skills targeting `global` and the bundled Workbench Assistant skills (`luker-vfs-and-schemas`, `luker-troubleshooting`, `luker-authoring-playbooks`, and `luker-ui-and-code-map`) targeting `workbench`. Click **Install this** on any row to install or refresh that individual skill, or click **Install all bundled** at the top to install every bundled skill and replace local copies whose content differs.
 
 ::: warning Overwrite is destructive
 **Install all bundled** overwrites matching local copies instead of merging. If you edited `event-summary-rules-zh` locally, installing the bundled version replaces your edits.
@@ -85,7 +85,7 @@ Every save validates path safety, size limits, and frontmatter parsing before at
 `SKILL.md` can be edited but not deleted from the editor. The skill itself can be deleted from the row action.
 
 ::: tip Edit skills with AI
-[AI Iteration](/features/orchestrator/iteration-studio#authoring-skills-via-iter-studio) in Workbench writes and modifies skills: describe the change, and the AI drafts it through the same install path.
+[Workbench AI Assistant](/features/workbench#ai-assistant) creates and updates skills directly: describe the change, and the assistant writes or patches the skill files across any scope.
 :::
 
 ## Embed export — into presets and cards
@@ -96,9 +96,7 @@ An exported file carries bundled skills only when you choose **Include**. Choosi
 
 ### Chat completion preset export
 
-When the exported chat completion preset has skills in its preset scope, Luker asks **Include preset-scope skills in this export?**. **Include** bundles them into the exported JSON; **Skip** exports the preset without them.
-
-The Completion Preset Assistant's **Bundle skills with this preset** button opens the Skill Manager filtered to the current preset's scope, so you can review or add the skills that this export bundles.
+When the exported chat completion preset has skills in its preset scope, Luker asks **Include preset-scope skills in this export?**. **Include** bundles them into the exported JSON; **Skip** exports the preset without them. Filter the Skill Manager to the active preset's scope to review or add the skills bundled with that preset.
 
 ### Orchestrator preset export
 
@@ -148,4 +146,4 @@ A missing skill does not block an agent dispatch, and adding or removing skills 
 - [Authoring skills](/features/skills/authoring) — write your own
 - [Orchestrator integration](/features/skills/orchestrator-integration) — wire skills to a profile
 - [Skills extension API](/development/extension-api/skills) — programmatic management from extensions
-- [Preset Assistant](/features/preset-assistant) — derives `-orchestrator` presets and opens the Skill Manager on the preset's scope
+- [Workbench](/features/workbench#ai-assistant) — unified AI Assistant with built-in workbench skills and skill extraction

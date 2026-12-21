@@ -105,7 +105,7 @@ DuckDuckGo、SearXNG、Brave Search、Tavily、Serper 與 SerpApi 支援圖片�
 
 ## 供其他功能使用
 
-圖像生成角色探索 agent、工作台 AI 迭代、CardApp Studio 與角色卡編輯助手彈窗同樣支援呼叫搜尋能力，用於聯網查閱設定資料與角色參考圖。開發者介面見[擴充 API](/zh-TW/development/extension-api/)。
+圖像生成角色探索 agent、CardApp Studio 與透過內建 `web_search` 自訂工具接入的工作台 **AI 問問**同樣支援呼叫搜尋能力，用於聯網查閱設定資料與角色參考圖。開發者介面見[擴充 API](/zh-TW/development/extension-api/)。
 
 ## 結果複用
 
@@ -140,8 +140,7 @@ DuckDuckGo、SearXNG、Brave Search、Tavily、Serper 與 SerpApi 支援圖片�
 
 ::: info 相關頁面
 - [圖像生成與 AI 插圖](/zh-TW/features/image-generation) —— 結合圖片搜尋自動探索同人角色設定與參考圖
-- [工作台](/zh-TW/features/workbench) —— 在工作台 AI 迭代中結合聯網搜尋
-- [角色卡編輯助手](/zh-TW/features/card-editor/) —— 編輯助手概覽
-- [CardApp Studio](/zh-TW/features/card-editor/studio) —— Studio 中的聯網搜尋能力
+- [工作台](/zh-TW/features/workbench#ai-問問) —— 在 AI 問問中結合聯網搜尋與網頁閱讀
+- [CardApp Studio](/zh-TW/features/cardapp/studio) —— Studio 中的聯網搜尋能力
 - [執行面板 API](/zh-TW/development/extension-api/run-panel) —— 共享執行面板開發參考
 :::

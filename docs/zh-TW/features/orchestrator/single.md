@@ -36,11 +36,11 @@
 
 ## 用 AI 編寫提示詞
 
-[編排 AI 迭代](/zh-TW/features/orchestrator/iteration-studio)在單 Agent 模式下同樣可用。描述希望 Agent 完成的任務，AI 會產生角色設定與任務範本，並逐項確認。
+[工作台 AI 問問](/zh-TW/features/workbench#ai-問問)同樣支援單 agent 模式。描述希望 agent 完成的任務，AI 直接編寫角色設定與任務範本，並在回覆下方提供差異與復原。
 
 ## 相關頁面
 
 - [多 Agent 編排概覽](/zh-TW/features/orchestrator/) —— 通用設定、觸發時機與角色卡繫結
 - [Spec 模式](/zh-TW/features/orchestrator/spec) —— 多階段流程
-- [編排 AI 迭代](/zh-TW/features/orchestrator/iteration-studio) —— 用自然語言編寫提示詞
+- [工作台 AI 問問](/zh-TW/features/workbench#ai-問問) —— 用自然語言編寫提示詞
 - [Loop 模式](/zh-TW/features/orchestrator/loop) —— 讓 Agent 呼叫工具

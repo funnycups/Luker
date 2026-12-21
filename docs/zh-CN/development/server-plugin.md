@@ -280,10 +280,11 @@ export async function init(router, context) {
 | `context.themes` | 主题领域服务与 `errors`，支持内置主题只读保护、原子重命名、设置装配与批量删除撤销 |
 | `context.settings` | 筛选后的设置领域服务与 `errors`，涵盖读取、初始化、保存、补丁、重置、响应装配与快照管理 |
 | `context.groups` | 群组领域服务与 `errors`，支持群聊原子注册、导入、转换与可撤销删除 |
-| `context.storage` | 延迟解析、带同步写锁的仓储接口，包含 `worldInfo`、`groups`、`presets`、`settings`、`namedDocs`、`pluginState` 与 `errors` |
+| `context.storage` | 延迟解析、带同步写锁的仓储接口，包含 `worldInfo`、`groups`、`presets`、`settings`、`namedDocs`、`pluginState`、`listGlobalStateNamespaces` 与 `errors` |
 | `context.secrets` | 异步且带同步写锁的用户级密钥管理、严格密钥解析辅助方法与 `SECRET_KEYS` |
-| `context.skills` | 按用户返回的技能仓储工厂 `forOwner(owner)` 与拒绝错误码常量 `SKILL_REFUSAL_CODES` |
+| `context.skills` | 按用户返回的技能仓储工厂 `forOwner(owner)`（支持 `global`、`workbench`、`preset`、`orch-preset`、`character` 作用域）与拒绝错误码常量 `SKILL_REFUSAL_CODES` |
 | `context.sync` | 直接调用 `runGatedWrite(owner, fn, options?)` |
+| `context.ai` | 冻结的服务端 AI 虚拟文件系统、轮次变更账本、三路无损撤销与浏览器页面桥接接口 |
 
 ### `context.host`、`context.plugin`、`context.config` 与 `context.events`
 
@@ -320,8 +321,8 @@ export async function init(router, context) {
 
 两者均封装了无 Express 依赖的领域服务，首参统一接收 `PluginUserOwner` 对象 `{ handle, directories? }`。省略 `directories` 时会依据 `handle` 自动解析用户目录与根目录，确保 `syncGate: true` 始终进入 `runGatedWrite` 并触发脏数据通知，同时自动协调文件锁、世界书引用检查、备份调度与缓存更新。
 
-- `context.chats`：包含 `resolveChatTarget`、`getChat`、`getChatSummary`、`searchChats`、`getRecentChats`、`exportChat`、`getChatState`、`getChatStateBatch`、`saveChat`、`appendMessages`、`patchMessages`、`updateMetadata`、`patchMetadata`、`mergeChats`、`splitChat`、`renameChat`、`renameChatAtomic`、`renameCharacterChats`、`deleteChat`、`deleteChatAtomic`、`deleteGroupAtomic`、`listGroupChats`、`branchChatAtomic`、`convertSoloChatToGroup`、`importCharacterChats`、`importGroupChat`、`patchChatState`、`setChatState`、`deleteChatState`，以及 `errors` 下的 `ChatIntegrityConflictError`、`ChatPatchValidationError`、`ChatPatchConflictError`、`ChatValidationError`、`classifyChatPatchError`。
-- `context.characters`：包含 `resolveUniqueCharacterName`、`writeCharacterCard`、`getCharactersSnapshot`、`getCharacter`、`getCharacterResourceView`、`getCharacterRuntimeMeta`、`getCharacterSnapshot`、`listCharacterChats`、`getCharacterState`、`getCharacterStateBatch`、`exportCharacter`、`createCharacter`、`renameCharacter`、`renameCharacterAtomic`、`patchCharacter`、`editCharacter`、`editCharacterAvatar`、`editCharacterAttribute`、`mergeCharacterAttributes`、`bulkMergeCharacterAttributes`、`deleteCharacter`、`deleteCharactersBatch`、`duplicateCharacter`、`batchDuplicateCharacters`、`importCharacter`、`setCharacterState`、`patchCharacterState`、`deleteCharacterState`，以及 `errors` 下的 `CharacterDomainError`、`CharacterValidationError`、`CharacterNotFoundError`、`CharacterInvalidResourceError`、`CharacterForbiddenError`。
+- `context.chats`：包含 `resolveChatTarget`、`getChat`、`getChatSummary`、`searchChats`、`getRecentChats`、`exportChat`、`getChatState`、`getChatStateBatch`、`listChatStateNamespaces`、`saveChat`、`appendMessages`、`patchMessages`、`updateMetadata`、`patchMetadata`、`mergeChats`、`splitChat`、`renameChat`、`renameChatAtomic`、`renameCharacterChats`、`deleteChat`、`deleteChatAtomic`、`deleteGroupAtomic`、`listGroupChats`、`branchChatAtomic`、`convertSoloChatToGroup`、`importCharacterChats`、`importGroupChat`、`patchChatState`、`setChatState`、`deleteChatState`，以及 `errors` 下的 `ChatIntegrityConflictError`、`ChatPatchValidationError`、`ChatPatchConflictError`、`ChatValidationError`、`classifyChatPatchError`。
+- `context.characters`：包含 `resolveUniqueCharacterName`、`writeCharacterCard`、`getCharactersSnapshot`、`getCharacter`、`getCharacterResourceView`、`getCharacterRuntimeMeta`、`getCharacterSnapshot`、`listCharacterChats`、`getCharacterState`、`getCharacterStateBatch`、`listCharacterStateNamespaces`、`exportCharacter`、`createCharacter`、`renameCharacter`、`renameCharacterAtomic`、`patchCharacter`、`editCharacter`、`editCharacterAvatar`、`editCharacterAttribute`、`mergeCharacterAttributes`、`bulkMergeCharacterAttributes`、`deleteCharacter`、`deleteCharactersBatch`、`duplicateCharacter`、`batchDuplicateCharacters`、`importCharacter`、`setCharacterState`、`patchCharacterState`、`deleteCharacterState`，以及 `errors` 下的 `CharacterDomainError`、`CharacterValidationError`、`CharacterNotFoundError`、`CharacterInvalidResourceError`、`CharacterForbiddenError`。
 
 ### `context.trash`
 
@@ -358,10 +359,11 @@ export async function init(router, context) {
   - 行为：`deleteGroup` 在级联删除成员聊天后自动刷新最近聊天索引；`saveGroupChatAndRegister` 与传入 `groupId` 的 `importGroupChat` 在同一次同步写锁内完成群聊保存与 `group.chats` 注册，并在失败时回滚新创建的聊天记录。
   - `errors`：`GroupDomainError`、`GroupValidationError`、`GroupNotFoundError`。
 
-### `context.storage`、`context.secrets`、`context.skills` 与 `context.sync`
+### `context.storage`、`context.secrets`、`context.skills`、`context.sync` 与 `context.ai`
 
 - `context.storage`：
   - 状态辅助方法：`isInitialized()`、`isReadOnly()`、`getMode()`。
+  - 全局状态命名空间枚举：`listGlobalStateNamespaces(ownerOrHandle)` 按字典序异步返回该用户已存在的全局状态命名空间列表 `Promise<string[]>`。
   - 各仓储方法均在调用时延迟解析底层仓储，首参支持传入 `PluginUserOwner` 对象或 `handle` 字符串，所有写方法在存在用户根目录时自动经 `runGatedWrite` 保护：
     - `worldInfo`：读方法 `get`、`read`、`getVersion`、`exists`、`captureIdentity`、`list`、`listNames`、`resolveName`；写方法 `save`、`delete`、`patch`
     - `groups`：读方法 `get`、`list`、`listWithChatStats`；写方法 `save`、`delete`
@@ -371,11 +373,16 @@ export async function init(router, context) {
     - `pluginState`：基于 `namedDocs` 的 `'globalStates'` 桶封装的插件状态接口，命名空间锁定为 `plugin.${id}` 与 `plugin.${id}.${subKey}`，提供 `get(ownerOrHandle, subKey?)`、`save(ownerOrHandle, doc, subKey?)`、`patch(ownerOrHandle, ops, subKey?)`、`delete(ownerOrHandle, subKey?)`、`listKeys(ownerOrHandle)`
     - `errors`：`ConflictError`、`NotFoundError`、`PatchTestFailedError`、`PatchMissingParentError`、`UnsupportedPatchOpError`、`UnsafePatchPathError`、`StorageReadOnlyError`、`InvalidArgumentError`、`RestoreDumpInvalidError`、`UnreadableResourceError`
 - `context.secrets`：
-  - 暴露 `SECRET_KEYS`、`HOST_SECRET_PREFIX`、`getHostSecretKey(host)`、`SecretResolutionError`、严格密钥解析辅助方法 `parseRequestedSecretId(request)`、`resolveSecretValue({ directories, key, secretId?, fallbackKeys?, required? })`、`resolveRequestSecret(request, key, options?)` 与 Express 中间件 `requireRequestSecret(key, options?)`，以及异步存储方法 `read(owner, key, id?)`、`write(owner, key, value, label?, options?)`、`delete(owner, key, id?)`、`rotate(owner, key, id)`、`rename(owner, key, id, label)`、`getState(owner)`。异步存储方法均要求 `owner.directories.root` 为非空字符串，写操作受 `runGatedWrite` 保护。`getState` 通过 `fs.promises.access` 异步探测 `secrets.json` 是否存在，文件缺失时直接返回全 `null` 脱敏映射且不在磁盘创建空文件。
+  - 暴露 `SECRET_KEYS`、`HOST_SECRET_PREFIX`、`getHostSecretKey(host)`、`SecretResolutionError`、严格密钥解析辅助方法 `parseRequestedSecretId(request)`、`resolveSecretValue({ directories, key, secretId?, fallbackKeys?, required?, strictSecretId? })`、`resolveRequestSecret(request, key, options?)` 与 Express 中间件 `requireRequestSecret(key, options?)`，以及异步存储方法 `read(owner, key, id?)`、`write(owner, key, value, label?, options?)`、`delete(owner, key, id?)`、`rotate(owner, key, id)`、`rename(owner, key, id, label)`、`getState(owner)`。异步存储方法均要求 `owner.directories.root` 为非空字符串，写操作受 `runGatedWrite` 保护。`getState` 通过 `fs.promises.access` 异步探测 `secrets.json` 是否存在，文件缺失时直接返回全 `null` 脱敏映射且不在磁盘创建空文件。
 - `context.skills`：
-  - 暴露拒绝错误码常量 `SKILL_REFUSAL_CODES` 与 `forOwner(owner)`。`forOwner(owner)` 校验 `owner.directories.root` 后返回冻结的技能仓储对象，包含读方法 `list`、`inspect`、`get`、`previewInstall`、`readFile`、`listFiles`、`listFileStats`、`search` 与带同步写锁的写方法 `install`、`delete`、`rename`、`moveScope`、`writeFile`、`editFile`、`deleteFile`、`renameFile`、`deleteScope`、`renameScope`、`copyScope`；写操作成功后自动刷新对应用户的技能内存索引。
+  - 暴露拒绝错误码常量 `SKILL_REFUSAL_CODES` 与 `forOwner(owner)`。`forOwner(owner)` 校验 `owner.directories.root` 后返回冻结的技能仓储对象，支持全部五类 `SkillScope`（`{ kind: 'global' }`、`{ kind: 'workbench' }`、`{ kind: 'preset', name }`、`{ kind: 'orch-preset', mode, name }`、`{ kind: 'character', characterFile }`），包含读方法 `list`、`inspect`、`get`、`previewInstall`、`readFile`、`listFiles`、`listFileStats`、`search` 与带同步写锁的写方法 `install`、`delete`、`rename`、`moveScope`、`writeFile`、`editFile`、`deleteFile`、`renameFile`、`deleteScope`、`renameScope`、`copyScope`；写操作成功后自动刷新对应用户的技能内存索引。
 - `context.sync`：
   - `runGatedWrite(owner, fn, options?)` 校验 `owner.directories.root` 后在用户级读写同步锁下执行自定义写入回调，并在成功时触发脏数据通知，传入 `{ dirty: false }` 可跳过脏数据通知。
+- `context.ai`：
+  - 冻结的服务端 AI 虚拟文件系统（`LukerVfs`）、轮次变更账本、三路 `diff3` 无损撤销与 WebSocket 浏览器页面桥接门面。所有方法首参均接收 `PluginUserOwner` 并遵守 `syncGate` 与 `isReadOnly()` 护栏：
+    - 轮次生命周期与撤销：`beginTurn(owner, { sessionId?, turnId, tabId? })`、`finalizeTurn(owner, { sessionId?, turnId })`（合并本轮净变更、服务端持久化快照并返回行级差异）以及 `revertTurn(owner, { turnId, resourceIds?, tabId? })`（执行三路合并无损撤销并广播浏览器端缓存实时刷新）。
+    - 沙箱 VFS 命令与文件操作：`execBash(owner, { sessionId?, turnId?, tabId?, callId?, command, cwd?, signal? })` 在隔离的 `just-bash` 沙箱中面向挂载的 Luker 虚拟路径执行命令，`readFile(owner, { sessionId?, turnId?, tabId?, path, offset?, limit?, signal? })`、`editFile(owner, { sessionId?, turnId?, tabId?, path, old_string?, new_string?, replace_all?, edits?, signal? })`、`writeFile(owner, { sessionId?, turnId?, tabId?, path, content?, delete?, signal? })` 读写挂载文件，`deleteSession(owner, { sessionId })` 释放指定会话的临时 `/scratch` 工作区。
+    - 浏览器实时页面桥接：`requestPageAction(owner, { sessionId?, tabId?, action, params?, signal? })` 将页面 RPC 动作（`app_snapshot`、`app_interact`、`app_capture`、`app_evaluate`、`prompt_simulate`、`regex_test` 等）转发至在线浏览器标签页；`getActivePageContext(owner, { tabId? }?)` 返回标签页当前激活的角色、群组、聊天与预设指针，无在线标签页时返回 `null`。
 
 ### TypeScript 与 JSDoc 类型声明
 

@@ -89,7 +89,7 @@ The bundled profile provides a working pipeline:
 4. **Review**: check the plan against established facts, character consistency and world rules. Send the responsible node back when something is wrong.
 5. **Synthesize**: turn the accepted output into a short orchestration result.
 
-This covers most roleplay setups. When you need a different shape, describe the goal in [AI Iteration](/features/orchestrator/iteration-studio) and confirm each proposed change.
+This covers most roleplay setups. When you need a different shape, describe the goal in [Workbench AI Assistant](/features/workbench#ai-assistant) and inspect the resulting diff.
 
 ## Editor
 
@@ -110,12 +110,12 @@ The rerun limit controls how many times this can happen. The default is 2; at 0 
 
 | Goal | How |
 | --- | --- |
-| Plan before writing | Describe "two stages: plan the next beat, then write the orchestration result" in **AI iteration** |
+| Plan before writing | Describe "two stages: plan the next beat, then write the orchestration result" in **AI Assistant** |
 | Keep characters in voice | Keep the default data-like prose check, or ask for a node that blocks meta commentary and report-style narration |
 | Reuse one pipeline across cards | Apply it globally instead of binding it to a card |
-| Different pipelines per card | Select the card, open **AI iteration**, pick **Character-only** scope, and apply |
+| Different pipelines per card | Select the card, open **AI Assistant**, and ask it to update that character's orchestration override |
 | Reduce cost or latency | Use smaller models, remove nodes, or switch to [Single Agent mode](/features/orchestrator/single) |
-| Iterate on one pipeline | AI iteration sessions are saved and can be resumed |
+| Iterate on one pipeline | **AI Assistant** sessions are saved and can be resumed across reloads |
 | Move to another device | Export the configuration and import it on the target |
 
 ## Run panel
@@ -140,7 +140,7 @@ Use **Export trace** to save the whole run as JSON for reporting a problem.
 ## Related pages
 
 - [Orchestration overview](/features/orchestrator/) — shared settings, triggers and card binding
-- [AI Iteration](/features/orchestrator/iteration-studio) — change the pipeline in natural language
+- [Workbench AI Assistant](/features/workbench#ai-assistant) — change the pipeline in natural language
 - [Single Agent mode](/features/orchestrator/single) — a one-node pipeline
 - [Agenda mode](/features/orchestrator/agenda) — a planner decides which nodes run
 - [Loop mode](/features/orchestrator/loop) — single-agent tool loop

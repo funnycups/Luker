@@ -1,27 +1,28 @@
 # Workbench
 
-Workbench is Luker's unified workspace for starter quick configuration, prompt inspection, diagnostics with approval-based fixes, visualizing Memory Graph, Orchestrator, and Image Generation activity, and tuning presets, character cards, world books, memory graph config, memory graph content, orchestration profiles, and image generation profiles with AI.
+Workbench is Luker's unified workspace for starter quick configuration, prompt inspection, unified AI troubleshooting and authoring, and embedded visual management for Memory Graph, Multi-Agent Orchestrator, and Image Generation.
 
 ## Interface Modes and First-Launch Setup
 
-Workbench provides **Easy** and **Expert** layouts. Switching modes updates only the Workbench layout and preserves every extension setting, preset, character card, and chat configuration. When your current setup differs from all built-in scenarios, Workbench displays **Custom configuration** in **Quick Setup**.
+Workbench provides **Easy** and **Expert** layouts. Switching modes changes only the Workbench layout while preserving all extension settings, presets, character cards, and chat configurations. When your setup differs from all built-in scenarios, **Quick Setup** displays **Custom configuration**.
 
-- **Easy mode** opens a compact top navigation bar with **Quick Setup**, **Q&A**, **Change history**, and **API & Presets**. First-run accounts start in **Easy** mode by default.
-- **Expert mode** displays the full left navigation rail with **Overview**, **Q&A**, **AI iteration**, **Change history**, **API & Presets**, **Extensions**, **Settings**, and all embedded extension workspaces. Existing accounts stay in **Expert** mode by default.
+- **Easy mode** displays a compact top navigation bar with **Quick Setup**, **AI Assistant**, **Change history**, and **API & Presets**. First-run accounts start in **Easy** mode by default.
+- **Expert mode** displays the full left navigation rail with **Overview**, **AI Assistant**, **Change history**, **API & Presets**, **Extensions**, **Settings**, and all embedded extension workspaces. Existing accounts stay in **Expert** mode by default.
 
-Switch between modes using the **Easy** / **Expert** switch in the title bar, from the **Quick Setup** header via **Switch to Advanced** or **Advanced mode**, from the **Overview** header via **Switch to Simple mode**, or under **Settings → Interface & entry → Interface mode**.
+Switch modes from the **Easy** / **Expert** toggle in the title bar, **Switch to Advanced** or **Advanced mode** in **Quick Setup**, **Switch to Simple mode** in **Overview**, or **Settings → Interface & entry → Interface mode**.
 
-On a new or unconfigured installation, **Choose a starter setup** opens automatically at startup after core system prompts. Select a starter scenario, defaulting to **Long story memory**, and click **Confirm** to apply it immediately, or click **Configure later** to leave extension settings unchanged. Either choice marks onboarding complete for that account. If any quick-configurable extension is already active at startup, the prompt stays hidden.
+On a new or unconfigured installation, **Choose a starter setup** opens automatically at startup after core system prompts. Select a starter scenario, defaulting to **Long story memory**, and click **Confirm** to apply it immediately, or click **Configure later** to leave extension settings unchanged. Either choice marks onboarding complete for that account.
 
 ## Opening Workbench
 
 - Click the Workbench icon in the top bar.
-- Click the wand menu next to the message input box and select **Workbench**.
+- Open the wand menu next to the message input box and select **Workbench**.
 - Click the corner entry pill in the bottom-right corner when **Quick entry style** is set to **Bottom-right floating pill**, displaying the current prompt token count and pending suggestion count.
 - Press `Alt+W` to open or collapse the window.
+- Click the **AI** button on the Character Card Editor toolbar, World Info panel toolbar, or OpenAI Preset Manager toolbar to open **AI Assistant** directly in focused mode with a **Back** button returning to that drawer.
 - Click **Open in Workbench** inside **Extensions → Memory**, **Extensions → Orchestrator**, or **Extensions → Image Generation**, or select **Image Studio** in the wand menu.
 
-Workbench opens as a rounded floating window on both desktop and narrow mobile screens (`<= 640px`). Drag the title bar to move the floating window, drag the bottom-right corner (or the bottom edge on mobile) to resize, or double-click / double-tap the title bar (or click Maximize) to switch between small and large views.
+Workbench opens as a rounded floating window on desktop and mobile screens. Drag the title bar to move the window, drag the bottom-right corner or the bottom edge on mobile to resize, or double-click / double-tap the title bar to switch between small and large views.
 
 ## Tabs
 
@@ -29,61 +30,78 @@ Workbench opens as a rounded floating window on both desktop and narrow mobile s
 
 Available in **Easy** mode as the default landing tab for one-click starter configurations and per-feature controls.
 
-- **Status and setup health checks** — shows which scenario currently matches your settings or **Custom configuration** when fine-tuned. The health bar checks whether a main chat API is selected, notes when the global auxiliary model follows main chat with a link to **API & Presets**, warns if active features require **Function calling** with a one-click **Enable function calling** button, and surfaces per-extension health alerts linking straight to the affected extension's settings.
-- **Scenario setups** — one-click cards that configure Memory Graph, Web Search, AI Illustration, Orchestration, and **Function calling** together in a single undoable transaction with automatic rollback if saving fails:
-  - **Long story memory** — recommended default; turns Memory Graph to **Balanced** and sets other helpers to **Off**.
+- **Status and setup health checks** — displays which scenario matches your settings or **Custom configuration** when customized. The health bar checks main chat API availability, links to **API & Presets** when the global auxiliary model follows main chat, surfaces an **Enable function calling** action when active features require tool calls, and displays per-extension health alerts linking directly to the affected settings.
+- **Scenario setups** — one-click cards that configure Memory Graph, Web Search, AI Illustration, Orchestration, and **Function calling** together in a single undoable transaction with automatic rollback on save failure:
+  - **Long story memory** — recommended default; sets Memory Graph to **Balanced** and other helpers to **Off**.
   - **Memory + status-bar strip** — sets Memory Graph to **Balanced** and switches **Tag filter** to **Strip thinking & status bars**.
-  - **Pure chat** — sets Memory Graph, Web Search, AI Illustration, and Orchestration to **Off** for lightweight conversation.
+  - **Pure chat** — sets Memory Graph, Web Search, AI Illustration, and Orchestration to **Off**.
   - **Web Research** — enables **Web Search → Free (no key)** and **Function calling**, with other helpers **Off**.
   - **Illustrated story** — pairs **Memory Graph → Balanced** with **AI Illustration → Auto illustrate**.
-  - **Director orchestration + tools** — activates **Orchestration → Director + Memory**, hands Memory Graph over to Orchestration, and enables **Web Search → Free (no key)** alongside **AI Illustration → Auto illustrate**.
-- **Feature quick controls** — live tier cards built from each registered extension:
-  - **Memory Graph** — switch between **Off**, **Thrifty**, **Balanced**, and **Fine** tiers, adjust **Tag filter** across **Only strip thinking**, **Strip thinking & status bars**, and **No tag filter**, or open the workspace via **Open Memory Graph**. Displays **Managed by orchestration** when Director orchestration runs memory tasks.
-  - **Orchestration** — switch between **Off**, **Light guide**, **Director (Standard)**, and **Director + Memory**, or jump to the workspace with **Open Orchestration**. Selecting **Director + Memory** automatically hands Memory Graph's background extraction, compression, and recall over to Orchestration; switching away restores Memory Graph's prior switches. When a custom Director profile runs memory subagents alongside standalone Memory Graph tasks, an inline alert provides **Hand off to Orchestration** to resolve the overlap in one click.
-  - **Web Search** — switch between **Off**, **Free (no key)**, and **API key search**, resolve missing API key or SearXNG instance URL warnings in place, or open the drawer via **Open Web Search**.
-  - **AI Illustration** — switch between **Off**, **Manual studio**, and **Auto illustrate**, resolve legacy trigger warnings in place, or launch the studio via **Open Drawing Studio**.
+  - **Director orchestration + tools** — activates **Orchestration → Director + Memory**, hands Memory Graph tasks over to Orchestration, and enables **Web Search → Free (no key)** alongside **AI Illustration → Auto illustrate**.
+- **Feature quick controls** — live tier cards for each registered extension:
+  - **Memory Graph** — switch between **Off**, **Thrifty**, **Balanced**, and **Fine** tiers, adjust **Tag filter** across **Only strip thinking**, **Strip thinking & status bars**, and **No tag filter**, or jump to the workspace via **Open Memory Graph**. Displays **Managed by orchestration** when Director orchestration runs memory tasks.
+  - **Orchestration** — switch between **Off**, **Light guide**, **Director (Standard)**, and **Director + Memory**, or jump to the workspace with **Open Orchestration**. Selecting **Director + Memory** hands Memory Graph's background extraction, compression, and recall over to Orchestration; switching away restores Memory Graph's prior switches. When a custom Director profile overlaps with standalone Memory Graph tasks, an inline alert provides **Hand off to Orchestration**.
+  - **Web Search** — switch between **Off**, **Free (no key)**, and **API key search**, resolve missing key or instance URL warnings inline, or open the drawer via **Open Web Search**.
+  - **AI Illustration** — switch between **Off**, **Manual studio**, and **Auto illustrate**, resolve legacy trigger warnings inline, or launch the studio via **Open Drawing Studio**.
 
-Every quick card also provides **Open detailed settings**, opening that extension's full settings screen in focused view with a **Back** button in the title bar returning to **Quick Setup**.
+Every quick card provides **Open detailed settings** to open that extension's full settings screen in focused view with a **Back** button returning to **Quick Setup**.
 
 ### Overview
 
-Shows a token breakdown of the latest prompt across preset, character card, world books, memory graph, and chat history, alongside local rule-based **Suggestions**, status cards for every registered workbench, and a **Switch to Simple mode** link in the header.
+Displays a token breakdown of the latest prompt across preset, character card, world books, memory graph, and chat history, alongside local rule-based **Suggestions**, status cards for every registered workspace, and a **Switch to Simple mode** link in the header.
 
 ![Workbench Overview](/images/workbench/01-overview.png)
 
-Local suggestions check memory graph, orchestration, preset, and character card data on your device without calling an AI model. Each suggestion explains the numbers behind it and provides an action button to inspect or jump straight to the relevant AI editor.
+Local suggestions check memory graph, orchestration, preset, and character card data locally without calling an AI model. Each suggestion lists the metrics behind it and offers a direct action to inspect the issue or open **AI Assistant** with context prefilled.
 
-### Q&A
+### AI Assistant
 
-A diagnostic and configuration assistant available in both **Easy** and **Expert** modes. Ask questions in natural language—for example why a reply was written a certain way, why a request failed, which part consumes the most tokens, or how to tune an extension for a specific goal.
+Available in both **Easy** and **Expert** modes, **AI Assistant** is Luker's unified agent for troubleshooting, live page inspection, character card and world book authoring, preset creation and adaptation, and subsystem tuning in one continuous conversation.
 
-![Workbench Q&A](/images/workbench/02-qa.png)
+![Workbench AI Assistant](/images/workbench/02-ai-assistant.png)
 
-Q&A inspects local data on demand: recent chat floors, character card, bound world books, chat completion preset, prompt token breakdown, request inspector history, frontend logs, server logs, memory graph, orchestration records, and built-in Luker documentation. API keys and endpoint addresses are redacted before anything leaves your device, and **Show me before sending to the AI** lets you review the overview first. You can attach images via **Attach images**, clipboard paste, or drag-and-drop; attached images remain in multi-turn context, copy independently when branching, and are removed automatically when deleting a conversation. You can edit an earlier question in a new branch or branch from any answer.
+#### Troubleshooting & Live Page Diagnostics
 
-When an answer calls for configuration changes, Q&A presents a **Proposed changes** card directly beneath the reply. Proposals can switch a **Scenario setup**, adjust a registered feature quick tier, option, or ignore-tags rule, update a **Chat completion** parameter such as **Function calling**, streaming, **Request Model Reasoning**, temperature, max response length, or context size, reassign background or Workbench **AI connection** and **Generation preset** slots, or toggle regex scripts, world book entries, keyword additions, and active preset prompt entries. Review the checked items, before/after diffs, and reasons, then click **Apply selected** to apply changes. Applied cards display **Applied** with an inline **Undo** button that works after reopening the session or reloading the page.
+- **On-demand local & runtime inspection** — reads recent request payloads and metadata, prompt token breakdowns, World Info activation and rejection traces, frontend and server logs, Luker documentation, and core or installed extension scripts on demand.
+- **Prompt dry-run simulation** — runs a live dry-run prompt assembly and World Info activation scan against the active chat and writes full inspection payloads to session scratch space so the agent can examine exact token distribution and triggered entries.
+- **Isolated regex testing** — evaluates regex scripts and draft patterns inside an isolated background worker thread against sample text or specific chat floors with macro preprocessing applied.
+- **Live browser page inspection & operation** — inspects open dialogs, controls, and accessibility state on the active page, operates controls with visible on-screen feedback, evaluates live page state, and captures viewport or element screenshots when the active model supports image input.
 
-### AI iteration
+#### Character Card & World Book Authoring, Web Research & Post-Replace Merge
 
-A single conversational workspace for editing Luker artifacts with diff review and rollback. Choose what to edit at the top:
+- **One-click panel launch** — click the **AI** button on the Character Card Editor toolbar or the World Info panel toolbar to open **AI Assistant** focused on the active card or selected world book.
+- **Full card & lorebook authoring** — creates and batch-edits character card fields, alternate greetings, character-bound presets, scoped regex scripts, and bound or global world books while keeping CardApp narrative content inside bound world books.
+- **Built-in web research** — searches the web and fetches full readable wiki or reference pages through the built-in web search tool to gather canon and fandom lore before drafting character sheets or world books.
+- **Guided post-replace world book merge** — when replacing an existing character card whose world book differs from the incoming version, click **Merge in AI Assistant** in the post-replace dialog to stage both versions in **AI Assistant**, inspect exact diffs, and merge customized entries into the updated book.
 
-- **Memory graph config** — add, edit, reorder, or remove memory types, record items, extraction rules, and injection settings, either globally or for the active character.
-- **Memory graph content** — inspect and repair nodes, fields, and relationships in the current chat's graph.
-- **Orchestration** — tune Spec, Agenda, Loop, and Director profiles, test changes with simulation, diagnose slow or failing runs, author skills, and create custom tools.
-- **Preset** — edit the active Chat Completion preset's parameters and prompt entries, compare against a reference preset, adapt a preset for orchestration or tool tasks, and extract reusable skills.
-- **Character card** — edit the active character card's fields and bound world books.
-- **World book** — edit globally active world books or the books bound to the current character and chat.
-- **Image Generation** — edit illustration prompt presets, exploration prompts, archived character visual profiles, and ComfyUI API-format workflows with live node introspection, draft test generation, and sandboxed prompt simulation in **Simulation Review**.
+#### Chat Completion Preset Authoring, Reference Comparison & Skill Extraction
 
-Proposed changes appear in a **Change list** with before/after diffs. Tick the changes to apply, discard them, or enable **Apply automatically** to apply edits immediately while keeping every step undoable. You can also attach screenshots or reference images in the composer via **Attach images**, clipboard paste, or drag-and-drop; attached images stay in multi-turn context, copy into new branches with **Branch from here**, and are removed automatically when deleting or clearing conversations.
+- **Direct preset entry** — click the **AI** button in the OpenAI Preset Manager toolbar or ask from **AI Assistant** directly.
+- **Full preset & prompt-order editing** — edits sampling parameters, reasoning settings, prompt entries, and prompt ordering across both global presets and character-bound presets.
+- **Comparison, adaptation & skill extraction** — compares presets side by side against a reference preset, adapts full roleplay presets into streamlined background or tool-calling presets, and extracts long rule sections into on-demand skills.
 
-![Workbench AI iteration](/images/workbench/03-ai-iteration.png)
+#### Subsystems & Five-Kind Persistent State Tuning
+
+- **All five persistent state kinds** — inspects and edits global state, character state, chat state, per-floor state, and preset state across built-in and third-party extension namespaces.
+- **Memory Graph** — tunes memory types, record items, extraction and recall rules, and directly inspects or repairs graph nodes and relationships in the active chat.
+- **Multi-Agent Orchestrator** — edits Spec, Single Agent, Agenda, Loop, and Director flows, agent prompts, model bindings, skills, and custom tools, and diagnoses slow or failing run traces.
+- **Image Generation** — edits illustration presets, exploration prompts, ComfyUI workflows, and Character Archive profiles.
+
+#### Live Sync, Non-Destructive Undo, Context Compaction & Extensibility
+
+- **Immediate live refresh** — changes applied by **AI Assistant** update the open character card, world book editor, preset manager, chat state, Memory Graph, and extension settings live without reloading the page.
+- **Inline diff cards & three-way Undo** — every turn that writes persistent changes renders a collapsible line-by-line unified diff card and an **Undo** button beneath the reply. Undo reverts only that turn's changes across page reloads and separate sessions while keeping newer independent edits intact, and reports exact conflicting lines without overwriting when the same line was modified afterward.
+- **Image attachments & branching** — attach screenshots or reference images via **Attach images**, clipboard paste, or drag-and-drop; edit an earlier message into a new branch or branch from any reply while preserving the original conversation.
+- **Context budget & compaction** — the header displays a live context-usage ring and a **Compact context now** button. When conversation context approaches the active model's window or hits context overflow, **AI Assistant** compacts older tool exchanges into a checkpoint summary with an expandable summary divider while keeping the full history readable in the transcript.
+- **Custom tools & skills** — extend **AI Assistant** with custom JavaScript tools in **Settings → Custom tools** and reusable workflows in **Settings → Skills**.
 
 ### Change history
 
-At the top of the page, **Config snapshot backups** lets you save named server-backed configuration snapshots with **Save snapshot**, import sanitized JSON snapshots with **Import backup**, export any snapshot to JSON, or restore a snapshot in place with **Restore** while keeping local API keys, endpoint addresses, and connection profiles intact. Workbench also creates automatic pre-change safety snapshots before applying a scenario setup, applying a preset pack, applying Q&A modification proposals, or restoring another snapshot.
+At the top of the page, **Config snapshot backups** lets you save named server-backed configuration snapshots with **Save snapshot**, import sanitized JSON snapshots with **Import backup**, export any snapshot to JSON, or restore a snapshot in place with **Restore** while keeping local API keys, endpoint addresses, and connection profiles intact. Workbench creates automatic pre-change safety snapshots before applying a scenario setup, applying a preset pack, or restoring another snapshot.
 
-Below snapshots, **Change history** lists changes applied from **Quick Setup**, **Feature quick controls**, **Q&A** approval cards, **AI iteration**, or suggestion actions, filterable by target. Entries carry durable undo snapshots for Quick Setup, quick controls, and Q&A fixes so each item can be undone individually across page reloads while keeping newer independent edits intact. In **Easy** mode, the toolbar also provides **Restore recommended setup** to switch to **Long story memory** with all other helpers off while recording the change in history.
+Below snapshots, **Change history** lists changes applied from **Quick Setup**, **Feature quick controls**, **AI Assistant**, and suggestion actions, filterable by category. Entries from **AI Assistant**, **Quick Setup**, and quick controls support individual Undo across page reloads while preserving newer independent edits. In **Easy** mode, the toolbar also provides **Restore recommended setup** to switch to **Long story memory** with all other helpers off while recording the change in history.
+
+![Workbench Change history](/images/workbench/04-change-history.png)
 
 ### Preset packs
 
@@ -91,9 +109,7 @@ Click **Preset packs** from **Quick Setup**, **Overview**, or **Settings** — o
 
 - **Library** — browse saved server-backed packs filtered by scope, apply a pack with automatic pre-change backup and rollback protection, export it as `.json`, or delete it with two-step confirmation.
 - **Import** — drag-and-drop, pick a `.json` file, or paste pack JSON to preview modules, bundled feature presets, and stripped-field notices before saving or clicking **Apply now**. Dropping a full bundle inside a single-module entry extracts only that module and its referenced presets; colliding bundled preset names are saved under distinct names and remapped automatically.
-- **Export** — package a **Full bundle** or an individual module with metadata, tags, and referenced custom feature presets while automatically stripping API keys, backend URLs, local connection bindings, and executable custom tools.
-
-![Workbench Change history](/images/workbench/04-change-history.png)
+- **Export** — package a **Full bundle** or an individual module with metadata, tags, and referenced custom feature presets while stripping API keys, backend URLs, local connection bindings, and executable custom tools.
 
 ### Memory graph
 
@@ -103,7 +119,7 @@ Embeds the full Memory Lens workspace directly inside Workbench:
 - **Timeline** — chronological story view grouped by summary tiers.
 - **Data table** — tabular view with inline field editing.
 - **Memory structure** — type and field editor, starter templates, import/export, persistent injection controls, and tag filtering.
-- **Settings** — extraction cadence and built-in floor hiding presets, LLM or RAG recall, compression, token trace, and iteration AI selection.
+- **Settings** — extraction cadence and built-in floor hiding presets, LLM or RAG recall, compression, and token trace.
 
 ### Unsaved changes indicators
 
@@ -118,7 +134,7 @@ Embeds the full Orchestra Lens workspace directly inside Workbench:
 - **History** — past runs recorded in this browser.
 - **Stats** — per-agent duration and error breakdown with one-click bottleneck diagnosis.
 - **Setup** — preset library management, global vs. character scope switching, skill management, and custom tools.
-- **Settings** — execution mode, shared runtime limits, injection position and depth, and iteration AI selection.
+- **Settings** — execution mode, shared runtime limits, and injection position and depth.
 - **Notes** — open and closed plot threads for the current chat.
 
 ### Image Generation
@@ -133,32 +149,30 @@ Embeds the Image Generation workspace directly inside Workbench:
 
 Manage your main chat connection, global background auxiliary model, saved connection profiles, and clean feature presets in real-time sync with Connection Manager.
 
-- **Quick assignment** — set the **Main chat connection** or switch to **Unbound (use current manual connection)**, choose the **Global auxiliary model** or **Follow current main chat model**, and select the **Global auxiliary feature preset** across official built-in defaults, **Follow active main preset**, or any saved preset. Expand **Per-feature overrides** to assign models and presets individually for registered extension AI slots and **Workbench AI**.
+- **Quick assignment** — set the **Main chat connection** or switch to **Unbound (use current manual connection)**, choose the **Global auxiliary model** or **Follow current main chat model**, and select the **Global auxiliary feature preset** across official built-in defaults, **Follow active main preset**, or any saved preset. Expand **Per-feature overrides** to assign models and presets individually for registered extension AI slots, **Workbench AI**, and **CardApp Studio**.
 - **Saved connections** — filter saved profiles across **All**, **Chat**, **Embedding**, and **Rerank**, jump to the full drawer with **Open Connection Manager** or **Edit in Connection Manager**, or remove a profile with **Delete** while clearing references in extension and Workbench slots. Click **Add connection** to create a **Chat**, **Embedding**, or **Rerank** profile inline, probe available models via **Fetch models** with **Cancel** support and **Filter models…** search, and—for chat connections—choose **Set as main chat**, **Set as global auxiliary**, or **Save without assigning** under **Assign after saving**.
 - **Feature presets** — click **View** to open **Built-in plugin-only** or **Built-in agent-director** in the read-only viewer, click **Import to preset library** to save an editable copy, or click **Derive from an existing preset** to build a feature preset from an existing preset. Click **Upload local .json** to import a JSON preset file up to 2 MiB, or click **Import from link** to fetch a direct `.json` URL or GitHub file link; connection credentials are stripped automatically, and imported presets appear immediately in your preset library.
 
 ### Settings
 
-Configure one shared **AI connection** and **Generation preset** for Q&A and every AI iteration target, or set a target individually.
+Configure the AI connection, generation preset, skills, custom tools, window behavior, and local suggestion rules for Workbench.
 
 ![Workbench Settings](/images/workbench/05-settings.png)
 
 - **Interface & entry** — choose **Interface mode** between **Easy** and **Expert**, and select **Quick entry style** between **Top bar icon**, **Bottom-right floating pill**, and **Wand menu and shortcut only** with immediate effect.
-- **Global auxiliary model source** — displays the active background model and preset, with **Manage in API Settings** jumping directly to **API & Presets**.
-- **Shared** — the connection profile and generation preset used by targets that follow shared settings. **Generation preset** defaults to **Default (Built-in plugin-only)**, with options for **Follow active main preset** or a user preset.
-- **Set individually** — settings rows for Q&A and each AI iteration target. **Follow shared settings** uses the shared block, **Built-in · plugin-only** pins the read-only built-in preset directly, and **Follow active main preset** routes to the active main preset. The **Current source** column resolves each value through target, shared settings, global auxiliary model and preset, and the built-in `plugin-only` preset.
-- **Built-in preset actions** — **View built-in plugin-only** opens a read-only viewer displaying full sampling parameters and prompt entries, offering **Copy to my presets (editable)** to save a copy to your library and **Open as reference in Preset Workbench** to inspect it as a reference. **Derive from an existing preset** opens the preset workspace with **Jailbreak-only** and **Built-in · plugin-only** preselected.
-- **Confirmation** — toggle whether AI iteration shows changes in a review list before applying.
-- **Read** — choose which local sources Q&A may access, how many surrounding chat floors to include, whether to redact secrets, and whether to preview before sending.
+- **AI used inside Workbench** — shows **Global auxiliary model source** with a link to **Manage in API Settings**, configures the **Shared** connection profile and generation preset (defaulting to **Default (Built-in plugin-only)**), and lets you override **AI Assistant** individually or verify connectivity with **Test default**. **View built-in plugin-only** and **Derive from an existing preset** inspect or derive clean tool-calling presets directly.
+- **Prompts** — inspect the full assembled system prompt currently active for **AI Assistant**.
+- **AI Assistant** — optionally supply a **Custom system prompt override**, or leave it empty to always use the live built-in system prompt.
+- **Skills** — manage which skills **AI Assistant** loads using interactive skill chips. The wildcard `*` loads all Workbench-scoped skills by default; add global skills explicitly, click a chip to deny a skill, or click **Manage skills...** to open the unified Skill Manager directly on the **Workbench** scope.
+- **Custom tools** — enable, disable, edit, or delete user-defined tools mounted alongside built-in **AI Assistant** tools. Ships preloaded with a built-in **Web Search & Page Reader** tool (`web_search`) powered by Luker's Search Tools extension, plus **Add custom tool** with a syntax-highlighted CodeMirror JavaScript editor and **Restore built-in example tools**. Also lists tools registered programmatically by installed extensions.
 - **Window** — choose **Workbench default size** (`Small window` / `Large window`), configure the shared **Run panel** auto-open toggle and **Run panel default size**, set the `Alt+W` shortcut, or reset both windows' desktop and mobile positions immediately.
 - **Suggestions** — enable or disable individual local check rules.
-- **Prompts** — inspect the system prompts used by Q&A and each AI iteration target, and toggle the workbench instruction prefix.
 
 ## Related pages
 
 - [Memory Graph](/features/memory-graph) — long-term memory extraction, recall, and structure
 - [Multi-Agent Orchestration](/features/orchestrator/) — workflow modes, presets, and skills
-- [Completion Preset Assistant](/features/preset-assistant) — preset editing modes and skill extraction
-- [Character Card Editor Assistant](/features/card-editor/) — character card editing and CardApp Studio
+- [CardApp Studio](/features/cardapp/studio) — full-screen IDE for building interactive CardApps
+- [Skills](/features/skills/) — authoring and managing reusable skills across global, workbench, preset, orchestration, and character scopes
 - [Image Generation & AI Illustration](/features/image-generation) — image backends, reference images, character archive, and Studio workflows
-- [Workbench Extension API](/development/extension-api/workbench) — register custom workspaces, iteration targets, Q&A providers, and suggestion rules
+- [Workbench Extension API](/development/extension-api/workbench) — register custom workspaces, agent tools, Overview providers, and suggestion rules

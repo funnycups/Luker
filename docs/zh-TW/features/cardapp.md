@@ -13,7 +13,7 @@ CardApp 的狀態儲存在目前聊天中，切換聊天或重新開啟後保留
 
 ## 怎麼做
 
-用 [CardApp Studio](/zh-TW/features/card-editor/studio) 開發：描述想要的效果，Studio 生成介面並寫入角色卡，即時預覽修改結果。完整的從零範例見[異世界生存日誌](/zh-TW/features/card-editor/walkthrough/isekai)。
+用 [CardApp Studio](/zh-TW/features/cardapp/studio) 開發：描述想要的效果，Studio 生成介面並寫入角色卡，即時預覽修改結果。完整的從零範例見[異世界生存日誌](/zh-TW/features/cardapp/walkthrough/isekai)。
 
 ::: tip 開發環境
 Studio 提供程式碼編輯器、即時預覽與 AI 輔助。需要編寫自訂邏輯時，介面與約定見[角色卡開發者指南](/zh-TW/development/card-developers)。
@@ -21,7 +21,8 @@ Studio 提供程式碼編輯器、即時預覽與 AI 輔助。需要編寫自訂
 
 ## 相關頁面
 
-- [角色卡編輯助手](/zh-TW/features/card-editor/) — CardApp Studio 的入口
-- [CardApp Studio](/zh-TW/features/card-editor/studio) — 開發和除錯 CardApp 的完整環境
+- [CardApp Studio](/zh-TW/features/cardapp/studio) —— 開發和除錯 CardApp 的完整環境
+- [從零寫一個 CardApp](/zh-TW/features/cardapp/walkthrough/) —— 端到端實戰範例
+- [工作台](/zh-TW/features/workbench) —— 統一 AI 問問，支援角色卡與世界書編輯
 - [角色卡開發者指南](/zh-TW/development/card-developers) — 完整的 CardApp API 參考和開發文件
 - [狀態系統](/zh-TW/features/state-system) — 角色狀態和聊天狀態

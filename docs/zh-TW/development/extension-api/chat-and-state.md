@@ -322,6 +322,29 @@ deleteChatState(
 
 刪除指定命名空間的聊天狀態。成功時回傳 `{ok: true}`；失敗時回傳 `{ok: false, reason, hint}` —— 見下方[錯誤原因](#錯誤原因)。
 
+### listChatStateNamespaces
+
+```ts
+listChatStateNamespaces(
+  options?: { target?: ChatTarget }
+): Promise<
+  | { ok: true, namespaces: string[] }
+  | { ok: false, namespaces: [], reason: string, hint: string }
+>
+```
+
+透過 `POST /api/chats/state/list` 列舉目前聊天（或指定聊天）已持久化的全部狀態命名空間。成功時回傳依字典序排序的 `namespaces` 陣列，失敗時回傳 `{ ok: false, namespaces: [], reason, hint }`。
+
+### invalidateChatStateCache
+
+```ts
+invalidateChatStateCache(
+  options?: { target?: ChatTarget | null, namespaces?: string[] | null }
+): Promise<void>
+```
+
+清除聊天狀態的用戶端讀取快取並遞增在途請求代次，使後續 `getChatState()` 與 `getChatStateBatch()` 從 `/api/chats/state/get` 重新取得最新資料。省略 `target` 時作用於目前活躍聊天；同時省略 `target` 與 `namespaces` 時清空全部聊天狀態快取。
+
 ### 最佳實踐
 
 - 使用 `updateChatState()` 進行讀-改-寫，而非手動鏈式呼叫 `getChatState()` + `patchChatState()`
@@ -538,6 +561,7 @@ context.buildObjectPatchOperationsAsync(
 - `instance.get(): Promise<{ok: true, state} | {ok: false, state: null, reason, hint}>`——讀取目前 materialized 狀態。按需對日誌做重放（以目前 swipe map 為準），不讀獨立的 data 命名空間。
 - `instance.ready(): Promise<void>`——所有飛行中寫入完成時解析。
 - `instance.destroy(options?): Promise<{ok: true} | {ok: false, reason, hint}>`——從註冊表移除實例。傳 `{ purge: true }` 時同時把該命名空間的狀態從磁碟抹除（用於永久重置 / 抹除場景）。不帶 `purge` 呼叫時，同步的註銷路徑也回傳結果物件以保持一致。
+- `invalidateFloorStateCache(namespace?)`——無損清空指定命名空間的記憶體重放快取與對應聊天狀態讀取快取，省略時清空全部活躍樓層狀態實例，下次呼叫 `instance.get()` 時從伺服端重新讀取並重放。
 
 ### 錯誤原因
 
@@ -690,6 +714,19 @@ deleteCharacterState(
 ```
 
 刪除指定命名空間的角色狀態。冪等 —— 狀態不存在時也會成功回傳。語意等價於 `setCharacterState(avatar, namespace, null)`，提供給希望使用顯式刪除動詞的呼叫端。成功時回傳 `{ok: true}`，失敗時回傳 `{ok: false, reason, hint}`。
+
+### listCharacterStateNamespaces
+
+```ts
+listCharacterStateNamespaces(
+  avatar: string,
+): Promise<
+  | { ok: true, namespaces: string[] }
+  | { ok: false, namespaces: [], reason: string, hint: string }
+>
+```
+
+透過 `POST /api/characters/state/list` 列舉指定角色卡已持久化的全部狀態命名空間。成功時回傳依字典序排序的 `namespaces` 陣列，失敗時回傳 `{ ok: false, namespaces: [], reason, hint }`。
 
 ### 最佳實踐
 
@@ -864,6 +901,17 @@ deleteGlobalState(
 
 透過 `POST /api/state/delete` 刪除指定命名空間的全域狀態，並使讀取快取失效。該操作具備冪等性，狀態不存在時同樣回傳成功。成功時回傳 `{ok: true}`；失敗時回傳 `{ok: false, reason, hint}`。
 
+### listGlobalStateNamespaces
+
+```ts
+listGlobalStateNamespaces(): Promise<
+  | { ok: true, namespaces: string[] }
+  | { ok: false, namespaces: [], reason: string, hint: string }
+>
+```
+
+透過 `POST /api/state/list` 列舉目前使用者已持久化的全部全域狀態命名空間。成功時回傳依字典序排序的 `namespaces` 陣列，失敗時回傳 `{ ok: false, namespaces: [], reason, hint }`。
+
 ### 最佳實踐
 
 - 優先使用 `updateGlobalState()` 進行讀—改—寫，不要手動串接 `getGlobalState()` 與 `setGlobalState()` 或 `patchGlobalState()`。
@@ -919,6 +967,7 @@ if (!result.ok) {
 | `POST` | `/api/state/set` | 請求體：`{ namespace, data }` | `{ ok: true }`，`data` 必須為普通物件 |
 | `POST` | `/api/state/patch` | 請求體：`{ namespace, operations }` 或 `{ namespace, operation }` | `{ ok: true, applied: number, created: boolean }`，衝突回傳 `409` `{ error, code }`，非法操作回傳 `400` |
 | `POST` | `/api/state/delete` | 請求體：`{ namespace }` | `{ ok: true, deleted: boolean }`，冪等 |
+| `GET` / `POST` | `/api/state/list` | — | `{ ok: true, namespaces: string[] }`，依字典序升序 |
 
 ## 聊天生命週期
 

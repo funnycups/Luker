@@ -20,7 +20,7 @@
 - **模式**：只读工具没有副作用；写入工具会修改状态，在模拟评审中默认跳过。
 - **参数**：Agent 调用时提供的字段，按表单填写，无需手写结构描述。
 - **执行内容**：工具实际执行的逻辑。需要编写代码，属于开发者功能，接口说明见[编排器工具 API](/zh-CN/development/extension-api/orchestrator-tools)。
-- **模拟结果**：可选。为写入工具提供一份不修改真实状态的模拟返回，让 AI 迭代在评审时看到接近真实的结构。
+- **模拟结果**：可选。为写入工具提供一份不修改真实状态的模拟返回，便于演练与核对返回结构。
 
 只读工具在模拟评审中真实执行。写入工具提供模拟结果时执行模拟版本，未提供时返回占位结果并标记为未验证。
 
@@ -38,14 +38,14 @@
 
 ## 用 AI 修改工具
 
-[编排 AI 迭代](/zh-CN/features/orchestrator/iteration-studio)可以读取现有工具、检查运行环境、在沙箱中试运行，并把新增或修改放进**改动清单**。批准前不会写入编排配置。
+[工作台 AI 问问](/zh-CN/features/workbench#ai-问问)可以读取现有工具、检查运行环境并直接新增或修改自定义工具，在回复下方展示行级差异与撤销按钮。
 
-来自其他扩展的工具定义不能在工作台 AI 迭代里修改，只能切换启用状态；要改定义，需要回到注册它的扩展。
+来自其他扩展的工具定义不能在此处修改，只能切换启用状态；要修改定义，请前往注册该工具的扩展。
 
 ## 相关页面
 
 - [多 Agent 编排概览](/zh-CN/features/orchestrator/) —— 通用配置与触发时机
-- [编排 AI 迭代](/zh-CN/features/orchestrator/iteration-studio) —— 用自然语言检查与修改工具
+- [工作台 AI 问问](/zh-CN/features/workbench#ai-问问) —— 用自然语言检查与修改工具
 - [Loop 模式](/zh-CN/features/orchestrator/loop) —— 自定义工具最常用的场景
 - [Director 模式](/zh-CN/features/orchestrator/director) —— 主代理与子代理都可以调用自定义工具
 - [编排器工具 API](/zh-CN/development/extension-api/orchestrator-tools) —— 开发者注册工具的接口

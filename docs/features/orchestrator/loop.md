@@ -113,7 +113,7 @@ Confirm Loop is enabled and **Research loop** is selected in the mode picker, th
 ## Related pages
 
 - [Orchestration overview](/features/orchestrator/) — mode selection and shared settings
-- [AI Iteration](/features/orchestrator/iteration-studio) — change Loop configuration in natural language
+- [Workbench AI Assistant](/features/workbench#ai-assistant) — change Loop configuration in natural language
 - [Custom tools](/features/orchestrator/custom-tools) — add capabilities beyond the built-in set
 - [Notes](/features/orchestrator/notes) — saving and tracking plot threads
 - [Memory Graph](/features/memory-graph) — long-term memory Loop can query
