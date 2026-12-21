@@ -6,14 +6,35 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 
 ### Documentation
 
+- Rewrote the [Workbench](/features/workbench) guide around unified **AI Assistant**, relocated [CardApp Studio](/features/cardapp/studio) and walkthrough guides under CardApp, updated [Skills](/features/skills/management) and recipe walkthroughs, and added server-side AI VFS, state namespace enumeration, and Workbench agent tool documentation to [Server Plugin Development](/development/server-plugin) and [Extension API Reference](/development/extension-api/).
 - Added the [Impersonate](/improvements/impersonate) guide covering isolated settings, tool-based reply submission, and multi-draft selection.
 - Updated the [Server Plugin Development](/development/server-plugin) guide with World Info, presets, themes, settings, and groups domain service APIs, atomic theme rename, strict secret resolution helpers, skill inspection, and TypeScript declarations.
 - Updated the [Extension API Reference](/development/extension-api/) guides with atomic lifecycle methods for presets, characters, World Info, chats, and themes alongside selector, tag input, undo toast, and task AI assignment primitives.
 
+### Workbench
+
+- Unified Q&A, AI Iteration, Preset Assistant, and Character Editor Assistant into **AI Assistant** with live troubleshooting, prompt dry-run simulation, isolated regex testing, live browser UI inspection and interaction, and direct editing across character cards, world books, presets, Memory Graph, Multi-Agent Orchestrator, Image Generation, and all five persistent state kinds.
+- Added immediate live UI refresh, inline collapsible unified diff cards, and cross-reload three-way non-destructive undo for **AI Assistant** edits with explicit conflict reporting on overlapping manual changes.
+- Added a header context-usage ring, manual context compaction, and automatic proactive or overflow context compaction with expandable summary dividers in **AI Assistant**.
+- Added **Custom tools** management in **Workbench → Settings** with a built-in web search and webpage reader tool, a syntax-highlighted JavaScript editor, and extension-registered agent tools.
+- Added direct **AI** launch buttons on the Character Card Editor, World Info panel, and OpenAI Preset Manager toolbars alongside guided post-replace world book diff staging and merging in **AI Assistant**.
+- Simplified background AI routing to per-target overrides, shared Workbench defaults, and global auxiliary settings, removing duplicate model and preset slots from Memory Graph, Multi-Agent Orchestrator, and CardApp Studio while exposing connection profile and generation preset selectors directly in native extension settings when Workbench is disabled.
+- Extended Config snapshot backups to preserve per-target preset overrides, automatically migrating legacy iteration preset bindings and dropping deprecated request-binding fields when importing older Config snapshot backups and Preset Packs.
+- Fixed multi-option segmented controls in Workbench extension settings overflowing narrow mobile containers.
+- Fixed interface lag during frequent UI and settings updates while Workbench or confirmation dialogs are open.
+
+### CardApp Studio
+
+- Relocated **CardApp Studio** into the built-in **CardApp** extension and unified its AI connection and preset configuration under **CardApp** settings and **Workbench → API & Presets**.
+
+### Skills
+
+- Added the dedicated **Workbench** skill scope isolated from roleplay scopes, shipped bundled Workbench assistant skills manageable in **Browse bundled**, and added interactive skill chips with **Manage skills...** under **Workbench → Settings**.
+
 ### Image Generation
 
 - Redesigned the Image Generation settings panel to separate pixel budget, resolution tier, and default aspect ratio by backend capability with live dimension previews, natural-language prefix reminders, collapsed classic trigger options, and a Workbench Image Studio top-bar shortcut.
-- Added native resolution tier support for Google AI Gemini 3, OpenRouter, and xAI Grok Imagine, and fixed dynamic aspect ratios, proportional size clamping, and unsupported parameter filtering across image backends.
+- Added native resolution tier support for Google AI Gemini 3 and Imagen 4, OpenRouter, and xAI Grok Imagine, and fixed dynamic aspect ratios, proportional size clamping, and unsupported parameter filtering across image backends.
 - Added NovelAI Diffusion V5 support, covering V5 Full, V5 Curated, V5 Full Medium Effort, and multi-image Precise Reference with character, style, and outfit references.
 - Fixed opening Image Generation in Workbench freezing the application or sending repeated ComfyUI workflow requests.
 - Fixed image generation failing or aborting when switching the app to the background before the result finishes returning.
@@ -49,7 +70,7 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Updated TTS attribution, slow-regex AI diagnosis, and Image Generation prompt, studio, and character profile agent tasks to inherit the global auxiliary model and preset when their own slots are left empty.
 - Changed the default API to Chat Completion with Custom (OpenAI-compatible) as the default source.
 - Separated legacy reverse proxy routing from Base URL routing, preserving existing proxy paths, proxy credentials, and unmigrated connection profiles.
-- Fixed Vertex AI and Image Captioning Base URL routing and enabled keyless Base URL connection checks.
+- Unified Base URL overrides and keyless custom endpoint support across cloud Chat Completion, Image Captioning, and Image Generation sources, and removed the discontinued CometAPI provider.
 - Fixed Image Captioning vision model list requests for Mistral, xAI, and Moonshot ignoring custom Base URLs, reverse proxies, and per-request saved API keys.
 - Fixed OpenAI and Google video generation aborting prematurely or ignoring custom endpoints, and forwarded configured custom headers on local text completion backend requests.
 - Removed the fixed timer timeout from embedding requests.
@@ -79,13 +100,6 @@ This changelog covers every Luker release, from v1.0.0 to the current developmen
 - Fixed edits to character-bound presets being lost or written to another character when switching characters or presets within the save debounce window.
 - Fixed character-bound preset states using storage-incompatible keys and leaving orphaned records when presets or characters are renamed or deleted.
 - Fixed lazy-loaded presets issuing repeated synchronous requests and non-OpenAI background preloading desynchronizing preset dropdown values or restoring deleted presets.
-
-### Workbench
-
-- Simplified background AI routing to per-target overrides, shared Workbench defaults, and global auxiliary settings, removing duplicate model and preset slots from Memory Graph, Multi-Agent Orchestrator, and Character Editor Assistant while exposing connection profile and generation preset selectors directly in native extension settings when Workbench is disabled.
-- Extended Config snapshot backups to preserve per-target preset overrides, automatically migrating legacy iteration preset bindings and dropping deprecated request-binding fields when importing older Config snapshot backups and Preset Packs.
-- Fixed multi-option segmented controls in Workbench extension settings overflowing narrow mobile containers.
-- Fixed interface lag during frequent UI and settings updates while Workbench or confirmation dialogs are open.
 
 ### Request Inspector
 
