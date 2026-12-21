@@ -88,21 +88,36 @@ export function migrateCharacterFilter(entry) {
         return true;
     }
 
-    // Normalize non-array to empty array
+    // Missing or null characterFilter is the normal on-disk shape for untouched entries:
+    // normalize in memory without marking migrated so pure reads never trigger saves.
+    if (entry.characterFilter === undefined || entry.characterFilter === null) {
+        entry.characterFilter = [];
+        return false;
+    }
+
+    // Normalize non-array malformed values to an empty array and mark migrated
     if (!Array.isArray(entry.characterFilter)) {
         entry.characterFilter = [];
         return true;
     }
 
     // Intermediate array format: items may have boolean 'exclude' instead of 'state'
+    let migrated = false;
     for (const item of entry.characterFilter) {
+        if (!item || typeof item !== 'object') {
+            continue;
+        }
         if (!item.state || !Object.values(CHARACTER_FILTER_STATES).includes(item.state)) {
             item.state = item.exclude ? CHARACTER_FILTER_STATES.EXCLUDED : CHARACTER_FILTER_STATES.ONE_OF;
             delete item.exclude;
+            migrated = true;
+        } else if (Object.hasOwn(item, 'exclude')) {
+            delete item.exclude;
+            migrated = true;
         }
     }
 
-    return false;
+    return migrated;
 }
 
 /**

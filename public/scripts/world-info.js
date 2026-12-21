@@ -2456,7 +2456,17 @@ export async function showWorldEditor(name) {
  * @return {Promise<Object|null>} A promise that resolves to the loaded world information, or null if the request fails.
  */
 export async function loadWorldInfoBatch(names) {
-    return worldInfoPersistence.loadWorldInfoBatch(names);
+    const result = await worldInfoPersistence.loadWorldInfoBatch(names);
+    if (result instanceof Map) {
+        for (const data of result.values()) {
+            if (data?.entries) {
+                for (const entry of Object.values(data.entries)) {
+                    migrateCharacterFilter(entry);
+                }
+            }
+        }
+    }
+    return result;
 }
 
 export async function loadWorldInfo(name) {
@@ -10470,6 +10480,7 @@ export function convertCharacterBook(characterBook) {
             matchCreatorNotes: entry.extensions?.match_creator_notes ?? false,
             extensions: entry.extensions ?? {},
             triggers: entry.extensions?.triggers || [],
+            characterFilter: [],
             ignoreBudget: entry.extensions?.ignore_budget ?? false,
         };
     });

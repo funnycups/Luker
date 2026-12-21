@@ -28,14 +28,24 @@ describe('migrateCharacterFilter', () => {
         expect(evaluateCharacterFilter(entry.characterFilter, { character: 'Carol', tags: ['t1'] }).pass).toBe(false);
     });
 
-    test('a missing filter becomes an empty one, and the intermediate boolean format gets a state', () => {
-        const none = { uid: 4 };
-        expect(migrateCharacterFilter(none)).toBe(true);
-        expect(none.characterFilter).toEqual([]);
+    test('missing or null filters normalize in memory without triggering migration save, while intermediate array formats report migration', () => {
+        const absent = { uid: 4 };
+        expect(migrateCharacterFilter(absent)).toBe(false);
+        expect(absent.characterFilter).toEqual([]);
+
+        const nullable = { uid: 41, characterFilter: null };
+        expect(migrateCharacterFilter(nullable)).toBe(false);
+        expect(nullable.characterFilter).toEqual([]);
 
         const intermediate = { uid: 5, characterFilter: [{ type: CHARACTER, name: 'Alice', exclude: true }, { type: TAG, name: 't1' }] };
-        migrateCharacterFilter(intermediate);
+        expect(migrateCharacterFilter(intermediate)).toBe(true);
         expect(intermediate.characterFilter).toEqual([item(CHARACTER, 'Alice', EXCLUDED), item(TAG, 't1', ONE_OF)]);
+        // Second pass on already-migrated array is a no-op
+        expect(migrateCharacterFilter(intermediate)).toBe(false);
+
+        const strayExclude = { uid: 51, characterFilter: [{ type: CHARACTER, name: 'Alice', state: ONE_OF, exclude: false }] };
+        expect(migrateCharacterFilter(strayExclude)).toBe(true);
+        expect(strayExclude.characterFilter).toEqual([item(CHARACTER, 'Alice', ONE_OF)]);
     });
 
     test('an entry already in the current format is left alone', () => {
