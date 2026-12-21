@@ -917,6 +917,15 @@ describe('workbench mobile viewport & preventScroll focus', () => {
     });
 
     test('Ask page preserves scrolled-up position across mid-flight tool reads and answer completion', async () => {
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const body = init.body ? JSON.parse(init.body) : {};
+            if (url === '/api/ai/turns/begin') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId }) };
+            if (url === '/api/ai/turns/finalize') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId, changes: [] }) };
+            if (url === '/api/ai/vfs/bash') return { ok: true, status: 200, json: async () => ({ exitCode: 0, stdout: 'ok\n', stderr: '', totalBytes: 3, totalLines: 1 }) };
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        });
+        try {
         const flush = async () => {
             for (let i = 0; i < 6; i++) await Promise.resolve();
             await new Promise((r) => requestAnimationFrame(r));
@@ -995,15 +1004,18 @@ describe('workbench mobile viewport & preventScroll focus', () => {
         body.scrollTop = 220;
         body.dispatchEvent(new Event('scroll'));
 
-        resolveCall1({ text: '', calls: [{ id: 'a1', name: 'wb_list_requests', args: {} }] });
+        resolveCall1({ text: '', calls: [{ id: 'a1', name: 'wb_bash', args: { command: 'ls /runtime/requests' } }] });
         await flush();
         expect(body.scrollTop).toBe(220);
 
-        resolveCall2({ text: '', calls: [{ id: 'a2', name: 'wb_answer', args: { text: 'Done reading' } }] });
+        resolveCall2({ text: 'Done reading', calls: [] });
         await flush();
         expect(body.scrollTop).toBe(220);
 
         page.destroy();
+        } finally {
+            globalThis.fetch = origFetch;
+        }
     });
 
     test('Workbench shell keeps mobile rail DOM and scrollLeft intact on background reload when tabs are unchanged', async () => {
@@ -1046,6 +1058,14 @@ describe('workbench mobile viewport & preventScroll focus', () => {
     });
 
     test('Ask page show() resets stale session when character or chat changed while hidden', async () => {
+        const origFetch = globalThis.fetch;
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            const body = init.body ? JSON.parse(init.body) : {};
+            if (url === '/api/ai/turns/begin') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId }) };
+            if (url === '/api/ai/turns/finalize') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId, changes: [] }) };
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        });
+        try {
         const flush = async () => {
             for (let i = 0; i < 6; i++) await Promise.resolve();
             await new Promise((r) => setTimeout(r, 10));
@@ -1129,6 +1149,9 @@ describe('workbench mobile viewport & preventScroll focus', () => {
 
         expect(page.el.textContent).not.toContain('Answer for alice.png');
         page.destroy();
+        } finally {
+            globalThis.fetch = origFetch;
+        }
     });
 
     test('mobile CSS invariants: mlens lw-seg wraps, no transparent color-mix in settings.css, chat message content-visibility, and compact chat-head wraps', () => {

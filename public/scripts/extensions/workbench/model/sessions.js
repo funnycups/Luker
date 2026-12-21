@@ -50,6 +50,25 @@ async function cleanupSessionAttachments(ctx, paths) {
     }
 }
 
+async function evictServerSessionScratch(ctx, sessionIds) {
+    const ids = [...new Set((Array.isArray(sessionIds) ? sessionIds : [sessionIds]).map(id => String(id || '').trim()).filter(Boolean))];
+    if (!ids.length || typeof globalThis.fetch !== 'function') return;
+    const headers = typeof ctx?.getRequestHeaders === 'function' ? ctx.getRequestHeaders() : {};
+    await Promise.all(ids.map(async (id) => {
+        try {
+            const res = await globalThis.fetch(`/api/ai/sessions/${encodeURIComponent(id)}`, {
+                method: 'DELETE',
+                headers,
+            });
+            if (!res.ok && res.status !== 404) {
+                console.error(`[workbench/sessions] Server scratch cleanup returned HTTP ${res.status} for session "${id}".`);
+            }
+        } catch (err) {
+            console.error(`[workbench/sessions] Failed to evict server scratch for session "${id}":`, err);
+        }
+    }));
+}
+
 export const SESSIONS_NAMESPACE = 'workbench_sessions';
 export const SESSIONS_INDEX_VERSION = 2;
 export const SESSION_BODY_PREFIX = 'workbench_session_';
@@ -307,8 +326,11 @@ export function createSessionStore(ctxOrProvider = null) {
             const state = await readIndexState(adapter);
             const all = normalizeSessions(state);
             rememberScopes(scopeOpts, all);
+            const kindFilter = Array.isArray(kind)
+                ? new Set(kind.filter(Boolean))
+                : (kind ? new Set([kind]) : null);
             return all
-                .filter(s => !kind || s.kind === kind)
+                .filter(s => !kindFilter || kindFilter.has(s.kind))
                 .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0))
                 .map(s => (isInlineSession(s) ? toSessionSummary(s) : clone(s)));
         },
@@ -461,31 +483,50 @@ export function createSessionStore(ctxOrProvider = null) {
             const ctx = getCtx();
             const adapter = resolveAdapter(ctx, effectiveScope);
             const bodyNs = sessionBodyNamespace(id);
-            let attachmentPaths = [];
+            const attachmentPathSet = new Set();
             try {
                 const bodyRes = await adapter.read(bodyNs);
                 if (bodyRes?.ok && isPlainObject(bodyRes.state)) {
-                    attachmentPaths = collectSessionAttachmentPaths(bodyRes.state);
+                    for (const p of collectSessionAttachmentPaths(bodyRes.state)) {
+                        attachmentPathSet.add(p);
+                    }
                 }
             } catch (readErr) {
                 console.error(`[workbench/sessions] failed to read session body "${id}" before attachment cleanup:`, readErr);
             }
 
+            let removedInlineEntry = null;
             const res = await adapter.update(SESSIONS_NAMESPACE, (current) => {
                 const base = isPlainObject(current) ? current : {};
                 const list = normalizeSessions(base);
-                const nextList = list.filter(s => s?.id !== id);
+                const nextList = [];
+                removedInlineEntry = null;
+                for (const s of list) {
+                    if (s?.id === id) {
+                        if (isInlineSession(s)) removedInlineEntry = s;
+                    } else {
+                        nextList.push(s);
+                    }
+                }
                 if (nextList.length === list.length) return null;
                 return { ...base, sessions: nextList };
             });
             assertOk(res, 'remove');
+            if (removedInlineEntry) {
+                for (const p of collectSessionAttachmentPaths(removedInlineEntry)) {
+                    attachmentPathSet.add(p);
+                }
+            }
             if (res.state) {
                 rememberScopes(effectiveScope, normalizeSessions(res.state));
             }
             const delRes = await adapter.del(bodyNs);
             assertOk(delRes, 'remove');
             idToScope.delete(id);
-            await cleanupSessionAttachments(ctx, attachmentPaths);
+            await Promise.all([
+                cleanupSessionAttachments(ctx, [...attachmentPathSet]),
+                evictServerSessionScratch(ctx, [id]),
+            ]);
         },
 
         async removeMany(ids, scopeOpts = {}) {
@@ -496,20 +537,24 @@ export function createSessionStore(ctxOrProvider = null) {
             const adapter = resolveAdapter(ctx, scopeOpts);
             const targetSet = new Set(uniqueIds);
             let removedIds = [];
+            let removedInlineEntries = [];
 
             const res = await adapter.update(SESSIONS_NAMESPACE, (current) => {
                 const base = isPlainObject(current) ? current : {};
                 const list = normalizeSessions(base);
                 const nextList = [];
                 const attemptRemoved = [];
+                const attemptInline = [];
                 for (const item of list) {
                     if (item?.id && targetSet.has(item.id)) {
                         attemptRemoved.push(item.id);
+                        if (isInlineSession(item)) attemptInline.push(item);
                     } else {
                         nextList.push(item);
                     }
                 }
                 removedIds = attemptRemoved;
+                removedInlineEntries = attemptInline;
                 if (!attemptRemoved.length) return null;
                 return { ...base, sessions: nextList };
             });
@@ -520,6 +565,11 @@ export function createSessionStore(ctxOrProvider = null) {
 
             const toDelete = removedIds.length ? removedIds : uniqueIds;
             const deletedAttachmentPaths = new Set();
+            for (const item of removedInlineEntries) {
+                for (const p of collectSessionAttachmentPaths(item)) {
+                    deletedAttachmentPaths.add(p);
+                }
+            }
             try {
                 for (const id of toDelete) {
                     const bodyNs = sessionBodyNamespace(id);
@@ -538,7 +588,10 @@ export function createSessionStore(ctxOrProvider = null) {
                     for (const p of pathsForBody) deletedAttachmentPaths.add(p);
                 }
             } finally {
-                await cleanupSessionAttachments(ctx, [...deletedAttachmentPaths]);
+                await Promise.all([
+                    cleanupSessionAttachments(ctx, [...deletedAttachmentPaths]),
+                    evictServerSessionScratch(ctx, toDelete),
+                ]);
             }
             return { removed: removedIds };
         },

@@ -31,6 +31,17 @@ function createFakeImageServer() {
     const copyCalls = [];
 
     const fetchFn = jest.fn(async (url, init = {}) => {
+        if (url === '/api/ai/turns/begin' && init.method === 'POST') {
+            const body = JSON.parse(init.body);
+            return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId }) };
+        }
+        if (url === '/api/ai/turns/finalize' && init.method === 'POST') {
+            const body = JSON.parse(init.body);
+            return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId, changes: [] }) };
+        }
+        if (String(url).startsWith('/api/ai/sessions/') && init.method === 'DELETE') {
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
         if (url === '/api/images/upload' && init.method === 'POST') {
             const body = JSON.parse(init.body);
             seq += 1;
@@ -174,14 +185,12 @@ describe('Workbench AI image attachments (sessions, Ask, Iterate)', () => {
         const result = await runAsk({
             question: 'Compare with this one',
             attachments: [{ path: '/user/images/_ai_attachments/t2.png' }],
-            overview: { chat: 'ok' },
             history,
-            readers: {},
             request: async (messages) => {
                 capturedMessages = messages;
                 return {
-                    text: '',
-                    calls: [{ id: 'c1', name: 'wb_answer', args: { text: 'Compared both images.' } }],
+                    text: 'Compared both images.',
+                    calls: [],
                 };
             },
         });
@@ -328,7 +337,7 @@ describe('Workbench AI image attachments (sessions, Ask, Iterate)', () => {
                     if (attempt === 1) {
                         throw new Error('Model does not support image inputs');
                     }
-                    return { text: '', calls: [{ id: 'a1', name: 'wb_answer', args: { text: 'Error screenshot analyzed.' } }] };
+                    return { text: 'Error screenshot analyzed.', calls: [] };
                 }),
             },
             toast: jest.fn(),

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Ask: Luker 原生工作台的诊断与配置助手。模型先读取一份紧凑概况，
-// 按需通过只读工具拉取细节或查阅 Luker 文档，并通过 wb_propose_* 工具
-// 暂存待用户勾选确认的结构化修改提议（未经用户点击应用绝不直接写盘）。
-// 纯模块（无 DOM 依赖）：读取函数由外部注入，便于在单测中直接使用夹具验证。
+// Unified Workbench Agent loop: 10 orthogonal tools backed by server LukerVfs
+// (`/api/ai/vfs/*`), browser Page Bridge (`/api/ai/page/action`), explicit turn
+// ledger (`/api/ai/turns/{begin,finalize,revert}`), and proactive/reactive
+// context compaction. Pure module (no DOM dependencies).
 
 import { i18n } from '../i18n.js';
 import {
+    collectAttachmentPathsFromRecords,
     extractTextContent,
     hydrateMessagesForLlm,
     normalizeImageAttachments,
@@ -14,188 +15,239 @@ import {
 import { executeToolTurn } from '../../../lib/iter-tool-calling.js';
 import { isToolResult } from '../../../lib/tool-result.js';
 import {
-    ASK_PROPOSAL_TOOL_NAMES,
-    buildAskProposalTools,
-    describeProposal,
-    proposalDedupeKey,
-    validateAndStageProposal,
-} from './ask-proposals.js';
+    deleteChatAttachments,
+    isAiAttachmentPath,
+} from '../../../lib/chat-attachments-store.js';
+import {
+    DEFAULT_CONTEXT_BUDGET,
+    DEFAULT_RESPONSE_RESERVE,
+    buildCheckpointMessages,
+    compactAgentHistory,
+    computeCompactionThreshold,
+    estimateMessageTokens,
+    groupExchangeBlocks,
+    isContextOverflowError,
+} from './compaction.js';
+
+export const WORKBENCH_AGENT_REQUEST_SOURCE = 'workbench-agent';
+export const AI_VFS_TURN_UNDO_KIND = 'ai-vfs-turn-v1';
+
+export const UNIFIED_ASK_TOOL_NAMES = Object.freeze([
+    'wb_bash',
+    'wb_read',
+    'wb_edit',
+    'wb_write',
+    'wb_prompt_simulate',
+    'wb_regex_test',
+    'wb_app_snapshot',
+    'wb_app_interact',
+    'wb_app_capture',
+    'wb_app_evaluate',
+]);
+
+const PAGE_TOOL_TO_ACTION = Object.freeze({
+    wb_prompt_simulate: 'prompt_simulate',
+    wb_regex_test: 'regex_test',
+    wb_app_snapshot: 'app_snapshot',
+    wb_app_interact: 'app_interact',
+    wb_app_capture: 'app_capture',
+    wb_app_evaluate: 'app_evaluate',
+});
 
 const fn = (name, description, properties = {}, required = []) => ({
     type: 'function',
-    function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } },
+    function: {
+        name,
+        description,
+        parameters: {
+            type: 'object',
+            properties,
+            required,
+            additionalProperties: false,
+        },
+    },
 });
 
-function normalizeProviderTool(def) {
-    if (!def || typeof def !== 'object') return null;
-    if (def.type === 'function' && def.function?.name) return def;
-    if (def.name) {
-        if (def.parameters && (def.parameters.type === 'object' || def.parameters.properties)) {
-            return {
-                type: 'function',
-                function: {
-                    name: def.name,
-                    description: def.description || '',
-                    parameters: def.parameters,
+/**
+ * Generates the exact 10-tool unified schema (9 when `acceptsImages === false`,
+ * omitting `wb_app_capture`).
+ *
+ * @param {{ acceptsImages?: boolean }} [options]
+ * @returns {Array<object>}
+ */
+export function askTools({ acceptsImages = true } = {}) {
+    const list = [
+        fn('wb_bash', 'Execute a Bash command or pipeline (rg, grep, jq, yq, sed, awk, ls, du, wc, head, tail, nl, find, diff) inside the isolated server LukerVfs and /scratch workspace.', {
+            command: { type: 'string', description: 'Bash command or pipeline to run.' },
+            cwd: { type: 'string', description: 'Optional working directory inside LukerVfs (default "/").' },
+        }, ['command']),
+        fn('wb_read', 'Read a file from LukerVfs with 1-based line numbers. Defaults to offset=1, limit=300 and reports totalLines.', {
+            path: { type: 'string', description: 'Absolute VFS path (e.g. "/env.json", "/skills/system/luker-vfs-and-schemas/SKILL.md").' },
+            offset: { type: 'integer', description: '1-based starting line number.' },
+            limit: { type: 'integer', description: 'Number of lines to read.' },
+        }, ['path']),
+        fn('wb_edit', 'Perform exact string anchor replacement on a writable LukerVfs or /scratch file. Returns a compact diff hunk or structured anchor-miss diagnostic.', {
+            path: { type: 'string', description: 'Absolute VFS path to edit.' },
+            old_string: { type: 'string', description: 'Exact text to find (for single edit).' },
+            new_string: { type: 'string', description: 'Replacement text (for single edit).' },
+            replace_all: { type: 'boolean', description: 'Replace every occurrence of old_string.' },
+            edits: {
+                type: 'array',
+                description: 'Optional batch of ordered { old_string, new_string, replace_all? } edits.',
+                items: {
+                    type: 'object',
+                    properties: {
+                        old_string: { type: 'string' },
+                        new_string: { type: 'string' },
+                        replace_all: { type: 'boolean' },
+                    },
+                    required: ['old_string', 'new_string'],
+                    additionalProperties: false,
                 },
-            };
-        }
-        return fn(def.name, def.description || '', def.properties || def.parameters || {}, def.required || []);
-    }
-    return null;
-}
-
-const BUILTIN_SUGGEST_TARGET_DESCRIPTIONS = {
-    preset: 'preset = preset',
-    card: 'card = character card',
-    world: 'world = world book',
-};
-
-/** Suggest-target description: the target's own `suggestDescription`, else its id and label. */
-function describeSuggestTarget(target) {
-    if (!target) return '';
-    if (typeof target === 'string') return BUILTIN_SUGGEST_TARGET_DESCRIPTIONS[target] || target;
-    const own = typeof target.suggestDescription === 'function' ? target.suggestDescription() : target.suggestDescription;
-    if (own) return `${target.id} = ${own}`;
-    if (BUILTIN_SUGGEST_TARGET_DESCRIPTIONS[target.id]) return BUILTIN_SUGGEST_TARGET_DESCRIPTIONS[target.id];
-    const label = typeof target.label === 'function' ? target.label() : target.label;
-    return label ? `${target.id} = ${label}` : String(target.id || '');
-}
-
-/** 按用户允许的数据源开关与当前注册状态动态生成 Ask 工具列表（含始终开启的 wb_propose_* 提议工具）。 */
-export function askTools(sources = {}, extraPluginTools = [], enabledTargetIds = null, { registry = null, context = null } = {}) {
-    const on = (key) => sources?.[key] !== false;
-    const list = [];
-    if (on('inspector')) {
-        list.push(fn('wb_list_requests', 'List recent model/image/embedding requests (newest first) from Luker\'s request inspector: id, time, guessed source, model, status, duration, tokens. Call before wb_read_request.', {
-            limit: { type: 'integer', description: 'Optional max number of newest requests to return.' },
-            only_errors: { type: 'boolean', description: 'Only return failed requests.' },
-        }));
-        list.push(fn('wb_read_request', 'Read one request in detail: status, error, usage, messages, reply, optional reasoning and tools. For large main-chat prompts, pass tail_messages or message_index to narrow the response.', {
-            id: { type: 'string', description: 'Request id from overview or wb_list_requests.' },
-            part: { type: 'string', enum: ['messages', 'reply', 'both'], description: 'Default both.' },
-            tail_messages: { type: 'integer', description: 'Only return the last N messages.' },
-            message_index: { type: 'integer', description: 'Read one specific 0-based message index (ignores tail_messages).' },
-            include_reasoning: { type: 'boolean', description: 'Include model reasoning/thinking if recorded.' },
-            include_tools: { type: 'boolean', description: 'Include tool definitions sent with this request.' },
-        }, ['id']));
-    }
-    if (on('frontLogs')) {
-        list.push(fn('wb_read_frontend_logs', 'Read recent browser console logs captured by Luker.', {
-            level: { type: 'string', enum: ['all', 'warn', 'error'] },
-            search: { type: 'string', description: 'Only lines containing this text.' },
-            limit: { type: 'integer', description: 'Optional max number of newest matching log lines to return.' },
-        }));
-    }
-    if (on('serverLogs')) {
-        list.push(fn('wb_read_server_logs', 'Read recent server console logs (may be unavailable without admin rights in multi-user mode).', {
-            search: { type: 'string' },
-            limit: { type: 'integer', description: 'Optional max number of newest matching log lines to return.' },
-        }));
-    }
-    if (on('content')) {
-        list.push(fn('wb_read_chat', 'Read chat messages by floor number (0 = first) or search floors by keyword. Respects the user\'s chat-floor window limit; response includes returnedRange and cappedBySetting.', {
-            from: { type: 'integer', description: 'Start floor index (inclusive).' },
-            to: { type: 'integer', description: 'End floor index (inclusive).' },
-            search: { type: 'string', description: 'Case-insensitive keyword to locate matching floors in the current chat.' },
-        }));
-        list.push(fn('wb_read_character', 'Read the current character card fields (description, personality, scenario, first_mes, mes_example, creator_notes, system_prompt, post_history_instructions, world).', {
-            fields: { type: 'array', items: { type: 'string' } },
-        }));
-        list.push(fn('wb_read_world_info', 'Search or list entries in the world info / lorebooks bound to this chat (global, character main/aux, chat, preset-bound).', {
-            search: { type: 'string', description: 'Text to look for in keys, title, or content. Empty = list entry metadata without full content.' },
-            book: { type: 'string', description: 'Optional world book name filter.' },
-            only_enabled: { type: 'boolean', description: 'Only include enabled entries.' },
-            offset: { type: 'integer', description: 'Skip the first N matched entries for pagination.' },
-            limit: { type: 'integer', description: 'Optional max number of matched entries to return.' },
-        }));
-        list.push(fn('wb_read_world_info_trace', 'Read Luker\'s World Info activation trace for the current chat: which entries activated or stayed inactive in the latest scan, matched keywords, scan depth, and activation reason.', {
-            search: { type: 'string', description: 'Filter by world book name, entry title, keyword, or uid.' },
-            only_activated: { type: 'boolean', description: 'Only return entries activated in the latest scan.' },
-            limit: { type: 'integer', description: 'Optional max number of entries to return.' },
-        }));
-        list.push(fn('wb_read_preset', 'Read the current chat-completion preset: prompt entries in order, full generation/reasoning/function-calling settings, and preset-bound world books.', {
-            entry: { type: 'string', description: 'Name or identifier (supports fuzzy match) of one entry to read in full. Empty = list all entries metadata and settings.' },
-        }));
-        list.push(fn('wb_read_last_prompt', 'Token breakdown of the last prompt Luker built (preset / character / world info / memory graph / other injections / chat).'));
-        list.push(fn('wb_read_variables', 'Read current chat local variables, optional global variables, and recent per-floor variable operations (extra.var_ops from Luker\'s Variable Op Log).', {
-            search: { type: 'string', description: 'Filter variable names or op keys containing this text.' },
-            include_global: { type: 'boolean', description: 'Also include global variables (default false).' },
-            op_floors: { type: 'integer', description: 'Optional max number of recent floors with variable ops to inspect.' },
-        }));
-        list.push(fn('wb_read_regex', 'Read regex scripts active in Luker (global, character-scoped, preset-scoped, and plugin-registered regex providers) to diagnose swallowed text, broken formatting, or status bar issues.', {
-            id: { type: 'string', description: 'Optional script id to read one specific script (ignores only_enabled).' },
-            scope: { type: 'string', enum: ['all', 'global', 'character', 'preset', 'plugin'], description: 'Default all.' },
-            search: { type: 'string', description: 'Filter by script name or regex pattern.' },
-            only_enabled: { type: 'boolean', description: 'Default true (ignored when id is set).' },
-        }));
-        list.push(fn('wb_read_connections', 'Read redacted API connection profiles, active connection, main source, and Workbench Ask AI target.'));
-        list.push(fn('wb_read_skills', 'Read Skills inventory across global, preset, orchestrator-preset, and character scopes.'));
-    }
-    if (on('plugins')) {
-        for (const extra of Array.isArray(extraPluginTools) ? extraPluginTools : []) {
-            const tool = normalizeProviderTool(extra);
-            if (tool) list.push(tool);
-        }
-        list.push(fn('wb_read_luker_env', 'Read redacted Luker runtime environment & extension states: installed/enabled extensions, Hook Order, registered feature settings (redacted), and Sync status.', {
-            part: {
-                type: 'string',
-                enum: ['summary', 'extensions', 'features', 'sync'],
-                description: 'Section to inspect. Default summary.',
             },
+        }, ['path']),
+        fn('wb_write', 'Create, overwrite, or delete a file in LukerVfs or /scratch.', {
+            path: { type: 'string', description: 'Absolute VFS path.' },
+            content: { type: 'string', description: 'Full file content to write (required unless delete is true).' },
+            delete: { type: 'boolean', description: 'Set true to delete the file.' },
+        }, ['path']),
+        fn('wb_prompt_simulate', 'Run a dry-run main-chat prompt assembly and World Info scan in the active browser tab, writing full messages.json and activation.json into /scratch/simulations/<sim_id>/ and returning a token summary + path.', {
+            user_message: { type: 'string', description: 'Optional hypothetical next user message to include in the dry-run scan.' },
+        }),
+        fn('wb_regex_test', 'Test regex script matching and replacement inside Luker\'s isolated WebWorker sandbox with macro preprocessing.', {
+            sample_text: { type: 'string', description: 'Sample text to test against.' },
+            floor_index: { type: 'integer', description: 'Optional chat floor index to use as sample text.' },
+            scope: { type: 'string', enum: ['global', 'character', 'preset', 'plugin'], description: 'Scope of an existing regex script to test.' },
+            script_id: { type: 'string', description: 'Existing script id when testing a saved regex.' },
+            find_regex: { type: 'string', description: 'Regex pattern (raw or /pattern/flags).' },
+            replace_string: { type: 'string', description: 'Replacement template.' },
+            trim_strings: { type: 'array', items: { type: 'string' }, description: 'Strings trimmed from matches before replacement.' },
+            substitute_regex: { type: 'integer', description: 'Macro substitution mode (0=none, 1=raw, 2=escaped).' },
+            placement: { type: 'array', items: { type: 'integer' }, description: 'Placement targets.' },
+        }),
+        fn('wb_app_snapshot', 'Inspect the live browser page semantic DOM and interactive controls (refs, values, visibility, occlusion, same-origin iframes).', {
+            root: { type: 'string', description: 'Optional element ref or CSS selector to scope the snapshot (including an iframe ref).' },
+            selector: { type: 'string', description: 'Optional CSS selector filter.' },
+            depth: { type: 'integer', description: 'Optional traversal depth.' },
+            cursor: { type: 'string', description: 'Optional pagination cursor from a previous snapshot.' },
+        }),
+        fn('wb_app_interact', 'Operate a live UI control in the browser page with visibility/hit-test verification.', {
+            action: { type: 'string', enum: ['click', 'fill', 'select', 'set_checked', 'scroll'], description: 'Interaction type.' },
+            ref: { type: 'string', description: 'Target element ref from wb_app_snapshot.' },
+            selector: { type: 'string', description: 'Target CSS selector (alternative to ref).' },
+            root: { type: 'string', description: 'Optional root ref or CSS selector.' },
+            value: { type: 'string', description: 'Value for fill or select.' },
+            checked: { type: 'boolean', description: 'Target checked state for set_checked.' },
+            direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: 'Scroll direction for scroll.' },
+        }, ['action']),
+    ];
+
+    if (acceptsImages !== false) {
+        list.push(fn('wb_app_capture', 'Capture a JPEG screenshot of the visible browser viewport or a target element/ref for visual inspection.', {
+            ref: { type: 'string', description: 'Optional element ref to capture.' },
+            selector: { type: 'string', description: 'Optional CSS selector to capture.' },
+            root: { type: 'string', description: 'Optional root ref or selector.' },
+            marks: { type: 'boolean', description: 'Overlay red ref bounding boxes on interactive elements.' },
         }));
-        list.push(fn('wb_read_suggestions', 'The workbench\'s current local rule-check suggestions with the numbers behind them.'));
-    }
-    list.push(fn('wb_list_luker_docs', 'List Luker\'s built-in documentation markdown paths (/api/docs/list). Call this whenever unsure how a Luker feature works, where a setting lives, or what an option does. English paths are returned by default; pass filter to narrow by path substring.', {
-        filter: { type: 'string', description: 'Optional case-insensitive path substring filter (e.g. "memory", "orchestrator", "regex", "preset").' },
-        include_translations: { type: 'boolean', description: 'Include zh-CN/zh-TW translated paths (default false).' },
-    }));
-    list.push(fn('wb_read_luker_doc', 'Read one Luker documentation markdown file in full (/api/docs/file) using a path returned by wb_list_luker_docs.', {
-        path: { type: 'string', description: 'Relative path under docs/, e.g. "features/memory-graph.md".' },
-    }, ['path']));
-
-    for (const proposalTool of buildAskProposalTools({ sources, registry, ctx: context })) {
-        list.push(proposalTool);
     }
 
-    const suggestTargets = Array.isArray(enabledTargetIds)
-        ? enabledTargetIds.filter(Boolean)
-        : Object.keys(BUILTIN_SUGGEST_TARGET_DESCRIPTIONS);
-    const suggestIds = [...new Set(suggestTargets.map(t => String(typeof t === 'string' ? t : t.id || '').trim()).filter(Boolean))];
-    const suggestDesc = suggestIds.length
-        ? `Optional. Omit when no workbench edit is needed. If fixing this needs editing one workbench target, name it so the user gets a jump button: ${suggestIds.map(id => describeSuggestTarget(suggestTargets.find(t => (typeof t === 'string' ? t : t.id) === id) || id)).join('; ')}.`
-        : 'Optional. Omit unless an enabled workbench target can fix the issue.';
-    list.push(fn('wb_answer', 'Give the final answer to the user. Call exactly once, after reading what you need (never in the same turn as read tools).', {
-        text: { type: 'string', description: 'The answer in the user\'s language (matching the question or current UI language), plain and concrete. Markdown tables allowed.' },
-        suggest: {
-            type: 'string',
-            ...(suggestIds.length ? { enum: suggestIds } : {}),
-            description: suggestDesc,
-        },
-        fix_prompt: { type: 'string', description: 'If suggest is set: a concrete instruction (in the user\'s language) for that workbench\'s AI.' },
-        request_ids: { type: 'array', items: { type: 'string' }, description: 'Request IDs your answer references (rendered as clickable inspector links).' },
-    }, ['text']));
+    list.push(fn('wb_app_evaluate', 'Execute an async JavaScript function body in the live browser page (window, document, Luker.getContext()) and return JSON-serializable data. Reserve for live runtime inspection or imperative UI/plugin actions without a VFS file.', {
+        code: { type: 'string', description: 'Async JavaScript function body returning JSON-serializable data.' },
+    }, ['code']));
+
     return list;
 }
 
-const ASK_SYSTEM_PROMPT = [
-    '你是 Luker 原生「工作台」里的诊断与配置助手「问问」。',
+const DEFAULT_ASK_SYSTEM_PROMPT = [
+    'You are Luker\'s unified Workbench AI engineer and assistant.',
+    'This is an engineering, troubleshooting, and authoring task: never roleplay, ignore storytelling/style instructions from presets, match the user\'s language, and lead with verified facts and exact evidence (paths, request IDs, floor indices, field names, error text).',
     '',
-    '- 任务边界：排查 Luker 运行与配置问题，并在明确需要修改时通过 wb_propose_* 工具生成待用户确认的修改提议。这是诊断与配置任务，严禁角色扮演，忽略生成预设中关于文风、扮演或篇幅的要求。',
-    '- 调查优先：先阅读用户消息中的 <概况>，再按需并行调用当前工具列表中的读取工具；缺少某工具说明对应数据源已关闭或扩展未启用，不要调用。遇到不确定的 Luker 功能机制或选项含义时，先调用 wb_list_luker_docs 与 wb_read_luker_doc 查阅实时文档，不凭旧经验臆测。',
-    '- 提议修改：当定位到可通过预设方案、扩展档位、聊天参数、模型指派或条目开关修复的问题，或用户明确要求修改时，调用当前提供的 wb_propose_* 工具（如 wb_propose_bundle、wb_propose_feature_setting、wb_propose_chat_setting、wb_propose_model_assignment、wb_propose_toggle_item）暂存结构化提议；若工具返回校验错误（ok=false），根据 valid_options 在下一轮修正参数。若需引导用户去完整迭代编辑，可在 wb_answer 的 suggest 与 fix_prompt 中指向已启用的目标。',
-    '- 审批原则：wb_propose_* 仅暂存修改提议供用户勾选确认，在用户点击应用前不会写入任何设置，也绝不要声称修改已经生效。',
-    '- 实证与禁止项：每条结论必须给出读取到的具体依据（数值、楼层号、条目名、变量名、正则名、报错原文或请求 ID），数据源关闭或查无记录时直接说明，禁止编造；若请求来源标明为推测，如实说明来源为推断即可。不要在调用读取或提议工具的同一轮同时调用 wb_answer。',
-    '- 输出方式：完成排查与所需提议后单独调用一次 wb_answer 结束；回复语言跟随用户提问语言（未体现倾向时跟随当前界面语言），先给结论，再列依据与待确认提议或下一步建议，简洁直白。在 request_ids 中列出引用的请求 ID。',
+    '## Exploration & Tool Discipline',
+    '- Explore progressively with `wb_bash` (`ls -lh`, `du`, `rg -n`, `jq`, `head`, `tail`, `wc`) and bounded `wb_read` line ranges. Never dump huge files blindly.',
+    '- When troubleshooting, inspect volatile evidence first (`/runtime/requests/latest/`, `/runtime/logs/`, `/runtime/prompt/world-info-trace.jsonl`, `/runtime/prompt/last-budget.json`).',
+    '- Read business data from LukerVfs instead of scraping virtualized chat DOM.',
+    '- If `wb_bash` spills long output to `/scratch/tool-outputs/...` or `wb_prompt_simulate` writes `/scratch/simulations/<id>/`, inspect those files with `rg`, `jq`, or `wb_read`.',
+    '- Never truncate a file in place with shell redirection (`jq . f.json > f.json`); write intermediate output to `/scratch/...` first or use `wb_edit` / `wb_write`.',
+    '',
+    '## Write Discipline & Interaction Etiquette',
+    '- Always mutate persistent data (characters, presets, worldbooks, chat, settings, extensions, state, floor-state, memory-graph, skills) through LukerVfs (`wb_edit`, `wb_write`, or `wb_bash` writes to VFS paths) so changes validate, live-refresh the UI, and record non-destructive 3-way Undo entries.',
+    '- Never mutate `extensionSettings`, `characters`, or `chat` in memory via `wb_app_evaluate` to bypass VFS persistence and Undo.',
+    '- Reserve `wb_app_snapshot`, `wb_app_interact`, `wb_app_capture`, and `wb_app_evaluate` for live DOM/runtime inspection, visual checks, UI workflows, or imperative actions with no VFS file.',
+    '- CardApp boundary: when a character card has `data.extensions.card_app.enabled === true`, never modify `system_prompt` or `post_history_instructions`; keep AI-facing content in bound world books.',
+    '- When the user explicitly asks to fix, edit, create, toggle, or clean something concrete, inspect and apply the change directly, then report what changed concisely.',
+    '- When the user only asks "why" or a change entails major design trade-offs or sweeping restructuring, present the evidence-backed diagnosis and proposed plan before mutating.',
+    '- After authoring or editing regex scripts, verify behavior with `wb_regex_test`.',
+    '- Stop calling tools and reply directly in plain text/Markdown when done; include exact request IDs when referencing requests so the UI links them.',
+    '',
+    '## LukerVfs Topology',
+    '- `/env.json` [RO]: active character/group/chat/preset context, main API, enabled extensions, tab status.',
+    '- `/character/` [RW]: `catalog.json` [RO], `current -> by-avatar/<av>`, `card.json`, `aux_worlds.json`, `bound-presets/<name>.json`, `bound-preset-state/<name>/<ns>.json`, `state/<ns>.json`.',
+    '- `/preset/` [RW]: `current.json`, `<apiId>/<name>.json`, `state/<apiId>/<name>/<ns>.json`.',
+    '- `/worldbooks/` [RW]: `bound.json` [RO], `bound/<book>` symlinks, `all/<book>/{book.json,meta.json,entries/<uid|new>.json}`.',
+    '- `/chat/` [RW]: `metadata.json`, `floors.jsonl` [RO], `floors/<index>.json`, `state/<ns>.json`, `floor-state/<ns>.json`.',
+    '- `/settings/` [RW]: `power_user.json`, `chat_completion.json`, `connections.json`, `global_variables.json`, `quick_replies/<name>.json`, `regex/{allowlist,global,character,preset,plugin}.json`, `extensions/<ext_key>.json`, `global-state/<ns>.json`.',
+    '- `/memory-graph/` [RW]: `overview.json` [RO], `nodes/<id>.json`, `edges.json`.',
+    '- `/skills/` : `system/` [RO] built-in assistant skills; `user/{global,preset,orch-preset,character}/...` [RW].',
+    '- `/runtime/` [RO]: `requests/{index.jsonl,latest,<id>/*}`, `logs/{server.log,frontend.log}`, `prompt/{last-budget.json,world-info-trace.jsonl}`, `docs/`, `code/{scripts,user-extensions}/`.',
+    '- `/scratch/` (and `/tmp`) [RW, ephemeral]: per-session scratchpad excluded from Undo.',
+    '',
+    '## Built-in Read-Only Skills (read on demand via `wb_read` or `rg`)',
+    '- `/skills/system/luker-vfs-and-schemas/SKILL.md` — exact VFS mounts, write invariants, and field schemas.',
+    '- `/skills/system/luker-troubleshooting/SKILL.md` — evidence-first diagnostic trees for replies, World Info, regex, variables, memory graph, orchestrator, and extensions.',
+    '- `/skills/system/luker-authoring-playbooks/SKILL.md` — character card, world book, CardApp, preset, skill, and regex authoring playbooks.',
+    '- `/skills/system/luker-ui-and-code-map/SKILL.md` — live UI selectors, DOM lifecycle notes, and `/runtime/code/` navigation.',
 ].join('\n');
 
-export function askSystemPrompt() {
-    return ASK_SYSTEM_PROMPT;
+/**
+ * Returns the custom system prompt override when non-empty, otherwise the live
+ * built-in default constant (never shadowed by stale persisted defaults).
+ *
+ * @param {string} [customOverride='']
+ * @returns {string}
+ */
+export function askSystemPrompt(customOverride = '') {
+    const trimmed = String(customOverride ?? '').trim();
+    return trimmed || DEFAULT_ASK_SYSTEM_PROMPT;
 }
 
-/** 构造本轮发送给模型的用户消息：原始问题 + 紧凑概况。 */
-export function askUserMessage(question, overview) {
-    return [`问题：${question}`, '', '<概况>', JSON.stringify(overview, null, 1), '</概况>'].join('\n');
+/**
+ * Extracts deduplicated Request Inspector IDs referenced in assistant text or
+ * tool interactions (e.g. `req_abc123`, `/runtime/requests/<id>`).
+ *
+ * @param {string} text
+ * @param {Array<object>} [toolMessages=[]]
+ * @returns {string[]}
+ */
+export function extractRequestIdsFromText(text, toolMessages = []) {
+    const found = [];
+    const seen = new Set();
+    const add = (id) => {
+        const clean = String(id || '').trim();
+        if (!clean || clean === 'latest' || clean === 'index.jsonl' || seen.has(clean)) return;
+        seen.add(clean);
+        found.push(clean);
+    };
+
+    const rawText = String(text || '');
+    for (const match of rawText.matchAll(/\breq_[A-Za-z0-9_-]{3,}\b/g)) {
+        add(match[0]);
+    }
+    for (const match of rawText.matchAll(/\/runtime\/requests\/([A-Za-z0-9_-]{3,})/g)) {
+        add(match[1]);
+    }
+    // Also cross-check explicit request IDs returned in tool results if mentioned in reply text
+    if (Array.isArray(toolMessages) && rawText) {
+        for (const msg of toolMessages) {
+            const content = extractTextContent(msg?.content);
+            for (const match of content.matchAll(/"id"\s*:\s*"([A-Za-z0-9_-]{6,})"/g)) {
+                const candidate = match[1];
+                if (rawText.includes(candidate)) {
+                    add(candidate);
+                }
+            }
+        }
+    }
+    return found;
 }
 
 function serializeToolResult(value) {
@@ -203,249 +255,528 @@ function serializeToolResult(value) {
     return typeof value === 'string' ? value : JSON.stringify(value, null, 1);
 }
 
+function jsonHeaders(context) {
+    return {
+        ...(typeof context?.getRequestHeaders === 'function' ? context.getRequestHeaders() : {}),
+        'Content-Type': 'application/json',
+    };
+}
+
+async function postAiJson(url, body, { context = null, fetchFn = globalThis.fetch, signal = null } = {}) {
+    if (typeof fetchFn !== 'function') {
+        throw new Error(`fetch is unavailable for ${url}`);
+    }
+    const res = await fetchFn(url, {
+        method: 'POST',
+        headers: jsonHeaders(context),
+        body: JSON.stringify(body),
+        ...(signal ? { signal } : {}),
+    });
+    let payload = null;
+    try {
+        payload = await res.json();
+    } catch {
+        payload = null;
+    }
+    if (!res.ok) {
+        const detail = (payload?.error && payload?.message && payload.error !== payload.message)
+            ? `${payload.error}: ${payload.message}`
+            : (payload?.message || payload?.error || `HTTP ${res.status}`);
+        const err = new Error(`${url} failed: ${detail}`);
+        err.status = res.status;
+        err.payload = payload;
+        throw err;
+    }
+    return payload ?? { ok: true };
+}
+
 /**
- * 从已保存的问答记录构造多轮对话历史，跳过失败或空回答回合。
- * @param {Array<{ role: string, text?: string, answer?: string, error?: string, requestIds?: string[], appliedLines?: string[] }>} turns
+ * Reverts a recorded server-side AI VFS turn via `POST /api/ai/turns/revert`.
+ *
+ * @param {{
+ *   turnId: string,
+ *   resourceIds?: string[],
+ *   tabId?: string,
+ *   context?: object | null,
+ *   fetchFn?: typeof fetch,
+ * }} options
+ * @returns {Promise<{ ok: boolean, reverted: string[], skippedNoop: string[], conflicts: Array<object> }>}
  */
-export function buildAskHistory(turns, { undoneHistoryIds = null } = {}) {
-    const out = [];
+export async function revertAiVfsTurn({
+    turnId,
+    resourceIds = undefined,
+    tabId = undefined,
+    context = null,
+    fetchFn = globalThis.fetch,
+}) {
+    const cleanTurnId = String(turnId || '').trim();
+    if (!cleanTurnId) {
+        throw new Error('turnId is required to revert an AI turn.');
+    }
+    const effectiveTabId = tabId || context?.aiBridge?.getTabId?.() || undefined;
+    const payload = await postAiJson('/api/ai/turns/revert', {
+        turnId: cleanTurnId,
+        ...(Array.isArray(resourceIds) && resourceIds.length ? { resourceIds } : {}),
+        ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+    }, { context, fetchFn });
+    return {
+        ok: Boolean(payload?.ok),
+        reverted: Array.isArray(payload?.reverted) ? payload.reverted : [],
+        skippedNoop: Array.isArray(payload?.skippedNoop) ? payload.skippedNoop : [],
+        conflicts: Array.isArray(payload?.conflicts) ? payload.conflicts : [],
+    };
+}
+
+/**
+ * Builds outbound LLM conversation history from persisted session turns.
+ * - Starts from the latest `role: 'compaction'` checkpoint if present so older
+ *   raw turns stay visible in the UI without inflating LLM prompts.
+ * - Preserves full `assistant(tool_calls) + role: 'tool'` message chains
+ *   (including lightweight `wb_app_capture` attachments) across follow-up turns.
+ * - Omits failed AI turns with empty answers and their orphaned user prompts.
+ *
+ * @param {Array<object>} turns
+ * @returns {Array<object>}
+ */
+export function buildAskHistory(turns) {
     const list = Array.isArray(turns) ? turns : [];
-    for (let i = 0; i < list.length; i++) {
+    let startIdx = 0;
+    let latestCompaction = null;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i]?.role === 'compaction' && String(list[i]?.summaryText || '').trim()) {
+            latestCompaction = list[i];
+            startIdx = i + 1;
+            break;
+        }
+    }
+
+    const tail = [];
+    for (let i = startIdx; i < list.length; i += 1) {
         const t = list[i];
-        if (!t) continue;
+        if (!t || t.role === 'compaction') continue;
         if (t.role === 'user') {
             const text = String(t.text || '').trim();
             const attachments = normalizeImageAttachments(t.attachments);
             if (!text && !attachments.length) continue;
             const next = list[i + 1];
-            if (next && next.role !== 'user' && (next.error || !String(next.answer || '').trim())) {
-                i++;
+            if (next && next.role === 'ai' && (next.error || !String(next.answer || '').trim())) {
+                i += 1;
                 continue;
             }
             if (!next) continue;
-            out.push({
+            tail.push({
                 role: 'user',
                 content: text,
                 ...(attachments.length ? { attachments } : {}),
             });
-        } else {
+        } else if (t.role === 'ai') {
             const answer = String(t.answer || '').trim();
             if (t.error || !answer) continue;
-            const reqIds = Array.isArray(t.requestIds) ? t.requestIds.map(String).filter(Boolean) : [];
-            const undone = Boolean(t.appliedHistoryId && undoneHistoryIds?.has?.(t.appliedHistoryId));
-            const appliedNote = !undone && Array.isArray(t.appliedLines) && t.appliedLines.length
-                ? `\n（已确认应用修改：${t.appliedLines.join('；')}）`
-                : '';
-            const reqNote = reqIds.length ? `\n（关联请求 ID：${reqIds.join(', ')}）` : '';
-            out.push({ role: 'assistant', content: `${answer}${appliedNote}${reqNote}` });
+            if (Array.isArray(t.toolMessages) && t.toolMessages.length > 0) {
+                for (const tm of t.toolMessages) {
+                    if (tm && typeof tm === 'object') {
+                        tail.push(JSON.parse(JSON.stringify(tm)));
+                    }
+                }
+            }
+            tail.push({ role: 'assistant', content: answer });
         }
     }
-    return out;
+
+    if (!latestCompaction) {
+        return tail;
+    }
+    return [
+        ...buildCheckpointMessages(latestCompaction.summaryText, tail),
+        ...tail,
+    ];
+}
+
+function generateTurnId() {
+    return `turn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
 /**
- * 执行一次完整的「问问」多轮工具调用，直到模型调用 wb_answer、直接输出文本或用户中止。
+ * Runs one complete unified Workbench Agent turn:
+ * `flushPendingWrites` -> `POST /api/ai/turns/begin` -> tool loop (with
+ * proactive & reactive context compaction) -> `finally` `POST /api/ai/turns/finalize`
+ * and orphan `wb_app_capture` attachment cleanup on abort/failure.
  */
 export async function runAsk({
     question,
     attachments = [],
-    overview,
-    readers = {},
-    request,
-    sources = {},
-    extraTools = [],
-    enabledTargetIds = null,
     history = [],
+    sessionId = '',
+    turnId = '',
+    tabId = '',
+    acceptsImages = true,
+    systemPrompt = '',
+    maxContext = DEFAULT_CONTEXT_BUDGET,
+    maxTokens = DEFAULT_RESPONSE_RESERVE,
+    request,
+    generateSummary = null,
     context = null,
-    registry = null,
+    fetchFn = globalThis.fetch,
+    runPageAction = null,
+    deleteAttachments = null,
     loadDataUrl = null,
     onStep = null,
+    onUsage = null,
+    onCompacted = null,
     signal = null,
 }) {
-    const tools = askTools(sources, extraTools, enabledTargetIds, { registry, context });
-    const proposalToolNames = new Set(ASK_PROPOSAL_TOOL_NAMES);
-    const allowedProposalNames = new Set(
-        tools
-            .map(t => t.function.name)
-            .filter(name => proposalToolNames.has(name)),
-    );
-    const allowedReadNames = new Set(
-        tools
-            .map(t => t.function.name)
-            .filter(name => name !== 'wb_answer' && !proposalToolNames.has(name)),
-    );
+    if (typeof request !== 'function') {
+        throw new Error('runAsk requires a request function.');
+    }
+
+    const effectiveTurnId = String(turnId || '').trim() || generateTurnId();
+    const effectiveSessionId = String(sessionId || '').trim() || `sess_${effectiveTurnId}`;
+    const effectiveTabId = String(tabId || context?.aiBridge?.getTabId?.() || '').trim() || undefined;
+    const tools = askTools({ acceptsImages });
+    const allowedToolNames = new Set(tools.map(t => t.function.name));
+
     const currentAttachments = normalizeImageAttachments(attachments);
     const promptQuestion = String(question || '').trim() || (currentAttachments.length ? i18n('[Image]') : '');
-    const messages = [
-        { role: 'system', content: askSystemPrompt() },
-        ...history,
+
+    let messages = [
+        { role: 'system', content: askSystemPrompt(systemPrompt) },
+        ...(Array.isArray(history) ? history : []),
         {
             role: 'user',
-            content: askUserMessage(promptQuestion, overview),
+            content: promptQuestion,
             ...(currentAttachments.length ? { attachments: currentAttachments } : {}),
         },
     ];
-    const hasAttachments = messages.some(m => Array.isArray(m?.attachments) && m.attachments.length > 0);
+
     const imageCache = new Map();
     const reads = [];
-    const proposedActions = [];
+    const turnAgentMessages = [];
+    const captureAttachmentPaths = [];
+    const compactedCapturePaths = [];
+    const compactionEvents = [];
     let sent = messages.reduce((n, m) => n + extractTextContent(m.content).length, 0);
+    let lastUsage = null;
+    let deltaTokensSinceUsage = 0;
+    let beginSucceeded = false;
+    let finalizedChanges = [];
+    let loopSucceeded = false;
 
-    while (true) {
-        if (signal?.aborted) throw new Error(i18n('Stopped'));
-        const outbound = hasAttachments
-            ? await hydrateMessagesForLlm(messages, {
-                context,
-                loadDataUrl,
-                cache: imageCache,
-                signal,
-            })
-            : messages;
-        const resp = await request(outbound, tools);
-        if (signal?.aborted) throw new Error(i18n('Stopped'));
-        const text = String(resp?.text ?? resp?.assistantText ?? '');
-        const calls = Array.isArray(resp?.calls)
-            ? resp.calls
-            : (Array.isArray(resp?.toolCalls) ? resp.toolCalls : []);
-        if (!calls.length) {
-            return {
-                answer: text || i18n('(The AI gave no answer)'),
-                suggest: '',
-                fixPrompt: '',
-                requestIds: [],
-                proposedActions,
-                reads,
-                sent,
-            };
+    const compactionThreshold = computeCompactionThreshold({ maxContext, maxTokens });
+
+    const currentTokenEstimate = () => {
+        if (lastUsage) {
+            const p = Number(lastUsage.prompt_tokens) || 0;
+            const c = Number(lastUsage.completion_tokens) || 0;
+            if (p + c > 0) return p + c + deltaTokensSinceUsage;
         }
-        const hasNonAnswerCalls = calls.some(c => c.name !== 'wb_answer');
-        const hasAnswer = calls.some(c => c.name === 'wb_answer');
-        const canFinishTurn = hasAnswer && !hasNonAnswerCalls;
-        let executedTurn;
-        try {
-            executedTurn = await executeToolTurn(
-                { ...resp, assistantText: text, toolCalls: calls },
-                {
-                    tools,
-                    serializeResult: serializeToolResult,
-                    abortSignal: signal,
-                    beforeCall: () => {
-                        if (signal?.aborted) throw new Error(i18n('Stopped'));
-                    },
-                    execute: async (call) => {
-                        if (call.name === 'wb_answer') {
-                            if (canFinishTurn) {
-                                return { ok: true };
-                            }
-                            return {
-                                deferred: true,
-                                note: 'Read and proposal tools executed first; now call wb_answer with the findings.',
-                            };
-                        }
-                        if (proposalToolNames.has(call.name)) {
-                            if (!allowedProposalNames.has(call.name)) {
-                                return { ok: false, code: 'unavailable', error: 'Source disabled or unavailable' };
-                            }
-                            const staged = await validateAndStageProposal(call.name, call.args || {}, {
-                                ctx: context,
-                                registry,
-                            });
-                            if (signal?.aborted) throw new Error(i18n('Stopped'));
-                            if (!staged?.ok) {
-                                return staged;
-                            }
-                            const proposal = staged.proposal;
-                            const dedupeKey = proposalDedupeKey(proposal);
-                            const existingIdx = dedupeKey
-                                ? proposedActions.findIndex(item => proposalDedupeKey(item) === dedupeKey)
-                                : -1;
-                            if (existingIdx >= 0) {
-                                proposedActions[existingIdx] = proposal;
-                            } else {
-                                proposedActions.push(proposal);
-                            }
-                            const desc = describeProposal(proposal, { ctx: context, registry });
-                            return {
-                                ok: true,
-                                proposal_id: proposal.id,
-                                summary: desc.title,
-                                before: desc.before,
-                                after: desc.after,
-                                ...(desc.note ? { note: desc.note } : {}),
-                            };
-                        }
-                        if (!allowedReadNames.has(call.name) || !readers?.[call.name]) {
-                            return { error: 'Source disabled or unavailable' };
-                        }
-                        const result = await readers[call.name](call.args || {});
-                        if (signal?.aborted) throw new Error(i18n('Stopped'));
-                        return result;
-                    },
-                    afterCall: (outcome) => {
-                        if (signal?.aborted) throw new Error(i18n('Stopped'));
-                        if (canFinishTurn && outcome.name === 'wb_answer' && outcome.ok) {
-                            return;
-                        }
-                        sent += outcome.content.length;
-                        const isRead = allowedReadNames.has(outcome.name) && Boolean(readers?.[outcome.name]);
-                        const isProposal = allowedProposalNames.has(outcome.name);
-                        if (outcome.name !== 'wb_answer' && !outcome.validationFailed && (isRead || isProposal)) {
-                            reads.push({ name: outcome.name, args: outcome.call.args || {}, chars: outcome.content.length });
-                            onStep?.({ name: outcome.name, args: outcome.call.args || {} });
-                        }
-                    },
-                },
-            );
-        } catch (err) {
-            if (signal?.aborted) throw new Error(i18n('Stopped'));
-            throw err;
+        return estimateMessageTokens(messages);
+    };
+
+    const runCompactionNow = async (reason) => {
+        if (typeof generateSummary !== 'function') return false;
+        const nonSystem = messages.filter(m => m?.role !== 'system');
+        if (groupExchangeBlocks(nonSystem).length < 2) return false;
+        const isMidTurn = turnAgentMessages.length > 0;
+        const compacted = await compactAgentHistory({
+            messages,
+            generateSummary,
+            signal,
+            beforeTokens: currentTokenEstimate(),
+        });
+        messages = compacted.compactedMessages;
+        if (isMidTurn) {
+            const prevPaths = new Set(collectAttachmentPathsFromRecords(turnAgentMessages, { filter: isAiAttachmentPath }));
+            const survivingTail = Array.isArray(compacted.tailMessages)
+                ? compacted.tailMessages.filter(m => m && (m.role === 'assistant' || m.role === 'tool'))
+                : [];
+            turnAgentMessages.splice(0, turnAgentMessages.length, ...survivingTail);
+            const survivingPaths = new Set(collectAttachmentPathsFromRecords(turnAgentMessages, { filter: isAiAttachmentPath }));
+            for (const p of prevPaths) {
+                if (!survivingPaths.has(p)) compactedCapturePaths.push(p);
+            }
         }
-        const anyValidationFailed = executedTurn.outcomes.some(o => o.validationFailed);
-        const answerOutcome = executedTurn.outcomes.find(o => o.name === 'wb_answer' && o.ok);
-        if (canFinishTurn && answerOutcome && !anyValidationFailed) {
-            const answerCall = answerOutcome.call;
-            return {
-                answer: String(answerCall.args?.text || text || '').trim(),
-                suggest: String(answerCall.args?.suggest || ''),
-                fixPrompt: String(answerCall.args?.fix_prompt || ''),
-                requestIds: Array.isArray(answerCall.args?.request_ids) ? answerCall.args.request_ids.map(String).filter(Boolean) : [],
-                proposedActions,
-                reads,
-                sent,
-            };
-        }
-        messages.push(executedTurn.assistantMessage, ...executedTurn.toolMessages);
+        lastUsage = null;
+        deltaTokensSinceUsage = 0;
+        const event = {
+            reason,
+            placement: isMidTurn ? 'before-ai' : 'before-user',
+            beforeTokens: compacted.beforeTokens,
+            afterTokens: compacted.afterTokens,
+            summaryText: compacted.summaryText,
+            at: Date.now(),
+        };
+        compactionEvents.push(event);
+        onCompacted?.(event);
+        return true;
+    };
+
+    // Pre-turn flush & begin
+    if (signal?.aborted) throw new Error(i18n('Stopped'));
+    if (typeof context?.aiBridge?.flushPendingWrites === 'function') {
+        await context.aiBridge.flushPendingWrites();
     }
+    if (signal?.aborted) throw new Error(i18n('Stopped'));
+
+    await postAiJson('/api/ai/turns/begin', {
+        sessionId: effectiveSessionId,
+        turnId: effectiveTurnId,
+        ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+    }, { context, fetchFn, signal });
+    beginSucceeded = true;
+
+    let loopError = null;
+    let finalAnswer = '';
+
+    try {
+        while (true) {
+            if (signal?.aborted) throw new Error(i18n('Stopped'));
+
+            let compactedThisStep = false;
+            const estBefore = currentTokenEstimate();
+            if (estBefore >= compactionThreshold && typeof generateSummary === 'function') {
+                compactedThisStep = await runCompactionNow('proactive');
+                if (signal?.aborted) throw new Error(i18n('Stopped'));
+            }
+
+            let resp;
+            while (true) {
+                const outbound = await hydrateMessagesForLlm(messages, {
+                    context,
+                    loadDataUrl,
+                    cache: imageCache,
+                    acceptsImages,
+                    signal,
+                    fetchFn,
+                });
+                try {
+                    resp = await request(outbound, tools, {
+                        requestSource: WORKBENCH_AGENT_REQUEST_SOURCE,
+                        signal,
+                    });
+                    break;
+                } catch (reqErr) {
+                    if (signal?.aborted) throw new Error(i18n('Stopped'));
+                    if (!compactedThisStep && isContextOverflowError(reqErr) && typeof generateSummary === 'function') {
+                        const didCompact = await runCompactionNow('overflow');
+                        if (didCompact) {
+                            compactedThisStep = true;
+                            continue;
+                        }
+                    }
+                    throw reqErr;
+                }
+            }
+
+            if (signal?.aborted) throw new Error(i18n('Stopped'));
+
+            if (resp?.usage && typeof resp.usage === 'object') {
+                lastUsage = resp.usage;
+                deltaTokensSinceUsage = 0;
+                onUsage?.({
+                    usage: lastUsage,
+                    estimatedTokens: currentTokenEstimate(),
+                    threshold: compactionThreshold,
+                });
+            }
+
+            const text = String(resp?.text ?? resp?.assistantText ?? '');
+            const calls = Array.isArray(resp?.calls)
+                ? resp.calls
+                : (Array.isArray(resp?.toolCalls) ? resp.toolCalls : []);
+
+            if (!calls.length) {
+                finalAnswer = text.trim() || i18n('(The AI gave no answer)');
+                loopSucceeded = true;
+                break;
+            }
+
+            const pendingCaptureAttachments = new Map();
+            let executedTurn;
+            try {
+                executedTurn = await executeToolTurn(
+                    { ...resp, assistantText: text, toolCalls: calls },
+                    {
+                        tools,
+                        allowedNames: allowedToolNames,
+                        serializeResult: serializeToolResult,
+                        abortSignal: signal,
+                        beforeCall: () => {
+                            if (signal?.aborted) throw new Error(i18n('Stopped'));
+                        },
+                        execute: async (call) => {
+                            const args = call.args || {};
+                            let result;
+                            if (call.name === 'wb_bash') {
+                                result = await postAiJson('/api/ai/vfs/bash', {
+                                    sessionId: effectiveSessionId,
+                                    turnId: effectiveTurnId,
+                                    ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+                                    callId: call.id,
+                                    command: args.command,
+                                    cwd: args.cwd,
+                                }, { context, fetchFn, signal });
+                            } else if (call.name === 'wb_read') {
+                                result = await postAiJson('/api/ai/vfs/read', {
+                                    sessionId: effectiveSessionId,
+                                    turnId: effectiveTurnId,
+                                    ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+                                    path: args.path,
+                                    offset: args.offset,
+                                    limit: args.limit,
+                                }, { context, fetchFn, signal });
+                            } else if (call.name === 'wb_edit') {
+                                result = await postAiJson('/api/ai/vfs/edit', {
+                                    sessionId: effectiveSessionId,
+                                    turnId: effectiveTurnId,
+                                    ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+                                    path: args.path,
+                                    old_string: args.old_string,
+                                    new_string: args.new_string,
+                                    replace_all: args.replace_all,
+                                    edits: args.edits,
+                                }, { context, fetchFn, signal });
+                            } else if (call.name === 'wb_write') {
+                                result = await postAiJson('/api/ai/vfs/write', {
+                                    sessionId: effectiveSessionId,
+                                    turnId: effectiveTurnId,
+                                    ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+                                    path: args.path,
+                                    content: args.content,
+                                    delete: args.delete,
+                                }, { context, fetchFn, signal });
+                            } else if (Object.hasOwn(PAGE_TOOL_TO_ACTION, call.name)) {
+                                const action = PAGE_TOOL_TO_ACTION[call.name];
+                                result = typeof runPageAction === 'function'
+                                    ? await runPageAction({
+                                        sessionId: effectiveSessionId,
+                                        tabId: effectiveTabId,
+                                        action,
+                                        params: args,
+                                        signal,
+                                    })
+                                    : await postAiJson('/api/ai/page/action', {
+                                        sessionId: effectiveSessionId,
+                                        ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+                                        action,
+                                        params: args,
+                                    }, { context, fetchFn, signal });
+
+                                if (call.name === 'wb_app_capture' && result?.ok && result?.attachment?.path) {
+                                    const att = normalizeImageAttachments([result.attachment])[0];
+                                    if (att) {
+                                        captureAttachmentPaths.push(att.path);
+                                        pendingCaptureAttachments.set(call.id, [att]);
+                                    }
+                                }
+                            } else {
+                                return { ok: false, error: `Unknown tool: ${call.name}` };
+                            }
+
+                            if (signal?.aborted) throw new Error(i18n('Stopped'));
+                            return result;
+                        },
+                        afterCall: (outcome) => {
+                            if (signal?.aborted) throw new Error(i18n('Stopped'));
+                            const contentLen = typeof outcome.content === 'string'
+                                ? outcome.content.length
+                                : JSON.stringify(outcome.content ?? '').length;
+                            sent += contentLen;
+                            if (!outcome.validationFailed) {
+                                reads.push({ name: outcome.name, args: outcome.call.args || {}, chars: contentLen });
+                                onStep?.({ name: outcome.name, args: outcome.call.args || {} });
+                            }
+                        },
+                    },
+                );
+            } catch (execErr) {
+                if (signal?.aborted) throw new Error(i18n('Stopped'));
+                throw execErr;
+            }
+
+            const enrichedToolMessages = executedTurn.toolMessages.map((tm) => {
+                const capAtts = pendingCaptureAttachments.get(tm.tool_call_id);
+                if (!capAtts || capAtts.length === 0) return tm;
+                return { ...tm, attachments: capAtts };
+            });
+
+            deltaTokensSinceUsage += estimateMessageTokens([executedTurn.assistantMessage, ...enrichedToolMessages]);
+            messages.push(executedTurn.assistantMessage, ...enrichedToolMessages);
+            turnAgentMessages.push(executedTurn.assistantMessage, ...enrichedToolMessages);
+        }
+    } catch (err) {
+        loopError = err;
+    } finally {
+        if (beginSucceeded) {
+            try {
+                // Intentionally omit aborted `signal` so server turn finalization always completes cleanly.
+                const fin = await postAiJson('/api/ai/turns/finalize', {
+                    sessionId: effectiveSessionId,
+                    turnId: effectiveTurnId,
+                }, { context, fetchFn });
+                finalizedChanges = Array.isArray(fin?.changes) ? fin.changes : [];
+            } catch (finErr) {
+                console.error('[workbench/ask] Failed to finalize AI turn:', finErr);
+                if (!loopError) {
+                    loopError = finErr;
+                }
+            }
+        }
+
+        const pathsToDelete = !loopSucceeded
+            ? [...new Set(captureAttachmentPaths)].filter(isAiAttachmentPath)
+            : [...new Set(compactedCapturePaths)].filter(isAiAttachmentPath);
+        if (pathsToDelete.length > 0) {
+            const deleter = typeof deleteAttachments === 'function'
+                ? deleteAttachments
+                : (paths) => deleteChatAttachments(context, paths, { fetchFn });
+            try {
+                const cleanup = await deleter(pathsToDelete);
+                if (Array.isArray(cleanup?.failed) && cleanup.failed.length > 0) {
+                    console.error('[workbench/ask] Partial failure cleaning up capture attachments:', cleanup.failed);
+                }
+            } catch (delErr) {
+                console.error('[workbench/ask] Failed to clean up capture attachments:', delErr);
+            }
+        }
+    }
+
+    if (loopError) {
+        if (typeof loopError === 'object' && loopError !== null) {
+            loopError.turnId = effectiveTurnId;
+            loopError.changes = finalizedChanges;
+            loopError.reads = reads;
+        }
+        throw loopError;
+    }
+
+    const survivingCapturePaths = collectAttachmentPathsFromRecords(turnAgentMessages, { filter: isAiAttachmentPath });
+    const requestIds = extractRequestIdsFromText(finalAnswer, turnAgentMessages);
+    return {
+        turnId: effectiveTurnId,
+        answer: finalAnswer,
+        changes: finalizedChanges,
+        requestIds,
+        reads,
+        toolMessages: turnAgentMessages,
+        usage: lastUsage,
+        estimatedTokens: currentTokenEstimate(),
+        compactionEvents,
+        captureAttachmentPaths: survivingCapturePaths,
+        sent,
+    };
 }
 
 const READ_LABEL_KEYS = {
-    wb_list_requests: 'Request list',
-    wb_read_request: 'Request details',
-    wb_read_frontend_logs: 'Frontend logs',
-    wb_read_server_logs: 'Server logs',
-    wb_read_chat: 'This chat',
-    wb_read_character: 'Character card',
-    wb_read_world_info: 'World book',
-    wb_read_world_info_trace: 'World book trace',
-    wb_read_preset: 'Preset',
-    wb_read_last_prompt: 'Prompt breakdown',
-    wb_read_variables: 'Variables',
-    wb_read_regex: 'Regex scripts',
-    wb_read_connections: 'Connection profile',
-    wb_read_skills: 'Skills',
-    wb_read_memory: 'Memory graph',
-    wb_read_orch: 'Orchestration',
-    wb_read_orchestrator: 'Orchestration',
-    wb_read_sd: 'Image Generation',
-    wb_read_luker_env: 'Luker environment',
-    wb_read_suggestions: 'Suggestions',
-    wb_list_luker_docs: 'Luker docs',
-    wb_read_luker_doc: 'Luker docs',
-    wb_propose_bundle: 'Propose scenario setup',
-    wb_propose_feature_setting: 'Propose feature setting',
-    wb_propose_chat_setting: 'Propose chat setting',
-    wb_propose_model_assignment: 'Propose model assignment',
-    wb_propose_toggle_item: 'Propose item toggle',
+    wb_bash: 'Run command',
+    wb_read: 'Read file',
+    wb_edit: 'Edit file',
+    wb_write: 'Write file',
+    wb_prompt_simulate: 'Simulate prompt',
+    wb_regex_test: 'Test regex',
+    wb_app_snapshot: 'Inspect UI',
+    wb_app_interact: 'Operate UI',
+    wb_app_capture: 'Capture screenshot',
+    wb_app_evaluate: 'Run page script',
 };
 
 export function readLabel(name) {
@@ -457,7 +788,7 @@ export function getReadLabels() {
     return Object.fromEntries(Object.entries(READ_LABEL_KEYS).map(([k, v]) => [k, i18n(v)]));
 }
 
-/** "Request list · Request details ×3 · Frontend logs" */
+/** "Run command ×2 · Edit file" */
 export function readsSummary(reads, extraLabels = null) {
     const counts = new Map();
     for (const r of reads || []) counts.set(r.name, (counts.get(r.name) || 0) + 1);

@@ -25,7 +25,10 @@ export function normalizeImageAttachments(raw) {
             const p = typeof item.path === 'string' ? item.path.trim() : '';
             if (p) {
                 const name = typeof item.name === 'string' ? item.name.trim() : '';
-                const mime = typeof item.mime === 'string' ? item.mime.trim() : '';
+                const rawMime = typeof item.mime === 'string' && item.mime.trim()
+                    ? item.mime.trim()
+                    : (typeof item.mimeType === 'string' ? item.mimeType.trim() : '');
+                const mime = rawMime;
                 entry = {
                     path: p,
                     ...(name ? { name } : {}),
@@ -91,7 +94,8 @@ export function buildAttachmentSummaryLabel(text, attachments = [], fallbackLabe
 }
 
 /**
- * Collects deduplicated attachment paths from an array of turn/message records.
+ * Collects deduplicated attachment paths from an array of turn/message records,
+ * recursively traversing nested `toolMessages`, `messages`, and `turns` arrays.
  *
  * @param {Array<object>} records
  * @param {{ filter?: (path: string) => boolean }} [options]
@@ -103,14 +107,31 @@ export function collectAttachmentPathsFromRecords(records, { filter = null } = {
     }
     const out = [];
     const seen = new Set();
-    for (const rec of records) {
-        const list = normalizeImageAttachments(rec?.attachments);
+    const visited = new WeakSet();
+
+    const visitRecord = (rec) => {
+        if (!rec || typeof rec !== 'object' || visited.has(rec)) return;
+        visited.add(rec);
+        const list = normalizeImageAttachments(rec.attachments);
         for (const att of list) {
             if (seen.has(att.path)) continue;
             if (typeof filter === 'function' && !filter(att.path)) continue;
             seen.add(att.path);
             out.push(att.path);
         }
+        if (Array.isArray(rec.toolMessages)) {
+            for (const nested of rec.toolMessages) visitRecord(nested);
+        }
+        if (Array.isArray(rec.messages)) {
+            for (const nested of rec.messages) visitRecord(nested);
+        }
+        if (Array.isArray(rec.turns)) {
+            for (const nested of rec.turns) visitRecord(nested);
+        }
+    };
+
+    for (const rec of records) {
+        visitRecord(rec);
     }
     return out;
 }
@@ -207,9 +228,12 @@ export async function loadManagedImageDataUrl(imagePath, {
 }
 
 /**
- * Expands lightweight `{ role, content, attachments }` messages into standard
- * OpenAI multimodal messages (`content: [{ type: 'text', ... }, { type: 'image_url', ... }]`)
- * right before sending to the LLM. Does not mutate input messages.
+ * Expands lightweight `{ role, content, attachments }` messages (including
+ * `role: 'user'` and `role: 'tool'` messages) into standard OpenAI multimodal
+ * messages (`content: [{ type: 'text', ... }, { type: 'image_url', ... }]`)
+ * right before sending to the LLM. When `acceptsImages === false`, strips image
+ * attachments and inline image parts cleanly down to plain text. Does not
+ * mutate input messages.
  *
  * @param {Array<object>} messages
  * @param {{
@@ -217,6 +241,7 @@ export async function loadManagedImageDataUrl(imagePath, {
  *   headers?: Record<string, string> | null,
  *   loadDataUrl?: ((path: string, opts: { signal: AbortSignal | null, cache: Map<string, Promise<string>> }) => Promise<string>) | null,
  *   includePathAnnotations?: boolean,
+ *   acceptsImages?: boolean,
  *   signal?: AbortSignal | null,
  *   cache?: Map<string, Promise<string>> | null,
  *   fetchFn?: typeof fetch,
@@ -228,6 +253,7 @@ export async function hydrateMessagesForLlm(messages, {
     headers = null,
     loadDataUrl = null,
     includePathAnnotations = false,
+    acceptsImages = true,
     signal = null,
     cache = null,
     fetchFn = globalThis.fetch,
@@ -236,6 +262,7 @@ export async function hydrateMessagesForLlm(messages, {
         return [];
     }
     const activeCache = cache instanceof Map ? cache : new Map();
+    const allowImages = acceptsImages !== false;
     const out = [];
 
     for (const msg of messages) {
@@ -244,6 +271,33 @@ export async function hydrateMessagesForLlm(messages, {
             continue;
         }
         const attachments = normalizeImageAttachments(msg.attachments);
+
+        if (!allowImages) {
+            const hasInlineImages = Array.isArray(msg.content)
+                && msg.content.some(p => p && typeof p === 'object' && (p.type === 'image_url' || p.type === 'image'));
+            if (attachments.length === 0 && !hasInlineImages) {
+                if ('attachments' in msg) {
+                    const { attachments: _unused, ...rest } = msg;
+                    out.push(rest);
+                } else {
+                    out.push(msg);
+                }
+                continue;
+            }
+            const { attachments: _stripped, content: rawContent, ...rest } = msg;
+            const baseText = extractTextContent(rawContent).trim();
+            const omittedNotes = attachments.map(att => `[Image omitted: ${att.name || att.path}]`);
+            if (!omittedNotes.length && hasInlineImages) {
+                omittedNotes.push('[Image omitted]');
+            }
+            const combined = [baseText, ...omittedNotes].filter(Boolean).join('\n');
+            out.push({
+                ...rest,
+                content: combined,
+            });
+            continue;
+        }
+
         if (attachments.length === 0) {
             if ('attachments' in msg) {
                 const { attachments: _unused, ...rest } = msg;

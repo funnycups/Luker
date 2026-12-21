@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Ask: Luker 原生工作台诊断与配置助手「问问」。
-// 始终支持通过 wb_propose_* 生成结构化待确认修改提议卡片（未经用户勾选点击
-// 应用绝不写盘），执行时经预检与独占写锁写入，并在改动记录留存持久撤回。
+// Unified Workbench Agent page: multi-session AI troubleshooting & authoring
+// backed by LukerVfs (`/api/ai/vfs/*`), browser Page Bridge (`/api/ai/page/action`),
+// inline collapsible Unified Diff cards with 3-way non-destructive Undo
+// (`ai-vfs-turn-v1`), context-usage ring, and manual/automatic compaction.
 // In-flight runs are isolated by runId / sessionId so switching sessions
 // mid-flight never bleeds progress or stop controls across sessions.
 
@@ -13,21 +14,27 @@ import { icon } from '../icons.js';
 import {
     button,
     iconButton,
-    checkRow,
     helpButton,
     msgActions,
     select,
 } from '../ui/components.js';
 import { createChatScrollController } from '../ui/chat-scroll.js';
 import { renderMarkdown } from '../ui/markdown.js';
-import { runAsk, readsSummary, buildAskHistory } from '../model/ask.js';
-import { describeProposal } from '../model/ask-proposals.js';
 import {
-    ASK_ACTIONS_UNDO_KIND,
-    executeAskProposals,
-    preflightValidateProposals,
-} from '../model/ask-executors.js';
-import { finishOverview } from '../../../lib/request-attribution.js';
+    AI_VFS_TURN_UNDO_KIND,
+    buildAskHistory,
+    readsSummary,
+    revertAiVfsTurn,
+    runAsk,
+} from '../model/ask.js';
+import {
+    DEFAULT_CONTEXT_BUDGET,
+    DEFAULT_RESPONSE_RESERVE,
+    compactAgentHistory,
+    computeCompactionThreshold,
+    estimateMessageTokens,
+    groupExchangeBlocks,
+} from '../model/compaction.js';
 import { titleFrom, toSessionSummary } from '../model/sessions.js';
 import { withActivityLease } from '../model/activity.js';
 import {
@@ -82,11 +89,70 @@ function scopeKey(scope) {
         : `chat:${String(t.avatar_url || '')}:${String(t.file_name || '')}`;
 }
 
+function renderUnifiedDiffPre(diffText) {
+    const pre = h('pre', { class: 'wb-diff-pre' });
+    const lines = String(diffText || '').split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        let cls = 'wb-diff-line';
+        if (line.startsWith('+++') || line.startsWith('---')) cls += ' is-file';
+        else if (line.startsWith('@@')) cls += ' is-hunk';
+        else if (line.startsWith('+')) cls += ' is-add';
+        else if (line.startsWith('-')) cls += ' is-del';
+        pre.appendChild(h('span', { class: cls, text: `${line}${i < lines.length - 1 ? '\n' : ''}` }));
+    }
+    return pre;
+}
+
+function formatChangeLine(change) {
+    const action = String(change?.action || 'modify');
+    const name = String(change?.label || change?.path || change?.resourceId || '');
+    return `${action}: ${name}`;
+}
+
+function buildContextRingSvg(pct) {
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const r = 7;
+    const circ = 2 * Math.PI * r;
+    // downstream-limit(ui-layout): SVG progress ring stroke-dashoffset represents 0-100 percent circumference
+    const clamped = Math.max(0, Math.min(100, pct));
+    const offset = circ * (1 - clamped / 100);
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 18 18');
+    svg.setAttribute('width', '16');
+    svg.setAttribute('height', '16');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'wb-ctx-ring-svg');
+
+    const track = document.createElementNS(SVG_NS, 'circle');
+    track.setAttribute('cx', '9');
+    track.setAttribute('cy', '9');
+    track.setAttribute('r', String(r));
+    track.setAttribute('fill', 'none');
+    track.setAttribute('stroke', 'currentColor');
+    track.setAttribute('stroke-opacity', '0.22');
+    track.setAttribute('stroke-width', '2.2');
+    svg.appendChild(track);
+
+    const bar = document.createElementNS(SVG_NS, 'circle');
+    bar.setAttribute('cx', '9');
+    bar.setAttribute('cy', '9');
+    bar.setAttribute('r', String(r));
+    bar.setAttribute('fill', 'none');
+    bar.setAttribute('stroke', 'currentColor');
+    bar.setAttribute('stroke-width', '2.2');
+    bar.setAttribute('stroke-dasharray', String(circ.toFixed(2)));
+    bar.setAttribute('stroke-dashoffset', String(offset.toFixed(2)));
+    bar.setAttribute('transform', 'rotate(-90 9 9)');
+    svg.appendChild(bar);
+    return svg;
+}
+
 export function createAskPage(app) {
     const store = app.sessions;
     const side = h('aside', { class: 'wb-src' });
     const chatHead = h('div', { class: 'wb-chat-head' });
-    const body = h('div', { class: 'wb-chat-body' });
+    const body = h('div', { class: 'wb-chat-body', 'data-luker-ai-ignore-interact': 'true' });
     const bodyScroll = createChatScrollController(body);
     const input = h('textarea', {
         class: 'wb-input',
@@ -144,21 +210,12 @@ export function createAskPage(app) {
     const pendingSessions = new Set();
     let sideOpen = false;
     let deleting = false;
+    let compacting = false;
     let counts = null;
-    let undoingHistoryId = '';
+    let undoingKey = '';
     let historySelectControl = null;
-    const proposalCardStates = new Map();
-
-    const turnStateKey = (sessId, turnIndex, turnObj) => `${sessId || 'draft'}:${turnIndex}:${turnObj?.at ?? ''}`;
-    const propItemKey = (proposal, idx) => String(proposal?.id || idx);
-    function ensureCardState(turnKey) {
-        let st = proposalCardStates.get(turnKey);
-        if (!st) {
-            st = { uncheckedKeys: new Set(), applying: false, error: '' };
-            proposalCardStates.set(turnKey, st);
-        }
-        return st;
-    }
+    const diffCardErrors = new Map();
+    const localUndoneTurnIds = new Set();
 
     function validChatTarget(t) {
         if (!t || typeof t !== 'object') return null;
@@ -211,9 +268,73 @@ export function createAskPage(app) {
 
     function currentBusy() {
         return Boolean(
-            (session?.id && (activeRunForSession(session.id) || pendingSessions.has(session.id)))
+            compacting
+            || (session?.id && (activeRunForSession(session.id) || pendingSessions.has(session.id)))
             || (!session && pendingNewSelection === selectionVersion),
         );
+    }
+
+    const getCtx = () => app.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+
+    function getBudgetConfig() {
+        const raw = app.source?.resolveAskBudget?.();
+        return {
+            maxContext: Number(raw?.maxContext) > 0 ? Number(raw.maxContext) : DEFAULT_CONTEXT_BUDGET,
+            maxTokens: Number(raw?.maxTokens) >= 0 ? Number(raw.maxTokens) : DEFAULT_RESPONSE_RESERVE,
+            acceptsImages: raw?.acceptsImages !== false,
+        };
+    }
+
+    function findCompactableUserTurnIndices(turns) {
+        const list = Array.isArray(turns) ? turns : [];
+        let startIdx = 0;
+        for (let idx = list.length - 1; idx >= 0; idx -= 1) {
+            if (list[idx]?.role === 'compaction' && String(list[idx]?.summaryText || '').trim()) {
+                startIdx = idx + 1;
+                break;
+            }
+        }
+        const userIndices = [];
+        for (let idx = startIdx; idx < list.length; idx += 1) {
+            const t = list[idx];
+            if (t?.role !== 'user') continue;
+            const next = list[idx + 1];
+            if (next && next.role === 'ai' && !next.error && String(next.answer || '').trim()) {
+                userIndices.push(idx);
+            }
+        }
+        return { startIdx, userIndices };
+    }
+
+    function getCurrentContextStats() {
+        const budget = getBudgetConfig();
+        const threshold = computeCompactionThreshold(budget);
+        const turns = session?.turns || [];
+        const activeRun = session?.id ? activeRunForSession(session.id) : null;
+        let usedTokens = 0;
+        if (activeRun && activeRun.estimatedTokens > 0) {
+            usedTokens = activeRun.estimatedTokens;
+        } else if (turns.length > 0) {
+            const historyMsgs = buildAskHistory(turns);
+            const lastAi = [...turns].reverse().find(t => t?.role === 'ai' && !t.error);
+            const lastIdx = lastAi ? turns.lastIndexOf(lastAi) : -1;
+            const lastCompactIdx = turns.reduce((acc, t, idx) => (t?.role === 'compaction' ? idx : acc), -1);
+            if (lastAi && lastIdx > lastCompactIdx && lastAi.usage) {
+                const p = Number(lastAi.usage.prompt_tokens) || 0;
+                const c = Number(lastAi.usage.completion_tokens) || 0;
+                if (p + c > 0) usedTokens = p + c;
+            }
+            if (!usedTokens) {
+                usedTokens = estimateMessageTokens(historyMsgs);
+            }
+        }
+        // downstream-limit(ui-layout): context-usage ring percentage display spans 0-100 percent of threshold
+        const pct = threshold > 0 ? Math.min(100, Math.round((usedTokens / threshold) * 100)) : 0;
+        const { userIndices } = findCompactableUserTurnIndices(turns);
+        const canCompact = !currentBusy()
+            && Boolean(session?.id)
+            && (userIndices.length >= 2 || (userIndices.length === 1 && groupExchangeBlocks(buildAskHistory(turns)).length >= 2));
+        return { usedTokens, threshold, pct, canCompact };
     }
 
     function grow() {
@@ -229,7 +350,7 @@ export function createAskPage(app) {
         }
     });
 
-    // ----- Left: sources ---------------------------------------------------
+    // ----- Left: active environment context --------------------------------
     async function loadCounts() {
         const s = app.source;
         const settled = await Promise.allSettled([s.listRequests?.(), s.frontendLogCount?.()]);
@@ -246,11 +367,10 @@ export function createAskPage(app) {
         clear(side);
         side.classList.toggle('is-open', sideOpen);
         const snap = app.snapshot();
-        const allowed = app.settings().ask?.sources || {};
-        const item = (name, n, key, state = 'ok') => h('div', { class: 'wb-src-item' },
-            h('span', { class: `wb-src-st is-${allowed[key] === false ? 'off' : state}`, 'aria-hidden': 'true' }),
+        const item = (name, n, state = 'ok') => h('div', { class: 'wb-src-item' },
+            h('span', { class: `wb-src-st is-${state}`, 'aria-hidden': 'true' }),
             h('span', { class: 'wb-src-name', text: name }),
-            h('span', { class: 'wb-src-n', text: allowed[key] === false ? i18n('Not read') : n }));
+            h('span', { class: 'wb-src-n', text: n }));
         const c = counts;
 
         const providerItems = [];
@@ -258,7 +378,7 @@ export function createAskPage(app) {
             const pSnap = snap?.providers?.[p.id];
             const info = typeof p.getSideInfo === 'function' ? p.getSideInfo(pSnap, snap) : null;
             if (info) {
-                providerItems.push(item(info.label || p.label || p.id, info.countText || '—', 'plugins', info.status || 'ok'));
+                providerItems.push(item(info.label || p.label || p.id, info.countText || '—', info.status || 'ok'));
             }
         }
 
@@ -271,38 +391,36 @@ export function createAskPage(app) {
         put(side,
             h('div', { class: 'wb-src-head' },
                 h('div', { class: 'wb-title-with-help' },
-                    h('div', { class: 'wb-src-title', text: i18n('What Ask can see') }),
-                    helpButton(i18n('What Ask can see'), () => [
-                        i18n('Everything is read locally, and only what the answer needs goes to the AI.'),
-                        i18n('API keys and endpoint addresses are stripped automatically when redaction is enabled.'),
+                    h('div', { class: 'wb-src-title', text: i18n('Workspace context') }),
+                    helpButton(i18n('Workspace context'), () => [
+                        i18n('Workbench Assistant inspects files and runtime diagnostics on demand via LukerVfs and records undoable diffs for every edit.'),
                     ])),
                 sideOpen ? iconButton('x', i18n('Off'), () => { sideOpen = false; paintSide(); }, { className: 'wb-src-close' }) : null),
             h('div', { class: 'wb-src-list' },
                 h('div', { class: 'wb-src-group', text: i18n('Run records') }),
-                item(i18n('Request inspector'), c ? (c.requestsError ? i18n('Unreadable') : i18nFormat('${0} requests', c.requests ?? 0)) : '…', 'inspector', c?.requestsError ? 'warn' : 'ok'),
-                item(i18n('Frontend logs'), c?.logs == null ? '…' : i18nFormat('${0} lines', c.logs.toLocaleString()), 'frontLogs', c?.debug === false ? 'warn' : 'ok'),
-                item(i18n('Server logs'), i18n('Read when needed'), 'serverLogs'),
-                c?.debug === false && allowed.frontLogs !== false ? h('div', { class: 'wb-src-warn' },
+                item(i18n('Request inspector'), c ? (c.requestsError ? i18n('Unreadable') : i18nFormat('${0} requests', c.requests ?? 0)) : '…', c?.requestsError ? 'warn' : 'ok'),
+                item(i18n('Frontend logs'), c?.logs == null ? '…' : i18nFormat('${0} lines', c.logs.toLocaleString()), c?.debug === false ? 'warn' : 'ok'),
+                item(i18n('Server logs'), i18n('Read when needed')),
+                c?.debug === false ? h('div', { class: 'wb-src-warn' },
                     h('div', { text: i18n('"Frontend debug logging" is off, so API request logs are not being kept.') }),
                     button(i18n('Turn it on'), () => {
                         try { app.source.enableDebugLogging(); app.toast(i18n('Frontend debug logging is on')); loadCounts(); } catch (err) { app.toast(String(err?.message || err), { error: true }); }
                     }, { className: 'is-sm' })) : null,
                 h('div', { class: 'wb-src-group', text: i18n('Current content') }),
-                item(i18n('This chat'), snap?.chat?.label ? i18nFormat('${0} floors', snap.chat.floors) : i18n('Not open'), 'content'),
-                item(i18n('Character card'), snap?.card?.name || i18n('None selected'), 'content'),
-                item(i18n('World book'), snap?.card?.books?.length ? i18nFormat('${0} book(s)', snap.card.books.length) : '—', 'content'),
-                item(i18n('Preset'), snap?.preset?.name || '—', 'content'),
-                item(i18n('Variables'), varKeysCount > 0 ? i18nFormat('${0} keys', varKeysCount) : '—', 'content'),
+                item(i18n('This chat'), snap?.chat?.label ? i18nFormat('${0} floors', snap.chat.floors) : i18n('Not open')),
+                item(i18n('Character card'), snap?.card?.name || i18n('None selected')),
+                item(i18n('World book'), snap?.card?.books?.length ? i18nFormat('${0} book(s)', snap.card.books.length) : '—'),
+                item(i18n('Preset'), snap?.preset?.name || '—'),
+                item(i18n('Variables'), varKeysCount > 0 ? i18nFormat('${0} keys', varKeysCount) : '—'),
                 item(
                     i18n('Regex scripts'),
                     regexExtensionDisabled ? i18n('Off') : (regexEnabledCount == null ? '—' : i18nFormat('${0} enabled scripts', regexEnabledCount)),
-                    'content',
                     regexExtensionDisabled ? 'off' : 'ok',
                 ),
-                item(i18n('Connection profile'), snap?.connection || '—', 'content'),
+                item(i18n('Connection profile'), snap?.connection || '—'),
                 h('div', { class: 'wb-src-group', text: i18n('Installed extensions') }),
                 providerItems,
-                item(i18n('Suggestions'), i18nFormat('${0} suggestion items', app.suggestions().length), 'plugins')),
+                item(i18n('Suggestions'), i18nFormat('${0} suggestion items', app.suggestions().length))),
             h('div', { class: 'wb-src-foot' }, button(i18n('Adjust in Settings'), () => app.go('settings'), { className: 'is-ghost is-sm' })));
     }
 
@@ -324,16 +442,120 @@ export function createAskPage(app) {
         }
     }
 
-    // ----- Right: conversation ---------------------------------------------
+    // ----- Right: conversation header + context ring -----------------------
+    function buildSummaryGenerator(signal = null) {
+        if (typeof app.source?.aiGenerateSummary === 'function') {
+            return (args) => app.source.aiGenerateSummary({ ...args, signal });
+        }
+        const ctx = getCtx();
+        if (typeof ctx?.generateTask === 'function') {
+            return async ({ systemPrompt, transcript, signal: s }) => {
+                const res = await ctx.generateTask({
+                    taskMessages: [
+                        { role: 'system', content: systemPrompt },
+                        { role: 'user', content: transcript },
+                    ],
+                    includeCharacterCard: false,
+                    worldInfoSource: 'none',
+                    requestSource: 'workbench-agent',
+                    abortSignal: s || signal,
+                });
+                return String(res?.assistantText ?? res?.text ?? '').trim();
+            };
+        }
+        return null;
+    }
+
+    async function compactCurrentSession() {
+        const target = session;
+        if (!store || !target?.id || currentBusy()) return;
+        const generateSummary = buildSummaryGenerator();
+        if (!generateSummary) {
+            app.toast(i18n('Context compaction is unavailable right now.'), { error: true });
+            return;
+        }
+        const sOpts = scopeOf(target);
+        const targetTurns = Array.isArray(target.turns) ? target.turns : [];
+        const { userIndices } = findCompactableUserTurnIndices(targetTurns);
+        const keepLastPair = userIndices.length >= 2;
+        const splitIdx = keepLastPair ? userIndices[userIndices.length - 1] : targetTurns.length;
+        const headMsgs = buildAskHistory(targetTurns.slice(0, splitIdx));
+        if (headMsgs.length === 0) return;
+
+        compacting = true;
+        paintHead();
+        paintOpts();
+        try {
+            const stats = getCurrentContextStats();
+            const beforeTokens = stats.usedTokens || estimateMessageTokens(buildAskHistory(targetTurns));
+            const compacted = await compactAgentHistory({
+                messages: headMsgs,
+                generateSummary,
+                preserveTailGroups: 0,
+                beforeTokens,
+            });
+            const latest = await store.get(target.id, sOpts);
+            if (!latest) return;
+            const latestTurns = Array.isArray(latest.turns) ? latest.turns : [];
+            const latestInfo = findCompactableUserTurnIndices(latestTurns);
+            const insertAt = keepLastPair && latestInfo.userIndices.length >= 2
+                ? latestInfo.userIndices[latestInfo.userIndices.length - 1]
+                : latestTurns.length;
+            const checkpointTurn = {
+                role: 'compaction',
+                reason: 'manual',
+                beforeTokens,
+                afterTokens: compacted.afterTokens,
+                summaryText: compacted.summaryText,
+                at: Date.now(),
+            };
+            const nextTurns = [
+                ...latestTurns.slice(0, insertAt),
+                checkpointTurn,
+                ...latestTurns.slice(insertAt),
+            ];
+            checkpointTurn.afterTokens = estimateMessageTokens(buildAskHistory(nextTurns));
+            const updated = await store.update(target.id, { turns: nextTurns }, sOpts);
+            if (updated && session?.id === target.id) {
+                session = updated;
+            }
+            app.toast(i18nFormat('Context compacted (${0} → ${1} tokens)', formatTokens(checkpointTurn.beforeTokens), formatTokens(checkpointTurn.afterTokens)));
+        } catch (err) {
+            app.toast(i18nFormat('Could not compact context: ${0}', err?.message || err), { error: true });
+        } finally {
+            compacting = false;
+            paintHead();
+            paintBody({ scroll: 'follow' });
+        }
+    }
+
     function paintHead() {
         historySelectControl?.destroy?.();
         historySelectControl = null;
         clear(chatHead);
         const recent = recentSessions;
+        const stats = getCurrentContextStats();
+        const ringTone = stats.pct >= 85 ? 'is-danger' : stats.pct >= 70 ? 'is-warn' : '';
+        const ctxRing = h('div', {
+            class: `wb-ctx-ring ${ringTone}`.trim(),
+            title: i18nFormat('Context usage: ${0} / ${1} tokens (${2}%)', formatTokens(stats.usedTokens), formatTokens(stats.threshold), stats.pct),
+        },
+        buildContextRingSvg(stats.pct),
+        h('span', { class: 'wb-ctx-ring-text', text: `${formatTokens(stats.usedTokens)} / ${formatTokens(stats.threshold)}` }));
+
+        const compactBtn = stats.canCompact || compacting
+            ? button(
+                compacting ? i18n('Compacting…') : i18n('Compact context now'),
+                () => { void compactCurrentSession(); },
+                { className: 'is-ghost is-sm wb-compact-btn', disabled: compacting },
+            )
+            : null;
 
         put(chatHead,
-            iconButton('list', i18n('What it can see'), () => { sideOpen = true; paintSide(); }, { className: 'wb-src-toggle' }),
+            iconButton('list', i18n('Workspace context'), () => { sideOpen = true; paintSide(); }, { className: 'wb-src-toggle' }),
             h('span', { class: 'wb-chat-title', text: i18n('Q&A') }),
+            ctxRing,
+            compactBtn,
             h('span', { class: 'wb-spacer' }),
             recent.length ? historyMenu(recent) : null,
             session?.id && store ? iconButton('trash', i18n('Delete conversation'), () => { void deleteCurrentSession(); }, {
@@ -422,25 +644,43 @@ export function createAskPage(app) {
         return sel;
     }
 
+    function renderCompactionDivider(t) {
+        const beforeStr = formatTokens(Number(t?.beforeTokens) || 0);
+        const afterStr = formatTokens(Number(t?.afterTokens) || 0);
+        return h('details', { class: 'wb-compact-divider' },
+            h('summary', { class: 'wb-compact-divider-sum' },
+                h('span', { text: i18nFormat('Context compacted (${0} → ${1} tokens)', beforeStr, afterStr) })),
+            h('div', { class: 'wb-compact-summary', text: String(t?.summaryText || '') }));
+    }
+
     function paintBody({ scroll = 'follow' } = {}) {
         const busy = currentBusy();
         const run = session?.id ? activeRunForSession(session.id) : null;
         const turns = session?.turns || [];
+        const visibleTurns = turns.filter(t => !(t?.role === 'user' && t.hiddenFromUi));
         bodyScroll.paint(() => {
             clear(body);
-            if (!turns.length && !busy) {
+            if (!visibleTurns.length && !busy) {
                 put(body, h('div', { class: 'wb-empty' },
                     icon('ask', { size: 28 }),
                     h('b', { text: i18n('Ask whatever you want to know') }),
                     h('div', { text: i18n('For example: "why did this reply take so long", "why did she forget yesterday\'s promise", "which extension uses the most tokens". Ask looks through requests, logs, character cards and the memory graph by itself.') })));
             }
             if (session?.forkedFrom) put(body, h('div', { class: 'wb-fork-note', text: i18nFormat('Branched from "${0}"', session.forkedFrom) }));
-            turns.forEach((t, i) => put(body, t.role === 'user' ? userBlock(t, i, busy) : answerBlock(t, i, busy)));
-            if (busy) {
+            turns.forEach((t, i) => {
+                if (t?.role === 'compaction') {
+                    put(body, renderCompactionDivider(t));
+                } else if (t?.role === 'user') {
+                    if (!t.hiddenFromUi) put(body, userBlock(t, i, busy));
+                } else {
+                    put(body, answerBlock(t, i, busy));
+                }
+            });
+            if (busy && !compacting) {
                 const liveSteps = run?.steps || [];
                 put(body, h('div', { class: 'wb-msg-ai' },
                     h('div', { class: 'wb-reads is-live' }, h('span', { class: 'wb-spinner', 'aria-hidden': 'true' }),
-                        h('span', { text: liveSteps.length ? i18nFormat('Reading ${0}…', readsSummary(liveSteps)) : i18n('Thinking it over…') })),
+                        h('span', { text: liveSteps.length ? i18nFormat('Running ${0}…', readsSummary(liveSteps)) : i18n('Thinking it over…') })),
                     run ? button(i18n('Stop answering'), () => run.abort?.abort(), { iconName: 'stop', className: 'is-ghost is-sm' }) : null));
             }
         }, { scroll });
@@ -462,38 +702,17 @@ export function createAskPage(app) {
             ]));
     }
 
-    function targetDisplayName(id) {
-        if (!id) return '';
-        const list = app.iterateTargets?.() || [];
-        const hit = list.find(t => t?.id === id);
-        if (hit?.label) return typeof hit.label === 'function' ? hit.label() : String(hit.label);
-        return wsName(id) || String(id);
-    }
-
     function answerText(t) {
-        return t.error || [t.answer, t.fixPrompt ? `\n${i18nFormat('Suggested fix in "${0}": ${1}', targetDisplayName(t.suggest), t.fixPrompt)}` : ''].join('').trim();
+        return String(t?.error || t?.answer || '').trim();
     }
 
-    const getCtx = () => app.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
-
-    async function applyTurnProposals(turnIndex) {
-        const targetSession = session;
-        const turns = targetSession?.turns;
-        if (!Array.isArray(turns) || turnIndex < 0 || turnIndex >= turns.length) return;
-        const turnObj = turns[turnIndex];
-        const proposals = Array.isArray(turnObj?.proposedActions) ? turnObj.proposedActions : [];
-        if (!proposals.length || turnObj.appliedHistoryId || turnObj.appliedAt) return;
-
-        const targetScope = scopeOf(targetSession);
-        const turnKey = turnStateKey(targetSession?.id, turnIndex, turnObj);
-        const cardState = ensureCardState(turnKey);
-        if (cardState.applying) return;
-
-        const selected = proposals.filter((p, idx) => !cardState.uncheckedKeys.has(propItemKey(p, idx)));
-        if (!selected.length) return;
-
-        cardState.applying = true;
-        cardState.error = '';
+    async function undoTurnDiff(turnObj) {
+        const histId = String(turnObj?.historyId || '');
+        const turnId = String(turnObj?.turnId || '');
+        const key = histId || turnId;
+        if (!key || undoingKey) return;
+        diffCardErrors.delete(key);
+        undoingKey = key;
         paintBody({ scroll: 'preserve' });
 
         try {
@@ -501,132 +720,29 @@ export function createAskPage(app) {
                 ? app.runExclusiveWrite.bind(app)
                 : async (fn) => ({ busy: false, value: await fn() });
 
-            const lockRes = await runExclusive(async () => {
-                const liveCtx = getCtx();
-                const reg = app.registry;
-                const preflight = await preflightValidateProposals(selected, { ctx: liveCtx, registry: reg });
-                if (!preflight.ok) {
-                    const detail = preflight.errors.map(e => e.error).filter(Boolean).join('; ');
-                    const err = new Error(detail || i18n('Validation failed before applying changes.'));
-                    err.code = preflight.errors[0]?.code || 'preflight_failed';
+            const run = await runExclusive(async () => {
+                if (histId && typeof app.history?.undo === 'function' && app.history.canUndo?.(histId)) {
+                    return await app.history.undo(histId);
+                }
+                const res = await revertAiVfsTurn({ turnId, context: getCtx() });
+                if (!res.ok || res.conflicts.length > 0) {
+                    const summary = res.conflicts
+                        .map(c => `${c.label || c.path || c.resourceId}: ${c.reason || i18n('Modified concurrently')}`)
+                        .join('; ');
+                    const err = new Error(summary || i18n('Could not revert AI changes due to a conflict.'));
+                    err.conflicts = res.conflicts;
                     throw err;
                 }
-                if (
-                    typeof app.backups?.createAuto === 'function'
-                    && typeof liveCtx?.getGlobalState === 'function'
-                    && typeof liveCtx?.updateGlobalState === 'function'
-                ) {
-                    try {
-                        await app.backups.createAuto('auto-ask', i18nFormat('Before applying ${0} Q&A fix(es)', selected.length));
-                    } catch (backupErr) {
-                        app.toast?.(i18nFormat('Auto-backup skipped: ${0}', backupErr?.message || backupErr), { warn: true });
-                    }
-                }
-                return await executeAskProposals(selected, { ctx: liveCtx, registry: reg });
+                return res;
             });
 
-            if (lockRes?.busy === true || lockRes?.ok === false) {
-                const msg = String(lockRes?.error || i18n('Another change is in progress — please wait a moment'));
-                cardState.error = msg;
-                app.toast?.(msg, { warn: true });
-                return;
-            }
-
-            const execRes = lockRes?.value !== undefined ? lockRes.value : lockRes;
-            const liveCtx = getCtx();
-            const lines = Array.isArray(execRes?.appliedLines) && execRes.appliedLines.length > 0
-                ? execRes.appliedLines
-                : selected.map((p) => {
-                    const d = describeProposal(p, { ctx: liveCtx, registry: app.registry });
-                    return d.before
-                        ? i18nFormat('${0}: ${1} → ${2}', d.title, d.before, d.after)
-                        : i18nFormat('${0}: ${1}', d.title, d.after);
-                });
-
-            const hasUndoRecords = Array.isArray(execRes?.undoData?.records) && execRes.undoData.records.length > 0;
-            let historyId = '';
-            if (typeof app.history?.record === 'function') {
-                const firstDesc = describeProposal(selected[0], { ctx: liveCtx, registry: app.registry });
-                historyId = app.history.record({
-                    ws: 'ask',
-                    title: selected.length === 1
-                        ? firstDesc.title
-                        : i18nFormat('Q&A fixes · ${0} changes', selected.length),
-                    lines,
-                    from: i18n('Q&A'),
-                    ...(hasUndoRecords
-                        ? {
-                            undoKind: execRes.undoKind || ASK_ACTIONS_UNDO_KIND,
-                            undoData: execRes.undoData,
-                        }
-                        : {}),
-                });
-            }
-
-            const appliedAt = Date.now();
-            const appliedIds = selected.map(p => p?.id).filter(Boolean);
-            const turnPatch = {
-                appliedHistoryId: historyId,
-                appliedLines: lines,
-                appliedAt,
-                ...(appliedIds.length ? { appliedProposalIds: appliedIds } : {}),
-            };
-            Object.assign(turnObj, turnPatch);
-
-            if (store && targetSession?.id) {
-                try {
-                    const latest = await store.get(targetSession.id, targetScope);
-                    const baseTurns = Array.isArray(latest?.turns) ? latest.turns : targetSession.turns;
-                    const nextTurns = baseTurns.map((item, idx) => (idx === turnIndex ? { ...item, ...turnPatch } : item));
-                    const updated = await store.update(targetSession.id, { turns: nextTurns }, targetScope);
-                    if (updated && session?.id === targetSession.id) {
-                        const updatedTurn = updated.turns?.[turnIndex];
-                        session = (updatedTurn && (updatedTurn.appliedAt || updatedTurn.appliedHistoryId))
-                            ? updated
-                            : { ...updated, turns: nextTurns };
-                    }
-                } catch (persistErr) {
-                    console.error('[workbench/ask] Failed to persist applied turn metadata:', persistErr);
-                    app.toast?.(String(persistErr?.message || persistErr), { error: true });
-                }
-            }
-
-            proposalCardStates.delete(turnKey);
-            app.toast?.(i18nFormat('Applied ${0}', lines.length));
-            if (typeof app.refresh === 'function') {
-                app.refresh();
-            } else {
-                app.refreshBadges?.();
-                app.reload?.();
-            }
-        } catch (err) {
-            const msg = String(err?.message || err || i18n('Failed to apply changes.'));
-            cardState.error = msg;
-            app.toast?.(msg, { error: true });
-        } finally {
-            cardState.applying = false;
-            paintBody({ scroll: 'preserve' });
-        }
-    }
-
-    async function undoTurnApplied(turnObj, turnKey) {
-        const histId = String(turnObj?.appliedHistoryId || '');
-        if (!histId || undoingHistoryId) return;
-        const cardState = ensureCardState(turnKey);
-        cardState.error = '';
-        undoingHistoryId = histId;
-        paintBody({ scroll: 'preserve' });
-        try {
-            const runExclusive = typeof app.runExclusiveWrite === 'function'
-                ? app.runExclusiveWrite.bind(app)
-                : async (fn) => ({ busy: false, value: await fn() });
-            const run = await runExclusive(() => app.history.undo(histId));
             if (run?.busy === true || run?.ok === false) {
                 const msg = String(run?.error || i18n('Another change is in progress — please wait a moment'));
-                cardState.error = msg;
+                diffCardErrors.set(key, { message: msg, conflicts: [] });
                 app.toast?.(msg, { warn: true });
                 return;
             }
+            if (turnId) localUndoneTurnIds.add(turnId);
             app.toast?.(i18n('Undone'));
             if (typeof app.refresh === 'function') {
                 app.refresh();
@@ -636,120 +752,72 @@ export function createAskPage(app) {
             }
         } catch (err) {
             const msg = i18nFormat('Could not undo: ${0}', err?.message || err);
-            cardState.error = msg;
+            diffCardErrors.set(key, {
+                message: msg,
+                conflicts: Array.isArray(err?.conflicts) ? err.conflicts : [],
+            });
             app.toast?.(msg, { error: true });
         } finally {
-            undoingHistoryId = '';
+            undoingKey = '';
             paintBody({ scroll: 'preserve' });
         }
     }
 
-    function renderProposalCard(t, i) {
-        const proposals = Array.isArray(t?.proposedActions) ? t.proposedActions : [];
-        if (!proposals.length) return null;
+    function renderDiffCard(t) {
+        const changes = Array.isArray(t?.changes) ? t.changes : [];
+        if (!changes.length) return null;
 
-        const turnKey = turnStateKey(session?.id, i, t);
-        const cardState = proposalCardStates.get(turnKey) || { uncheckedKeys: new Set(), applying: false, error: '' };
-        const histId = String(t.appliedHistoryId || '');
+        const histId = String(t.historyId || '');
+        const turnId = String(t.turnId || '');
+        const key = histId || turnId;
         const histList = app.history?.list?.() || [];
         const histEntry = histId ? histList.find(e => e?.id === histId) || null : null;
-        const isUndone = Boolean(histEntry?.undone);
-        const canUndo = Boolean(histId && app.history?.canUndo?.(histId));
-        const isUndoing = Boolean(histId && (undoingHistoryId === histId || app.history?.isUndoing?.(histId)));
-        const isApplied = Boolean(histId || t.appliedAt);
+        const isUndone = Boolean(histEntry?.undone || (turnId && localUndoneTurnIds.has(turnId)));
+        const canUndo = !isUndone && Boolean((histId && app.history?.canUndo?.(histId)) || turnId);
+        const isUndoing = Boolean(key && (undoingKey === key || (histId && app.history?.isUndoing?.(histId))));
+        const errState = key ? diffCardErrors.get(key) : null;
 
-        if (isApplied) {
-            const lines = Array.isArray(t.appliedLines) ? t.appliedLines : [];
-            return h('div', { class: `wb-ask-prop-applied ${isUndone ? 'is-undone' : ''}`.trim() },
-                h('div', { class: 'wb-ask-prop-applied-head' },
-                    h('span', { class: 'wb-ask-prop-applied-info' },
-                        h('span', { class: 'wb-ask-prop-ok-icon' }, icon(isUndone ? 'undo' : 'check', { size: 14 })),
-                        h('span', { text: isUndone ? i18n('Undone') : translate('Applied', 'wb_applied') })),
-                    (canUndo || isUndoing)
-                        ? button(translate('Undo', 'wb_undo'), () => { void undoTurnApplied(t, turnKey); }, {
-                            iconName: 'undo',
-                            ghost: true,
-                            small: true,
-                            disabled: isUndoing,
-                            className: 'wb-ask-prop-undo-btn',
-                        })
-                        : null),
-                lines.length
-                    ? h('ul', { class: 'wb-ask-prop-applied-lines' }, lines.map(line => h('li', { text: line })))
-                    : null,
-                cardState.error
-                    ? h('div', { class: 'wb-ask-prop-error', role: 'alert' }, icon('alert', { size: 13 }), h('span', { text: cardState.error }))
-                    : null);
-        }
-
-        const liveCtx = getCtx();
-        const isApplying = Boolean(cardState.applying);
-        const selectedCount = proposals.filter((p, idx) => !cardState.uncheckedKeys.has(propItemKey(p, idx))).length;
-
-        const applyBtn = button(
-            isApplying ? i18n('Applying…') : i18nFormat('Apply selected (${0})', selectedCount),
-            () => { void applyTurnProposals(i); },
-            {
-                primary: true,
-                small: true,
-                iconName: 'check',
-                disabled: isApplying || selectedCount === 0,
-                className: 'wb-ask-prop-apply-btn',
-            },
-        );
-
-        const rowEls = proposals.map((p, idx) => {
-            const itemKey = propItemKey(p, idx);
-            const checked = !cardState.uncheckedKeys.has(itemKey);
-            const desc = describeProposal(p, { ctx: liveCtx, registry: app.registry });
-            const reasonText = desc.reason || p.reason || '';
-            const cb = h('input', {
-                type: 'checkbox',
-                class: 'wb-ask-prop-check',
-                checked,
-                disabled: isApplying,
-                'aria-label': i18nFormat('Select "${0}"', desc.title || p.toolName || ''),
-                onChange: () => {
-                    const st = ensureCardState(turnKey);
-                    if (st.applying) return;
-                    if (cb.checked) st.uncheckedKeys.delete(itemKey);
-                    else st.uncheckedKeys.add(itemKey);
-                    const nextCount = proposals.filter((item, j) => !st.uncheckedKeys.has(propItemKey(item, j))).length;
-                    applyBtn.disabled = st.applying || nextCount === 0;
-                    const labelSpan = applyBtn.querySelector('span');
-                    if (labelSpan) labelSpan.textContent = i18nFormat('Apply selected (${0})', nextCount);
-                },
-            });
-
-            const hasDiff = Boolean(desc.before || desc.after);
-            const diffBadge = hasDiff
-                ? h('span', { class: 'wb-ask-prop-diff' },
-                    desc.before ? h('span', { class: 'wb-ask-prop-before', text: desc.before }) : null,
-                    desc.before && desc.after ? h('span', { class: 'wb-ask-prop-arrow', 'aria-hidden': 'true', text: '→' }) : null,
-                    desc.after ? h('span', { class: 'wb-ask-prop-after', text: desc.after }) : null)
-                : null;
-
-            return h('label', { class: 'wb-ask-prop-row' },
-                cb,
-                h('div', { class: 'wb-ask-prop-main' },
-                    h('div', { class: 'wb-ask-prop-line' },
-                        h('span', { class: 'wb-ask-prop-act-title', text: desc.title }),
-                        diffBadge),
-                    desc.note
-                        ? h('div', { class: 'wb-ask-prop-note' }, icon('alert', { size: 12 }), h('span', { text: desc.note }))
-                        : null,
-                    reasonText ? h('div', { class: 'wb-ask-prop-reason', text: reasonText }) : null));
+        const items = changes.map((chg) => {
+            const action = String(chg?.action || 'modify');
+            const label = String(chg?.label || chg?.path || chg?.resourceId || '');
+            return h('details', { class: 'wb-diff-item' },
+                h('summary', { class: 'wb-diff-item-sum' },
+                    h('span', { class: `wb-diff-badge is-${action}`, text: action }),
+                    h('span', { class: 'wb-diff-path', text: label }),
+                    chg?.path && chg.path !== label ? h('span', { class: 'wb-diff-subpath', text: chg.path }) : null),
+                renderUnifiedDiffPre(chg?.unifiedDiff || ''));
         });
 
-        return h('div', { class: 'wb-ask-prop-card' },
-            h('div', { class: 'wb-ask-prop-head' },
-                icon('spark', { size: 14 }),
-                h('span', { text: i18n('Proposed changes') })),
-            h('div', { class: 'wb-ask-prop-list' }, rowEls),
-            cardState.error
-                ? h('div', { class: 'wb-ask-prop-error', role: 'alert' }, icon('alert', { size: 13 }), h('span', { text: cardState.error }))
-                : null,
-            h('div', { class: 'wb-ask-prop-foot' }, applyBtn));
+        return h('div', { class: `wb-diff-card ${isUndone ? 'is-undone' : ''}`.trim() },
+            h('div', { class: 'wb-diff-card-head' },
+                h('span', { class: 'wb-diff-card-info' },
+                    icon(isUndone ? 'undo' : 'edit', { size: 14 }),
+                    h('span', {
+                        text: isUndone
+                            ? i18n('Undone')
+                            : i18nFormat('${0} changes', changes.length),
+                    })),
+                (canUndo || isUndoing)
+                    ? button(translate('Undo', 'wb_undo'), () => { void undoTurnDiff(t); }, {
+                        iconName: 'undo',
+                        ghost: true,
+                        small: true,
+                        disabled: isUndoing,
+                        className: 'wb-diff-undo-btn',
+                    })
+                    : null),
+            h('div', { class: 'wb-diff-list' }, items),
+            errState
+                ? h('div', { class: 'wb-diff-conflict', role: 'alert' },
+                    icon('alert', { size: 13 }),
+                    h('div', { class: 'wb-diff-conflict-body' },
+                        h('div', { text: errState.message }),
+                        errState.conflicts?.length
+                            ? h('ul', { class: 'wb-diff-conflict-list' }, errState.conflicts.map(c => h('li', {
+                                text: `${c.label || c.path || c.resourceId}: ${c.reason || i18n('Modified concurrently')}`,
+                            })))
+                            : null))
+                : null);
     }
 
     /** New session holding turns [0, upto). */
@@ -766,8 +834,21 @@ export function createAskPage(app) {
                 copyMap = await copyChatAttachments(ctx, sourcePaths);
             }
             const turns = rawTurns.map(t => {
-                if (t.role !== 'user' || !Array.isArray(t.attachments) || !t.attachments.length) return t;
-                return { ...t, attachments: rewriteAttachmentsWithCopyMap(t.attachments, copyMap) };
+                let next = t;
+                if (Array.isArray(next.attachments) && next.attachments.length) {
+                    next = { ...next, attachments: rewriteAttachmentsWithCopyMap(next.attachments, copyMap) };
+                }
+                if (Array.isArray(next.toolMessages) && next.toolMessages.length) {
+                    next = {
+                        ...next,
+                        toolMessages: next.toolMessages.map(tm => (
+                            Array.isArray(tm?.attachments) && tm.attachments.length
+                                ? { ...tm, attachments: rewriteAttachmentsWithCopyMap(tm.attachments, copyMap) }
+                                : tm
+                        )),
+                    };
+                }
+                return next;
             });
             const created = await store.create({ kind: 'ask', title: i18nFormat('${0} (branch)', src.title), forkedFrom: src.title, turns }, scope);
             sessionScopes.set(created.id, scope);
@@ -814,10 +895,19 @@ export function createAskPage(app) {
         if (!session || !store) return;
         const version = selectionVersion;
         const targetId = session.id;
-        const turns = session.turns;
-        const q = turns[turns.length - 2];
-        const removedPair = turns.slice(-2);
-        if (currentBusy() || !q || q.role !== 'user') return;
+        const turns = Array.isArray(session.turns) ? session.turns : [];
+        if (currentBusy() || turns.length < 2) return;
+
+        let userIdx = -1;
+        for (let idx = turns.length - 1; idx >= 0; idx -= 1) {
+            if (turns[idx]?.role === 'user') {
+                userIdx = idx;
+                break;
+            }
+        }
+        if (userIdx < 0) return;
+        const q = turns[userIdx];
+        const removedSlice = turns.slice(userIdx);
         const scope = scopeOf(session);
         const reuseAttachments = normalizeImageAttachments(q.attachments);
         pendingSessions.add(targetId);
@@ -825,7 +915,7 @@ export function createAskPage(app) {
         let readyToSend = false;
         let strippedPersisted = false;
         try {
-            const updated = await store.update(targetId, { turns: turns.slice(0, -2) }, scope);
+            const updated = await store.update(targetId, { turns: turns.slice(0, userIdx) }, scope);
             if (!updated) return;
             strippedPersisted = true;
             if (version === selectionVersion && session?.id === targetId) {
@@ -841,13 +931,36 @@ export function createAskPage(app) {
         let sentResult = null;
         if (readyToSend) {
             input.value = q.text || '';
-            sentResult = await send({ reuseAttachments });
+            sentResult = await send({ reuseAttachments, hideSeedFromUi: Boolean(q.hiddenFromUi) });
         }
-        if (strippedPersisted && !sentResult?.persisted) {
+        if (strippedPersisted && sentResult?.persisted) {
+            const removedAiTurns = removedSlice.filter(t => t?.role === 'ai');
+            const candidatePaths = collectAttachmentPathsFromRecords(removedAiTurns, { filter: isAiAttachmentPath });
+            if (candidatePaths.length > 0) {
+                let survivingPaths = new Set();
+                try {
+                    const latest = await store.get(targetId, scope);
+                    survivingPaths = new Set(collectAttachmentPathsFromRecords(latest?.turns || [], { filter: isAiAttachmentPath }));
+                } catch {
+                    survivingPaths = new Set(collectAttachmentPathsFromRecords(session?.turns || [], { filter: isAiAttachmentPath }));
+                }
+                const orphanPaths = candidatePaths.filter(p => !survivingPaths.has(p));
+                if (orphanPaths.length > 0) {
+                    try {
+                        const cleanup = await deleteChatAttachments(getCtx(), orphanPaths);
+                        if (Array.isArray(cleanup?.failed) && cleanup.failed.length > 0) {
+                            console.error('[workbench/ask] Partial failure cleaning up regenerated capture attachments:', cleanup.failed);
+                        }
+                    } catch (delErr) {
+                        console.error('[workbench/ask] Failed to clean up regenerated capture attachments:', delErr);
+                    }
+                }
+            }
+        } else if (strippedPersisted && !sentResult?.persisted) {
             try {
                 const current = await store.get(targetId, scope);
                 if (current) {
-                    const restored = await store.update(targetId, { turns: [...(current.turns || []), ...removedPair] }, scope);
+                    const restored = await store.update(targetId, { turns: [...(current.turns || []), ...removedSlice] }, scope);
                     if (restored && session?.id === targetId) {
                         session = restored;
                         if (input.value === (q.text || '')) {
@@ -877,7 +990,6 @@ export function createAskPage(app) {
                 }
             } },
         ]);
-        const askSources = app.settings().ask?.sources || {};
         const reqIds = Array.isArray(t.requestIds) ? [...new Set(t.requestIds.map(String).filter(Boolean))] : [];
         const openReq = async (reqId) => {
             if (typeof app.source.openRequestInspector === 'function') {
@@ -893,19 +1005,9 @@ export function createAskPage(app) {
             copyText(reqId);
             app.toast(i18n('Request ID copied'));
         };
-        const snap = app.snapshot?.();
-        const hasOpenChat = Boolean(snap?.chat?.chatId || snap?.chat?.label);
-        const registeredTargets = app.iterateTargets?.() || [];
-        const suggestLabel = targetDisplayName(t.suggest);
-        const suggestTarget = registeredTargets.find(target => target?.id === t.suggest) || null;
-        const canJumpSuggest = Boolean(
-            t.suggest
-            && suggestLabel
-            && (!suggestTarget?.requiresChat || hasOpenChat)
-            && (!registeredTargets.length || suggestTarget),
-        );
+
         return h('div', { class: 'wb-msg-ai' },
-            reads ? h('div', { class: 'wb-reads' }, icon('eye', { size: 12 }), h('span', { text: i18nFormat('Read ${0}', reads) })) : null,
+            reads ? h('div', { class: 'wb-reads' }, icon('eye', { size: 12 }), h('span', { text: i18nFormat('Used ${0}', reads) })) : null,
             t.error ? h('div', { class: 'wb-msg-error', text: t.error }) : renderMarkdown(t.answer),
             reqIds.length ? h('div', { class: 'wb-req-links' },
                 reqIds.map(id => h('button', {
@@ -914,39 +1016,46 @@ export function createAskPage(app) {
                     title: i18nFormat('Inspect request ${0}', id),
                     onClick: () => void openReq(id),
                 }, icon('eye', { size: 11 }), h('span', { class: 'wb-req-link-id', text: id })))) : null,
-            canJumpSuggest ? h('div', { class: 'wb-ans-acts' },
-                button(i18nFormat('Go edit ${0}', suggestLabel), () => app.go('ai', { ws: t.suggest, draft: t.fixPrompt || '', from: t.answer }), { iconName: 'spark' })) : null,
-            renderProposalCard(t, i),
-            t.sent ? h('details', { class: 'wb-sent' },
-                h('summary', null, icon('up', { size: 12 }), h('span', { text: i18nFormat('Sent to the AI (about ${0} tokens)', formatTokens(Math.round(t.sent / 1.6))) })),
-                h('ul', null,
-                    h('li', { text: askSources.inspector !== false ? i18n('The question and an overview (chat, preset, prompt usage, status of the last 8 requests)') : i18n('The question and an overview (chat, preset, prompt usage)') }),
-                    (t.reads || []).map(r => h('li', { text: i18nFormat('${0}${1} (${2} characters)', readsSummary([r]), r.args && Object.keys(r.args).length ? i18nFormat(': ${0}', JSON.stringify(r.args)) : '', r.chars.toLocaleString()) })),
-                    app.settings().ask?.redact !== false ? h('li', { text: i18n('API keys and endpoint addresses were removed') }) : null)) : null,
+            renderDiffCard(t),
             acts);
     }
 
     function paintOpts() {
         clear(opts);
-        const s = app.settings();
         const busy = currentBusy();
-        opts.hidden = false;
-        put(opts, checkRow({
-            checked: s.ask?.previewBeforeSend,
-            label: i18n('Show me before sending to the AI'),
-            onChange: (v) => { const n = JSON.parse(JSON.stringify(app.settings())); n.ask = n.ask || {}; n.ask.previewBeforeSend = v; app.saveSettings(n); },
-        }));
+        opts.hidden = true;
         sendBtn.disabled = busy;
         input.disabled = busy;
         attachmentTray.setDisabled(busy);
     }
 
+    function recordTurnChangesToHistory(turnId, changes) {
+        if (!Array.isArray(changes) || changes.length === 0 || typeof app.history?.record !== 'function') {
+            return '';
+        }
+        const firstLabel = String(changes[0]?.label || changes[0]?.path || changes[0]?.resourceId || '');
+        const title = changes.length === 1
+            ? firstLabel
+            : i18nFormat('Q&A edits · ${0} changes', changes.length);
+        return app.history.record({
+            ws: 'ask',
+            title,
+            lines: changes.map(formatChangeLine),
+            from: i18n('Q&A'),
+            undoKind: AI_VFS_TURN_UNDO_KIND,
+            undoData: { turnId },
+            changes,
+        });
+    }
+
     async function send(sendOpts = {}) {
-        const question = input.value.trim();
+        const hasOverride = typeof sendOpts?.overrideQuestion === 'string';
+        const question = (hasOverride ? sendOpts.overrideQuestion : input.value).trim();
+        const hideSeedFromUi = Boolean(sendOpts?.hideSeedFromUi);
         const hasReuseAttachments = Array.isArray(sendOpts?.reuseAttachments);
         const hasTrayAttachments = !hasReuseAttachments && attachmentTray.hasItems();
         const hasAnyAttachments = (hasReuseAttachments && sendOpts.reuseAttachments.length > 0) || hasTrayAttachments;
-        if ((!question && !hasAnyAttachments) || currentBusy() || !store) return;
+        if ((!question && !hasAnyAttachments) || currentBusy() || !store) return { persisted: false };
 
         const selection = selectionVersion;
         const startingSession = session;
@@ -961,41 +1070,10 @@ export function createAskPage(app) {
         let controller = null;
         let newlyCreatedAttachmentPaths = [];
         let turnPersisted = false;
+        let aiTurnSaved = false;
+        let capturedPathsToGuard = [];
         const ctx = getCtx();
         try {
-            const s = app.settings();
-            const askCfg = s.ask || {};
-            const askSources = askCfg.sources || {};
-            const filter = { sources: askSources, redactText: askCfg.redact !== false };
-            let overview;
-            try {
-                overview = await app.source.askOverview(filter);
-            } catch (err) {
-                overview = finishOverview({ 错误: String(err?.message || err) }, filter);
-            }
-            const pendingCount = hasReuseAttachments
-                ? sendOpts.reuseAttachments.length
-                : (hasTrayAttachments ? attachmentTray.getItems().length : 0);
-            const questionPreview = pendingCount > 0
-                ? `${question || i18n('[Image]')} (${i18n('[Image]')} ×${pendingCount})`
-                : question;
-            if (askCfg.previewBeforeSend) {
-                const approved = await confirmDialog(app.layer || el, {
-                    title: i18n('Preview before sending'),
-                    lines: [
-                        i18nFormat('Question: ${0}', questionPreview),
-                        i18n('The AI will then read data as needed.'),
-                    ],
-                    codeBlock: JSON.stringify(overview, null, 2),
-                    okLabel: i18n('Continue'),
-                    cancelLabel: i18n('Cancel'),
-                    wide: true,
-                });
-                if (!approved) {
-                    return { persisted: false };
-                }
-            }
-
             let attachments = [];
             if (hasReuseAttachments) {
                 attachments = normalizeImageAttachments(sendOpts.reuseAttachments);
@@ -1025,7 +1103,7 @@ export function createAskPage(app) {
             if (!startingSession && stillViewingStart()) session = owner;
 
             const started = await store.get(ownerId, ownerScope);
-            if (!started) return;
+            if (!started) return { persisted: false };
             const saveTo = async (patch) => {
                 const updated = await store.update(ownerId, patch, ownerScope);
                 if (updated) {
@@ -1047,24 +1125,25 @@ export function createAskPage(app) {
                     {
                         role: 'user',
                         text: question,
+                        ...(hideSeedFromUi ? { hiddenFromUi: true } : {}),
                         ...(attachments.length ? { attachments } : {}),
                         at: Date.now(),
                     },
                 ],
             });
-            if (!saved) return;
+            if (!saved) return { persisted: false };
             turnPersisted = true;
             if (hasTrayAttachments && selection === selectionVersion && session?.id === ownerId) {
                 attachmentTray.clear();
             }
-            if (session?.id === ownerId && input.value.trim() === question) {
+            if (!hasOverride && session?.id === ownerId && input.value.trim() === question) {
                 input.value = '';
                 grow();
             }
 
             runId = `ask_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
             controller = new AbortController();
-            const run = { runId, sessionId: ownerId, abort: controller, steps: [] };
+            const run = { runId, sessionId: ownerId, abort: controller, steps: [], estimatedTokens: 0 };
             activeRuns.set(runId, run);
             pendingSessions.delete(ownerId);
             if (session?.id === ownerId) {
@@ -1072,10 +1151,11 @@ export function createAskPage(app) {
                 paintBody({ scroll: 'bottom' });
             }
 
-            const undoneHistoryIds = new Set(
-                (app.history?.list?.() || []).filter(e => e?.undone).map(e => e.id),
-            );
-            const history = buildAskHistory(priorTurns, { undoneHistoryIds });
+            const budget = getBudgetConfig();
+            const history = buildAskHistory(priorTurns);
+            const customPrompt = String(app.settings?.()?.ask?.systemPrompt || '');
+            let preUserCompactionTurns = [];
+            let midTurnCompactionTurns = [];
             let turn;
             try {
                 const result = await withActivityLease({
@@ -1086,34 +1166,103 @@ export function createAskPage(app) {
                 }, () => runAsk({
                     question,
                     attachments,
-                    overview,
                     history,
+                    sessionId: ownerId,
+                    acceptsImages: budget.acceptsImages,
+                    maxContext: budget.maxContext,
+                    maxTokens: budget.maxTokens,
+                    systemPrompt: customPrompt,
                     context: ctx,
-                    registry: app.registry,
-                    sources: askSources,
-                    extraTools: app.source.askToolsForProviders?.() || [],
-                    enabledTargetIds: app.iterateTargets?.() || [],
                     signal: controller.signal,
-                    readers: app.source.askReaders({ redactText: askCfg.redact !== false, suggestions: () => app.suggestions(), sources: askSources }),
-                    request: (messages, tools) => app.source.aiRequest('ask', { messages, tools, signal: controller.signal }),
+                    generateSummary: buildSummaryGenerator(controller.signal),
+                    request: (messages, tools, meta) => app.source.aiRequest('ask', {
+                        messages,
+                        tools,
+                        signal: controller.signal,
+                        ...(meta?.requestSource ? { requestSource: meta.requestSource } : {}),
+                    }),
                     onStep: (step) => {
                         run.steps.push(step);
                         if (session?.id === ownerId) paintBody({ scroll: 'follow' });
                     },
+                    onUsage: (info) => {
+                        run.estimatedTokens = Number(info?.estimatedTokens) || 0;
+                        if (session?.id === ownerId) paintHead();
+                    },
                 }));
-                turn = { role: 'ai', ...result, at: Date.now() };
-            } catch (err) {
+
+                capturedPathsToGuard = Array.isArray(result.captureAttachmentPaths) ? result.captureAttachmentPaths : [];
+                if (Array.isArray(result.compactionEvents) && result.compactionEvents.length > 0) {
+                    for (const ev of result.compactionEvents) {
+                        const cTurn = {
+                            role: 'compaction',
+                            reason: ev.reason || 'auto',
+                            beforeTokens: ev.beforeTokens,
+                            afterTokens: ev.afterTokens,
+                            summaryText: ev.summaryText,
+                            at: ev.at || Date.now(),
+                        };
+                        if (ev.placement === 'before-ai') {
+                            midTurnCompactionTurns.push(cTurn);
+                        } else {
+                            preUserCompactionTurns.push(cTurn);
+                        }
+                    }
+                }
+
+                const historyId = recordTurnChangesToHistory(result.turnId, result.changes);
                 turn = {
                     role: 'ai',
+                    turnId: result.turnId,
+                    answer: result.answer,
+                    changes: result.changes,
+                    ...(historyId ? { historyId } : {}),
+                    requestIds: result.requestIds,
+                    reads: result.reads,
+                    toolMessages: result.toolMessages,
+                    usage: result.usage,
+                    estimatedTokens: result.estimatedTokens,
+                    sent: result.sent,
+                    at: Date.now(),
+                };
+            } catch (err) {
+                const partialChanges = Array.isArray(err?.changes) ? err.changes : [];
+                const historyId = partialChanges.length > 0 && err?.turnId
+                    ? recordTurnChangesToHistory(err.turnId, partialChanges)
+                    : '';
+                turn = {
+                    role: 'ai',
+                    ...(err?.turnId ? { turnId: err.turnId } : {}),
                     answer: '',
                     error: controller.signal.aborted ? i18n('Stopped.') : i18nFormat('Could not ask: ${0}', err?.message || err),
-                    reads: run.steps.slice(),
+                    ...(partialChanges.length ? { changes: partialChanges } : {}),
+                    ...(historyId ? { historyId } : {}),
+                    reads: Array.isArray(err?.reads) ? err.reads : run.steps.slice(),
                     at: Date.now(),
                 };
             }
 
             const finished = await store.get(ownerId, ownerScope);
-            if (finished) await saveTo({ turns: [...finished.turns, turn] });
+            if (finished) {
+                const baseTurns = Array.isArray(finished.turns) ? finished.turns.slice() : [];
+                if (preUserCompactionTurns.length > 0) {
+                    let lastUserIdx = -1;
+                    for (let idx = baseTurns.length - 1; idx >= 0; idx -= 1) {
+                        if (baseTurns[idx]?.role === 'user') {
+                            lastUserIdx = idx;
+                            break;
+                        }
+                    }
+                    if (lastUserIdx >= 0) {
+                        baseTurns.splice(lastUserIdx, 0, ...preUserCompactionTurns);
+                    } else {
+                        baseTurns.push(...preUserCompactionTurns);
+                    }
+                }
+                const nextTurns = [...baseTurns, ...midTurnCompactionTurns, turn];
+                const updated = await saveTo({ turns: nextTurns });
+                if (updated) aiTurnSaved = true;
+            }
             return { persisted: turnPersisted };
         } catch (err) {
             app.toast(String(err?.message || err), { error: true });
@@ -1127,6 +1276,16 @@ export function createAskPage(app) {
                     }
                 } catch (delErr) {
                     console.error('[workbench/ask] Failed to clean up temporary attachments:', delErr);
+                }
+            }
+            if (!aiTurnSaved && capturedPathsToGuard.length > 0) {
+                const orphanCaptures = capturedPathsToGuard.filter(isAiAttachmentPath);
+                if (orphanCaptures.length > 0) {
+                    try {
+                        await deleteChatAttachments(ctx, orphanCaptures);
+                    } catch (delErr) {
+                        console.error('[workbench/ask] Failed to clean up unpersisted capture attachments:', delErr);
+                    }
                 }
             }
             if (pendingNewSelection === selection) pendingNewSelection = -1;
@@ -1183,10 +1342,24 @@ export function createAskPage(app) {
             paintHead();
             paintBody({ scroll: 'bottom' });
             loadCounts();
-            if (o.draft) { input.value = o.draft; grow(); }
+            if (o.draft) {
+                input.value = o.draft;
+                grow();
+            } else if (o.seedPrompt && !o.autoSend && !o.hideSeedFromUi) {
+                input.value = o.seedPrompt;
+                grow();
+            }
             await refreshRecent();
             paintHead();
-            requestAnimationFrame(() => input.focus({ preventScroll: true }));
+            if (o.autoSend && (o.seedPrompt || o.draft)) {
+                void send({
+                    overrideQuestion: String(o.seedPrompt || o.draft),
+                    hideSeedFromUi: Boolean(o.hideSeedFromUi),
+                });
+            } else {
+                requestAnimationFrame(() => input.focus({ preventScroll: true }));
+            }
+            return { opened: true };
         },
         onSnapshot() {
             if (!isVisible()) {

@@ -297,122 +297,37 @@ describe('buildWorkbenchAiSummary', () => {
 });
 
 describe('buildWorkbenchQaSummary', () => {
-    const ALL_SOURCES = ['Request inspector', 'Frontend logs', 'Server logs', 'Current content', 'Installed extensions'];
+    test('renders active summary for built-in default and custom system prompt override', () => {
+        const defaultModel = buildWorkbenchQaSummary({ hasCustomPrompt: false });
+        expect(defaultModel.tone).toBe('active');
+        expect(defaultModel.warnings || []).toEqual([]);
+        expect(defaultModel.dormantFields || []).toEqual([]);
+        const renderedDefault = renderModel(defaultModel);
+        expect(renderedDefault.fullText).toContain('built-in default prompt');
+        expect(tokenFieldKeys(defaultModel)).toEqual(new Set(['qaSystemPrompt']));
+        expect(findTokenByField(defaultModel, 'qaSystemPrompt')?.tone).toBe('off');
 
-    test('renders active summary when sources are enabled and redact is true', () => {
-        const model = buildWorkbenchQaSummary({
-            enabledSources: ['Request inspector', 'Current content'],
-            allSources: ALL_SOURCES,
-            floors: 2,
-            previewBeforeSend: false,
-            redact: true,
-        });
-        expect(model.tone).toBe('active');
-        expect(model.warnings || []).toEqual([]);
-        expect(model.dormantFields || []).toEqual([]);
-        const rendered = renderModel(model);
-        expect(rendered.fullText).toContain('Request inspector, Current content');
-        expect(rendered.fullText).toContain('2');
-        expect(tokenFieldKeys(model)).toEqual(new Set([
-            'qaSources',
-            'qaFloors',
-            'qaRedact',
-            'qaPreviewBeforeSend',
-        ]));
-
-        const allFloorsModel = buildWorkbenchQaSummary({
-            enabledSources: ALL_SOURCES,
-            allSources: ALL_SOURCES,
-            floors: 'all',
-            previewBeforeSend: true,
-            redact: true,
-        });
-        const allRendered = renderModel(allFloorsModel);
-        expect(allRendered.fullText).not.toBe(rendered.fullText);
-        expect(findTokenByField(allFloorsModel, 'qaFloors')?.text).not.toBe(findTokenByField(model, 'qaFloors')?.text);
-        expect(findTokenByField(allFloorsModel, 'qaPreviewBeforeSend')?.text).not.toBe(findTokenByField(model, 'qaPreviewBeforeSend')?.text);
-    });
-
-    test('warns with severity warn when redact === false', () => {
-        const model = buildWorkbenchQaSummary({
-            enabledSources: ALL_SOURCES,
-            allSources: ALL_SOURCES,
-            floors: 0,
-            previewBeforeSend: false,
-            redact: false,
-        });
-        expect(model.tone).toBe('warn');
-        expect(model.warnings).toHaveLength(1);
-        expect(model.warnings[0].severity).toBe('warn');
-        const rendered = renderModel(model);
-        expect(rendered.warningTexts[0].text.length).toBeGreaterThan(0);
-        expect(tokenFieldKeys(model).has('qaRedact')).toBe(true);
-    });
-
-    test('warns with severity warn and marks qaFloors dormant when enabledSources is empty', () => {
-        const model = buildWorkbenchQaSummary({
-            enabledSources: [],
-            allSources: ALL_SOURCES,
-            floors: 5,
-            previewBeforeSend: true,
-            redact: true,
-        });
-        expect(model.tone).toBe('warn');
-        expect(model.dormantFields || []).toContain('qaFloors');
-        expect(model.warnings).toHaveLength(1);
-        expect(model.warnings[0].severity).toBe('warn');
-        const rendered = renderModel(model);
-        expect(rendered.warningTexts[0].text.length).toBeGreaterThan(0);
-        expect(tokenFieldKeys(model).has('qaSources')).toBe(true);
-    });
-
-    test('emits both warnings when redact === false and enabledSources is empty', () => {
-        const model = buildWorkbenchQaSummary({
-            enabledSources: [],
-            allSources: ALL_SOURCES,
-            floors: 2,
-            previewBeforeSend: false,
-            redact: false,
-        });
-        expect(model.tone).toBe('warn');
-        expect(model.warnings).toHaveLength(2);
-        expect(model.warnings.every(w => w.severity === 'warn')).toBe(true);
-        renderModel(model);
+        const customModel = buildWorkbenchQaSummary({ hasCustomPrompt: true });
+        expect(customModel.tone).toBe('active');
+        expect(customModel.warnings || []).toEqual([]);
+        const renderedCustom = renderModel(customModel);
+        expect(renderedCustom.fullText).toContain('custom system prompt override');
+        expect(findTokenByField(customModel, 'qaSystemPrompt')?.tone).toBe('active');
     });
 
     test('renders cleanly in zh-cn and zh-tw', () => {
-        const enActive = renderModel(buildWorkbenchQaSummary({
-            enabledSources: ['请求检查器', '当前内容'],
-            allSources: ALL_SOURCES,
-            floors: 2,
-            previewBeforeSend: true,
-            redact: true,
-        })).fullText;
+        const enActive = renderModel(buildWorkbenchQaSummary({ hasCustomPrompt: false })).fullText;
 
         for (const loc of ['zh-cn', 'zh-tw']) {
             installLocale(loc);
-            const active = buildWorkbenchQaSummary({
-                enabledSources: ['请求检查器', '当前内容'],
-                allSources: ALL_SOURCES,
-                floors: 2,
-                previewBeforeSend: true,
-                redact: true,
-            });
+            const active = buildWorkbenchQaSummary({ hasCustomPrompt: false });
             const rActive = renderModel(active);
-            expect(rActive.fullText).toContain('请求检查器');
-            expect(rActive.fullText).toContain('当前内容');
             expect(rActive.fullText).not.toBe(enActive);
+            expect(rActive.fullText.length).toBeGreaterThan(10);
 
-            const warned = buildWorkbenchQaSummary({
-                enabledSources: [],
-                allSources: ALL_SOURCES,
-                floors: 'all',
-                previewBeforeSend: false,
-                redact: false,
-            });
-            const rWarned = renderModel(warned);
-            expect(rWarned.warningTexts).toHaveLength(2);
-            expect(rWarned.warningTexts.every(w => w.text.length > 0)).toBe(true);
+            const custom = buildWorkbenchQaSummary({ hasCustomPrompt: true });
+            const rCustom = renderModel(custom);
+            expect(rCustom.fullText).not.toBe(rActive.fullText);
         }
     });
 });
@@ -507,27 +422,18 @@ describe('workbench settings page behavioral summary wiring', () => {
         expect(aiCard.textContent).not.toBe(beforeOverrideText);
         expect(aiCard.textContent).toContain('1');
 
-        // Toggling redact off triggers warning inside Q&A summary card
-        const redactCheck = page.el.querySelector('[data-field-key="qaRedact"]');
-        expect(redactCheck).toBeTruthy();
-        redactCheck.click();
-        expect(qaCard.classList.contains('is-warn')).toBe(true);
-        expect(qaCard.querySelector('.luker-bsum-warnings').hidden).toBe(false);
-        expect(qaCard.querySelectorAll('.luker-bsum-warn')).toHaveLength(1);
+        // Legacy sources checkboxes and qaRedact toggle are removed
+        expect(page.el.querySelector('[data-field-key="qaRedact"]')).toBeNull();
+        expect(page.el.querySelector('[data-field-key="qaSources"]')).toBeNull();
 
-        // Turning off all 5 Q&A sources triggers no-source warning and marks qaFloors dormant
-        const sourceChecks = Array.from(page.el.querySelectorAll('[data-field-key="qaSources"] [role="checkbox"]'));
-        expect(sourceChecks).toHaveLength(5);
-        for (const cb of sourceChecks) cb.click();
-        expect(qaCard.querySelectorAll('.luker-bsum-warn')).toHaveLength(2);
-        expect(page.el.querySelector('[data-field-key="qaFloors"]').classList.contains('luker-bsum-field-dormant')).toBe(true);
-
-        // Changing floors select updates Q&A summary live
-        const floorsSelect = page.el.querySelector('[data-field-key="qaFloors"] select');
-        const beforeFloorsText = qaCard.textContent;
-        floorsSelect.value = 'all';
-        floorsSelect.dispatchEvent(new Event('change'));
-        expect(qaCard.textContent).not.toBe(beforeFloorsText);
+        // Editing custom system prompt override updates Q&A summary live
+        const promptTextarea = page.el.querySelector('[data-field-key="qaSystemPrompt"] textarea');
+        expect(promptTextarea).toBeTruthy();
+        expect(qaCard.textContent).toContain('built-in default prompt');
+        promptTextarea.value = 'Custom engineer prompt';
+        promptTextarea.dispatchEvent(new Event('change'));
+        expect(qaCard.textContent).toContain('custom system prompt override');
+        expect(getSettings().ask.systemPrompt).toBe('Custom engineer prompt');
 
         page.destroy();
         page.el.remove();

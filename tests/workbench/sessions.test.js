@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, test, expect, jest } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import {
     createSessionStore,
     groupSessions,
@@ -9,6 +9,7 @@ import {
     SESSIONS_INDEX_VERSION,
     sessionBodyNamespace,
 } from '../../public/scripts/extensions/workbench/model/sessions.js';
+import { buildAskHistory, readsSummary } from '../../public/scripts/extensions/workbench/model/ask.js';
 
 function makeMockStateContext() {
     const store = {
@@ -86,6 +87,20 @@ function makeMockStateContext() {
 }
 
 describe('workbench state-backed session store', () => {
+    let origFetch;
+    beforeEach(() => {
+        origFetch = globalThis.fetch;
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            if (String(url).startsWith('/api/ai/sessions/') && init.method === 'DELETE') {
+                return { ok: true, status: 200, json: async () => ({ ok: true }) };
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        });
+    });
+    afterEach(() => {
+        globalThis.fetch = origFetch;
+    });
+
     test('routes each scope to its dedicated State API, splits index from per-session bodies, and never touches accountStorage or extensionSettings', async () => {
         const { ctx, store } = makeMockStateContext();
         const sessions = createSessionStore(ctx);
@@ -442,5 +457,112 @@ describe('workbench state-backed session store', () => {
         const sessions = createSessionStore(ctx);
         const s = await sessions.create({ kind: 'ask', title: 'Test' }, { scope: 'global' });
         await expect(sessions.remove(s.id, { scope: 'global' })).rejects.toThrow(/delete API is unavailable/i);
+    });
+
+    test('supports real legacy iterate sessions across character/preset/chat/global scopes with numeric reads, text replies, hidden seeds, and attachment cleanup', async () => {
+        const { ctx, store } = makeMockStateContext();
+        const deletedAttachments = [];
+        const deletedServerSessions = [];
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            if (String(url).startsWith('/api/ai/sessions/') && init.method === 'DELETE') {
+                deletedServerSessions.push(decodeURIComponent(String(url).slice('/api/ai/sessions/'.length)));
+                return { ok: true, status: 200, json: async () => ({ ok: true }) };
+            }
+            if (String(url).includes('/api/images/delete') || String(url).includes('/api/files/delete')) {
+                const body = init.body ? JSON.parse(init.body) : {};
+                if (body?.path) deletedAttachments.push(body.path);
+                if (Array.isArray(body?.paths)) deletedAttachments.push(...body.paths);
+                return { ok: true, status: 200, json: async () => ({ ok: true }) };
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        });
+
+        const sessions = createSessionStore(ctx);
+        const charScope = { scope: 'character', avatar: 'alice.png' };
+        const presetScope = { scope: 'preset', target: { collection: 'openai', name: 'StoryPreset', origin: { kind: 'global' } } };
+        const chatScope = { scope: 'chat', target: { is_group: false, avatar_url: 'alice.png', file_name: 'chat-1' } };
+        const globalScope = { scope: 'global' };
+
+        const charIter = await sessions.create({
+            kind: 'iterate',
+            ws: 'card',
+            title: 'Legacy Character Iterate',
+            turns: [
+                { role: 'user', text: 'Internal seed instructions', hidden: true, at: 1 },
+                {
+                    role: 'user',
+                    text: 'Refine Alice personality',
+                    attachments: [{ path: '/user/images/_ai_attachments/iter_turn_img.png', mime: 'image/png' }],
+                    at: 2,
+                },
+                {
+                    role: 'ai',
+                    text: 'Updated Alice personality description cleanly.',
+                    reads: 3,
+                    edits: 1,
+                    failed: 0,
+                    changes: [],
+                    state: '',
+                    at: 3,
+                },
+            ],
+            messages: [
+                {
+                    role: 'user',
+                    content: 'Refine Alice personality',
+                    attachments: [{ path: '/user/images/_ai_attachments/iter_msg_img.png', mime: 'image/png' }],
+                },
+            ],
+        }, charScope);
+        const presetIter = await sessions.create({
+            kind: 'iterate',
+            ws: 'preset',
+            title: 'Legacy Preset Iterate',
+            turns: [
+                { role: 'user', text: 'Tune temperature', at: 1 },
+                { role: 'ai', text: 'Adjusted temperature to 0.8.', reads: 2, edits: 1, failed: 0, at: 2 },
+            ],
+        }, presetScope);
+        const chatIter = await sessions.create({
+            kind: 'iterate',
+            ws: 'memory_graph',
+            title: 'Legacy Chat Iterate',
+            turns: [
+                { role: 'user', text: 'Prune duplicate nodes', at: 1 },
+                { role: 'ai', text: 'Merged duplicate graph nodes.', reads: 4, edits: 2, failed: 0, at: 2 },
+            ],
+        }, chatScope);
+        const globalIter = await sessions.create({
+            kind: 'iterate',
+            ws: 'orch',
+            title: 'Legacy Global Iterate',
+            turns: [
+                { role: 'user', text: 'Tune orchestrator', at: 1 },
+                { role: 'ai', text: 'Updated orchestrator defaults.', reads: 1, edits: 1, failed: 0, at: 2 },
+            ],
+        }, globalScope);
+
+        expect((await sessions.list('iterate', charScope)).map(s => s.id)).toEqual([charIter.id]);
+        expect((await sessions.list('iterate', presetScope)).map(s => s.id)).toEqual([presetIter.id]);
+        expect((await sessions.list('iterate', chatScope)).map(s => s.id)).toEqual([chatIter.id]);
+        expect((await sessions.list('iterate', globalScope)).map(s => s.id)).toEqual([globalIter.id]);
+
+        // readsSummary handles legacy numeric `reads: 3` without TypeError
+        const loadedChar = await sessions.get(charIter.id, charScope);
+        expect(readsSummary(loadedChar.turns[2].reads)).toBe('');
+
+        // buildAskHistory extracts legacy AI `t.text` cleanly for follow-ups
+        const history = buildAskHistory(loadedChar.turns);
+        expect(history.some(m => m.role === 'assistant' && m.content === 'Updated Alice personality description cleanly.')).toBe(true);
+
+        // Removing the character-scoped legacy iterate session deletes its exact state bucket key & reclaims attachments from both turns and messages
+        await sessions.remove(charIter.id, charScope);
+        expect(store.character.has(`alice.png::${sessionBodyNamespace(charIter.id)}`)).toBe(false);
+        expect(await sessions.list('iterate', charScope)).toEqual([]);
+        expect(deletedServerSessions).toContain(charIter.id);
+        expect(deletedAttachments.sort()).toEqual([
+            '/user/images/_ai_attachments/iter_msg_img.png',
+            '/user/images/_ai_attachments/iter_turn_img.png',
+        ]);
     });
 });

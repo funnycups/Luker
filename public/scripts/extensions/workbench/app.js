@@ -13,7 +13,11 @@ import { resolveText } from '../../lens-shared/settings-schema/core.js';
 import { button, dot, simpleNavBar } from './ui/components.js';
 import { createWindow } from './ui/window.js';
 import { loadPrefs, savePrefs } from '../../lens-shared/prefs.js';
-import { createHistory } from './model/history.js';
+import {
+    AI_VFS_TURN_UNDO_KIND,
+    createAiVfsTurnUndoHandler,
+    createHistory,
+} from './model/history.js';
 import { createConfigBackupManager } from './model/config-backups.js';
 import { openPresetPackModal as mountPresetPackModal } from './presets/preset-pack-modal.js';
 import { defaultRegistry } from './registry.js';
@@ -333,6 +337,10 @@ export function mountWorkbench({
                 await undoAskProposals(undoData, { ctx: liveCtx, registry });
                 refreshSurface({ reload: true });
             },
+            [AI_VFS_TURN_UNDO_KIND]: createAiVfsTurnUndoHandler({
+                getContext: liveContext,
+                onReverted: () => refreshSurface({ reload: true }),
+            }),
         },
     });
     const workspaceViews = new Map();

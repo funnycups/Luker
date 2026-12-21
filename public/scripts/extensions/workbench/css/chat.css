@@ -377,3 +377,150 @@
         align-items: flex-start;
     }
 }
+
+/* ---- Unified Workbench Agent: context ring, compaction divider & inline diff cards ---- */
+.wbench .wb-ctx-ring {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border: 1px solid var(--wb-border);
+    border-radius: 999px;
+    background: var(--wb-surface-2);
+    color: var(--wb-muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+.wbench .wb-ctx-ring.is-warn {
+    color: var(--wb-amber);
+    border-color: var(--wb-amber);
+}
+.wbench .wb-ctx-ring.is-danger {
+    color: var(--wb-danger);
+    border-color: var(--wb-danger);
+}
+.wbench .wb-ctx-ring-svg { flex: none; }
+.wbench .wb-compact-divider {
+    align-self: stretch;
+    border: 1px dashed var(--wb-border-strong);
+    border-radius: var(--wb-r);
+    background: var(--wb-surface-2);
+    font-size: 12px;
+}
+.wbench .wb-compact-divider-sum {
+    padding: 6px 10px;
+    color: var(--wb-muted);
+    cursor: pointer;
+    font-weight: 550;
+}
+.wbench .wb-compact-summary {
+    padding: 0 10px 8px;
+    color: var(--wb-muted);
+    white-space: pre-wrap;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+.wbench .wb-diff-card {
+    width: 100%;
+    max-width: 680px;
+    border: 1px solid var(--wb-accent);
+    border-radius: var(--wb-r);
+    background: var(--wb-surface-2);
+    overflow: hidden;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 120px;
+}
+.wbench .wb-diff-card.is-undone {
+    border-color: var(--wb-border);
+}
+.wbench .wb-diff-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 7px 11px;
+    border-bottom: 1px solid var(--wb-border);
+    background: var(--wb-accent-soft);
+    font-size: 12px;
+}
+.wbench .wb-diff-card.is-undone .wb-diff-card-head {
+    background: var(--wb-surface-2);
+}
+.wbench .wb-diff-card-info {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--wb-accent);
+    font-weight: 600;
+}
+.wbench .wb-diff-card.is-undone .wb-diff-card-info {
+    color: var(--wb-muted);
+}
+.wbench .wb-diff-list {
+    display: flex;
+    flex-direction: column;
+}
+.wbench .wb-diff-item {
+    border-top: 1px solid var(--wb-border);
+}
+.wbench .wb-diff-item:first-child { border-top: 0; }
+.wbench .wb-diff-item-sum {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 11px;
+    cursor: pointer;
+    font-size: 12px;
+}
+.wbench .wb-diff-badge {
+    padding: 1px 6px;
+    border-radius: var(--wb-r-sm);
+    font-family: var(--wb-mono);
+    font-size: 10.5px;
+    text-transform: uppercase;
+    background: var(--wb-hover);
+    color: var(--wb-muted);
+}
+.wbench .wb-diff-badge.is-add { color: var(--wb-accent); background: var(--wb-accent-soft); }
+.wbench .wb-diff-badge.is-delete { color: var(--wb-danger); background: var(--wb-danger-soft); }
+.wbench .wb-diff-path { font-weight: 550; overflow-wrap: anywhere; }
+.wbench .wb-diff-subpath { font-family: var(--wb-mono); font-size: 11px; color: var(--wb-faint); overflow-wrap: anywhere; }
+.wbench .wb-diff-pre {
+    margin: 0;
+    padding: 8px 11px;
+    border-top: 1px solid var(--wb-border);
+    background: var(--wb-surface);
+    font-family: var(--wb-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    overflow-x: auto;
+    white-space: pre;
+}
+.wbench .wb-diff-line.is-add { color: #22c55e; }
+.wbench .wb-diff-line.is-del { color: #ef4444; }
+.wbench .wb-diff-line.is-hunk { color: var(--wb-accent); }
+.wbench .wb-diff-line.is-file { color: var(--wb-faint); }
+.wbench .wb-diff-conflict {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 8px 11px;
+    padding: 7px 9px;
+    border-radius: var(--wb-r-sm);
+    border: 1px solid var(--wb-danger);
+    background: var(--wb-danger-soft);
+    color: var(--wb-danger);
+    font-size: 12px;
+    line-height: 1.45;
+}
+.wbench .wb-diff-conflict-list {
+    margin: 4px 0 0;
+    padding-left: 16px;
+    list-style: disc;
+}
+@media (max-width: 720px) {
+    .wbench .wb-diff-card { max-width: 100%; }
+    .wbench .wb-diff-card-head { align-items: flex-start; }
+}

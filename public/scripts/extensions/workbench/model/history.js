@@ -7,7 +7,63 @@
 // Persisted list: 'workbench.history.v1' in the storage the caller passes,
 // which is scoped to the signed-in account.
 
-import { i18n } from '../i18n.js';
+import { i18n, i18nFormat } from '../i18n.js';
+import { AI_VFS_TURN_UNDO_KIND, revertAiVfsTurn } from './ask.js';
+
+export { AI_VFS_TURN_UNDO_KIND };
+
+/**
+ * Builds the persistent Undo handler for `'ai-vfs-turn-v1'` entries backed by
+ * `POST /api/ai/turns/revert`. Rejects with structured conflict details if any
+ * resource reports a 3-way merge conflict so the history entry remains undoable.
+ *
+ * @param {{
+ *   getContext?: () => object | null,
+ *   fetchFn?: typeof fetch,
+ *   onReverted?: (result: object) => void,
+ * }} [options]
+ */
+export function createAiVfsTurnUndoHandler({
+    getContext = () => globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null,
+    fetchFn = undefined,
+    onReverted = null,
+} = {}) {
+    return async (undoData) => {
+        const turnId = String(undoData?.turnId || '').trim();
+        if (!turnId) {
+            throw new Error(i18n('Missing turnId for AI change revert.'));
+        }
+        const ctx = typeof getContext === 'function' ? getContext() : null;
+        const res = await revertAiVfsTurn({
+            turnId,
+            resourceIds: Array.isArray(undoData?.resourceIds) ? undoData.resourceIds : undefined,
+            tabId: ctx?.aiBridge?.getTabId?.() || undefined,
+            context: ctx,
+            ...(typeof fetchFn === 'function' ? { fetchFn } : {}),
+        });
+        if (!res.ok || res.conflicts.length > 0) {
+            const summary = res.conflicts
+                .map(c => `${c.label || c.path || c.resourceId}: ${c.reason || i18n('Modified concurrently')}`)
+                .join('; ');
+            const err = new Error(summary
+                ? i18nFormat('Revert conflict: ${0}', summary)
+                : i18n('Could not revert AI changes due to a conflict.'));
+            err.code = 'revert_conflict';
+            err.conflicts = res.conflicts;
+            err.reverted = res.reverted;
+            err.skippedNoop = res.skippedNoop;
+            throw err;
+        }
+        onReverted?.(res);
+        return {
+            restored: res.reverted.length,
+            skipped: res.skippedNoop.length,
+            reverted: res.reverted,
+            skippedNoop: res.skippedNoop,
+            conflicts: [],
+        };
+    };
+}
 
 const KEY = 'workbench.history.v1';
 // downstream browser localStorage (~5 MiB per-origin UTF-16 quota shared across all account keys); bounds synchronous JSON serialization growth ahead of QuotaExceededError eviction.

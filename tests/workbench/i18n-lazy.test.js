@@ -13,7 +13,7 @@ const { readLabel, getReadLabels, readsSummary } = await import('../../public/sc
 const { baseRules } = await import('../../public/scripts/extensions/workbench/model/suggest.js');
 const { chips, wsName } = await import('../../public/scripts/extensions/workbench/pages/ask.js');
 const { nameMap, formatChangeName } = await import('../../public/scripts/extensions/workbench/pages/history.js');
-const { knownRoles, sourceDefs } = await import('../../public/scripts/extensions/workbench/pages/settings.js');
+const { knownRoles } = await import('../../public/scripts/extensions/workbench/pages/settings.js');
 const { toneLabel, getTones } = await import('../../public/scripts/extensions/workbench/ui/components.js');
 const { cardUnits } = await import('../../public/scripts/extensions/workbench/model/adapters.js');
 const { ZH_CN: WB_ZH_CN, ZH_TW: WB_ZH_TW, translate: wbTranslate } = await import('../../public/scripts/extensions/workbench/i18n.js');
@@ -21,7 +21,7 @@ const { ZH_CN: WB_ZH_CN, ZH_TW: WB_ZH_TW, translate: wbTranslate } = await impor
 describe('lazy createPluginI18n evaluation after Luker context attachment', () => {
     test('modules imported before Luker initializes fall back to source text and lazily bind createScopedI18n once Luker is attached', () => {
         // Before Luker exists, lookups return untranslated English source text without throwing.
-        expect(readLabel('wb_list_requests')).toBe('Request list');
+        expect(readLabel('wb_bash')).toBe('Run command');
         expect(wbTranslate('Applied', 'wb_applied')).toBe('Applied');
         expect(wbTranslate('Undo', 'wb_undo')).toBe('Undo');
 
@@ -53,9 +53,9 @@ describe('lazy createPluginI18n evaluation after Luker context attachment', () =
             }),
         };
 
-        expect(readLabel('wb_list_requests')).toBe('TR:请求列表');
-        expect(getReadLabels().wb_read_frontend_logs).toMatch(/^TR:/);
-        expect(readsSummary([{ name: 'wb_list_requests' }])).toBe(readLabel('wb_list_requests'));
+        expect(readLabel('wb_bash')).toBe('TR:执行命令');
+        expect(getReadLabels().wb_read).toMatch(/^TR:/);
+        expect(readsSummary([{ name: 'wb_bash' }])).toBe(readLabel('wb_bash'));
 
         expect(baseRules().find(r => r.id === 'preset.dup')?.name).toMatch(/^TR:/);
 
@@ -70,7 +70,6 @@ describe('lazy createPluginI18n evaluation after Luker context attachment', () =
 
         expect(knownRoles().find(r => r.key === 'memory')?.label).toBe(wsName('memory'));
         expect(knownRoles().find(r => r.key === 'memory_graph')?.label).toBe(wsName('memory_graph'));
-        expect(sourceDefs().find(s => s.key === 'frontLogs')?.name).toMatch(/^TR:/);
 
         expect(toneLabel('memory')).toMatch(/^TR:/);
         expect(getTones().orch).toMatch(/^TR:/);

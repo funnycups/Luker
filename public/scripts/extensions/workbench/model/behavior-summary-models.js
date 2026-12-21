@@ -3,29 +3,8 @@
 // Pure live behavioral summary models for Workbench Settings (3A–3B).
 // No DOM dependencies.
 
-import { i18n, i18nFormat, listSeparator } from '../i18n.js';
+import { i18n, i18nFormat } from '../i18n.js';
 import { formatPluginPresetDisplayName } from '../../../lens-shared/preset-selectors.js';
-
-function normalizeSourceNames(list) {
-    if (!Array.isArray(list)) return [];
-    return list
-        .map(item => (item && typeof item === 'object'
-            ? String(item.name || item.label || item.key || '')
-            : String(item ?? '')).trim())
-        .filter(Boolean);
-}
-
-function formatFloorsTokenText(floors) {
-    if (floors === 'all') return i18n('No limit');
-    const isBlank = floors === '' || floors === null || floors === undefined
-        || (typeof floors === 'string' && floors.trim() === '');
-    const num = isBlank ? 2 : Number(floors);
-    const count = Number.isFinite(num) ? Math.max(0, Math.floor(num)) : 2;
-    if (count === 0) return i18n('That floor only');
-    if (count === 2) return i18n('2 floors each side');
-    if (count === 5) return i18n('5 floors each side');
-    return i18nFormat('${0} floors each side', count);
-}
 
 /**
  * 3A. Workbench AI & editing behavior summary.
@@ -100,91 +79,29 @@ export function buildWorkbenchAiSummary({
 }
 
 /**
- * 3B. Workbench Q&A context & privacy summary.
- * Emits amber warnings when redaction is disabled or all local data sources
- * are unchecked.
+ * 3B. Unified Workbench Assistant behavior summary.
  */
 export function buildWorkbenchQaSummary({
-    enabledSources = [],
-    allSources = [],
-    floors = 2,
-    previewBeforeSend = false,
-    redact = true,
+    hasCustomPrompt = false,
 } = {}) {
-    const enabledList = normalizeSourceNames(enabledSources);
-    void normalizeSourceNames(allSources);
-    const hasSources = enabledList.length > 0;
-    const isPreview = Boolean(previewBeforeSend);
-    const isRedact = redact !== false;
+    const isCustom = Boolean(hasCustomPrompt);
 
-    const sourcesRow = {
-        role: i18n('Data sources'),
-        template: hasSources
-            ? i18n('Q&A can read ${enabledSources}, plus ${floors} around any referenced reply.')
-            : i18n('Q&A can read ${enabledSources}, and ${floors} is inactive.'),
+    const promptRow = {
+        role: i18n('System prompt'),
+        template: i18n('Workbench Assistant uses ${qaSystemPrompt} and automatically compacts long context while recording 3-way undoable diffs.'),
         tokens: {
-            enabledSources: {
-                field: 'qaSources',
-                text: hasSources ? enabledList.join(listSeparator()) : i18n('none — Q&A has no local context'),
-                tone: hasSources ? 'active' : 'warn',
-            },
-            floors: {
-                field: 'qaFloors',
-                text: formatFloorsTokenText(floors),
-                tone: hasSources ? 'active' : 'off',
+            qaSystemPrompt: {
+                field: 'qaSystemPrompt',
+                text: isCustom ? i18n('custom system prompt override') : i18n('built-in default prompt'),
+                tone: isCustom ? 'active' : 'off',
             },
         },
     };
-
-    const privacyRow = {
-        role: i18n('Privacy & send'),
-        template: i18n('${redact} before sending, and ${previewBeforeSend}.'),
-        tokens: {
-            redact: {
-                field: 'qaRedact',
-                text: isRedact ? i18n('Strips API keys and URLs') : i18n('Sends raw keys and URLs'),
-                tone: isRedact ? 'active' : 'warn',
-            },
-            previewBeforeSend: {
-                field: 'qaPreviewBeforeSend',
-                text: isPreview ? i18n('previews payload first') : i18n('sends immediately without preview'),
-                tone: isPreview ? 'active' : 'off',
-            },
-        },
-    };
-
-    const warnings = [];
-    if (!isRedact) {
-        warnings.push({
-            severity: 'warn',
-            template: i18n('${redact} — API keys and endpoint URLs in logs or requests will be sent to the AI unmodified.'),
-            tokens: {
-                redact: {
-                    field: 'qaRedact',
-                    text: i18n('Redaction is off'),
-                    tone: 'warn',
-                },
-            },
-        });
-    }
-    if (!hasSources) {
-        warnings.push({
-            severity: 'warn',
-            template: i18n('${enabledSources} — Q&A has no local context and can only read your question.'),
-            tokens: {
-                enabledSources: {
-                    field: 'qaSources',
-                    text: i18n('No data sources enabled'),
-                    tone: 'warn',
-                },
-            },
-        });
-    }
 
     return {
-        tone: warnings.length > 0 ? 'warn' : 'active',
-        rows: [sourcesRow, privacyRow],
-        warnings,
-        dormantFields: hasSources ? [] : ['qaFloors'],
+        tone: 'active',
+        rows: [promptRow],
+        warnings: [],
+        dormantFields: [],
     };
 }

@@ -18,29 +18,6 @@ import { destroyLukerSelectsIn, isLukerSelectActive } from '../../../lens-shared
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../../lens-shared/preset-examples.js';
 import { getRunDockPrefs, setRunDockPrefs, resetRunDockPosition, subscribeRunDockPrefs } from '../../../run-panel/index.js';
 
-const SECRET_PATTERNS = [
-    /(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi,
-    /([?&](?:api[_-]?key|key|token|access[_-]?token|secret|auth)=)[^&\s"'<>]+/gi,
-    /((?:x-api-key|api[_-]?key|authorization|access[_-]?token|secret)\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?[^\s"',;}{]+/gi,
-    /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
-    /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g,
-    /\bAIza[0-9A-Za-z_-]{35}\b/g,
-    /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
-    /\b(?:sk|tvly|pk|rk|ak|gsk|pplx|xai|fw|r8|hf|ghp|gho|ghu|ghs|ghr|glpat|key|api[_-]?key)[-_][A-Za-z0-9._-]{8,}/gi,
-    /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
-    /\b[a-f0-9]{40,}\b/gi,
-    /\b(?=[A-Za-z0-9]{32,}\b)(?=[A-Za-z0-9]*[a-z])(?=[A-Za-z0-9]*[A-Z])(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{32,}\b/g,
-];
-
-function redactSecrets(text) {
-    let out = String(text ?? '');
-    out = out.replace(SECRET_PATTERNS[0], '$1***@');
-    out = out.replace(SECRET_PATTERNS[1], '$1***');
-    out = out.replace(SECRET_PATTERNS[2], '$1***');
-    for (const re of SECRET_PATTERNS.slice(3)) out = out.replace(re, '***');
-    return out;
-}
-
 function fieldKey(key, node) {
     if (node instanceof Element) node.dataset.fieldKey = key;
     return node;
@@ -69,16 +46,6 @@ const AI_ROLE_LABELS = {
     world: 'Edit world book',
     sd: 'Generate images',
 };
-
-export function sourceDefs() {
-    return [
-        { key: 'inspector', name: i18n('Request inspector'), note: i18n('Full content, duration and status of the last 200 requests') },
-        { key: 'frontLogs', name: i18n('Frontend logs'), note: i18n('Browser console output, cleared on reload') },
-        { key: 'serverLogs', name: i18n('Server logs'), note: i18n('Only admins can read these in multi-user mode') },
-        { key: 'content', name: i18n('Current content'), note: i18n('Chat, character card, world books, preset, variables (including optional global), regex, connection profile, skills') },
-        { key: 'plugins', name: i18n('Installed extensions'), note: i18n('Memory graph, orchestration, image generation, environment & extensions, suggestions') },
-    ];
-}
 
 export function createSettingsPage(app) {
     const el = h('div', { class: 'wb-page' });
@@ -154,18 +121,11 @@ export function createSettingsPage(app) {
 
     const qaSummary = createBehaviorSummary({
         id: 'wb-qa-settings',
-        ariaLabel: i18n('Q&A context & privacy summary'),
+        ariaLabel: i18n('Workbench Assistant summary'),
         build: () => {
             const s = currentSettings();
-            const askCfg = s.ask || {};
-            const askSources = askCfg.sources || {};
-            const defs = sourceDefs();
             return buildWorkbenchQaSummary({
-                enabledSources: defs.filter(src => askSources[src.key] !== false).map(src => src.name),
-                allSources: defs.map(src => src.name),
-                floors: askCfg.floors ?? 2,
-                previewBeforeSend: Boolean(askCfg.previewBeforeSend),
-                redact: askCfg.redact !== false,
+                hasCustomPrompt: Boolean(String(s.ask?.systemPrompt || '').trim()),
             });
         },
     });
@@ -424,7 +384,7 @@ export function createSettingsPage(app) {
             const ms = await app.source.aiTest('ask');
             app.toast(i18nFormat('Connection OK, took ${0}s', (ms / 1000).toFixed(1)));
         } catch (err) {
-            app.toast(i18nFormat('Connection failed: ${0}', redactSecrets(err?.message || err)), { error: true, duration: 6000 });
+            app.toast(i18nFormat('Connection failed: ${0}', String(err?.message || err)), { error: true, duration: 6000 });
         }
         testing = '';
         paint();
@@ -432,23 +392,33 @@ export function createSettingsPage(app) {
 
     function qaSection() {
         const s = currentSettings();
-        const askCfg = s.ask || {};
-        const askSources = askCfg.sources || {};
+        const customPrompt = String(s.ask?.systemPrompt || '');
+        const promptInput = h('textarea', {
+            class: 'wb-input',
+            rows: 3,
+            value: customPrompt,
+            placeholder: i18n('Leave blank to use the built-in Workbench Assistant prompt'),
+            'aria-label': i18n('Custom system prompt override'),
+            onChange: (event) => {
+                const nextVal = String(event.target.value || '');
+                edit(n => {
+                    n.ask = n.ask || {};
+                    n.ask.systemPrompt = nextVal;
+                }, qaSummary);
+                prompts = null;
+                void loadPrompts();
+            },
+        });
+        promptInput.value = customPrompt;
         return h('section', null,
             sectionTitle(i18n('Q&A')),
             qaSummary.el,
             h('div', { class: 'wb-list' },
-                sourceDefs().map(src => fieldKey('qaSources', setRow(src.name, src.note, checkRow({ checked: askSources[src.key] !== false, label: i18n('Read'), onChange: (v) => edit(n => { n.ask = n.ask || {}; n.ask.sources = n.ask.sources || {}; n.ask.sources[src.key] = v; }, qaSummary) })))),
-                fieldKey('qaFloors', setRow(i18n('Chat text floors to include'), i18n('When asking about a reply, also send the floors around it to the AI'),
-                    select([
-                        { value: '2', label: i18n('2 floors each side') },
-                        { value: '0', label: i18n('That floor only') },
-                        { value: '5', label: i18n('5 floors each side') },
-                        { value: 'all', label: i18n('No limit') },
-                    ], String(askCfg.floors ?? 2), (v) => edit(n => { n.ask = n.ask || {}; n.ask.floors = v === 'all' ? 'all' : Number(v); }, qaSummary), { ariaLabel: i18n('Chat text floors') })))),
-            h('div', { class: 'wb-checks' },
-                fieldKey('qaPreviewBeforeSend', checkRow({ checked: Boolean(askCfg.previewBeforeSend), label: i18n('Show me before sending to the AI'), onChange: (v) => edit(n => { n.ask = n.ask || {}; n.ask.previewBeforeSend = v; }, qaSummary) })),
-                fieldKey('qaRedact', checkRow({ checked: askCfg.redact !== false, label: i18n('Remove API keys and addresses before sending'), onChange: (v) => edit(n => { n.ask = n.ask || {}; n.ask.redact = v; }, qaSummary) }))));
+                fieldKey('qaSystemPrompt', setRow(
+                    i18n('Custom system prompt override'),
+                    i18n('Leave empty to always use the live built-in system prompt.'),
+                    promptInput,
+                ))));
     }
 
     function modeAndEntrySection() {

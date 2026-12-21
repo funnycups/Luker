@@ -3,8 +3,9 @@
  */
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { describe, test, expect, beforeAll, beforeEach, jest } from '@jest/globals';
+import { describe, test, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import { createAskPage } from '../../public/scripts/extensions/workbench/pages/ask.js';
+import { createSessionStore, sessionBodyNamespace } from '../../public/scripts/extensions/workbench/model/sessions.js';
 
 function createMemorySessionStore() {
     const map = new Map();
@@ -48,7 +49,27 @@ beforeEach(() => {
     document.body.innerHTML = '';
 });
 
+function installFakeAiTurnFetch() {
+    globalThis.fetch = jest.fn(async (url, init = {}) => {
+        const body = init.body ? JSON.parse(init.body) : {};
+        if (url === '/api/ai/turns/begin') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId }) };
+        if (url === '/api/ai/turns/finalize') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId, changes: [] }) };
+        if (url === '/api/ai/vfs/bash') return { ok: true, status: 200, json: async () => ({ exitCode: 0, stdout: 'req1\n', stderr: '', totalBytes: 5, totalLines: 1 }) };
+        if (String(url).startsWith('/api/ai/sessions/') && init.method === 'DELETE') return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    });
+}
+
 describe('Ask page runId isolation across session switch & history cleanup', () => {
+    let origFetch;
+    beforeEach(() => {
+        origFetch = globalThis.fetch;
+        installFakeAiTurnFetch();
+    });
+    afterEach(() => {
+        globalThis.fetch = origFetch;
+    });
+
     test('switching sessions mid-flight isolates live progress/stop state by runId and omits failed turns from next history', async () => {
         const sessions = createMemorySessionStore();
         const sessionA = await sessions.create({ kind: 'ask', title: 'Session A', turns: [{ role: 'user', text: 'Old Q', at: 1 }, { role: 'ai', answer: 'Old A', at: 2 }] });
@@ -82,7 +103,7 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
                     if (aiRequests.length === 2) {
                         return new Promise((resolve) => { resolveSecondRound = resolve; });
                     }
-                    return { text: '', calls: [{ id: 'fail-ok', name: 'wb_answer', args: { text: 'Recovered answer' } }] };
+                    return { text: 'Recovered answer', calls: [] };
                 }),
             },
         };
@@ -123,20 +144,20 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
         expect(textarea.disabled).toBe(false);
         expect(sendBtn.disabled).toBe(false);
 
-        // Advance Session A to a read tool step while user is viewing Session B
-        resolveFirstRound({ text: '', calls: [{ id: 'c1', name: 'wb_list_requests', args: {} }] });
+        // Advance Session A to a tool step while user is viewing Session B
+        resolveFirstRound({ text: '', calls: [{ id: 'c1', name: 'wb_bash', args: { command: 'ls /runtime/requests' } }] });
         await flushMicrotasks();
 
-        // Session B must still NOT display Session A's read step progress
+        // Session B must still NOT display Session A's step progress
         expect(page.el.querySelector('.wb-reads.is-live')).toBeNull();
-        expect(page.el.textContent).not.toContain('Reading Request list');
+        expect(page.el.textContent).not.toContain('Running Run command');
 
         // Switch back to Session A while still in flight -> live step IS shown for Session A
         selectEl().value = sessionA.id;
         selectEl().dispatchEvent(new Event('change'));
         await flushMicrotasks();
         expect(page.el.querySelector('.wb-reads.is-live')).not.toBeNull();
-        expect(page.el.textContent).toContain('Request list');
+        expect(page.el.textContent).toContain('Run command');
         expect(textarea.disabled).toBe(true);
 
         // Switch to Session B again before completing Session A with an error
@@ -277,7 +298,7 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
         expect(optionsAfterSwitch).not.toContain('s_c1_existing');
 
         // Complete the in-flight AI request from Chat 1: must persist to Chat 1's explicit target, never Chat 2, and leave Chat 2 view clean
-        resolveAi({ text: '', calls: [{ id: 'a1', name: 'wb_answer', args: { text: 'Answer for Chat 1' } }] });
+        resolveAi({ text: 'Answer for Chat 1', calls: [] });
         await flushMicrotasks();
         await flushMicrotasks();
 
@@ -300,7 +321,10 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
                 if (scope?.target?.file_name === 'chat1.jsonl') {
                     return [{ id: 's_c1', kind: 'ask', title: 'Chat 1 Session', updatedAt: Date.now(), turns: [] }];
                 }
-                return new Promise((resolve) => { resolveChat2List = resolve; });
+                if (scope?.target?.file_name === 'chat2.jsonl') {
+                    return new Promise((resolve) => { resolveChat2List = resolve; });
+                }
+                return [];
             }),
             get: jest.fn(async () => null),
         };
@@ -360,7 +384,7 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
             return origUpdate(id, patch, scope);
         });
 
-        const aiRequest = jest.fn(async () => ({ text: '', calls: [{ id: 'x', name: 'wb_answer', args: { text: 'New' } }] }));
+        const aiRequest = jest.fn(async () => ({ text: 'New', calls: [] }));
         const app = {
             sessions,
             snapshot: () => ({ chat: { chatId: 'c1', label: 'Chat 1', floors: 2 }, card: { name: 'Alice', books: [] }, preset: { name: 'P1' }, connection: 'OpenAI' }),
@@ -449,11 +473,11 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
         await flushMicrotasks();
         expect(sessions.list).not.toHaveBeenCalled();
 
-        // Mount and open -> reads lightweight summary list, then selecting awaits full body from store.get()
+        // Mount and open -> reads lightweight summary list across active context buckets, then selecting awaits full body from store.get()
         app.isOpen = () => true;
         document.body.appendChild(page.el);
         await page.show();
-        expect(sessions.list).toHaveBeenCalledTimes(1);
+        expect(sessions.list).toHaveBeenCalledWith(null, expect.objectContaining({ scope: 'chat' }));
 
         const sel = page.el.querySelector('select.wb-chat-hist');
         sel.value = 's_summary';
@@ -532,5 +556,399 @@ describe('Ask page runId isolation across session switch & history cleanup', () 
         const remainingOptions = [...page.el.querySelectorAll('select.wb-chat-hist option')].map(o => o.value);
         expect(remainingOptions).not.toContain(sessionA.id);
         expect(remainingOptions).toContain(sessionB.id);
+    });
+
+    test('Ask page lists, renders, follows up on, and deletes real multi-bucket legacy iterate sessions (character/preset/chat/global)', async () => {
+        const buckets = {
+            global: new Map(),
+            character: new Map(),
+            preset: new Map(),
+            chat: new Map(),
+        };
+        const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
+        const runUpdate = async (map, key, updater) => {
+            const base = map.has(key) ? clone(map.get(key)) : {};
+            const next = await updater(base);
+            if (next == null) return { ok: true, state: base, updated: false };
+            map.set(key, clone(next));
+            return { ok: true, state: clone(next), updated: true };
+        };
+        const chatTarget = { is_group: false, avatar_url: 'alice.png', file_name: 'chat1.jsonl' };
+        const presetRef = { collection: 'openai', name: 'StoryPreset', origin: { kind: 'global' } };
+        const fakeCtx = {
+            characters: [{ avatar: 'alice.png', name: 'Alice', chat: 'chat1.jsonl' }],
+            characterId: 0,
+            getCurrentChatId: () => 'chat1.jsonl',
+            resolveChatStateTarget: () => clone(chatTarget),
+            getRequestHeaders: () => ({}),
+            getGlobalState: jest.fn(async (ns) => ({ ok: true, state: clone(buckets.global.get(ns) ?? null) })),
+            updateGlobalState: jest.fn(async (ns, u) => runUpdate(buckets.global, ns, u)),
+            deleteGlobalState: jest.fn(async (ns) => { buckets.global.delete(ns); return { ok: true }; }),
+            getCharacterState: jest.fn(async (av, ns) => ({ ok: true, state: clone(buckets.character.get(`${av}::${ns}`) ?? null) })),
+            updateCharacterState: jest.fn(async (av, ns, u) => runUpdate(buckets.character, `${av}::${ns}`, u)),
+            deleteCharacterState: jest.fn(async (av, ns) => { buckets.character.delete(`${av}::${ns}`); return { ok: true }; }),
+            getChatState: jest.fn(async (ns, opts = {}) => ({ ok: true, state: clone(buckets.chat.get(`${JSON.stringify(opts?.target || 'active')}::${ns}`) ?? null) })),
+            updateChatState: jest.fn(async (ns, u, opts = {}) => runUpdate(buckets.chat, `${JSON.stringify(opts?.target || 'active')}::${ns}`, u)),
+            deleteChatState: jest.fn(async (ns, opts = {}) => { buckets.chat.delete(`${JSON.stringify(opts?.target || 'active')}::${ns}`); return { ok: true }; }),
+            presets: {
+                getSelected: () => clone(presetRef),
+                state: {
+                    get: jest.fn(async (ns, opts = {}) => ({ ok: true, state: clone(buckets.preset.get(`${JSON.stringify(opts?.target || 'sel')}::${ns}`) ?? null) })),
+                    update: jest.fn(async (ns, u, opts = {}) => runUpdate(buckets.preset, `${JSON.stringify(opts?.target || 'sel')}::${ns}`, u)),
+                    delete: jest.fn(async (ns, opts = {}) => { buckets.preset.delete(`${JSON.stringify(opts?.target || 'sel')}::${ns}`); return { ok: true }; }),
+                },
+            },
+        };
+
+        const deletedAttachments = [];
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            if (String(url).startsWith('/user/images/_ai_attachments/') && (!init.method || init.method === 'GET')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    blob: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
+                };
+            }
+            const body = init.body ? JSON.parse(init.body) : {};
+            if (url === '/api/ai/turns/begin') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId }) };
+            if (url === '/api/ai/turns/finalize') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId, changes: [] }) };
+            if (String(url).startsWith('/api/ai/sessions/') && init.method === 'DELETE') return { ok: true, status: 200, json: async () => ({ ok: true }) };
+            if (String(url).includes('/api/images/delete') || String(url).includes('/api/files/delete')) {
+                if (body?.path) deletedAttachments.push(body.path);
+                if (Array.isArray(body?.paths)) deletedAttachments.push(...body.paths);
+                return { ok: true, status: 200, json: async () => ({ ok: true }) };
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        });
+
+        const prevLuker = globalThis.Luker;
+        globalThis.Luker = { getContext: () => fakeCtx };
+        try {
+            const sessions = createSessionStore(() => fakeCtx);
+            const chatAsk = await sessions.create({
+                kind: 'ask',
+                title: 'Chat Ask',
+                turns: [{ role: 'user', text: 'Hi', at: 1 }, { role: 'ai', answer: 'Hello', at: 2 }],
+            }, { scope: 'chat', target: chatTarget });
+            const charIter = await sessions.create({
+                kind: 'iterate',
+                ws: 'card',
+                title: 'Card Legacy Iter',
+                turns: [
+                    { role: 'user', text: 'SECRET_HIDDEN_SEED', hidden: true, at: 1 },
+                    {
+                        role: 'user',
+                        text: 'Polish Alice card',
+                        attachments: [{ path: '/user/images/_ai_attachments/card_turn.png', mime: 'image/png' }],
+                        at: 2,
+                    },
+                    {
+                        role: 'ai',
+                        text: 'Legacy iterate reply body from character bucket',
+                        reads: 3,
+                        edits: 1,
+                        failed: 0,
+                        at: 3,
+                    },
+                ],
+                messages: [
+                    {
+                        role: 'user',
+                        content: 'Polish Alice card',
+                        attachments: [{ path: '/user/images/_ai_attachments/card_msg.png', mime: 'image/png' }],
+                    },
+                ],
+            }, { scope: 'character', avatar: 'alice.png' });
+            const presetIter = await sessions.create({
+                kind: 'iterate',
+                ws: 'preset',
+                title: 'Preset Legacy Iter',
+                turns: [
+                    { role: 'user', text: 'Fix preset', at: 1 },
+                    { role: 'ai', text: 'Preset reply', reads: 2, at: 2 },
+                ],
+            }, { scope: 'preset', target: presetRef });
+            const globalIter = await sessions.create({
+                kind: 'iterate',
+                ws: 'orch',
+                title: 'Global Legacy Iter',
+                turns: [
+                    { role: 'user', text: 'Fix orch', at: 1 },
+                    { role: 'ai', text: 'Global reply', reads: 1, at: 2 },
+                ],
+            }, { scope: 'global' });
+
+            const sentMessages = [];
+            const app = {
+                sessions,
+                layer: document.body,
+                snapshot: () => ({
+                    chat: { chatId: 'chat1.jsonl', label: 'Chat 1', floors: 5, target: chatTarget, character: { avatar: 'alice.png', name: 'Alice' } },
+                    card: { name: 'Alice', avatar: 'alice.png', books: [] },
+                    preset: { name: 'StoryPreset', ref: presetRef },
+                    connection: 'OpenAI',
+                }),
+                settings: () => ({ ask: {} }),
+                suggestions: () => [],
+                saveSettings: jest.fn(),
+                go: jest.fn(),
+                toast: jest.fn(),
+                source: {
+                    getContext: () => fakeCtx,
+                    listRequests: async () => [],
+                    frontendLogCount: async () => 0,
+                    debugLoggingOn: () => true,
+                    aiRequest: jest.fn(async (_role, { messages }) => {
+                        sentMessages.push(JSON.parse(JSON.stringify(messages)));
+                        return { text: 'Follow-up answer on legacy session', calls: [] };
+                    }),
+                },
+            };
+
+            const page = createAskPage(app);
+            document.body.appendChild(page.el);
+            await page.show();
+            await flushMicrotasks();
+
+            // 1. All 4 buckets appear in the history dropdown while chat is open
+            const optionIds = [...page.el.querySelectorAll('select.wb-chat-hist option')].map(o => o.value);
+            expect(optionIds).toContain(chatAsk.id);
+            expect(optionIds).toContain(charIter.id);
+            expect(optionIds).toContain(presetIter.id);
+            expect(optionIds).toContain(globalIter.id);
+
+            // 2. Selecting the character-bucket legacy iterate session renders cleanly (no TypeError on reads:3, hides hidden:true seed, displays t.text)
+            const sel = page.el.querySelector('select.wb-chat-hist');
+            sel.value = charIter.id;
+            sel.dispatchEvent(new Event('change'));
+            await flushMicrotasks();
+
+            expect(page.el.textContent).not.toContain('SECRET_HIDDEN_SEED');
+            expect(page.el.textContent).toContain('Polish Alice card');
+            expect(page.el.textContent).toContain('Legacy iterate reply body from character bucket');
+
+            // 3. Follow-up sends legacy t.text in outbound history and saves back into the character bucket
+            const textarea = page.el.querySelector('textarea.wb-input');
+            const sendBtn = page.el.querySelector('button.wb-send');
+            textarea.value = 'Can you also tighten the first message?';
+            sendBtn.click();
+            await new Promise(r => setTimeout(r, 30));
+
+            expect(sentMessages).toHaveLength(1);
+            expect(sentMessages[0].some(m => m.role === 'assistant' && m.content === 'Legacy iterate reply body from character bucket')).toBe(true);
+            const savedInCharBucket = buckets.character.get(`alice.png::${sessionBodyNamespace(charIter.id)}`);
+            expect(savedInCharBucket.turns.some(t => t.answer === 'Follow-up answer on legacy session')).toBe(true);
+            expect(buckets.chat.has(`${JSON.stringify(chatTarget)}::${sessionBodyNamespace(charIter.id)}`)).toBe(false);
+
+            // 4. Deleting the legacy iterate session routes back to its character bucket and cleans up attachments from turns + messages
+            page.el.querySelector('.wb-chat-del').click();
+            await flushMicrotasks();
+            document.body.querySelector('.lw-dialog-foot .lw-btn.is-danger').click();
+            await new Promise(r => setTimeout(r, 30));
+
+            expect(buckets.character.has(`alice.png::${sessionBodyNamespace(charIter.id)}`)).toBe(false);
+            expect(deletedAttachments.sort()).toEqual([
+                '/user/images/_ai_attachments/card_msg.png',
+                '/user/images/_ai_attachments/card_turn.png',
+            ]);
+            page.destroy();
+        } finally {
+            if (prevLuker === undefined) delete globalThis.Luker;
+            else globalThis.Luker = prevLuker;
+        }
+    });
+
+    test('forking (Branch from here / Edit and ask) a character-bucket legacy iterate session writes the new ask branch into current primary chat scope, stays visible after refreshRecent, supports follow-up, and reclaims cloned attachments on delete', async () => {
+        const buckets = {
+            global: new Map(),
+            character: new Map(),
+            preset: new Map(),
+            chat: new Map(),
+        };
+        const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
+        const runUpdate = async (map, key, updater) => {
+            const base = map.has(key) ? clone(map.get(key)) : {};
+            const next = await updater(base);
+            if (next == null) return { ok: true, state: base, updated: false };
+            map.set(key, clone(next));
+            return { ok: true, state: clone(next), updated: true };
+        };
+        const chatTarget = { is_group: false, avatar_url: 'alice.png', file_name: 'chat1.jsonl' };
+        const presetRef = { collection: 'openai', name: 'StoryPreset', origin: { kind: 'global' } };
+        const fakeCtx = {
+            characters: [{ avatar: 'alice.png', name: 'Alice', chat: 'chat1.jsonl' }],
+            characterId: 0,
+            getCurrentChatId: () => 'chat1.jsonl',
+            resolveChatStateTarget: () => clone(chatTarget),
+            getRequestHeaders: () => ({}),
+            getGlobalState: jest.fn(async (ns) => ({ ok: true, state: clone(buckets.global.get(ns) ?? null) })),
+            updateGlobalState: jest.fn(async (ns, u) => runUpdate(buckets.global, ns, u)),
+            deleteGlobalState: jest.fn(async (ns) => { buckets.global.delete(ns); return { ok: true }; }),
+            getCharacterState: jest.fn(async (av, ns) => ({ ok: true, state: clone(buckets.character.get(`${av}::${ns}`) ?? null) })),
+            updateCharacterState: jest.fn(async (av, ns, u) => runUpdate(buckets.character, `${av}::${ns}`, u)),
+            deleteCharacterState: jest.fn(async (av, ns) => { buckets.character.delete(`${av}::${ns}`); return { ok: true }; }),
+            getChatState: jest.fn(async (ns, opts = {}) => ({ ok: true, state: clone(buckets.chat.get(`${JSON.stringify(opts?.target || 'active')}::${ns}`) ?? null) })),
+            updateChatState: jest.fn(async (ns, u, opts = {}) => runUpdate(buckets.chat, `${JSON.stringify(opts?.target || 'active')}::${ns}`, u)),
+            deleteChatState: jest.fn(async (ns, opts = {}) => { buckets.chat.delete(`${JSON.stringify(opts?.target || 'active')}::${ns}`); return { ok: true }; }),
+            presets: {
+                getSelected: () => clone(presetRef),
+                state: {
+                    get: jest.fn(async (ns, opts = {}) => ({ ok: true, state: clone(buckets.preset.get(`${JSON.stringify(opts?.target || 'sel')}::${ns}`) ?? null) })),
+                    update: jest.fn(async (ns, u, opts = {}) => runUpdate(buckets.preset, `${JSON.stringify(opts?.target || 'sel')}::${ns}`, u)),
+                    delete: jest.fn(async (ns, opts = {}) => { buckets.preset.delete(`${JSON.stringify(opts?.target || 'sel')}::${ns}`); return { ok: true }; }),
+                },
+            },
+        };
+
+        let copySeq = 0;
+        const copiedAttachments = [];
+        const deletedAttachments = [];
+        globalThis.fetch = jest.fn(async (url, init = {}) => {
+            if (String(url).startsWith('/user/images/_ai_attachments/') && (!init.method || init.method === 'GET')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    blob: async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
+                };
+            }
+            const body = init.body ? JSON.parse(init.body) : {};
+            if (url === '/api/images/copy') {
+                const copies = {};
+                for (const src of body?.paths || []) {
+                    copySeq += 1;
+                    const dst = `/user/images/_ai_attachments/fork_copy_${copySeq}.png`;
+                    copies[src] = dst;
+                    copiedAttachments.push(dst);
+                }
+                return { ok: true, status: 200, json: async () => ({ copies }) };
+            }
+            if (url === '/api/images/delete-batch' || String(url).includes('/api/images/delete')) {
+                if (body?.path) deletedAttachments.push(body.path);
+                if (Array.isArray(body?.paths)) deletedAttachments.push(...body.paths);
+                return { ok: true, status: 200, json: async () => ({ deleted: body?.paths || [], missing: [], failed: [] }) };
+            }
+            if (url === '/api/ai/turns/begin') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId }) };
+            if (url === '/api/ai/turns/finalize') return { ok: true, status: 200, json: async () => ({ ok: true, turnId: body.turnId, changes: [] }) };
+            if (String(url).startsWith('/api/ai/sessions/') && init.method === 'DELETE') return { ok: true, status: 200, json: async () => ({ ok: true }) };
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        });
+
+        const prevLuker = globalThis.Luker;
+        globalThis.Luker = { getContext: () => fakeCtx };
+        try {
+            const sessions = createSessionStore(() => fakeCtx);
+            const charIter = await sessions.create({
+                kind: 'iterate',
+                ws: 'card',
+                title: 'Card Legacy Iter',
+                turns: [
+                    {
+                        role: 'user',
+                        text: 'Polish Alice greeting',
+                        attachments: [{ path: '/user/images/_ai_attachments/orig_iter.png', mime: 'image/png' }],
+                        at: 1,
+                    },
+                    {
+                        role: 'ai',
+                        text: 'Original character-bucket iterate answer',
+                        reads: 2,
+                        at: 2,
+                    },
+                ],
+            }, { scope: 'character', avatar: 'alice.png' });
+
+            const sentMessages = [];
+            const app = {
+                sessions,
+                layer: document.body,
+                snapshot: () => ({
+                    chat: { chatId: 'chat1.jsonl', label: 'Chat 1', floors: 5, target: chatTarget, character: { avatar: 'alice.png', name: 'Alice' } },
+                    card: { name: 'Alice', avatar: 'alice.png', books: [] },
+                    preset: { name: 'StoryPreset', ref: presetRef },
+                    connection: 'OpenAI',
+                }),
+                settings: () => ({ ask: {} }),
+                suggestions: () => [],
+                saveSettings: jest.fn(),
+                go: jest.fn(),
+                toast: jest.fn(),
+                source: {
+                    getContext: () => fakeCtx,
+                    listRequests: async () => [],
+                    frontendLogCount: async () => 0,
+                    debugLoggingOn: () => true,
+                    aiRequest: jest.fn(async (_role, { messages }) => {
+                        sentMessages.push(JSON.parse(JSON.stringify(messages)));
+                        return { text: 'Reply on forked ask branch', calls: [] };
+                    }),
+                },
+            };
+
+            const page = createAskPage(app);
+            document.body.appendChild(page.el);
+            await page.show();
+            await flushMicrotasks();
+
+            // Select the character-bucket legacy iterate session
+            const selectEl = () => page.el.querySelector('select.wb-chat-hist');
+            selectEl().value = charIter.id;
+            selectEl().dispatchEvent(new Event('change'));
+            await flushMicrotasks();
+            expect(page.el.textContent).toContain('Original character-bucket iterate answer');
+
+            // Click "Branch from here" on the AI reply
+            const branchBtn = [...page.el.querySelectorAll('.wb-msg-acts button')]
+                .find(b => b.textContent.includes('Branch from here') || b.getAttribute('aria-label') === 'Branch from here' || b.title.includes('Copy up to this message'));
+            expect(branchBtn).toBeDefined();
+            branchBtn.click();
+            await new Promise(r => setTimeout(r, 30));
+
+            // 1. Cloned attachment was created, and the new ask branch lives in the active chat bucket (never stranded in character bucket)
+            expect(copiedAttachments).toEqual(['/user/images/_ai_attachments/fork_copy_1.png']);
+            const branchedId = selectEl().value;
+            expect(branchedId).toBeTruthy();
+            expect(branchedId).not.toBe(charIter.id);
+
+            const optionValuesAfterFork = [...selectEl().querySelectorAll('option')].map(o => o.value);
+            expect(optionValuesAfterFork).toContain(branchedId);
+            expect(optionValuesAfterFork).toContain(charIter.id);
+
+            expect(buckets.character.has(`alice.png::${sessionBodyNamespace(branchedId)}`)).toBe(false);
+            const chatBodyKey = `${JSON.stringify(chatTarget)}::${sessionBodyNamespace(branchedId)}`;
+            expect(buckets.chat.has(chatBodyKey)).toBe(true);
+            expect(buckets.chat.get(chatBodyKey).kind).toBe('ask');
+            expect(buckets.chat.get(chatBodyKey).turns[0].attachments[0].path).toBe('/user/images/_ai_attachments/fork_copy_1.png');
+
+            // 2. Follow-up question on the forked branch succeeds and persists to the active chat bucket
+            const textarea = page.el.querySelector('textarea.wb-input');
+            const sendBtn = page.el.querySelector('button.wb-send');
+            textarea.value = 'Continue in new chat-scoped branch';
+            sendBtn.click();
+            await new Promise(r => setTimeout(r, 30));
+
+            expect(sentMessages).toHaveLength(1);
+            expect(sentMessages[0].some(m => m.role === 'assistant' && m.content === 'Original character-bucket iterate answer')).toBe(true);
+            expect(buckets.chat.get(chatBodyKey).turns.some(t => t.answer === 'Reply on forked ask branch')).toBe(true);
+
+            // Both branch and original remain visible in dropdown after follow-up refreshRecent()
+            const optionValuesAfterFollowUp = [...selectEl().querySelectorAll('option')].map(o => o.value);
+            expect(optionValuesAfterFollowUp).toContain(branchedId);
+            expect(optionValuesAfterFollowUp).toContain(charIter.id);
+
+            // 3. Deleting the forked branch deletes it from chat bucket and reclaims its cloned attachment, leaving original iterate session & attachment untouched
+            page.el.querySelector('.wb-chat-del').click();
+            await flushMicrotasks();
+            document.body.querySelector('.lw-dialog-foot .lw-btn.is-danger').click();
+            await new Promise(r => setTimeout(r, 30));
+
+            expect(buckets.chat.has(chatBodyKey)).toBe(false);
+            expect(deletedAttachments).toEqual(['/user/images/_ai_attachments/fork_copy_1.png']);
+            expect(buckets.character.has(`alice.png::${sessionBodyNamespace(charIter.id)}`)).toBe(true);
+
+            page.destroy();
+        } finally {
+            if (prevLuker === undefined) delete globalThis.Luker;
+            else globalThis.Luker = prevLuker;
+        }
     });
 });
