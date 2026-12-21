@@ -71,6 +71,7 @@ import { bindLukerResponseMeta, getLukerResponseMeta, onLukerResponseMeta } from
 import { createGenerationMetaTracker } from './lib/response-meta-subscription.js';
 import { chat_completion_sources, extractStreamingReply } from './lib/openai-streaming-reply.js';
 export { chat_completion_sources };
+import { requestSourceHeaders } from './lib/request-attribution.js';
 import { transientSessionHeaders } from './lib/transient-session.js';
 import {
     DIRECT_SOURCES,
@@ -4342,7 +4343,7 @@ export function isChatCompletionResponseEmpty(data, chatCompletionSource = null)
 /**
  * @param {object} requestBody
  * @param {AbortSignal?} signal
- * @param {{quietErrors?: boolean, apiPresetName?: string, transientSessionId?: string, onPreparedRequest?: (record: { requestApi: string, payload: object }) => void}} [options]
+ * @param {{quietErrors?: boolean, apiPresetName?: string, transientSessionId?: string, requestSource?: string, onPreparedRequest?: (record: { requestApi: string, payload: object }) => void}} [options]
  * @returns {Promise<PostChatCompletionResult>}
  */
 async function postChatCompletionGenerateRequest(requestBody, signal, {
@@ -4350,9 +4351,11 @@ async function postChatCompletionGenerateRequest(requestBody, signal, {
     apiPresetName = '',
     allowActiveProfileFallback = true,
     transientSessionId = undefined,
+    requestSource = undefined,
     onPreparedRequest = null,
 } = {}) {
     const sessionHeaders = transientSessionHeaders(transientSessionId);
+    const sourceHeaders = requestSourceHeaders(requestSource);
     const suppressToasts = quietErrors || Boolean(transientSessionId);
     const isStreamRequest = Boolean(requestBody?.stream);
     const profileLookupOptions = { mode: 'cc', allowActiveFallback: allowActiveProfileFallback };
@@ -4405,6 +4408,7 @@ async function postChatCompletionGenerateRequest(requestBody, signal, {
             headers: {
                 ...getRequestHeaders(),
                 ...sessionHeaders,
+                ...sourceHeaders,
                 'x-luker-request-id': correlationRequestId,
             },
             signal,
@@ -4508,10 +4512,12 @@ async function sendOpenAIRequest(type, messages, signal, {
     functionCallOptions = null,
     allowStreamingForQuiet = false,
     transientSessionId = undefined,
+    requestSource = undefined,
     onPreparedRequest = null,
     promptNames = null,
 } = {}) {
     transientSessionHeaders(transientSessionId);
+    requestSourceHeaders(requestSource);
     // Provide default abort signal
     if (!signal) {
         signal = new AbortController().signal;
@@ -4683,6 +4689,7 @@ async function sendOpenAIRequest(type, messages, signal, {
         apiPresetName,
         allowActiveProfileFallback,
         transientSessionId,
+        requestSource,
         onPreparedRequest,
     });
     const { cleanup: cleanupGenerationMeta } = openAiLukerMetaTracker.attachResponse({

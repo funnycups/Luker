@@ -16,6 +16,7 @@ import { t } from './i18n.js';
 import { callGenericPopup, POPUP_TYPE } from './popup.js';
 import { kai_settings } from './kai-settings.js';
 import { withProfileRetry } from './extensions/connection-manager/profile-retry.js';
+import { requestSourceHeaders } from './lib/request-attribution.js';
 import { transientSessionHeaders } from './lib/transient-session.js';
 
 export {
@@ -207,12 +208,13 @@ function setContextSizePreview() {
  * @param params
  * @param signal
  * @param reportProgress
- * @param {{ transientSessionId?: string, onPreparedRequest?: (record: { requestApi: string, payload: object }) => void }} [requestOptions]
+ * @param {{ transientSessionId?: string, onPreparedRequest?: (record: { requestApi: string, payload: object }) => void, requestSource?: string }} [requestOptions]
  * @returns {Promise<{text: *, workerName: string}>}
  * @throws {Error}
  */
-export async function generateHorde(prompt, params, signal, reportProgress, { transientSessionId = undefined, onPreparedRequest = null } = {}) {
+export async function generateHorde(prompt, params, signal, reportProgress, { transientSessionId = undefined, onPreparedRequest = null, requestSource = undefined } = {}) {
     const sessionHeaders = transientSessionHeaders(transientSessionId);
+    const sourceHeaders = requestSourceHeaders(requestSource);
     validateHordeModel();
     delete params.prompt;
 
@@ -237,7 +239,7 @@ export async function generateHorde(prompt, params, signal, reportProgress, { tr
         }
         return await fetch('/api/horde/generate-text', {
             method: 'POST',
-            headers: { ...getRequestHeaders(), ...sessionHeaders },
+            headers: { ...getRequestHeaders(), ...sessionHeaders, ...sourceHeaders },
             body: JSON.stringify(payload),
             signal,
         });

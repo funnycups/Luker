@@ -12,6 +12,7 @@ import {
     isCurrentPresetSentinel,
 } from './lib/builtin-presets.js';
 import { regexAgentPluginOutput } from './lib/chat-regex.js';
+import { requestSourceHeaders } from './lib/request-attribution.js';
 import { transientSessionHeaders } from './lib/transient-session.js';
 import { peekPresetSlot } from './util/lazy-preset-slots.js';
 
@@ -683,6 +684,7 @@ export async function dispatchToSender({
     functionCallOptions = null,
     abortSignal = undefined,
     transientSessionId = undefined,
+    requestSource = undefined,
     onPreparedRequest = null,
     promptNames = null,
 } = {}, { senders = null } = {}) {
@@ -693,6 +695,7 @@ export async function dispatchToSender({
         );
     }
     const sessionHeaders = transientSessionHeaders(transientSessionId);
+    const sourceHeaders = requestSourceHeaders(requestSource);
     const s = senders && typeof senders === 'object' ? senders : {};
 
     if (requestApi === 'openai') {
@@ -718,6 +721,7 @@ export async function dispatchToSender({
             functionCallMode: String(functionCallMode || 'auto'),
             functionCallOptions: functionCallOptions || null,
             ...(transientSessionId !== undefined ? { transientSessionId } : {}),
+            ...(requestSource !== undefined ? { requestSource } : {}),
             ...(typeof onPreparedRequest === 'function' ? { onPreparedRequest } : {}),
             ...(promptNames ? { promptNames } : {}),
         });
@@ -745,6 +749,7 @@ export async function dispatchToSender({
         );
         const hordeOptions = {};
         if (transientSessionId !== undefined) hordeOptions.transientSessionId = transientSessionId;
+        if (requestSource !== undefined) hordeOptions.requestSource = requestSource;
         if (typeof onPreparedRequest === 'function') hordeOptions.onPreparedRequest = onPreparedRequest;
         return Object.keys(hordeOptions).length > 0
             ? await s.generateHorde(String(payload), data, abortSignal, false, hordeOptions)
@@ -812,7 +817,7 @@ export async function dispatchToSender({
     }
     const response = await s.fetchImpl(url, {
         method: 'POST',
-        headers: { ...s.getRequestHeaders(), ...sessionHeaders },
+        headers: { ...s.getRequestHeaders(), ...sessionHeaders, ...sourceHeaders },
         cache: 'no-cache',
         body: JSON.stringify(body),
         signal: abortSignal,
@@ -853,6 +858,7 @@ export function dispatchToSenderStreaming({
     functionCallOptions = null,
     abortSignal = undefined,
     transientSessionId = undefined,
+    requestSource = undefined,
     onPreparedRequest = null,
     promptNames = null,
 } = {}, { senders = null } = {}) {
@@ -863,6 +869,7 @@ export function dispatchToSenderStreaming({
         );
     }
     transientSessionHeaders(transientSessionId);
+    requestSourceHeaders(requestSource);
     const s = senders && typeof senders === 'object' ? senders : {};
     if (typeof s.sendOpenAIRequest !== 'function') {
         throw new GenerateTaskError('unknown', 'dispatchToSenderStreaming requires senders.sendOpenAIRequest');
@@ -897,6 +904,7 @@ export function dispatchToSenderStreaming({
                 functionCallOptions: functionCallOptions || null,
                 allowStreamingForQuiet: true,
                 ...(transientSessionId !== undefined ? { transientSessionId } : {}),
+                ...(requestSource !== undefined ? { requestSource } : {}),
                 ...(typeof onPreparedRequest === 'function' ? { onPreparedRequest } : {}),
                 ...(promptNames ? { promptNames } : {}),
             });
@@ -1407,6 +1415,7 @@ export async function generateTask({
     substituteMacros = true,
     promptContext = null,
     transientSessionId = undefined,
+    requestSource = undefined,
     onPreparedRequest = null,
     activity = true,
 } = {}, { _injected = null } = {}) {
@@ -1418,6 +1427,7 @@ export async function generateTask({
     }
     const validatedPromptContext = validatePromptContext(promptContext);
     transientSessionHeaders(transientSessionId);
+    requestSourceHeaders(requestSource);
 
     const profileResolver = _injected?.profileResolver || null;
     const worldInfoResolver = _injected?.worldInfoResolver || getDefaultWorldInfoResolver();
@@ -1533,6 +1543,7 @@ export async function generateTask({
                     functionCallOptions,
                     abortSignal,
                     transientSessionId,
+                    requestSource,
                     onPreparedRequest,
                     promptNames,
                 }, { senders });
@@ -1556,6 +1567,7 @@ export async function generateTask({
                     functionCallOptions,
                     abortSignal,
                     transientSessionId,
+                    requestSource,
                     onPreparedRequest,
                     promptNames,
                 }, { senders });
@@ -1615,6 +1627,7 @@ export function generateTaskStream({
     substituteMacros = true,
     promptContext = null,
     transientSessionId = undefined,
+    requestSource = undefined,
     onPreparedRequest = null,
     activity = true,
 } = {}, { _injected = null } = {}) {
@@ -1626,6 +1639,7 @@ export function generateTaskStream({
     }
     const validatedPromptContext = validatePromptContext(promptContext);
     transientSessionHeaders(transientSessionId);
+    requestSourceHeaders(requestSource);
 
     const profileResolver = _injected?.profileResolver || null;
     const worldInfoResolver = _injected?.worldInfoResolver || getDefaultWorldInfoResolver();
@@ -1736,6 +1750,7 @@ export function generateTaskStream({
                 functionCallOptions,
                 abortSignal,
                 transientSessionId,
+                requestSource,
                 onPreparedRequest,
                 promptNames,
             }, { senders });

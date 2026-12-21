@@ -3,6 +3,28 @@
 // Request-inspector entries -> who probably sent them, secret redaction, and
 // overview privacy gating. Pure.
 
+export const REQUEST_SOURCE_HEADER = 'X-Luker-Request-Source';
+
+const EXPLICIT_SOURCE_ATTRIBUTION = Object.freeze({
+    'workbench-agent': Object.freeze({ kind: 'workbench', label: '工作台' }),
+});
+
+/**
+ * Build the deterministic request-source header object when an explicit
+ * source identifier is provided.
+ * @param {string|null|undefined} requestSource
+ * @returns {Record<string, string>}
+ */
+export function requestSourceHeaders(requestSource) {
+    if (requestSource === undefined || requestSource === null) return {};
+    if (typeof requestSource !== 'string') {
+        throw new TypeError('Expected requestSource to be a string.');
+    }
+    const trimmed = requestSource.trim();
+    if (!trimmed) return {};
+    return { [REQUEST_SOURCE_HEADER]: trimmed };
+}
+
 const RULES = [
     // workbench Ask & connection test (must precede domain rules so Ask's own
     // system prompt and tool outputs mentioning orchestrator/search/image/memory
@@ -44,9 +66,17 @@ function textOf(messages) {
 /**
  * @param {object} entry inspector list item or detail (searchText / fullMessages)
  * @param {{ mainReplyIds?: Set<string> }} [hints] ids known to be the main reply
- * @returns {{ kind: string, label: string, guessed: boolean }}
+ * @returns {{ kind: string, label: string, source?: string, guessed: boolean }}
  */
 export function attribute(entry, { mainReplyIds = null } = {}) {
+    const explicitSource = typeof entry?.explicitSource === 'string' ? entry.explicitSource.trim() : '';
+    if (explicitSource) {
+        const mapped = EXPLICIT_SOURCE_ATTRIBUTION[explicitSource];
+        if (mapped) {
+            return { kind: mapped.kind, source: explicitSource, label: mapped.label, guessed: false };
+        }
+        return { kind: explicitSource, source: explicitSource, label: explicitSource, guessed: false };
+    }
     if (mainReplyIds?.has(entry?.id)) return { kind: 'main', label: '主模型回复', guessed: false };
     if (entry?.type === 'image') return { kind: 'image', label: '生图', guessed: false };
     if (entry?.type === 'embedding') return { kind: 'embedding', label: '向量检索', guessed: false };
@@ -54,7 +84,12 @@ export function attribute(entry, { mainReplyIds = null } = {}) {
     if (precomputed && typeof precomputed === 'object'
         && typeof precomputed.kind === 'string' && precomputed.kind
         && typeof precomputed.label === 'string' && precomputed.label) {
-        return { kind: precomputed.kind, label: precomputed.label, guessed: Boolean(precomputed.guessed) };
+        return {
+            kind: precomputed.kind,
+            ...(typeof precomputed.source === 'string' && precomputed.source ? { source: precomputed.source } : {}),
+            label: precomputed.label,
+            guessed: Boolean(precomputed.guessed),
+        };
     }
     const text = `${entry?.searchText || ''}\n${textOf(entry?.fullMessages)}`;
     for (const r of RULES) if (r.test.test(text)) return { kind: r.kind, label: r.label, guessed: true };
