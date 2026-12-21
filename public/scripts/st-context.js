@@ -256,6 +256,12 @@ import { MessageFormatter } from './message-formatter.js';
 import { listActions, registerAction } from './actions.js';
 import * as regexEngine from './extensions/regex/engine.js';
 const { getRegexedString, regex_placement } = regexEngine;
+import {
+    getTabId as getAiBridgeTabId,
+    isConnected as isAiBridgeConnected,
+    flushPendingWrites as flushAiBridgePendingWrites,
+    connect as connectAiBridge,
+} from './ai-bridge/client.js';
 import { addMessages, updateMessages, deleteMessages, getMessage, getMessageCount } from './messages.js';
 import {
     listCharacterStateNamespaces as listCharacterStateNamespacesClient,
@@ -2624,9 +2630,22 @@ export function getContext() {
             getScripts: regexEngine.getRegexScripts,
             getScriptsByType: regexEngine.getScriptsByType,
             saveScriptsByType: regexEngine.saveScriptsByType,
+            isScopedAllowed: regexEngine.isScopedAllowed,
+            setScopedAllowed: regexEngine.setScopedAllowed,
+            isPresetAllowed: regexEngine.isPresetAllowed,
+            setPresetAllowed: regexEngine.setPresetAllowed,
+            isScriptPaused: regexEngine.isScriptPaused,
+            refreshPanel: regexEngine.refreshPanel,
+            testScript: regexEngine.testScript,
             getPluginLanes: regexEngine.getPluginLanes,
             omitLegacyPluginScope: regexEngine.omitLegacyPluginScope,
             normalizePluginScriptRecord: regexEngine.normalizePluginScriptRecord,
+        },
+        aiBridge: {
+            getTabId: getAiBridgeTabId,
+            isConnected: isAiBridgeConnected,
+            flushPendingWrites: flushAiBridgePendingWrites,
+            connect: connectAiBridge,
         },
         // Chat floor accessor for plugin LLM requests (lib/plugin-floors.js):
         // walks the current chat once, cooks each floor through the plugin

@@ -365,15 +365,11 @@ export function buildContext(container, charId, config) {
          *   response text; non-silent mode resolves to undefined.
          */
         async sendMessage(text, options = {}) {
+            const liveCtx = getContext?.() || __ctx;
             if (options.silent) {
-                return await __ctx.generateQuietPrompt({ quietPrompt: String(text ?? '') });
+                return await liveCtx.generateQuietPrompt({ quietPrompt: String(text ?? '') });
             }
-            const textarea = document.getElementById('send_textarea');
-            if (textarea) {
-                textarea.value = text;
-                textarea.dispatchEvent(new Event('input', { bubbles: true }));
-            }
-            await __ctx.sendTextareaMessage();
+            return await liveCtx.chatInput.send(String(text ?? ''));
         },
 
         /**
@@ -451,6 +447,14 @@ export function buildContext(container, charId, config) {
          */
         async regenerate() {
             await __ctx.generate('regenerate');
+        },
+
+        /**
+         * Return whether a generation is currently in progress.
+         * @returns {boolean}
+         */
+        isGenerating() {
+            return Boolean((getContext?.() || __ctx).isGenerating?.());
         },
 
         /**
@@ -1247,6 +1251,34 @@ export function buildContext(container, charId, config) {
             }
             await saveScriptsByType(next, scriptType);
         },
+
+        regex: Object.freeze({
+            isScopedAllowed: () => {
+                const avatar = resolveBoundCharacter()?.avatar || '';
+                if (!avatar) return false;
+                return getRegexApi().isScopedAllowed(avatar);
+            },
+            setScopedAllowed: (allowed) => {
+                const { avatar } = requireActiveWriteTarget('setScopedAllowed');
+                return getRegexApi().setScopedAllowed(avatar, Boolean(allowed));
+            },
+            isPresetAllowed: (...args) => getRegexApi().isPresetAllowed(...args),
+            setPresetAllowed: (...args) => {
+                if (disposed) {
+                    throw new Error('[CardApp] Cannot setPresetAllowed after CardApp was disposed');
+                }
+                return getRegexApi().setPresetAllowed(...args);
+            },
+            isScriptPaused: (...args) => getRegexApi().isScriptPaused(...args),
+            testScript: (...args) => getRegexApi().testScript(...args),
+        }),
+
+        aiBridge: Object.freeze({
+            getTabId: () => (getContext?.() || __ctx)?.aiBridge?.getTabId?.() ?? '',
+            isConnected: () => Boolean((getContext?.() || __ctx)?.aiBridge?.isConnected?.()),
+            flushPendingWrites: () => (getContext?.() || __ctx)?.aiBridge?.flushPendingWrites?.(),
+            connect: () => (getContext?.() || __ctx)?.aiBridge?.connect?.(),
+        }),
 
         // ==================== Orchestrator (per-character preset) ====================
 

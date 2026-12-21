@@ -12,6 +12,9 @@ describe('CardApp context editMessage and stopGeneration', () => {
     let patchOperationsCalls;
     let saveChatMock;
     let stopGenerationMock;
+    let isGeneratingMock;
+    let chatInputSendMock;
+    let generateQuietPromptMock;
     let emittedEvents;
     let buildContext;
 
@@ -23,6 +26,9 @@ describe('CardApp context editMessage and stopGeneration', () => {
         emittedEvents = [];
         saveChatMock = jest.fn(async () => {});
         stopGenerationMock = jest.fn(() => true);
+        isGeneratingMock = jest.fn(() => false);
+        chatInputSendMock = jest.fn(async () => {});
+        generateQuietPromptMock = jest.fn(async ({ quietPrompt }) => `quiet:${quietPrompt}`);
 
         // Mirrors public/scripts/messages.js updateMessages({ index, patch }) 1:1
         updateMessagesMock = jest.fn(async (updates, options = {}) => {
@@ -65,6 +71,9 @@ describe('CardApp context editMessage and stopGeneration', () => {
                 updateMessages: updateMessagesMock,
                 saveChat: saveChatMock,
                 stopGeneration: stopGenerationMock,
+                isGenerating: isGeneratingMock,
+                chatInput: { send: chatInputSendMock },
+                generateQuietPrompt: generateQuietPromptMock,
                 swipe: { right: () => {} },
                 worldInfoEntry: { create: () => ({}), delete: () => {} },
                 chatWorldInfo: { getNames: () => [], setSelection: () => {} },
@@ -85,6 +94,9 @@ describe('CardApp context editMessage and stopGeneration', () => {
         updateMessagesMock.mockClear();
         saveChatMock.mockClear();
         stopGenerationMock.mockClear();
+        isGeneratingMock.mockReset().mockReturnValue(false);
+        chatInputSendMock.mockClear();
+        generateQuietPromptMock.mockClear();
     });
 
     afterAll(() => {
@@ -100,6 +112,23 @@ describe('CardApp context editMessage and stopGeneration', () => {
         const result = ctx.stopGeneration();
         expect(stopGenerationMock).toHaveBeenCalledTimes(1);
         expect(result).toBe(true);
+    });
+
+    test('isGenerating mirrors getContext().isGenerating() and sendMessage delegates to chatInput.send or generateQuietPrompt', async () => {
+        const ctx = buildContext({}, 'char-1', {});
+        expect(ctx.isGenerating()).toBe(false);
+        isGeneratingMock.mockReturnValue(true);
+        expect(ctx.isGenerating()).toBe(true);
+
+        await ctx.sendMessage('Hello world');
+        expect(chatInputSendMock).toHaveBeenCalledTimes(1);
+        expect(chatInputSendMock).toHaveBeenCalledWith('Hello world');
+        expect(generateQuietPromptMock).not.toHaveBeenCalled();
+
+        const quietResult = await ctx.sendMessage('Inspect state', { silent: true });
+        expect(generateQuietPromptMock).toHaveBeenCalledTimes(1);
+        expect(generateQuietPromptMock).toHaveBeenCalledWith({ quietPrompt: 'Inspect state' });
+        expect(quietResult).toBe('quiet:Inspect state');
     });
 
     test('editMessage delegates to context.updateMessages with { index, patch }, syncs active swipe, and emits MESSAGE_EDITED', async () => {

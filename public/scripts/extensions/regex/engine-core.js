@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { getPresetRegexAllowKey } from '../../lib/preset-ref-codec.js';
+import { testRegexScript } from './sandbox-core.js';
 
 export function createRegexEngine(deps) {
     /**
@@ -1349,6 +1350,120 @@ export function createRegexEngine(deps) {
     }
 
 
+    function normalizeScopedCharacterInput(characterOrAvatar) {
+        if (typeof characterOrAvatar === 'string') {
+            const avatar = characterOrAvatar.trim();
+            return avatar ? { avatar } : undefined;
+        }
+        if (characterOrAvatar && typeof characterOrAvatar === 'object') {
+            return characterOrAvatar;
+        }
+        const chid = normalizeCharacterId(deps.getThisChid());
+        return chid !== null ? deps.getCharacters()?.[chid] : undefined;
+    }
+
+    function isScopedAllowed(characterOrAvatar) {
+        return isScopedScriptsAllowed(normalizeScopedCharacterInput(characterOrAvatar));
+    }
+
+    function setScopedAllowed(characterOrAvatar, allowed) {
+        if (typeof characterOrAvatar === 'boolean' && allowed === undefined) {
+            allowed = characterOrAvatar;
+            characterOrAvatar = undefined;
+        }
+        const target = normalizeScopedCharacterInput(characterOrAvatar);
+        if (allowed) {
+            allowScopedScripts(target);
+        } else {
+            disallowScopedScripts(target);
+        }
+    }
+
+    function isPresetAllowed(apiIdOrRef, presetName = null, origin = null) {
+        if (apiIdOrRef && typeof apiIdOrRef === 'object') {
+            const apiId = String(apiIdOrRef.apiId || apiIdOrRef.collection || getCurrentPresetAPI() || '').trim();
+            const name = String(apiIdOrRef.name || apiIdOrRef.presetName || getCurrentPresetName() || '').trim();
+            const fallbackToActiveOrigin = !apiIdOrRef.apiId && !apiIdOrRef.collection && !apiIdOrRef.name && !apiIdOrRef.presetName;
+            const resolvedOrigin = apiIdOrRef.origin ?? (fallbackToActiveOrigin ? getCurrentPresetOrigin() : null);
+            return isPresetScriptsAllowed(apiId, name, resolvedOrigin);
+        }
+        const isDefaultActive = (apiIdOrRef === undefined || apiIdOrRef === null)
+            && (presetName === undefined || presetName === null);
+        const apiId = String(apiIdOrRef || getCurrentPresetAPI() || '').trim();
+        const name = String(presetName || getCurrentPresetName() || '').trim();
+        const resolvedOrigin = origin !== null ? origin : (isDefaultActive ? getCurrentPresetOrigin() : null);
+        return isPresetScriptsAllowed(apiId, name, resolvedOrigin);
+    }
+
+    function setPresetAllowed(apiIdOrRef, presetNameOrAllowed, allowedOrOrigin = undefined, origin = null) {
+        let apiId;
+        let name;
+        let allowed;
+        let resolvedOrigin;
+        if (typeof apiIdOrRef === 'boolean') {
+            apiId = String(getCurrentPresetAPI() || '').trim();
+            name = String(getCurrentPresetName() || '').trim();
+            allowed = apiIdOrRef;
+            resolvedOrigin = presetNameOrAllowed !== undefined ? presetNameOrAllowed : getCurrentPresetOrigin();
+        } else if (apiIdOrRef && typeof apiIdOrRef === 'object') {
+            apiId = String(apiIdOrRef.apiId || apiIdOrRef.collection || getCurrentPresetAPI() || '').trim();
+            name = String(apiIdOrRef.name || apiIdOrRef.presetName || getCurrentPresetName() || '').trim();
+            allowed = Boolean(presetNameOrAllowed);
+            const fallbackToActiveOrigin = !apiIdOrRef.apiId && !apiIdOrRef.collection && !apiIdOrRef.name && !apiIdOrRef.presetName;
+            resolvedOrigin = apiIdOrRef.origin ?? (allowedOrOrigin !== undefined ? allowedOrOrigin : (fallbackToActiveOrigin ? getCurrentPresetOrigin() : null));
+        } else {
+            const isDefaultActive = (apiIdOrRef === undefined || apiIdOrRef === null)
+                && (presetNameOrAllowed === undefined || presetNameOrAllowed === null);
+            apiId = String(apiIdOrRef || getCurrentPresetAPI() || '').trim();
+            name = String(presetNameOrAllowed || getCurrentPresetName() || '').trim();
+            allowed = Boolean(allowedOrOrigin);
+            resolvedOrigin = origin !== null ? origin : (isDefaultActive ? getCurrentPresetOrigin() : null);
+        }
+        if (allowed) {
+            allowPresetScripts(apiId, name, resolvedOrigin);
+        } else {
+            disallowPresetScripts(apiId, name, resolvedOrigin);
+        }
+    }
+
+    function isScriptPaused(scriptId) {
+        return Boolean(deps.isRegexScriptPaused(scriptId));
+    }
+
+    let panelRefresher = null;
+
+    function registerPanelRefresher(fn) {
+        panelRefresher = typeof fn === 'function' ? fn : null;
+    }
+
+    async function refreshPanel() {
+        if (typeof panelRefresher === 'function') {
+            return await panelRefresher();
+        }
+    }
+
+    async function testScript({
+        script,
+        sampleText = '',
+        signal = null,
+        createWorker = null,
+        macroDeps = null,
+        characterOverride = undefined,
+    } = {}) {
+        return await testRegexScript({
+            script,
+            sampleText,
+            signal,
+            createWorker,
+            characterOverride,
+            macroDeps: {
+                substituteExtended: (...args) => deps.substituteParamsExtended(...args),
+                substitutePlain: (...args) => deps.substituteParams(...args),
+                ...(macroDeps && typeof macroDeps === 'object' ? macroDeps : {}),
+            },
+        });
+    }
+
     return {
         SCRIPT_TYPES,
         SCRIPT_TYPE_UNKNOWN,
@@ -1371,6 +1486,14 @@ export function createRegexEngine(deps) {
         isPresetScriptsAllowed,
         allowPresetScripts,
         disallowPresetScripts,
+        isScopedAllowed,
+        setScopedAllowed,
+        isPresetAllowed,
+        setPresetAllowed,
+        isScriptPaused,
+        registerPanelRefresher,
+        refreshPanel,
+        testScript,
         getCurrentPresetAPI,
         getCurrentPresetName,
         getCurrentPresetOrigin,
