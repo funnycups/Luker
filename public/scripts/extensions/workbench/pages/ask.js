@@ -1172,6 +1172,8 @@ export function createAskPage(app) {
                     maxContext: budget.maxContext,
                     maxTokens: budget.maxTokens,
                     systemPrompt: customPrompt,
+                    customTools: app.settings?.()?.customTools,
+                    ...(typeof app.agentTools === 'function' ? { extensionTools: app.agentTools() } : {}),
                     context: ctx,
                     signal: controller.signal,
                     generateSummary: buildSummaryGenerator(controller.signal),

@@ -28,22 +28,20 @@ import {
     groupExchangeBlocks,
     isContextOverflowError,
 } from './compaction.js';
+import {
+    BUILTIN_AGENT_TOOL_NAMES,
+    buildCustomToolContext,
+    compileUserCustomTools,
+    isBuiltinAgentToolName,
+    isValidCustomToolName,
+    sanitizeCustomToolParameters,
+} from './custom-tools.js';
+import { defaultRegistry } from '../registry.js';
 
 export const WORKBENCH_AGENT_REQUEST_SOURCE = 'workbench-agent';
 export const AI_VFS_TURN_UNDO_KIND = 'ai-vfs-turn-v1';
 
-export const UNIFIED_ASK_TOOL_NAMES = Object.freeze([
-    'wb_bash',
-    'wb_read',
-    'wb_edit',
-    'wb_write',
-    'wb_prompt_simulate',
-    'wb_regex_test',
-    'wb_app_snapshot',
-    'wb_app_interact',
-    'wb_app_capture',
-    'wb_app_evaluate',
-]);
+export const UNIFIED_ASK_TOOL_NAMES = BUILTIN_AGENT_TOOL_NAMES;
 
 const PAGE_TOOL_TO_ACTION = Object.freeze({
     wb_prompt_simulate: 'prompt_simulate',
@@ -68,14 +66,57 @@ const fn = (name, description, properties = {}, required = []) => ({
     },
 });
 
+function resolveExtraToolMap({ customTools = null, extensionTools = null } = {}) {
+    const map = new Map();
+    if (Array.isArray(extensionTools)) {
+        for (const ext of extensionTools) {
+            if (!ext || typeof ext !== 'object') continue;
+            const name = String(ext.name ?? '').trim();
+            if (!isValidCustomToolName(name)) continue;
+            if (isBuiltinAgentToolName(name)) {
+                console.warn(`[workbench/ask] Extension tool '${name}' skipped because it conflicts with a built-in Workbench tool.`);
+                continue;
+            }
+            if (typeof ext.exec !== 'function') continue;
+            const parameters = sanitizeCustomToolParameters(ext.parameters);
+            const description = typeof ext.description === 'string' ? ext.description : '';
+            const displayName = typeof ext.displayName === 'string' ? ext.displayName : '';
+            map.set(name, {
+                name,
+                displayName,
+                description,
+                source: 'extension',
+                exec: ext.exec,
+                schema: ext.schema && typeof ext.schema === 'object'
+                    ? ext.schema
+                    : {
+                        type: 'function',
+                        function: { name, description, parameters },
+                    },
+            });
+        }
+    }
+
+    if (Array.isArray(customTools) && customTools.length > 0) {
+        const compiled = compileUserCustomTools(customTools);
+        for (const [name, entry] of compiled.entries()) {
+            map.set(name, entry);
+        }
+    }
+
+    return map;
+}
+
 /**
- * Generates the exact 10-tool unified schema (9 when `acceptsImages === false`,
- * omitting `wb_app_capture`).
+ * Generates the 10-tool unified schema (9 when `acceptsImages === false`,
+ * omitting `wb_app_capture`), optionally merged with enabled user custom tools
+ * and extension-registered tools. Built-in `wb_*` always win; user custom tools
+ * override extension tools of the same name.
  *
- * @param {{ acceptsImages?: boolean }} [options]
+ * @param {{ acceptsImages?: boolean, customTools?: Array<object>, extensionTools?: Array<object> }} [options]
  * @returns {Array<object>}
  */
-export function askTools({ acceptsImages = true } = {}) {
+export function askTools({ acceptsImages = true, customTools = [], extensionTools = [] } = {}) {
     const list = [
         fn('wb_bash', 'Execute a Bash command or pipeline (rg, grep, jq, yq, sed, awk, ls, du, wc, head, tail, nl, find, diff) inside the isolated server LukerVfs and /scratch workspace.', {
             command: { type: 'string', description: 'Bash command or pipeline to run.' },
@@ -155,6 +196,13 @@ export function askTools({ acceptsImages = true } = {}) {
         code: { type: 'string', description: 'Async JavaScript function body returning JSON-serializable data.' },
     }, ['code']));
 
+    if ((Array.isArray(customTools) && customTools.length > 0) || (Array.isArray(extensionTools) && extensionTools.length > 0)) {
+        const extraMap = resolveExtraToolMap({ customTools, extensionTools });
+        for (const entry of extraMap.values()) {
+            list.push(entry.schema);
+        }
+    }
+
     return list;
 }
 
@@ -177,6 +225,7 @@ const DEFAULT_ASK_SYSTEM_PROMPT = [
     '- When the user explicitly asks to fix, edit, create, toggle, or clean something concrete, inspect and apply the change directly, then report what changed concisely.',
     '- When the user only asks "why" or a change entails major design trade-offs or sweeping restructuring, present the evidence-backed diagnosis and proposed plan before mutating.',
     '- After authoring or editing regex scripts, verify behavior with `wb_regex_test`.',
+    '- User-configured or extension tools (e.g. `web_search`) may also be available; use them for web research or custom workflows.',
     '- Stop calling tools and reply directly in plain text/Markdown when done; include exact request IDs when referencing requests so the UI links them.',
     '',
     '## LukerVfs Topology',
@@ -416,6 +465,9 @@ export async function runAsk({
     request,
     generateSummary = null,
     context = null,
+    registry = defaultRegistry,
+    customTools = null,
+    extensionTools = null,
     fetchFn = globalThis.fetch,
     runPageAction = null,
     deleteAttachments = null,
@@ -432,7 +484,22 @@ export async function runAsk({
     const effectiveTurnId = String(turnId || '').trim() || generateTurnId();
     const effectiveSessionId = String(sessionId || '').trim() || `sess_${effectiveTurnId}`;
     const effectiveTabId = String(tabId || context?.aiBridge?.getTabId?.() || '').trim() || undefined;
-    const tools = askTools({ acceptsImages });
+    const resolvedCustomTools = Array.isArray(customTools)
+        ? customTools
+        : (Array.isArray(context?.extensionSettings?.workbench?.customTools)
+            ? context.extensionSettings.workbench.customTools
+            : []);
+    const resolvedExtensionTools = Array.isArray(extensionTools)
+        ? extensionTools
+        : (typeof registry?.getAgentTools === 'function' ? registry.getAgentTools() : []);
+    const extraToolMap = resolveExtraToolMap({
+        customTools: resolvedCustomTools,
+        extensionTools: resolvedExtensionTools,
+    });
+    const tools = [
+        ...askTools({ acceptsImages }),
+        ...[...extraToolMap.values()].map(entry => entry.schema),
+    ];
     const allowedToolNames = new Set(tools.map(t => t.function.name));
 
     const currentAttachments = normalizeImageAttachments(attachments);
@@ -591,6 +658,87 @@ export async function runAsk({
             }
 
             const pendingCaptureAttachments = new Map();
+            const executeBuiltinTool = async (toolName, toolArgs = {}, callId = '', { attachmentCallId = callId } = {}) => {
+                const args = toolArgs && typeof toolArgs === 'object' ? toolArgs : {};
+                if (toolName === 'wb_bash') {
+                    return await postAiJson('/api/ai/vfs/bash', {
+                        sessionId: effectiveSessionId,
+                        turnId: effectiveTurnId,
+                        ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+                        callId,
+                        command: args.command,
+                        cwd: args.cwd,
+                    }, { context, fetchFn, signal });
+                }
+                if (toolName === 'wb_read') {
+                    return await postAiJson('/api/ai/vfs/read', {
+                        sessionId: effectiveSessionId,
+                        turnId: effectiveTurnId,
+                        ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+                        path: args.path,
+                        offset: args.offset,
+                        limit: args.limit,
+                    }, { context, fetchFn, signal });
+                }
+                if (toolName === 'wb_edit') {
+                    return await postAiJson('/api/ai/vfs/edit', {
+                        sessionId: effectiveSessionId,
+                        turnId: effectiveTurnId,
+                        ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+                        path: args.path,
+                        old_string: args.old_string,
+                        new_string: args.new_string,
+                        replace_all: args.replace_all,
+                        edits: args.edits,
+                    }, { context, fetchFn, signal });
+                }
+                if (toolName === 'wb_write') {
+                    return await postAiJson('/api/ai/vfs/write', {
+                        sessionId: effectiveSessionId,
+                        turnId: effectiveTurnId,
+                        ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+                        path: args.path,
+                        content: args.content,
+                        delete: args.delete,
+                    }, { context, fetchFn, signal });
+                }
+                if (Object.hasOwn(PAGE_TOOL_TO_ACTION, toolName)) {
+                    if (toolName === 'wb_app_capture' && acceptsImages === false) {
+                        throw new Error('wb_app_capture is unavailable because the active model does not accept image inputs.');
+                    }
+                    const action = PAGE_TOOL_TO_ACTION[toolName];
+                    const result = typeof runPageAction === 'function'
+                        ? await runPageAction({
+                            sessionId: effectiveSessionId,
+                            tabId: effectiveTabId,
+                            action,
+                            params: args,
+                            signal,
+                        })
+                        : await postAiJson('/api/ai/page/action', {
+                            sessionId: effectiveSessionId,
+                            ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
+                            action,
+                            params: args,
+                        }, { context, fetchFn, signal });
+
+                    if (toolName === 'wb_app_capture' && attachmentCallId && result?.ok && result?.attachment?.path) {
+                        const att = normalizeImageAttachments([result.attachment])[0];
+                        if (att) {
+                            captureAttachmentPaths.push(att.path);
+                            const existing = pendingCaptureAttachments.get(attachmentCallId) || [];
+                            existing.push(att);
+                            pendingCaptureAttachments.set(attachmentCallId, existing);
+                        }
+                    }
+                    return result;
+                }
+                throw new Error(`Unknown built-in tool: ${toolName}`);
+            };
+
+            const baseCtx = context ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+            let invokeSeq = 0;
+
             let executedTurn;
             try {
                 executedTurn = await executeToolTurn(
@@ -606,67 +754,39 @@ export async function runAsk({
                         execute: async (call) => {
                             const args = call.args || {};
                             let result;
-                            if (call.name === 'wb_bash') {
-                                result = await postAiJson('/api/ai/vfs/bash', {
+                            if (isBuiltinAgentToolName(call.name)) {
+                                result = await executeBuiltinTool(call.name, args, call.id);
+                            } else if (extraToolMap.has(call.name)) {
+                                const customEntry = extraToolMap.get(call.name);
+                                const toolCtx = buildCustomToolContext(baseCtx, {
+                                    signal,
                                     sessionId: effectiveSessionId,
                                     turnId: effectiveTurnId,
-                                    ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
-                                    callId: call.id,
-                                    command: args.command,
-                                    cwd: args.cwd,
-                                }, { context, fetchFn, signal });
-                            } else if (call.name === 'wb_read') {
-                                result = await postAiJson('/api/ai/vfs/read', {
-                                    sessionId: effectiveSessionId,
-                                    turnId: effectiveTurnId,
-                                    ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
-                                    path: args.path,
-                                    offset: args.offset,
-                                    limit: args.limit,
-                                }, { context, fetchFn, signal });
-                            } else if (call.name === 'wb_edit') {
-                                result = await postAiJson('/api/ai/vfs/edit', {
-                                    sessionId: effectiveSessionId,
-                                    turnId: effectiveTurnId,
-                                    ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
-                                    path: args.path,
-                                    old_string: args.old_string,
-                                    new_string: args.new_string,
-                                    replace_all: args.replace_all,
-                                    edits: args.edits,
-                                }, { context, fetchFn, signal });
-                            } else if (call.name === 'wb_write') {
-                                result = await postAiJson('/api/ai/vfs/write', {
-                                    sessionId: effectiveSessionId,
-                                    turnId: effectiveTurnId,
-                                    ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
-                                    path: args.path,
-                                    content: args.content,
-                                    delete: args.delete,
-                                }, { context, fetchFn, signal });
-                            } else if (Object.hasOwn(PAGE_TOOL_TO_ACTION, call.name)) {
-                                const action = PAGE_TOOL_TO_ACTION[call.name];
-                                result = typeof runPageAction === 'function'
-                                    ? await runPageAction({
-                                        sessionId: effectiveSessionId,
-                                        tabId: effectiveTabId,
-                                        action,
-                                        params: args,
-                                        signal,
-                                    })
-                                    : await postAiJson('/api/ai/page/action', {
-                                        sessionId: effectiveSessionId,
-                                        ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
-                                        action,
-                                        params: args,
-                                    }, { context, fetchFn, signal });
-
-                                if (call.name === 'wb_app_capture' && result?.ok && result?.attachment?.path) {
-                                    const att = normalizeImageAttachments([result.attachment])[0];
-                                    if (att) {
-                                        captureAttachmentPaths.push(att.path);
-                                        pendingCaptureAttachments.set(call.id, [att]);
+                                    invokeTool: async (toolName, toolArgs) => {
+                                        if (!isBuiltinAgentToolName(toolName)) {
+                                            throw new Error(`ctx.invokeTool only supports built-in wb_* tools, got "${String(toolName ?? '')}"`);
+                                        }
+                                        if (toolName === 'wb_app_capture' && acceptsImages === false) {
+                                            throw new Error('wb_app_capture is unavailable because the active model does not accept image inputs.');
+                                        }
+                                        invokeSeq += 1;
+                                        return await executeBuiltinTool(
+                                            toolName,
+                                            toolArgs,
+                                            `${call.id}_invoke_${invokeSeq}`,
+                                            { attachmentCallId: call.id },
+                                        );
+                                    },
+                                });
+                                try {
+                                    const out = await customEntry.exec(args, toolCtx);
+                                    if (signal?.aborted) throw new Error(i18n('Stopped'));
+                                    result = out === undefined ? { ok: true } : out;
+                                } catch (toolErr) {
+                                    if (signal?.aborted) {
+                                        throw new Error(i18n('Stopped'));
                                     }
+                                    result = { ok: false, error: String(toolErr?.message || toolErr) };
                                 }
                             } else {
                                 return { ok: false, error: `Unknown tool: ${call.name}` };

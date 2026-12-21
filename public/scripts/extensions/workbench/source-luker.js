@@ -18,6 +18,7 @@ import { normalizeRequestId } from '../../lib/request-inspector-tools.js';
 import { i18n, i18nFormat } from './i18n.js';
 import { WORKBENCH_AGENT_REQUEST_SOURCE, askSystemPrompt } from './model/ask.js';
 import { DEFAULT_CONTEXT_BUDGET, DEFAULT_RESPONSE_RESERVE } from './model/compaction.js';
+import { sanitizeCustomTools, seedDefaultCustomToolsIfNeeded } from './model/custom-tools.js';
 import { buildBudget } from './model/budget.js';
 import { SourceError } from '../../lens-shared/model/errors.js';
 import { attribute } from '../../lib/request-attribution.js';
@@ -123,6 +124,8 @@ export const DEFAULT_SETTINGS = {
     ask: {
         systemPrompt: '',
     },
+    customTools: [],
+    seededDefaultCustomTools: false,
     hotkey: 'alt+w',
     defaultSize: 'small',
 };
@@ -172,13 +175,26 @@ export function readSettings(ctx = getContext()) {
         delete ext[LEGACY_SETTINGS_KEY];
         shouldSave = true;
     }
+    const effectiveRaw = ext[SETTINGS_KEY] ?? raw;
+    const seededInfo = seedDefaultCustomToolsIfNeeded(effectiveRaw);
+    if (ctx?.extensionSettings && (!effectiveRaw || effectiveRaw.seededDefaultCustomTools !== true || seededInfo.seeded)) {
+        const baseObj = effectiveRaw && typeof effectiveRaw === 'object' && !Array.isArray(effectiveRaw)
+            ? clone(effectiveRaw)
+            : {};
+        baseObj.customTools = seededInfo.customTools;
+        baseObj.seededDefaultCustomTools = true;
+        ext[SETTINGS_KEY] = baseObj;
+        shouldSave = true;
+    }
     if (shouldSave) {
         ctx.saveSettingsDebounced?.();
     }
-    const effectiveRaw = ext[SETTINGS_KEY] ?? raw;
-    const merged = merge(DEFAULT_SETTINGS, effectiveRaw);
+    const finalRaw = ext[SETTINGS_KEY] ?? effectiveRaw;
+    const merged = merge(DEFAULT_SETTINGS, finalRaw);
+    merged.customTools = seededInfo.customTools;
+    merged.seededDefaultCustomTools = seededInfo.seededDefaultCustomTools;
     merged.uiMode = resolveUiMode(ctx);
-    merged.entryMode = normalizeEntryModeFromRaw(effectiveRaw);
+    merged.entryMode = normalizeEntryModeFromRaw(finalRaw);
     delete merged.pill;
     if (merged.ask && Object.hasOwn(merged.ask, 'allowEdits')) {
         delete merged.ask.allowEdits;
@@ -192,6 +208,8 @@ export function writeSettings(next, ctx = getContext()) {
     if (copy.ask && typeof copy.ask === 'object' && Object.hasOwn(copy.ask, 'allowEdits')) {
         delete copy.ask.allowEdits;
     }
+    copy.customTools = sanitizeCustomTools(copy.customTools);
+    copy.seededDefaultCustomTools = copy.seededDefaultCustomTools === true || copy.customTools.length > 0;
     copy.uiMode = copy.uiMode === 'simple' ? 'simple' : 'advanced';
     copy.entryMode = normalizeEntryModeFromRaw(copy);
     delete copy.pill;

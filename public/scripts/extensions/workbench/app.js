@@ -623,6 +623,8 @@ export function mountWorkbench({
         allIterateTargets: () => registry.getIterateTargets({ enabledOnly: false }),
         askProviders: (opts = {}) => registry.getAskProviders({ enabledOnly: true, ...opts }),
         suggestRuleProviders: (opts = {}) => registry.getSuggestRuleProviders({ enabledOnly: true, ...opts }),
+        agentTools: () => registry.getAgentTools?.() || [],
+        listAgentTools: () => registry.listAgentTools?.() || [],
         go(id, opts = {}) {
             const keepRet = preserveReturnToOnce;
             preserveReturnToOnce = false;

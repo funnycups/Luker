@@ -16,7 +16,11 @@ import { buildPluginGroupedPresetModel, formatPluginPresetDisplayName } from '..
 import { createGroupedPresetSelect } from '../../../lens-shared/grouped-preset-select.js';
 import { destroyLukerSelectsIn, isLukerSelectActive } from '../../../lens-shared/select.js';
 import { openBuiltinPresetViewer, openPresetDerivation } from '../../../lens-shared/preset-examples.js';
+import { saveSettingsChecked } from '../../../lens-shared/model/patch.js';
 import { getRunDockPrefs, setRunDockPrefs, resetRunDockPosition, subscribeRunDockPrefs } from '../../../run-panel/index.js';
+import { restoreDefaultCustomTools, sanitizeCustomTools } from '../model/custom-tools.js';
+import { openCustomToolEditor } from '../ui/custom-tool-editor.js';
+import { defaultRegistry } from '../registry.js';
 
 function fieldKey(key, node) {
     if (node instanceof Element) node.dataset.fieldKey = key;
@@ -156,6 +160,136 @@ export function createSettingsPage(app) {
         liveSettings = next;
         app.saveSettings(next);
         summary?.update();
+    }
+
+    async function persistCustomToolsEdit(mutate, { toastMessage = '' } = {}) {
+        const prev = JSON.parse(JSON.stringify(currentSettings()));
+        const next = JSON.parse(JSON.stringify(prev));
+        mutate(next);
+        next.customTools = sanitizeCustomTools(next.customTools);
+        next.seededDefaultCustomTools = true;
+        liveSettings = next;
+        app.saveSettings(next);
+        const ctx = app.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+        if (typeof ctx?.saveSettings === 'function') {
+            try {
+                await saveSettingsChecked(ctx);
+            } catch (err) {
+                liveSettings = prev;
+                app.saveSettings(prev);
+                paint();
+                app.toast?.(String(err?.message || err), { error: true, duration: 5000 });
+                return false;
+            }
+        }
+        paint();
+        if (toastMessage) {
+            app.toast?.(toastMessage);
+        }
+        return true;
+    }
+
+    function customToolsSection() {
+        const s = currentSettings();
+        const tools = sanitizeCustomTools(s.customTools);
+        const extTools = typeof app.listAgentTools === 'function'
+            ? app.listAgentTools()
+            : defaultRegistry.listAgentTools();
+
+        const openEditorFor = async (existing = null) => {
+            const ctx = app.source?.getContext?.() ?? globalThis.Luker?.getContext?.() ?? globalThis.lukerContext ?? null;
+            const currentNames = new Set(tools.map(t => t.name));
+            if (existing?.name) currentNames.delete(existing.name);
+            try {
+                const saved = await openCustomToolEditor({
+                    initial: existing,
+                    nameInUse: (name) => currentNames.has(name),
+                    context: ctx,
+                });
+                if (!saved) return;
+                await persistCustomToolsEdit((n) => {
+                    const list = sanitizeCustomTools(n.customTools);
+                    if (existing?.name) {
+                        const idx = list.findIndex(item => item.name === existing.name);
+                        if (idx >= 0) list[idx] = saved;
+                        else list.push(saved);
+                    } else {
+                        list.push(saved);
+                    }
+                    n.customTools = list;
+                }, { toastMessage: i18nFormat('Saved custom tool "${0}"', saved.name) });
+            } catch (err) {
+                app.toast?.(String(err?.message || err), { error: true, duration: 5000 });
+            }
+        };
+
+        const addBtn = button(i18n('Add custom tool'), () => { void openEditorFor(null); }, { primary: true, small: true });
+        addBtn.dataset.wbCtAdd = 'true';
+        const restoreBtn = button(i18n('Restore built-in example tools'), () => {
+            void persistCustomToolsEdit((n) => {
+                const outcome = restoreDefaultCustomTools(n.customTools, { overwrite: true });
+                n.customTools = outcome.customTools;
+            }, { toastMessage: i18n('Restored built-in example tools') });
+        }, { ghost: true, small: true });
+        restoreBtn.dataset.wbCtRestore = 'true';
+
+        const headerActions = h('div', { class: 'wb-ct-head-acts' }, restoreBtn, addBtn);
+
+        const rows = tools.map((tool) => {
+            const toggle = checkRow({
+                checked: tool.enabled !== false,
+                ariaLabel: i18nFormat('Toggle ${0}', tool.name),
+                className: 'wb-ct-toggle',
+                onChange: (checked) => {
+                    void persistCustomToolsEdit((n) => {
+                        const list = sanitizeCustomTools(n.customTools);
+                        const idx = list.findIndex(item => item.name === tool.name);
+                        if (idx >= 0) list[idx].enabled = Boolean(checked);
+                        n.customTools = list;
+                    });
+                },
+            });
+            toggle.dataset.wbCtToggle = tool.name;
+
+            const editBtn = button(i18n('Edit'), () => { void openEditorFor(tool); }, { ghost: true, small: true });
+            editBtn.dataset.wbCtEdit = tool.name;
+
+            const delBtn = button(i18n('Delete'), () => {
+                void persistCustomToolsEdit((n) => {
+                    n.customTools = sanitizeCustomTools(n.customTools).filter(item => item.name !== tool.name);
+                }, { toastMessage: i18nFormat('Deleted custom tool "${0}"', tool.name) });
+            }, { ghost: true, danger: true, small: true });
+            delBtn.dataset.wbCtDelete = tool.name;
+
+            return h('div', { class: 'wb-ct-row', dataset: { wbCtRow: tool.name } },
+                toggle,
+                h('div', { class: 'wb-ct-main' },
+                    h('div', { class: 'wb-ct-name-line' },
+                        h('code', { class: 'wb-ct-code', text: tool.name }),
+                        tool.displayName ? h('span', { class: 'wb-ct-display', text: tool.displayName }) : null),
+                    tool.description ? h('div', { class: 'wb-note wb-ct-desc', text: tool.description }) : null),
+                h('div', { class: 'wb-ct-acts' }, editBtn, delBtn));
+        });
+
+        const extBlock = extTools.length > 0
+            ? h('div', { class: 'wb-ct-ext-list' },
+                h('div', { class: 'wb-ct-ext-title', text: i18n('Extension-registered tools') }),
+                h('div', { class: 'wb-list' }, extTools.map(tool => h('div', { class: 'wb-ct-row is-ext' },
+                    h('div', { class: 'wb-ct-main' },
+                        h('div', { class: 'wb-ct-name-line' },
+                            h('code', { class: 'wb-ct-code', text: tool.name }),
+                            tool.displayName ? h('span', { class: 'wb-ct-display', text: tool.displayName }) : null,
+                            h('span', { class: 'wb-note', text: i18n('Registered by extension') })),
+                        tool.description ? h('div', { class: 'wb-note wb-ct-desc', text: tool.description }) : null)))))
+            : null;
+
+        return h('section', { class: 'wb-ct-section', dataset: { wbCustomToolsSection: 'true' } },
+            sectionTitle(i18n('Custom tools'), headerActions),
+            h('p', { class: 'wb-sub wb-rules-intro', text: i18n('Enabled custom tools are mounted alongside built-in Workbench Assistant tools.') }),
+            tools.length > 0
+                ? h('div', { class: 'wb-list wb-ct-list' }, rows)
+                : h('div', { class: 'wb-note wb-ct-empty', text: i18n('No custom tools configured. Add one or restore built-in example tools.') }),
+            extBlock);
     }
 
     async function viewBuiltinPluginOnly() {
@@ -497,6 +631,7 @@ export function createSettingsPage(app) {
             aiSec,
             promptSection(),
             qaSec,
+            customToolsSection(),
             h('section', null,
                 sectionTitle(i18n('Window')),
                 h('div', { class: 'wb-list' },

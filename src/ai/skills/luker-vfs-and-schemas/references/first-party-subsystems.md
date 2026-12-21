@@ -60,3 +60,17 @@ Preset-library modes (`ORCH_PRESET_MODES`): `spec`, `agenda`, `loop`, `director`
   - `comfy_type`: `'standard'` | `'runpod_serverless'` (RunPod Serverless does not support reference image upload / img2img).
   - `comfy_url`, `comfy_runpod_url`, `comfy_workflow` (default `'Default_Comfy_Workflow.json'`), `comfy_prompt`.
   - Reference images / img2img in standard ComfyUI require `%ref_image%` LoadImage nodes in the selected workflow JSON.
+
+---
+
+## 4. Workbench (`workbench`)
+
+### VFS Path
+- `/settings/extensions/workbench.json` [RW]: Workbench settings (`extension_settings.workbench`), including AI slot assignments (`ai`), custom Ask system prompt override (`ask.systemPrompt`), and user-authored Agent custom tools (`customTools[]`).
+
+### Custom Tools Schema (`extension_settings.workbench.customTools[]`)
+- `seededDefaultCustomTools` (`boolean`): tracks one-time seeding of built-in example tools (`web_search`) so user deletions are never overwritten on reload.
+- `customTools[]`: `Array<{ name: string, displayName: string, description: string, enabled: boolean, parameters: object, body: string }>`.
+  - `name` must match `/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/` and cannot shadow built-in `wb_*` tools.
+  - `parameters` is an OpenAI JSON Schema object; `body` is an async JavaScript function body compiled at turn start with `(args, ctx)` where `ctx` inherits `Luker.getContext()` plus `{ signal, sessionId, turnId, invokeTool }`.
+  - Enabled user custom tools merge alongside extension-registered tools (`getExtensionApi('workbench').registerAgentTool(...)`), with built-in `wb_*` always taking highest precedence and user custom tools overriding extension tools of the same name.

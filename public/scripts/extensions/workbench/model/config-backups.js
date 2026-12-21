@@ -229,6 +229,10 @@ export async function buildBackupPayload(ctx, {
     }
 
     const controls = readSimpleControls(ctx);
+    const wbCustomTools = ctx?.extensionSettings?.workbench?.customTools;
+    if (Array.isArray(wbCustomTools) && wbCustomTools.length > 0 && !stripped.includes('workbench.customTools')) {
+        stripped.push('workbench.customTools');
+    }
     const wbDefaultPreset = sanitizeFeaturePresetRef(readWorkbenchDefaultPreset(ctx));
     const wbTargetPresets = readWorkbenchTargetPresets(ctx);
     const auxPreset = sanitizeFeaturePresetRef(controls.auxiliaryPreset);
@@ -329,6 +333,10 @@ function sanitizeAndNormalizePayload(rawPayload, { registry = defaultRegistry, e
             }
             if (typeof noToolsPayload.workbench.aiDefaultPreset === 'string') {
                 wb.aiDefaultPreset = sanitizeFeaturePresetRef(noToolsPayload.workbench.aiDefaultPreset);
+            }
+            // Untrusted backups must never inject executable customTools or reset seeding hygiene.
+            if (noToolsPayload.workbench.seededDefaultCustomTools === true || customToolPaths.some(p => p.startsWith('payload.workbench.'))) {
+                wb.seededDefaultCustomTools = true;
             }
         }
         if (isPlainObject(noToolsPayload.workbench?.aiTargetPresets)) {
@@ -500,6 +508,9 @@ export async function applyBackupPayload(ctx, rawPayload, { registry = defaultRe
     let auxMutated = false;
     let wbPresetMutated = false;
     let wbTargetPresetsMutated = false;
+    let wbSeededMutated = false;
+    const prevHadSeededFlag = Boolean(prevWbSection && Object.hasOwn(prevWbSection, 'seededDefaultCustomTools'));
+    const prevSeededFlag = prevHadSeededFlag ? prevWbSection.seededDefaultCustomTools : undefined;
     let uiModeMutated = false;
     let installedPresets = { remap: {}, createdNames: [], reused: [], installed: [] };
 
@@ -579,6 +590,14 @@ export async function applyBackupPayload(ctx, rawPayload, { registry = defaultRe
             }
         }
 
+        if (payload.workbench?.seededDefaultCustomTools === true && ctx?.extensionSettings && typeof ctx.extensionSettings === 'object') {
+            if (!isPlainObject(ctx.extensionSettings.workbench)) ctx.extensionSettings.workbench = {};
+            if (ctx.extensionSettings.workbench.seededDefaultCustomTools !== true) {
+                ctx.extensionSettings.workbench.seededDefaultCustomTools = true;
+                wbSeededMutated = true;
+            }
+        }
+
         await saveSettingsChecked(ctx);
 
         const nextUiMode = payload.workbench?.uiMode === 'simple' || payload.workbench?.uiMode === 'advanced'
@@ -633,6 +652,13 @@ export async function applyBackupPayload(ctx, rawPayload, { registry = defaultRe
         if (wbPresetMutated) {
             writeWorkbenchDefaultPreset(ctx, prevWbPreset);
         }
+        if (wbSeededMutated && isPlainObject(ctx?.extensionSettings?.workbench)) {
+            if (prevHadSeededFlag) ctx.extensionSettings.workbench.seededDefaultCustomTools = prevSeededFlag;
+            else delete ctx.extensionSettings.workbench.seededDefaultCustomTools;
+            if (!prevHadWbSection && !wbPresetMutated && !wbTargetPresetsMutated && !uiModeMutated && Object.keys(ctx.extensionSettings.workbench).length === 0) {
+                delete ctx.extensionSettings.workbench;
+            }
+        }
         if (wbTargetPresetsMutated && isPlainObject(ctx?.extensionSettings?.workbench?.ai)) {
             const ai = ctx.extensionSettings.workbench.ai;
             for (const [key, saved] of prevWbTargetPresets.entries()) {
@@ -667,6 +693,15 @@ export async function applyBackupPayload(ctx, rawPayload, { registry = defaultRe
                     ctx.extensionSettings.workbench.uiMode = prevWbSection.uiMode;
                 }
             }
+        }
+        if (
+            wbSeededMutated
+            && !prevHadWbSection
+            && !wbPresetMutated
+            && isPlainObject(ctx?.extensionSettings?.workbench)
+            && Object.keys(ctx.extensionSettings.workbench).length === 0
+        ) {
+            delete ctx.extensionSettings.workbench;
         }
         await rollbackInstalledFeaturePresets(ctx, installedPresets.createdNames);
         try {

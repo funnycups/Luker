@@ -7,6 +7,7 @@
 
 import { accountLocalStorage } from '../../lens-shared/current-account.js';
 import { createSettingsRegistry } from './model/settings-registry.js';
+import { validateAgentToolSpec } from './model/custom-tools.js';
 
 const SETTINGS_KEY = 'workbench';
 const LEGACY_SETTINGS_KEY = 'luker_workbench';
@@ -127,6 +128,7 @@ export function createWorkbenchRegistry() {
     const iterateTargets = new Map();
     const askProviders = new Map();
     const suggestRuleProviders = new Map();
+    const agentTools = new Map();
     const listeners = new Set();
     const uiModeListeners = new Set();
     let seq = 0;
@@ -306,6 +308,57 @@ export function createWorkbenchRegistry() {
         return registerInMap(suggestRuleProviders, providerDef, 'registerSuggestRuleProvider');
     }
 
+    function registerAgentTool(spec) {
+        const entry = validateAgentToolSpec(spec);
+        const { name } = entry;
+        if (agentTools.has(name)) {
+            console.warn(`[workbench] registerAgentTool: overwriting existing extension tool '${name}'.`);
+        }
+        const token = Symbol(name);
+        const existing = agentTools.get(name);
+        agentTools.set(name, {
+            token,
+            seq: existing ? existing.seq : ++seq,
+            entry,
+        });
+        notify();
+        return () => {
+            if (agentTools.get(name)?.token !== token) return;
+            agentTools.delete(name);
+            notify();
+        };
+    }
+
+    function unregisterAgentTool(name) {
+        const key = String(name ?? '').trim();
+        if (!key || !agentTools.has(key)) return false;
+        agentTools.delete(key);
+        notify();
+        return true;
+    }
+
+    function getAgentTools() {
+        return [...agentTools.values()]
+            .sort((a, b) => a.seq - b.seq)
+            .map(({ entry }) => ({
+                ...entry,
+                parameters: JSON.parse(JSON.stringify(entry.parameters)),
+                schema: JSON.parse(JSON.stringify(entry.schema)),
+            }));
+    }
+
+    function listAgentTools() {
+        return [...agentTools.values()]
+            .sort((a, b) => a.seq - b.seq)
+            .map(({ entry }) => ({
+                name: entry.name,
+                displayName: entry.displayName,
+                description: entry.description,
+                parameters: JSON.parse(JSON.stringify(entry.parameters)),
+                source: entry.source,
+            }));
+    }
+
     function filterIfNeeded(list, { enabledOnly = false, ctx = null, uiMode = null } = {}) {
         if (!enabledOnly) return list;
         const resolvedCtx = ctx || defaultGetContext();
@@ -417,6 +470,7 @@ export function createWorkbenchRegistry() {
         iterateTargets.clear();
         askProviders.clear();
         suggestRuleProviders.clear();
+        agentTools.clear();
         listeners.clear();
         uiModeListeners.clear();
         settings.reset();
@@ -436,6 +490,10 @@ export function createWorkbenchRegistry() {
         registerIterateTarget,
         registerAskProvider,
         registerSuggestRuleProvider,
+        registerAgentTool,
+        unregisterAgentTool,
+        getAgentTools,
+        listAgentTools,
         registerSettings: (def) => settings.register(def),
         getSettingsDefs: (opts) => settings.list(opts),
         getSettingsDef: (id) => settings.get(id),
@@ -467,6 +525,10 @@ export const registerWorkspace = (...args) => defaultRegistry.registerWorkspace(
 export const registerIterateTarget = (...args) => defaultRegistry.registerIterateTarget(...args);
 export const registerAskProvider = (...args) => defaultRegistry.registerAskProvider(...args);
 export const registerSuggestRuleProvider = (...args) => defaultRegistry.registerSuggestRuleProvider(...args);
+export const registerAgentTool = (...args) => defaultRegistry.registerAgentTool(...args);
+export const unregisterAgentTool = (...args) => defaultRegistry.unregisterAgentTool(...args);
+export const getAgentTools = (...args) => defaultRegistry.getAgentTools(...args);
+export const listAgentTools = (...args) => defaultRegistry.listAgentTools(...args);
 export const registerSettings = (...args) => defaultRegistry.registerSettings(...args);
 export const getSettingsDefs = (...args) => defaultRegistry.getSettingsDefs(...args);
 export const getSettingsDef = (...args) => defaultRegistry.getSettingsDef(...args);

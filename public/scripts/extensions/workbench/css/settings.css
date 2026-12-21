@@ -109,3 +109,33 @@
 .wbench .wb-ps-body { padding: 0 12px 12px; min-width: 0; max-width: 100%; }
 .wbench .wb-ps-body:empty { display: none; }
 .wbench .wb-ps-error { color: var(--wb-danger, var(--lw-danger)); font-size: 12px; }
+
+/* Custom tools section & CodeMirror modal editor */
+.wbench .wb-ct-head-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wbench .wb-ct-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--wb-border); }
+.wbench .wb-ct-row:first-child { border-top: 0; }
+.wbench .wb-ct-toggle { flex: none; margin-top: 2px; }
+.wbench .wb-ct-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.wbench .wb-ct-name-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wbench .wb-ct-code { font-family: var(--wb-mono); font-size: 12px; padding: 1px 6px; border-radius: 4px; background: var(--wb-surface-2); border: 1px solid var(--wb-border); }
+.wbench .wb-ct-display { font-size: 12.5px; font-weight: 600; color: var(--wb-text); }
+.wbench .wb-ct-desc { overflow-wrap: anywhere; }
+.wbench .wb-ct-acts { flex: none; display: flex; align-items: center; gap: 6px; }
+.wbench .wb-ct-empty { padding: 10px 12px; border: 1px dashed var(--wb-border); border-radius: var(--wb-r); }
+.wbench .wb-ct-ext-list { margin-top: 10px; }
+.wbench .wb-ct-ext-title { margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--wb-muted); }
+
+.wb-ct-editor { display: flex; flex-direction: column; gap: 10px; text-align: left; }
+.wb-ct-editor-title { margin: 0; font-size: 15px; font-weight: 600; }
+.wb-ct-editor-warning { padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(234, 179, 8, 0.45); background: rgba(234, 179, 8, 0.12); font-size: 12.5px; line-height: 1.5; }
+.wb-ct-editor-field { display: flex; flex-direction: column; gap: 4px; }
+.wb-ct-editor-label { font-size: 12px; font-weight: 500; opacity: 0.85; }
+.wb-ct-editor-cm { border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.35)); border-radius: 6px; overflow: hidden; }
+.wb-ct-editor-cm-params { height: 150px; }
+.wb-ct-editor-cm-body { height: 260px; }
+.wb-ct-editor-validation { padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(220, 38, 38, 0.45); background: rgba(220, 38, 38, 0.12); color: #ef4444; font-size: 12.5px; line-height: 1.45; }
+
+@media (max-width: 720px) {
+    .wbench .wb-ct-row { flex-wrap: wrap; }
+    .wbench .wb-ct-acts { width: 100%; justify-content: flex-end; }
+}
