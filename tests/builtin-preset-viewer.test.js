@@ -147,12 +147,12 @@ describe('builtin-preset-viewer pure model and copy name helpers', () => {
         expect(model.samplingSummary).toEqual([
             ['temperature', '1'],
             ['top_p', '1'],
-            ['openai_max_tokens', '20000'],
+            ['openai_max_tokens', '65535'],
             ['stream_openai', 'false'],
             ['function_calling', 'false'],
         ]);
         const samplingMap = Object.fromEntries(model.samplingAll);
-        expect(samplingMap.openai_max_context).toBe('2000000');
+        expect(samplingMap.openai_max_context).toBe('1000000');
         expect(samplingMap.impersonation_prompt).toBe(pluginOnlyDoc.impersonation_prompt);
         expect(samplingMap.prompts).toBeUndefined();
         expect(samplingMap.prompt_order).toBeUndefined();
