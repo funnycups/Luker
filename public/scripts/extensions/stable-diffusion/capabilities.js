@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { resolveAspectRatioDimensions } from './aspect-ratio.js';
 import { CHARACTER_REFERENCE_MODES, normalizeReferenceSettings } from './generation-presets.js';
+import {
+    isGeminiNativeImageModel,
+    resolveBackendProfile,
+    resolveDimensionsForSizing,
+} from './size-policy.js';
 
 // downstream-limit(protocol): NovelAI image API rejects requests with more than 16 director_reference entries
 const NOVEL_PROTOCOL_PRECISE_CAP = 16;
 // downstream-limit(protocol): NovelAI image API accepts at most 16 reference_image_multiple entries
 const NOVEL_PROTOCOL_VIBE_CAP = 16;
-
-function isGeminiNativeImageModel(model) {
-    const m = String(model || '').trim().toLowerCase();
-    return Boolean(m) && !/^imagen|^imagegeneration|^veo/i.test(m);
-}
 
 function isOpenAiEditCapableModel(model) {
     const m = String(model || '').trim().toLowerCase();
@@ -44,6 +43,7 @@ export function computeProtocolCapabilities(sdSettings = {}, runtimeInfo = {}) {
     const comfyWorkflowError = runtimeInfo?.comfyWorkflowError ? String(runtimeInfo.comfyWorkflowError) : '';
     const isStandardComfy = source === 'comfy' && comfyType === 'standard';
     const comfyReferenceSlotCount = isStandardComfy && !comfyWorkflowError ? parsedSlots : 0;
+    const sizingProfile = resolveBackendProfile(sdSettings, runtimeInfo);
 
     const base = {
         supportsCharacterReference: false,
@@ -53,7 +53,9 @@ export function computeProtocolCapabilities(sdSettings = {}, runtimeInfo = {}) {
         supportsOutfitReference: false,
         supportsSourceImage: false,
         supportsMultiCharacterPrompts: false,
-        supportsDynamicAspectRatio: true,
+        supportsDynamicAspectRatio: sizingProfile.params.supportsDynamicAspectRatio,
+        supportsNegativePrompt: sizingProfile.params.supportsNegativePrompt,
+        sizingProfile,
         sharedReferenceSlots: false,
         maxTotalReferences: null,
         sharedPreciseReferenceSlots: false,
@@ -381,6 +383,8 @@ export function computeImageCapabilities(sdSettings = {}, runtimeInfo = {}) {
         supportsSourceImage,
         supportsMultiCharacterPrompts: protocol.supportsMultiCharacterPrompts,
         supportsDynamicAspectRatio: protocol.supportsDynamicAspectRatio,
+        supportsNegativePrompt: protocol.supportsNegativePrompt,
+        sizingProfile: protocol.sizingProfile,
         availableLoras,
         protocol,
         warnings,
@@ -514,13 +518,15 @@ export function assertReferencesSupportedByProtocol(references = [], protocol, {
 export function prepareGenerationExtraOptions(
     sdSettings = {},
     structuredOptions = {},
-    { comfyReferenceSlotCount = 0, comfyWorkflowError = '', availableLoras = null, novelUnlimited = false } = {},
+    { comfyReferenceSlotCount = 0, comfyWorkflowError = '', availableLoras = null, novelUnlimited = false, effectiveGoogleApi = '' } = {},
 ) {
-    const capabilities = computeImageCapabilities(sdSettings, {
+    const runtimeInfo = {
         comfyReferenceSlotCount,
         comfyWorkflowError,
         availableLoras,
-    });
+        ...(effectiveGoogleApi ? { effectiveGoogleApi } : {}),
+    };
+    const capabilities = computeImageCapabilities(sdSettings, runtimeInfo);
     const explicitReferences = Array.isArray(structuredOptions?.references)
         ? structuredOptions.references.map(ref => ({ ...ref }))
         : [];
@@ -538,31 +544,48 @@ export function prepareGenerationExtraOptions(
         });
     }
 
+    const hasExplicitDimensions = structuredOptions?.width !== undefined && structuredOptions?.height !== undefined;
     let resolvedWidth = structuredOptions?.width;
     let resolvedHeight = structuredOptions?.height;
     const requestedAspectRatio = structuredOptions?.aspectRatio ? String(structuredOptions.aspectRatio).trim() : '';
-    if (requestedAspectRatio && resolvedWidth === undefined && resolvedHeight === undefined) {
-        const novelOpusFree = String(sdSettings?.source || '').trim() === 'novel'
-            && Boolean(sdSettings?.novel_anlas_guard)
-            && Boolean(novelUnlimited);
-        const dims = resolveAspectRatioDimensions({
-            aspectRatio: requestedAspectRatio,
-            width: sdSettings?.width,
-            height: sdSettings?.height,
-            novelOpusFree,
-        });
-        resolvedWidth = dims.width;
-        resolvedHeight = dims.height;
+    const requestedResolutionTier = structuredOptions?.resolutionTier !== undefined
+        ? String(structuredOptions.resolutionTier).trim()
+        : '';
+    const sizingProfile = capabilities.protocol?.sizingProfile || resolveBackendProfile(sdSettings, runtimeInfo);
+    const resolvedSizing = resolveDimensionsForSizing(sdSettings, {
+        aspectRatio: requestedAspectRatio,
+        width: resolvedWidth,
+        height: resolvedHeight,
+        resolutionTier: requestedResolutionTier,
+        profile: sizingProfile,
+        runtimeContext: runtimeInfo,
+        novelUnlimited,
+    });
+    if (
+        sizingProfile.sizingMode === 'pixel_budget'
+        || sizingProfile.sizingMode === 'fixed_square_sizes'
+        || hasExplicitDimensions
+        || (requestedAspectRatio && resolvedWidth === undefined && resolvedHeight === undefined)
+    ) {
+        resolvedWidth = resolvedSizing.width;
+        resolvedHeight = resolvedSizing.height;
     }
+
+    const resolvedAspectRatio = sizingProfile.sizingMode === 'model_controlled'
+        ? undefined
+        : (requestedAspectRatio
+            ? (resolvedSizing.aspectRatio || requestedAspectRatio)
+            : (hasExplicitDimensions ? (resolvedSizing.aspectRatio || undefined) : undefined));
 
     return {
         capabilities,
         extraOptions: {
             references: mergedReferences,
             characterPrompts: Array.isArray(structuredOptions?.characterPrompts) ? structuredOptions.characterPrompts : undefined,
-            aspectRatio: requestedAspectRatio || undefined,
+            aspectRatio: resolvedAspectRatio,
             width: resolvedWidth,
             height: resolvedHeight,
+            resolutionTier: resolvedSizing.resolutionTier || undefined,
             seed: structuredOptions?.seed,
         },
     };

@@ -12,9 +12,11 @@ import {
     loadManagedImageDataUrl,
 } from '../../../lib/multimodal-messages.js';
 import { makeIllustrationId } from '../illustration/presets.js';
+import { formatBackendCapabilitiesBlock } from '../illustration/task.js';
 import {
     GENERATE_IMAGE_TOOL,
     buildGenerateImageTool,
+    resolvePromptCharacterRefs,
     validateGenerateImageArgs,
 } from '../illustration/tools.js';
 import { i18n } from '../lens/i18n.js';
@@ -120,8 +122,10 @@ export function buildCharacterBuilderToolDefs({
     ];
 }
 
-function buildSystemContextBlock({ existingIndex, sourcePolicy, draftProfile }) {
+function buildSystemContextBlock({ existingIndex, sourcePolicy, draftProfile, capabilities = null }) {
+    const capabilitiesBlock = formatBackendCapabilitiesBlock(capabilities);
     const sections = [
+        ...(capabilitiesBlock ? [capabilitiesBlock] : []),
         `<existing_character_profiles>\n${existingIndex || '(empty)'}\n</existing_character_profiles>`,
         sourcePolicy.kind === 'card'
             ? `Selected source card: ${sourcePolicy.card.avatar}`
@@ -221,6 +225,7 @@ export async function runCharacterBuilderTurn({
     };
 
     const existingProfiles = await profileStore.listProfiles();
+    const existingProfileMap = new Map(existingProfiles.map(profile => [profile.id, profile]));
     const existingIndex = profileStore.buildCompactProfileIndex(existingProfiles);
 
     const systemPrompt = [
@@ -230,6 +235,7 @@ export async function runCharacterBuilderTurn({
             existingIndex,
             sourcePolicy,
             draftProfile: turnSnapshot.profile,
+            capabilities,
         }),
     ].join('\n\n');
 
@@ -390,12 +396,29 @@ export async function runCharacterBuilderTurn({
                         }
                         const val = validation.value;
                         const references = [];
+                        const seenRefPaths = new Set();
                         if (val.sourceImageId) {
                             const resolvedSource = resolveBuilderImageToken(val.sourceImageId, generatedById, sourcePolicy, 'generate_image');
                             references.push({ imagePath: resolvedSource, role: 'source' });
                         }
+                        if (Array.isArray(val.characterRefs) && val.characterRefs.length > 0) {
+                            const resolvedCharRefs = resolvePromptCharacterRefs(val.characterRefs, {
+                                profileMap: existingProfileMap,
+                                capabilities,
+                            });
+                            if (!resolvedCharRefs.ok) {
+                                throw new Error(`generate_image: invalid_args — ${resolvedCharRefs.error}`);
+                            }
+                            for (const ref of resolvedCharRefs.references) {
+                                if (seenRefPaths.has(ref.imagePath)) continue;
+                                seenRefPaths.add(ref.imagePath);
+                                references.push(ref);
+                            }
+                        }
                         for (const token of val.characterImageIds || []) {
                             const resolvedRef = resolveBuilderImageToken(token, generatedById, sourcePolicy, 'generate_image');
+                            if (seenRefPaths.has(resolvedRef)) continue;
+                            seenRefPaths.add(resolvedRef);
                             references.push({ imagePath: resolvedRef, role: 'character' });
                         }
                         const genOpts = {

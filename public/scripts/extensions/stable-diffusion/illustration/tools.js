@@ -1,3 +1,4 @@
+import { parseAspectRatio } from '../aspect-ratio.js';
 import { filterReplayReferences } from '../capabilities.js';
 import { buildLorasProperty, validateLorasArg } from '../lora/tool.js';
 import { normalizeReferenceImageEntry } from '../character-archive/store.js';
@@ -112,6 +113,14 @@ export const GENERATE_IMAGE_TOOL = Object.freeze({
  */
 const cloneJson = value => JSON.parse(JSON.stringify(value));
 
+function getAllowedAspectRatios(capabilities) {
+    const profileRatios = capabilities?.sizingProfile?.supportedAspectRatios;
+    if (Array.isArray(profileRatios) && profileRatios.length > 0) {
+        return [...profileRatios];
+    }
+    return [...SUPPORTED_ASPECT_RATIOS];
+}
+
 function buildCharacterRefsProperty(capabilities) {
     if (!capabilities?.supportsCharacterReference) {
         return null;
@@ -145,14 +154,16 @@ export function buildAddImagePromptTool(loras, { includeWeight = false, capabili
     const props = tool.function.parameters.properties;
 
     if (capabilities || includeAgentFields) {
-        props.negative_prompt = {
-            type: 'string',
-            description: 'Optional negative prompt tags or exclusions for this image.',
-        };
+        if (!capabilities || capabilities.supportsNegativePrompt !== false) {
+            props.negative_prompt = {
+                type: 'string',
+                description: 'Optional negative prompt tags or exclusions for this image.',
+            };
+        }
         if (!capabilities || capabilities.supportsDynamicAspectRatio !== false) {
             props.aspect_ratio = {
                 type: 'string',
-                enum: [...SUPPORTED_ASPECT_RATIOS],
+                enum: getAllowedAspectRatios(capabilities),
                 description: 'Optional aspect ratio override matching scene composition.',
             };
         }
@@ -230,14 +241,16 @@ export function buildGenerateImageTool(loras, { includeWeight = false, capabilit
     const props = tool.function.parameters.properties;
 
     if (includeStudioFields) {
-        props.negative_prompt = {
-            type: 'string',
-            description: 'Optional negative prompt tags or exclusions.',
-        };
+        if (!capabilities || capabilities.supportsNegativePrompt !== false) {
+            props.negative_prompt = {
+                type: 'string',
+                description: 'Optional negative prompt tags or exclusions.',
+            };
+        }
         if (!capabilities || capabilities.supportsDynamicAspectRatio !== false) {
             props.aspect_ratio = {
                 type: 'string',
-                enum: [...SUPPORTED_ASPECT_RATIOS],
+                enum: getAllowedAspectRatios(capabilities),
                 description: 'Optional aspect ratio override.',
             };
         }
@@ -275,10 +288,20 @@ function validateAspectRatioField(raw, capabilities) {
     if (capabilities && capabilities.supportsDynamicAspectRatio === false) {
         return { ok: false, error: `Current image backend "${capabilities.source || 'unknown'}" does not support dynamic aspect_ratio overrides.` };
     }
-    if (!SUPPORTED_ASPECT_RATIOS.includes(ratio)) {
-        return { ok: false, error: `Unsupported aspect_ratio "${ratio}". Expected one of: ${SUPPORTED_ASPECT_RATIOS.join(', ')}.` };
+    const allowedRatios = getAllowedAspectRatios(capabilities);
+    if (allowedRatios.includes(ratio)) {
+        return { ok: true, value: ratio };
     }
-    return { ok: true, value: ratio };
+    const isFreeRatioPixelBudget = capabilities?.sizingProfile?.sizingMode === 'pixel_budget'
+        && !(Array.isArray(capabilities?.sizingProfile?.discreteSizes) && capabilities.sizingProfile.discreteSizes.length > 0);
+    if (isFreeRatioPixelBudget) {
+        try {
+            return { ok: true, value: parseAspectRatio(ratio).normalized };
+        } catch {
+            // Fall through to structured error message below.
+        }
+    }
+    return { ok: false, error: `Unsupported aspect_ratio "${ratio}". Expected one of: ${allowedRatios.join(', ')}.` };
 }
 
 function validateCharacterRefsShape(raw, capabilities = null) {

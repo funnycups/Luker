@@ -8,6 +8,9 @@ export const GENERATION_CONFIG_KEYS = Object.freeze([
     'scale',
     'width',
     'height',
+    'size_preset',
+    'default_aspect_ratio',
+    'resolution_tier',
     'prompt_prefix',
     'negative_prompt',
     'style',
@@ -237,6 +240,41 @@ export function selectGenerationPreset(bucket, id) {
     bucket.currentId = preset.id;
 }
 
+const OPTIONAL_PRESET_KEY_DEFAULTS = Object.freeze({
+    model: '',
+    vae: '',
+    sampler: '',
+    scheduler: '',
+    connection_profile: '',
+    novel_url: '',
+    chat_image_url: '',
+    custom_url: '',
+    custom_params: '',
+    style_references: () => [],
+    electronhub_quality: '',
+    huggingface_model_id: '',
+    google_api: 'makersuite',
+    google_enhance: true,
+    google_duration: 6,
+    minimax_endpoint: 'global',
+    minimax_optimizer: false,
+    minimax_style_type: '漫画',
+    openai_style: 'vivid',
+    openai_quality: 'standard',
+    openai_quality_gpt: 'auto',
+    openai_duration: '8',
+    bfl_upsampling: false,
+    pollinations_enhance: false,
+    stability_style_preset: 'anime',
+    novel_anlas_guard: false,
+    novel_sm: false,
+    novel_sm_dyn: false,
+    novel_decrisper: false,
+    novel_variety_boost: false,
+    comfy_type: 'standard',
+    comfy_placeholders: () => [],
+});
+
 export function applyGenerationConfig(sd, config) {
     requireObject(sd, 'Generation settings');
     requireObject(config, 'Generation preset config');
@@ -248,9 +286,23 @@ export function applyGenerationConfig(sd, config) {
         sd[key] = cloneConfigValue(key, config[key]);
         applied.push(key);
     }
+    if (Object.hasOwn(config, 'source')) {
+        for (const [optionalKey, defaultValue] of Object.entries(OPTIONAL_PRESET_KEY_DEFAULTS)) {
+            if (!Object.hasOwn(config, optionalKey)) {
+                sd[optionalKey] = typeof defaultValue === 'function' ? defaultValue() : defaultValue;
+            }
+        }
+    }
     const normalizedRefs = normalizeReferenceSettings(config);
     for (const [key, value] of Object.entries(normalizedRefs)) {
         sd[key] = value;
+    }
+    if (Object.hasOwn(config, 'source') || Object.hasOwn(config, 'width') || Object.hasOwn(config, 'height')) {
+        for (const sizingKey of ['size_preset', 'default_aspect_ratio', 'resolution_tier']) {
+            if (!Object.hasOwn(config, sizingKey)) {
+                sd[sizingKey] = '';
+            }
+        }
     }
     return applied;
 }

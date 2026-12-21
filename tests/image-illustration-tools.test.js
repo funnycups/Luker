@@ -222,6 +222,19 @@ test('character_refs and source_image_id tool schemas gate on preset capability 
     expect(studioNoChar.function.parameters.properties).not.toHaveProperty('character_refs');
     expect(studioNoChar.function.parameters.properties).not.toHaveProperty('character_image_ids');
     expect(studioNoChar.function.parameters.properties).toHaveProperty('source_image_id');
+
+    const promptNoNeg = buildAddImagePromptTool([], {
+        capabilities: { supportsNegativePrompt: false, supportsDynamicAspectRatio: false },
+    });
+    expect(promptNoNeg.function.parameters.properties).not.toHaveProperty('negative_prompt');
+    expect(promptNoNeg.function.parameters.properties).not.toHaveProperty('aspect_ratio');
+
+    const studioNoNeg = buildGenerateImageTool([], {
+        includeStudioFields: true,
+        capabilities: { supportsNegativePrompt: false, supportsDynamicAspectRatio: true },
+    });
+    expect(studioNoNeg.function.parameters.properties).not.toHaveProperty('negative_prompt');
+    expect(studioNoNeg.function.parameters.properties).toHaveProperty('aspect_ratio');
 });
 
 test('resolvePromptCharacterRefs and selectPromptCalls enforce switches, v2 image_paths subsets, 0-image profiles, and missing profileMap', () => {
@@ -300,4 +313,27 @@ test('resolvePromptCharacterRefs and selectPromptCalls enforce switches, v2 imag
     ], { supportsCharacterReference: false, supportsSourceImage: true, supportsStyleReference: false });
     expect(filtered.references).toEqual([{ imagePath: '/user/images/s.png', role: 'source' }]);
     expect(filtered.skipped).toHaveLength(2);
+});
+
+test('tool aspect_ratio enum and validation read capabilities.sizingProfile.supportedAspectRatios', async () => {
+    const { computeImageCapabilities } = await import('../public/scripts/extensions/stable-diffusion/capabilities.js');
+    const { formatBackendCapabilitiesBlock } = await import('../public/scripts/extensions/stable-diffusion/illustration/task.js');
+
+    const dalle3Caps = computeImageCapabilities({ source: 'openai', model: 'dall-e-3' });
+    const dalle3Tool = buildAddImagePromptTool([], { capabilities: dalle3Caps });
+    expect(dalle3Tool.function.parameters.properties.aspect_ratio.enum).toEqual(['1:1', '9:16', '16:9']);
+    expect(validateAddImagePromptArgs({
+        prompt: 'a sunset',
+        insert_after: 'a',
+        insert_before: 'b',
+        aspect_ratio: '2:3',
+    }, { capabilities: dalle3Caps }).ok).toBe(false);
+    expect(formatBackendCapabilitiesBlock(dalle3Caps)).toContain('supported_aspect_ratios: 1:1, 9:16, 16:9');
+
+    const veoCaps = computeImageCapabilities({ source: 'google', model: 'veo-3.0-generate-001' });
+    const veoTool = buildGenerateImageTool([], { capabilities: veoCaps, includeStudioFields: true });
+    expect(veoTool.function.parameters.properties.aspect_ratio.enum).toEqual(['16:9', '9:16']);
+
+    const stabilityCaps = computeImageCapabilities({ source: 'stability', model: 'stable-image-core' });
+    expect(validateGenerateImageArgs({ prompt: 'a mountain', aspect_ratio: '21:9' }, { capabilities: stabilityCaps }).ok).toBe(true);
 });

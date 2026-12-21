@@ -7,6 +7,10 @@ import {
     resolveAspectRatioDimensions,
 } from '../public/scripts/extensions/stable-diffusion/aspect-ratio.js';
 import {
+    computeImageCapabilities,
+    prepareGenerationExtraOptions,
+} from '../public/scripts/extensions/stable-diffusion/capabilities.js';
+import {
     PIXEL_BUDGET_AREAS,
     PIXEL_BUDGET_PRESETS,
     formatCompactSizingBadge,
@@ -338,5 +342,37 @@ describe('legacy inference, zero-drift compatibility, and tier sanitization', ()
             default_aspect_ratio: '16:9',
         });
         expect(badgeGoogle.sizingLabel).toBe('2K');
+    });
+
+    test('computeImageCapabilities and prepareGenerationExtraOptions honor backend policy for huggingface, falai, bfl, google, and xai', () => {
+        const hfCaps = computeImageCapabilities({ source: 'huggingface' });
+        expect(hfCaps.supportsDynamicAspectRatio).toBe(false);
+        expect(hfCaps.supportsNegativePrompt).toBe(false);
+
+        const openaiCaps = computeImageCapabilities({ source: 'openai', model: 'chatgpt-image-latest' });
+        expect(openaiCaps.supportsDynamicAspectRatio).toBe(true);
+        expect(openaiCaps.supportsNegativePrompt).toBe(false);
+
+        const falPrepared = prepareGenerationExtraOptions(
+            { source: 'falai', model: 'flux/dev', size_preset: '2mp', default_aspect_ratio: '1:1', width: 1408, height: 1408 },
+            { aspectRatio: '2:3' },
+        );
+        expect(falPrepared.extraOptions.width).toBe(960);
+        expect(falPrepared.extraOptions.height).toBe(1408);
+        expect(falPrepared.extraOptions.aspectRatio).toBe('2:3');
+
+        const googlePrepared = prepareGenerationExtraOptions(
+            { source: 'google', model: 'gemini-3-pro-image', resolution_tier: '2K', default_aspect_ratio: '16:9' },
+            { aspectRatio: '2:3' },
+        );
+        expect(googlePrepared.extraOptions.aspectRatio).toBe('2:3');
+        expect(googlePrepared.extraOptions.resolutionTier).toBe('2K');
+
+        const xaiPrepared = prepareGenerationExtraOptions(
+            { source: 'xai', model: 'grok-imagine-image', resolution_tier: '1K', width: 1920, height: 1088 },
+            { aspectRatio: '9:16' },
+        );
+        expect(xaiPrepared.extraOptions.resolutionTier).toBe('1K');
+        expect(xaiPrepared.extraOptions.aspectRatio).toBe('9:16');
     });
 });

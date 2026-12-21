@@ -59,14 +59,15 @@ function notifyIllustrationError(message) {
 
 export async function initIllustration(bridge) {
     const context = getContext();
-    const sdSettings = extension_settings.sd;
+    const getLiveSdSettings = () => extension_settings.sd || {};
+    const sdSettings = getLiveSdSettings();
 
     const currentProfileId = String(context.getExtensionApi?.('connection-manager')?.getState?.()?.selectedProfileId || '');
     const currentProfile = (context.connectionProfiles?.list?.() || [])
         .find(profile => String(profile.id || '') === currentProfileId);
 
     const previousSettings = sdSettings.illustration;
-    const { settings, changed } = migrateIllustrationPromptSettings(previousSettings, {
+    const { settings: migratedSettings, changed } = migrateIllustrationPromptSettings(previousSettings, {
         llm: {
             apiPresetName: String(currentProfile?.name || ''),
             llmPresetName: '',
@@ -77,7 +78,7 @@ export async function initIllustration(bridge) {
             naturalStyle: t`Natural language style`,
         },
     });
-    sdSettings.illustration = settings;
+    sdSettings.illustration = migratedSettings;
     if (changed && true) {
         try {
             await saveSettingsChecked(context);
@@ -87,6 +88,39 @@ export async function initIllustration(bridge) {
             notifyIllustrationError(String(error?.message || error));
         }
     }
+
+    const getLiveIllustrationSettings = () => {
+        const live = extension_settings.sd?.illustration;
+        return live && typeof live === 'object' ? live : migratedSettings;
+    };
+    const settings = new Proxy(migratedSettings, {
+        get(_target, prop) {
+            const current = getLiveIllustrationSettings();
+            return Reflect.get(current, prop, current);
+        },
+        set(_target, prop, value) {
+            const current = getLiveIllustrationSettings();
+            return Reflect.set(current, prop, value, current);
+        },
+        has(_target, prop) {
+            return Reflect.has(getLiveIllustrationSettings(), prop);
+        },
+        deleteProperty(_target, prop) {
+            return Reflect.deleteProperty(getLiveIllustrationSettings(), prop);
+        },
+        ownKeys() {
+            return Reflect.ownKeys(getLiveIllustrationSettings());
+        },
+        getOwnPropertyDescriptor(_target, prop) {
+            const current = getLiveIllustrationSettings();
+            const desc = Reflect.getOwnPropertyDescriptor(current, prop);
+            if (!desc) return undefined;
+            return { ...desc, configurable: true };
+        },
+        defineProperty(_target, prop, descriptor) {
+            return Reflect.defineProperty(getLiveIllustrationSettings(), prop, descriptor);
+        },
+    });
 
     if (typeof context.updateGlobalState === 'function') {
         try {

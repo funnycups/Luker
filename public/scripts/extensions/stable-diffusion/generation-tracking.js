@@ -160,6 +160,7 @@ export function createSdGenerationTracker({
         aspectRatio = undefined,
         width = undefined,
         height = undefined,
+        resolutionTier = undefined,
         seed = undefined,
         references = undefined,
         characterPrompts = undefined,
@@ -213,6 +214,7 @@ export function createSdGenerationTracker({
                     aspectRatio,
                     width,
                     height,
+                    resolutionTier,
                     seed,
                     references,
                     characterPrompts,
@@ -308,6 +310,7 @@ export function createSdGenerationTracker({
                     aspectRatio: req.aspectRatio,
                     width: req.width,
                     height: req.height,
+                    resolutionTier: req.resolutionTier,
                     seed: req.seed,
                     references: req.references,
                     characterPrompts: req.characterPrompts,
@@ -381,6 +384,18 @@ export function createSdGenerationTracker({
             };
             const prompt = await refinePrompt(savedPrompt, refineArgs);
             dimensions = setTypeSpecificDimensions(generationType, refineArgs.resolution ? mediaAttachment : null);
+            const hasSavedResolution = Boolean(
+                refineArgs.resolution
+                && Number.isInteger(mediaAttachment?.width)
+                && Number.isInteger(mediaAttachment?.height),
+            );
+            const swipeStructuredOptions = (
+                hasSavedResolution
+                || dimensions.width !== sdSettings.width
+                || dimensions.height !== sdSettings.height
+            )
+                ? { width: sdSettings.width, height: sdSettings.height }
+                : {};
 
             const context = getContext();
             const characterName = context.groupId
@@ -388,7 +403,19 @@ export function createSdGenerationTracker({
                 : context.characters[context.characterId]?.name;
 
             onStart();
-            result.url = await sendGenerationRequest(generationType, prompt, refineArgs.negative, characterName, callback, initiators.swipe, abortController.signal, null, activityJob);
+            result.url = await sendGenerationRequest(
+                generationType,
+                prompt,
+                refineArgs.negative,
+                characterName,
+                callback,
+                initiators.swipe,
+                abortController.signal,
+                null,
+                activityJob,
+                [],
+                swipeStructuredOptions,
+            );
             result.generation_type = generationType;
             result.title = prompt;
             result.negative = refineArgs.negative;

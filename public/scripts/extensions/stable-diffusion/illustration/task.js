@@ -40,6 +40,7 @@ export function formatBackendCapabilitiesBlock(capabilities) {
             ? `supported (max ${capabilities.maxCharacterReferences} per prompt)`
             : 'supported (unlimited)')
         : 'disabled';
+    const supportedRatios = capabilities.sizingProfile?.supportedAspectRatios;
     const lines = [
         `source: ${capabilities.source || 'unknown'}`,
         `model: ${capabilities.model || 'default'}`,
@@ -48,6 +49,9 @@ export function formatBackendCapabilitiesBlock(capabilities) {
         `character_captions: ${capabilities.supportsMultiCharacterPrompts ? 'supported' : 'unsupported'}`,
         `dynamic_aspect_ratio: ${capabilities.supportsDynamicAspectRatio !== false ? 'supported' : 'unsupported'}`,
     ];
+    if (capabilities.supportsDynamicAspectRatio !== false && Array.isArray(supportedRatios) && supportedRatios.length > 0) {
+        lines.push(`supported_aspect_ratios: ${supportedRatios.join(', ')}`);
+    }
     return `<backend_capabilities>\n${lines.join('\n')}\n</backend_capabilities>`;
 }
 

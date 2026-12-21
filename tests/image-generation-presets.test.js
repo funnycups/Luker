@@ -201,3 +201,61 @@ test('sync merges config so keys absent from settings survive', () => {
     expect(preset.config).toEqual({ model: 'm2', steps: 20 });
     expect(preset.updatedAt).toBe(7);
 });
+
+test('sizing fields round-trip in presets and legacy preset switch clears stale sizing fields', () => {
+    expect(GENERATION_CONFIG_KEYS).toEqual(expect.arrayContaining(['size_preset', 'default_aspect_ratio', 'resolution_tier']));
+
+    const newPresetCfg = pickGenerationConfig({
+        ...SD,
+        size_preset: '1mp',
+        default_aspect_ratio: '2:3',
+        resolution_tier: '2K',
+    });
+    expect(newPresetCfg.size_preset).toBe('1mp');
+    expect(newPresetCfg.default_aspect_ratio).toBe('2:3');
+    expect(newPresetCfg.resolution_tier).toBe('2K');
+
+    const sd = {
+        ...SD,
+        width: 832,
+        height: 1216,
+        size_preset: '1mp',
+        default_aspect_ratio: '2:3',
+        resolution_tier: '2K',
+    };
+    const legacyPresetCfg = { source: 'comfy', width: 1920, height: 1088 };
+    applyGenerationConfig(sd, legacyPresetCfg);
+    expect(sd.width).toBe(1920);
+    expect(sd.height).toBe(1088);
+    expect(sd.size_preset).toBe('');
+    expect(sd.default_aspect_ratio).toBe('');
+    expect(sd.resolution_tier).toBe('');
+});
+
+test('applyGenerationConfig resets absent optional preset-exclusive keys when switching presets', () => {
+    const sd = {
+        ...SD,
+        source: 'google',
+        model: 'gemini-3-pro-image',
+        connection_profile: 'Gemini Proxy',
+        google_api: 'vertexai',
+        novel_url: 'https://nai-mirror.example',
+        chat_image_url: 'https://relay.example/v1',
+        custom_url: 'http://localhost:5001/v1',
+        custom_params: 'foo: bar',
+        style_references: [{ imagePath: '/user/images/s1.png', strength: 0.7 }],
+        novel_anlas_guard: true,
+    };
+
+    applyGenerationConfig(sd, { source: 'openai', model: 'gpt-image-1', width: 1024, height: 1024 });
+    expect(sd.source).toBe('openai');
+    expect(sd.model).toBe('gpt-image-1');
+    expect(sd.connection_profile).toBe('');
+    expect(sd.google_api).toBe('makersuite');
+    expect(sd.novel_url).toBe('');
+    expect(sd.chat_image_url).toBe('');
+    expect(sd.custom_url).toBe('');
+    expect(sd.custom_params).toBe('');
+    expect(sd.style_references).toEqual([]);
+    expect(sd.novel_anlas_guard).toBe(false);
+});
