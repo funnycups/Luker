@@ -2712,6 +2712,11 @@ class MainActivity : AppCompatActivity() {
             allowContentAccess = true
             mediaPlaybackRequiresUserGesture = false
             setSupportMultipleWindows(true)
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
         }
         popup.webViewClient = object : WebViewClient() {
             private var awaitingFirstNavigation = decideFirstNavigation
